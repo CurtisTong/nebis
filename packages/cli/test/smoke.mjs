@@ -2334,6 +2334,64 @@ check('a preset proposal cannot deadlock the pending ceiling', () => {
   run(['propose', '--file', file], { cwd: dir })
 })
 
+check('one unreadable proposal does not hide the others or block pruning safety', () => {
+  const dir = path.join(sandbox, 'tornproposal')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const pending = path.join(dir, '.nebis', 'proposals', 'pending')
+  const good = path.join(dir, 'good.json')
+  fs.writeFileSync(
+    good,
+    JSON.stringify({
+      id: 'p-20261201-598',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'readable proposal',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', good], { cwd: dir })
+  // A torn file (external cause; kernel writes are atomic).
+  fs.writeFileSync(path.join(pending, 'p-20261201-599.json'), '{broken')
+
+  const list = JSON.parse(run(['proposal', 'list', '--json'], { cwd: dir }).stdout)
+  if (list.pending.length !== 1) throw new Error(`readable proposal hidden: ${list.pending.length}`)
+  if (!String(list.unreadable?.[0]?.file).endsWith('p-20261201-599.json')) {
+    throw new Error(`the torn file is not named: ${JSON.stringify(list.unreadable)}`)
+  }
+  const text = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!text.includes('could not be read')) throw new Error('the text view hides the torn file')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!report.defects.unreadableProposals?.length) throw new Error('doctor does not report the torn file')
+
+  // Pruning protects what a broken proposal might still need.
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  const stale = path.join(vdir, 'aaaaaaaaaaaa.md')
+  fs.writeFileSync(stale, 'body')
+  const past = new Date(Date.now() - 400 * 86400000)
+  fs.utimesSync(stale, past, past)
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 0 }))
+
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.counts.versions !== 0) throw new Error('gc pruned versions while a proposal was unreadable')
+  const warnings = plan.warnings ?? []
+  if (!warnings.some((warning) => /not pruned/.test(warning))) {
+    throw new Error(`gc did not say why it skipped pruning: ${JSON.stringify(warnings)}`)
+  }
+  if (warnings.filter((warning) => warning.startsWith('unreadable ')).length !== 1) {
+    throw new Error(`the same torn file was reported twice: ${JSON.stringify(warnings)}`)
+  }
+
+  // Removing it lets pruning resume.
+  fs.rmSync(path.join(pending, 'p-20261201-599.json'))
+  const after = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (after.counts.versions !== 1) throw new Error('pruning did not resume after the file was removed')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

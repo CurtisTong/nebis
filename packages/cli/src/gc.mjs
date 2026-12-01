@@ -63,10 +63,10 @@ function oldEnough(file, cutoffMs) {
  * not a reason to break the safety net: a version stays while a merged
  * proposal or an un-rolled-back ledger entry names it.
  */
-function pinnedVersions(scope, opts, paths) {
+function pinnedVersions(scope, opts, paths, onError) {
   const pinned = new Set()
   for (const bucket of ['merged', 'pending']) {
-    for (const proposal of listProposals(scope, bucket, opts)) {
+    for (const proposal of listProposals(scope, bucket, { ...opts, onError })) {
       // Only `beforeHash` is a rollback target. `afterHash` describes the body
       // that is currently live, so no stored copy is needed for it.
       if (typeof proposal?.beforeHash === 'string') pinned.add(proposal.beforeHash)
@@ -91,7 +91,7 @@ function pinnedVersions(scope, opts, paths) {
  * read again: retention quietly deleting the thing that justified a change.
  * Same rule as version files — the safety net outranks the storage policy.
  */
-function pinnedReplayRuns(scope, opts) {
+function pinnedReplayRuns(scope, opts, onError) {
   const pinned = new Set()
   // Only a change that is still live can need its evidence read again. A
   // rejected proposal was never applied and a rolled-back one was undone, and
@@ -99,7 +99,7 @@ function pinnedReplayRuns(scope, opts) {
   // never age out, so run retention quietly stopped working once a store had
   // any history. Same trap as pinning `afterHash` for versions.
   for (const bucket of ['merged', 'pending']) {
-    for (const proposal of listProposals(scope, bucket, opts)) {
+    for (const proposal of listProposals(scope, bucket, { ...opts, onError })) {
       const runId = proposal?.replay?.runId
       if (typeof runId === 'string' && runId !== '') pinned.add(runId)
     }
@@ -117,6 +117,16 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
 
   const warnings = []
+  // An unreadable proposal hides the hashes and run ids that pinning depends on,
+  // so a store in that state must not prune what a rollback might need.
+  const unreadable = []
+  const unreadableFiles = new Set()
+  const onProposalError = (err) => {
+    // Both pinning passes walk the same buckets, so the same file arrives twice.
+    if (unreadableFiles.has(err.file)) return
+    unreadableFiles.add(err.file)
+    unreadable.push({ file: err.file, bucket: err.bucket, message: err.message })
+  }
 
   const queue = []
   try {
@@ -134,7 +144,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   }
 
   const versions = []
-  const pinned = pinnedVersions(scope, { cwd, home }, paths)
+  const pinned = pinnedVersions(scope, { cwd, home }, paths, onProposalError)
   for (const entry of readdir(paths.versions, warnings)) {
     if (!entry.isDirectory()) continue
     const dir = path.join(paths.versions, entry.name)
@@ -153,7 +163,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     for (const item of files.slice(versionKeep)) versions.push(item.file)
   }
 
-  const citedRuns = pinnedReplayRuns(scope, { cwd, home })
+  const citedRuns = pinnedReplayRuns(scope, { cwd, home }, onProposalError)
   const replayRuns = listFiles(paths.replayRuns, warnings).filter(
     (file) => oldEnough(file, now - replayDays * DAY_MS) && !citedRuns.has(path.basename(file, '.json')),
   )
@@ -170,7 +180,26 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     usage = { file: paths.usage, dropped: records.length - keepRecords.length, keep: keepRecords }
   }
 
-  return { scope, paths, plans: { queue, versions, replayRuns, batches, reports }, usage, warnings }
+  if (unreadable.length > 0) {
+    // Refusing to prune is recoverable; deleting a version a broken proposal
+    // still needs is not. Keep the historical notes too, so the reason is in
+    // the plan the operator reads.
+    warnings.push(
+      `${unreadable.length} proposal file(s) could not be read, so versions and replay runs are not pruned`,
+      ...unreadable.map((err) => `unreadable ${err.file} (${err.message})`),
+    )
+    versions.length = 0
+    replayRuns.length = 0
+  }
+
+  return {
+    scope,
+    paths,
+    plans: { queue, versions, replayRuns, batches, reports },
+    usage,
+    warnings,
+    unreadable,
+  }
 }
 
 export function applyGc(plan, { write = false } = {}) {

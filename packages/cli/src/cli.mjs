@@ -530,6 +530,13 @@ function cmdDoctor(flags, cwd) {
   }
   const batch = readBatch(activeScope, { cwd })
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
+  const unreadableProposals = []
+  for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
+    listProposals(activeScope, bucket, {
+      cwd,
+      onError: (err) => unreadableProposals.push({ file: err.file, bucket: err.bucket, message: err.message }),
+    })
+  }
   // A pending proposal whose cited run is gone can only fail at accept, where
   // the message is `replay-run-missing` — which says nothing about the file
   // having been deleted (by an older gc, or by hand). Name it here instead.
@@ -583,6 +590,13 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(unreadableProposals.length > 0
+      ? [
+          'WARNING — proposal files that could not be read:',
+          ...unreadableProposals.map((item) => `  ${item.file}  (${item.message})`),
+          '',
+        ]
+      : []),
     ...(danglingReplay.length > 0
       ? [
           'WARNING — pending proposals cite a replay run that no longer exists:',
@@ -622,6 +636,7 @@ function cmdDoctor(flags, cwd) {
         configuredNeverTriggered: neverTriggered.map((r) => r.id),
         pendingInOtherScopes: pendingElsewhere,
         pendingMissingReplay: danglingReplay,
+        unreadableProposals,
         reflectionDue: Boolean(batch),
       },
     },
@@ -762,13 +777,22 @@ function cmdProposal(flags, args, cwd) {
   const id = args[1]
 
   if (action === 'list') {
-    const pending = listProposals(scope, 'pending', { cwd })
-    const merged = listProposals(scope, 'merged', { cwd })
-    const rejected = listProposals(scope, 'rejected', { cwd })
-    const rolledBack = listProposals(scope, 'rolled_back', { cwd })
+    const broken = []
+    const read = (bucket) => listProposals(scope, bucket, { cwd, onError: (err) => broken.push(err) })
+    const pending = read('pending')
+    const merged = read('merged')
+    const rejected = read('rejected')
+    const rolledBack = read('rolled_back')
     const elsewhere = pendingInOtherScopes(scope, cwd)
     out(
-      { pending, merged, rejected, rolledBack, elsewhere },
+      {
+        pending,
+        merged,
+        rejected,
+        rolledBack,
+        elsewhere,
+        unreadable: broken.map((err) => ({ file: err.file, message: err.message })),
+      },
       flags.json,
       [
         `pending (${pending.length})`,
@@ -787,6 +811,13 @@ function cmdProposal(flags, args, cwd) {
         ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         ...(elsewhere.length > 0
           ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
+          : []),
+        ...(broken.length > 0
+          ? [
+              '',
+              `WARNING — ${broken.length} proposal file(s) could not be read and are not listed:`,
+              ...broken.map((err) => `  ${err.file}  (${err.message})`),
+            ]
           : []),
       ].join('\n'),
     )
@@ -1471,7 +1502,11 @@ function cmdAudit(flags, cwd) {
   const windowDays = Number.isFinite(configured) && configured > 0 ? configured : 7
   const usage = readUsage(scope, { cwd, home })
   const now = Date.now()
-  const rows = listProposals(scope, 'merged', { cwd }).map((proposal) => {
+  const brokenProposals = []
+  const rows = listProposals(scope, 'merged', {
+    cwd,
+    onError: (err) => brokenProposals.push(err),
+  }).map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
     // -3,768,602 days instead of admitting it could not read the timestamp.
@@ -1533,8 +1568,21 @@ function cmdAudit(flags, cwd) {
         `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
-  ].filter(Boolean).join('\n')
-  out({ windowDays, rows }, flags.json, text)
+    ...(brokenProposals.length > 0
+      ? [
+          '',
+          `WARNING — ${brokenProposals.length} merged proposal file(s) could not be read and are not audited:`,
+          ...brokenProposals.map((err) => `  ${err.file}  (${err.message})`),
+        ]
+      : []),
+  ]
+    .filter(Boolean)
+    .join('\n')
+  out(
+    { windowDays, rows, unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })) },
+    flags.json,
+    text,
+  )
 }
 
 function cmdSchedule(flags, cwd) {

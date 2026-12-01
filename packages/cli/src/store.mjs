@@ -586,14 +586,28 @@ export function writeProposal(scope, proposal, opts = {}) {
   return p
 }
 
+/**
+ * List one proposal bucket.
+ *
+ * A single unreadable file used to throw and take down every command that
+ * lists proposals — `proposal list`, `proposal show`, `doctor`. One torn file
+ * must not hide the readable ones; callers that care pass `onError` and report
+ * the file by name.
+ */
 export function listProposals(scope, bucket = 'pending', opts = {}) {
   const dir = layout(scope, opts)[bucket === 'rolled_back' ? 'rolledBack' : bucket]
   if (!exists(dir)) return []
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => readJson(path.join(dir, f)))
-    .filter(Boolean)
+  const proposals = []
+  for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+    const file = path.join(dir, name)
+    try {
+      const parsed = readJson(file)
+      if (parsed) proposals.push(parsed)
+    } catch (err) {
+      if (typeof opts.onError === 'function') opts.onError({ file, bucket, message: err.message })
+    }
+  }
+  return proposals
 }
 
 /**
