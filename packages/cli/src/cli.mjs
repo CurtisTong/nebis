@@ -1445,11 +1445,20 @@ function cmdAudit(flags, cwd) {
     const applied =
       typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : Number.NaN
     const ageDays = Number.isFinite(applied) ? (now - applied) / 86400000 : null
+    // A read only counts if it happened after the merge. Reading the previous
+    // body and then replacing it used to satisfy `used`, so a change nobody
+    // had read since it landed was reported as in use — the audit hiding
+    // exactly the stale item it exists to find.
+    const appliedMs = Number.isFinite(applied) ? applied : null
     const used = usage.some((record) => {
-      if (record.kind === 'proposal' && record.name === proposal.id) return true
-      if (proposal.scope === 'skill' && record.kind === 'skill' && record.name === proposal.target) return true
-      if (proposal.scope === 'memory' && record.kind === 'memory' && record.name === proposal.memoryId) return true
-      return false
+      const matches =
+        (record.kind === 'proposal' && record.name === proposal.id) ||
+        (proposal.scope === 'skill' && record.kind === 'skill' && record.name === proposal.target) ||
+        (proposal.scope === 'memory' && record.kind === 'memory' && record.name === proposal.memoryId)
+      if (!matches) return false
+      if (appliedMs === null) return true
+      const when = Date.parse(record.ts)
+      return Number.isFinite(when) && when >= appliedMs
     })
     return {
       id: proposal.id,

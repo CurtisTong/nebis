@@ -1928,6 +1928,49 @@ check('init does not create directories the kernel never writes', () => {
   if (plan.plans.reports.length !== 1) throw new Error('gc stopped pruning reports/')
 })
 
+check('a read before the merge does not count as using the merged item', () => {
+  const dir = path.join(sandbox, 'staleread')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'm.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-581',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'read me before I existed',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-581'], { cwd: dir })
+  run(['export', '--write', '--json'], { cwd: dir })
+
+  // A read of the memory entry, then the merge is moved after it.
+  const mergedFile = path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-581.json')
+  const merged = JSON.parse(fs.readFileSync(mergedFile, 'utf8'))
+  run(['usage', 'memory', merged.memoryId, '--json'], { cwd: dir })
+  fs.writeFileSync(
+    mergedFile,
+    JSON.stringify({ ...merged, appliedAt: new Date(Date.now() + 3 * 86400000).toISOString() }, null, 2) + '\n',
+  )
+
+  const before = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  if (before.rows[0].used) throw new Error('a read from before the merge counted as usage')
+
+  // Move the merge into the past and read again: now it is real usage.
+  fs.writeFileSync(
+    mergedFile,
+    JSON.stringify({ ...merged, appliedAt: new Date(Date.now() - 60000).toISOString() }, null, 2) + '\n',
+  )
+  run(['usage', 'memory', merged.memoryId, '--json'], { cwd: dir })
+  const after = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  if (!after.rows[0].used) throw new Error('a read after the merge did not count')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
