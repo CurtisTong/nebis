@@ -692,6 +692,30 @@ check('export leaves a link that points into another store alone', () => {
   }
 })
 
+check('versions points at the scope that actually holds the skill', () => {
+  const home = path.join(sandbox, 'verhome')
+  const repo = path.join(sandbox, 'verrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+  fs.mkdirSync(path.join(home, '.nebis', 'skills', 'usersonly'), { recursive: true })
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'skills', 'usersonly', 'SKILL.md'),
+    '---\nname: usersonly\ndescription: user\n---\nbody\n',
+  )
+
+  const wrong = run(['versions', 'usersonly'], { cwd: repo, env, expectExit: 2 })
+  if (!/lives in user/.test(wrong.stderr)) throw new Error(`unhelpful scope error: ${wrong.stderr}`)
+  if (!/--scope user/.test(wrong.stderr)) throw new Error('no scope hint in the error')
+
+  const right = run(['versions', 'usersonly', '--scope', 'user'], { cwd: repo, env })
+  if (!/no stored versions for usersonly/.test(right.stdout)) {
+    throw new Error(`user scope should answer plainly: ${right.stdout}`)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

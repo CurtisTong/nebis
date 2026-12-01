@@ -1121,6 +1121,19 @@ function cmdVersions(flags, args, cwd) {
     if (err instanceof ValidationError) die(err.message, 2)
     throw err
   }
+  if (rows.length === 0) {
+    // A skill can live in another scope. Saying "no versions" while `nebis
+    // skills` lists it sends the reader looking for a file that was never
+    // there instead of the scope flag that would find it.
+    const elsewhere = ['project', 'user', 'builtin']
+      .filter((other) => other !== scope)
+      .map((other) => ({ scope: other, versions: skillVersions(other, name, { cwd }) }))
+      .filter((entry) => entry.versions.length > 0 || readSkill(entry.scope, name, { cwd }))
+    if (elsewhere.length > 0) {
+      const where = elsewhere.map((entry) => entry.scope).join(', ')
+      die(`${name} has no versions in ${scope} scope; it lives in ${where} — re-run with --scope ${elsewhere[0].scope}`, 2)
+    }
+  }
   out(rows, flags.json, rows.map((r) => `${r.hash}  ${r.file}`).join('\n') || `no stored versions for ${name}`)
 }
 
