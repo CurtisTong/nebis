@@ -1009,6 +1009,31 @@ check('export removes a link it just made if the skill vanished', () => {
   if (fs.existsSync(path.join(dir, 'out', 'nebis-memory'))) throw new Error('a link to nothing was left behind')
 })
 
+check('status adds up the tokens the adapters reported', () => {
+  const dir = path.join(sandbox, 'tokencount')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  for (const [session, tokens] of [
+    ['t1', { in: 120, out: 30 }],
+    ['t2', { in: 80, out: 20 }],
+  ]) {
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'opencode',
+        session,
+        outcome: 'success',
+        signals: [],
+        tokens,
+      }),
+    })
+  }
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const project = status.scopes.find((scope) => scope.scope === 'project')
+  if (project.tokens?.in !== 200) throw new Error(`tokens.in=${project.tokens?.in}, expected 200`)
+  if (project.tokens?.out !== 50) throw new Error(`tokens.out=${project.tokens?.out}, expected 50`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

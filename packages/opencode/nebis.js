@@ -56,8 +56,17 @@ export function isToolFailure(state) {
 export function summarize(messages, sessionId, command) {
   let toolErrors = 0
   let corrections = 0
+  let tokensIn = 0
+  let tokensOut = 0
 
   for (const message of messages ?? []) {
+    // opencode reports usage per assistant message; summing it is the only way
+    // the kernel ever learns what a session cost.
+    const usage = message?.info?.tokens
+    if (usage) {
+      tokensIn += Number(usage.input) || 0
+      tokensOut += Number(usage.output) || 0
+    }
     const role = message?.info?.role ?? message?.role
     const parts = Array.isArray(message?.parts)
       ? message.parts
@@ -79,6 +88,7 @@ export function summarize(messages, sessionId, command) {
     session: String(sessionId ?? 'unknown'),
     outcome: toolErrors > 0 ? 'partial' : 'success',
     signals,
+    tokens: { in: tokensIn, out: tokensOut },
   }
 }
 

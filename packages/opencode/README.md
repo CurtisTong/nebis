@@ -6,6 +6,9 @@ opencode exposes no end-of-turn hook. The nearest thing is the `session.idle`
 event, so this adapter listens for it and emits one record per idle session,
 including clean ones, so `N_TASKS` counts tasks.
 
+Assistant messages carry `info.tokens`, so the record's `tokens.in` / `tokens.out`
+are real for this adapter — `nebis status` adds them up.
+
 Verified against opencode 1.19.6. Three host facts the adapter depends on:
 `Plugin` is async and returns `Hooks`; `session.messages({ path: { id } })`
 returns `{ data: [{ info, parts }] }`; and a failing bash call is

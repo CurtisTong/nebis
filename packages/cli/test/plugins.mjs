@@ -99,6 +99,21 @@ check('an opencode tool error and correction produce S1/S2', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('opencode sums the token usage it can actually see', () => {
+  const record = summarize(
+    [
+      { info: { role: 'assistant', tokens: { input: 120, output: 30, reasoning: 5, cache: { read: 0, write: 0 } } }, parts: [] },
+      { info: { role: 'user' }, parts: [] },
+      { info: { role: 'assistant', tokens: { input: 80, output: 20, reasoning: 0, cache: { read: 10, write: 0 } } }, parts: [] },
+    ],
+    'ses-tokens',
+  )
+  if (record.tokens.in !== 200) throw new Error(`tokens.in=${record.tokens.in}, expected 200`)
+  if (record.tokens.out !== 50) throw new Error(`tokens.out=${record.tokens.out}, expected 50`)
+  const empty = summarize([], 'ses-none')
+  if (empty.tokens.in !== 0 || empty.tokens.out !== 0) throw new Error('missing usage is not zero')
+})
+
 check('opencode counts a non-zero exit, not just status=error', () => {
   // Real opencode 1.19.6: a failing bash call is status "completed" with
   // metadata.exit; only a thrown/denied tool is "error".

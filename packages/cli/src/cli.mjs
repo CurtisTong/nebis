@@ -358,6 +358,13 @@ function cmdStatus(flags, cwd) {
     // separately instead of inflating the number.
     memory: readMemory(scope, { cwd }).filter((entry) => entry && entry.status === 'merged').length,
     memoryRows: readMemory(scope, { cwd }).length,
+    tokens: readQueueSince(scope, 0, { cwd }).reduce(
+      (sum, record) => ({
+        in: sum.in + (Number(record?.tokens?.in) || 0),
+        out: sum.out + (Number(record?.tokens?.out) || 0),
+      }),
+      { in: 0, out: 0 },
+    ),
   }))
   // The counter lives per scope; reading project unconditionally showed 0 for a
   // user-scope install.
