@@ -308,7 +308,7 @@ function assertProjectDirectory(scope, cwd) {
 
 function resolvedScope(flags, cwd) {
   if (flags.scope) {
-    if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`)
+    if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
     assertProjectDirectory(flags.scope, cwd)
     return flags.scope
   }
@@ -344,7 +344,7 @@ function cmdInit(flags, cwd) {
   // `init` creates a store, so it defaults to project rather than following
   // the write heuristic (which would look for an already-initialised root).
   const scope = flags.scope ?? 'project'
-  if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
+  if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
   assertProjectDirectory(scope, cwd)
   const { created, root } = initScope(scope, { cwd })
   out({ scope, root, created }, flags.json, `${created ? 'created' : 'exists'}  ${scope}  ${root}`)
@@ -447,16 +447,19 @@ async function cmdRecord(flags, cwd) {
   const scope = resolvedScope(flags, cwd)
   const adapter = flags.tool ? getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT }) : null
   if (flags.tool && !adapter)
-    die(`unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`)
+    die(
+      `unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`,
+      2,
+    )
 
   const text = await readStdin()
-  if (!text) die('record expects a JSON object on stdin')
+  if (!text) die('record expects a JSON object on stdin', 2)
 
   let raw
   try {
     raw = JSON.parse(text)
   } catch {
-    die('stdin is not valid JSON')
+    die('stdin is not valid JSON', 2)
   }
 
   let record
@@ -924,13 +927,13 @@ function cmdAdapters(flags, cwd) {
     const selected = flags.tool
       ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
       : adapters
-    if (selected.length === 0) die(`unknown --tool: ${flags.tool}`)
+    if (selected.length === 0) die(`unknown --tool: ${flags.tool}`, 2)
 
     // Hooks are a personal tool preference, not a project asset. Defaulting to
     // the user scope keeps `--apply` from silently editing a config that gets
     // committed and forced on the rest of the team.
     const scope = flags.scope ?? 'user'
-    if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
+    if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
     if (scope === 'project') assertProjectDirectory(scope, cwd)
     const home = os.homedir()
     // A project hook belongs at the repo root, not the subdirectory a shell
@@ -1116,7 +1119,7 @@ function cmdProposal(flags, args, cwd) {
     return
   }
 
-  if (!id) die(`proposal ${action} requires an id`)
+  if (!id) die(`proposal ${action} requires an id`, 2)
   try {
     assertProposalId(id)
   } catch (err) {
@@ -1349,7 +1352,7 @@ function cmdProposal(flags, args, cwd) {
     return
   }
 
-  die(`unknown proposal action: ${action}`)
+  die(`unknown proposal action: ${action}`, 2)
   } finally {
     release()
   }
@@ -1456,7 +1459,7 @@ function cmdPropose(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
   const text = flags.file ? fs.readFileSync(flags.file, 'utf8') : null
-  if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)')
+  if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)', 2)
 
   let proposal
   try {
@@ -1587,7 +1590,7 @@ function cmdSkills(flags, cwd) {
 function cmdVersions(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const name = args[0]
-  if (!name) die('versions requires a skill name')
+  if (!name) die('versions requires a skill name', 2)
 
   if (flags.restore) {
     const release = acquireStoreLock(scope, { cwd })
@@ -2000,7 +2003,14 @@ function cmdExport(flags, cwd) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
   }
 
-  const targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
+  let targets
+  try {
+    targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
+  } catch (err) {
+    // A contradictory flag pair is a bad invocation, not a crash.
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
   if (!targets) die(`unknown --tool: ${flags.tool}`, 2)
   if (targets.length === 0) die('no export targets detected; pass --tool or --all', 2)
 

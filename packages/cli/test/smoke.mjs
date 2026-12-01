@@ -3511,6 +3511,28 @@ check('no payload shape can make a hook exit non-zero', () => {
   }
 })
 
+check('a bad invocation exits 2, not 1', () => {
+  // The README promises `2` for a bad invocation, so a script can tell "I called
+  // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
+  const cases = [
+    ['init --scope bogus', ['init', '--scope', 'bogus'], null],
+    ['record --scope bogus', ['record', '--scope', 'bogus'], JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed' })],
+    ['record --tool nope', ['record', '--tool', 'nope'], JSON.stringify({ session: 's' })],
+    ['record with empty stdin', ['record'], ''],
+    ['record with bad JSON', ['record'], 'not json'],
+    ['proposal show without id', ['proposal', 'show'], null],
+    ['versions without name', ['versions'], null],
+    ['propose without --file', ['propose'], null],
+    ['export with an unknown tool', ['export', '--tool', 'nope'], null],
+    ['export with --tool and --all', ['export', '--tool', 'agents', '--all'], null],
+  ]
+  for (const [label, args, input] of cases) {
+    const out = run(args, { input, expectExit: 2 })
+    if (!/^nebis: /.test(out.stderr)) throw new Error(`${label}: no message`)
+    if (/set NEBIS_DEBUG/.test(out.stderr)) throw new Error(`${label}: reported as a crash`)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

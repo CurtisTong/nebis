@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.mjs'
 import { today } from './util.mjs'
+import { ValidationError } from './validate.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -129,6 +130,12 @@ export function targetRoot(target, { scope, cwd = process.cwd(), home = os.homed
  * includes every known target; `--tool` selects exactly one.
  */
 export function selectTargets({ tool = null, all = false } = {}, { cwd = process.cwd(), home = os.homedir() } = {}) {
+  // `--tool` and `--all` ask for different things. Silently honouring `--tool`
+  // means a script that passes both gets one target and no hint that half its
+  // request was ignored.
+  if (tool && all) {
+    throw new ValidationError('--tool and --all are mutually exclusive: name one target or ask for all')
+  }
   if (tool) {
     const target = SKILL_TARGETS.find((item) => item.id === tool || item.label === tool)
     return target ? [target] : null
