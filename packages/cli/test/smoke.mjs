@@ -611,6 +611,7 @@ check('a proposal cannot silently shadow or mis-address an inherited skill', () 
       confidence: 'high',
       claim: 'amend inherited',
       evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: shared\ndescription: amended\n---\nnew body\n' },
     }),
   )
   const amend = run(['propose', '--file', amendFile], { cwd: repo, env, expectExit: 3 })
@@ -1203,6 +1204,75 @@ check('a counter cannot be made negative or unsafe', () => {
   const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
   const total = status.scopes.find((scope) => scope.scope === 'project').tokens
   if (total.in !== 10 || total.out !== 5) throw new Error(`status total=${JSON.stringify(total)}`)
+})
+
+check('an unknown confidence word cannot skip the threshold', () => {
+  const dir = path.join(sandbox, 'confidencelab')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'config.json'),
+    JSON.stringify({ MIN_CONFIDENCE: 'high' }),
+  )
+  const file = path.join(dir, 'p.json')
+  const base = {
+    id: 'p-20261201-913',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'confidence probe',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  }
+
+  for (const confidence of ['very-high', 'HIGH', 'ultra']) {
+    fs.writeFileSync(file, JSON.stringify({ ...base, confidence }))
+    const out = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+    if (!/invalid confidence/.test(out.stderr)) throw new Error(`"${confidence}" was accepted: ${out.stderr}`)
+  }
+
+  fs.writeFileSync(file, JSON.stringify({ ...base, confidence: 'high' }))
+  const ok = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (ok.risk !== 'low') throw new Error(`a valid high confidence was escalated: ${ok.risk}`)
+
+  // A proposal sitting on disk (not written by propose) must not rank as high
+  // just because its confidence is an unknown word.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-914.json'),
+    JSON.stringify({
+      id: 'p-20261201-914',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'very-high',
+      claim: 'on-disk confidence probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['proposal', 'accept', 'p-20261201-914'], { cwd: dir, expectExit: 3 })
+})
+
+check('a skill proposal needs a usable patch', () => {
+  const dir = path.join(sandbox, 'patchlab')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  for (const after of [undefined, '', '   ', 123, null]) {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: 'p-20261201-915',
+        scope: 'skill',
+        action: 'add',
+        target: 'patch-probe',
+        confidence: 'high',
+        claim: 'patch probe',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: after === undefined ? {} : { after },
+      }),
+    )
+    const out = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+    if (!/patch\.after/.test(out.stderr)) throw new Error(`after=${JSON.stringify(after)} was accepted: ${out.stderr}`)
+  }
 })
 
 check('proposal without evidence is discarded', () => {

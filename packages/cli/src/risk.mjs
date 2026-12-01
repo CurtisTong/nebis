@@ -81,8 +81,12 @@ export function classify(proposal, config = {}, usage = {}) {
   if (proposal.scope === 'skill' && proposal.action === 'add' && proposal.shadows?.scope) {
     escalate.push(`shadows-${proposal.shadows.scope}-skill`)
   }
+  // Defense in depth: `propose` already rejects an unknown word, but a proposal
+  // read straight from disk must not skip the threshold because its confidence
+  // ranked `undefined`. Unknown words are treated as the floor.
   const confidenceRank = { low: 0, medium: 1, high: 2 }
-  if (confidenceRank[proposal.confidence ?? 'low'] < confidenceRank[cfg.MIN_CONFIDENCE]) {
+  const rankOf = (word) => (word in confidenceRank ? confidenceRank[word] : 0)
+  if (rankOf(proposal.confidence ?? 'low') < rankOf(cfg.MIN_CONFIDENCE)) {
     escalate.push('confidence-below-threshold')
   }
   // Replay only carries meaning for skill bodies. A memory entry is additive

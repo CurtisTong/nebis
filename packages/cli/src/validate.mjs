@@ -19,6 +19,10 @@ export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 const SCOPES = new Set(['memory', 'skill', 'preset'])
 const ACTIONS = new Set(['add', 'amend', 'retire', 'config'])
 const EVIDENCE_SIGNALS = new Set(['S1', 'S2'])
+const CONFIDENCE = new Set(['low', 'medium', 'high'])
+// `kind` is rendered into the generated skill as `[kind]`, so it has to be a
+// short slug rather than free text.
+const KIND = /^[a-z][a-z0-9-]{0,23}$/
 
 export function assertProposalId(id) {
   if (typeof id !== 'string' || !PROPOSAL_ID.test(id)) {
@@ -102,6 +106,23 @@ export function assertProposalShape(proposal) {
   }
   if (typeof proposal.claim !== 'string' || proposal.claim.trim() === '') {
     throw new ValidationError('proposal needs a non-empty claim')
+  }
+  // An unrecognised confidence used to fall through the rank comparison as
+  // `undefined < rank === false`, so `confidence: "very-high"` skipped the
+  // MIN_CONFIDENCE escalation entirely. Only the three words exist.
+  if (proposal.confidence !== undefined && !CONFIDENCE.has(proposal.confidence)) {
+    throw new ValidationError(
+      `invalid confidence: ${JSON.stringify(proposal.confidence)} (expected low, medium or high)`,
+    )
+  }
+  if (proposal.kind !== undefined && (typeof proposal.kind !== 'string' || !KIND.test(proposal.kind))) {
+    throw new ValidationError(`invalid kind: ${JSON.stringify(proposal.kind)} (expected a short lowercase slug)`)
+  }
+  if (proposal.scope === 'skill') {
+    const after = proposal.patch?.after
+    if (typeof after !== 'string' || after.trim() === '') {
+      throw new ValidationError('skill proposal needs a non-empty patch.after')
+    }
   }
   if (proposal.claim.length > 300) {
     throw new ValidationError(`proposal claim is too long (${proposal.claim.length} > 300)`)

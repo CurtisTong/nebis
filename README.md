@@ -279,6 +279,7 @@ model. A claim already present in user scope is skipped.
 - JSON and `SKILL.md` writes are staged in a temp file and renamed; a crash leaves either the old or the new file, not a truncated one.
 - A skill inherited from a broader scope is addressed explicitly by `versions` too: it names the scope that holds the skill and the flag that would find it.
 - A skill inherited from a broader scope is addressed explicitly: `amend` on a user-scope skill from a project tells you to re-run with `--scope user`, and an `add` that would shadow one is escalated as `shadows-<scope>-skill` instead of silently overriding it.
+- `confidence` is exactly `low`, `medium` or `high`. An unknown word used to rank as `undefined`, so `confidence: "very-high"` skipped the `MIN_CONFIDENCE` escalation; `classify` now also treats an unknown word as the floor, so a hand-written proposal cannot skip it either.
 - `--force` overrides risk and the replay gate only. A skill whose body changed since the proposal, a memory claim that changed, and a target that touches the rules are still refused — the hash fence is what makes a human edit safe, so a flag must not be able to skip it.
 - A proposal id may live in exactly one bucket. An interrupted bucket move can leave a duplicate, so `propose` and `proposal accept` refuse an id that already settled — a replayed accept cannot apply the change twice.
 - Counters (`tokens.in/out`, `files_written`) are non-negative safe integers or zero: a negative or 1e308 value is dropped rather than summed into a total that reads as nonsense.
