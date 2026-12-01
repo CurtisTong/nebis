@@ -1095,22 +1095,37 @@ function cmdPromote(flags, cwd) {
     })
   }
 
+  // Two sessions may promote at once. Re-check the user store inside the lock:
+  // the `userClaims` snapshot above was taken before the write.
   if (flags.write && promotions.length > 0) {
     initScope('user', { cwd, home })
-    for (const promotion of promotions) {
-      appendMemory(
-        'user',
-        {
-          claim: promotion.claim,
-          kind: promotion.kind,
-          evidence: promotion.evidence,
-          status: 'merged',
-          project: null,
-          promotedFrom: promotion.projects,
-        },
-        { cwd, home },
-      )
-    }
+    withStoreLock(
+      'user',
+      () => {
+        const written = new Set(
+          readMemory('user', { cwd, home })
+            .filter((entry) => entry && entry.status === 'merged')
+            .map((entry) => String(entry.claim ?? '').trim()),
+        )
+        for (const promotion of promotions) {
+          if (written.has(promotion.claim)) continue
+          written.add(promotion.claim)
+          appendMemory(
+            'user',
+            {
+              claim: promotion.claim,
+              kind: promotion.kind,
+              evidence: promotion.evidence,
+              status: 'merged',
+              project: null,
+              promotedFrom: promotion.projects,
+            },
+            { cwd, home },
+          )
+        }
+      },
+      { cwd, home },
+    )
   }
 
   const text = [
@@ -1316,7 +1331,10 @@ function cmdExport(flags, cwd) {
   if (flags.uninstall) {
     memory = { name: MEMORY_SKILL, entries: merged.length, retained: true }
   } else if (flags.write) {
-    memory = generateMemorySkill(scope, { cwd: base, home })
+    // The generated skill is a read of memory.jsonl plus a write into skills/
+    // and versions/. An accept running at the same moment would otherwise be
+    // baked in half-applied.
+    memory = withStoreLock(scope, () => generateMemorySkill(scope, { cwd: base, home }), { cwd: base, home })
     if (memory.error) die(memory.error, 3)
   } else {
     memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0 }

@@ -216,6 +216,49 @@ await checkAsync('concurrent propose respects the pending ceiling', async () => 
   if (pending.length > 2) throw new Error(`pending=${pending.length}, ceiling is 2`)
 })
 
+await checkAsync('concurrent promote does not duplicate a claim', async () => {
+  const home = path.join(sandbox, 'promohome2')
+  const a = path.join(sandbox, 'promo2-a')
+  const b = path.join(sandbox, 'promo2-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  for (const [repo, id] of [
+    [a, 'p-20261201-996'],
+    [b, 'p-20261201-997'],
+  ]) {
+    run(['init', '--json'], { cwd: repo, env })
+    const file = path.join(repo, 'promote2.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'Concurrent promote claim.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: repo, env })
+    run(['proposal', 'accept', id], { cwd: repo, env })
+  }
+
+  await Promise.all(
+    [0, 1, 2].map(() =>
+      runAsync(['promote', '--projects', `${a},${b}`, '--write', '--json'], { cwd: a, env }).catch(() => null),
+    ),
+  )
+  const promoted = fs
+    .readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.claim === 'Concurrent promote claim.')
+  if (promoted.length !== 1) throw new Error(`promoted ${promoted.length} times, expected 1`)
+})
+
 check('corrupt state is surfaced instead of treated as empty', () => {
   const dir = path.join(sandbox, 'corrupt')
   fs.mkdirSync(dir)

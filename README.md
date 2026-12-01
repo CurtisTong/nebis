@@ -272,7 +272,7 @@ model. A claim already present in user scope is skipped.
 
 ## Reliability
 
-- `record`, `reflect`, `propose`, `versions --restore` and `proposal accept/reject/rollback` take a per-store lock, so concurrent sessions cannot lose counter increments, exceed the pending ceiling, or apply the same proposal twice. `audit --rollback` reports a failed item and continues with the rest.
+- `record`, `reflect`, `propose`, `promote --write`, `export --write`, `versions --restore` and `proposal accept/reject/rollback` take a per-store lock, so concurrent sessions cannot lose counter increments, exceed the pending ceiling, or apply the same proposal twice. `audit --rollback` reports a failed item and continues with the rest.
 - JSON and `SKILL.md` writes are staged in a temp file and renamed; a crash leaves either the old or the new file, not a truncated one.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
