@@ -12,10 +12,12 @@
     - id: nebis-dsh
       name: nebis-dsh
       config:
-        # Absolute path to the kernel entry, or a command name on PATH.
+        # Executable that runs the kernel. If node is not on the app's PATH,
+        # use command: /absolute/path/to/node and commandArgs: [/abs/nebis.mjs].
         command: nebis
+        commandArgs: []
         # Adapter id reported in the record.
         tool: deepseek-harness
-        # Only emit a record when the turn actually produced something worth
-        # remembering. False keeps the queue quiet.
-        alwaysRecord: false
+        # Count every finished turn, including clean ones, so N_TASKS means
+        # tasks rather than only failing turns.
+        alwaysRecord: true

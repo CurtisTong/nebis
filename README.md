@@ -1,185 +1,311 @@
 # nebis
 
-**Your agent shouldn't make the same mistake twice.**
+Turns repeated agent failures into memory and skill edits, and refuses to adopt a
+change it cannot measure.
 
-A self-iterating loop for AI coding agents, with a gate that refuses to learn from noise.
+Works with Claude Code, Codex CLI, Cursor, ZCode, opencode and DeepSeek Harness
+through a single neutral store.
 
 ```bash
 npx nebis init && npx nebis doctor
 ```
 
-Works with **Claude Code · Codex CLI · Cursor · ZCode · opencode · DeepSeek Harness**.
-
----
-
-## Why another one of these
-
-Most "self-improving agent" loops fail the same three ways, and the failure modes are well documented by now:
-
-- **The agent grades its own homework.** Self-review is systematically optimistic. Every proposal here is produced in a *new* session, given only a condensed record — never the working context.
-- **It learns from noise.** Single failures, assumed successes and model self-praise all get written to memory. Here, a proposal with no mechanical failure (`S1`) or user correction (`S2`) behind it is discarded before it is stored.
-- **You can't tell whether it works.** Gains smaller than the run-to-run noise floor get reported as progress. Adoption is gated on `candidate − baseline > 2σ`, where σ comes from running the same case three times.
-
-And one that is specific to multi-tool setups: **state forks.** Claude Code keeps its memory, Codex keeps its own, DSH keeps a third. Run a loop in three tools and you get three agents that learned three different things.
-
-nebis refuses to live in any tool's directory. It keeps one neutral store and treats each tool as an adapter.
-
 ## How it works
 
 ```
-session ends ──▶ nebis record ──▶ queue + counter
-                                     │ counter reaches N_TASKS
+session ends ──▶ nebis hook ──▶ queue + counter
+                                     │ counter reaches N_TASKS (5)
                                      ▼
-                       /nebis reflect   ← runs in a NEW session
+                          durable batch (batch.json)
+                                     │
+                          nebis reflect   (a new session)
                                      │
                                      ▼
                           proposals/pending/*.json
-                                     │ low risk, and clears 2σ
+                                     │ low risk, and delta > 2σ
                                      ▼
-                       nebis proposal accept <id>
+                          nebis proposal accept <id>
+                                     │
+                          nebis export --write  → tool skill dirs + nebis-memory
+                                     │
+                          nebis reflect --done
 ```
 
-The kernel is **inert**: no model calls, no network, no daemon, no API key. It moves files and enforces rules. The thinking is done by the agent you already pay for, through the `nebis` skill.
+**Capture.** A wired hook (`nebis hook --tool <id>`) or a plugin (`nebis record`)
+writes a normalized record into the store: tool, session, summary, and the signals
+found in the payload or transcript. Each record advances a counter.
 
-That split is the whole design. It makes the kernel auditable (~1300 lines, `grep -r "fetch\|http" src/` is empty), costs the user nothing extra, and satisfies "the author must not review its own work" by construction.
+**Reflect.** At `N_TASKS` (default 5) the kernel opens a durable batch and stops
+counting. A new session runs `nebis reflect`, reads only that batch, and writes at
+most three proposal files. Closing it is explicit (`nebis reflect --done`), so a
+missed reminder cannot lose the window.
+
+**Gate.** A proposal is stored only with evidence: a mechanical failure (`S1`) or a
+user correction (`S2`), pointing at a real session and step. A skill proposal must
+also cite a run written by `nebis replay run`, and adoption requires
+`candidate - baseline > 2σ`, where σ is measured by that run. Numbers typed into a
+proposal are ignored.
+
+The kernel makes no model call. It captures, classifies, gates and records; the
+`nebis` skill tells the agent how to do the thinking, in a fresh session. State
+lives in plain files: `.nebis/` for a project, `~/.nebis/` for the user.
+
+## What the kernel guarantees
+
+- No network, no model call, no daemon, no credential. `grep -rE "fetch|http" packages/cli/src` is empty.
+- Plain files only. There is no database and nothing to run in the background.
+- A preset change is never applied by the kernel.
+- No `postinstall`. Wiring is a command you run after reading what it does.
+- Wiring and export are dry runs until `--write`.
+- `--write` leaves a timestamped `.bak` beside each file it edits.
+- Uninstall removes only the entries carrying the nebis marker.
+
+## Consumption
+
+A store is inert until it is exported. `nebis export --write` symlinks every store
+skill into the skill directories of the detected tools, plus the universal
+`.agents/skills`, and renders merged memory as a generated `nebis-memory` skill. It
+is discovered like any hand-written skill.
+
+Export is a dry run unless `--write` is given. An existing real directory is a
+conflict, never overwritten. `nebis export --uninstall --write` removes only the
+symlinks it owns. This is the step that makes a learned skill or memory available to
+the next normal session, and it is explicit because it writes outside the store.
 
 ## Packages
 
-The plugins ship separately, so a lagging plugin can never hold back a kernel release.
+The plugins ship separately, so a lagging plugin cannot hold back a kernel release.
 
 | Package | What it is |
 |---|---|
-| `nebis` | metapackage so `npx nebis` resolves — pins a compatible kernel |
-| `@nebis/cli` | the kernel — 10 commands, zero dependencies |
+| `nebis` | metapackage so `npx nebis` resolves; pins a compatible kernel |
+| `@nebis/cli` | the kernel, 18 commands, zero dependencies |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |
 
-All five share one version until 1.0. Plugins are installed independently and
-never import the kernel — they only spawn the `nebis` command, so a lagging
-plugin cannot drag the kernel's release cadence.
-
-External adapters are discovered at runtime from `nebis-adapter.json` manifests in `node_modules`. Third-party adapters work the same way — that is the point of the manifest.
+All five share one version until 1.0. Plugins are installed independently and never
+import the kernel; they only spawn the `nebis` command.
 
 ## Install
 
 ```bash
-# project scope (recommended): state travels with the repo, shared with the team
+# project scope: state travels with the repo and is shared with the team
 npx nebis init
 
 # user scope: state follows you across repos
 npx nebis init --scope user
 
-# plugins for tools with no hooks surface
+# plugins, for tools with no hooks surface
 npm i -D @nebis/dsh @nebis/opencode
 ```
 
-Then wire the hooks — **dry run first, always**:
+Then wire the hooks. Dry run first:
 
 ```bash
-npx nebis adapters --apply          # show what would change, write nothing
-npx nebis adapters --apply --write  # write it, leaving a .bak beside each file
-npx nebis adapters --uninstall      # take it back out again
+npx nebis adapters --apply           # show what would change
+npx nebis adapters --apply --write   # write it, leaving a .bak beside each file
+npx nebis adapters --uninstall       # take it back out
 ```
 
-`--apply` writes to the **user** scope by default, because a hook is a personal
-tool preference, not a project asset — defaulting to the project scope would
-edit a config that gets committed and forced on the rest of the team. Use
-`--scope project` when you do want it shared with the repo.
+`--apply` writes to the **user** scope by default. A hook is a personal tool
+preference, and defaulting to the project scope would edit a config that gets
+committed for the rest of the team. Pass `--scope project` to wire the repo.
 
-Wiring also **refuses** when `nebis` is not on your `PATH`: a hook whose command
-cannot be found never fires, and installing one would manufacture exactly the
-silent failure this tool exists to catch. Install it globally, or pass
-`--command` with an explicit path.
-
-Then check what is actually wired:
+Wiring **refuses** when `nebis` is not on `PATH`: a hook whose command cannot be
+found never fires, and installing one would create the silent failure this tool
+exists to catch. Install it globally, or pass `--command` with an explicit path.
 
 ```bash
-npx nebis adapters       # what each tool can honestly do
-npx nebis doctor         # what is actually wired on this machine
+npx nebis adapters   # capability tier and package version per adapter
+npx nebis doctor     # what is actually wired on this machine
 ```
 
-`--apply` is additive and idempotent: an existing `nebis record` entry is left
-alone, unrelated keys in the same file are preserved, and a config that is not
-valid JSON is refused rather than rewritten. `--write` always leaves a
-`<file>.nebis-<timestamp>.bak` backup beside the original.
+`--apply` is additive and idempotent: an existing nebis entry is left alone,
+unrelated keys in the same file are preserved, and a config that is not valid JSON
+is refused rather than rewritten.
 
-If `nebis` is not on your `PATH`, hooks will fail silently every time. `doctor`
-reports this explicitly — it is the first thing it tells you.
+## Doctor states
 
-`doctor` distinguishes states that are easy to confuse:
+`doctor` separates states that look alike:
 
 | Status | Meaning |
 |---|---|
 | `absent` | no hook configured |
 | `present-but-unconfigured` | the tool is installed, the hook is not |
-| `plugin-not-installed` | the adapter package could be installed and isn't |
+| `plugin-not-installed` | the adapter package could be installed and is not |
 | `plugin-installed-unconfigured` | adapter present, plugin not registered |
-| **`configured-never-triggered`** | a hook is declared but has produced zero records — **a defect, not a success** |
+| `configured-never-triggered` | a hook is declared but has produced zero records, which is a defect |
 
-That last row is the one that matters. A Codex hook stays silent until you trust it via `/hooks`; Cursor hooks fail open. Both look installed and do nothing.
+A Codex hook stays silent until it is trusted via `/hooks`; Cursor hooks fail open.
+Both look installed and do nothing, which is why the last state is reported as a
+defect rather than as success.
 
 ## Capability tiers
 
-Not all six tools can do the same thing, and pretending otherwise is how products lie.
+The six tools cannot do the same thing, and the tiers say so.
 
 | Tool | Tier | Why |
 |---|---|---|
 | Claude Code | **T0** | full hooks; `Stop` exit 2 can continue |
 | Codex CLI | **T0** | full hooks; `decision:"block"` can continue |
-| Cursor | **T0** | full hooks; `followup_message` (loop limit 5). *Config schema unverified — no Cursor install was available to diff against* |
-| ZCode | **T0\*** | no `SessionEnd` — per-turn only |
+| Cursor | **T0** | full hooks; `followup_message` (loop limit 5). Config schema unverified: no Cursor install was available to diff against |
+| ZCode | **T0\*** | no `SessionEnd`, per-turn only |
 | opencode | **T1** | no end-of-turn hook; plugin on `session.idle` |
 | DeepSeek Harness | **T1** | no hooks file; Cordis plugin on `agent/turn-stopping` |
 
-The `@nebis/dsh` and `@nebis/opencode` plugins exist to close that gap, but the tiers stay honest: a plugin can lose an event, a hook cannot be lost.
+`@nebis/dsh` and `@nebis/opencode` close that gap, but the tiers stay strict: a
+plugin can lose an event; a hook cannot be lost.
 
 ## Scopes
 
 | Scope | Root | Use for |
 |---|---|---|
-| project | `<repo>/.nebis` | anything true of this repo — committed, team-shared |
+| project | `<repo>/.nebis` | anything true of this repo; committed, team-shared |
 | user | `~/.nebis` | anything true of you across repos |
 | builtin | shipped with the package | defaults |
 
-Read order: project → user → builtin. Writes default to project.
+The project root is discovered upward from the working directory: the nearest
+`.nebis` store or `.git` root, never above the user's home. `~/.nebis` is the user
+store and is never treated as a project marker, so a hook run from a subdirectory
+lands in the repo's store rather than a new one.
 
-**Promotion to user scope is mechanical, not a judgement call**: the same claim observed in two or more distinct projects has earned it. "Which scope does this belong to?" is exactly the kind of question a model answers at chance level, so it is counted, not asked.
+Read order is project, then user, then builtin. Writes default to the project
+store; when the working directory is outside any project, they go to the user
+store.
 
-## What never changes without a human
+### Config
+
+`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`.
+These keys are enforced:
+
+| Key | Effect |
+|---|---|
+| `N_TASKS` | queue count that opens a durable reflection batch |
+| `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
+| `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`) |
+| `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
+| `MAX_SKILLS` | exceeding it makes a skill add high risk |
+| `CONTEXT_TOKENS` | nominal context for budget percentages (default 200000) |
+| `SKILL_DESC_BUDGET_PCT` | description budget; exceeding it escalates to high |
+| `BUDGET_RATIO` | generated memory-skill budget; `doctor` warns when exceeded |
+| `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7) |
+| `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule` (no daemon) |
+| `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
+| `VERSION_RETENTION` | skill versions kept per skill (default 50) |
+| `REPLAY_RETENTION_DAYS` | replay run window (default 90) |
+| `BATCH_RETENTION_DAYS` / `REPORT_RETENTION_DAYS` | closed batch / report windows |
+| `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180) |
+
+`nebis schedule` prints the `DAILY_BATCH` / `WEEKLY_REPLAY` plan; the kernel has
+no daemon and does not fire it. `doctor` reports both the description budget and
+the generated memory-skill budget.
+
+## Risk and the gate
 
 | Change | Risk | Handling |
 |---|---|---|
-| add a memory entry | low | auto-merge allowed, T+7 rollback |
-| add a skill (2σ clear) | low | auto-merge allowed |
-| amend memory or skill | high | human review |
-| retire anything | high | human review |
-| **any preset or prompt change** | high | human review, replay required |
-| **the risk rules themselves** | forbidden | rejected on sight |
+| add a memory entry | low | accepted without `--force`; `proposal rollback` marks the merged entry |
+| add a skill | low | requires a replay run that clears 2σ |
+| amend memory or skill | high | `--force` after human review |
+| an `add` whose target now exists | high | rewritten to `amend` at `propose` time |
+| an amend whose `baseHash` no longer matches | forbidden | rejected; re-propose against the current body |
+| memory amend/retire without `memoryId` or a matching `baseHash` | forbidden | rejected; rollback restores the prior entry |
+| retire anything | high | `--force` after human review |
+| any preset change | high | never applied by the kernel; edit the profile yourself |
+| the risk rules, thresholds or budgets | forbidden | `rule-tampering`; rejected at `propose` |
 
-Rules live in `src/risk.mjs` and `skills/nebis/references/risk-rules.md`. No agent can edit its own gate.
+Skill bodies are hash-fenced. `propose` records the current `baseHash`; `accept`
+rejects an `add` over an existing skill and an `amend` whose base moved, so a human
+edit is not overwritten silently. `proposal rollback <id>` restores the prior body,
+and `versions <skill> --restore <hash>` restores any stored version.
+
+Memory amend/retire are high risk and must name a `memoryId`; the kernel records a
+memory `baseHash` and rejects a stale one. Rollback restores the superseded/retired
+entry and marks the replacement `rolled_back`; re-run `nebis export --write` to
+refresh `nebis-memory`.
 
 ## Commands
 
 ```
-init                    create the store for a scope
-record                  read a normalized record on stdin, queue, decide trigger
-status                  resolved scopes, config, counter
+init                    create the store for a scope (default: project)
+hook --tool <id>        translate a native tool hook payload from stdin and queue it
+record                  read a normalized record on stdin, queue it, decide trigger
+reflect                 show the durable reflection batch (creates one if due)
+reflect --done          close the open batch as consumed
+reflect --cancel        discard the open batch
+replay                  list replay tasks and recorded runs
+replay run <task>       execute baseline and candidate, record a run
+replay show <run>       show a recorded run
+status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
 adapters                capability tiers and package versions
+adapters --apply        plan hook wiring (dry run); --write to apply
+adapters --uninstall    remove the hook entries again
+export                  plan skill and memory export (dry run)
+export --write          symlink skills and generate nebis-memory
+export --uninstall      remove the exported symlinks again
+promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
+gc                      plan history retention (dry run)
+gc --write              remove old queue/versions/replay/batches/reports
+usage [kind] <name>     record that a skill/memory/proposal was read
+audit                   report merged items past the T+7 window without usage
+audit --rollback        roll back stale merged items explicitly
+schedule                print the external daily/weekly scheduler plan
 propose --file <json>   submit a proposal (evidence required)
-proposal list|accept|reject|rollback
-skills                  skills across scopes
-versions <skill>        stored versions
+proposal list           pending, merged, rejected and rolled-back proposals
+proposal show <id>      full proposal for review
+proposal accept|reject|rollback
+skills                  list skills across scopes
+versions <skill>        list stored versions
+versions <skill> --restore <hash>  restore a stored version
 ```
 
-## Design notes
+`nebis --help` lists every flag.
 
-- **Zero network. Zero model calls.** The kernel never holds a credential.
-- **Plain files only.** No database, no daemon. If it is not in `.nebis/`, it is not state.
-- **Every write is hash-fenced** and leaves a restorable prior version under `versions/`.
-- **No `postinstall` script.** Wiring is an explicit command you run after reading what it will do.
-- **Uninstall restores the prior config.** Unwiring removes only the entries carrying the `nebis record` marker; containers it did not create are left alone.
+## Promotion
+
+`nebis promote --projects <rootA>,<rootB> --write` promotes an exact claim found
+in at least two project stores into the user store. Dry run is the default; the
+kernel counts distinct project roots with `shouldPromote()` and does not ask a
+model. A claim already present in user scope is skipped.
+
+## Reliability
+
+- `record`, `reflect`, `propose`, `versions --restore` and `proposal accept/reject/rollback` take a per-store lock, so concurrent sessions cannot lose counter increments or apply the same proposal twice.
+- JSON and `SKILL.md` writes are staged in a temp file and renamed; a crash leaves either the old or the new file, not a truncated one.
+- A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
+- Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
+- Wiring writes the resolved absolute command path (quoted when it contains spaces), and `resolveOnPath` honors `PATHEXT` on Windows.
+- `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets.
+- ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.
+- Claude Code 2.1.332 was exercised with a real `claude -p` project `SessionEnd` hook: the hook recorded `tool=claude-code` with the real session id, then `adapters --uninstall` removed it. The fake-hook e2e remains in the smoke suite.
+
+## Known limitations
+
+- **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
+- **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
+- **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
+- **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
+- **Plugin turn summarisers and event forwarding are tested; their real host payloads are not.** `packages/cli/test/plugins.mjs` covers S1/S2 logic and a fake kernel command, but `@nebis/dsh` / `@nebis/opencode` have not been run against the real host runtimes.
+- **Codex/Cursor hook schemas are unverified.** ZCode 0.18.0 was verified with a real `zcode -p` Stop payload; Codex and Cursor remain flagged `(unverified schema)`.
+- **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
+- **No Windows support.**
+
+## Retention
+
+`nebis gc` is dry run by default; `--write` removes queue files older than
+`QUEUE_RETENTION_DAYS`, keeps the newest `VERSION_RETENTION` version files per
+skill, prunes old replay runs, closed batches and reports, and rewrites
+`usage.jsonl` to drop records older than `USAGE_RETENTION_DAYS`. Skills, memory
+and the open `batch.json` are never deleted by gc.
+
+## Development
+
+`npm test` runs the kernel smoke suite plus adapter summariser and event-forwarding tests. CI
+(`.github/workflows/test.yml`) runs both on Node 20 and 22 and asserts that the
+kernel source contains no `fetch`/`http` call. The skill is mirrored at
+`skills/nebis` so `npx skills add CurtisTong/nebis` finds it at the repo root.
 
 ## License
 

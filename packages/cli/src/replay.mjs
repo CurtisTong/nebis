@@ -1,0 +1,187 @@
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+
+import { assertSkillName } from './validate.mjs'
+
+/**
+ * Replay runner.
+ *
+ * The kernel does not think and does not call a model. It executes the two
+ * commands a task card provides: baseline and candidate: three times each,
+ * scores the output, and writes the readings to replay/runs/. A proposal must
+ * cite that kernel-written run id; numbers typed into a proposal are ignored.
+ *
+ * The commands are user-owned. A card can invoke a test suite or the user's own
+ * headless agent; the kernel does not inspect or sandbox them. `nebis replay run`
+ * prints that warning before it executes anything.
+ */
+
+export class ReplayError extends Error {}
+
+export function validateReplayTask(task, id) {
+  if (!task || typeof task !== 'object' || Array.isArray(task)) {
+    throw new ReplayError('replay task must be a JSON object')
+  }
+  if (typeof task.id !== 'string' || task.id !== id) {
+    throw new ReplayError(`task file id ${JSON.stringify(task.id)} does not match ${id}`)
+  }
+  if (typeof task.target !== 'string' || task.target === '') {
+    throw new ReplayError('replay task needs a target skill')
+  }
+  try {
+    assertSkillName(task.target)
+  } catch (err) {
+    throw new ReplayError(err.message)
+  }
+  if (!task.baseline || typeof task.baseline !== 'object' || typeof task.baseline.cmd !== 'string' || task.baseline.cmd.trim() === '') {
+    throw new ReplayError('replay task needs baseline.cmd')
+  }
+  if (task.candidate != null && (typeof task.candidate !== 'object' || typeof task.candidate.cmd !== 'string' || task.candidate.cmd.trim() === '')) {
+    throw new ReplayError('candidate.cmd must be a non-empty string')
+  }
+  if (task.runs !== undefined && (!Number.isInteger(task.runs) || task.runs < 3 || task.runs > 10)) {
+    throw new ReplayError('task.runs must be an integer from 3 to 10')
+  }
+  if (task.score !== undefined && (typeof task.score !== 'object' || task.score === null || Array.isArray(task.score))) {
+    throw new ReplayError('task.score must be an object')
+  }
+  for (const [label, value] of [
+    ['cwd', task.cwd],
+    ['baseline.cwd', task.baseline.cwd],
+    ['candidate.cwd', task.candidate?.cwd],
+  ]) {
+    if (value !== undefined && (typeof value !== 'string' || value === '')) {
+      throw new ReplayError(`${label} must be a non-empty string`)
+    }
+  }
+  const type = task.score?.type ?? 'exit'
+  if (!['exit', 'number'].includes(type)) {
+    throw new ReplayError(`unknown score type: ${type}`)
+  }
+  if (task.timeout_ms !== undefined && (!Number.isInteger(task.timeout_ms) || task.timeout_ms < 1000 || task.timeout_ms > 3600000)) {
+    throw new ReplayError('task.timeout_ms must be an integer from 1000 to 3600000')
+  }
+  return { ...task, score: { ...(task.score ?? {}), type } }
+}
+
+export function stats(scores) {
+  const values = scores.filter((value) => Number.isFinite(value))
+  const n = values.length
+  if (n === 0) return { n: 0, mean: 0, sigma: 0 }
+  const mean = values.reduce((sum, value) => sum + value, 0) / n
+  if (n < 2) return { n, mean, sigma: 0 }
+  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (n - 1)
+  return { n, mean, sigma: Math.sqrt(variance) }
+}
+
+export function verdictOf(delta, sigma, multiplier = 2) {
+  // A deterministic binary task has zero measured noise, so it cannot show a
+  // gain: sigma=0 is a tie, never "improved".
+  if (!(sigma > 0)) return 'tie'
+  if (delta > multiplier * sigma) return 'improved'
+  if (delta < -multiplier * sigma) return 'regressed'
+  return 'tie'
+}
+
+function scoreOf(task, result) {
+  if (task.score.type === 'number') {
+    const line = String(result.stdout ?? '')
+      .split('\n')
+      .filter((entry) => entry.trim() !== '')
+      .pop()
+    const value = Number(line)
+    if (!line || !Number.isFinite(value)) return { score: 0, parseError: true }
+    return { score: value, parseError: false }
+  }
+  const expect = Number.isInteger(task.score.expect) ? task.score.expect : 0
+  return { score: result.exit === expect && !result.timedOut ? 1 : 0, parseError: false }
+}
+
+export function runCommand(cmd, { cwd, timeoutMs }) {
+  const started = Date.now()
+  let result
+  try {
+    result = spawnSync('/bin/sh', ['-c', cmd], {
+      cwd,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      env: process.env,
+    })
+  } catch (err) {
+    return { exit: null, signal: null, timedOut: false, error: err.message, durationMs: Date.now() - started, stdout: '' }
+  }
+  return {
+    exit: result.status,
+    signal: result.signal ?? null,
+    timedOut: result.error?.code === 'ETIMEDOUT',
+    error: result.error?.message ?? null,
+    durationMs: Date.now() - started,
+    stdout: result.stdout ?? '',
+  }
+}
+
+export function runReplay(task, { cwd, runs }) {
+  const base = path.resolve(cwd)
+  const taskCwd = path.resolve(base, task.cwd ?? '.')
+  const baselineCwd = path.resolve(base, task.baseline.cwd ?? task.cwd ?? '.')
+  const candidateCwd = path.resolve(base, task.candidate?.cwd ?? task.baseline.cwd ?? task.cwd ?? '.')
+  const timeoutMs = task.timeout_ms ?? 600000
+  const totalRuns = runs ?? task.runs ?? 3
+  const baselineCmd = task.baseline.cmd
+  const candidateCmd = task.candidate?.cmd ?? baselineCmd
+
+  const runOne = (cmd, runCwd) => {
+    const command = runCommand(cmd, { cwd: runCwd, timeoutMs })
+    return { ...command, ...scoreOf(task, command) }
+  }
+
+  const baselineResults = []
+  const candidateResults = []
+  for (let i = 0; i < totalRuns; i += 1) baselineResults.push(runOne(baselineCmd, baselineCwd))
+  for (let i = 0; i < totalRuns; i += 1) candidateResults.push(runOne(candidateCmd, candidateCwd))
+
+  const baselineStats = stats(baselineResults.map((entry) => entry.score))
+  const candidateStats = stats(candidateResults.map((entry) => entry.score))
+  const sigma = baselineStats.sigma
+  const delta = candidateStats.mean - baselineStats.mean
+  const verdict = verdictOf(delta, sigma)
+
+  return {
+    runs: totalRuns,
+    score: task.score.type,
+    target: task.target,
+    cwd: taskCwd,
+    baseline: {
+      cmd: baselineCmd,
+      cwd: baselineCwd,
+      ...baselineStats,
+      results: baselineResults.map(({ exit, signal, timedOut, durationMs, score, parseError, error }) => ({
+        exit,
+        signal,
+        timedOut,
+        durationMs,
+        score,
+        parseError,
+        error,
+      })),
+    },
+    candidate: {
+      cmd: candidateCmd,
+      cwd: candidateCwd,
+      ...candidateStats,
+      results: candidateResults.map(({ exit, signal, timedOut, durationMs, score, parseError, error }) => ({
+        exit,
+        signal,
+        timedOut,
+        durationMs,
+        score,
+        parseError,
+        error,
+      })),
+    },
+    sigma,
+    delta,
+    verdict,
+  }
+}

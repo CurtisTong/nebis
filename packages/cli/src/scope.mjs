@@ -1,9 +1,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
- * Scope model — three tiers, same precedence as Claude Code settings:
+ * Scope model: three tiers, same precedence as Claude Code settings:
  *   project  >  user  >  builtin
  *
  * A "scope" is one state root. Every write names exactly one scope; the kernel
@@ -14,21 +15,72 @@ import path from 'node:path'
 export const SCOPES = ['project', 'user', 'builtin']
 
 export function builtinRoot() {
-  return path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'builtin')
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'builtin')
 }
 
 export function userRoot(home = os.homedir()) {
   return path.join(home, '.nebis')
 }
 
-export function projectRoot(cwd = process.cwd()) {
-  return path.join(cwd, '.nebis')
+/** macOS aliases (/var -> /private/var) must not create a second path identity. */
+function realPath(p) {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+function isInside(parent, child) {
+  const relative = path.relative(parent, child)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+/**
+ * The project root for a directory.
+ *
+ * A repo is not "the directory you happen to be in". Hooks run with whatever
+ * cwd the tool chose, and people run commands from subdirectories. Discovery
+ * walks up to the nearest `.nebis` store or `.git` root, but never above the
+ * user's home: `~/.nebis` is the user scope, not a project store.
+ */
+export function discoverProjectRoot(cwd = process.cwd(), { home = os.homedir() } = {}) {
+  const start = realPath(cwd)
+  const homeDir = realPath(home)
+  const underHome = isInside(homeDir, start)
+  const stopAt = underHome ? homeDir : path.parse(start).root
+  let dir = start
+
+  for (;;) {
+    // Never treat the user store (~/.nebis) as a project marker.
+    if (dir !== homeDir) {
+      try {
+        if (fs.statSync(path.join(dir, '.nebis')).isDirectory()) return dir
+      } catch {
+        /* no store here */
+      }
+      try {
+        if (fs.existsSync(path.join(dir, '.git'))) return dir
+      } catch {
+        /* no git root here */
+      }
+    }
+    if (dir === stopAt) break
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return start
+}
+
+export function projectRoot(cwd = process.cwd(), home = os.homedir()) {
+  return path.join(discoverProjectRoot(cwd, { home }), '.nebis')
 }
 
 export function scopeRoot(scope, { cwd = process.cwd(), home = os.homedir() } = {}) {
   switch (scope) {
     case 'project':
-      return projectRoot(cwd)
+      return projectRoot(cwd, home)
     case 'user':
       return userRoot(home)
     case 'builtin':
@@ -45,13 +97,14 @@ export function resolutionOrder(opts = {}) {
 
 /**
  * Merge defaults across scopes: builtin < user < project.
- * Plain shallow merge — nested config objects are expected to be flat.
+ * Plain shallow merge: nested config objects are expected to be flat.
  */
 export function resolveConfig({ cwd = process.cwd(), home = os.homedir() } = {}) {
   const merged = {}
   const sources = []
   for (const { scope, root } of resolutionOrder({ cwd, home }).reverse()) {
-    const file = path.join(root, 'config.json')
+    // builtin ships defaults.json, not a per-project config.
+    const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
     if (!fs.existsSync(file)) continue
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -70,16 +123,18 @@ export function resolveConfig({ cwd = process.cwd(), home = os.homedir() } = {})
  * Where a new artifact should be written when the caller does not say.
  *
  * Default is project: it is reviewable, travels with the repo, and is the
- * smaller blast radius. Promotion to user scope is not a judgement call —
- * it is triggered mechanically by cross-project recurrence (see shouldPromote).
+ * smaller blast radius.
  */
-export function defaultWriteScope({ cwd = process.cwd() } = {}) {
-  return fs.existsSync(projectRoot(cwd)) ? 'project' : 'user'
+export function defaultWriteScope({ cwd = process.cwd(), home = os.homedir() } = {}) {
+  const root = discoverProjectRoot(cwd, { home })
+  if (root === realPath(home)) return 'user'
+  return fs.existsSync(projectRoot(cwd, home)) ? 'project' : 'user'
 }
 
 /**
  * Promotion rule: the same claim observed in >= 2 distinct projects is no
- * longer project-specific. This is the only automatic project -> user hop.
+ * longer project-specific. No command calls this yet; promotion is listed as a
+ * known limitation in the README.
  */
 export function shouldPromote(entries, minProjects = 2) {
   const projects = new Set(entries.map((e) => e.project).filter(Boolean))

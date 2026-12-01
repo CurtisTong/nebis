@@ -1,4 +1,4 @@
-# Risk rules — mechanical, non-negotiable
+# Risk rules: mechanical, non-negotiable
 
 These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 `config.json`, `builtin/defaults.json` or a `cordis.patch.yml` is rejected with
@@ -8,13 +8,21 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 
 | Change | Risk | Handling |
 |---|---|---|
-| Add a memory entry | **low** | auto-merge allowed, T+7 rollback |
+| Add a memory entry | **low** | accepted without `--force`; reversible by `proposal rollback` |
 | Amend an existing memory entry | **high** | human review |
-| Add a skill | **low** | auto-merge allowed if the replay gate passes |
+| Add a skill | **low** | accepted without `--force` if the replay gate passes |
 | Change an existing skill's body | **high** | human review |
 | Retire or delete a skill | **high** | human review |
 | Any preset, prompt, tool or model-routing change | **high** | human review, and only with replay readings |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
+| An `add` whose target already exists | **high** | stored as an amend; human review |
+| An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
+| Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
+
+Thresholds are resolved from `builtin/defaults.json`, then user, then project
+config: `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
+`MAX_PROPOSALS_PER_BATCH`, `MAX_SKILLS`.
+| Edit `nebis-memory` (generated from merged memory) | **forbidden** | rejected by the validator; change memory entries instead |
 
 ## Escalation to high (any one is enough)
 
@@ -27,13 +35,34 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 
 ## Adoption gate
 
-Accept only when `candidate - baseline > SIGMA_MULTIPLIER (2.0) × σ`, where σ is
-the noise floor measured by running the same replay case three times.
+A skill proposal must cite a **kernel-written** replay run: `replay.runId` from
+`nebis replay run <task>`. The kernel ignores `baseline`, `candidate` and `sigma`
+typed into the proposal.
 
-A gain smaller than the noise floor is not a gain. It is the same run twice.
+Accept only when the run has:
 
-## Automatic rollback (within 7 days of a merge)
+- at least 3 executions per variant,
+- a measured baseline σ > 0,
+- `candidate.mean - baseline.mean > SIGMA_MULTIPLIER (2.0) × σ`,
+- a `target` equal to the proposal's target.
 
-- the merged memory or skill was never retrieved, or
-- a session that used it produced a new S1 failure at the point the proposal claimed to fix, or
-- a human marked it harmful during the weekly audit.
+A gain smaller than the noise floor is not a gain. It is the same run twice. A
+task whose baseline σ is 0 is a `tie`: a deterministic task cannot prove a
+change either way.
+
+Protected paths are matched on the proposal's target path, not on arbitrary
+skill text: a skill that documents `config.json` is not editing it. Obvious
+instructions to ignore the gate (`semantic-rule-bypass`) are escalated to high,
+but that is a denylist heuristic, not proof; the reviewer still reads the body.
+
+`nebis replay run` executes the commands in the task card with the user's
+permissions. Review the card before running it.
+
+## Rollback audit (within 7 days of a merge)
+
+`nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
+with no recorded `nebis usage`, plus items a human marked harmful. Review the
+report, then run `nebis audit --rollback` for the stale set or
+`nebis proposal rollback <id>` for one item. There is no daemon and no
+auto-delete. Usage is explicit; the adapter/agent records it when it reads a
+skill or memory.

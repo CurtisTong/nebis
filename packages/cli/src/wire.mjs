@@ -6,35 +6,46 @@ import { resolveOnPath } from './util.mjs'
 /**
  * Wiring writes a hook entry into a tool's own configuration file.
  *
- * Four rules decide everything here:
- *
  *   1. Dry run is the default. `--write` is opt-in and always leaves a backup.
- *   2. Merging is additive and idempotent. An existing `nebis record` entry,
- *      however it was written, is left alone — we never rewrite a file we
- *      cannot prove we own.
- *   3. Unwiring removes exactly the entries carrying our marker, and cleans
- *      up the containers it emptied. That is what makes this reversible
- *      without a sidecar state file that could drift from the config.
- *   4. If the command we would write cannot be resolved on PATH, wiring
- *      refuses instead of installing a hook that will silently never fire.
+ *   2. Merging is additive and idempotent. An existing nebis entry is left
+ *      alone; the file is rewritten only where we own the entry.
+ *   3. Unwiring removes exactly the entries carrying our marker and cleans up
+ *      the containers it emptied, so no sidecar state file is needed.
+ *   4. If the command cannot be resolved on PATH, wiring refuses rather than
+ *      installing a hook that will never fire.
  *
- * Every tool nests its hook differently, so each adapter carries its own
- * merge and unwire function rather than sharing a generic one. A generic
- * merge would be shorter and wrong.
+ * Each tool nests its hooks differently, so every adapter carries its own
+ * merge and unwire function.
  */
 
-const MARK = 'nebis record'
+// Both spellings are ours: `hook` is the native-payload entry point, `record`
+// the normalized one used by plugins and older wiring. Uninstall and re-apply
+// must recognise either, or a second hook is appended and never removed.
+// A custom --command is often `node /abs/nebis.mjs record ...`; a plain
+// substring check missed it, so `--apply` appended a second hook and
+// `--uninstall` could not remove it.
+const MARK_RE = /(?:^|[\s"'=/\\])nebis(?:\.mjs|\.cmd|\.exe)?\\?"?\s+(?:record|hook)\b/
+const MARK = 'nebis record | nebis hook'
 
 function owns(entry) {
   try {
-    return JSON.stringify(entry).includes(MARK)
+    return MARK_RE.test(JSON.stringify(entry))
   } catch {
     return false
   }
 }
 
-export function hookCommand(adapterId, override) {
-  return override ?? `nebis record --tool ${adapterId} --stdin`
+function quoteCommand(value) {
+  return /[\s"']/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value
+}
+
+export function hookCommand(adapterId, override, resolved = null) {
+  // `hook` is the native-payload entry point: it reads the tool's own event and
+  // translates it into the kernel's record shape. Prefer the absolute path the
+  // installer found: a GUI-launched tool often has a different PATH.
+  if (override) return override
+  if (resolved) return `${quoteCommand(resolved)} hook --tool ${adapterId}`
+  return `nebis hook --tool ${adapterId}`
 }
 
 function clone(value) {
@@ -54,11 +65,15 @@ function mergeClaude(config, command) {
 }
 
 /** ZCode: config.json → hooks.enabled + hooks.events.<Event>[].hooks[]
- *  ZCode has no SessionEnd, so this wires Stop — which is why its tier is T0*. */
+ *  ZCode has no SessionEnd, so this wires Stop: which is why its tier is T0*.
+ *  Verified against ZCode 0.18.0 with a real `zcode -p` Stop payload. */
 function mergeZcode(config, command) {
   const cfg = clone(config)
   cfg.hooks ??= {}
-  cfg.hooks.enabled = true
+  // ZCode defaults hooks to disabled; set true only when the user has not
+  // explicitly turned the global switch off. An explicit false is a user
+  // decision and is surfaced by planWiring instead of being overwritten.
+  if (cfg.hooks.enabled !== false) cfg.hooks.enabled = true
   cfg.hooks.events ??= {}
   cfg.hooks.events.Stop ??= []
   if (cfg.hooks.events.Stop.some(owns)) return { cfg, changed: false }
@@ -79,7 +94,7 @@ function mergeCodex(config, command) {
 }
 
 /** Cursor: hooks.json → hooks.<event>[{ command }]. Event names are camelCase.
- *  NOTE: this shape is documented but unverified — no Cursor install was
+ *  NOTE: this shape is documented but unverified: no Cursor install was
  *  available to diff against. Remove the entry with --uninstall if wrong. */
 function mergeCursor(config, command) {
   const cfg = clone(config)
@@ -101,8 +116,8 @@ function unwireClaude(config) {
   if (!changed) return { cfg, changed: false }
   if (kept.length > 0) cfg.hooks.SessionEnd = kept
   else delete cfg.hooks.SessionEnd
-  // `hooks` itself is left even when empty: it may have been there before us,
-  // and unwiring must restore what was, not what we wish had been.
+  // `hooks` is left in place even when empty: it may predate nebis, and
+  // unwiring restores the file as it was.
   return { cfg, changed: true }
 }
 
@@ -114,7 +129,16 @@ function unwireZcode(config) {
   if (!changed) return { cfg, changed: false }
   if (kept.length > 0) cfg.hooks.events.Stop = kept
   else delete cfg.hooks.events.Stop
-  // hooks.enabled is left as-is: we may have set it, but a user may rely on it.
+  // If nebis was the only config-file hook source, restore a pristine wrapper
+  // instead of leaving hooks.enabled:true behind.
+  const remaining = Object.keys(cfg.hooks.events ?? {}).filter(
+    (event) => Array.isArray(cfg.hooks.events[event]) && cfg.hooks.events[event].length > 0,
+  )
+  if (remaining.length === 0) {
+    delete cfg.hooks.events
+    if (cfg.hooks.enabled === true) delete cfg.hooks.enabled
+    if (Object.keys(cfg.hooks).length === 0) delete cfg.hooks
+  }
   return { cfg, changed: true }
 }
 
@@ -135,7 +159,7 @@ function unwireCursor(config) {
 
 const STRATEGIES = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true },
-  codex: { merge: mergeCodex, unwire: unwireCodex, verified: true },
+  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false },
   cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false },
   zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true },
 }
@@ -184,24 +208,34 @@ export function planWiring(
     }
   }
 
-  const cmd = hookCommand(adapter.id, command)
+  // A hook whose command cannot be resolved never fires, so refuse before
+  // writing one. When it does resolve, write the absolute path.
+  const resolved = command ? null : resolveOnPath('nebis', env)
+  const cmd = hookCommand(adapter.id, command, resolved)
   const { cfg, changed } = strategy.merge(parsed, cmd)
 
-  // A hook whose command cannot be resolved never fires. Refusing here is the
-  // whole difference between "installed" and "working".
-  if (changed && verifyPath && !command) {
-    const resolved = resolveOnPath('nebis', env)
-    if (!resolved) {
-      return {
-        id: adapter.id,
-        label: adapter.label,
-        file,
-        action: 'error',
-        verified: strategy.verified,
-        reason:
-          '`nebis` is not on PATH, so this hook would never fire — install it globally ' +
-          '(`npm i -g @nebis/cli`) or pass --command with an explicit path',
-      }
+  if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
+    return {
+      id: adapter.id,
+      label: adapter.label,
+      file,
+      action: 'error',
+      verified: strategy.verified,
+      reason:
+        'ZCode hooks.enabled is false; enable hooks in ZCode Settings before wiring (nebis will not override a global opt-out)',
+    }
+  }
+
+  if (changed && verifyPath && !command && !resolved) {
+    return {
+      id: adapter.id,
+      label: adapter.label,
+      file,
+      action: 'error',
+      verified: strategy.verified,
+      reason:
+        '`nebis` is not on PATH, so this hook would never fire — install it globally ' +
+        '(`npm i -g @nebis/cli`) or pass --command with an explicit path',
     }
   }
 
@@ -270,7 +304,7 @@ export function formatPlan(plan) {
   const head = `${plan.label.padEnd(18)} ${plan.action.padEnd(10)} ${plan.file ?? '-'}`
   if (plan.action === 'unsupported' || plan.action === 'error') return `${head}\n                   ${plan.reason}`
   if (plan.action === 'unchanged') {
-    return `${head}\n                   ${plan.reason ?? `already wired (found "${MARK}"), nothing to do`}`
+    return `${head}\n                   ${plan.reason ?? `already wired (found ${MARK}), nothing to do`}`
   }
   const flag = plan.verified === false ? '  (unverified schema)' : ''
   return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}`

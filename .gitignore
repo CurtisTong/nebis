@@ -1,6 +1,10 @@
 # --- nebis: project-scope state that must NOT be committed ---
 
 # machine-local proposal queue and counters
+.nebis/.lock
+.nebis/usage.jsonl
+.nebis/batch.json
+.nebis/batches/
 .nebis/proposals/
 .nebis/queue/
 .nebis/counter.json

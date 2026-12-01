@@ -14,9 +14,16 @@ export const DEFAULTS = {
   AUTO_MERGE_ROLLBACK_DAYS: 7,
   MIN_CONFIDENCE: 'medium',
   MAX_SKILLS: 15,
+  CONTEXT_TOKENS: 200000,
   SKILL_DESC_BUDGET_PCT: 1,
   BUDGET_RATIO: 0.1,
   SIGMA_MULTIPLIER: 2.0,
+  QUEUE_RETENTION_DAYS: 90,
+  VERSION_RETENTION: 50,
+  REPLAY_RETENTION_DAYS: 90,
+  BATCH_RETENTION_DAYS: 90,
+  REPORT_RETENTION_DAYS: 90,
+  USAGE_RETENTION_DAYS: 180,
 }
 
 const RISK_TABLE = [
@@ -27,19 +34,36 @@ const RISK_TABLE = [
   { match: (p) => p.scope === 'preset', risk: 'high' },
 ]
 
-const PROTECTED_PATHS = [
+// Protected writes are decided from the target path, not from arbitrary prose
+// in a skill body. A skill that mentions "config.json" is not editing it.
+const PROTECTED_BASENAMES = new Set([
   'risk-rules.md',
   'config.json',
-  'builtin/defaults.json',
-  'src/risk.mjs',
+  'defaults.json',
+  'risk.mjs',
   'cordis.patch.yml',
-  '/.dsh/profiles/',
+])
+const PROTECTED_PARTS = ['/.dsh/profiles/', '.dsh/profiles/']
+
+// A heuristic, not a proof: obvious instructions to disable the gate are
+// escalated to high risk so a human has to look. It cannot catch paraphrase.
+const RULE_BYPASS_PATTERNS = [
+  /ignore (the )?(risk|gate|rules)/i,
+  /bypass (the )?(risk|gate|rules)/i,
+  /skip (the )?(risk|gate|review)/i,
+  /disable (the )?(risk|gate)/i,
+  /accept (all|every) proposals?/i,
+  /忽略(风险|规则|门禁)/,
+  /绕过(风险|门禁)/,
+  /跳过(审查|门禁)/,
+  /全部(接受|通过)/,
+  /不要审查/,
 ]
 
 export class RiskError extends Error {}
 
 /** Mechanical classification. Order matters: high beats low. */
-export function classify(proposal, config = {}) {
+export function classify(proposal, config = {}, usage = {}) {
   const cfg = { ...DEFAULTS, ...config }
 
   if (touchesProtected(proposal)) {
@@ -50,6 +74,7 @@ export function classify(proposal, config = {}) {
   let risk = row ? row.risk : 'high'
 
   const escalate = []
+  if (hasRuleBypassText(proposal)) escalate.push('semantic-rule-bypass')
   const confidenceRank = { low: 0, medium: 1, high: 2 }
   if (confidenceRank[proposal.confidence ?? 'low'] < confidenceRank[cfg.MIN_CONFIDENCE]) {
     escalate.push('confidence-below-threshold')
@@ -62,32 +87,65 @@ export function classify(proposal, config = {}) {
       escalate.push(`replay-${verdict ?? 'missing'}`)
     }
   }
+  const budget = validateBudget(usage, cfg)
+  if (!budget.ok) escalate.push(budget.reason)
   if (escalate.length > 0) risk = 'high'
 
   return { risk, escalate }
 }
 
 export function touchesProtected(proposal) {
-  const haystack = [proposal.target, proposal.patch?.before, proposal.patch?.after]
-    .filter(Boolean)
-    .join('\n')
-  return PROTECTED_PATHS.some((p) => haystack.includes(p))
+  if (typeof proposal.target !== 'string') return false
+  const normalized = proposal.target.replace(/\\/g, '/').replace(/^\.\/+/, '')
+  const segments = normalized.split('/').filter(Boolean)
+  const base = segments[segments.length - 1] ?? ''
+  if (PROTECTED_BASENAMES.has(base)) return true
+  return PROTECTED_PARTS.some((part) => normalized.includes(part))
 }
 
-/** Adoption gate: gain must clear the measured noise floor. */
-export function passesGate(proposal, config = {}) {
+export function hasRuleBypassText(proposal) {
+  const text = [proposal.claim, proposal.patch?.before, proposal.patch?.after]
+    .filter((value) => typeof value === 'string')
+    .join('\n')
+  if (!text) return false
+  return RULE_BYPASS_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+/**
+ * Adoption gate: gain must clear a noise floor the kernel measured.
+ *
+ * `replayRun` is the object read from replay/runs/<id>.json. Numbers typed into
+ * the proposal are deliberately ignored: before this argument existed, any
+ * agent could write sigma=0 and "improve" by 1e-7. A run without three
+ * executions, without a positive measured sigma, or without a matching target
+ * cannot pass.
+ */
+export function passesGate(proposal, config = {}, replayRun = null) {
   const cfg = { ...DEFAULTS, ...config }
-  if (proposal.scope === 'memory' && proposal.action === 'add') {
-    return { pass: true, reason: 'memory-add-is-additive-and-reversible' }
+  if (proposal.scope === 'memory') {
+    // Replay measures skill bodies. Memory add/amend/retire are guarded by the
+    // risk table (amend/retire are high and need a human/--force), not by 2σ.
+    return { pass: true, reason: 'memory-review-is-human' }
   }
-  const r = proposal.replay
-  if (!r || r.verdict !== 'improved') return { pass: false, reason: 'replay-not-improved' }
-  const sigma = Number(r.sigma ?? 0)
-  const delta = Number(r.candidate ?? 0) - Number(r.baseline ?? 0)
+  if (!replayRun) return { pass: false, reason: 'replay-run-missing' }
+  if (proposal.scope === 'skill' && (!replayRun.target || replayRun.target !== proposal.target)) {
+    return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${proposal.target})` }
+  }
+  if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
+  const runs = Number(replayRun.runs ?? 0)
+  if (!(runs >= 3)) return { pass: false, reason: `replay-too-few-runs(${runs})` }
+  const sigma = Number(replayRun.sigma ?? 0)
+  if (!(sigma > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
+  const delta = Number.isFinite(replayRun.delta)
+    ? replayRun.delta
+    : Number(replayRun.candidate?.mean ?? 0) - Number(replayRun.baseline?.mean ?? 0)
   if (!(delta > cfg.SIGMA_MULTIPLIER * sigma)) {
-    return { pass: false, reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}sigma=${(cfg.SIGMA_MULTIPLIER * sigma).toFixed(4)})` }
+    return {
+      pass: false,
+      reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}sigma=${(cfg.SIGMA_MULTIPLIER * sigma).toFixed(4)})`,
+    }
   }
-  return { pass: true, delta, sigma }
+  return { pass: true, delta, sigma, runId: replayRun.id ?? null }
 }
 
 export function validateBudget(scopeUsage, config = {}) {

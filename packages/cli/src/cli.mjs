@@ -2,61 +2,127 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
 
 import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
-import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
-import { RiskError, classify, passesGate, validateBudget } from './risk.mjs'
-import { defaultWriteScope, resolveConfig, resolutionOrder } from './scope.mjs'
+import { translateHook } from './hook.mjs'
+import { ReplayError, runReplay, validateReplayTask } from './replay.mjs'
+import { applyGc, planGc } from './gc.mjs'
 import {
+  MEMORY_SKILL,
+  applyExport,
+  formatExportPlan,
+  generateMemorySkill,
+  memorySkillText,
+  planExport,
+  selectTargets,
+  targetRoot,
+} from './export.mjs'
+import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
+import { RiskError, classify, passesGate, touchesProtected } from './risk.mjs'
+import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
+import {
+  ValidationError,
+  assertProposalId,
+  assertProposalShape,
+  assertProposalSkillName,
+} from './validate.mjs'
+import {
+  acquireStoreLock,
+  amendMemory,
   appendMemory,
+  appendUsage,
   appendQueue,
   bumpCounter,
+  closeBatch,
   initScope,
   layout,
   listProposals,
   listSkills,
   moveProposal,
+  findSkillWrite,
+  memoryHash,
+  readBatch,
   readCounter,
   readMemory,
   readQueue,
+  readSkill,
+  readQueueSince,
+  readReplayRun,
+  readReplayTask,
+  readUsage,
+  listReplayRuns,
+  listReplayTasks,
   resetCounter,
+  restoreSkill,
+  retireMemory,
+  rollbackMemoryProposal,
   skillVersions,
+  removeSkill,
+  writeBatch,
+  withStoreLock,
   writeProposal,
+  writeReplayRun,
   writeSkill,
 } from './store.mjs'
-import { exists, readJson, today, writeJson } from './util.mjs'
+import { exists, nowIso, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
-const KERNEL_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
+const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
 const VERSION = KERNEL_PKG.version ?? '0.0.0'
 
-const HELP = `nebis ${VERSION} — a self-iterating loop for AI coding agents
+const HELP = `nebis ${VERSION}: a self-iterating loop for AI coding agents
 
 Usage: nebis <command> [options]
 
   init                    create the store for a scope (default: project)
+  hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
+  reflect                 show the durable reflection batch (creates one if due)
+  reflect --done          mark the open batch consumed
+  reflect --cancel        discard the open batch
+  replay                  list replay tasks and recorded runs
+  replay run <task>       execute baseline/candidate runs and record a run
+  replay show <run>       show a recorded run
   status                  show resolved scopes, config and counter
   doctor                  check every adapter's real activation state
   adapters                list adapters and their capability tier
   adapters --apply        show what hook wiring would change (dry run)
   adapters --apply --write  write the hook entries (leaves a .bak backup)
   adapters --uninstall    remove the hook entries again
-  proposal list           list pending proposals
+  export                  show what skill export would change (dry run)
+  export --write          symlink store skills into tool dirs + generate nebis-memory
+  export --uninstall      remove the exported symlinks again
+  gc                      plan history retention (dry run)
+  gc --write              remove old queue/versions/replay/batches/reports
+  schedule                print the external daily/weekly scheduler plan
+  usage [skill|memory|proposal] <name>  record that a merged item was read
+  audit                   report merged items older than the T+7 window without usage
+  promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
+  proposal list           pending, merged, rejected and rolled-back proposals
+  proposal show <id>      show one proposal for review
   proposal accept <id>    apply a pending proposal (low risk only, gate enforced)
   proposal reject <id>    reject with a reason
   proposal rollback <id>  roll back an applied proposal
   skills                  list skills across scopes
   versions <skill>        list stored versions of a skill
+  versions <skill> --restore <hash>  restore a stored version
 
 Options:
   --scope <project|user>  which state root to act on
   --apply                 with adapters: plan hook wiring
   --write                 with --apply: actually write (default is dry run)
   --uninstall             remove the nebis hook entries instead of adding them
-  --command <cmd>         override the hook command (default: nebis record ...)
+  --command <cmd>         override the hook command (default: nebis hook --tool ...)
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
+  --all                   with export: every known skill target, not just detected ones
+  --runs <n>              with replay run: executions per variant (3..10, default 3)
+  --restore <hash>        with versions: restore a 12-char version hash
+  --projects <a,b>        with promote: comma-separated project roots
+  --session <id>          with usage: session id to attach
+  --done                  with reflect: close the open batch as consumed
+  --cancel                with reflect: discard the open batch
   --json                  machine-readable output
   -h, --help
   -v, --version
@@ -67,9 +133,27 @@ function die(message, code = 1) {
   process.exit(code)
 }
 
+function loadConfig(cwd) {
+  const { __sources, ...config } = resolveConfig({ cwd })
+  return config
+}
+
 function out(value, asJson, raw) {
   if (asJson) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
   else process.stdout.write((raw ?? JSON.stringify(value, null, 2)) + '\n')
+}
+
+/** A compact view of the open batch for status/doctor. Full records stay in batch.json. */
+function summarizeBatch(batch) {
+  if (!batch) return null
+  return {
+    id: batch.id ?? null,
+    created: batch.created ?? null,
+    reason: batch.reason ?? null,
+    records: Array.isArray(batch.records) ? batch.records.length : 0,
+    attempts: batch.attempts ?? 0,
+    lastAttempt: batch.lastAttempt ?? null,
+  }
 }
 
 async function readStdin() {
@@ -81,23 +165,20 @@ async function readStdin() {
 
 /** A hook whose command is not on PATH fails silently — the exact failure
  *  mode this tool exists to make visible. */
-function resolveOnPath(name) {
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
-    if (!dir) continue
-    const candidate = path.join(dir, name)
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      return candidate
-    } catch {
-      /* keep looking */
-    }
+function assertProjectDirectory(scope, cwd) {
+  if (scope !== 'project') return
+  const home = os.homedir()
+  // Compare discovered roots, so /var vs /private/var (or a symlinked home)
+  // cannot smuggle the user store in as a project.
+  if (discoverProjectRoot(cwd, { home }) === discoverProjectRoot(home, { home })) {
+    die('refusing project scope in the home directory (it is the user scope); run from a project directory or use --scope user', 2)
   }
-  return null
 }
 
 function resolvedScope(flags, cwd) {
   if (flags.scope) {
     if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`)
+    assertProjectDirectory(flags.scope, cwd)
     return flags.scope
   }
   return defaultWriteScope({ cwd })
@@ -110,8 +191,77 @@ function cmdInit(flags, cwd) {
   // the write heuristic (which would look for an already-initialised root).
   const scope = flags.scope ?? 'project'
   if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
+  assertProjectDirectory(scope, cwd)
   const { created, root } = initScope(scope, { cwd })
   out({ scope, root, created }, flags.json, `${created ? 'created' : 'exists'}  ${scope}  ${root}`)
+}
+
+function newBatchId() {
+  return `b-${Date.now().toString(36)}`
+}
+
+/**
+ * Shared by `record` (normalized input) and `hook` (native input). It is the
+ * only place the counter and the durable reflection batch are advanced, so the
+ * two entry points cannot drift.
+ */
+function ingestRecord(scope, record, cwd) {
+  return withStoreLock(scope, () => {
+  appendQueue(scope, record, { cwd })
+  const before = readCounter(scope, { cwd })
+  const counter = bumpCounter(scope, { cwd })
+
+  // The window is a time range across day files, not today's filename, so a
+  // failure at 23:50 is not lost when the date rolls over.
+  const sinceMs = new Date(before.since ?? 0).getTime()
+  const since = Number.isFinite(sinceMs) ? sinceMs : 0
+  const windowRecords = readQueueSince(scope, since, { cwd })
+  const hasLearnableInWindow = windowRecords.some(isLearnable)
+  const config = loadConfig(cwd)
+  const configuredN = Number(config.N_TASKS)
+  const n = Number.isInteger(configuredN) && configuredN > 0 ? configuredN : 5
+  const openBatch = readBatch(scope, { cwd })
+
+  let decision
+  let batchId = openBatch?.id ?? null
+  if (openBatch) {
+    // Do not open a second batch while one is waiting for a fresh session.
+    decision = { reflect: false, reason: `batch-open(${openBatch.id})`, counter: counter.n }
+  } else {
+    decision = decideTrigger(record, before, { n, hasLearnableInWindow })
+    if (decision.reflect) {
+      // Write the batch before resetting the counter: a crash leaves either
+      // "batch + old counter" (retryable) or the batch; never a lost window.
+      const batch = writeBatch(
+        scope,
+        {
+          id: newBatchId(),
+          created: nowIso(),
+          reason: decision.reason,
+          since: before.since ?? null,
+          records: windowRecords,
+          attempts: 0,
+        },
+        { cwd },
+      )
+      resetCounter(scope, { cwd })
+      batchId = batch.id
+    } else if (decision.reset) {
+      resetCounter(scope, { cwd })
+    }
+  }
+
+  return {
+    queued: true,
+    scope,
+    summary: summarize(record),
+    reflect: decision.reflect,
+    reason: decision.reason,
+    counter: decision.counter,
+    batch: batchId,
+    reflectionDue: Boolean(openBatch) || decision.reflect,
+  }
+  }, { cwd })
 }
 
 async function cmdRecord(flags, cwd) {
@@ -137,30 +287,53 @@ async function cmdRecord(flags, cwd) {
     if (err instanceof RecordError) die(err.message, 2)
     throw err
   }
-  record.project = record.project ?? path.basename(cwd)
+  record.project = record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
 
-  appendQueue(scope, record, { cwd })
-  const before = readCounter(scope, { cwd })
-  const counter = bumpCounter(scope, { cwd })
+  const result = ingestRecord(scope, record, cwd)
+  const suffix = result.batch ? `  batch=${result.batch}` : ''
+  out(result, flags.json, `queued  ${result.summary}  ->  reflect=${result.reflect} (${result.reason})${suffix}`)
+}
 
-  const since = new Date(before.since ?? 0).getTime()
-  const windowRecords = readQueue(scope, today(), { cwd }).filter(
-    (r) => new Date(r.ts).getTime() >= since,
-  )
-  const hasLearnableInWindow = windowRecords.some(isLearnable)
+async function cmdHook(flags, cwd) {
+  if (!flags.tool) die('hook expects --tool <id>', 2)
+  const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
+  const tool = adapter?.id ?? flags.tool
+  const scope = resolvedScope(flags, cwd)
 
-  const decision = decideTrigger(record, before, { hasLearnableInWindow })
-
-  const result = {
-    queued: true,
-    scope,
-    summary: summarize(record),
-    reflect: decision.reflect,
-    reason: decision.reason,
-    counter: decision.counter,
+  const text = await readStdin()
+  if (!text) {
+    if (flags.json) out({ queued: false, reason: 'empty-payload' }, true)
+    return
   }
-  if (decision.reflect || decision.reset) resetCounter(scope, { cwd })
-  out(result, flags.json, `queued  ${result.summary}  ->  reflect=${result.reflect} (${result.reason})`)
+
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    die('hook payload is not valid JSON', 2)
+  }
+
+  let translated
+  try {
+    translated = translateHook(raw, { tool, cwd })
+  } catch (err) {
+    die(`hook translation failed: ${err.message}`, 2)
+  }
+
+  let record
+  try {
+    record = normalize(translated, { tool, cwd })
+  } catch (err) {
+    if (err instanceof RecordError) die(err.message, 2)
+    throw err
+  }
+  record.project = record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
+
+  const result = ingestRecord(scope, record, cwd)
+  // Hooks run inside another tool's lifecycle. Stay quiet by default; stdout
+  // from a SessionEnd hook is noise, and a non-zero exit is a warning the user
+  // cannot act on. `--json` exists for tests and manual debugging.
+  if (flags.json) out(result, true)
 }
 
 function cmdStatus(flags, cwd) {
@@ -172,7 +345,25 @@ function cmdStatus(flags, cwd) {
     skills: listSkills(scope, { cwd }).length,
     memory: readMemory(scope, { cwd }).length,
   }))
-  const payload = { version: VERSION, scopes, counter: readCounter('project', { cwd }), config }
+  // The counter lives per scope; reading project unconditionally showed 0 for a
+  // user-scope install.
+  const activeScope = resolvedScope(flags, cwd)
+  const counter = readCounter(activeScope, { cwd })
+  const counters = {
+    project: readCounter('project', { cwd }),
+    user: readCounter('user', { cwd }),
+  }
+  const batch = readBatch(activeScope, { cwd })
+  const payload = {
+    version: VERSION,
+    scopes,
+    activeScope,
+    counter,
+    counters,
+    reflectionDue: Boolean(batch),
+    batch: summarizeBatch(batch),
+    config,
+  }
   out(
     payload,
     flags.json,
@@ -183,19 +374,52 @@ function cmdStatus(flags, cwd) {
         (s) => `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}`,
       ),
       '',
-      `counter: ${payload.counter.n} task(s) since last reflection`,
+      `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,
+      batch
+        ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
+        : 'reflection: none due',
     ].join('\n'),
   )
 }
 
+function skillDescriptionUsage(scope, cwd, config) {
+  let chars = 0
+  for (const current of ['project', 'user', 'builtin']) {
+    for (const name of listSkills(current, { cwd })) {
+      const text = readSkill(current, name, { cwd }) ?? ''
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+      const match = /^description:\s*(.*)$/m.exec(front?.[1] ?? '')
+      chars += (match?.[1] ?? '').trim().length
+    }
+  }
+  const contextTokens = Number(config.CONTEXT_TOKENS) > 0 ? Number(config.CONTEXT_TOKENS) : 200000
+  return {
+    skills: listSkills(scope, { cwd }).length,
+    descChars: chars,
+    descPct: (chars / 4 / contextTokens) * 100,
+    contextTokens,
+  }
+}
+
 function cmdDoctor(flags, cwd) {
+  const config = loadConfig(cwd)
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
   const queueByTool = {}
-  for (const dir of [layout('project', { cwd }).queue, layout('user', { cwd }).queue]) {
+  const lastSeenByTool = {}
+  // Each queue directory belongs to the scope it sits in. Reading the project
+  // queue for both directories counted project records twice and user records
+  // never: the exact wrong answer from the one command people use to find out
+  // whether the loop is running.
+  for (const scope of ['project', 'user']) {
+    const dir = layout(scope, { cwd }).queue
     if (!exists(dir)) continue
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
-      for (const rec of readQueue('project', file.replace(/\.jsonl$/, ''), { cwd })) {
+      const date = file.replace(/\.jsonl$/, '')
+      for (const rec of readQueue(scope, date, { cwd })) {
         queueByTool[rec.tool] = (queueByTool[rec.tool] ?? 0) + 1
+        if (rec.ts && (!lastSeenByTool[rec.tool] || rec.ts > lastSeenByTool[rec.tool])) {
+          lastSeenByTool[rec.tool] = rec.ts
+        }
       }
     }
   }
@@ -203,9 +427,29 @@ function cmdDoctor(flags, cwd) {
   const rows = reports.map((r) => ({
     ...r,
     recorded: queueByTool[r.id] ?? 0,
+    lastSeen: lastSeenByTool[r.id] ?? null,
     verdict: r.status === 'configured' ? (queueByTool[r.id] ? 'live' : 'configured-never-triggered') : r.status,
   }))
 
+  const activeScope = defaultWriteScope({ cwd })
+  const budgetUsage = skillDescriptionUsage(activeScope, cwd, config)
+  const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) =>
+    readMemory(scope, { cwd }).filter((entry) => entry && entry.status === 'merged'),
+  )
+  const memoryTokens = Math.ceil(memorySkillText(memoryEntries, today(), activeScope).length / 4)
+  const memoryRatio = memoryTokens / budgetUsage.contextTokens
+  const descBudgetPct = Number(config.SKILL_DESC_BUDGET_PCT) > 0 ? Number(config.SKILL_DESC_BUDGET_PCT) : 1
+  const memoryBudgetRatio = Number(config.BUDGET_RATIO) > 0 ? Number(config.BUDGET_RATIO) : 0.1
+  const budget = {
+    ...budgetUsage,
+    descBudgetPct,
+    descOver: budgetUsage.descPct > descBudgetPct,
+    memoryTokens,
+    memoryRatio,
+    memoryBudgetRatio,
+    memoryOver: memoryRatio > memoryBudgetRatio,
+  }
+  const batch = readBatch(activeScope, { cwd })
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
@@ -219,8 +463,15 @@ function cmdDoctor(flags, cwd) {
     'adapter            tier  source    pkg version  status',
     ...rows.map(
       (r) =>
-        `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${r.verdict}`,
+        `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
     ),
+    '',
+    `description budget: ${budget.descPct.toFixed(2)}% / ${budget.descBudgetPct}% (${budget.descChars} chars)${budget.descOver ? '  OVER' : ''}`,
+    `memory skill budget: ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(0)}% (${budget.memoryTokens} tokens)${budget.memoryOver ? '  OVER' : ''}`,
+    '',
+    batch
+      ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
+      : 'reflection: none due',
     '',
     ...(pluginMissing.length > 0
       ? [
@@ -252,8 +503,15 @@ function cmdDoctor(flags, cwd) {
         pathWarning: kernelOnPath ? null : 'nebis is not on PATH — hooks will fail silently',
       },
       adapters: rows,
+      budget,
       queueByTool,
-      defects: { pluginNotInstalled: pluginMissing.map((r) => r.id), configuredNeverTriggered: neverTriggered.map((r) => r.id) },
+      reflectionDue: Boolean(batch),
+      batch: summarizeBatch(batch),
+      defects: {
+        pluginNotInstalled: pluginMissing.map((r) => r.id),
+        configuredNeverTriggered: neverTriggered.map((r) => r.id),
+        reflectionDue: Boolean(batch),
+      },
     },
     flags.json,
     asText,
@@ -274,12 +532,16 @@ function cmdAdapters(flags, cwd) {
     // committed and forced on the rest of the team.
     const scope = flags.scope ?? 'user'
     if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
+    if (scope === 'project') assertProjectDirectory(scope, cwd)
     const home = os.homedir()
+    // A project hook belongs at the repo root, not the subdirectory a shell
+    // happened to start in.
+    const planCwd = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
 
     const plans = selected.map((a) =>
       flags.uninstall
-        ? planUnwiring(a, { cwd, home, scope })
-        : planWiring(a, { cwd, home, scope, command: flags.command }),
+        ? planUnwiring(a, { cwd: planCwd, home, scope })
+        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command }),
     )
     const results = plans.map((plan) => applyPlan(plan, { write: flags.write }))
 
@@ -352,35 +614,89 @@ function cmdAdapters(flags, cwd) {
 
 function cmdProposal(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
+  const config = loadConfig(cwd)
   const action = args[0] ?? 'list'
   const id = args[1]
 
   if (action === 'list') {
     const pending = listProposals(scope, 'pending', { cwd })
     const merged = listProposals(scope, 'merged', { cwd })
+    const rejected = listProposals(scope, 'rejected', { cwd })
+    const rolledBack = listProposals(scope, 'rolled_back', { cwd })
     out(
-      { pending, merged },
+      { pending, merged, rejected, rolledBack },
       flags.json,
       [
         `pending (${pending.length})`,
-        ...pending.map((p) => `  ${p.id}  ${p.risk.padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}`),
+        ...pending.map(
+          (p) =>
+            `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}`,
+        ),
         '',
         `merged (${merged.length})`,
         ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        '',
+        `rejected (${rejected.length})`,
+        ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
+        '',
+        `rolled back (${rolledBack.length})`,
+        ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
       ].join('\n'),
     )
     return
   }
 
   if (!id) die(`proposal ${action} requires an id`)
+  try {
+    assertProposalId(id)
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
 
+  if (action === 'show') {
+    const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
+    const found = buckets
+      .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ ...proposal, bucket })))
+      .find((proposal) => proposal.id === id)
+    if (!found) die(`no proposal ${id}`, 2)
+    out(
+      { bucket: found.bucket, proposal: found },
+      flags.json,
+      [
+        `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
+        `claim: ${found.claim ?? ''}`,
+        `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
+        `evidence: ${(found.evidence ?? []).map((entry) => `${entry.session}:${entry.step}:${entry.signal}`).join(', ')}`,
+        `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
+        found.patch?.after ? `\n--- patch.after ---\n${found.patch.after}` : '',
+      ].join('\n'),
+    )
+    return
+  }
+
+  const release = acquireStoreLock(scope, { cwd })
+  try {
   if (action === 'accept') {
     const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
     if (!proposal) die(`no pending proposal ${id}`)
+    if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
+
+    try {
+      assertProposalShape(proposal)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+        die(`${id} rejected: ${err.message}`, 3)
+      }
+      throw err
+    }
+
+    const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
 
     let risk
     try {
-      risk = classify(proposal)
+      risk = classify(proposal, config)
     } catch (err) {
       if (err instanceof RiskError) {
         moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
@@ -388,23 +704,108 @@ function cmdProposal(flags, args, cwd) {
       }
       throw err
     }
+    let currentSkill = null
+    if (proposal.scope === 'skill') {
+      try {
+        assertProposalSkillName(proposal.target)
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          die(`${id} rejected: ${err.message}`, 3)
+        }
+        throw err
+      }
+      currentSkill = readSkill(scope, proposal.target, { cwd })
+      const reject = (reason) => {
+        moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
+        die(`${id} rejected: ${reason}`, 3)
+      }
+      if (proposal.action === 'add' && currentSkill) {
+        reject('add-over-existing: the target now exists; re-propose it as amend')
+      }
+      if (proposal.action === 'amend' && !currentSkill) {
+        reject(`amend target does not exist: ${proposal.target}`)
+      }
+      if ((proposal.baseHash === null || proposal.baseHash === undefined) && currentSkill) {
+        reject('base hash is null but the target exists')
+      }
+      if (proposal.baseHash) {
+        if (!currentSkill) reject(`base hash ${proposal.baseHash} was recorded but the target is missing`)
+        if (currentSkill.hash.slice(0, 12) !== proposal.baseHash) {
+          reject(
+            `base hash mismatch: current ${currentSkill.hash.slice(0, 12)} != proposal ${proposal.baseHash}; the skill changed since the proposal`,
+          )
+        }
+      }
+    }
+    const usage = proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}
+    if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
+    risk = classify(proposal, config, usage)
+
     if (risk.risk === 'high' && !flags.force) {
       die(`${id} is high risk (${risk.escalate.join(', ') || 'rule'}) — needs a human; re-run with --force after reviewing`, 3)
     }
-    const gate = passesGate(proposal)
+    const gate = passesGate(proposal, config, replayRun)
     if (!gate.pass && !flags.force) die(`${id} blocked by replay gate: ${gate.reason}`, 3)
 
+    let beforeHash = null
+    let afterHash = null
+    let memoryId = null
     if (proposal.scope === 'skill') {
       const text = proposal.patch?.after
       if (!text) die(`${id} has no patch.after to apply`)
-      writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+      try {
+        const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+        beforeHash = written.before
+        afterHash = written.after
+      } catch (err) {
+        if (err instanceof ValidationError) die(`${id} rejected: ${err.message}`, 3)
+        throw err
+      }
     } else if (proposal.scope === 'memory') {
-      appendMemory(scope, { claim: proposal.claim, evidence: proposal.evidence, status: 'merged' }, { cwd })
+      if (proposal.action === 'add') {
+        const entry = appendMemory(
+          scope,
+          {
+            claim: proposal.claim,
+            evidence: proposal.evidence,
+            status: 'merged',
+            proposal: id,
+            kind: proposal.kind ?? 'fact',
+            project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+          },
+          { cwd },
+        )
+        memoryId = entry.id
+      } else if (proposal.action === 'amend') {
+        const amended = amendMemory(scope, proposal, { cwd })
+        if (amended.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
+          die(`${id} rejected: ${amended.error}`, 3)
+        }
+        memoryId = amended.id
+      } else if (proposal.action === 'retire') {
+        const retired = retireMemory(scope, proposal, { cwd })
+        if (retired.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
+          die(`${id} rejected: ${retired.error}`, 3)
+        }
+        memoryId = retired.id
+      } else {
+        die(`${id}: unknown memory action: ${proposal.action}`, 3)
+      }
     } else {
       die(`${id}: preset changes are never applied by the kernel — edit the profile yourself`, 4)
     }
 
-    moveProposal(scope, id, 'pending', 'merged', { reason: 'accepted', risk: risk.risk }, { cwd })
+    moveProposal(
+      scope,
+      id,
+      'pending',
+      'merged',
+      { reason: 'accepted', risk: risk.risk, beforeHash, afterHash, memoryId, appliedAt: nowIso() },
+      { cwd },
+    )
     out({ id, applied: true, risk: risk.risk }, flags.json, `${id} applied (${risk.risk})`)
     return
   }
@@ -418,34 +819,193 @@ function cmdProposal(flags, args, cwd) {
   }
 
   if (action === 'rollback') {
-    const merged = listProposals(scope, 'merged', { cwd }).find((p) => p.id === id)
-    if (!merged) die(`no merged proposal ${id}`)
-    moveProposal(scope, id, 'merged', 'rolled_back', { reason: flags.reason ?? 'manual' }, { cwd })
-    out({ id, rolledBack: true }, flags.json, `${id} rolled back — restore the prior version from the versions/ directory`)
+    const result = rollbackMergedProposal(scope, id, cwd, flags.reason ?? 'manual')
+    if (!result.ok) die(result.error, 3)
+    out(
+      { id, rolledBack: true, beforeHash: result.beforeHash, afterHash: result.afterHash },
+      flags.json,
+      `${id} rolled back${result.beforeHash ? ` to ${result.beforeHash}` : ''}`,
+    )
     return
   }
 
   die(`unknown proposal action: ${action}`)
+  } finally {
+    release()
+  }
+}
+
+function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
+  const merged = listProposals(scope, 'merged', { cwd }).find((proposal) => proposal.id === id)
+  if (!merged) return { ok: false, error: `no merged proposal ${id}` }
+
+  let beforeHash = merged.beforeHash
+  let afterHash = merged.afterHash
+  if (merged.scope === 'skill' && (beforeHash === undefined || afterHash === undefined)) {
+    const ledger = findSkillWrite(scope, id, { cwd })
+    if (ledger) {
+      beforeHash = ledger.before
+      afterHash = ledger.after
+    }
+  }
+
+  try {
+    if (merged.scope === 'skill') {
+      const current = readSkill(scope, merged.target, { cwd })
+      if (!current) return { ok: false, error: `cannot roll back ${id}: skill ${merged.target} is missing` }
+      if (afterHash && current.hash.slice(0, 12) !== afterHash) {
+        return {
+          ok: false,
+          error: `cannot roll back ${id}: skill changed since merge (current ${current.hash.slice(0, 12)} != ${afterHash}); use versions --restore after reviewing`,
+        }
+      }
+      if (beforeHash === undefined) {
+        return {
+          ok: false,
+          error: `cannot roll back ${id}: no prior version link; restore a version explicitly with versions --restore`,
+        }
+      }
+      if (beforeHash) {
+        const restored = restoreSkill(scope, merged.target, beforeHash, { reason: `rollback:${id}` }, { cwd })
+        if (!restored) return { ok: false, error: `cannot roll back ${id}: version ${beforeHash} not found` }
+      } else {
+        removeSkill(scope, merged.target, { reason: `rollback:${id}` }, { cwd })
+      }
+    } else if (merged.scope === 'memory') {
+      const count = rollbackMemoryProposal(scope, id, { cwd })
+      if (count === 0) {
+        return { ok: false, error: `cannot roll back ${id}: no merged memory entry carries this proposal id` }
+      }
+    }
+
+    const moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
+    if (!moved) return { ok: false, error: `cannot roll back ${id}: proposal not found in merged` }
+    return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
+  } catch (err) {
+    return { ok: false, error: `cannot roll back ${id}: ${err.message}` }
+  }
+}
+
+/**
+ * Replace a proposal's self-reported replay block with the kernel-written run
+ * it cites. Strict mode is for `propose` (a cited-but-missing run is a
+ * fabrication); accept mode is non-strict so a deleted run becomes a gate
+ * failure that --force can still override by a human.
+ */
+function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
+  const runId = proposal?.replay?.runId
+  if (!runId) return null
+
+  let run
+  try {
+    run = readReplayRun(scope, runId, { cwd })
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      if (strict) die(err.message, 3)
+      return null
+    }
+    throw err
+  }
+  if (!run) {
+    if (strict) die(`replay run not found: ${runId}`, 3)
+    return null
+  }
+  if (proposal.scope === 'skill' && (!run.target || run.target !== proposal.target)) {
+    if (strict) die(`replay run ${runId} targets ${run.target ?? 'nothing'}, not ${proposal.target}`, 3)
+    return null
+  }
+
+  proposal.replay = {
+    runId,
+    cases: 1,
+    runs: run.runs,
+    baseline: run.baseline?.mean ?? 0,
+    candidate: run.candidate?.mean ?? 0,
+    sigma: run.sigma ?? 0,
+    verdict: run.verdict ?? 'not_run',
+  }
+  return run
 }
 
 function cmdPropose(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
+  const config = loadConfig(cwd)
   const text = flags.file ? fs.readFileSync(flags.file, 'utf8') : null
   if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)')
-  const proposal = JSON.parse(text)
-  if (!proposal.id || !proposal.scope || !proposal.action) die('proposal needs id, scope, action')
-  if (!Array.isArray(proposal.evidence) || proposal.evidence.length === 0) {
-    die('proposal has no evidence — proposals without evidence are discarded by rule', 3)
+
+  let proposal
+  try {
+    proposal = JSON.parse(text)
+  } catch (err) {
+    die(`proposal file is not valid JSON: ${err.message}`, 2)
   }
+
+  try {
+    assertProposalShape(proposal)
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 3)
+    throw err
+  }
+
+  if (touchesProtected(proposal)) {
+    die('rule-tampering: proposals may not modify risk rules, thresholds or budgets', 3)
+  }
+
+  hydrateReplay(scope, proposal, { cwd, strict: true })
+
+  let existing = null
+  if (proposal.scope === 'skill') {
+    try {
+      assertProposalSkillName(proposal.target)
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 3)
+      throw err
+    }
+    existing = readSkill(scope, proposal.target, { cwd })
+    if (proposal.action === 'amend' && !existing) {
+      die(`amend target does not exist: ${proposal.target}`, 3)
+    }
+    if (proposal.action === 'add' && existing) proposal.action = 'amend'
+    proposal.baseHash = existing ? existing.hash.slice(0, 12) : null
+  } else if (proposal.scope === 'memory') {
+    if (proposal.action === 'amend' || proposal.action === 'retire') {
+      if (typeof proposal.memoryId !== 'string' || proposal.memoryId === '') {
+        die(`${proposal.action} needs memoryId (the id of a merged memory entry)`, 3)
+      }
+      const target = readMemory(scope, { cwd }).find(
+        (entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged',
+      )
+      if (!target) die(`memory entry not found or not merged: ${proposal.memoryId}`, 3)
+      proposal.baseHash = memoryHash(target)
+    } else if (proposal.action === 'add') {
+      proposal.baseHash = null
+    }
+  }
+
+  const release = acquireStoreLock(scope, { cwd })
+  try {
+  const pending = listProposals(scope, 'pending', { cwd }).length
+  const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
+  const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3
+  if (pending >= maxProposals) {
+    die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
+  }
+
+  const usage = proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}
+  if (proposal.scope === 'skill' && proposal.action === 'add' && !existing) usage.skills += 1
   let risk
   try {
-    risk = classify(proposal)
+    risk = classify(proposal, config, usage)
   } catch (err) {
     if (err instanceof RiskError) die(err.message, 3)
     throw err
   }
+
   const saved = writeProposal(scope, { ...proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
   out(saved, flags.json, `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`)
+  } finally {
+    release()
+  }
 }
 
 function cmdSkills(flags, cwd) {
@@ -461,8 +1021,543 @@ function cmdVersions(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const name = args[0]
   if (!name) die('versions requires a skill name')
-  const rows = skillVersions(scope, name, { cwd })
+
+  if (flags.restore) {
+    const release = acquireStoreLock(scope, { cwd })
+    try {
+    let restored
+    try {
+      restored = restoreSkill(scope, name, flags.restore, { reason: 'manual' }, { cwd })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!restored) die(`no version ${flags.restore} for ${name}`, 2)
+    out(restored, flags.json, `${name} restored from ${flags.restore}`)
+    return
+    } finally {
+      release()
+    }
+  }
+
+  let rows
+  try {
+    rows = skillVersions(scope, name, { cwd })
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
   out(rows, flags.json, rows.map((r) => `${r.hash}  ${r.file}`).join('\n') || `no stored versions for ${name}`)
+}
+
+function cmdPromote(flags, cwd) {
+  const home = os.homedir()
+  const currentRoot = (() => {
+    const root = discoverProjectRoot(cwd, { home })
+    return fs.existsSync(path.join(root, '.nebis', 'memory.jsonl')) ? root : null
+  })()
+
+  const roots = []
+  if (flags.projects) {
+    for (const value of flags.projects.split(',')) {
+      if (value.trim()) roots.push(path.resolve(cwd, value.trim()))
+    }
+  }
+  if (currentRoot && !roots.includes(currentRoot)) roots.push(currentRoot)
+  const uniqueRoots = [...new Set(roots)]
+  if (uniqueRoots.length < 2) {
+    die('promote needs at least two project roots (--projects a,b, or run inside one of them)', 2)
+  }
+
+  const groups = new Map()
+  for (const root of uniqueRoots) {
+    if (!fs.existsSync(path.join(root, '.nebis', 'memory.jsonl'))) continue
+    for (const entry of readJsonl(path.join(root, '.nebis', 'memory.jsonl'))) {
+      if (!entry || entry.status !== 'merged' || typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
+      const claim = entry.claim.trim()
+      if (!groups.has(claim)) groups.set(claim, { claim, kind: entry.kind ?? 'fact', entries: [] })
+      groups.get(claim).entries.push({ ...entry, project: root })
+    }
+  }
+
+  const userMemory = readMemory('user', { cwd, home }).filter((entry) => entry && entry.status === 'merged')
+  const userClaims = new Set(userMemory.map((entry) => String(entry.claim ?? '').trim()))
+  const promotions = []
+  for (const group of groups.values()) {
+    if (!shouldPromote(group.entries, 2)) continue
+    if (userClaims.has(group.claim)) continue
+    promotions.push({
+      claim: group.claim,
+      kind: group.kind,
+      projects: [...new Set(group.entries.map((entry) => entry.project))],
+      evidence: group.entries.flatMap((entry) => entry.evidence ?? []).slice(0, 10),
+    })
+  }
+
+  if (flags.write && promotions.length > 0) {
+    initScope('user', { cwd, home })
+    for (const promotion of promotions) {
+      appendMemory(
+        'user',
+        {
+          claim: promotion.claim,
+          kind: promotion.kind,
+          evidence: promotion.evidence,
+          status: 'merged',
+          project: null,
+          promotedFrom: promotion.projects,
+        },
+        { cwd, home },
+      )
+    }
+  }
+
+  const text = [
+    flags.write ? 'promotion (files written)' : 'promotion plan (dry run — add --write to apply)',
+    `roots: ${uniqueRoots.join(', ')}`,
+    '',
+    ...promotions.map((p) => `  ${p.claim}\n    from ${p.projects.join(', ')}`),
+    '',
+    promotions.length === 0 ? 'nothing to promote.' : `${promotions.length} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
+  ].join('\n')
+  out(
+    { dryRun: !flags.write, roots: uniqueRoots, promotions },
+    flags.json,
+    text,
+  )
+}
+
+function cmdUsage(flags, args, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+
+  if (args.length === 0 || args[0] === 'list') {
+    const usage = readUsage(scope, { cwd, home })
+    const summary = new Map()
+    for (const record of usage) {
+      const key = `${record.kind}:${record.name}`
+      const current = summary.get(key) ?? { kind: record.kind, name: record.name, count: 0, last: null }
+      current.count += 1
+      if (!current.last || record.ts > current.last) current.last = record.ts
+      summary.set(key, current)
+    }
+    const rows = [...summary.values()]
+    out({ usage, summary: rows }, flags.json, rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`).join('\n') || 'no usage recorded')
+    return
+  }
+
+  const kind = args[0]
+  const name = args[1]
+  if (!['skill', 'memory', 'proposal'].includes(kind)) die(`usage kind must be skill, memory or proposal`, 2)
+  if (!name) die(`usage ${kind} needs a name/id`, 2)
+
+  const release = acquireStoreLock(scope, { cwd })
+  try {
+    if (kind === 'skill' && !readSkill(scope, name, { cwd })) die(`no skill ${name}`, 2)
+    if (kind === 'memory' && !readMemory(scope, { cwd }).some((entry) => entry.id === name && entry.status === 'merged')) {
+      die(`no merged memory entry ${name}`, 2)
+    }
+    if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === name)) {
+      die(`no merged proposal ${name}`, 2)
+    }
+    const record = {
+      ts: nowIso(),
+      scope,
+      kind,
+      name,
+      session: typeof flags.session === 'string' ? flags.session : null,
+    }
+    appendUsage(scope, record, { cwd })
+    out(record, flags.json, `${kind}:${name} used`)
+  } finally {
+    release()
+  }
+}
+
+function cmdAudit(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  const config = loadConfig(cwd)
+  const configured = Number(config.AUTO_MERGE_ROLLBACK_DAYS)
+  const windowDays = Number.isFinite(configured) && configured > 0 ? configured : 7
+  const usage = readUsage(scope, { cwd, home })
+  const now = Date.now()
+  const rows = listProposals(scope, 'merged', { cwd }).map((proposal) => {
+    const applied = proposal.appliedAt ? Date.parse(proposal.appliedAt) : NaN
+    const ageDays = Number.isFinite(applied) ? (now - applied) / 86400000 : null
+    const used = usage.some((record) => {
+      if (record.kind === 'proposal' && record.name === proposal.id) return true
+      if (proposal.scope === 'skill' && record.kind === 'skill' && record.name === proposal.target) return true
+      if (proposal.scope === 'memory' && record.kind === 'memory' && record.name === proposal.memoryId) return true
+      return false
+    })
+    return {
+      id: proposal.id,
+      scope: proposal.scope,
+      target: proposal.target,
+      appliedAt: proposal.appliedAt ?? null,
+      ageDays,
+      used,
+      stale: ageDays !== null && ageDays >= windowDays && !used,
+    }
+  })
+  if (flags.rollback) {
+    const release = acquireStoreLock(scope, { cwd })
+    try {
+      for (const row of rows) {
+        if (!row.stale) continue
+        const result = rollbackMergedProposal(scope, row.id, cwd, 'audit:t+7')
+        row.rolledBack = result.ok
+        if (!result.ok) row.rollbackError = result.error
+      }
+    } finally {
+      release()
+    }
+  }
+
+  const text = [
+    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale)`,
+    ...rows.map(
+      (row) =>
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? '?' : row.ageDays.toFixed(1)}d  used=${row.used}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
+    ),
+    flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
+  ].filter(Boolean).join('\n')
+  out({ windowDays, rows }, flags.json, text)
+}
+
+function cmdSchedule(flags, cwd) {
+  const config = loadConfig(cwd)
+  const plan = {
+    daily: {
+      at: String(config.DAILY_BATCH ?? '22:00'),
+      command: 'nebis reflect',
+      purpose: 'open a reflection batch when the queue has a learnable failure',
+    },
+    weekly: {
+      at: String(config.WEEKLY_REPLAY ?? 'SUN 21:00'),
+      command: 'nebis replay',
+      purpose: 'review replay tasks/runs; run `replay run <task>` for each',
+    },
+    note: 'the kernel has no daemon; wire these into cron, launchd, or the agent scheduler',
+  }
+  out(
+    plan,
+    flags.json,
+    [
+      `daily   ${plan.daily.at}   ${plan.daily.command}`,
+      `weekly  ${plan.weekly.at}   ${plan.weekly.command}`,
+      '',
+      plan.note,
+    ].join('\n'),
+  )
+}
+
+function cmdGc(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  if (!exists(layout(scope, { cwd, home }).root)) {
+    die(`no ${scope} store at ${layout(scope, { cwd, home }).root} — run nebis init first`, 2)
+  }
+  const config = loadConfig(cwd)
+  const result = withStoreLock(
+    scope,
+    () => applyGc(planGc(scope, { cwd, home, config }), { write: flags.write }),
+    { cwd },
+  )
+  const text = [
+    flags.write ? 'gc (files removed)' : 'gc plan (dry run — add --write to apply)',
+    `scope: ${scope}`,
+    ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
+    `usage        ${String(result.usage.dropped).padStart(4)}`,
+    '',
+    result.removed.length > 0 ? `${result.removed.length} file(s) updated/removed.` : 'nothing removed.',
+  ].join('\n')
+  out(
+    {
+      dryRun: !flags.write,
+      scope,
+      counts: {
+        ...Object.fromEntries(Object.entries(result.plans).map(([name, files]) => [name, files.length])),
+        usage: result.usage.dropped,
+      },
+      plans: result.plans,
+      usage: { file: result.usage.file, dropped: result.usage.dropped },
+      removed: result.removed,
+    },
+    flags.json,
+    text,
+  )
+}
+
+function cmdExport(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  // Export into the project root, not the subdirectory the command ran from.
+  const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
+  if (!exists(layout(scope, { cwd: base, home }).root)) {
+    die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
+  }
+
+  const targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
+  if (!targets) die(`unknown --tool: ${flags.tool}`, 2)
+  if (targets.length === 0) die('no export targets detected; pass --tool or --all', 2)
+
+  const merged = readMemory(scope, { cwd: base, home }).filter(
+    (entry) =>
+      entry &&
+      entry.status === 'merged' &&
+      typeof entry.claim === 'string' &&
+      entry.claim.trim() !== '',
+  )
+
+  let memory
+  if (flags.uninstall) {
+    memory = { name: MEMORY_SKILL, entries: merged.length, retained: true }
+  } else if (flags.write) {
+    memory = generateMemorySkill(scope, { cwd: base, home })
+    if (memory.error) die(memory.error, 3)
+  } else {
+    memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0 }
+  }
+
+  const results = planExport(scope, targets, { cwd: base, home, uninstall: flags.uninstall }).map((plan) =>
+    applyExport(plan, { write: flags.write }),
+  )
+  const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
+  const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
+  const noun = merged.length === 1 ? 'entry' : 'entries'
+  const memoryNote = flags.uninstall
+    ? `${merged.length} merged ${noun} in the store (store retained)`
+    : memory.error
+      ? 'error'
+      : memory.removed
+        ? 'removed: no merged entries'
+        : memory.written
+          ? 'generated'
+          : memory.unchanged
+            ? 'unchanged'
+            : memory.wouldWrite
+              ? 'would generate'
+              : 'no merged entries'
+
+  const verb = flags.uninstall ? 'unexport' : 'export'
+  const lines = [
+    flags.write ? `${verb} (files written)` : `${verb} plan (dry run — add --write to apply)`,
+    `scope: ${scope}`,
+    `memory: ${MEMORY_SKILL} — ${memoryNote}`,
+    ...targets.map((target) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
+    '',
+    ...results.map(formatExportPlan),
+    '',
+    changed.length === 0
+      ? 'nothing to change.'
+      : flags.write
+        ? `${changed.length} link(s) ${flags.uninstall ? 'removed' : 'written'}.`
+        : `${changed.length} link(s) would change. Re-run with --write to apply.`,
+  ]
+  if (refused.length > 0) {
+    lines.push('', `${refused.length} path(s) refused — existing files were not overwritten.`)
+  }
+
+  out(
+    {
+      scope,
+      dryRun: !flags.write,
+      uninstall: Boolean(flags.uninstall),
+      memory,
+      targets: targets.map((target) => ({
+        id: target.id,
+        label: target.label,
+        root: targetRoot(target, { scope, cwd: base, home }),
+      })),
+      plans: results.map((r) => ({
+        target: r.target,
+        skill: r.skill,
+        source: r.source,
+        dest: r.dest,
+        action: r.action,
+        reason: r.reason,
+        applied: r.applied ?? false,
+      })),
+    },
+    flags.json,
+    lines.join('\n'),
+  )
+}
+
+function cmdReflect(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const release = acquireStoreLock(scope, { cwd })
+  try {
+
+  if (flags.done || flags.cancel) {
+    const open = readBatch(scope, { cwd })
+    if (!open) die('no open reflection batch', 2)
+    if (typeof open.id !== 'string' || !/^b-[a-z0-9-]+$/.test(open.id)) {
+      if (flags.cancel) {
+        fs.unlinkSync(layout(scope, { cwd }).batch)
+        out({ closed: true, id: null, reason: 'corrupt' }, flags.json, 'corrupt batch.json removed')
+        return
+      }
+      die('batch.json is corrupt; run `nebis reflect --cancel` to clear it', 2)
+    }
+    const reason = flags.cancel ? 'cancelled' : 'done'
+    const batch = closeBatch(scope, { reason }, { cwd })
+    out({ closed: true, id: batch.id, reason }, flags.json, `${batch.id} closed (${reason})`)
+    return
+  }
+
+  let batch = readBatch(scope, { cwd })
+  if (batch && (typeof batch.id !== 'string' || !/^b-[a-z0-9-]+$/.test(batch.id))) {
+    die('batch.json is corrupt; run `nebis reflect --cancel` to clear it', 2)
+  }
+
+  if (!batch) {
+    const counter = readCounter(scope, { cwd })
+    const sinceMs = new Date(counter.since ?? 0).getTime()
+    const since = Number.isFinite(sinceMs) ? sinceMs : 0
+    const records = readQueueSince(scope, since, { cwd })
+    if (!records.some(isLearnable)) {
+      out(
+        { due: false, reason: 'no-learnable-record', counter: counter.n, records: records.length },
+        flags.json,
+        `no reflection due (${counter.n} task(s) in window, no S1/S2)`,
+      )
+      return
+    }
+    batch = writeBatch(
+      scope,
+      {
+        id: newBatchId(),
+        created: nowIso(),
+        reason: 'manual',
+        since: counter.since ?? null,
+        records,
+        attempts: 0,
+      },
+      { cwd },
+    )
+    resetCounter(scope, { cwd })
+  }
+
+  batch.attempts = (batch.attempts ?? 0) + 1
+  batch.lastAttempt = nowIso()
+  writeBatch(scope, batch, { cwd })
+
+  const records = Array.isArray(batch.records) ? batch.records : []
+  const text = [
+    `reflection batch ${batch.id} — ${records.length} record(s), attempt ${batch.attempts}`,
+    ...records.map((record) => `  ${record.ts}  ${record.tool}  ${record.outcome}  ${summarize(record)}`),
+    '',
+    'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
+  ].join('\n')
+  out({ due: true, batch, records }, flags.json, text)
+  } finally {
+    release()
+  }
+}
+
+function cmdReplay(flags, args, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const action = args[0] ?? 'list'
+
+  if (action === 'list') {
+    const tasks = listReplayTasks(scope, { cwd })
+    const runs = listReplayRuns(scope, { cwd })
+    out(
+      { tasks, runs },
+      flags.json,
+      [
+        `replay tasks (${tasks.length})`,
+        ...tasks.map((task) => `  ${task.id}  target=${task.target}  runs=${task.runs ?? 3}`),
+        '',
+        `replay runs (${runs.length})`,
+        ...runs.map(
+          (run) =>
+            `  ${run.id}  ${run.task}  ${run.verdict}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
+        ),
+      ].join('\n'),
+    )
+    return
+  }
+
+  if (action === 'show') {
+    const id = args[1]
+    if (!id) die('replay show <run-id>', 2)
+    let run
+    try {
+      run = readReplayRun(scope, id, { cwd })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!run) die(`no replay run ${id}`, 2)
+    out(run, flags.json, JSON.stringify(run, null, 2))
+    return
+  }
+
+  if (action === 'run') {
+    const id = args[1]
+    if (!id) die('replay run <task-id>', 2)
+
+    let task
+    try {
+      task = readReplayTask(scope, id, { cwd })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!task) die(`no replay task ${id}`, 2)
+
+    let normalized
+    try {
+      normalized = validateReplayTask(task, id)
+    } catch (err) {
+      if (err instanceof ReplayError) die(err.message, 2)
+      throw err
+    }
+
+    const runs = flags.runs === undefined ? normalized.runs ?? 3 : Number(flags.runs)
+    if (!Number.isInteger(runs) || runs < 3 || runs > 10) {
+      die('--runs must be an integer from 3 to 10', 2)
+    }
+    const dirs = [normalized.cwd, normalized.baseline.cwd, normalized.candidate?.cwd]
+      .filter((value) => typeof value === 'string')
+      .map((value) => path.resolve(cwd, value))
+    for (const dir of dirs) {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) die(`replay cwd does not exist: ${dir}`, 2)
+    }
+
+    process.stderr.write('nebis: replay executes user-defined commands (baseline and candidate)\n')
+    let result
+    try {
+      result = runReplay(normalized, { cwd, runs })
+    } catch (err) {
+      die(`replay failed: ${err.message}`, 1)
+    }
+
+    const record = {
+      id: `r-${Date.now().toString(36)}`,
+      task: normalized.id,
+      started: nowIso(),
+      ...result,
+      finished: nowIso(),
+    }
+    writeReplayRun(scope, record, { cwd })
+
+    const text = [
+      `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
+      `baseline: mean=${Number(record.baseline.mean).toFixed(4)} scores=${record.baseline.results.map((entry) => entry.score).join(',')}`,
+      `candidate: mean=${Number(record.candidate.mean).toFixed(4)} scores=${record.candidate.results.map((entry) => entry.score).join(',')}`,
+      '',
+      `cite it in a proposal: "replay": { "runId": "${record.id}" }`,
+    ].join('\n')
+    out(record, flags.json, text)
+    return
+  }
+
+  die(`unknown replay action: ${action}`, 2)
 }
 
 /* ------------------------------------------------------------------ main */
@@ -484,6 +1579,14 @@ export async function main(argv = process.argv.slice(2)) {
         uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
+        done: { type: 'boolean', default: false },
+        cancel: { type: 'boolean', default: false },
+        all: { type: 'boolean', default: false },
+        runs: { type: 'string' },
+        restore: { type: 'string' },
+        projects: { type: 'string' },
+        session: { type: 'string' },
+        rollback: { type: 'boolean' },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },
@@ -507,12 +1610,30 @@ export async function main(argv = process.argv.slice(2)) {
       return cmdInit(flags, cwd)
     case 'record':
       return cmdRecord(flags, cwd)
+    case 'hook':
+      return cmdHook(flags, cwd)
+    case 'reflect':
+      return cmdReflect(flags, cwd)
+    case 'replay':
+      return cmdReplay(flags, args, cwd)
     case 'status':
       return cmdStatus(flags, cwd)
     case 'doctor':
       return cmdDoctor(flags, cwd)
     case 'adapters':
       return cmdAdapters(flags, cwd)
+    case 'export':
+      return cmdExport(flags, cwd)
+    case 'gc':
+      return cmdGc(flags, cwd)
+    case 'schedule':
+      return cmdSchedule(flags, cwd)
+    case 'usage':
+      return cmdUsage(flags, args, cwd)
+    case 'audit':
+      return cmdAudit(flags, cwd)
+    case 'promote':
+      return cmdPromote(flags, cwd)
     case 'propose':
       return cmdPropose(flags, args, cwd)
     case 'proposal':

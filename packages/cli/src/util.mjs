@@ -17,16 +17,53 @@ export function exists(p) {
 }
 
 export function readJson(p, fallback = null) {
+  let text
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'))
-  } catch {
-    return fallback
+    text = fs.readFileSync(p, 'utf8')
+  } catch (err) {
+    // A missing file has a caller-provided default. A corrupt one must not be
+    // indistinguishable from "nothing happened".
+    if (err.code === 'ENOENT') return fallback
+    throw err
+  }
+  try {
+    return JSON.parse(text)
+  } catch (err) {
+    throw new Error(`corrupt JSON in ${p}: ${err.message}`)
   }
 }
 
 export function writeJson(p, value) {
+  return writeJsonAtomic(p, value)
+}
+
+/**
+ * tmp + rename for state that must survive a kill -9.
+ *
+ * The counter and the reflection batch decide whether work is lost. A direct
+ * write can leave a truncated JSON file that `readJson` silently treats as
+ * missing, which is indistinguishable from "nothing happened".
+ */
+export function writeJsonAtomic(p, value) {
   ensureDir(path.dirname(p))
-  fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  try {
+    fs.renameSync(tmp, p)
+  } catch (err) {
+    // Windows cannot rename over an existing file; the unlink window is small
+    // and Windows is not a supported target for v1, but do not corrupt state.
+    if (err.code === 'EEXIST' || err.code === 'EPERM') {
+      try {
+        fs.unlinkSync(p)
+      } catch {
+        /* already gone */
+      }
+      fs.renameSync(tmp, p)
+    } else {
+      throw err
+    }
+  }
   return p
 }
 
@@ -36,26 +73,155 @@ export function writeText(p, text) {
   return p
 }
 
+export function writeTextAtomic(p, text) {
+  ensureDir(path.dirname(p))
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
+  fs.writeFileSync(tmp, text, 'utf8')
+  try {
+    fs.renameSync(tmp, p)
+  } catch (err) {
+    if (err.code === 'EEXIST' || err.code === 'EPERM') {
+      try {
+        fs.unlinkSync(p)
+      } catch {
+        /* already gone */
+      }
+      fs.renameSync(tmp, p)
+    } else {
+      throw err
+    }
+  }
+  return p
+}
+
+/* ------------------------------------------------------------------ locks */
+
+const heldLocks = new Map()
+let exitHookInstalled = false
+
+function releaseAllLocks() {
+  for (const [lock, token] of heldLocks) {
+    try {
+      // Do not delete a lock that a stale-breaker already replaced.
+      if (fs.readFileSync(lock, 'utf8').trim() === token) fs.unlinkSync(lock)
+    } catch {
+      /* already gone */
+    }
+  }
+  heldLocks.clear()
+}
+
+function sleepMs(ms) {
+  // Synchronous CLI, zero dependencies: block without a busy loop.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Advisory lock for read-modify-write sequences (counter, batch, proposal
+ * apply). `wx` creation is atomic; a lock left by a killed process is broken
+ * after `staleMs`. An exit hook removes locks held by `die()`'s process.exit.
+ */
+export function acquireFileLock(lockPath, { timeoutMs = 30000, staleMs = 30000 } = {}) {
+  ensureDir(path.dirname(lockPath))
+  if (!exitHookInstalled) {
+    process.once('exit', releaseAllLocks)
+    exitHookInstalled = true
+  }
+  const started = Date.now()
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx')
+      const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}`
+      fs.writeSync(fd, `${token}\n`)
+      fs.closeSync(fd)
+      heldLocks.set(lockPath, token)
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        heldLocks.delete(lockPath)
+        try {
+          if (fs.readFileSync(lockPath, 'utf8').trim() === token) fs.unlinkSync(lockPath)
+        } catch {
+          /* already gone or replaced */
+        }
+      }
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err
+      try {
+        const owner = Number(fs.readFileSync(lockPath, 'utf8').trim().split(/\s+/)[0])
+        if (Number.isInteger(owner) && owner > 0) {
+          try {
+            process.kill(owner, 0)
+          } catch (killErr) {
+            if (killErr.code === 'ESRCH') {
+              fs.unlinkSync(lockPath)
+              continue
+            }
+          }
+        }
+      } catch {
+        /* lock is being written or disappeared */
+      }
+      try {
+        const stat = fs.statSync(lockPath)
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          fs.unlinkSync(lockPath)
+          continue
+        }
+      } catch {
+        /* lock disappeared between open and stat */
+      }
+      if (Date.now() - started > timeoutMs) {
+        throw new Error(`lock timeout after ${timeoutMs}ms: ${lockPath}`)
+      }
+      sleepMs(10)
+    }
+  }
+}
+
+export function withFileLock(lockPath, fn, opts = {}) {
+  const release = acquireFileLock(lockPath, opts)
+  try {
+    return fn()
+  } finally {
+    release()
+  }
+}
+
 export function appendJsonl(p, value) {
   ensureDir(path.dirname(p))
   fs.appendFileSync(p, JSON.stringify(value) + '\n', 'utf8')
   return p
 }
 
+export function writeJsonl(p, values) {
+  ensureDir(path.dirname(p))
+  const text = values.map((value) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
+  fs.writeFileSync(tmp, text, 'utf8')
+  fs.renameSync(tmp, p)
+  return p
+}
+
 export function readJsonl(p) {
   if (!exists(p)) return []
-  return fs
-    .readFileSync(p, 'utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => {
-      try {
-        return JSON.parse(line)
-      } catch {
-        return null
-      }
-    })
-    .filter(Boolean)
+  const text = fs.readFileSync(p, 'utf8')
+  const lines = text.split('\n')
+  const endsWithNewline = text.endsWith('\n')
+  const records = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (line.trim() === '') continue
+    try {
+      records.push(JSON.parse(line))
+    } catch (err) {
+      // A kill -9 during append can tear only the final, unterminated line.
+      if (index === lines.length - 1 && !endsWithNewline) continue
+      throw new Error(`corrupt JSONL in ${p} at line ${index + 1}: ${err.message}`)
+    }
+  }
+  return records
 }
 
 export function sha256(text) {
@@ -75,18 +241,23 @@ export function nowIso(date = new Date()) {
  *
  * Hooks invoke `nebis record` by name. If that name does not resolve, every
  * hook fails silently forever and doctor can only ever report
- * configured-never-triggered — so wiring refuses to write such a command.
+ * configured-never-triggered: so wiring refuses to write such a command.
  */
 export function resolveOnPath(name, env = process.env) {
-  const sep = process.platform === 'win32' ? ';' : ':'
+  const isWindows = process.platform === 'win32'
+  const sep = isWindows ? ';' : ':'
+  const exts = isWindows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : ['']
+  const mode = isWindows ? fs.constants.F_OK : fs.constants.X_OK
   for (const dir of (env.PATH ?? '').split(sep)) {
     if (!dir) continue
-    const candidate = `${dir}/${name}`
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      return candidate
-    } catch {
-      /* keep looking */
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`)
+      try {
+        fs.accessSync(candidate, mode)
+        return candidate
+      } catch {
+        /* keep looking */
+      }
     }
   }
   return null

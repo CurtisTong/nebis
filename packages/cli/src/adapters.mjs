@@ -5,10 +5,10 @@ import path from 'node:path'
 /**
  * Adapters come in two kinds.
  *
- * BUILTIN — plain configuration files, no code to maintain. They ship inside
+ * BUILTIN: plain configuration files, no code to maintain. They ship inside
  * @nebis/cli and cost nothing to keep in sync.
  *
- * EXTERNAL — a real plugin for a tool with no hooks surface (DSH, opencode).
+ * EXTERNAL: a real plugin for a tool with no hooks surface (DSH, opencode).
  * These live in their own npm packages and are discovered at runtime, so a
  * broken or lagging plugin can never hold back a kernel release. Each one
  * ships a `nebis-adapter.json` manifest next to its package.json.
@@ -17,10 +17,10 @@ import path from 'node:path'
  * job is to let `doctor` say "this tool could be wired up, install this
  * package" instead of silently omitting the tool altogether.
  *
- * Tiers encode a measured capability difference, not marketing:
- *   T0  — an end-of-turn/session hook exists and can block or continue
- *   T0* — only a per-turn hook exists (no session end)
- *   T1  — no usable shell hook; needs a plugin or an external scheduler
+ * Tiers record a measured capability difference:
+ *   T0 : an end-of-turn/session hook exists and can block or continue
+ *   T0*: only a per-turn hook exists (no session end)
+ *   T1 : no usable shell hook; needs a plugin or an external scheduler
  */
 
 const HOOK_MARKER = 'nebis'
@@ -83,7 +83,10 @@ export const BUILTIN_ADAPTERS = [
       project: (cwd) => path.join(cwd, '.zcode', 'config.json'),
       user: (home) => path.join(home, '.zcode', 'cli', 'config.json'),
     },
-    notes: ['no SessionEnd hook — session-level reflection is unavailable, only per-turn'],
+    notes: [
+      'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
+      'user config verified on ZCode 0.18.0; workspace hooks require review in Settings',
+    ],
   },
 ]
 
@@ -92,6 +95,14 @@ function readIf(p) {
     return fs.readFileSync(p, 'utf8')
   } catch {
     return null
+  }
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory()
+  } catch {
+    return false
   }
 }
 
@@ -139,7 +150,7 @@ export function discoverExternal({ cwd = process.cwd(), kernelRoot = null } = {}
     if (fs.existsSync(scopeDir)) {
       for (const entry of fs.readdirSync(scopeDir)) candidates.push(path.join(scopeDir, entry))
     }
-    // third-party adapters are allowed too — that is the point of a manifest
+    // third-party adapters use the same manifest discovery
     for (const entry of fs.readdirSync(nm)) {
       if (entry.startsWith('.') || entry.startsWith('@')) continue
       candidates.push(path.join(nm, entry))
@@ -162,6 +173,12 @@ export function discoverExternal({ cwd = process.cwd(), kernelRoot = null } = {}
           : undefined,
         homeFiles: Array.isArray(manifest.homeFiles)
           ? (home) => manifest.homeFiles.map((p) => path.join(home, p))
+          : undefined,
+        projectDirs: Array.isArray(manifest.projectDirs)
+          ? (cwd) => manifest.projectDirs.map((p) => path.join(cwd, p))
+          : undefined,
+        homeDirs: Array.isArray(manifest.homeDirs)
+          ? (home) => manifest.homeDirs.map((p) => path.join(home, p))
           : undefined,
         packageName: readJsonIf(path.join(dir, 'package.json'))?.name ?? path.basename(dir),
         packageVersion: readJsonIf(path.join(dir, 'package.json'))?.version ?? null,
@@ -212,7 +229,10 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
   })
 
   const knownIds = new Set(KNOWN_EXTERNAL.map((a) => a.id))
-  const thirdParty = discovered.filter((a) => !knownIds.has(a.id) && !a.source)
+  const builtinIds = new Set(BUILTIN_ADAPTERS.map((a) => a.id))
+  const thirdParty = discovered
+    .filter((a) => !knownIds.has(a.id) && !builtinIds.has(a.id))
+    .map((a) => ({ ...a, source: 'third-party' }))
 
   return [...builtin, ...known, ...thirdParty]
 }
@@ -228,10 +248,20 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     ...(adapter.projectFiles?.(cwd) ?? []),
     ...(adapter.homeFiles?.(home) ?? []),
   ]
-  const seen = files.map((p) => {
-    const text = readIf(p)
-    return { path: p, exists: text !== null, configured: text !== null && text.includes(HOOK_MARKER) }
-  })
+  const dirs = [
+    ...(adapter.projectDirs?.(cwd) ?? []),
+    ...(adapter.homeDirs?.(home) ?? []),
+  ]
+  const seen = [
+    ...files.map((p) => {
+      const text = readIf(p)
+      return { path: p, kind: 'file', exists: text !== null, configured: text !== null && text.includes(HOOK_MARKER) }
+    }),
+    ...dirs.map((p) => {
+      const exists = isDirectory(p)
+      return { path: p, kind: 'dir', exists, configured: exists }
+    }),
+  ]
 
   let status
   if (seen.some((s) => s.configured)) status = 'configured'

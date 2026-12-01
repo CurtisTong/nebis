@@ -8,10 +8,10 @@ import { nowIso } from './util.mjs'
  * signal must be machine-verifiable before it is worth remembering.
  */
 export const SIGNALS = {
-  S1: 'strong — mechanical failure (non-zero exit, failed test/build, rollback)',
-  S2: 'medium — user correction ("no", "redo", "always do X")',
-  S3: 'weak — assumed success, baseline only',
-  S0: 'forbidden — model self-assessment',
+  S1: 'strong: mechanical failure (non-zero exit, failed test/build, rollback)',
+  S2: 'medium: user correction ("no", "redo", "always do X")',
+  S3: 'weak: assumed success, baseline only',
+  S0: 'forbidden: model self-assessment',
 }
 
 const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
@@ -43,12 +43,16 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     throw new RecordError(`invalid outcome: ${outcome}`)
   }
 
+  const ts =
+    typeof raw.ts === 'string' && !Number.isNaN(Date.parse(raw.ts)) ? raw.ts : nowIso()
+  const adapterTool =
+    tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   return {
-    ts: raw.ts ?? nowIso(),
-    tool: raw.tool ?? tool,
+    ts,
+    tool: adapterTool,
     session: String(raw.session ?? raw.session_id ?? 'unknown').slice(0, 128),
-    project: raw.project ?? null,
-    cwd: raw.cwd ?? cwd,
+    project: typeof raw.project === 'string' ? raw.project : null,
+    cwd: typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd,
     outcome,
     signals: cleaned,
     artifacts: {
@@ -71,7 +75,7 @@ export function isLearnable(record) {
 
 /**
  * Decide whether this record should wake the reflection step.
- * Returns a decision, never performs the work — the kernel stays inert.
+ * Returns a decision, never performs the work: the kernel stays inert.
  *
  * Every task counts toward N, including one that showed no failure. But a
  * batch is only worth reflecting on if something in the window failed:

@@ -1,0 +1,303 @@
+import fs from 'node:fs'
+
+/**
+ * Native hook payload -> normalized record.
+ *
+ * The kernel's `record` command deliberately accepts one shape. Every tool emits
+ * a different one at its hook point, and Claude Code does not put tool errors or
+ * user corrections in the hook payload at all: they are in the transcript the
+ * payload points at. This module is the narrow translation layer: it reads the
+ * native payload, optionally the transcript, and returns only the fields
+ * `record.mjs` already knows.
+ *
+ * It is best-effort by design:
+ *   - Claude Code has a precise transcript reader.
+ *   - Other tools get a generic scanner over their transcript/payload. It looks
+ *     for `is_error`, non-zero exit codes and correction text, and is documented
+ *     as unverified.
+ *
+ * No network, no model calls, no writes.
+ */
+
+export const CORRECTION_PATTERNS = [
+  /不对/,
+  /不是这样/,
+  /不是这个/,
+  /重做/,
+  /重新来/,
+  /重新做/,
+  /还是不行/,
+  /又错了?/,
+  /改一下/,
+  /改成/,
+  /以后都/,
+  /不要再/,
+  /\bwrong\b/i,
+  /\bredo\b/i,
+  /\bthat'?s not\b/i,
+  /\bnot what\b/i,
+  /\balways do\b/i,
+  /\binstead\b/i,
+  /\bno[,.]\s/i,
+  /\bnope\b/i,
+  /\bdon'?t\b/i,
+]
+
+/** Common false positives from the first version of the heuristic. */
+export const NON_CORRECTION_PATTERNS = [
+  /\bno problem\b/i,
+  /\bno worries\b/i,
+  /\bnot sure\b/i,
+  /\bno idea\b/i,
+  /\bnot now\b/i,
+  /\bdon'?t know\b/i,
+]
+
+const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+
+/** 32 MiB: transcripts can be large; a hook must not block a turn for long. */
+const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024
+
+export function looksLikeCorrection(text) {
+  if (typeof text !== 'string') return false
+  const trimmed = text.trim()
+  if (trimmed.length === 0 || trimmed.length > 2000) return false
+  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
+    return false
+  }
+  return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
+}
+
+function readTranscript(file) {
+  try {
+    const stat = fs.statSync(file)
+    if (!stat.isFile()) return null
+    if (stat.size <= MAX_TRANSCRIPT_BYTES) return fs.readFileSync(file, 'utf8')
+    // Read only the tail; tool failures near the end are the useful part, and a
+    // multi-hundred-megabyte transcript must never hang the hook.
+    const fd = fs.openSync(file, 'r')
+    try {
+      const buffer = Buffer.alloc(MAX_TRANSCRIPT_BYTES)
+      fs.readSync(fd, buffer, 0, MAX_TRANSCRIPT_BYTES, stat.size - MAX_TRANSCRIPT_BYTES)
+      const text = buffer.toString('utf8')
+      const firstNewline = text.indexOf('\n')
+      return firstNewline === -1 ? text : text.slice(firstNewline + 1)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
+function parseLines(text) {
+  const entries = []
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const parsed = JSON.parse(line)
+      if (parsed && typeof parsed === 'object') entries.push(parsed)
+    } catch {
+      /* a torn line at the end of a live transcript is normal */
+    }
+  }
+  return entries
+}
+
+function textBlocks(entry) {
+  const texts = []
+  const content = entry?.message?.content ?? entry?.content
+  if (typeof content === 'string') texts.push(content)
+  else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+    }
+  }
+  if (typeof entry?.text === 'string') texts.push(entry.text)
+  return texts
+}
+
+function makeSignals(errors, corrections, errorRefs, correctionRefs) {
+  const signals = []
+  if (errors > 0) {
+    signals.push({ type: 'S1', name: 'tool_error', count: Math.min(errors, 99), refs: errorRefs.slice(0, 10) })
+  }
+  if (corrections > 0) {
+    signals.push({
+      type: 'S2',
+      name: 'user_correction',
+      count: Math.min(corrections, 99),
+      refs: correctionRefs.slice(0, 10),
+    })
+  }
+  return signals
+}
+
+function claudeAccumulator(entries) {
+  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+
+  entries.forEach((entry, index) => {
+    if (!entry || typeof entry !== 'object') return
+    // System reminders and compact summaries are injected as user messages.
+    // They are not corrections and must not feed S2.
+    if (entry.isMeta === true || entry.isCompactSummary === true) return
+    const ref = `line:${index + 1}`
+    let entryErrors = 0
+
+    if (entry.type === 'system' && (entry.level === 'error' || /error/i.test(String(entry.subtype ?? '')))) {
+      entryErrors += 1
+    }
+
+    const content = entry.message?.content
+    let hadToolResult = false
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (block?.type === 'tool_result') {
+          hadToolResult = true
+          if (block.is_error === true) entryErrors += 1
+        }
+        if (block?.type === 'tool_use' && WRITE_TOOLS.has(block.name)) acc.writes += 1
+      }
+    }
+
+    // Some versions put the result on the entry as toolUseResult, not on the
+    // content block. Count it only when no block already reported an error, so
+    // one failed tool call is one signal.
+    if (
+      entryErrors === 0 &&
+      (entry.is_error === true ||
+        entry.toolUseResult?.is_error === true ||
+        (entry.toolUseResult?.error != null && entry.toolUseResult.error !== ''))
+    ) {
+      entryErrors = 1
+    }
+
+    if (entryErrors > 0) {
+      acc.errors += entryErrors
+      acc.errorRefs.push(ref)
+    }
+
+    if ((entry.type === 'user' || entry.message?.role === 'user') && !hadToolResult) {
+      const texts = textBlocks(entry)
+      if (texts.some((text) => looksLikeCorrection(text))) {
+        acc.corrections += 1
+        acc.correctionRefs.push(ref)
+      }
+    }
+  })
+
+  return acc
+}
+
+function walkGeneric(value, visit, seen = new WeakSet(), depth = 0) {
+  if (value == null || depth > 8) return
+  if (Array.isArray(value)) {
+    for (const item of value) walkGeneric(item, visit, seen, depth + 1)
+    return
+  }
+  if (typeof value !== 'object') return
+  if (seen.has(value)) return
+  seen.add(value)
+  visit(value)
+  for (const item of Object.values(value)) walkGeneric(item, visit, seen, depth + 1)
+}
+
+function genericAccumulator(root) {
+  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+  let index = 0
+  const seenUsers = new WeakSet()
+
+  walkGeneric(root, (node) => {
+    index += 1
+    const ref = `node:${index}`
+    if (
+      node.is_error === true ||
+      node.isError === true ||
+      Number(node.exitCode ?? node.exit_code ?? 0) > 0 ||
+      (typeof node.status === 'string' && /^(error|failed|failure)$/i.test(node.status))
+    ) {
+      acc.errors += 1
+      acc.errorRefs.push(ref)
+    }
+    // Prefer the message object (role === 'user') over its containing entry:
+    // counting both would double a single correction in JSONL transcripts.
+    const isUser = node.role === 'user' || (node.type === 'user' && !node.message?.role)
+    if (isUser) {
+      if (seenUsers.has(node)) return
+      seenUsers.add(node)
+      if (textBlocks(node).some((text) => looksLikeCorrection(text))) {
+        acc.corrections += 1
+        acc.correctionRefs.push(ref)
+      }
+    }
+  })
+
+  return acc
+}
+
+function baseRecord(raw, cwd) {
+  const session = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id ?? 'unknown'
+  return {
+    session: String(session).slice(0, 128),
+    cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd,
+  }
+}
+
+function transcriptPathOf(raw) {
+  return (
+    raw.transcript_path ??
+    raw.transcriptPath ??
+    raw.conversation_path ??
+    raw.conversationPath ??
+    raw.event?.transcript_path ??
+    null
+  )
+}
+
+export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('hook payload must be a JSON object')
+  }
+
+  const base = baseRecord(raw, cwd)
+  const transcriptPath = transcriptPathOf(raw)
+
+  if (tool !== 'claude-code') {
+    const text = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
+    const entries = text === null ? [] : parseLines(text)
+    const acc = entries.length > 0 ? genericAccumulator(entries) : genericAccumulator(raw)
+    // A tool may put the error on the event itself ("error": "...") without an
+    // is_error flag. Treat a top-level error as one S1, not as a clean run.
+    if (acc.errors === 0 && raw.error != null && raw.error !== '') {
+      acc.errors = 1
+      acc.errorRefs.push('payload:error')
+    }
+    return {
+      ...base,
+      outcome: acc.errors > 0 ? 'partial' : entries.length > 0 ? 'success' : 'unknown',
+      signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
+      artifacts: { files_written: acc.writes },
+    }
+  }
+
+  const text = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
+  const entries = text === null ? [] : parseLines(text)
+  const acc = entries.length > 0 ? claudeAccumulator(entries) : { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+
+  // If there is no transcript, at least catch an explicit error in the payload.
+  if (text === null) {
+    const fallback = genericAccumulator(raw)
+    acc.errors += fallback.errors
+    acc.corrections += fallback.corrections
+    acc.errorRefs.push(...fallback.errorRefs)
+    acc.correctionRefs.push(...fallback.correctionRefs)
+  }
+
+  return {
+    ...base,
+    outcome: acc.errors > 0 ? 'partial' : entries.length > 0 ? 'success' : 'unknown',
+    signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
+    artifacts: { files_written: acc.writes },
+  }
+}

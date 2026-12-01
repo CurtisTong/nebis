@@ -1,0 +1,26 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: smoke + adapter summarisers
+        run: npm test
+      - name: kernel stays offline
+        run: |
+          if grep -R -n -E "fetch|http" packages/cli/src packages/cli/bin; then
+            echo "kernel source must not contain network calls" >&2
+            exit 1
+          fi

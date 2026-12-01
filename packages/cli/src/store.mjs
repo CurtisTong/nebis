@@ -9,10 +9,23 @@ import {
   readJsonl,
   sha256,
   today,
+  acquireFileLock,
+  withFileLock,
   writeJson,
+  writeJsonAtomic,
+  writeJsonl,
   writeText,
+  writeTextAtomic,
 } from './util.mjs'
 import { scopeRoot } from './scope.mjs'
+import {
+  assertProposalId,
+  assertProposalSkillName,
+  assertReplayRunId,
+  assertReplayTaskId,
+  assertSkillName,
+  assertVersionHash,
+} from './validate.mjs'
 
 /**
  * The store is plain files. No database, no daemon, no network.
@@ -34,6 +47,9 @@ export function layout(scope, opts) {
     rejected: path.join(root, 'proposals', 'rejected'),
     rolledBack: path.join(root, 'proposals', 'rolled_back'),
     ledger: path.join(root, 'ledger.jsonl'),
+    usage: path.join(root, 'usage.jsonl'),
+    batch: path.join(root, 'batch.json'),
+    batches: path.join(root, 'batches'),
     replayTasks: path.join(root, 'replay', 'tasks'),
     replayRuns: path.join(root, 'replay', 'runs'),
     adapters: path.join(root, 'adapters'),
@@ -42,11 +58,41 @@ export function layout(scope, opts) {
   }
 }
 
+const MACHINE_LOCAL_IGNORE = `# nebis machine-local state — do not commit
+batch.json
+batches/
+proposals/
+queue/
+counter.json
+adapters/
+reports/
+replay/runs/
+versions/
+usage.jsonl
+.lock
+`
+
+function ensureMachineIgnore(root) {
+  const file = path.join(root, '.gitignore')
+  if (!exists(file)) writeText(file, MACHINE_LOCAL_IGNORE)
+}
+
+/** Serialize read-modify-write sequences for one scope. */
+export function withStoreLock(scope, fn, opts = {}) {
+  const paths = layout(scope, opts)
+  ensureDir(paths.root)
+  return withFileLock(path.join(paths.root, '.lock'), fn, opts)
+}
+
+export function acquireStoreLock(scope, opts = {}) {
+  const paths = layout(scope, opts)
+  ensureDir(paths.root)
+  return acquireFileLock(path.join(paths.root, '.lock'), opts)
+}
+
 export function initScope(scope, opts = {}) {
   const paths = layout(scope, opts)
-  if (exists(paths.root) && scope !== 'builtin') {
-    return { created: false, root: paths.root }
-  }
+  const created = !exists(paths.root)
   for (const dir of [
     paths.root,
     paths.skills,
@@ -55,6 +101,7 @@ export function initScope(scope, opts = {}) {
     paths.merged,
     paths.rejected,
     paths.rolledBack,
+    paths.batches,
     paths.replayTasks,
     paths.replayRuns,
     paths.adapters,
@@ -65,7 +112,8 @@ export function initScope(scope, opts = {}) {
   }
   if (!exists(paths.ledger)) writeText(paths.ledger, '')
   if (!exists(paths.memory)) writeText(paths.memory, '')
-  return { created: true, root: paths.root }
+  if (scope !== 'builtin') ensureMachineIgnore(paths.root)
+  return { created, root: paths.root }
 }
 
 /* ---------------------------------------------------------------- memory */
@@ -87,13 +135,150 @@ export function appendMemory(scope, entry, opts = {}) {
   return record
 }
 
+export function readUsage(scope, opts = {}) {
+  return readJsonl(layout(scope, opts).usage)
+}
+
+export function appendUsage(scope, record, opts = {}) {
+  const paths = layout(scope, opts)
+  appendJsonl(paths.usage, record)
+  return record
+}
+
 export function readMemory(scope, opts = {}) {
   return readJsonl(layout(scope, opts).memory)
+}
+
+/** Stable 12-char hash of the fields an amend/retire is allowed to replace. */
+export function memoryHash(entry) {
+  return sha256(
+    JSON.stringify({
+      claim: entry.claim ?? '',
+      kind: entry.kind ?? 'fact',
+      evidence: entry.evidence ?? [],
+    }),
+  ).slice(0, 12)
+}
+
+export function amendMemory(scope, proposal, opts = {}) {
+  const paths = layout(scope, opts)
+  const entries = readMemory(scope, opts)
+  const target = entries.find((entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
+  if (!target) return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}` }
+  const current = memoryHash(target)
+  if (!proposal.baseHash || proposal.baseHash !== current) {
+    return {
+      error: `memory base hash mismatch: current ${current} != proposal ${proposal.baseHash ?? 'missing'}`,
+    }
+  }
+
+  const now = nowIso()
+  const newId = `m-${Date.now().toString(36)}`
+  const replacement = {
+    id: newId,
+    ts: now,
+    scope,
+    kind: proposal.kind ?? target.kind ?? 'fact',
+    claim: proposal.claim,
+    project: proposal.project ?? target.project ?? null,
+    evidence: proposal.evidence ?? [],
+    status: 'merged',
+    proposal: proposal.id,
+    supersedes: target.id,
+  }
+  const next = entries.map((entry) =>
+    entry && entry.id === target.id
+      ? { ...entry, status: 'superseded', supersededBy: newId, supersededAt: now }
+      : entry,
+  )
+  next.push(replacement)
+  writeJsonl(paths.memory, next)
+  appendJsonl(paths.ledger, {
+    ts: now,
+    scope,
+    event: 'memory:amend',
+    proposal: proposal.id,
+    superseded: target.id,
+    id: newId,
+  })
+  return { amended: true, id: newId, superseded: target.id }
+}
+
+export function retireMemory(scope, proposal, opts = {}) {
+  const paths = layout(scope, opts)
+  const entries = readMemory(scope, opts)
+  const target = entries.find((entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
+  if (!target) return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}` }
+  const current = memoryHash(target)
+  if (!proposal.baseHash || proposal.baseHash !== current) {
+    return {
+      error: `memory base hash mismatch: current ${current} != proposal ${proposal.baseHash ?? 'missing'}`,
+    }
+  }
+  const now = nowIso()
+  const next = entries.map((entry) =>
+    entry && entry.id === target.id
+      ? { ...entry, status: 'retired', retiredBy: proposal.id, retiredAt: now }
+      : entry,
+  )
+  writeJsonl(paths.memory, next)
+  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id })
+  return { retired: true, id: target.id }
+}
+
+/**
+ * Rolling back a memory proposal marks its merged entries instead of deleting
+ * history. The generated nebis-memory skill only reads status=merged, so the
+ * claim disappears from consumption while memory.jsonl remains auditable.
+ */
+export function rollbackMemoryProposal(scope, proposalId, opts = {}) {
+  assertProposalId(proposalId)
+  const paths = layout(scope, opts)
+  if (!exists(paths.memory)) return 0
+  const entries = readJsonl(paths.memory)
+  const superseded = new Set(
+    entries.filter((entry) => entry && entry.proposal === proposalId && entry.supersedes).map((entry) => entry.supersedes),
+  )
+  const retired = new Set(
+    entries.filter((entry) => entry && entry.retiredBy === proposalId).map((entry) => entry.id),
+  )
+  const now = nowIso()
+  let count = 0
+  const next = entries.map((entry) => {
+    if (!entry) return entry
+    if (entry.proposal === proposalId && entry.status === 'merged') {
+      count += 1
+      return { ...entry, status: 'rolled_back', rolledBackAt: now }
+    }
+    if (superseded.has(entry.id) && entry.status === 'superseded') {
+      count += 1
+      return { ...entry, status: 'merged', supersededBy: null, supersededAt: null }
+    }
+    if (retired.has(entry.id) && entry.status === 'retired') {
+      count += 1
+      return { ...entry, status: 'merged', retiredBy: null, retiredAt: null }
+    }
+    return entry
+  })
+  if (count > 0) {
+    writeJsonl(paths.memory, next)
+    appendJsonl(paths.ledger, {
+      ts: now,
+      scope,
+      event: 'memory:rollback',
+      proposal: proposalId,
+      count,
+    })
+  }
+  return count
 }
 
 /* ---------------------------------------------------------------- skills */
 
 export function skillDir(scope, name, opts = {}) {
+  // A skill name becomes a directory name. The regex admits no separators or
+  // dot-dot, so this is the one place traversal has to be stopped.
+  assertSkillName(name)
   return path.join(layout(scope, opts).skills, name)
 }
 
@@ -130,7 +315,7 @@ export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts =
     ensureDir(versionDir)
     writeText(path.join(versionDir, `${sha256(before).slice(0, 12)}.md`), before)
   }
-  writeText(file, text)
+  writeTextAtomic(file, text)
 
   const record = {
     ts: nowIso(),
@@ -144,7 +329,49 @@ export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts =
   return record
 }
 
+/**
+ * Remove a generated skill (currently only `nebis-memory`). The previous body
+ * is kept in versions/ first, so export is still reversible.
+ */
+export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) {
+  assertSkillName(name)
+  const paths = layout(scope, opts)
+  const dir = skillDir(scope, name, opts)
+  if (!exists(dir)) return null
+  const file = path.join(dir, 'SKILL.md')
+  if (exists(file)) {
+    const before = fs.readFileSync(file, 'utf8')
+    const versionDir = path.join(paths.versions, name)
+    ensureDir(versionDir)
+    writeText(path.join(versionDir, `${sha256(before).slice(0, 12)}.md`), before)
+  }
+  fs.rmSync(dir, { recursive: true, force: true })
+  appendJsonl(paths.ledger, {
+    ts: nowIso(),
+    scope,
+    event: 'skill:removed',
+    skill: name,
+    reason,
+  })
+  return { name, removed: true }
+}
+
+/**
+ * Restore a skill body from a version file. Used by `versions --restore` and by
+ * proposal rollback; writeSkill() still versions the current body first.
+ */
+export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opts = {}) {
+  assertSkillName(name)
+  assertVersionHash(hash)
+  const file = path.join(layout(scope, opts).versions, name, `${hash}.md`)
+  if (!exists(file)) return null
+  const text = fs.readFileSync(file, 'utf8')
+  const skill = writeSkill(scope, name, text, { reason: `restore:${hash} (${reason})` }, opts)
+  return { name, hash, skill }
+}
+
 export function skillVersions(scope, name, opts = {}) {
+  assertSkillName(name)
   const dir = path.join(layout(scope, opts).versions, name)
   if (!exists(dir)) return []
   return fs
@@ -165,12 +392,36 @@ export function readQueue(scope, date = today(), opts = {}) {
   return readJsonl(path.join(layout(scope, opts).queue, `${date}.jsonl`))
 }
 
+/**
+ * All queued records at or after a timestamp, across day files.
+ *
+ * The first version only read today's file, so a failure at 23:50 followed by
+ * five clean tasks after midnight was silently dropped and the counter reset.
+ * The window is a time range, not a filename.
+ */
+export function readQueueSince(scope, sinceMs, opts = {}) {
+  const dir = layout(scope, opts).queue
+  if (!exists(dir)) return []
+  const records = []
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
+    for (const record of readJsonl(path.join(dir, file))) {
+      const ts = new Date(record.ts).getTime()
+      if (Number.isFinite(ts) && ts >= sinceMs) records.push(record)
+    }
+  }
+  return records.sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
+}
+
 export function bumpCounter(scope, opts = {}) {
   const paths = layout(scope, opts)
-  const current = readJson(paths.counter, { n: 0, since: nowIso() })
+  // `since` is not stamped at first record: the record was appended just before
+  // this call, so "now" would exclude it from its own reflection window. A new
+  // counter starts at epoch; a reset writes an explicit timestamp.
+  const current = readJson(paths.counter, { n: 0 })
   current.n = (current.n ?? 0) + 1
+  if (current.since === undefined || current.since === null) current.since = 0
   current.updated = nowIso()
-  writeJson(paths.counter, current)
+  writeJsonAtomic(paths.counter, current)
   return current
 }
 
@@ -181,15 +432,127 @@ export function readCounter(scope, opts = {}) {
 export function resetCounter(scope, opts = {}) {
   const paths = layout(scope, opts)
   const next = { n: 0, since: nowIso(), updated: nowIso() }
-  writeJson(paths.counter, next)
+  writeJsonAtomic(paths.counter, next)
   return next
+}
+
+/* ----------------------------------------------------------- reflection */
+
+/**
+ * The durable "reflection is due" marker. One open batch per scope.
+ *
+ * The counter says how many tasks accumulated. The batch says what those tasks
+ * were, so a reflection run does not have to re-read queue files that may have
+ * rotated, crossed midnight, or been pruned. A batch stays open until an agent
+ * (or a human) closes it with `nebis reflect --done`.
+ */
+export function readBatch(scope, opts = {}) {
+  return readJson(layout(scope, opts).batch, null)
+}
+
+export function writeBatch(scope, batch, opts = {}) {
+  const paths = layout(scope, opts)
+  writeJsonAtomic(paths.batch, batch)
+  return batch
+}
+
+export function closeBatch(scope, { reason = 'done' } = {}, opts = {}) {
+  const paths = layout(scope, opts)
+  const batch = readJson(paths.batch, null)
+  if (!batch) return null
+  ensureDir(paths.batches)
+  writeJson(path.join(paths.batches, `${batch.id}.json`), {
+    ...batch,
+    closedAt: nowIso(),
+    closeReason: reason,
+  })
+  fs.unlinkSync(paths.batch)
+  appendJsonl(paths.ledger, {
+    ts: nowIso(),
+    scope,
+    event: 'reflect:done',
+    id: batch.id,
+    reason,
+  })
+  return batch
+}
+
+/* ----------------------------------------------------------------- replay */
+
+export function readReplayTask(scope, id, opts = {}) {
+  assertReplayTaskId(id)
+  return readJson(path.join(layout(scope, opts).replayTasks, `${id}.json`), null)
+}
+
+export function listReplayTasks(scope, opts = {}) {
+  const dir = layout(scope, opts).replayTasks
+  if (!exists(dir)) return []
+  return fs
+    .readdirSync(dir)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => readJson(path.join(dir, file)))
+    .filter(Boolean)
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+}
+
+export function readReplayRun(scope, id, opts = {}) {
+  assertReplayRunId(id)
+  return readJson(path.join(layout(scope, opts).replayRuns, `${id}.json`), null)
+}
+
+export function writeReplayRun(scope, run, opts = {}) {
+  assertReplayRunId(run.id)
+  const file = path.join(layout(scope, opts).replayRuns, `${run.id}.json`)
+  writeJsonAtomic(file, run)
+  appendJsonl(layout(scope, opts).ledger, {
+    ts: nowIso(),
+    scope,
+    event: 'replay:run',
+    id: run.id,
+    task: run.task,
+    verdict: run.verdict,
+  })
+  return file
+}
+
+export function listReplayRuns(scope, opts = {}) {
+  const dir = layout(scope, opts).replayRuns
+  if (!exists(dir)) return []
+  return fs
+    .readdirSync(dir)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => readJson(path.join(dir, file)))
+    .filter(Boolean)
+    .sort((a, b) => String(a.finished ?? a.id).localeCompare(String(b.finished ?? b.id)))
 }
 
 /* ------------------------------------------------------------ proposals */
 
+/**
+ * The ledger record written when a proposal was applied. Older merged
+ * proposals predate beforeHash/afterHash on the proposal itself; their ledger
+ * record is the fallback for rollback.
+ */
+export function findSkillWrite(scope, proposalId, opts = {}) {
+  assertProposalId(proposalId)
+  const paths = layout(scope, opts)
+  if (!exists(paths.ledger)) return null
+  const records = readJsonl(paths.ledger)
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const record = records[i]
+    if (record && record.skill && record.reason === `proposal:${proposalId}`) return record
+  }
+  return null
+}
+
 export function writeProposal(scope, proposal, opts = {}) {
   const paths = layout(scope, opts)
   const p = { ...proposal, status: proposal.status ?? 'proposed' }
+  // The id is a filename stem. Validation here is a second line of defence:
+  // cmdPropose already checked the same thing, but writeProposal is also
+  // reachable from tests and future callers.
+  assertProposalId(p.id)
+  if (p.scope === 'skill') assertProposalSkillName(p.target)
   writeJson(path.join(paths.pending, `${p.id}.json`), p)
   appendJsonl(paths.ledger, {
     ts: nowIso(),
@@ -213,6 +576,7 @@ export function listProposals(scope, bucket = 'pending', opts = {}) {
 }
 
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
+  assertProposalId(id)
   const paths = layout(scope, opts)
   const fromDir = paths[from === 'rolled_back' ? 'rolledBack' : from]
   const toDir = paths[to === 'rolled_back' ? 'rolledBack' : to]

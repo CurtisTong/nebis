@@ -14,12 +14,23 @@
 import { spawn } from 'node:child_process'
 
 const CORRECTION_PATTERNS = [
-  /不对/, /不是这样/, /重做/, /重新来/, /还是不行/, /错了/,
-  /\bno\b/i, /\bwrong\b/i, /\bredo\b/i, /\bthat's not\b/i, /always do/i, /以后都/,
+  /不对/, /不是这样/, /重做/, /重新来/, /还是不行/, /又错了?/, /以后都/, /不要再/,
+  /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
+  /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
+const NON_CORRECTION_PATTERNS = [
+  /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
+]
+const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
 
 export function looksLikeCorrection(text) {
-  return typeof text === 'string' && CORRECTION_PATTERNS.some((re) => re.test(text))
+  if (typeof text !== 'string') return false
+  const trimmed = text.trim()
+  if (trimmed.length === 0 || trimmed.length > 2000) return false
+  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
+    return false
+  }
+  return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
 export function summarize(messages, sessionId, command) {
@@ -45,9 +56,11 @@ export function summarize(messages, sessionId, command) {
   }
 }
 
-function emit(record, command) {
+function emit(record, command, commandArgs = []) {
   return new Promise((resolve) => {
-    const child = spawn(command, ['record', '--tool', 'opencode', '--json'], { stdio: ['pipe', 'ignore', 'ignore'] })
+    const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--json'], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    })
     child.stdin.end(JSON.stringify(record))
     const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
     child.on('close', () => {
@@ -63,11 +76,14 @@ function emit(record, command) {
 
 /**
  * opencode plugin entry. The exact export shape depends on the installed
- * version — this follows the documented "plugin is a function taking the
+ * version: this follows the documented "plugin is a function taking the
  * plugin context" convention.
  */
 export default function nebisPlugin({ project, client }) {
   const command = process.env.NEBIS_CMD ?? 'nebis'
+  const commandArgs = process.env.NEBIS_CMD_ARGS
+    ? process.env.NEBIS_CMD_ARGS.split(' ').filter(Boolean)
+    : []
 
   return {
     event: async ({ event }) => {
@@ -75,8 +91,7 @@ export default function nebisPlugin({ project, client }) {
       try {
         const messages = await client?.session?.messages?.(event.properties?.sessionID)
         const record = summarize(messages, event.properties?.sessionID, command)
-        if (record.signals.length === 0) return
-        await emit(record, command)
+        await emit(record, command, commandArgs)
       } catch {
         // a broken adapter must never break the user's session
       }

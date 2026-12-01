@@ -1,0 +1,130 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { layout } from './store.mjs'
+import { readJsonl, writeJsonl } from './util.mjs'
+
+/**
+ * Retention for machine-local history.
+ *
+ * queue/, versions/, replay/runs/, batches/ and reports/ grow forever in a
+ * file store. Skills, memory and the open batch are never deleted by gc: they
+ * are the product.
+ */
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const QUEUE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/
+
+function days(value, fallback) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : fallback
+}
+
+function keep(value, fallback) {
+  const number = Number(value)
+  return Number.isInteger(number) && number >= 0 ? number : fallback
+}
+
+function listFiles(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(dir, entry.name))
+  } catch {
+    return []
+  }
+}
+
+function oldEnough(file, cutoffMs) {
+  try {
+    return fs.statSync(file).mtimeMs < cutoffMs
+  } catch {
+    return false
+  }
+}
+
+export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Date.now() } = {}) {
+  const paths = layout(scope, { cwd, home })
+  const queueDays = days(config.QUEUE_RETENTION_DAYS, 90)
+  const versionKeep = keep(config.VERSION_RETENTION, 50)
+  const replayDays = days(config.REPLAY_RETENTION_DAYS, 90)
+  const batchDays = days(config.BATCH_RETENTION_DAYS, 90)
+  const reportDays = days(config.REPORT_RETENTION_DAYS, 90)
+  const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
+
+  const queue = []
+  try {
+    for (const entry of fs.readdirSync(paths.queue, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const match = QUEUE_FILE.exec(entry.name)
+      if (!match) continue
+      const date = Date.parse(`${match[1]}T00:00:00Z`)
+      if (Number.isFinite(date) && date < now - queueDays * DAY_MS) {
+        queue.push(path.join(paths.queue, entry.name))
+      }
+    }
+  } catch {
+    /* no queue yet */
+  }
+
+  const versions = []
+  try {
+    for (const entry of fs.readdirSync(paths.versions, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const dir = path.join(paths.versions, entry.name)
+      const files = listFiles(dir)
+        .filter((file) => file.endsWith('.md'))
+        .map((file) => ({ file, mtime: fs.statSync(file).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime)
+      for (const item of files.slice(versionKeep)) versions.push(item.file)
+    }
+  } catch {
+    /* no versions yet */
+  }
+
+  const replayRuns = listFiles(paths.replayRuns).filter((file) => oldEnough(file, now - replayDays * DAY_MS))
+  const batches = listFiles(paths.batches).filter((file) => oldEnough(file, now - batchDays * DAY_MS))
+  const reports = listFiles(paths.reports).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
+
+  let usage = { file: paths.usage, dropped: 0, keep: [] }
+  if (fs.existsSync(paths.usage)) {
+    const records = readJsonl(paths.usage)
+    const keepRecords = records.filter((record) => {
+      const ts = Date.parse(record?.ts)
+      return !Number.isFinite(ts) || ts >= now - usageDays * DAY_MS
+    })
+    usage = { file: paths.usage, dropped: records.length - keepRecords.length, keep: keepRecords }
+  }
+
+  return { scope, paths, plans: { queue, versions, replayRuns, batches, reports }, usage }
+}
+
+export function applyGc(plan, { write = false } = {}) {
+  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0 }
+  const removed = []
+  for (const files of Object.values(plan.plans)) {
+    for (const file of files) {
+      try {
+        fs.rmSync(file, { force: true })
+        removed.push(file)
+      } catch {
+        /* already gone or not ours */
+      }
+    }
+  }
+  let usageDropped = 0
+  if (plan.usage && plan.usage.dropped > 0) {
+    writeJsonl(plan.usage.file, plan.usage.keep)
+    usageDropped = plan.usage.dropped
+    removed.push(plan.usage.file)
+  }
+  return { ...plan, dryRun: false, removed, usageDropped }
+}
+
+export function formatGc(plan) {
+  const rows = Object.entries(plan.plans).map(
+    ([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`,
+  )
+  return rows.join('\n')
+}

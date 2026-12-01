@@ -1,7 +1,7 @@
 # @nebis/cli
 
-The nebis kernel. It moves files and enforces rules — it makes no model calls,
-opens no sockets, and holds no credential.
+The nebis kernel. It moves files and enforces rules; it makes no model calls,
+opens no sockets and holds no credential.
 
 ```bash
 npm i -g @nebis/cli
@@ -12,33 +12,62 @@ nebis doctor
 ## Why the kernel is inert
 
 Reflection needs a model. Putting one inside the kernel would mean a second API
-key, an unauditable spend, and an agent grading its own homework. Instead the
-kernel does the boring half — capture, classify, gate, record — and the `nebis`
-skill tells your agent how to do the thinking in a fresh session.
+key, an unauditable spend and an agent grading its own work. The kernel handles
+capture, classification, gating and recording; the `nebis` skill tells the agent
+how to think in a fresh session.
 
-`grep -r "fetch\|http\|net" src/` returns nothing. That is a design guarantee,
-not an accident.
+`grep -rE "fetch|http" src/` returns nothing.
 
 ## What it refuses to do
 
 - write a proposal with no evidence (`evidence[]` is required)
-- adopt a skill change smaller than the measured noise floor (`> 2σ`)
+- adopt a skill change without a kernel-written replay run (`replay.runId`)
+- trust a σ an agent typed into a proposal instead of measured with `nebis replay`
 - let a proposal touch the risk rules themselves (`rule-tampering`)
 - install a hook whose command is not on PATH
-- overwrite a config file it cannot parse
+- write a proposal id or skill name outside the store
+- drop a reflection window when nobody shows up (it stays in `batch.json`)
+- overwrite a real skill directory during export (conflict, not copy)
+- accept an `add` over an existing skill, or an amend whose `baseHash` changed
+- amend/retire memory without a `memoryId` and a matching `baseHash`
+- treat a corrupt counter/batch/proposal as an empty store
 
 ## Commands
 
 ```
 init                    create the store for a scope
+hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
-status                  resolved scopes, config, counter
+reflect                 show the durable reflection batch (creates one if due)
+reflect --done          close the batch after the proposals are written
+reflect --cancel        discard the open batch
+status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
 adapters --apply        plan hook wiring (dry run); --write to apply
 adapters --uninstall    remove the hook entries again
+export                  plan skill/memory export (dry run)
+export --write          symlink store skills + generate nebis-memory
+export --uninstall      remove the exported symlinks again
+replay                  list replay tasks and recorded runs
+replay run <task>       execute baseline/candidate and record a run
+replay show <run>       show a recorded run
+promote --projects <a,b>  promote claims seen in >=2 project stores
+gc                      plan history retention (dry run); --write to prune
+usage [kind] <name>     record that a skill/memory/proposal was read
+audit                   report merged items past the T+7 window without usage
+audit --rollback        roll back stale merged items explicitly
+schedule                print the external daily/weekly scheduler plan
 propose --file <json>   submit a proposal (evidence required)
-proposal list|accept|reject|rollback
-skills / versions
+proposal list           pending, merged, rejected and rolled-back proposals
+proposal show <id>      full proposal for review
+proposal accept|reject|rollback
+skills                  list skills across scopes
+versions <skill>        list stored versions
+versions <skill> --restore <hash>  restore a stored version
 ```
+
+Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <
+`<repo>/.nebis/config.json`; `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
+`MAX_PROPOSALS_PER_BATCH` and `MAX_SKILLS` are enforced.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

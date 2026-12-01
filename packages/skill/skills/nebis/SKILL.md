@@ -1,21 +1,21 @@
 ---
 name: nebis
-description: Turn repeated mistakes into memory and skill improvements — without letting the agent grade its own work. Use when a session hit a real failure or a user correction and you want to capture the lesson, when running the periodic reflection batch, when reviewing pending improvement proposals, or when auditing whether the loop is actually firing. Triggers: reflect, proposal, review proposals, 复盘, 自迭代, 提案.
+description: Turn repeated mistakes into memory and skill edits without letting the agent grade its own work. Use when a session hit a real failure or a user correction and you want to capture the lesson, when running the periodic reflection batch, when reviewing pending improvement proposals, or when auditing whether the loop is actually firing. Triggers: reflect, proposal, review proposals, 复盘, 自迭代, 提案.
 license: MIT
 ---
 
 # nebis · reflect, propose, gate, adopt
 
-The kernel (`nebis` CLI) is **inert**: no network, no model calls, no daemon. It moves files and enforces rules. **You** do the thinking, with the credentials you already have.
-
-That split is deliberate. It means the tool needs no API key, makes no outbound request, and cannot quietly cost money.
+The kernel (`nebis` CLI) is **inert**: no network, no model calls, no daemon. It moves files and enforces rules. **You** do the thinking, with the credentials you already have. The tool needs no API key, makes no outbound request and cannot quietly cost money.
 
 ## The loop
 
 ```
-session ends ──▶ nebis record  ──▶ queue + counter
+session ends ──▶ nebis hook ──▶ queue + counter
                                         │ counter ≥ N_TASKS
                                         ▼
+                            batch.json (durable, one open batch)
+                                        │
                             /nebis reflect   ← a NEW session, not this one
                                         │
                                         ▼
@@ -23,30 +23,45 @@ session ends ──▶ nebis record  ──▶ queue + counter
                                         │ low risk + passes replay gate
                                         ▼
                             nebis proposal accept <id>
+                                        │
+                            nebis export --write   → tool skill dirs + nebis-memory
+                                        │
+                            nebis reflect --done
 ```
 
-## /nebis reflect — the only step that needs judgement
+The wired hook command is `nebis hook --tool <id>`: it reads the tool's native
+payload and (for Claude Code) its transcript, then queues a normalized record.
+Plugins call `nebis record` directly. A trigger is not a one-line reminder; it
+is a durable batch that survives until `nebis reflect --done`. If nobody shows
+up, the batch stays visible in `nebis status` and `nebis doctor`.
 
-**Run this in a fresh session.** The agent that did the work must not review it: self-assessment is systematically optimistic, and a single failure is enough to poison every later task.
+## /nebis reflect: the only step that needs judgement
 
-Input — read exactly these, nothing more:
+**Run this in a fresh session.** The agent that did the work must not review it: self-assessment is optimistic, and one failure skews every later task.
 
-1. `nebis status --json` → which scope is active
-2. The queue records for today (`.nebis/queue/<date>.jsonl`, project scope first)
+Input, and only this:
+
+1. `nebis status --json` → active scope, `reflectionDue`, `batch`
+2. `nebis reflect --json` → **the open batch**; use its `records[]`, not the live queue
 3. The target files: `skills/<name>/SKILL.md` and `memory.jsonl`
 4. `references/risk-rules.md` and `references/proposal.schema.json`
 
-Output — write **at most 3** proposal files, then run `nebis propose --file <path>` for each.
+Output: write **at most 3** proposal files, run `nebis propose --file <path>` for each, then close the batch with `nebis reflect --done`.
+
+If `nebis reflect` says no reflection is due, say so and stop. Do not read the
+queue and invent a batch. If a batch is already open, it is the only input: it is
+a snapshot taken at trigger time, and a second `nebis reflect` only increments
+its attempt counter.
 
 Rules that make or break this:
 
 - **Evidence or nothing.** Every proposal needs `evidence[]` pointing at a real session and step with signal `S1` (mechanical failure) or `S2` (user correction). No evidence → do not write the file.
-- **Only learn from failures.** If the queue has no S1/S2, say so and stop. Reflection on assumed success amplifies error.
+- **Only learn from failures.** If the batch has no S1/S2, say so, close the batch with `nebis reflect --done`, and stop. Reflection on assumed success amplifies error.
 - **One failure is not a pattern.** The same thing seen twice is a pattern; seen once it is an anecdote. Prefer fewer, higher-confidence proposals.
 - **Do not propose edits to the rules.** Anything touching `risk-rules.md`, `config.json`, thresholds or budgets is rejected on sight.
 - **Never propose a preset change you cannot replay.** Preset changes affect every future session and cannot be replayed into old ones.
 
-Proposal shape (short form — full schema in `references/proposal.schema.json`):
+Proposal shape (short form; full schema in `references/proposal.schema.json`):
 
 ```json
 {
@@ -61,27 +76,101 @@ Proposal shape (short form — full schema in `references/proposal.schema.json`)
 }
 ```
 
-## /nebis review — the human gate
+## /nebis replay: measure, don't type numbers
 
-Run `nebis proposal list`. For each pending item decide: **accept / rewrite / reject**.
+A skill proposal is adopted only with a kernel-written run. The task card lives
+at `replay/tasks/<id>.json`:
 
-Only low-risk items with a passing replay gate can be accepted without `--force`. High-risk means: amending existing memory, changing an existing skill, retiring anything, any preset change, or a replay verdict that is not `improved` beyond 2σ.
+```json
+{
+  "id": "rt-maven",
+  "target": "maven-jdk8",
+  "runs": 3,
+  "score": { "type": "number" },
+  "baseline": { "cmd": "./measure.sh baseline" },
+  "candidate": { "cmd": "./measure.sh candidate" }
+}
+```
 
-**Batch this.** Reviewing one item at a time trains you to approve reflexively — measured approval fatigue is real, and rubber-stamping is worse than not reviewing.
+- `nebis replay` lists cards and recorded runs.
+- `nebis replay run <task>` executes the two commands three times each and writes
+  `replay/runs/<id>.json`. **It executes user-defined commands**; review the card
+  before running it.
+- Put the returned id in the proposal: `"replay": { "runId": "r-..." }`.
 
-## /nebis audit — is it actually firing?
+Do not type `baseline`, `candidate` or `sigma` into a proposal. The kernel
+ignores them and reads the run file. A deterministic task whose baseline σ is 0
+is a `tie`, not a gain: a task that cannot measure noise cannot prove an
+improvement.
 
-`nebis doctor` prints, per tool: the tier it can honestly claim, whether its hook is configured, and **how many records it has actually produced**. A tool that is configured but has produced zero records is not working — it is almost always an untrusted hook (Codex needs `/hooks` trust) or a hook that fails open (Cursor).
+## /nebis review: the human gate
+
+Run `nebis proposal list`, then `nebis proposal show <id>` for the full claim,
+evidence, replay and patch. For each pending item decide: **accept / rewrite / reject**.
+
+After accepting, run `nebis export --write`. Accepted skills and memory are inert
+files in the store until this command symlinks them into the tool skill
+directories; merged memory is rendered as the generated `nebis-memory` skill.
+Do not edit `nebis-memory` by hand; it is regenerated from `memory.jsonl`.
+
+Only low-risk items with a kernel-written replay run that clears 2σ can be
+accepted without `--force`. High-risk means: amending existing memory, changing
+an existing skill, retiring anything, any preset change, or a replay run whose
+verdict is not `improved`. A skill proposal with no `replay.runId` is blocked at
+accept, regardless of the numbers it contains.
+
+The kernel's semantic scan is a phrase denylist. It escalates obvious
+"ignore the gate" text, but a paraphrase passes; read the full body before
+accepting a skill.
+
+**The body is hash-fenced.** `propose` records the current `baseHash`. `accept`
+refuses an `add` whose target now exists, and refuses an amend whose `baseHash`
+no longer matches: re-propose against the current body instead of overwriting a
+human edit. `proposal rollback <id>` restores the prior body (or removes a newly
+added skill); `versions <skill> --restore <hash>` restores any stored version.
+
+Memory is stricter than append-only now: an amend/retire proposal must name a
+`memoryId` and carries the kernel-computed memory `baseHash`. Accept is
+high-risk; rollback restores the superseded/retired entry and marks the
+replacement. Re-run `nebis export --write` to update `nebis-memory`.
+
+**Batch this.** Reviewing one item at a time trains reflexive approval; approval
+fatigue is a measured effect, and rubber-stamping is worse than not reviewing.
+
+## /nebis audit: is it actually firing?
+
+`nebis doctor` prints, per tool: the tier it claims, whether its
+hook is configured, **how many records it has actually produced**, and the last
+record timestamp. `nebis export` (dry run) shows whether accepted skills and
+memory are actually published to the tools. A tool that is configured but has produced zero records is not
+working: it is almost always an untrusted hook (Codex needs `/hooks` trust) or a
+hook that fails open (Cursor). It also prints whether a reflection batch is
+waiting (`reflection: due`); a due batch that stays due is a stalled loop, not a
+success.
 
 Report `configured-never-triggered` as a defect, not a success.
+
+After reading `nebis-memory`, run `nebis usage skill nebis-memory` (or the
+scope-qualified command printed in that skill). `nebis audit` reports merged
+items older than `AUTO_MERGE_ROLLBACK_DAYS` with no recorded usage. Review the
+list, then run `nebis audit --rollback` (or `nebis proposal rollback <id>` for
+one item).
 
 ## Scopes
 
 | Scope | Root | Use for |
 |---|---|---|
-| project | `<repo>/.nebis` | anything true of this repo — committed and shared with the team |
+| project | `<repo>/.nebis` | anything true of this repo; committed and shared with the team |
 | user | `~/.nebis` | anything true of you across repos |
 
-Read order is project → user → builtin. Writes default to project. **Promotion to user is mechanical, not a judgement call**: the same claim seen in two or more distinct projects has earned it.
+The project root is discovered upward from the working directory (nearest
+`.nebis` or `.git`), stopping before the user's home. A hook or command run from
+a subdirectory therefore uses the repo store, not a nested one, and `~/.nebis`
+is never mistaken for a project.
+
+Read order is project → user → builtin. Writes default to project. Config is
+resolved `builtin/defaults.json` < `~/.nebis/config.json` <
+`<repo>/.nebis/config.json`; `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
+`MAX_PROPOSALS_PER_BATCH` and `MAX_SKILLS` are enforced. **Promotion to user is mechanical, not a judgement call**: `nebis promote --projects <rootA>,<rootB> --write` counts distinct project roots with the same exact claim and moves it to user scope. Dry run is the default; the kernel never asks a model.
 
 Never write outside the store. Tool directories (`~/.claude`, `~/.codex`, …) are export targets owned by adapters.

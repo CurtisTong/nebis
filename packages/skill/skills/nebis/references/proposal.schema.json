@@ -13,6 +13,8 @@
     "target": { "type": "string", "minLength": 1 },
     "risk": { "enum": ["low", "high"], "description": "set by the kernel, do not author it" },
     "confidence": { "enum": ["low", "medium", "high"] },
+    "baseHash": { "type": ["string", "null"], "description": "set by the kernel at propose time; must still match at accept" },
+    "memoryId": { "type": "string", "description": "required for memory amend/retire; id of the merged entry" },
     "claim": { "type": "string", "maxLength": 300 },
     "evidence": {
       "type": "array",
@@ -41,6 +43,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "runId": { "type": "string", "description": "kernel-written replay run id, e.g. r-abc123" },
         "cases": { "type": "integer", "minimum": 0 },
         "runs": { "type": "integer", "minimum": 0 },
         "baseline": { "type": "number" },

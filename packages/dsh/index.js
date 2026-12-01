@@ -42,18 +42,28 @@ export function summarizeTurn(turn, config = {}) {
 }
 
 const CORRECTION_PATTERNS = [
-  /不对/, /不是这样/, /重做/, /重新来/, /还是不行/, /错了/,
-  /\bno\b/i, /\bwrong\b/i, /\bredo\b/i, /\bthat's not\b/i, /always do/i, /以后都/,
+  /不对/, /不是这样/, /重做/, /重新来/, /还是不行/, /又错了?/, /以后都/, /不要再/,
+  /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
+  /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
+const NON_CORRECTION_PATTERNS = [
+  /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
+]
+const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
 
-function looksLikeCorrection(text) {
+export function looksLikeCorrection(text) {
   if (typeof text !== 'string') return false
-  return CORRECTION_PATTERNS.some((re) => re.test(text))
+  const trimmed = text.trim()
+  if (trimmed.length === 0 || trimmed.length > 2000) return false
+  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
+    return false
+  }
+  return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
-function emit(record, command) {
+function emit(record, command, commandArgs = []) {
   return new Promise((resolve) => {
-    const child = spawn(command, ['record', '--tool', record.tool, '--json'], {
+    const child = spawn(command, [...commandArgs, 'record', '--tool', record.tool, '--json'], {
       stdio: ['pipe', 'ignore', 'pipe'],
     })
     child.stdin.end(JSON.stringify(record))
@@ -73,16 +83,17 @@ function emit(record, command) {
 
 export function apply(ctx, config = {}) {
   const command = config.command ?? 'nebis'
+  const commandArgs = Array.isArray(config.commandArgs) ? config.commandArgs.map(String) : []
 
   ctx.on('agent/turn-stopping', async (payload) => {
     try {
       const record = summarizeTurn(payload, config)
       if (record.signals.length === 0 && !config.alwaysRecord) return
-      await emit(record, command)
+      await emit(record, command, commandArgs)
     } catch {
-      // swallowed on purpose — see emit()
+      // swallowed on purpose: see emit()
     }
   })
 }
 
-export { looksLikeCorrection, PLAYWRIGHT_LIKE_ERROR }
+export { PLAYWRIGHT_LIKE_ERROR }
