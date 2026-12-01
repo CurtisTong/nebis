@@ -1351,7 +1351,11 @@ function cmdAudit(flags, cwd) {
   const usage = readUsage(scope, { cwd, home })
   const now = Date.now()
   const rows = listProposals(scope, 'merged', { cwd }).map((proposal) => {
-    const applied = proposal.appliedAt ? Date.parse(proposal.appliedAt) : NaN
+    // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
+    // happily returns a date ~1000 years away, which reported an age of
+    // -3,768,602 days instead of admitting it could not read the timestamp.
+    const applied =
+      typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : Number.NaN
     const ageDays = Number.isFinite(applied) ? (now - applied) / 86400000 : null
     const used = usage.some((record) => {
       if (record.kind === 'proposal' && record.name === proposal.id) return true
@@ -1370,6 +1374,9 @@ function cmdAudit(flags, cwd) {
       // against a rule, not on its own evidence.
       forced: Boolean(proposal.forced),
       overrode: proposal.overrode ?? [],
+      // No readable timestamp means the age is unknown, not zero: an item that
+      // could never go stale would be permanently exempt from the T+7 audit.
+      ageUnknown: ageDays === null,
       stale: ageDays !== null && ageDays >= windowDays && !used,
     }
   })
@@ -1388,11 +1395,12 @@ function cmdAudit(flags, cwd) {
   }
 
   const forced = rows.filter((row) => row.forced)
+  const undated = rows.filter((row) => row.ageUnknown)
   const text = [
-    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced)`,
+    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? '?' : row.ageDays.toFixed(1)}d  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
   ].filter(Boolean).join('\n')

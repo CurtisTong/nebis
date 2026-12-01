@@ -1275,6 +1275,61 @@ check('a skill proposal needs a usable patch', () => {
   }
 })
 
+check('a merge with no readable timestamp is reported, not exempted', () => {
+  const dir = path.join(sandbox, 'auditundated')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged')
+  fs.mkdirSync(merged, { recursive: true })
+  for (const [id, appliedAt] of [
+    ['p-20261201-901', 'garbage'],
+    ['p-20261201-902', ''],
+    ['p-20261201-903', '2026-13-45T99:99:99Z'],
+    // A number used to be coerced by Date.parse into a year ~1000 away, which
+    // reported an age of -3.7 million days instead of "unknown".
+    ['p-20261201-904', 12345],
+  ]) {
+    fs.writeFileSync(
+      path.join(merged, `${id}.json`),
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        status: 'merged',
+        appliedAt,
+      }),
+    )
+  }
+
+  const report = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  for (const row of report.rows) {
+    if (!row.ageUnknown) throw new Error(`${row.id} did not report an unknown age (age=${row.ageDays})`)
+    if (row.ageDays !== null) throw new Error(`${row.id} invented an age: ${row.ageDays}`)
+    if (row.stale) throw new Error(`${row.id} was treated as stale on no evidence`)
+  }
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!text.includes('4 undated')) throw new Error('audit summary hides the undated merges')
+  if (!text.includes('age=unknown')) throw new Error('audit row prints a bogus age')
+})
+
+check('a junk timestamp is not rendered into the generated skill', () => {
+  const dir = path.join(sandbox, 'junkts')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'memory.jsonl'),
+    [
+      JSON.stringify({ id: 'm-1', ts: 'not-a-date', kind: 'fact', claim: 'junk ts claim', status: 'merged' }),
+      JSON.stringify({ id: 'm-2', ts: '2026-12-01T00:00:00.000Z', kind: 'fact', claim: 'good ts claim', status: 'merged' }),
+    ].join('\n') + '\n',
+  )
+  run(['export', '--write', '--json'], { cwd: dir })
+  const text = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (text.includes('not-a-date')) throw new Error('the generated skill repeats a junk timestamp')
+  if (!text.includes('(2026-12-01) good ts claim')) throw new Error('a real date was dropped')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

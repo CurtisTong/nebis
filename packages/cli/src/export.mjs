@@ -280,7 +280,9 @@ export function memorySkillText(entries, date = null, scope = 'project') {
       const claim = String(entry.claim ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
       if (!claim) return null
       const kind = entry.kind ?? 'fact'
-      const day = typeof entry.ts === 'string' ? entry.ts.slice(0, 10) : ''
+      // Only a real date is worth showing; a record with a junk `ts` used to
+      // print `(not-a-date)` into the skill it hands the agent.
+      const day = typeof entry.ts === 'string' && /^\d{4}-\d{2}-\d{2}/.test(entry.ts) ? entry.ts.slice(0, 10) : ''
       return `- [${kind}]${day ? ` (${day})` : ''} ${claim}`
     })
     .filter(Boolean)

@@ -306,6 +306,7 @@ model. A claim already present in user scope is skipped.
 ## Known limitations
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
+- A merged proposal with no readable `appliedAt` is reported as `age=unknown` and counted in the audit summary as `undated`. It is not treated as stale (rolling back on a guess is worse than asking), but it is never silently exempt either. A numeric `appliedAt` used to be coerced by `Date.parse` into a year ~1000 away and reported as an age of -3.7 million days.
 - `nebis audit` lists every forced merge with the rule it overrode, whether or not it is stale: the T+7 window is for unused items, but a forced merge is worth revisiting at any age.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
