@@ -146,6 +146,76 @@ await checkAsync('concurrent records do not lose counter updates', async () => {
   if (lines !== 20) throw new Error(`queue lines=${lines}, expected 20`)
 })
 
+await checkAsync('two processes cannot accept the same proposal twice', async () => {
+  const dir = path.join(sandbox, 'raceaccept')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'race.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-990',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Race claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  const attempts = await Promise.all(
+    [0, 1, 2].map(() =>
+      runAsync(['proposal', 'accept', 'p-20261201-990', '--json'], { cwd: dir }).then(
+        (stdout) => ({ ok: true, stdout }),
+        (err) => ({ ok: false, err: String(err.message) }),
+      ),
+    ),
+  )
+  const wins = attempts.filter((attempt) => attempt.ok)
+  if (wins.length !== 1) throw new Error(`accepted ${wins.length} times, expected exactly 1`)
+
+  const memory = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.claim === 'Race claim.')
+  if (memory.length !== 1) throw new Error(`memory entries=${memory.length}, expected 1`)
+})
+
+await checkAsync('concurrent propose respects the pending ceiling', async () => {
+  const dir = path.join(sandbox, 'racepropose')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'config.json'),
+    JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 2 }),
+  )
+  for (let i = 0; i < 6; i += 1) {
+    fs.writeFileSync(
+      path.join(dir, `p${i}.json`),
+      JSON.stringify({
+        id: `p-20261201-99${i}`,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `race claim ${i}`,
+        evidence: [{ session: 's', step: i, signal: 'S1' }],
+      }),
+    )
+  }
+  await Promise.all(
+    [0, 1, 2, 3, 4, 5].map((i) =>
+      runAsync(['propose', '--file', `p${i}.json`, '--json'], { cwd: dir }).catch(() => null),
+    ),
+  )
+  const pending = fs.readdirSync(path.join(dir, '.nebis', 'proposals', 'pending'))
+  if (pending.length > 2) throw new Error(`pending=${pending.length}, ceiling is 2`)
+})
+
 check('corrupt state is surfaced instead of treated as empty', () => {
   const dir = path.join(sandbox, 'corrupt')
   fs.mkdirSync(dir)
@@ -947,6 +1017,51 @@ check('audit --rollback rolls back a stale merged memory item', () => {
   }
   const after = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
   if (after.rows.some((entry) => entry.id === 'p-20261201-981')) throw new Error('rolled-back proposal still audited')
+})
+
+check('audit --rollback keeps going when one item cannot be rolled back', () => {
+  const dir = path.join(sandbox, 'auditpartial')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const ids = ['p-20261201-982', 'p-20261201-983']
+  for (const [index, id] of ids.entries()) {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `partial claim ${index}`,
+        evidence: [{ session: 's', step: index + 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+    run(['proposal', 'accept', id], { cwd: dir })
+    const mergedFile = path.join(dir, '.nebis', 'proposals', 'merged', `${id}.json`)
+    const merged = JSON.parse(fs.readFileSync(mergedFile, 'utf8'))
+    merged.appliedAt = new Date(Date.now() - 30 * 86400000).toISOString()
+    fs.writeFileSync(mergedFile, JSON.stringify(merged, null, 2) + '\n')
+  }
+
+  // Simulate an out-of-band edit: the first claim is gone, so its rollback
+  // cannot find a merged entry. The second one must still roll back.
+  const memoryFile = path.join(dir, '.nebis', 'memory.jsonl')
+  const kept = fs
+    .readFileSync(memoryFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .filter((line) => !line.includes('partial claim 0'))
+  fs.writeFileSync(memoryFile, kept.join('\n') + '\n')
+
+  const result = JSON.parse(run(['audit', '--rollback', '--json'], { cwd: dir }).stdout)
+  const broken = result.rows.find((row) => row.id === ids[0])
+  const fixed = result.rows.find((row) => row.id === ids[1])
+  if (broken.rolledBack) throw new Error('missing memory entry was reported as rolled back')
+  if (!broken.rollbackError) throw new Error('no error recorded for the broken item')
+  if (!fixed.rolledBack) throw new Error('the healthy item was skipped after the failure')
 })
 
 check('a changed skill makes the proposal base hash stale', () => {
