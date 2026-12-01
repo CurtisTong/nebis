@@ -817,35 +817,56 @@ function cmdDoctor(flags, cwd) {
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd)
   // A reflection batch that closed without a proposal is the quiet failure of
-  // the whole loop: the observations were read and nothing came out.
-  const emptyBatches = (() => {
+  // the whole loop: the observations were read and nothing came out. Whether the
+  // loop is idle *now* is a different question from whether it ever was — three
+  // empty batches followed by two productive ones is history, three empty ones
+  // at the end of the list is a problem.
+  const closedBatches = (() => {
     const dir = layout(activeScope, { cwd }).batches
     const rows = []
     if (fs.existsSync(dir)) {
       for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json'))) {
         try {
           const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
-          if (batch?.closeReason === 'done' && batch.produced === 0) {
-            rows.push({ id: batch.id, records: (batch.records ?? []).length, closedAt: batch.closedAt ?? null, source: 'batch' })
-          }
+          if (batch?.closeReason !== 'done') continue
+          rows.push({
+            id: batch.id,
+            records: (batch.records ?? []).length,
+            closedAt: batch.closedAt ?? null,
+            // `undefined` when the batch closed before `produced` existed: it is
+            // neither an empty batch nor a productive one.
+            produced: typeof batch.produced === 'number' ? batch.produced : null,
+            source: 'batch',
+          })
         } catch {
           /* an unreadable batch is reported by gc, not here */
         }
       }
     }
     // Retention deletes the batch files, so the verdict `applyGc` wrote into the
-    // ledger is the only surviving evidence that a batch produced nothing.
+    // ledger is the only surviving evidence of what a batch yielded.
     try {
       for (const entry of readJsonl(path.join(layout(activeScope, { cwd }).ledger))) {
-        if (entry?.event === 'batch:pruned' && entry.produced === 0) {
-          rows.push({ id: entry.id, records: entry.records ?? 0, closedAt: entry.ts ?? null, source: 'ledger' })
-        }
+        if (entry?.event !== 'batch:pruned' || typeof entry.produced !== 'number') continue
+        rows.push({
+          id: entry.id ?? null,
+          records: entry.records ?? 0,
+          closedAt: entry.ts ?? null,
+          produced: entry.produced,
+          source: 'ledger',
+        })
       }
     } catch {
       /* an unreadable ledger is its own warning elsewhere */
     }
-    return rows
+    return rows.sort((a, b) => String(a.closedAt ?? '').localeCompare(String(b.closedAt ?? '')))
   })()
+  const emptyBatches = closedBatches.filter((batch) => batch.produced === 0)
+  let emptyStreak = 0
+  for (let i = closedBatches.length - 1; i >= 0; i -= 1) {
+    if (closedBatches[i].produced !== 0) break
+    emptyStreak += 1
+  }
   const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
@@ -927,7 +948,12 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(emptyBatches.length > 0
       ? [
-          `WARNING — ${emptyBatches.length} reflection batch(es) closed without a proposal:`,
+          // A recovered loop is history, not a warning: the same words for a
+          // current problem and a past one would make the line stop meaning
+          // anything.
+          (emptyStreak > 0
+            ? `WARNING — ${emptyBatches.length} reflection batch(es) closed without a proposal, the last ${emptyStreak} of them consecutively:`
+            : `note — ${emptyBatches.length} reflection batch(es) closed without a proposal earlier; later batches produced something:`),
           ...emptyBatches
             .slice(-3)
             .map((batch) => `  ${batch.id}  ${batch.records} record(s), closed ${batch.closedAt ?? 'unknown'}`),
@@ -1000,6 +1026,7 @@ function cmdDoctor(flags, cwd) {
         unparsableConfig: brokenConfig,
         invalidConfigValues: badConfigValues,
         emptyBatches,
+        emptyStreak,
         unusableSkills: badSkills,
         reflectionDue: Boolean(batch),
       },

@@ -4263,6 +4263,35 @@ check('a batch that closed without a proposal is reported, not forgotten', () =>
     throw new Error(`a productive batch was flagged: ${JSON.stringify(after.defects.emptyBatches)}`)
   }
 
+  // Empty history that later recovered is a note, not a warning: the loop is
+  // producing again.
+  for (let i = 0; i < 5; i += 1) record(`later${i}`)
+  fs.writeFileSync(
+    path.join(dir, 'later.json'),
+    JSON.stringify({
+      id: 'p-20261202-173',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A later batch produced something.',
+      evidence: [{ session: 'later0', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', path.join(dir, 'later.json')], { cwd: dir })
+  run(['reflect', '--done'], { cwd: dir })
+  const recovered = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (recovered.defects.emptyStreak !== 0) {
+    throw new Error(`a recovered loop reported a streak of ${recovered.defects.emptyStreak}`)
+  }
+  const recoveredText = run(['doctor'], { cwd: dir }).stdout
+  if (!/note — 1 reflection batch/.test(recoveredText)) {
+    throw new Error(`a recovered loop should be a note: ${recoveredText}`)
+  }
+  if (/WARNING — \d+ reflection batch/.test(recoveredText)) {
+    throw new Error('a recovered loop is still shouted about')
+  }
+
   // Retention deletes the batch files. Without a surviving verdict, a loop that
   // has been idle for months looks healthy the moment gc runs.
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ BATCH_RETENTION_DAYS: 30 }))
