@@ -316,6 +316,25 @@ and the open `batch.json` are never deleted by gc. A version file is also kept
 while a merged or pending proposal, or a ledger entry, still names its hash:
 retention must not quietly turn a rollbackable merge into an unrollbackable one.
 
+## Releasing
+
+Five packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,
+`@nebis/dsh`, `@nebis/opencode`. All of them carry `publishConfig.provenance`,
+so they must be published by CI, not from a laptop — npm refuses to attest a
+publish that has no CI identity.
+
+1. Set the version in every package (they move together) and tag `vX.Y.Z`.
+   `.github/workflows/release.yml` fails if the tag and any package version
+   disagree.
+2. Add an `NPM_TOKEN` secret. Provenance uses the workflow's OIDC token
+   (`id-token: write`), so the npm token only needs publish rights.
+3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which
+   packs and verifies without touching the registry.
+
+The five names were unclaimed on the public registry when the workflow was
+written; the `@nebis` scope has to be owned by the publishing account, which is
+a one-time manual step on npmjs.com.
+
 ## Development
 
 `npm test` runs the kernel smoke suite plus adapter summariser and event-forwarding tests. CI
