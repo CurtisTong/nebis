@@ -4,6 +4,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
+import { applyWiring, formatPlan, planWiring } from './wire.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
 import { RiskError, classify, passesGate, validateBudget } from './risk.mjs'
 import { defaultWriteScope, resolveConfig, resolutionOrder } from './scope.mjs'
@@ -39,6 +40,8 @@ Usage: nebis <command> [options]
   status                  show resolved scopes, config and counter
   doctor                  check every adapter's real activation state
   adapters                list adapters and their capability tier
+  adapters --apply        show what hook wiring would change (dry run)
+  adapters --apply --write  write the hook entries (leaves a .bak backup)
   proposal list           list pending proposals
   proposal accept <id>    apply a pending proposal (low risk only, gate enforced)
   proposal reject <id>    reject with a reason
@@ -48,6 +51,9 @@ Usage: nebis <command> [options]
 
 Options:
   --scope <project|user>  which state root to act on
+  --apply                 with adapters: plan hook wiring
+  --write                 with --apply: actually write (default is dry run)
+  --command <cmd>         override the hook command (default: nebis record ...)
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
   --json                  machine-readable output
   -h, --help
@@ -69,6 +75,22 @@ async function readStdin() {
   const chunks = []
   for await (const chunk of process.stdin) chunks.push(chunk)
   return Buffer.concat(chunks).toString('utf8').trim()
+}
+
+/** A hook whose command is not on PATH fails silently — the exact failure
+ *  mode this tool exists to make visible. */
+function resolveOnPath(name) {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue
+    const candidate = path.join(dir, name)
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK)
+      return candidate
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null
 }
 
 function resolvedScope(flags, cwd) {
@@ -182,11 +204,15 @@ function cmdDoctor(flags, cwd) {
     verdict: r.status === 'configured' ? (queueByTool[r.id] ? 'live' : 'configured-never-triggered') : r.status,
   }))
 
+  const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
 
   const asText = [
     `nebis ${VERSION}  (kernel @nebis/cli)`,
+    kernelOnPath
+      ? `binary on PATH: ${kernelOnPath}`
+      : 'binary on PATH: NOT FOUND — every hook below would fail silently',
     '',
     'adapter            tier  source    pkg version  status',
     ...rows.map(
@@ -215,7 +241,14 @@ function cmdDoctor(flags, cwd) {
 
   out(
     {
-      kernel: { version: VERSION, package: '@nebis/cli' },
+      kernel: {
+        version: VERSION,
+        package: '@nebis/cli',
+        onPath: kernelOnPath,
+        // Hooks invoke `nebis record`; if that does not resolve, the loop is
+        // dead and every adapter reports configured-never-triggered forever.
+        pathWarning: kernelOnPath ? null : 'nebis is not on PATH — hooks will fail silently',
+      },
       adapters: rows,
       queueByTool,
       defects: { pluginNotInstalled: pluginMissing.map((r) => r.id), configuredNeverTriggered: neverTriggered.map((r) => r.id) },
@@ -226,6 +259,58 @@ function cmdDoctor(flags, cwd) {
 }
 
 function cmdAdapters(flags, cwd) {
+  const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
+
+  if (flags.apply) {
+    const selected = flags.tool
+      ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
+      : adapters
+    if (selected.length === 0) die(`unknown --tool: ${flags.tool}`)
+
+    const scope = flags.scope ?? 'project'
+    if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
+    const home = os.homedir()
+
+    const plans = selected.map((a) =>
+      planWiring(a, { cwd, home, scope, command: flags.command }),
+    )
+    const results = plans.map((plan) => applyWiring(plan, { write: flags.write }))
+
+    const changed = results.filter((r) => r.action === 'create' || r.action === 'update')
+    const lines = [
+      flags.write ? 'wiring hooks (files written)' : 'wiring plan (dry run — add --write to apply)',
+      '',
+      ...results.map(formatPlan),
+      '',
+      changed.length === 0
+        ? 'nothing to change.'
+        : flags.write
+          ? `${changed.length} file(s) written; a .nebis-<ts>.bak backup was left beside each.`
+          : `${changed.length} file(s) would change. Re-run with --write to apply.`,
+    ]
+    const backups = results.filter((r) => r.backup).map((r) => r.backup)
+    if (backups.length > 0) lines.push('', ...backups.map((b) => `backup: ${b}`))
+
+    out(
+      {
+        scope,
+        dryRun: !flags.write,
+        plans: results.map((r) => ({
+          id: r.id,
+          action: r.action,
+          file: r.file ?? null,
+          command: r.command ?? null,
+          reason: r.reason ?? null,
+          applied: r.applied ?? false,
+          backup: r.backup ?? null,
+        })),
+      },
+      flags.json,
+      lines.join('\n'),
+    )
+    return
+  }
+
   const rows = allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => ({
     id: a.id,
     label: a.label,
@@ -245,6 +330,8 @@ function cmdAdapters(flags, cwd) {
         (r) =>
           `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${r.resume ?? ''}`,
       ),
+      '',
+      'run `nebis adapters --apply` to see what wiring would change',
     ].join('\n'),
   )
 }
@@ -377,6 +464,9 @@ export async function main(argv = process.argv.slice(2)) {
         tool: { type: 'string' },
         file: { type: 'string' },
         reason: { type: 'string' },
+        command: { type: 'string' },
+        apply: { type: 'boolean', default: false },
+        write: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },

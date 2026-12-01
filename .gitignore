@@ -24,5 +24,6 @@ npm-debug.log*
 # --- local scratch ---
 .tmp/
 *.local.json
+*.nebis-*.bak
 .env
 .env.*

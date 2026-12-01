@@ -15,10 +15,10 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-smoke-'))
 let passed = 0
 let failed = 0
 
-function run(args, { input = null, expectExit = 0 } = {}) {
+function run(args, { input = null, expectExit = 0, cwd = work } = {}) {
   try {
     const stdout = execFileSync(process.execPath, [BIN, ...args], {
-      cwd: work,
+      cwd,
       input: input ?? undefined,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -227,6 +227,110 @@ check('a known but uninstalled adapter is reported as a defect', () => {
   if (!opencode) throw new Error('opencode adapter not listed')
   if (opencode.status !== 'plugin-not-installed') throw new Error(`unexpected status ${opencode.status}`)
   if (!out.defects.pluginNotInstalled.includes('opencode')) throw new Error('not surfaced as a defect')
+})
+
+/* --------------------------------------------------------------- wiring */
+
+const wire = path.join(work, 'wire')
+
+check('adapters --apply is a dry run by default', () => {
+  fs.mkdirSync(wire, { recursive: true })
+  const out = JSON.parse(run(['adapters', '--apply', '--json'], { cwd: wire }).stdout)
+  if (out.dryRun !== true) throw new Error('not a dry run')
+  const create = out.plans.filter((p) => p.action === 'create')
+  if (create.length !== 4) throw new Error(`expected 4 config adapters, got ${create.length}`)
+  for (const p of create) {
+    if (fs.existsSync(p.file)) throw new Error(`dry run wrote ${p.file}`)
+  }
+})
+
+check('plugin adapters report unsupported instead of pretending to wire', () => {
+  const out = JSON.parse(run(['adapters', '--apply', '--json'], { cwd: wire }).stdout)
+  for (const id of ['deepseek-harness', 'opencode']) {
+    const plan = out.plans.find((p) => p.id === id)
+    if (plan.action !== 'unsupported') throw new Error(`${id}: expected unsupported, got ${plan.action}`)
+  }
+})
+
+check('--write creates every config file as valid JSON', () => {
+  run(['adapters', '--apply', '--write'], { cwd: wire })
+  const expected = ['.claude/settings.json', '.codex/hooks.json', '.cursor/hooks.json', '.zcode/config.json']
+  for (const rel of expected) {
+    const file = path.join(wire, rel)
+    if (!fs.existsSync(file)) throw new Error(`missing ${rel}`)
+    try {
+      JSON.parse(fs.readFileSync(file, 'utf8'))
+    } catch {
+      throw new Error(`${rel} is not valid JSON`)
+    }
+  }
+})
+
+check('each tool gets the hook in its own nesting shape', () => {
+  const read = (rel) => JSON.parse(fs.readFileSync(path.join(wire, rel), 'utf8'))
+  const claude = read('.claude/settings.json')
+  if (!claude.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('claude-code')) {
+    throw new Error('claude shape wrong')
+  }
+  const zcode = read('.zcode/config.json')
+  if (zcode.hooks?.enabled !== true) throw new Error('zcode hooks.enabled not set')
+  if (!zcode.hooks?.events?.Stop?.[0]?.hooks?.[0]?.command?.includes('zcode')) {
+    throw new Error('zcode shape wrong')
+  }
+  const cursor = read('.cursor/hooks.json')
+  if (!cursor.hooks?.sessionEnd?.[0]?.command?.includes('cursor')) throw new Error('cursor shape wrong')
+  const codex = read('.codex/hooks.json')
+  if (!codex.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('codex')) throw new Error('codex shape wrong')
+})
+
+check('wiring is idempotent', () => {
+  const before = fs.readFileSync(path.join(wire, '.claude/settings.json'), 'utf8')
+  const out = JSON.parse(run(['adapters', '--apply', '--write', '--json'], { cwd: wire }).stdout)
+  const claude = out.plans.find((p) => p.id === 'claude-code')
+  if (claude.action !== 'unchanged') throw new Error(`expected unchanged, got ${claude.action}`)
+  const after = fs.readFileSync(path.join(wire, '.claude/settings.json'), 'utf8')
+  if (before !== after) throw new Error('file changed on a no-op run')
+})
+
+check('wiring preserves unrelated keys in an existing config', () => {
+  const file = path.join(wire, '.claude', 'settings.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify(
+      { permissions: { allow: ['Bash(npm test*)'] }, env: { FOO: 'bar' }, hooks: {} },
+      null,
+      2,
+    ),
+  )
+  run(['adapters', '--apply', '--write', '--tool', 'claude-code'], { cwd: wire })
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (cfg.permissions?.allow?.[0] !== 'Bash(npm test*)') throw new Error('permissions clobbered')
+  if (cfg.env?.FOO !== 'bar') throw new Error('env clobbered')
+  if (!JSON.stringify(cfg.hooks).includes('nebis record')) throw new Error('hook not added')
+})
+
+check('a config file that is not valid JSON is refused, not overwritten', () => {
+  const file = path.join(wire, '.cursor', 'hooks.json')
+  fs.writeFileSync(file, '{ this is not json')
+  const out = JSON.parse(run(['adapters', '--apply', '--json', '--tool', 'cursor'], { cwd: wire }).stdout)
+  const plan = out.plans.find((p) => p.id === 'cursor')
+  if (plan.action !== 'error') throw new Error(`expected error, got ${plan.action}`)
+  if (fs.readFileSync(file, 'utf8') !== '{ this is not json') throw new Error('file was modified')
+})
+
+check('writing leaves a backup beside the original', () => {
+  const file = path.join(wire, '.zcode', 'config.json')
+  const original = fs.readFileSync(file, 'utf8')
+  fs.writeFileSync(file, JSON.stringify({ hooks: { enabled: true, events: {} } }, null, 2))
+  const out = JSON.parse(
+    run(['adapters', '--apply', '--write', '--tool', 'zcode', '--json'], { cwd: wire }).stdout,
+  )
+  const plan = out.plans.find((p) => p.id === 'zcode')
+  if (!plan.backup) throw new Error('no backup recorded')
+  if (!fs.existsSync(plan.backup)) throw new Error('backup file missing')
+  if (fs.readFileSync(plan.backup, 'utf8') !== JSON.stringify({ hooks: { enabled: true, events: {} } }, null, 2)) {
+    throw new Error('backup content wrong')
+  }
 })
 
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)

@@ -70,12 +70,27 @@ npx nebis init --scope user
 npm i -D @nebis/dsh @nebis/opencode
 ```
 
+Then wire the hooks — **dry run first, always**:
+
+```bash
+npx nebis adapters --apply          # show what would change, write nothing
+npx nebis adapters --apply --write  # write it, leaving a .bak beside each file
+```
+
 Then check what is actually wired:
 
 ```bash
 npx nebis adapters       # what each tool can honestly do
 npx nebis doctor         # what is actually wired on this machine
 ```
+
+`--apply` is additive and idempotent: an existing `nebis record` entry is left
+alone, unrelated keys in the same file are preserved, and a config that is not
+valid JSON is refused rather than rewritten. `--write` always leaves a
+`<file>.nebis-<timestamp>.bak` backup beside the original.
+
+If `nebis` is not on your `PATH`, hooks will fail silently every time. `doctor`
+reports this explicitly — it is the first thing it tells you.
 
 `doctor` distinguishes states that are easy to confuse:
 

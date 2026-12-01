@@ -35,6 +35,10 @@ export const BUILTIN_ADAPTERS = [
     resume: 'Stop hook exit code 2 continues the conversation',
     projectFiles: (cwd) => [path.join(cwd, '.claude', 'settings.json')],
     homeFiles: (home) => [path.join(home, '.claude', 'settings.json')],
+    wire: {
+      project: (cwd) => path.join(cwd, '.claude', 'settings.json'),
+      user: (home) => path.join(home, '.claude', 'settings.json'),
+    },
     notes: ['no native memory — notes live in the nebis store'],
   },
   {
@@ -45,6 +49,12 @@ export const BUILTIN_ADAPTERS = [
     resume: 'Stop hook returning decision:"block" continues',
     projectFiles: (cwd) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
     homeFiles: (home) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
+    // Wiring goes to hooks.json, not config.toml: the merge stays pure JSON
+    // and a TOML round-trip (which would need a parser) is avoided entirely.
+    wire: {
+      project: (cwd) => path.join(cwd, '.codex', 'hooks.json'),
+      user: (home) => path.join(home, '.codex', 'hooks.json'),
+    },
     notes: ['first run requires trusting non-managed hooks via /hooks, otherwise it stays silent'],
   },
   {
@@ -55,6 +65,10 @@ export const BUILTIN_ADAPTERS = [
     resume: 'stop hook followup_message (loop_limit defaults to 5)',
     projectFiles: (cwd) => [path.join(cwd, '.cursor', 'hooks.json')],
     homeFiles: (home) => [path.join(home, '.cursor', 'hooks.json')],
+    wire: {
+      project: (cwd) => path.join(cwd, '.cursor', 'hooks.json'),
+      user: (home) => path.join(home, '.cursor', 'hooks.json'),
+    },
     notes: ['hooks fail open by default — absence of output is not evidence of a run'],
   },
   {
@@ -65,6 +79,10 @@ export const BUILTIN_ADAPTERS = [
     resume: 'Stop hook block, at most 3 consecutive times',
     projectFiles: (cwd) => [path.join(cwd, '.zcode', 'config.json')],
     homeFiles: (home) => [path.join(home, '.zcode', 'cli', 'config.json')],
+    wire: {
+      project: (cwd) => path.join(cwd, '.zcode', 'config.json'),
+      user: (home) => path.join(home, '.zcode', 'cli', 'config.json'),
+    },
     notes: ['no SessionEnd hook — session-level reflection is unavailable, only per-turn'],
   },
 ]
