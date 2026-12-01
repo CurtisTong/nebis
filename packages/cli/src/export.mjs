@@ -142,6 +142,39 @@ function planOne({ target, root, skill, source, dest, uninstall }) {
   return { ...entry, action: 'conflict', reason: `symlink points to ${resolved}` }
 }
 
+/**
+ * Links whose target vanished from the store.
+ *
+ * Regenerating `nebis-memory` removes the store skill when memory is empty, but
+ * the link in the tool directory stayed: skill discovery then sees a broken
+ * entry that resolves to nothing. Only links that point inside this scope's
+ * store are pruned; anything else is someone else's.
+ */
+function danglingLinks(storeSkills, root) {
+  const found = []
+  let entries
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true })
+  } catch {
+    return found
+  }
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue
+    const dest = path.join(root, entry.name)
+    let resolved
+    try {
+      resolved = path.resolve(root, fs.readlinkSync(dest))
+    } catch {
+      continue
+    }
+    const inside = resolved === storeSkills || resolved.startsWith(`${storeSkills}${path.sep}`)
+    if (!inside) continue
+    if (fs.existsSync(resolved)) continue
+    found.push({ skill: entry.name, dest, source: resolved })
+  }
+  return found
+}
+
 export function planExport(scope, targets, { cwd = process.cwd(), home = os.homedir(), uninstall = false } = {}) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   const skills = listSkills(scope, { cwd, home })
@@ -159,6 +192,23 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
           uninstall,
         }),
       )
+    }
+    if (!uninstall) {
+      // An install-time sweep, not a delete of user data: these links already
+      // point at nothing.
+      for (const link of danglingLinks(storeSkills, root)) {
+        const existing = plans.find((plan) => plan.dest === link.dest)
+        if (existing) continue
+        plans.push({
+          id: target.id,
+          label: target.label,
+          skill: link.skill,
+          source: link.source,
+          dest: link.dest,
+          action: 'remove',
+          reason: 'the store skill is gone, so this link points at nothing',
+        })
+      }
     }
   }
   return plans

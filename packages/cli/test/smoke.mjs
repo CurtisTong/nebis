@@ -637,6 +637,61 @@ check('a proposal cannot silently shadow or mis-address an inherited skill', () 
   if (add.shadows?.scope !== 'user') throw new Error('shadow source scope not recorded')
 })
 
+check('export prunes a link whose store skill was removed', () => {
+  const dir = path.join(sandbox, 'exportdangle')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'dangle.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-974',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Dangling link claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-974'], { cwd: dir })
+  run(['export', '--write', '--json'], { cwd: dir })
+  const link = path.join(dir, '.agents', 'skills', 'nebis-memory')
+  if (!fs.lstatSync(link).isSymbolicLink()) throw new Error('memory skill was not linked')
+
+  // Roll the only entry back: the store skill disappears on the next export.
+  run(['proposal', 'rollback', 'p-20261201-974'], { cwd: dir })
+  run(['export', '--write', '--json'], { cwd: dir })
+  if (fs.existsSync(path.join(dir, '.nebis', 'skills', 'nebis-memory'))) {
+    throw new Error('store skill survived an empty memory')
+  }
+  let dangling = false
+  try {
+    fs.lstatSync(link)
+    dangling = true
+  } catch {
+    dangling = false
+  }
+  if (dangling) throw new Error('a link pointing at nothing was left in the tool directory')
+})
+
+check('export leaves a link that points into another store alone', () => {
+  const dir = path.join(sandbox, 'exportforeign')
+  fs.mkdirSync(path.join(dir, '.agents', 'skills'), { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const foreign = path.join(sandbox, 'elsewhere-skill')
+  fs.mkdirSync(foreign, { recursive: true })
+  fs.symlinkSync(foreign, path.join(dir, '.agents', 'skills', 'someone-else'), 'dir')
+  const plan = JSON.parse(run(['export', '--json'], { cwd: dir }).stdout)
+  if (plan.plans.some((entry) => entry.skill === 'someone-else')) {
+    throw new Error('export planned to touch a foreign link')
+  }
+  if (!fs.existsSync(path.join(dir, '.agents', 'skills', 'someone-else'))) {
+    throw new Error('a foreign link was removed')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
