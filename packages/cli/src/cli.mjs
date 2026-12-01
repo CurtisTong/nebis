@@ -522,8 +522,20 @@ function skillDescriptionUsage(scope, cwd, config) {
     }
   }
   const contextTokens = Number(config.CONTEXT_TOKENS) > 0 ? Number(config.CONTEXT_TOKENS) : 200000
+  // What the agent actually loads, not what one store contains: a project skill
+  // shadows a user skill of the same name, so the count is distinct names in
+  // resolution order. Counting only the write scope let MAX_SKILLS be exceeded
+  // in aggregate — 10 project + 10 user skills never tripped a 15 limit.
+  const visible = new Set()
+  const byScope = {}
+  for (const current of ['project', 'user', 'builtin']) {
+    const names = listSkills(current, { cwd })
+    byScope[current] = names.length
+    for (const name of names) visible.add(name)
+  }
   return {
-    skills: listSkills(scope, { cwd }).length,
+    skills: visible.size,
+    skillsByScope: byScope,
     descChars: chars,
     descPct: (chars / 4 / contextTokens) * 100,
     contextTokens,
@@ -666,6 +678,9 @@ function cmdDoctor(flags, cwd) {
         `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
     ),
     '',
+    `skills: ${budget.skills} visible (${Object.entries(budget.skillsByScope)
+      .map(([scope, count]) => `${scope} ${count}`)
+      .join(', ')}) / ${Number(config.MAX_SKILLS) > 0 ? Number(config.MAX_SKILLS) : 15} max`,
     `description budget: ${budget.descPct.toFixed(2)}% / ${budget.descBudgetPct}% (${budget.descChars} chars)${budget.descOver ? '  OVER' : ''}`,
     `memory skill budget: ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(0)}% (${budget.memoryTokens} tokens)${budget.memoryOver ? '  OVER' : ''}${budget.memoryBudgetReachable ? '' : `  (unreachable: the renderer caps at ${(budget.memoryCapRatio * 100).toFixed(2)}%)`}`,
     ...(budget.memoryDropped > 0

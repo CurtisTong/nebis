@@ -2906,6 +2906,56 @@ check('export says what did not reach the memory skill, and doctor says why the 
   if (!/memory overflow/.test(doctorText)) throw new Error('doctor does not report the dropped entries')
 })
 
+check('MAX_SKILLS counts the skills the agent can see, not one store', () => {
+  const home = path.join(sandbox, 'skillcaphome')
+  const repo = path.join(sandbox, 'skillcaprepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const write = (file, name) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `---\nname: ${name}\ndescription: ${name}\n---\nb\n`)
+  }
+  // 10 project + 10 user: the agent loads both, so the limit has to see 20.
+  for (let i = 0; i < 10; i += 1) {
+    write(path.join(repo, '.nebis', 'skills', `p${i}`, 'SKILL.md'), `p${i}`)
+    write(path.join(home, '.nebis', 'skills', `u${i}`, 'SKILL.md'), `u${i}`)
+  }
+
+  const budget = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout).budget
+  if (budget.skills !== 20) throw new Error(`visible skills=${budget.skills}, expected 20`)
+  if (budget.skillsByScope.user !== 10) throw new Error(`byScope=${JSON.stringify(budget.skillsByScope)}`)
+
+  const file = path.join(repo, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-392',
+      scope: 'skill',
+      action: 'add',
+      target: 'one-more',
+      confidence: 'high',
+      claim: 'cap probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: one-more\ndescription: x\n---\nb\n' },
+    }),
+  )
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: repo, env }).stdout)
+  if (!proposed.escalate.some((reason) => reason.startsWith('skill-count-exceeds-max'))) {
+    throw new Error(`MAX_SKILLS did not fire on 21 visible skills: ${JSON.stringify(proposed.escalate)}`)
+  }
+
+  // A project skill shadows the user skill of the same name: the store counts go
+  // up, the number the agent sees does not.
+  write(path.join(repo, '.nebis', 'skills', 'u0', 'SKILL.md'), 'u0')
+  const after = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout).budget
+  if (after.skillsByScope.project !== 11) throw new Error(`project count=${after.skillsByScope.project}`)
+  if (after.skills !== 20) throw new Error(`shadowed name counted twice: ${after.skills}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

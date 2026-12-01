@@ -185,7 +185,7 @@ These keys are enforced:
 | `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
 | `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`, σ pooled from both samples) |
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
-| `MAX_SKILLS` | exceeding it makes a skill add high risk |
+| `MAX_SKILLS` | exceeding it makes a skill add high risk; counts the skills the agent can actually see (distinct names across project/user/builtin, most specific wins) |
 | `CONTEXT_TOKENS` | nominal context for budget percentages (default 200000) |
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
@@ -333,6 +333,7 @@ re-promotes deliberately.
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
 - A replay command that never ran is not scored. A command exceeding the 8 MiB capture limit is killed with `ENOBUFS` and leaves a partial stdout, which used to be parsed as a measurement — a truncated `yes 12345` scored 12345 with `sigma: 0`. Runs carry `runError` and the run records `command-did-not-run(...)`.
+- `MAX_SKILLS` counts visible skills, not one store. Counting the write scope meant 10 project + 10 user skills never tripped a limit of 15, although the agent loads all of them; the count is now distinct names in resolution order, and `doctor` prints the per-scope breakdown.
 - `export` reports what did **not** reach `nebis-memory`: the renderer keeps the newest 100 claims and cuts each at 500 characters, so a store with 150 claims produces `100 of 150 entries; 50 older entries not rendered`. `doctor` adds `memoryDropped`.
 - `doctor` also says when `BUDGET_RATIO` cannot fire. The same caps bound the skill at 100 x 500 characters (6.25% of a 200k context), so the default 10% budget was arithmetically unreachable — reported as `unreachable: the renderer caps at 6.25%` rather than as a passing check.
 - The description budget actually measures. `skillDescriptionUsage` treated `readSkill`'s `{name, file, text, hash}` as a string, so every description counted as zero and `SKILL_DESC_BUDGET_PCT` could never fire — a gate that read as measured while measuring nothing.
