@@ -1034,6 +1034,64 @@ check('status adds up the tokens the adapters reported', () => {
   if (project.tokens?.out !== 50) throw new Error(`tokens.out=${project.tokens?.out}, expected 50`)
 })
 
+check('a real Codex transcript yields its signals and its token total', () => {
+  const dir = path.join(sandbox, 'codextranscript')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // Shapes taken from a real codex-cli 0.172.0 rollout file.
+  const lines = [
+    {
+      type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '不对，重做' }] },
+    },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call',
+        status: 'completed',
+        name: 'exec',
+        call_id: 'call_1',
+        input: 'sh -c "exit 7"',
+      },
+    },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call_output',
+        call_id: 'call_1',
+        output: [{ type: 'input_text', text: '{"chunk_id":"d8bd9f","exit_code":7,"output":""}' }],
+      },
+    },
+    // The same failure again, as a UI event: counting both made one command
+    // look like two.
+    {
+      type: 'event_msg',
+      payload: { type: 'CommandExecution', status: 'failed', exit_code: 7, command: ['sh', '-c', 'exit 7'] },
+    },
+    {
+      type: 'event_msg',
+      payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 27326, output_tokens: 52 } } },
+    },
+  ]
+  const transcript = path.join(dir, 'rollout.jsonl')
+  fs.writeFileSync(transcript, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+
+  run(['hook', '--tool', 'codex', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'cx', cwd: dir, hook_event_name: 'SessionEnd', transcript_path: transcript }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  const s1 = record.signals.find((signal) => signal.type === 'S1')
+  const s2 = record.signals.find((signal) => signal.type === 'S2')
+  if (!s1) throw new Error(`S1 missing: ${JSON.stringify(record.signals)}`)
+  if (s1.count !== 1) throw new Error(`S1 counted ${s1.count} times for one failing command`)
+  if (!s2) throw new Error('S2 lost: Codex user text lives in payload.content with input_text blocks')
+  if (record.tokens?.in !== 27326) throw new Error(`tokens.in=${record.tokens?.in}`)
+  if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -60,6 +60,7 @@ export const BUILTIN_ADAPTERS = [
       'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
       'does not run until trusted in /hooks: a marker hook wrote nothing before trust, under a real codex exec',
       'trust is bound to the command hash, so a new --command needs re-trusting',
+      'rollout transcripts verified: payload.content/input_text, tool-output exit_code, token_count totals',
       'builds older than the hooks default need [features] hooks = true in config.toml',
     ],
   },

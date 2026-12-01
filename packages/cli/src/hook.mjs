@@ -113,17 +113,53 @@ function parseLines(text) {
   return entries
 }
 
+// Claude uses `text`, Codex uses `input_text` / `output_text`, and Codex wraps
+// the whole message in `payload`. Missing either hid every Codex signal.
+const TEXT_BLOCK_TYPES = new Set(['text', 'input_text', 'output_text'])
+
 function textBlocks(entry) {
   const texts = []
-  const content = entry?.message?.content ?? entry?.content
+  const content = entry?.message?.content ?? entry?.content ?? entry?.payload?.content
   if (typeof content === 'string') texts.push(content)
   else if (Array.isArray(content)) {
     for (const block of content) {
-      if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+      if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block.text === 'string') texts.push(block.text)
     }
   }
   if (typeof entry?.text === 'string') texts.push(entry.text)
   return texts
+}
+
+const TOOL_OUTPUT_TYPES = new Set([
+  'custom_tool_call_output',
+  'function_call_output',
+  'local_shell_call_output',
+  'tool_result',
+])
+
+/**
+ * Codex reports a failing command inside a tool output block as JSON text:
+ * `{"exit_code":7,...}`. That number is in a string, so walking the JSON tree
+ * never sees it — a session full of failing commands looked clean.
+ */
+function toolOutputExitFailure(node) {
+  if (!TOOL_OUTPUT_TYPES.has(node?.type)) return false
+  const blocks = Array.isArray(node.output) ? node.output : Array.isArray(node.content) ? node.content : []
+  for (const block of blocks) {
+    const text = typeof block === 'string' ? block : block?.text
+    if (typeof text !== 'string') continue
+    const trimmed = text.trim()
+    if (!trimmed.startsWith('{')) continue
+    try {
+      const parsed = JSON.parse(trimmed)
+      const exit = Number(parsed?.exit_code ?? parsed?.exitCode ?? 0)
+      if (Number.isFinite(exit) && exit > 0) return true
+      if (parsed?.success === false) return true
+    } catch {
+      /* not JSON: an ordinary text block */
+    }
+  }
+  return false
 }
 
 function makeSignals(errors, corrections, errorRefs, correctionRefs) {
@@ -211,19 +247,42 @@ function walkGeneric(value, visit, seen = new WeakSet(), depth = 0) {
   for (const item of Object.values(value)) walkGeneric(item, visit, seen, depth + 1)
 }
 
+// Codex writes the same failure twice: once as a model-facing `response_item`
+// (`custom_tool_call_output`) and once as a UI `event_msg` item
+// (`CommandExecution`). Counting both made one failing command look like two.
+const DUPLICATE_EVENT_ITEM_TYPES = new Set([
+  'CommandExecution',
+  'FileChange',
+  'McpToolCall',
+  'PatchApply',
+  'WebSearch',
+])
+
 function genericAccumulator(root) {
-  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
   let index = 0
   const seenUsers = new WeakSet()
 
   walkGeneric(root, (node) => {
     index += 1
+    if (DUPLICATE_EVENT_ITEM_TYPES.has(node.type)) return
+    // Codex's token_count carries the running session total, so the last one
+    // wins: summing every event would multiply the cost.
+    if (node.type === 'token_count' && node.info?.total_token_usage) {
+      const usage = node.info.total_token_usage
+      acc.tokens = {
+        in: Number(usage.input_tokens) || acc.tokens.in,
+        out: Number(usage.output_tokens) || acc.tokens.out,
+      }
+      return
+    }
     const ref = `node:${index}`
     if (
       node.is_error === true ||
       node.isError === true ||
       Number(node.exitCode ?? node.exit_code ?? 0) > 0 ||
-      (typeof node.status === 'string' && /^(error|failed|failure)$/i.test(node.status))
+      (typeof node.status === 'string' && /^(error|failed|failure)$/i.test(node.status)) ||
+      toolOutputExitFailure(node)
     ) {
       acc.errors += 1
       acc.errorRefs.push(ref)
@@ -286,6 +345,7 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
       outcome: acc.errors > 0 ? 'partial' : read?.truncated ? 'unknown' : entries.length > 0 ? 'success' : 'unknown',
       signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
       artifacts: { files_written: acc.writes },
+      tokens: acc.tokens,
     }
   }
 
