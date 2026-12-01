@@ -1062,6 +1062,9 @@ function cmdPropose(flags, args, cwd) {
     die('rule-tampering: proposals may not modify risk rules, thresholds or budgets', 3)
   }
 
+  // Same rule as `record`: the kernel knows which repository it is in; a
+  // proposal does not get to name a different one.
+  delete proposal.project
   hydrateReplay(scope, proposal, { cwd, strict: true })
 
   let existing = null

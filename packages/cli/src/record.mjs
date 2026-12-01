@@ -51,7 +51,10 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     ts,
     tool: adapterTool,
     session: String(raw.session ?? raw.session_id ?? 'unknown').slice(0, 128),
-    project: typeof raw.project === 'string' ? raw.project : null,
+    // `project` is derived from cwd by the caller, never taken from the
+    // payload: a record that can claim another repository is not evidence of
+    // anything. `cwd` carries where it actually happened.
+    project: null,
     cwd: typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd,
     outcome,
     signals: cleaned,

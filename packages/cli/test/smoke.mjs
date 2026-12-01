@@ -906,6 +906,45 @@ check('--force overrides risk and the gate, never the fences', () => {
   if (!/base hash mismatch/.test(memForced.stderr)) throw new Error(`force bypassed the memory fence: ${memForced.stderr}`)
 })
 
+check('a record cannot claim a different repository', () => {
+  const dir = path.join(sandbox, 'spoofproject')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { project: '/Users/someone/other-repo' }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  if (record.project === '/Users/someone/other-repo') throw new Error('payload project was trusted')
+  if (record.project !== path.basename(dir)) throw new Error(`project=${record.project}, expected ${path.basename(dir)}`)
+
+  // The same spoof through a proposal reaches memory.jsonl, so it is dropped
+  // there too.
+  const proposalFile = path.join(dir, 'spoof.json')
+  fs.writeFileSync(
+    proposalFile,
+    JSON.stringify({
+      id: 'p-20261201-931',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'spoofed project claim',
+      project: '/Users/someone/other-repo',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', proposalFile], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-931'], { cwd: dir })
+  const entry = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8').trim())
+  if (entry.project === '/Users/someone/other-repo') throw new Error('proposal project was trusted')
+  if (!String(entry.project).includes(path.basename(dir))) {
+    throw new Error(`memory project=${entry.project} is not this repository`)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
