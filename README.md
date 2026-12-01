@@ -290,6 +290,7 @@ model. A claim already present in user scope is skipped.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
 - A correction is counted once by its text. Claude re-sends the prompt history in `api-request-blob` entries, so the same "不对，重做" appears several times in one transcript.
 - A transcript with no user turn and no tool output is also `unknown`. ZCode's `transcript_path` holds nothing but the assistant's final message, so a ZCode session counts toward `N_TASKS` but can never raise S1/S2 — the hook has no failure data to read.
+- An unexpected failure prints one line with its cause and `set NEBIS_DEBUG=1 to see the stack trace`; it never dumps a trace by default. `NEBIS_DEBUG=1` restores it.
 - If the store cannot be written (read-only, full disk), `proposal accept` exits 2 with the cause and says the proposal is still pending — nothing was applied, so the retry after fixing the store is safe. The same failure used to print a Node stack trace.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.

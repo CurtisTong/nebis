@@ -1413,6 +1413,27 @@ check('a failed skill write names the cause and keeps the proposal pending', () 
   }
 })
 
+check('an unexpected failure prints one line, not a stack trace', () => {
+  const dir = path.join(sandbox, 'crashline')
+  fs.mkdirSync(path.join(dir, '.nebis'), { recursive: true })
+  fs.chmodSync(path.join(dir, '.nebis'), 0o555)
+  try {
+    const out = run(['init'], { cwd: dir, expectExit: 1 })
+    if (/\n\s+at /.test(out.stderr)) throw new Error(`a stack trace reached the user: ${out.stderr}`)
+    if (!/EACCES/.test(out.stderr)) throw new Error(`the cause is missing: ${out.stderr}`)
+    if ((out.stderr.match(/EACCES/g) ?? []).length !== 1) {
+      throw new Error(`the error code is repeated: ${out.stderr}`)
+    }
+    if (!/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error('no way to ask for the trace')
+
+    // The escape hatch has to actually work, or the message above is a lie.
+    const debug = run(['init'], { cwd: dir, expectExit: 1, env: { ...process.env, NEBIS_DEBUG: '1' } })
+    if (!/\n\s+at /.test(debug.stderr)) throw new Error('NEBIS_DEBUG=1 did not print a stack trace')
+  } finally {
+    fs.chmodSync(path.join(dir, '.nebis'), 0o755)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -133,6 +133,28 @@ function die(message, code = 1) {
   process.exit(code)
 }
 
+/**
+ * Turn an unexpected failure into one line.
+ *
+ * Filesystem errors (read-only store, full disk, missing directory) are
+ * ordinary operating conditions, and they were reaching the user as a Node
+ * stack trace from whichever call site happened to throw first. `NEBIS_DEBUG=1`
+ * keeps the trace for when the failure really is a bug.
+ */
+function reportCrash(err) {
+  if (process.env.NEBIS_DEBUG === '1') {
+    process.stderr.write(`${err?.stack ?? String(err)}\n`)
+    process.exit(1)
+  }
+  const message = String(err?.message ?? err).replace(/^Error:\s*/, '')
+  // Node already prefixes the code ("EACCES: permission denied ..."), so only
+  // add it when the message does not carry it.
+  const code = err?.code && !message.startsWith(`${err.code}:`) ? `${err.code}: ` : ''
+  process.stderr.write(`nebis: ${code}${message}\n`)
+  process.stderr.write('nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
+  process.exit(1)
+}
+
 function loadConfig(cwd) {
   const { __sources, ...config } = resolveConfig({ cwd })
   return config
@@ -1799,6 +1821,14 @@ export async function main(argv = process.argv.slice(2)) {
     return
   }
 
+  try {
+    await dispatch(command, flags, args, cwd)
+  } catch (err) {
+    reportCrash(err)
+  }
+}
+
+async function dispatch(command, flags, args, cwd) {
   switch (command) {
     case 'init':
       return cmdInit(flags, cwd)
