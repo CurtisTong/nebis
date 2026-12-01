@@ -56,10 +56,11 @@ export const BUILTIN_ADAPTERS = [
       user: (home) => path.join(home, '.codex', 'hooks.json'),
     },
     notes: [
-      'schema per vendor docs: hooks.json → hooks.<Event>[].hooks[]; not run on an install',
+      'parsed by Codex 0.172.0 hooks/list: eventName sessionEnd, handlerType command, no warnings',
       'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
+      'reports trustStatus untrusted until /hooks trust; the trust hash changes with the command',
       'builds older than the hooks default need [features] hooks = true in config.toml',
-      'first run requires trusting non-managed hooks via /hooks, otherwise it stays silent',
+      'a live SessionEnd fire is unproven — no Codex credentials on the verifying machine',
     ],
   },
   {

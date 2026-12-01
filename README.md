@@ -280,6 +280,7 @@ model. A claim already present in user scope is skipped.
 - `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets.
 - ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.
 - Claude Code 2.1.332 was exercised with a real `claude -p` project `SessionEnd` hook: the hook recorded `tool=claude-code` with the real session id, then `adapters --uninstall` removed it. The fake-hook e2e remains in the smoke suite.
+- Codex's own `codex app-server` `hooks/list` method is the cheapest way to confirm a wiring without spending a model turn: it returns the parsed event, handler type, timeout, source and trust state.
 - `@nebis/opencode` was exercised against opencode 1.19.6. Real findings that changed the code: `Plugin` is async, `session.messages` takes `{ path: { id } }` and returns `{ data: [{ info, parts }] }`, and a non-zero bash exit is `status: "completed"` with `metadata.exit`, not `"error"`.
 
 ## Known limitations
@@ -289,7 +290,7 @@ model. A claim already present in user scope is skipped.
 - **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
 - **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
 - **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
-- **Codex/Cursor schemas are documented but not run.** Both were checked against vendor docs (Codex `hooks.json` `hooks.<Event>[].hooks[]`, Cursor flat `hooks.sessionEnd[{command}]` with `version: 1`) and are flagged `(schema documented, not run here)`. Codex clamps `SessionEnd` to 3 seconds, so the wiring uses `timeout: 3`; builds older than the hooks default also need `[features] hooks = true` in `~/.codex/config.toml`, which the kernel does not edit. Codex also requires trusting non-managed hooks via `/hooks` once.
+- **Codex is parsed by the host but has never fired a live hook here; Cursor is docs-only.** Codex 0.172.0 reads the written `~/.codex/hooks.json` and reports `eventName: sessionEnd`, `handlerType: command`, `timeoutSec: 3`, `enabled: true` with no warnings or errors; it also reports `trustStatus: untrusted`, so `/hooks` trust is required and the trust hash changes whenever the command does. Codex clamps `SessionEnd` to 3 seconds, which is why the wiring asks for 3. No live fire was observed because `codex login` reports no credentials. Cursor's flat `hooks.sessionEnd[{command}]` with `version: 1` is still docs-only. Both are flagged `(schema documented, not run here)`.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
 - **No Windows support.**
 
