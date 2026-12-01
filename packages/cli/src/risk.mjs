@@ -177,6 +177,52 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   return { pass: true, delta, sigma, runId: replayRun.id ?? null }
 }
 
+/**
+ * Values that parse but cannot mean what the operator wrote.
+ *
+ * `resolveConfig` reports a file that does not parse; this reports a file that
+ * parses into nonsense, e.g. `N_TASKS: 0` or `MIN_CONFIDENCE: "HIGH"`, which
+ * silently fall back to the default and change behaviour with no signal.
+ */
+export function checkConfigValues(raw = {}) {
+  const problems = []
+  const bad = (key, why) => problems.push({ key, value: raw[key], problem: why })
+
+  const atLeastOne = (key) => {
+    if (!(key in raw)) return
+    const value = Number(raw[key])
+    if (!Number.isInteger(value) || value < 1) bad(key, 'must be an integer of at least 1')
+  }
+  for (const key of [
+    'N_TASKS',
+    'MAX_PROPOSALS_PER_BATCH',
+    'MAX_SKILLS',
+    'CONTEXT_TOKENS',
+    'QUEUE_RETENTION_DAYS',
+    'REPLAY_RETENTION_DAYS',
+    'BATCH_RETENTION_DAYS',
+    'REPORT_RETENTION_DAYS',
+    'USAGE_RETENTION_DAYS',
+    'AUTO_MERGE_ROLLBACK_DAYS',
+  ]) {
+    atLeastOne(key)
+  }
+  if ('VERSION_RETENTION' in raw) {
+    const value = Number(raw.VERSION_RETENTION)
+    if (!Number.isInteger(value) || value < 0) bad('VERSION_RETENTION', 'must be an integer of at least 0')
+  }
+  if ('MIN_CONFIDENCE' in raw && !(raw.MIN_CONFIDENCE in { low: 1, medium: 1, high: 1 })) {
+    bad('MIN_CONFIDENCE', 'must be low, medium or high')
+  }
+  for (const key of ['SIGMA_MULTIPLIER', 'SKILL_DESC_BUDGET_PCT', 'BUDGET_RATIO']) {
+    if (!(key in raw)) continue
+    const value = Number(raw[key])
+    if (!Number.isFinite(value) || value <= 0) bad(key, 'must be a positive number')
+    else if (key === 'BUDGET_RATIO' && value > 1) bad(key, 'must be at most 1')
+  }
+  return problems
+}
+
 export function validateBudget(scopeUsage, config = {}) {
   const cfg = { ...DEFAULTS, ...config }
   if ((scopeUsage.skills ?? 0) > cfg.MAX_SKILLS) {

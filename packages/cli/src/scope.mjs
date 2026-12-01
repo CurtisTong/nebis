@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkConfigValues } from './risk.mjs'
 
 /**
  * Scope model: three tiers, same precedence as Claude Code settings:
@@ -102,6 +103,15 @@ export function resolutionOrder(opts = {}) {
 export function resolveConfig({ cwd = process.cwd(), home = os.homedir() } = {}) {
   const merged = {}
   const sources = []
+  // The builtin file is the fallback for a key whose override is unusable.
+  const builtinFile = path.join(scopeRoot('builtin', { cwd, home }), 'defaults.json')
+  const defaults = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(builtinFile, 'utf8'))
+    } catch {
+      return {}
+    }
+  })()
   for (const { scope, root } of resolutionOrder({ cwd, home }).reverse()) {
     // builtin ships defaults.json, not a per-project config.
     const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
@@ -115,6 +125,15 @@ export function resolveConfig({ cwd = process.cwd(), home = os.homedir() } = {})
       sources.push({ scope, file, error: 'unparsable' })
     }
   }
+  // Restore the builtin default for a value that parses but cannot mean
+  // anything, so the merged object is what the kernel will actually use.
+  // Reporting `N_TASKS: 0` in `status` while every consumer fell back to 5 was
+  // the worst of both: a visible number that was not in effect.
+  for (const problem of checkConfigValues(merged)) {
+    if (problem.key in defaults) merged[problem.key] = defaults[problem.key]
+    else delete merged[problem.key]
+  }
+
   merged.__sources = sources
   return merged
 }

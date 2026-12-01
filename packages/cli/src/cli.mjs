@@ -22,7 +22,7 @@ import {
   targetRoot,
 } from './export.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
-import { RiskError, classify, passesGate, touchesProtected } from './risk.mjs'
+import { RiskError, checkConfigValues, classify, passesGate, touchesProtected } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
 import {
   ValidationError,
@@ -218,6 +218,31 @@ function configErrors(cwd) {
   return (__sources ?? [])
     .filter((source) => source.error)
     .map((source) => ({ scope: source.scope, file: source.file, error: source.error }))
+}
+
+/**
+ * Values that parse but are out of range, per file that set them.
+ *
+ * Checked per source rather than on the merged object: a project file that
+ * overrides a good user value must be the one blamed.
+ */
+function configValueWarnings(cwd) {
+  const warnings = []
+  for (const { scope, root } of resolutionOrder({ cwd })) {
+    const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
+    let raw
+    try {
+      raw = readJson(file, null)
+    } catch {
+      // Unparsable files are `configErrors`' business; do not report them twice.
+      continue
+    }
+    if (!raw || typeof raw !== 'object') continue
+    for (const problem of checkConfigValues(raw)) {
+      warnings.push({ scope, file, ...problem })
+    }
+  }
+  return warnings
 }
 
 function out(value, asJson, raw) {
@@ -474,6 +499,7 @@ function cmdStatus(flags, cwd) {
     batch: summarizeBatch(batch),
     config,
     configErrors: configErrors(cwd),
+    configWarnings: configValueWarnings(cwd),
   }
   out(
     payload,
@@ -498,6 +524,15 @@ function cmdStatus(flags, cwd) {
               .map((entry) => `  ${entry.scope}: ${entry.root}/memory.jsonl`),
           ]
         : [],
+      ...(payload.configWarnings.length > 0
+        ? [
+            '',
+            'WARNING — config values that will be ignored (the default is used instead):',
+            ...payload.configWarnings.map(
+              (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${item.file} (${item.problem})`,
+            ),
+          ]
+        : []),
       ...(payload.configErrors.length > 0
         ? [
             '',
@@ -639,6 +674,7 @@ function cmdDoctor(flags, cwd) {
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd)
+  const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
@@ -717,6 +753,15 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(badConfigValues.length > 0
+      ? [
+          'WARNING — config values that will be ignored:',
+          ...badConfigValues.map(
+            (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${item.file} (${item.problem})`,
+          ),
+          '',
+        ]
+      : []),
     ...(brokenConfig.length > 0
       ? [
           'WARNING — config file(s) that do not parse; every threshold is at its default:',
@@ -772,6 +817,7 @@ function cmdDoctor(flags, cwd) {
         pendingMissingReplay: danglingReplay,
         unreadableProposals,
         unparsableConfig: brokenConfig,
+        invalidConfigValues: badConfigValues,
         unusableSkills: badSkills,
         reflectionDue: Boolean(batch),
       },

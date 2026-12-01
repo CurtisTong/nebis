@@ -2956,6 +2956,43 @@ check('MAX_SKILLS counts the skills the agent can see, not one store', () => {
   if (after.skills !== 20) throw new Error(`shadowed name counted twice: ${after.skills}`)
 })
 
+check('a config value that cannot mean anything is reported, not silently defaulted', () => {
+  const dir = path.join(sandbox, 'badvalues')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const configFile = path.join(dir, '.nebis', 'config.json')
+  fs.writeFileSync(
+    configFile,
+    JSON.stringify({ N_TASKS: 0, MIN_CONFIDENCE: 'HIGH', BUDGET_RATIO: 5, VERSION_RETENTION: -1 }),
+  )
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const keys = (status.configWarnings ?? []).map((item) => item.key).sort()
+  if (keys.join(',') !== 'BUDGET_RATIO,MIN_CONFIDENCE,N_TASKS,VERSION_RETENTION') {
+    throw new Error(`reported keys: ${keys.join(',') || '(none)'}`)
+  }
+  // Behaviour is still the default; the point is that it is no longer silent.
+  if (status.config.N_TASKS !== 5) throw new Error(`N_TASKS=${status.config.N_TASKS}`)
+  const text = run(['status'], { cwd: dir }).stdout
+  if (!/will be ignored/.test(text)) throw new Error('status text hides the ignored values')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if ((report.defects.invalidConfigValues ?? []).length !== 4) {
+    throw new Error(`doctor reported ${report.defects.invalidConfigValues?.length} values`)
+  }
+
+  // A file that does not parse is reported once, as a parse error.
+  fs.writeFileSync(configFile, '{broken')
+  const broken = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (broken.configWarnings.length !== 0) throw new Error('an unparsable file was reported as bad values too')
+  if (broken.configErrors.length !== 1) throw new Error('the parse error was lost')
+
+  // Valid values produce no noise.
+  fs.writeFileSync(configFile, JSON.stringify({ N_TASKS: 3, MIN_CONFIDENCE: 'high' }))
+  const clean = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (clean.configWarnings.length !== 0) throw new Error(`valid config warned: ${JSON.stringify(clean.configWarnings)}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
