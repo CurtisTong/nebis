@@ -521,6 +521,22 @@ function cmdDoctor(flags, cwd) {
   }
   const batch = readBatch(activeScope, { cwd })
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
+  // A pending proposal whose cited run is gone can only fail at accept, where
+  // the message is `replay-run-missing` — which says nothing about the file
+  // having been deleted (by an older gc, or by hand). Name it here instead.
+  const danglingReplay = listProposals(activeScope, 'pending', { cwd })
+    .map((proposal) => {
+      const runId = proposal?.replay?.runId
+      if (typeof runId !== 'string' || runId === '') return null
+      let run = null
+      try {
+        run = readReplayRun(activeScope, runId, { cwd })
+      } catch {
+        run = null
+      }
+      return run ? null : { id: proposal.id, runId }
+    })
+    .filter(Boolean)
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
@@ -558,6 +574,13 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(danglingReplay.length > 0
+      ? [
+          'WARNING — pending proposals cite a replay run that no longer exists:',
+          ...danglingReplay.map((item) => `  ${item.id} -> ${item.runId}  (re-run the task or reject the proposal)`),
+          '',
+        ]
+      : []),
     ...(pendingElsewhere.length > 0
       ? [
           'WARNING — pending proposals in another scope are not shown by default:',
@@ -589,6 +612,7 @@ function cmdDoctor(flags, cwd) {
         pluginNotInstalled: pluginMissing.map((r) => r.id),
         configuredNeverTriggered: neverTriggered.map((r) => r.id),
         pendingInOtherScopes: pendingElsewhere,
+        pendingMissingReplay: danglingReplay,
         reflectionDue: Boolean(batch),
       },
     },

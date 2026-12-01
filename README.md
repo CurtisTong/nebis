@@ -303,6 +303,7 @@ re-promotes deliberately.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
 - Wiring writes the resolved absolute command path (quoted when it contains spaces), and `resolveOnPath` honors `PATHEXT` on Windows.
+- `doctor` flags a pending proposal whose cited replay run no longer exists (`pendingMissingReplay`). Without it the only symptom is `replay-run-missing` at accept, which does not say the file was deleted.
 - Neither `proposal list` nor `doctor` pretends the other scopes are empty: a pending backlog outside the current scope is counted in both, because a loop stuck in `user` looks identical to an idle loop from inside a project.
 - `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets, and how long an open reflection batch has waited — a batch never expires on its own.
 - ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.

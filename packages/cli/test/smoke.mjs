@@ -1762,6 +1762,55 @@ check('gc keeps the replay run a proposal cites, and prunes the rest', () => {
   if (accepted.code !== 0) throw new Error('accept failed after gc')
 })
 
+check('doctor names a pending proposal whose replay run is gone', () => {
+  const dir = path.join(sandbox, 'danglingrun')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // `propose` refuses a fabricated run, so this is the state a deleted run
+  // leaves behind: a pending proposal nobody can accept for the stated reason.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-802.json'),
+    JSON.stringify({
+      id: 'p-20261201-802',
+      scope: 'skill',
+      action: 'add',
+      target: 'ghost',
+      confidence: 'high',
+      claim: 'cites a deleted run',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: ghost\ndescription: x\n---\nb\n' },
+      replay: { runId: 'r-mx4zzzz' },
+    }),
+  )
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const listed = report.defects.pendingMissingReplay ?? []
+  if (listed.length !== 1) throw new Error(`pendingMissingReplay=${JSON.stringify(listed)}`)
+  if (listed[0].runId !== 'r-mx4zzzz') throw new Error('the missing run id is not reported')
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!text.includes('no longer exists')) throw new Error('the text view hides the dangling citation')
+
+  // A pending proposal with no replay block is not a defect: memory proposals
+  // legitimately have none.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-803.json'),
+    JSON.stringify({
+      id: 'p-20261201-803',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'no replay needed',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  const after = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if ((after.defects.pendingMissingReplay ?? []).length !== 1) {
+    throw new Error('a memory proposal without a replay block was flagged')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
