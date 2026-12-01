@@ -943,6 +943,7 @@ function cmdAdapters(flags, cwd) {
           verified: r.verified ?? null,
           documented: r.documented ?? null,
           needsTrust: r.needsTrust ?? false,
+          note: r.note ?? null,
           applied: r.applied ?? false,
           backup: r.backup ?? null,
         })),

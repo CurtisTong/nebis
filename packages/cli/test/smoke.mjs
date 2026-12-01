@@ -3427,6 +3427,7 @@ check('a skill body without loadable frontmatter is refused, even with --force',
   run(['propose', '--file', file], { cwd: dir })
 })
 
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
@@ -4712,6 +4713,44 @@ check('project wiring from a subdirectory lands at the repo root', () => {
 })
 
 const wt = (args, opts = {}) => run([...args, '--scope', 'project', '--json'], { cwd: wire, ...opts })
+
+check('an override that runs the kernel with no subcommand is called out', () => {
+  // `--command` replaces the whole hook command. Its own error message used to
+  // advise "an explicit path", which produces exactly this: a hook that prints
+  // help, records nothing, and looks wired.
+  const inert = JSON.parse(
+    wt(['adapters', '--apply', '--tool', 'claude-code', '--command', '/tmp/bin/nebis', '--json']).stdout,
+  )
+  if (inert.plans[0].action !== 'create') throw new Error(`action=${inert.plans[0].action}`)
+  if (!/hook --tool claude-code/.test(inert.plans[0].note ?? '')) {
+    throw new Error(`no note about the inert command: ${JSON.stringify(inert.plans[0])}`)
+  }
+  const text = wt(['adapters', '--apply', '--tool', 'claude-code', '--command', '/tmp/bin/nebis']).stdout
+  if (!/does not mention/.test(text)) throw new Error('the note is missing from the text view')
+
+  // A working override stays quiet.
+  const good = JSON.parse(
+    wt([
+      'adapters',
+      '--apply',
+      '--tool',
+      'claude-code',
+      '--command',
+      '/tmp/bin/nebis hook --tool claude-code',
+      '--json',
+    ]).stdout,
+  )
+  if (good.plans[0].note) throw new Error(`a valid command was flagged: ${good.plans[0].note}`)
+
+  // And the PATH-probe error says what to pass, not just "a path".
+  // An error plan is a refusal, so the command exits 5.
+  const missing = JSON.parse(
+    wt(['adapters', '--apply', '--tool', 'claude-code', '--json'], { env: envWithoutNebis, expectExit: 5 }).stdout,
+  )
+  if (!/hook --tool claude-code/.test(missing.plans[0].reason)) {
+    throw new Error(`the advice is still unusable: ${missing.plans[0].reason}`)
+  }
+})
 
 check('adapters --apply is a dry run by default', () => {
   const out = JSON.parse(wt(['adapters', '--apply'], { env: envWithNebis }).stdout)

@@ -48,6 +48,18 @@ export function hookCommand(adapterId, override, resolved = null) {
   return `nebis hook --tool ${adapterId}`
 }
 
+/**
+ * Does an override actually invoke the kernel?
+ *
+ * `--command` is a verbatim override, which is useful for a wrapper and easy to
+ * get wrong: a bare path runs `nebis` with no arguments. This is a note, not a
+ * refusal — a wrapper may call the kernel in a way the text does not show.
+ */
+export function commandLooksInert(override) {
+  if (!override) return false
+  return !/\b(hook|record)\b/.test(String(override))
+}
+
 function clone(value) {
   return value && typeof value === 'object' ? structuredClone(value) : {}
 }
@@ -332,9 +344,12 @@ export function planWiring(
       action: 'error',
       verified: strategy.verified,
       documented: strategy.documented,
+      // The advice must be a command that works. `--command` replaces the whole
+      // hook command, so a bare path yields `nebis` with no arguments: it prints
+      // help, records nothing, and the hook looks wired.
       reason:
         '`nebis` is not on PATH, so this hook would never fire — install it globally ' +
-        '(`npm i -g @nebis/cli`) or pass --command with an explicit path',
+        `(\`npm i -g @nebis/cli\`) or pass --command "<absolute path to nebis> hook --tool ${adapter.id}"`,
     }
   }
 
@@ -348,6 +363,13 @@ export function planWiring(
     verified: strategy.verified,
     documented: strategy.documented,
     needsTrust: Boolean(strategy.needsTrust),
+    ...(commandLooksInert(command)
+      ? {
+          note:
+            `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +
+            `which prints help and records nothing. Expected something like "<path> hook --tool ${adapter.id}".`,
+        }
+      : {}),
     command: cmd,
     before,
     after: JSON.stringify(cfg, null, 2) + '\n',
@@ -448,5 +470,8 @@ export function formatPlan(plan) {
   const trust = plan.needsTrust
     ? '\n                   run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change'
     : ''
-  return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}${trust}`
+  // A note is a warning about the command itself, so it has to be visible in the
+  // text view too — not only in --json.
+  const note = plan.note ? `\n                   ! ${plan.note}` : ''
+  return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}${trust}${note}`
 }
