@@ -208,7 +208,14 @@ function normalizeCorrection(text) {
 }
 
 function claudeAccumulator(entries) {
-  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+  const acc = {
+    errors: 0,
+    corrections: 0,
+    writes: 0,
+    errorRefs: [],
+    correctionRefs: [],
+    tokens: { in: 0, out: 0 },
+  }
   const seenCorrections = new Set()
 
   entries.forEach((entry, index) => {
@@ -218,6 +225,19 @@ function claudeAccumulator(entries) {
     if (entry.isMeta === true || entry.isCompactSummary === true) return
     const ref = `line:${index + 1}`
     let entryErrors = 0
+
+    // `cost-state` carries the session's running totals, so the last one wins:
+    // summing every entry would multiply the cost by the number of turns.
+    if (entry.type === 'cost-state' && entry.modelUsage && typeof entry.modelUsage === 'object') {
+      let input = 0
+      let output = 0
+      for (const usage of Object.values(entry.modelUsage)) {
+        input += Number(usage?.inputTokens) || 0
+        output += Number(usage?.outputTokens) || 0
+      }
+      acc.tokens = { in: input, out: output }
+      return
+    }
 
     if (entry.type === 'system' && (entry.level === 'error' || /error/i.test(String(entry.subtype ?? '')))) {
       entryErrors += 1
@@ -390,7 +410,10 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
 
   const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
   const entries = read === null ? [] : parseLines(read.text)
-  const acc = entries.length > 0 ? claudeAccumulator(entries) : { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+  const acc =
+    entries.length > 0
+      ? claudeAccumulator(entries)
+      : { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
 
   // If there is no transcript, at least catch an explicit error in the payload.
   if (read === null) {
@@ -401,12 +424,14 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     acc.correctionRefs.push(...fallback.correctionRefs)
   }
 
+  const evidenced = entries.length > 0 && hasSessionEvidence(entries)
   return {
     ...base,
     // A truncated read proves nothing about the part it skipped: a clean tail is
     // not a clean session, so do not claim success from it.
-    outcome: acc.errors > 0 ? 'partial' : read?.truncated ? 'unknown' : entries.length > 0 ? 'success' : 'unknown',
+    outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
     signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
     artifacts: { files_written: acc.writes },
+    tokens: acc.tokens,
   }
 }

@@ -1092,6 +1092,40 @@ check('a real Codex transcript yields its signals and its token total', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('a Claude transcript reports its session token total', () => {
+  const dir = path.join(sandbox, 'claudetokens')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const lines = [
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'do the thing' }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+    // Running totals: the last one wins, summing them would multiply the cost.
+    {
+      type: 'cost-state',
+      modelUsage: { 'model-a': { inputTokens: 1000, outputTokens: 20 } },
+    },
+    {
+      type: 'cost-state',
+      modelUsage: {
+        'model-a': { inputTokens: 16717, outputTokens: 2 },
+        'model-b': { inputTokens: 500, outputTokens: 8 },
+      },
+    },
+  ]
+  const transcript = path.join(dir, 'claude.jsonl')
+  fs.writeFileSync(transcript, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+  run(['hook', '--tool', 'claude-code', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'cl', cwd: dir, transcript_path: transcript }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  if (record.tokens?.in !== 17217) throw new Error(`tokens.in=${record.tokens?.in}, expected 17217`)
+  if (record.tokens?.out !== 10) throw new Error(`tokens.out=${record.tokens?.out}, expected 10`)
+  if (record.outcome !== 'success') throw new Error(`outcome=${record.outcome}`)
+})
+
 check('one correction is counted once even when the request blob repeats it', () => {
   const dir = path.join(sandbox, 'claudeblob')
   fs.mkdirSync(dir)

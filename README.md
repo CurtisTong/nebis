@@ -292,7 +292,7 @@ model. A claim already present in user scope is skipped.
 - Neither `proposal list` nor `doctor` pretends the other scopes are empty: a pending backlog outside the current scope is counted in both, because a loop stuck in `user` looks identical to an idle loop from inside a project.
 - `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets, and how long an open reflection batch has waited — a batch never expires on its own.
 - ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.
-- `status` sums the token usage an adapter actually reported (`tokens.in` / `tokens.out`). opencode reports per-message usage and Codex transcripts carry a running total; every other adapter records zeros, and a zero means "not reported", not "free".
+- `status` sums the token usage an adapter actually reported (`tokens.in` / `tokens.out`). opencode reports per-message usage, Codex transcripts carry a running total, and Claude's `cost-state` carries per-model totals; every other adapter records zeros, and a zero means "not reported", not "free".
 - `status` counts active claims (`memory`) and history separately (`memoryRows`); a rolled-back row no longer looks like a claim you still have.
 - `export --write` verifies each new link resolves and removes it if the skill vanished between planning and writing, so the race with an emptying memory cannot leave a link to nothing.
 - `export --write` prunes a link whose store skill disappeared (emptying memory removes `nebis-memory`), and never touches a link that points outside the store.
