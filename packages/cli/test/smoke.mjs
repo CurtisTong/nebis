@@ -3306,6 +3306,64 @@ check('one project spelled two ways is still one project', () => {
   if (promoted.promotions.length !== 1) throw new Error(`two real projects did not promote: ${promoted.promotions.length}`)
 })
 
+check('a record in a project store is labelled with that project', () => {
+  const home = path.join(sandbox, 'labellhome')
+  const repo = path.join(sandbox, 'labellrepo')
+  const other = path.join(sandbox, 'labellother')
+  for (const dir of [home, repo, other]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--json'], { cwd: other, env })
+
+  const read = (root) => {
+    const queue = path.join(root, '.nebis', 'queue')
+    return fs
+      .readdirSync(queue)
+      .filter((name) => name.endsWith('.jsonl'))
+      .flatMap((name) =>
+        fs
+          .readFileSync(path.join(queue, name), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line)),
+      )
+  }
+
+  // A hook fired from `repo` whose payload says it ran in `other`: the record
+  // is filed in repo's store, so that is the project it belongs to. Labelling it
+  // `other` made the queue file contradict itself.
+  run(['hook', '--tool', 'claude-code'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ session_id: 's', cwd: other, hook_event_name: 'Stop', transcript_path: path.join(other, 'none') }),
+  })
+  const filed = read(repo)
+  if (filed.length !== 1) throw new Error(`expected one record in the repo store, got ${filed.length}`)
+  if (filed[0].project !== path.basename(repo)) {
+    throw new Error(`project=${filed[0].project}, expected ${path.basename(repo)}`)
+  }
+  // `cwd` still records where the turn actually ran.
+  if (!String(filed[0].cwd).includes('labellother')) throw new Error(`cwd was rewritten: ${filed[0].cwd}`)
+
+  // The user store aggregates many projects, so there the payload's project is
+  // the provenance worth keeping.
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 'u',
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'x', count: 1 }],
+      cwd: other,
+    }),
+  })
+  const inUser = read(home)
+  if (inUser[0].project !== path.basename(other)) {
+    throw new Error(`user-store project=${inUser[0].project}, expected ${path.basename(other)}`)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

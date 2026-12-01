@@ -336,6 +336,23 @@ function newBatchId() {
  * only place the counter and the durable reflection batch are advanced, so the
  * two entry points cannot drift.
  */
+/**
+ * Which project a record belongs to.
+ *
+ * A project store holds one project, so the label is that store — not wherever
+ * the payload says the turn ran. Filing a record into `repo`'s store while
+ * labelling it `other` makes the queue file contradict itself, and any later
+ * grouping by `project` would follow the wrong one. The user store is different:
+ * it aggregates every repository, so there the payload's project is the useful
+ * provenance and is kept.
+ */
+function projectLabel(scope, record, cwd) {
+  if (scope !== 'project') {
+    return record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
+  }
+  return path.basename(discoverProjectRoot(cwd, { home: os.homedir() }))
+}
+
 function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   return withStoreLock(scope, () => {
   appendQueue(scope, record, { cwd })
@@ -426,7 +443,7 @@ async function cmdRecord(flags, cwd) {
     if (err instanceof RecordError) die(err.message, 2)
     throw err
   }
-  record.project = record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
+  record.project = projectLabel(scope, record, cwd)
 
   const result = ingestRecord(scope, record, cwd)
   const suffix = result.batch ? `  batch=${result.batch}` : ''
@@ -479,7 +496,7 @@ async function cmdHook(flags, cwd) {
     if (err instanceof RecordError) return skip('invalid-record', err.message)
     return skip('normalize-failed', err.message)
   }
-  record.project = record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
+  record.project = projectLabel(scope, record, cwd)
 
   let result
   try {

@@ -276,6 +276,8 @@ in at least two project stores into the user store. Dry run is the default; the
 kernel counts distinct project roots with `shouldPromote()` and does not ask a
 model. A claim already present in user scope is skipped.
 
+A record filed in a project store is labelled with that project, not with wherever the payload says the turn ran. The two can disagree (a hook wired with a different working directory), and a queue file claiming `project: other` inside `repo`'s store contradicts itself. `cwd` still records the real location, and in the **user** store the payload's project is kept as provenance, because that store aggregates every repository.
+
 Project roots are canonicalised before counting, so one store reached by two spellings (`/tmp/x` and `/private/tmp/x`, or a `..` path) is still one project — the "seen in two projects" rule cannot be satisfied by a single store.
 
 A claim a human rolled back (or retired) stays that way: `promote` skips it and
