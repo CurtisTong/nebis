@@ -1600,7 +1600,11 @@ check('export refuses to overwrite a real skill directory', () => {
   fs.unlinkSync(link)
   fs.mkdirSync(link)
   fs.writeFileSync(path.join(link, 'SKILL.md'), 'KEEP')
-  const result = JSON.parse(run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work }).stdout)
+  // A refused path is a failed export: it must not exit 0 and let a chained
+  // command run as if every target had been written.
+  const result = JSON.parse(
+    run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work, expectExit: 5 }).stdout,
+  )
   const plan = result.plans.find((entry) => entry.skill === 'maven-jdk8')
   if (plan?.action !== 'conflict') throw new Error(`action=${plan?.action}`)
   if (fs.readFileSync(path.join(link, 'SKILL.md'), 'utf8') !== 'KEEP') throw new Error('conflict was overwritten')
@@ -2068,7 +2072,9 @@ check('wiring defaults to the user scope, not the project', () => {
 })
 
 check('wiring refuses when the command is not on PATH', () => {
-  const out = JSON.parse(wt(['adapters', '--apply', '--tool', 'claude-code'], { env: envWithoutNebis }).stdout)
+  const out = JSON.parse(
+    wt(['adapters', '--apply', '--tool', 'claude-code'], { env: envWithoutNebis, expectExit: 5 }).stdout,
+  )
   const plan = out.plans[0]
   if (plan.action !== 'error') throw new Error(`expected error, got ${plan.action}`)
   if (!/not on PATH/.test(plan.reason ?? '')) throw new Error('reason does not explain the PATH problem')
@@ -2381,7 +2387,7 @@ check('ZCode user config uses the real Stop/hooks.events shape', () => {
   const blocked = JSON.parse(
     run(
       ['adapters', '--apply', '--scope', 'user', '--tool', 'zcode', '--command', 'node /abs/nebis.mjs hook', '--json'],
-      { cwd: work, env: { ...process.env, HOME: disabledHome } },
+      { cwd: work, env: { ...process.env, HOME: disabledHome }, expectExit: 5 },
     ).stdout,
   )
   if (blocked.plans[0].action !== 'error') throw new Error('explicit hooks.enabled=false was overwritten')
@@ -2473,7 +2479,9 @@ check('uninstall on a config without our entry is a no-op', () => {
 check('a config file that is not valid JSON is refused, not overwritten', () => {
   const file = path.join(wire, '.cursor', 'hooks.json')
   fs.writeFileSync(file, '{ this is not json')
-  const out = JSON.parse(wt(['adapters', '--apply', '--tool', 'cursor'], { env: envWithNebis }).stdout)
+  const out = JSON.parse(
+    wt(['adapters', '--apply', '--tool', 'cursor'], { env: envWithNebis, expectExit: 5 }).stdout,
+  )
   if (out.plans[0].action !== 'error') throw new Error(`expected error, got ${out.plans[0].action}`)
   if (fs.readFileSync(file, 'utf8') !== '{ this is not json') throw new Error('file was modified')
   fs.unlinkSync(file)

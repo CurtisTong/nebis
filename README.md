@@ -264,6 +264,8 @@ versions <skill> --restore <hash>  restore a stored version
 
 `nebis --help` lists every flag.
 
+Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written.
+
 ## Promotion
 
 `nebis promote --projects <rootA>,<rootB> --write` promotes an exact claim found

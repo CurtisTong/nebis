@@ -601,7 +601,7 @@ function cmdAdapters(flags, cwd) {
       '',
       ...results.map(formatPlan),
       '',
-      changed.length === 0
+      changed.length === 0 && errors.length === 0
         ? 'nothing to change.'
         : flags.write
           ? `${changed.length} file(s) written; a .nebis-<ts>.bak backup was left beside each.`
@@ -631,6 +631,7 @@ function cmdAdapters(flags, cwd) {
       flags.json,
       lines.join('\n'),
     )
+    if (errors.length > 0) process.exit(5)
     return
   }
 
@@ -1510,7 +1511,7 @@ function cmdExport(flags, cwd) {
     '',
     ...results.map(formatExportPlan),
     '',
-    changed.length === 0
+    changed.length === 0 && refused.length === 0
       ? 'nothing to change.'
       : flags.write
         ? `${changed.length} link(s) ${flags.uninstall ? 'removed' : 'written'}.`
@@ -1544,6 +1545,9 @@ function cmdExport(flags, cwd) {
     flags.json,
     lines.join('\n'),
   )
+  // A refused path is a failed export. Exiting 0 let `export --write && ...`
+  // continue after a target had been skipped.
+  if (refused.length > 0) process.exit(5)
 }
 
 function cmdReflect(flags, cwd) {
