@@ -418,9 +418,15 @@ export function memorySkillText(entries, date = null, scope = 'project') {
   const count = items.length
   const noun = count === 1 ? 'entry' : 'entries'
   const stamp = date ?? latestEntryDate(entries) ?? today()
+  // The description is what the agent sees before deciding to open the skill,
+  // so it has to be true: a user-scope skill is not this repository's memory.
+  const description =
+    scope === 'user'
+      ? 'Memory captured by nebis from every repository here — each claim is tagged with its origin. Check the tag before relying on one.'
+      : 'Project memory captured by nebis — read before starting work in this repository.'
   return `---
 name: ${MEMORY_SKILL}
-description: Project memory captured by nebis — read before starting work in this repository. ${count} merged ${noun}, updated ${stamp}.
+description: ${description} ${count} merged ${noun}, updated ${stamp}.
 license: MIT
 ---
 

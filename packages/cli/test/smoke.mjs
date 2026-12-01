@@ -3682,6 +3682,38 @@ check('a user-scope memory skill says which project each claim came from', () =>
   }
 })
 
+check("a user-scope skill's description does not claim to be this repository", () => {
+  const home = path.join(sandbox, 'descscopehome')
+  const repo = path.join(sandbox, 'descscoperepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const entry = JSON.stringify({ id: 'm-1', status: 'merged', claim: 'A claim.', kind: 'fact', project: repo })
+  fs.writeFileSync(path.join(home, '.nebis', 'memory.jsonl'), entry + '\n')
+  fs.writeFileSync(path.join(repo, '.nebis', 'memory.jsonl'), entry + '\n')
+
+  // The description is all the agent sees before opening the skill.
+  run(['export', '--write', '--scope', 'user', '--tool', 'agents', '--json'], { cwd: repo, env })
+  const userDesc = /^description: (.*)$/m.exec(
+    fs.readFileSync(path.join(home, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8'),
+  )?.[1]
+  if (!/every repository/.test(userDesc ?? '')) throw new Error(`user description: ${userDesc}`)
+  if (/this repository/.test(userDesc ?? '')) throw new Error(`user description claims one repo: ${userDesc}`)
+
+  run(['export', '--write', '--tool', 'agents', '--json'], { cwd: repo, env })
+  const projectDesc = /^description: (.*)$/m.exec(
+    fs.readFileSync(path.join(repo, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8'),
+  )?.[1]
+  if (!/this repository/.test(projectDesc ?? '')) throw new Error(`project description: ${projectDesc}`)
+
+  // A user-scope description must not eat the whole description budget.
+  const budget = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout).budget
+  if (budget.descOver) throw new Error(`the descriptions alone exceed the budget: ${budget.descPct}%`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
