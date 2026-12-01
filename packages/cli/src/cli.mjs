@@ -1727,8 +1727,22 @@ function cmdPromote(flags, cwd) {
 
   const groups = new Map()
   for (const root of uniqueRoots) {
-    if (!fs.existsSync(path.join(root, '.nebis', 'memory.jsonl'))) continue
-    for (const entry of readJsonl(path.join(root, '.nebis', 'memory.jsonl'))) {
+    const file = path.join(root, '.nebis', 'memory.jsonl')
+    if (!fs.existsSync(file)) continue
+    let rows
+    try {
+      rows = readJsonl(file)
+    } catch (err) {
+      // Promotion writes a conclusion derived from these stores, so a store it
+      // cannot read is a refusal, not an input to skip: promoting on partial
+      // evidence is exactly the "seen in two projects" claim being faked.
+      die(
+        `cannot promote: ${file} has unreadable rows (${err.message}). ` +
+          'Fix or restore that store first — promoting from what parses would decide on partial evidence',
+        3,
+      )
+    }
+    for (const entry of rows) {
       if (!entry || entry.status !== 'merged' || typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
       const claim = entry.claim.trim()
       if (!groups.has(claim)) groups.set(claim, { claim, kind: entry.kind ?? 'fact', entries: [] })

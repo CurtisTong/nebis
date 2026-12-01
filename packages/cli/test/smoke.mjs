@@ -3806,6 +3806,39 @@ check('audit covers memory claims that no proposal accounts for', () => {
   if (after.find((entry) => entry.id === 'n-b')?.status !== 'merged') throw new Error('a read claim was retired')
 })
 
+check('promote refuses to decide on a store it cannot read', () => {
+  const home = path.join(sandbox, 'promotehome')
+  const a = path.join(sandbox, 'promoterepo-a')
+  const b = path.join(sandbox, 'promoterepo-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  for (const root of [a, b]) {
+    run(['init', '--json'], { cwd: root, env })
+    fs.writeFileSync(
+      path.join(root, '.nebis', 'memory.jsonl'),
+      JSON.stringify({ id: `m-${path.basename(root)}`, status: 'merged', claim: 'Shared claim.', kind: 'fact' }) + '\n',
+    )
+  }
+
+  // "Seen in two projects" is a conclusion. Deciding it from the one file that
+  // happens to parse would be inventing the second observation.
+  fs.writeFileSync(path.join(b, '.nebis', 'memory.jsonl'), '{broken\n')
+  const refused = run(['promote', '--projects', `${a},${b}`, '--write'], { cwd: a, env, expectExit: 3 })
+  if (!/cannot promote/.test(refused.stderr)) throw new Error(`not a refusal: ${refused.stderr}`)
+  if (!refused.stderr.includes(path.join(b, '.nebis', 'memory.jsonl'))) throw new Error('the broken store is not named')
+  if (/NEBIS_DEBUG=1/.test(refused.stderr)) throw new Error('reported as a crash')
+  if (fs.existsSync(path.join(home, '.nebis', 'memory.jsonl'))) throw new Error('a promotion happened anyway')
+
+  // Repairing the store lets it through.
+  fs.writeFileSync(
+    path.join(b, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-b', status: 'merged', claim: 'Shared claim.', kind: 'fact' }) + '\n',
+  )
+  const ok = JSON.parse(run(['promote', '--projects', `${a},${b}`, '--write', '--json'], { cwd: a, env }).stdout)
+  if (ok.promotions.length !== 1) throw new Error(`promotions=${ok.promotions.length}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
