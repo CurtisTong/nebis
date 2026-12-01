@@ -25,15 +25,26 @@ function keep(value, fallback) {
   return Number.isInteger(number) && number >= 0 ? number : fallback
 }
 
-function listFiles(dir) {
+/**
+ * Read a directory, recording why it could not be read.
+ *
+ * A blanket `catch { return [] }` made an unreadable directory, a missing one
+ * and an empty one indistinguishable: `gc` reported `versions: 0` and a run
+ * that pruned nothing looked exactly like a run with nothing to prune.
+ */
+function readdir(dir, warnings) {
   try {
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => path.join(dir, entry.name))
-  } catch {
+    return fs.readdirSync(dir, { withFileTypes: true })
+  } catch (err) {
+    if (err.code !== 'ENOENT') warnings.push(`could not read ${dir} (${err.code ?? err.message})`)
     return []
   }
+}
+
+function listFiles(dir, warnings = []) {
+  return readdir(dir, warnings)
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(dir, entry.name))
 }
 
 function oldEnough(file, cutoffMs) {
@@ -76,6 +87,8 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   const reportDays = days(config.REPORT_RETENTION_DAYS, 90)
   const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
 
+  const warnings = []
+
   const queue = []
   try {
     for (const entry of fs.readdirSync(paths.queue, { withFileTypes: true })) {
@@ -87,30 +100,33 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
         queue.push(path.join(paths.queue, entry.name))
       }
     }
-  } catch {
-    /* no queue yet */
+  } catch (err) {
+    if (err.code !== 'ENOENT') warnings.push(`could not read ${paths.queue} (${err.code ?? err.message})`)
   }
 
   const versions = []
-  try {
-    const pinned = pinnedVersions(scope, { cwd, home }, paths)
-    for (const entry of fs.readdirSync(paths.versions, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const dir = path.join(paths.versions, entry.name)
-      const files = listFiles(dir)
-        .filter((file) => file.endsWith('.md'))
-        .map((file) => ({ file, mtime: fs.statSync(file).mtimeMs }))
-        .sort((a, b) => b.mtime - a.mtime)
-        .filter((item) => !pinned.has(path.basename(item.file, '.md')))
-      for (const item of files.slice(versionKeep)) versions.push(item.file)
-    }
-  } catch {
-    /* no versions yet */
+  const pinned = pinnedVersions(scope, { cwd, home }, paths)
+  for (const entry of readdir(paths.versions, warnings)) {
+    if (!entry.isDirectory()) continue
+    const dir = path.join(paths.versions, entry.name)
+    const files = listFiles(dir, warnings)
+      .filter((file) => file.endsWith('.md'))
+      .map((file) => {
+        try {
+          return { file, mtime: fs.statSync(file).mtimeMs }
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtime - a.mtime)
+      .filter((item) => !pinned.has(path.basename(item.file, '.md')))
+    for (const item of files.slice(versionKeep)) versions.push(item.file)
   }
 
-  const replayRuns = listFiles(paths.replayRuns).filter((file) => oldEnough(file, now - replayDays * DAY_MS))
-  const batches = listFiles(paths.batches).filter((file) => oldEnough(file, now - batchDays * DAY_MS))
-  const reports = listFiles(paths.reports).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
+  const replayRuns = listFiles(paths.replayRuns, warnings).filter((file) => oldEnough(file, now - replayDays * DAY_MS))
+  const batches = listFiles(paths.batches, warnings).filter((file) => oldEnough(file, now - batchDays * DAY_MS))
+  const reports = listFiles(paths.reports, warnings).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
 
   let usage = { file: paths.usage, dropped: 0, keep: [] }
   if (fs.existsSync(paths.usage)) {
@@ -122,19 +138,22 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     usage = { file: paths.usage, dropped: records.length - keepRecords.length, keep: keepRecords }
   }
 
-  return { scope, paths, plans: { queue, versions, replayRuns, batches, reports }, usage }
+  return { scope, paths, plans: { queue, versions, replayRuns, batches, reports }, usage, warnings }
 }
 
 export function applyGc(plan, { write = false } = {}) {
-  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0 }
+  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0, warnings: plan.warnings ?? [] }
   const removed = []
+  const warnings = [...(plan.warnings ?? [])]
   for (const files of Object.values(plan.plans)) {
     for (const file of files) {
       try {
         fs.rmSync(file, { force: true })
         removed.push(file)
-      } catch {
-        /* already gone or not ours */
+      } catch (err) {
+        // A file that would not delete is the difference between "pruned" and
+        // "looked pruned"; saying nothing repeats the silent-zero mistake.
+        warnings.push(`could not remove ${file} (${err.code ?? err.message})`)
       }
     }
   }
@@ -144,7 +163,7 @@ export function applyGc(plan, { write = false } = {}) {
     usageDropped = plan.usage.dropped
     removed.push(plan.usage.file)
   }
-  return { ...plan, dryRun: false, removed, usageDropped }
+  return { ...plan, dryRun: false, removed, usageDropped, warnings }
 }
 
 export function formatGc(plan) {

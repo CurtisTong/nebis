@@ -1434,6 +1434,33 @@ check('an unexpected failure prints one line, not a stack trace', () => {
   }
 })
 
+check('gc reports a directory it could not read instead of pruning nothing', () => {
+  const dir = path.join(sandbox, 'gcsilent')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'body')
+
+  fs.chmodSync(vdir, 0o000)
+  try {
+    const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+    if (plan.counts.versions !== 0) throw new Error(`versions=${plan.counts.versions}`)
+    if (!plan.warnings?.some((warning) => /could not read/.test(warning) && /versions\/demo/.test(warning))) {
+      throw new Error(`an unreadable directory looked like an empty one: ${JSON.stringify(plan.warnings)}`)
+    }
+    const text = run(['gc'], { cwd: dir }).stdout
+    if (!text.includes('WARNING: could not read')) throw new Error('the text view hides the skipped directory')
+  } finally {
+    fs.chmodSync(vdir, 0o755)
+  }
+
+  // A readable store with nothing to prune stays quiet: a warning must mean
+  // something actually went wrong.
+  const clean = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (clean.warnings.length !== 0) throw new Error(`a clean run warned: ${JSON.stringify(clean.warnings)}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

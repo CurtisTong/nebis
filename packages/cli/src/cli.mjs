@@ -1481,6 +1481,7 @@ function cmdGc(flags, cwd) {
     `usage        ${String(result.usage.dropped).padStart(4)}`,
     '',
     result.removed.length > 0 ? `${result.removed.length} file(s) updated/removed.` : 'nothing removed.',
+    ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
   ].join('\n')
   out(
     {
@@ -1493,6 +1494,7 @@ function cmdGc(flags, cwd) {
       plans: result.plans,
       usage: { file: result.usage.file, dropped: result.usage.dropped },
       removed: result.removed,
+      warnings: result.warnings ?? [],
     },
     flags.json,
     text,
