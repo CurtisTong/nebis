@@ -315,6 +315,29 @@ function resolvedScope(flags, cwd) {
   return defaultWriteScope({ cwd })
 }
 
+/**
+ * The scope a hook should write to, or a reason not to write at all.
+ *
+ * `resolvedScope` and `assertProjectDirectory` call `die`, which for a `hook`
+ * means a non-zero exit — and Claude Code reads exit 2 on a `Stop` hook as
+ * "block the conversation". So a wired `--scope project` fired from the home
+ * directory would interrupt the user because of a configuration detail. The
+ * hook asks for a reason instead and skips quietly.
+ */
+function hookScope(flags, cwd) {
+  if (flags.scope) {
+    if (!['project', 'user'].includes(flags.scope)) return { error: 'invalid-scope' }
+    if (flags.scope === 'project') {
+      const home = os.homedir()
+      if (discoverProjectRoot(cwd, { home }) === discoverProjectRoot(home, { home })) {
+        return { error: 'project-scope-in-home' }
+      }
+    }
+    return { scope: flags.scope }
+  }
+  return { scope: defaultWriteScope({ cwd }) }
+}
+
 /* -------------------------------------------------------------- commands */
 
 function cmdInit(flags, cwd) {
@@ -465,7 +488,9 @@ async function cmdHook(flags, cwd) {
   const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
   if (!adapter) return skip('unknown-tool', flags.tool)
   const tool = adapter.id
-  const scope = resolvedScope(flags, cwd)
+  const scopeChoice = hookScope(flags, cwd)
+  if (scopeChoice.error) return skip(scopeChoice.error)
+  const scope = scopeChoice.scope
 
   let text
   try {

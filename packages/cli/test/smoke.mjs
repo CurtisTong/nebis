@@ -3428,6 +3428,55 @@ check('a skill body without loadable frontmatter is refused, even with --force',
 })
 
 
+check('a hook with an unusable scope is skipped, not a refusal', () => {
+  const home = path.join(sandbox, 'hookscopehome')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--scope', 'user', '--json'], { cwd: home, env })
+  const payload = JSON.stringify({ session_id: 's', cwd: home, hook_event_name: 'Stop' })
+
+  // `--scope project` from the home directory is refused by `record` — but a
+  // hook that exits non-zero can block the host's turn, so it must not.
+  const inHome = run(['hook', '--tool', 'claude-code', '--scope', 'project', '--json'], {
+    cwd: home,
+    env,
+    input: payload,
+  })
+  if (inHome.code !== 0) throw new Error(`exit ${inHome.code} in the home directory`)
+  if (inHome.stderr !== '') throw new Error(`noisy: ${inHome.stderr}`)
+  const skipped = JSON.parse(inHome.stdout)
+  if (skipped.queued !== false) throw new Error('a record was written to a refused scope')
+  if (skipped.reason !== 'project-scope-in-home') throw new Error(`reason=${skipped.reason}`)
+
+  const badScope = run(['hook', '--tool', 'claude-code', '--scope', 'nope', '--json'], {
+    cwd: home,
+    env,
+    input: payload,
+  })
+  if (badScope.code !== 0) throw new Error(`exit ${badScope.code} for a bad scope`)
+  if (JSON.parse(badScope.stdout).reason !== 'invalid-scope') throw new Error(badScope.stdout)
+
+  // A real project still records under an explicit project scope.
+  const repo = path.join(sandbox, 'hookscoperepo')
+  fs.mkdirSync(repo, { recursive: true })
+  run(['init', '--json'], { cwd: repo, env })
+  const ok = run(['hook', '--tool', 'claude-code', '--scope', 'project', '--json'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ session_id: 't', cwd: repo, hook_event_name: 'Stop' }),
+  })
+  if (JSON.parse(ok.stdout).queued !== true) throw new Error('a valid project scope stopped recording')
+
+  // `record` is not a hook: it still refuses loudly.
+  const refused = run(['record', '--json', '--scope', 'project'], {
+    cwd: home,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+    expectExit: 2,
+  })
+  if (!/refusing project scope/.test(refused.stderr)) throw new Error(`record did not explain: ${refused.stderr}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
