@@ -2540,6 +2540,65 @@ check('memory with an unreadable row is reported, and never exported', () => {
   run(['proposal', 'list', '--json'], { cwd: dir })
 })
 
+check('a torn batch file does not fail an ingest that already queued the row', () => {
+  const dir = path.join(sandbox, 'tornbatch')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'batch.json'), '{broken')
+
+  const out = JSON.parse(
+    run(['record', '--json'], {
+      cwd: dir,
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+    }).stdout,
+  )
+  // The row is appended before the batch is read; failing here would invite a
+  // retry that queues the same record twice.
+  if (out.queued !== true) throw new Error('the record was not queued')
+  if (out.counter !== 1) throw new Error(`counter=${out.counter}`)
+  if (!out.warnings?.some((warning) => /batch\.json.*treated as no open batch/.test(warning))) {
+    throw new Error(`no warning about the torn batch: ${JSON.stringify(out.warnings)}`)
+  }
+
+  const queue = path.join(dir, '.nebis', 'queue')
+  const lines = fs
+    .readdirSync(queue)
+    .filter((name) => name.endsWith('.jsonl'))
+    .reduce((sum, name) => sum + fs.readFileSync(path.join(queue, name), 'utf8').split('\n').filter(Boolean).length, 0)
+  if (lines !== 1) throw new Error(`queued ${lines} rows for one record`)
+
+  // Opening a batch rewrites the file whole, so the damage is self-healing.
+  for (let i = 0; i < 4; i += 1) {
+    run(['record', '--json'], { cwd: dir, input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
+  }
+  const batch = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
+  if (typeof batch.id !== 'string') throw new Error('the batch file did not heal')
+})
+
+check('gc refuses to prune when the ledger that pins versions is unreadable', () => {
+  const dir = path.join(sandbox, 'tornledger')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  const version = path.join(vdir, 'aaaaaaaaaaaa.md')
+  fs.writeFileSync(version, 'body')
+  const past = new Date(Date.now() - 400 * 86400000)
+  fs.utimesSync(version, past, past)
+
+  // With a trailing newline: an unterminated last line is the torn-append case
+  // `readJsonl` deliberately forgives, so it would not exercise this path.
+  fs.writeFileSync(path.join(dir, '.nebis', 'ledger.jsonl'), '{broken\n')
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.counts.versions !== 0) throw new Error('gc pruned versions without knowing what the ledger pins')
+  if (!plan.warnings.some((warning) => /ledger\.jsonl/.test(warning))) {
+    throw new Error(`the torn ledger is not named: ${JSON.stringify(plan.warnings)}`)
+  }
+  if (!plan.warnings.some((warning) => /not pruned/.test(warning))) {
+    throw new Error('gc did not say that pruning was skipped')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

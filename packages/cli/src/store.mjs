@@ -488,7 +488,19 @@ export function resetCounter(scope, opts = {}) {
  * (or a human) closes it with `nebis reflect --done`.
  */
 export function readBatch(scope, opts = {}) {
-  return readJson(layout(scope, opts).batch, null)
+  const file = layout(scope, opts).batch
+  try {
+    return readJson(file, null)
+  } catch (err) {
+    // "Is a batch open?" cannot be answered from a torn file. Treating it as
+    // absent lets a new window form (writeBatch rewrites the file whole, so it
+    // heals), while the caller reports that it happened.
+    if (typeof opts.onError === 'function') {
+      opts.onError({ file, message: err.message })
+      return null
+    }
+    throw err
+  }
 }
 
 export function writeBatch(scope, batch, opts = {}) {

@@ -76,7 +76,16 @@ function pinnedVersions(scope, opts, paths, onError) {
   // on their ledger `before`. The ledger is append-only, so `after` must stay
   // out of this set — every write records one, and pinning those turned
   // `VERSION_RETENTION` into a knob that could never prune anything.
-  for (const entry of readJsonl(paths.ledger)) {
+  let ledger = []
+  try {
+    ledger = readJsonl(paths.ledger)
+  } catch (err) {
+    // The ledger is the fallback source of rollback targets. Unreadable, we
+    // cannot know what is pinned, so nothing may be pruned.
+    if (typeof onError === 'function') onError({ file: paths.ledger, message: err.message })
+    return pinned
+  }
+  for (const entry of ledger) {
     if (typeof entry?.before === 'string') pinned.add(entry.before)
   }
   return pinned
@@ -121,6 +130,8 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   // so a store in that state must not prune what a rollback might need.
   const unreadable = []
   const unreadableFiles = new Set()
+  // Proposals and the ledger both decide what pinning protects, so one callback
+  // serves both and one skip decision covers them.
   const onProposalError = (err) => {
     // Both pinning passes walk the same buckets, so the same file arrives twice.
     if (unreadableFiles.has(err.file)) return
@@ -197,7 +208,8 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     // still needs is not. Keep the historical notes too, so the reason is in
     // the plan the operator reads.
     warnings.push(
-      `${unreadable.length} proposal file(s) could not be read, so versions and replay runs are not pruned`,
+      `${unreadable.length} file(s) that decide what is pinned could not be read, ` +
+        'so versions and replay runs are not pruned',
       ...unreadable.map((err) => `unreadable ${err.file} (${err.message})`),
     )
     versions.length = 0

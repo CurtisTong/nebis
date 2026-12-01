@@ -266,7 +266,8 @@ function ingestRecord(scope, record, cwd) {
   const config = loadConfig(cwd)
   const configuredN = Number(config.N_TASKS)
   const n = Number.isInteger(configuredN) && configuredN > 0 ? configuredN : 5
-  const openBatch = readBatch(scope, { cwd })
+  const batchProblems = []
+  const openBatch = readBatch(scope, { cwd, onError: (err) => batchProblems.push(err) })
 
   let decision
   let batchId = openBatch?.id ?? null
@@ -310,6 +311,9 @@ function ingestRecord(scope, record, cwd) {
     counter: decision.counter,
     batch: batchId,
     reflectionDue: Boolean(openBatch) || decision.reflect,
+    // The record is already queued at this point, so a torn batch file must not
+    // turn into a failed ingest the caller might retry (duplicating the row).
+    warnings: batchProblems.map((err) => `${err.file} could not be read (${err.message}); treated as no open batch`),
   }
   }, { cwd })
 }
