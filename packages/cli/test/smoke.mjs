@@ -3517,6 +3517,44 @@ check('no payload shape can make a hook exit non-zero', () => {
   }
 })
 
+check('a settled proposal exits 4 with a useful message', () => {
+  const dir = path.join(sandbox, 'settledcodes')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261202-031',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Settled once.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261202-031'], { cwd: dir })
+
+  // `4` is documented as "duplicate or settled proposal". These said `1` with
+  // "no pending proposal", which reads like a crash.
+  const again = run(['proposal', 'accept', 'p-20261202-031'], { cwd: dir, expectExit: 4 })
+  if (!/already merged/.test(again.stderr)) throw new Error(again.stderr)
+  const reject = run(['proposal', 'reject', 'p-20261202-031', '--reason', 'x'], { cwd: dir, expectExit: 4 })
+  if (!/already merged/.test(reject.stderr)) throw new Error(reject.stderr)
+
+  run(['proposal', 'rollback', 'p-20261202-031'], { cwd: dir })
+  // After a rollback the message has to say where the proposal went, not claim
+  // it never existed.
+  const twice = run(['proposal', 'rollback', 'p-20261202-031'], { cwd: dir, expectExit: 4 })
+  if (!/already rolled_back/.test(twice.stderr)) throw new Error(twice.stderr)
+
+  // An id that exists nowhere is a bad invocation, not a settled one.
+  const unknown = run(['proposal', 'accept', 'p-20261202-999'], { cwd: dir, expectExit: 2 })
+  if (!/no proposal p-20261202-999 in project scope/.test(unknown.stderr)) throw new Error(unknown.stderr)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

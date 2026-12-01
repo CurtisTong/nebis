@@ -1158,7 +1158,14 @@ function cmdProposal(flags, args, cwd) {
   try {
   if (action === 'accept') {
     const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
-    if (!proposal) die(`no pending proposal ${id}`)
+    if (!proposal) {
+      // "Already merged" is the settled case the exit-code table reserves `4`
+      // for; an id that exists nowhere is a bad invocation (`2`). Both used to
+      // be a plain `die`, which reported `1` and told the caller nothing.
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to accept`, 4)
+      die(`no proposal ${id} in ${scope} scope`, 2)
+    }
     if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
     const settled = settledCopy(scope, id, cwd)
     if (settled) {
@@ -1336,14 +1343,25 @@ function cmdProposal(flags, args, cwd) {
   if (action === 'reject') {
     const reason = flags.reason ?? 'manual'
     const moved = moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
-    if (!moved) die(`no pending proposal ${id}`)
+    if (!moved) {
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to reject`, 4)
+      die(`no proposal ${id} in ${scope} scope`, 2)
+    }
     out({ id, rejected: true, reason }, flags.json, `${id} rejected (${reason})`)
     return
   }
 
   if (action === 'rollback') {
     const result = rollbackMergedProposal(scope, id, cwd, flags.reason ?? 'manual')
-    if (!result.ok) die(result.error, 3)
+    if (!result.ok) {
+      // Rolling back something already rolled back is settled, not a rule
+      // refusal: "no merged proposal" hid the fact that the proposal is one
+      // directory away, in `rolled_back/`.
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to roll back`, 4)
+      die(result.error, 3)
+    }
     out(
       { id, rolledBack: true, beforeHash: result.beforeHash, afterHash: result.afterHash },
       flags.json,
@@ -2073,7 +2091,14 @@ function cmdExport(flags, cwd) {
 
   const verb = flags.uninstall ? 'unexport' : 'export'
   const lines = [
-    flags.write ? `${verb} (files written)` : `${verb} plan (dry run — add --write to apply)`,
+    // The header must not claim a write that did not happen: with every path
+    // refused the run changes nothing, and saying "files written" reads as
+    // success for a command that is about to exit 5.
+    flags.write && changed.length === 0 && refused.length > 0
+      ? `${verb} (nothing written — ${refused.length} path(s) refused)`
+      : flags.write
+        ? `${verb} (files written)`
+        : `${verb} plan (dry run — add --write to apply)`,
     `scope: ${scope}`,
     `memory: ${MEMORY_SKILL} — ${memoryNote}`,
     ...targets.map((target) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
