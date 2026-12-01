@@ -69,20 +69,28 @@ export function looksLikeCorrection(text) {
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
+/**
+ * Read a transcript, or as much of its tail as is safe. Returns
+ * `{ text, truncated }`: the caller must know whether it saw the whole session,
+ * because a clean tail proves nothing about the head it never read.
+ */
 function readTranscript(file) {
   try {
     const stat = fs.statSync(file)
     if (!stat.isFile()) return null
-    if (stat.size <= MAX_TRANSCRIPT_BYTES) return fs.readFileSync(file, 'utf8')
+    if (stat.size <= MAX_TRANSCRIPT_BYTES) {
+      return { text: fs.readFileSync(file, 'utf8'), truncated: false }
+    }
     // Read only the tail; tool failures near the end are the useful part, and a
     // multi-hundred-megabyte transcript must never hang the hook.
     const fd = fs.openSync(file, 'r')
     try {
       const buffer = Buffer.alloc(MAX_TRANSCRIPT_BYTES)
       fs.readSync(fd, buffer, 0, MAX_TRANSCRIPT_BYTES, stat.size - MAX_TRANSCRIPT_BYTES)
-      const text = buffer.toString('utf8')
-      const firstNewline = text.indexOf('\n')
-      return firstNewline === -1 ? text : text.slice(firstNewline + 1)
+      const raw = buffer.toString('utf8')
+      // The cut can land mid-character and mid-line: drop to the first newline.
+      const firstNewline = raw.indexOf('\n')
+      return { text: firstNewline === -1 ? raw : raw.slice(firstNewline + 1), truncated: true }
     } finally {
       fs.closeSync(fd)
     }
@@ -264,8 +272,8 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   const transcriptPath = transcriptPathOf(raw)
 
   if (tool !== 'claude-code') {
-    const text = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
-    const entries = text === null ? [] : parseLines(text)
+    const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
+    const entries = read === null ? [] : parseLines(read.text)
     const acc = entries.length > 0 ? genericAccumulator(entries) : genericAccumulator(raw)
     // A tool may put the error on the event itself ("error": "...") without an
     // is_error flag. Treat a top-level error as one S1, not as a clean run.
@@ -275,18 +283,18 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     }
     return {
       ...base,
-      outcome: acc.errors > 0 ? 'partial' : entries.length > 0 ? 'success' : 'unknown',
+      outcome: acc.errors > 0 ? 'partial' : read?.truncated ? 'unknown' : entries.length > 0 ? 'success' : 'unknown',
       signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
       artifacts: { files_written: acc.writes },
     }
   }
 
-  const text = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
-  const entries = text === null ? [] : parseLines(text)
+  const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
+  const entries = read === null ? [] : parseLines(read.text)
   const acc = entries.length > 0 ? claudeAccumulator(entries) : { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
 
   // If there is no transcript, at least catch an explicit error in the payload.
-  if (text === null) {
+  if (read === null) {
     const fallback = genericAccumulator(raw)
     acc.errors += fallback.errors
     acc.corrections += fallback.corrections
@@ -296,7 +304,9 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
 
   return {
     ...base,
-    outcome: acc.errors > 0 ? 'partial' : entries.length > 0 ? 'success' : 'unknown',
+    // A truncated read proves nothing about the part it skipped: a clean tail is
+    // not a clean session, so do not claim success from it.
+    outcome: acc.errors > 0 ? 'partial' : read?.truncated ? 'unknown' : entries.length > 0 ? 'success' : 'unknown',
     signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
     artifacts: { files_written: acc.writes },
   }

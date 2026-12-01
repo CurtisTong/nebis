@@ -279,6 +279,7 @@ model. A claim already present in user scope is skipped.
 - A skill inherited from a broader scope is addressed explicitly: `amend` on a user-scope skill from a project tells you to re-run with `--scope user`, and an `add` that would shadow one is escalated as `shadows-<scope>-skill` instead of silently overriding it.
 - A proposal id may live in exactly one bucket. An interrupted bucket move can leave a duplicate, so `propose` and `proposal accept` refuse an id that already settled — a replayed accept cannot apply the change twice.
 - `hook --tool` and `record --tool` accept only a known adapter id; a typo exits 2 instead of filing a record no adapter or `doctor` row can be matched to.
+- A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
 - Wiring writes the resolved absolute command path (quoted when it contains spaces), and `resolveOnPath` honors `PATHEXT` on Windows.

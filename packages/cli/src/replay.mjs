@@ -158,6 +158,21 @@ export function runReplay(task, { cwd, runs }) {
   for (let i = 0; i < totalRuns; i += 1) baselineResults.push(runOne(baselineCmd, baselineCwd))
   for (let i = 0; i < totalRuns; i += 1) candidateResults.push(runOne(candidateCmd, candidateCwd))
 
+  // A `number` task whose command never prints a parseable last line scores 0
+  // on every run: sigma 0, verdict tie, forever. Say so instead of leaving the
+  // reader to guess why the task never improves.
+  const parseErrors =
+    baselineResults.filter((entry) => entry.parseError).length +
+    candidateResults.filter((entry) => entry.parseError).length
+  const warnings = []
+  if (parseErrors > 0) {
+    warnings.push(
+      task.score.type === 'number'
+        ? `score-unparsed(${parseErrors}/${totalRuns * 2} runs): the last non-empty stdout line was not a number`
+        : `score-unparsed(${parseErrors}/${totalRuns * 2} runs)`,
+    )
+  }
+
   const baselineStats = stats(baselineResults.map((entry) => entry.score))
   const candidateStats = stats(candidateResults.map((entry) => entry.score))
   const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
@@ -198,6 +213,8 @@ export function runReplay(task, { cwd, runs }) {
       })),
     },
     sigma,
+    warnings,
+    parseErrors,
     sigmaBaseline: baselineStats.sigma,
     sigmaCandidate: candidateStats.sigma,
     delta,

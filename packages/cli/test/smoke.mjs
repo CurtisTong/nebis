@@ -946,6 +946,68 @@ check('a recorded run is listed and can be shown', () => {
   if (shown.verdict !== 'improved') throw new Error(`shown verdict=${shown.verdict}`)
 })
 
+check('a number task that never prints a number is flagged, not silently tied', () => {
+  const dir = path.join(sandbox, 'replayparse')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-parse.json'),
+    JSON.stringify({
+      id: 'rt-parse',
+      target: 'unparsed',
+      score: { type: 'number' },
+      runs: 3,
+      baseline: { cmd: 'echo not-a-number' },
+      candidate: { cmd: 'echo still-not-a-number' },
+    }),
+  )
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-parse', '--json'], { cwd: dir }).stdout)
+  if (runOut.verdict !== 'tie') throw new Error(`verdict=${runOut.verdict}`)
+  if (!runOut.warnings?.some((warning) => warning.includes('score-unparsed'))) {
+    throw new Error(`no warning recorded: ${JSON.stringify(runOut.warnings)}`)
+  }
+  if (runOut.parseErrors !== 6) throw new Error(`parseErrors=${runOut.parseErrors}, expected 6`)
+
+  const text = run(['replay', 'run', 'rt-parse'], { cwd: dir }).stdout
+  if (!text.includes('WARNING: score-unparsed')) throw new Error('the CLI hides the parse failure')
+})
+
+check('a truncated transcript cannot be reported as a clean success', () => {
+  const dir = path.join(sandbox, 'bigtranscript')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const transcript = path.join(dir, 'transcript.jsonl')
+  const head = JSON.stringify({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: 'boom' }] },
+  })
+  const filler = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(200) }] },
+  })
+  // Just over the 32 MiB cap, with the failure only in the part that is skipped.
+  const cap = 32 * 1024 * 1024
+  const chunk = (filler + '\n').repeat(500)
+  let written = head.length + 1
+  const fd = fs.openSync(transcript, 'w')
+  fs.writeSync(fd, head + '\n')
+  while (written <= cap + 1024) {
+    fs.writeSync(fd, chunk)
+    written += chunk.length
+  }
+  fs.closeSync(fd)
+
+  run(['hook', '--tool', 'claude-code', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'big', cwd: dir, transcript_path: transcript }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  if (record.outcome === 'success') throw new Error('a truncated read was reported as success')
+  if (record.outcome !== 'unknown') throw new Error(`outcome=${record.outcome}`)
+})
+
 check('a proposal citing a missing replay run is rejected', () => {
   const file = path.join(work, 'missing-run.json')
   fs.writeFileSync(

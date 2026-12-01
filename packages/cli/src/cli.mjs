@@ -1708,6 +1708,7 @@ function cmdReplay(flags, args, cwd) {
 
     const text = [
       `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
+      ...(record.warnings?.length ? record.warnings.map((warning) => `WARNING: ${warning}`) : []),
       `baseline: mean=${Number(record.baseline.mean).toFixed(4)} scores=${record.baseline.results.map((entry) => entry.score).join(',')}`,
       `candidate: mean=${Number(record.candidate.mean).toFixed(4)} scores=${record.candidate.results.map((entry) => entry.score).join(',')}`,
       '',
