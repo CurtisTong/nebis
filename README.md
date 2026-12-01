@@ -214,6 +214,7 @@ the generated memory-skill budget.
 | retire anything | high | `--force` after human review |
 | any preset change | high | never applied by the kernel; edit the profile yourself |
 | the risk rules, thresholds or budgets | forbidden | `rule-tampering`; rejected at `propose` |
+| `--force` past a rule | high | allowed, and the merged record keeps `forced: true` plus the exact `risk:`/`gate:` reasons it overrode |
 
 Skill bodies are hash-fenced. `propose` records the current `baseHash`; `accept`
 rejects an `add` over an existing skill and an `amend` whose base moved, so a human

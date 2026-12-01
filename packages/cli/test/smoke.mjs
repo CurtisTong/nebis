@@ -754,6 +754,40 @@ check('a backlog in another scope is visible from here', () => {
   }
 })
 
+check('a forced merge records what it overrode', () => {
+  const dir = path.join(sandbox, 'forcelab')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'forced.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-978',
+      scope: 'skill',
+      action: 'add',
+      target: 'forced-skill',
+      confidence: 'low',
+      claim: 'Forced skill.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: forced-skill\ndescription: x\n---\nbody\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-978'], { cwd: dir, expectExit: 3 })
+  run(['proposal', 'accept', 'p-20261201-978', '--force'], { cwd: dir })
+
+  const merged = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-978.json'), 'utf8'),
+  )
+  if (merged.forced !== true) throw new Error('forced merge not recorded')
+  const overrode = merged.overrode ?? []
+  if (!overrode.some((entry) => entry.startsWith('risk:'))) throw new Error(`risk override missing: ${overrode}`)
+  if (!overrode.some((entry) => entry.startsWith('gate:'))) throw new Error(`gate override missing: ${overrode}`)
+
+  const shown = run(['proposal', 'show', 'p-20261201-978'], { cwd: dir }).stdout
+  if (!shown.includes('forced: yes')) throw new Error('proposal show hides the override')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -748,8 +748,13 @@ function cmdProposal(flags, args, cwd) {
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         `evidence: ${(found.evidence ?? []).map((entry) => `${entry.session}:${entry.step}:${entry.signal}`).join(', ')}`,
         `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
+        found.forced
+          ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
+          : null,
         found.patch?.after ? `\n--- patch.after ---\n${found.patch.after}` : '',
-      ].join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     )
     return
   }
@@ -834,6 +839,12 @@ function cmdProposal(flags, args, cwd) {
     }
     const gate = passesGate(proposal, config, replayRun)
     if (!gate.pass && !flags.force) die(`${id} blocked by replay gate: ${gate.reason}`, 3)
+    const overrideReason = flags.force
+      ? [
+          ...(risk.risk === 'high' ? [`risk:${risk.escalate.join('+') || 'rule'}`] : []),
+          ...(gate.pass ? [] : [`gate:${gate.reason}`]),
+        ]
+      : []
 
     let beforeHash = null
     let afterHash = null
@@ -890,7 +901,19 @@ function cmdProposal(flags, args, cwd) {
       id,
       'pending',
       'merged',
-      { reason: 'accepted', risk: risk.risk, beforeHash, afterHash, memoryId, appliedAt: nowIso() },
+      {
+        reason: 'accepted',
+        risk: risk.risk,
+        beforeHash,
+        afterHash,
+        memoryId,
+        appliedAt: nowIso(),
+        // `--force` is a human override, not a pass. Record which rule was
+        // overridden, or a forced merge is indistinguishable afterwards from
+        // one that cleared the gate on its own evidence.
+        forced: Boolean(flags.force),
+        overrode: overrideReason,
+      },
       { cwd },
     )
     out({ id, applied: true, risk: risk.risk }, flags.json, `${id} applied (${risk.risk})`)
