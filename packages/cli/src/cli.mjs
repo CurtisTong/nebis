@@ -50,6 +50,7 @@ import {
   readMemory,
   readQueue,
   readSkill,
+  readQueueRows,
   readQueueSince,
   skillDir,
   readReplayRun,
@@ -1294,7 +1295,10 @@ function cmdProposal(flags, args, cwd) {
       die(`${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`, 4)
     }
 
-    const usage = proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}
+    const usage = {
+      ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
+      observedSessions: observedSessions(scope, cwd),
+    }
     if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
     risk = classify(proposal, config, usage)
 
@@ -1521,6 +1525,31 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
   return run
 }
 
+/**
+ * Sessions the store has actually seen.
+ *
+ * Bounded: the queue holds at most `QUEUE_RETENTION_DAYS` of records, and a
+ * proposal only needs "was this session observed" — the set, not the rows.
+ */
+function observedSessions(scope, cwd) {
+  const seen = new Set()
+  // Both scopes: a hook records into whichever store it was wired for, so a
+  // user-scope proposal routinely cites sessions the project queue saw. Read the
+  // raw files rather than `readQueueSince(…, 0)`, because a session observed in
+  // a row with an unreadable timestamp is still an observation.
+  for (const current of new Set([scope, 'project', 'user'])) {
+    try {
+      for (const record of readQueueRows(current, { cwd })) {
+        if (typeof record?.session === 'string' && record.session !== '') seen.add(record.session)
+      }
+    } catch {
+      /* an unreadable queue simply does not vouch for anything */
+    }
+  }
+  return [...seen].slice(0, 5000)
+}
+
+
 function cmdPropose(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
@@ -1627,7 +1656,10 @@ function cmdPropose(flags, args, cwd) {
     die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
   }
 
-  const usage = proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}
+  const usage = {
+    ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
+    observedSessions: observedSessions(scope, cwd),
+  }
   if (proposal.scope === 'skill' && proposal.action === 'add' && !existing) usage.skills += 1
   let risk
   try {

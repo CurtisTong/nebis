@@ -484,6 +484,27 @@ export function readQueueSince(scope, sinceMs, opts = {}) {
   return records.sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
 }
 
+/**
+ * Every queued row, whatever its timestamp.
+ *
+ * `readQueueSince` answers "what happened in this window"; this answers "has this
+ * session been seen at all", which must not depend on the row being recent or
+ * its `ts` being parseable.
+ */
+export function readQueueRows(scope, opts = {}) {
+  const dir = layout(scope, opts).queue
+  if (!exists(dir)) return []
+  const rows = []
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl'))) {
+    try {
+      rows.push(...readJsonl(path.join(dir, file)))
+    } catch {
+      /* a torn queue vouches for nothing; the caller decides what to report */
+    }
+  }
+  return rows
+}
+
 export function bumpCounter(scope, opts = {}) {
   const paths = layout(scope, opts)
   // `since` is not stamped at first record: the record was appended just before

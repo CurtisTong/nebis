@@ -99,6 +99,27 @@ check('init creates the project scope', () => {
   const out = JSON.parse(r.stdout)
   if (out.scope !== 'project') throw new Error('wrong scope')
   if (!fs.existsSync(path.join(work, '.nebis', 'queue'))) throw new Error('queue dir missing')
+
+  // Most fixtures below cite `session: 's'` as evidence, and a proposal has to
+  // rest on an observation the store actually saw. Written straight into the
+  // queue rather than through `record`, so the counter and the N_TASKS tests
+  // still see only their own records.
+  // A timestamp before the epoch keeps this row out of every reflection window
+  // (`ts >= since`), so next-task and batch tests still see only their own
+  // records, while "has this session ever been seen" still answers yes.
+  fs.writeFileSync(
+    path.join(work, '.nebis', 'queue', 'seed-observation.jsonl'),
+    JSON.stringify({
+      ts: '1969-12-31T23:59:59.000Z',
+      tool: 'claude-code',
+      session: 's',
+      cwd: work,
+      project: path.basename(work),
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+      tokens: { in: 0, out: 0 },
+    }) + '\n',
+  )
 })
 
 check('a subdirectory uses the initialized project store', () => {
@@ -932,6 +953,19 @@ check('a record cannot claim a different repository', () => {
     cwd: dir,
     input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { project: '/Users/someone/other-repo' }),
   })
+  // The proposal below cites session `s`; give this store that observation so
+  // the check being tested (a spoofed `project`) is the one that fails.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'queue', 'seed-observation.jsonl'),
+    JSON.stringify({
+      ts: '1969-12-31T23:59:59.000Z',
+      tool: 'claude-code',
+      session: 's',
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'x', count: 1 }],
+      tokens: { in: 0, out: 0 },
+    }) + '\n',
+  )
   const queue = path.join(dir, '.nebis', 'queue')
   const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
   const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
@@ -4009,6 +4043,57 @@ check('a payload with no session id gets its own, not the shared word unknown', 
     input: JSON.stringify({ session_id: 'real-session', hook_event_name: 'Stop' }),
   })
   if (!readSessions().includes('real-session')) throw new Error('a real session id was replaced')
+})
+
+check('evidence that cites a session the store never saw is escalated', () => {
+  const dir = path.join(sandbox, 'fabricevidence')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const write = (id, session) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session, step: 1, signal: 'S1' }],
+      }),
+    )
+    return file
+  }
+
+  // Nothing observed yet: the kernel cannot vouch either way, so it stays quiet
+  // rather than inventing a verdict.
+  const unverifiable = JSON.parse(run(['propose', '--file', write('p-20261202-142', 'fake-1'), '--json'], { cwd: dir }).stdout)
+  if (unverifiable.escalate.includes('evidence-not-observed(fake-1)')) {
+    throw new Error('an empty queue cannot prove a session is fabricated')
+  }
+
+  // An observation exists, and it is not this one: the proposal is resting on
+  // evidence the store has never seen.
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'real-1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const fabricated = JSON.parse(
+    run(['propose', '--file', write('p-20261202-143', 'fake-2'), '--json'], { cwd: dir }).stdout,
+  )
+  if (fabricated.risk !== 'high') throw new Error(`risk=${fabricated.risk}`)
+  if (!fabricated.escalate.some((reason) => reason.startsWith('evidence-not-observed(fake-2)'))) {
+    throw new Error(`not escalated: ${JSON.stringify(fabricated.escalate)}`)
+  }
+
+  // A session the store did see needs no human.
+  const observed = JSON.parse(
+    run(['propose', '--file', write('p-20261202-144', 'real-1'), '--json'], { cwd: dir }).stdout,
+  )
+  if (observed.escalate.some((reason) => reason.startsWith('evidence-not-observed'))) {
+    throw new Error('an observed session was flagged')
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {

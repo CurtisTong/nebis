@@ -107,6 +107,19 @@ export function classify(proposal, config = {}, usage = {}) {
       escalate.push(`replay-${verdict ?? 'missing'}`)
     }
   }
+  // Evidence is free text written by the model. The kernel keeps the observations
+  // in the queue, so it can ask whether the session a proposal cites was ever
+  // seen — a claim resting on a session that does not exist is not "strong
+  // evidence", it is invented evidence.
+  if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
+    const observed = new Set(usage.observedSessions)
+    const unseen = (proposal.evidence ?? [])
+      .map((entry) => entry?.session)
+      .filter((session) => typeof session === 'string' && session !== '' && !observed.has(session))
+    if (unseen.length > 0) {
+      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).join(', ')})`)
+    }
+  }
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)
   if (escalate.length > 0) risk = 'high'
