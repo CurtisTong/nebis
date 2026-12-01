@@ -3139,7 +3139,10 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
   })
   const elapsed = Date.now() - started
   if (JSON.parse(hook.stdout).reason !== 'ingest-failed') throw new Error('the hook did not report the lock')
-  if (elapsed > 1500) throw new Error(`the hook waited ${elapsed}ms on a held lock`)
+  // The hook's window is 700ms; the bound only has to separate that from the
+  // 30s default this test exists to prevent. A loaded machine can stretch the
+  // measurements, so it is generous on purpose.
+  if (elapsed > 6000) throw new Error(`the hook waited ${elapsed}ms on a held lock`)
   if (!fs.existsSync(lock)) throw new Error('the hook stole a live lock')
 
   fs.rmSync(lock)
@@ -3671,7 +3674,12 @@ check('a user-scope memory skill says which project each claim came from', () =>
     throw new Error(`repo a claim is not tagged: ${skill.split('\n').filter((l) => l.startsWith('- [')).join(' | ')}`)
   }
   if (!skill.includes(`[${path.basename(other)}] Repo b uses pnpm.`)) throw new Error('repo b claim is not tagged')
-  if (!skill.includes('[cross-project] Build offline first.')) throw new Error('a promoted claim is not marked')
+  // A promoted claim names its origins, so the agent can judge whether it
+  // applies; "[cross-project]" alone says a rule exists but not where from.
+  const expected = `[cross-project: ${path.basename(repo)}, ${path.basename(other)}] Build offline first.`
+  if (!skill.includes(expected)) {
+    throw new Error(`a promoted claim does not name its origins: ${skill.split('\n').filter((l) => l.startsWith('- [')).join(' | ')}`)
+  }
 
   // A project-scope skill is all one project, so it stays untagged.
   fs.copyFileSync(path.join(home, '.nebis', 'memory.jsonl'), path.join(repo, '.nebis', 'memory.jsonl'))

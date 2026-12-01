@@ -388,10 +388,19 @@ export const MAX_CLAIM_CHARS = 500
  */
 function projectTag(entry) {
   const roots = Array.isArray(entry.promotedFrom) ? entry.promotedFrom.filter(Boolean) : []
-  if (roots.length >= 2) return ' [cross-project]'
+  const nameOf = (root) => String(root).split('/').filter(Boolean).pop() ?? ''
+  if (roots.length >= 2) {
+    // Name the origins rather than asserting "cross-project": the agent judging
+    // whether a claim applies needs to know which projects it came from, and
+    // the list is already in the store. Capped so a claim promoted across many
+    // repositories stays one readable line.
+    const names = [...new Set(roots.map(nameOf).filter(Boolean))]
+    const shown = names.slice(0, 3)
+    const more = names.length > shown.length ? ` +${names.length - shown.length}` : ''
+    return shown.length > 0 ? ` [cross-project: ${shown.join(', ')}${more}]` : ' [cross-project]'
+  }
   const root = typeof entry.project === 'string' && entry.project ? entry.project : roots[0] ?? ''
-  if (!root) return ''
-  const name = String(root).split('/').filter(Boolean).pop() ?? ''
+  const name = root ? nameOf(root) : ''
   return name ? ` [${name}]` : ''
 }
 
