@@ -1971,6 +1971,51 @@ check('a read before the merge does not count as using the merged item', () => {
   if (!after.rows[0].used) throw new Error('a read after the merge did not count')
 })
 
+check('a long session id is shortened, not renamed into another session', () => {
+  const dir = path.join(sandbox, 'sessionids')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const prefix = 'x'.repeat(160)
+  for (const suffix of ['-ONE', '-TWO']) {
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session: `${prefix}${suffix}`,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'x', count: 1 }],
+      }),
+    })
+  }
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const ids = fs
+    .readFileSync(path.join(queue, file), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line).session)
+
+  // Two ids sharing a 160-char prefix used to collapse into one session, which
+  // moves one session's work onto another's evidence.
+  if (new Set(ids).size !== 2) throw new Error(`sessions collapsed: ${JSON.stringify(ids)}`)
+  for (const id of ids) {
+    if (id.length > 128) throw new Error(`session id not shortened: ${id.length}`)
+    if (!/^x{119}~[a-f0-9]{8}$/.test(id)) throw new Error(`unexpected shortening: ${id}`)
+  }
+
+  // Same rule on the hook path, which builds its own base record.
+  run(['hook', '--tool', 'zcode', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: `${prefix}-THREE`, cwd: dir, hook_event_name: 'Stop' }),
+  })
+  const after = fs
+    .readFileSync(path.join(queue, file), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line).session)
+  if (new Set(after).size !== 3) throw new Error('the hook path collapsed a session id')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

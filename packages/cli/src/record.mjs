@@ -1,4 +1,4 @@
-import { nowIso } from './util.mjs'
+import { nowIso, shortSessionId } from './util.mjs'
 
 /**
  * Signal grades. Only S1/S2 may justify a proposal; S3 seeds the replay
@@ -61,7 +61,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
   return {
     ts,
     tool: adapterTool,
-    session: String(raw.session ?? raw.session_id ?? 'unknown').slice(0, 128),
+    session: shortSessionId(raw.session ?? raw.session_id ?? 'unknown'),
     // `project` is derived from cwd by the caller, never taken from the
     // payload: a record that can claim another repository is not evidence of
     // anything. `cwd` carries where it actually happened.

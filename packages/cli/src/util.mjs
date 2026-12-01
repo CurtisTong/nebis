@@ -224,6 +224,19 @@ export function readJsonl(p) {
   return records
 }
 
+/**
+ * Shorten a session id without letting two ids become the same one.
+ *
+ * A bare `slice(0, 128)` is a rename: two ids that share a prefix — which is
+ * what a namespaced id looks like — collapse into one session, and evidence is
+ * tied to a session id.
+ */
+export function shortSessionId(value) {
+  const text = String(value ?? 'unknown')
+  if (text.length <= 128) return text
+  return `${text.slice(0, 119)}~${sha256(text).slice(0, 8)}`
+}
+
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex')
 }

@@ -293,6 +293,7 @@ re-promotes deliberately.
 - `--force` overrides risk and the replay gate only. A skill whose body changed since the proposal, a memory claim that changed, and a target that touches the rules are still refused — the hash fence is what makes a human edit safe, so a flag must not be able to skip it.
 - A proposal id may live in exactly one bucket. An interrupted bucket move can leave a duplicate, so `propose` and `proposal accept` refuse an id that already settled — a replayed accept cannot apply the change twice.
 - Counters (`tokens.in/out`, `files_written`) are non-negative safe integers or zero: a negative or 1e308 value is dropped rather than summed into a total that reads as nonsense.
+- A session id longer than 128 characters is shortened, not renamed: `slice(0, 128)` made two ids that share a prefix — what a namespaced id looks like — into one session, and evidence is tied to a session id. Truncation keeps the first 119 characters plus an 8-character digest of the whole value.
 - `project` is derived from `cwd` by the kernel. A payload or proposal that names a different repository is ignored, so `memory.jsonl` cannot claim a claim came from somewhere it never ran.
 - `hook --tool` and `record --tool` accept only a known adapter id; a typo exits 2 instead of filing a record no adapter or `doctor` row can be matched to.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.

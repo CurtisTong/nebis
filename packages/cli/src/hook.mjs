@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 
+import { shortSessionId } from './util.mjs'
+
 /**
  * Native hook payload -> normalized record.
  *
@@ -364,7 +366,7 @@ function genericAccumulator(root) {
 function baseRecord(raw, cwd) {
   const session = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id ?? 'unknown'
   return {
-    session: String(session).slice(0, 128),
+    session: shortSessionId(session),
     cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd,
   }
 }
