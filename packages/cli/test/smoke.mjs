@@ -2730,6 +2730,51 @@ check('doctor and export refuse a skill the agent cannot use', () => {
   if (!fs.existsSync(path.join(links, 'good'))) throw new Error('the good skill was not linked')
 })
 
+check('a closed pipe is not a crash', () => {
+  // `nebis proposal show | head` is normal usage; node raises EPIPE on the next
+  // write and the whole command used to die with a stack trace.
+  const result = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${BIN}" status | head -1`], {
+    cwd: work,
+    encoding: 'utf8',
+  })
+  if (result.status !== 0) throw new Error(`exit ${result.status}: ${result.stderr}`)
+  if (/EPIPE/.test(result.stderr) || /\n\s+at /.test(result.stderr)) {
+    throw new Error(`a stack trace reached the user: ${result.stderr}`)
+  }
+  if (!result.stdout.includes('nebis')) throw new Error('the first line did not reach the pipe')
+})
+
+check('a long patch is previewed in text and complete in JSON', () => {
+  const dir = path.join(sandbox, 'patchpreview')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = '---\nname: bigbody\ndescription: x\n---\n' + 'A'.repeat(120 * 1024)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-444',
+      scope: 'skill',
+      action: 'add',
+      target: 'bigbody',
+      confidence: 'high',
+      claim: 'big body',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: body },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  const text = run(['proposal', 'show', 'p-20261201-444'], { cwd: dir }).stdout
+  if (text.length > 20000) throw new Error(`the terminal view dumped ${text.length} bytes`)
+  if (!/use --json for the full body/.test(text)) throw new Error('the preview does not say how to get the rest')
+  if (/-\d+ more line/.test(text)) throw new Error(`negative count in the preview: ${text.slice(-120)}`)
+
+  // JSON is for the reviewer who needs the whole thing.
+  const json = JSON.parse(run(['proposal', 'show', 'p-20261201-444', '--json'], { cwd: dir }).stdout)
+  if (json.proposal.patch.after.length !== body.length) throw new Error('JSON lost part of the body')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

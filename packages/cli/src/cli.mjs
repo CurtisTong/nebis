@@ -873,6 +873,25 @@ function pendingInOtherScopes(scope, cwd) {
     .filter((entry) => entry.count > 0)
 }
 
+// A skill body may be up to 256 KiB. Printing all of it in a terminal buries
+// the review it is meant to support; `--json` still carries the whole thing.
+const PATCH_PREVIEW_LINES = 40
+const PATCH_PREVIEW_CHARS = 4000
+
+function previewPatch(text) {
+  const lines = text.split('\n')
+  if (lines.length <= PATCH_PREVIEW_LINES && text.length <= PATCH_PREVIEW_CHARS) return text
+  const shown = lines.slice(0, PATCH_PREVIEW_LINES).join('\n').slice(0, PATCH_PREVIEW_CHARS)
+  // Count what was actually cut: the limit can bite on characters inside the
+  // first line, so subtracting the line budget would report a negative number.
+  const shownLines = shown.split('\n').length
+  const restLines = Math.max(0, lines.length - shownLines)
+  return (
+    `${shown}\n[... ${restLines} more line(s) and ` +
+    `${Math.max(0, text.length - shown.length)} character(s); use --json for the full body]`
+  )
+}
+
 function cmdProposal(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
@@ -954,7 +973,7 @@ function cmdProposal(flags, args, cwd) {
         found.forced
           ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
           : null,
-        found.patch?.after ? `\n--- patch.after ---\n${found.patch.after}` : '',
+        found.patch?.after ? `\n--- patch.after ---\n${previewPatch(found.patch.after)}` : '',
       ]
         .filter(Boolean)
         .join('\n'),
