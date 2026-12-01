@@ -338,8 +338,15 @@ re-promotes deliberately.
 skill, prunes old replay runs, closed batches and reports, and rewrites
 `usage.jsonl` to drop records older than `USAGE_RETENTION_DAYS`. Skills, memory
 and the open `batch.json` are never deleted by gc. A version file is also kept
-while a merged or pending proposal, or a ledger entry, still names its hash:
-retention must not quietly turn a rollbackable merge into an unrollbackable one.
+while a merged or pending proposal names it as `beforeHash`, or a ledger entry
+names it as `before`: retention must not quietly turn a rollbackable merge into
+an unrollbackable one. `afterHash` does not pin anything — it describes the body
+that is live now, so no stored copy is needed — and since the ledger records an
+`after` for every write, pinning those made `VERSION_RETENTION` a knob that
+could never prune once a store had any history.
+
+`ledger.jsonl` itself has no retention: it is the audit trail, and it is what
+`gc` reads to find legacy rollback targets. It stays append-only.
 The same applies to replay runs: one cited by any proposal is kept, because
 deleting it turns the evidence behind a merge into a file nobody can read.
 

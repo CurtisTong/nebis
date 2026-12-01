@@ -67,13 +67,17 @@ function pinnedVersions(scope, opts, paths) {
   const pinned = new Set()
   for (const bucket of ['merged', 'pending']) {
     for (const proposal of listProposals(scope, bucket, opts)) {
+      // Only `beforeHash` is a rollback target. `afterHash` describes the body
+      // that is currently live, so no stored copy is needed for it.
       if (typeof proposal?.beforeHash === 'string') pinned.add(proposal.beforeHash)
-      if (typeof proposal?.afterHash === 'string') pinned.add(proposal.afterHash)
     }
   }
+  // Legacy fallback: merged proposals written before `beforeHash` existed rely
+  // on their ledger `before`. The ledger is append-only, so `after` must stay
+  // out of this set — every write records one, and pinning those turned
+  // `VERSION_RETENTION` into a knob that could never prune anything.
   for (const entry of readJsonl(paths.ledger)) {
     if (typeof entry?.before === 'string') pinned.add(entry.before)
-    if (typeof entry?.after === 'string') pinned.add(entry.after)
   }
   return pinned
 }

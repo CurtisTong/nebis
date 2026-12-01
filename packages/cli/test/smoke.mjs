@@ -2781,6 +2781,54 @@ check('gc prunes old history and keeps the configured window', () => {
   if (usageLines.length !== 1 || usageLines[0].name !== 'new') throw new Error('usage retention is wrong')
 })
 
+check('an append-only ledger does not pin every version forever', () => {
+  const dir = path.join(sandbox, 'gcunpin')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 0 }))
+
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  const hashes = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc']
+  for (const hash of hashes) fs.writeFileSync(path.join(vdir, `${hash}.md`), `body ${hash}`)
+
+  // The ledger records an `after` for every write and is never pruned, so
+  // pinning `after` meant no version could ever be deleted once it had been
+  // written — `VERSION_RETENTION` silently stopped working.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'ledger.jsonl'),
+    hashes
+      .map((hash) =>
+        JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', scope: 'project', skill: 'demo', before: null, after: hash }),
+      )
+      .join('\n') + '\n',
+  )
+
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.plans.versions.length !== hashes.length) {
+    throw new Error(`after-only ledger still pinned versions: ${JSON.stringify(plan.plans.versions)}`)
+  }
+
+  // A merged proposal does need its rollback target, and that one is kept.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-701.json'),
+    JSON.stringify({
+      id: 'p-20261201-701',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      status: 'merged',
+      beforeHash: 'aaaaaaaaaaaa',
+      afterHash: 'bbbbbbbbbbbb',
+      appliedAt: new Date().toISOString(),
+    }),
+  )
+  const kept = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const plannedKeep = kept.plans.versions.map((entry) => path.basename(entry, '.md'))
+  if (plannedKeep.includes('aaaaaaaaaaaa')) throw new Error('the rollback target was planned for deletion')
+  if (!plannedKeep.includes('bbbbbbbbbbbb')) throw new Error('an unreferenced version survived retention 0')
+})
+
 check('gc keeps a version that a merged proposal can still roll back to', () => {
   const dir = path.join(sandbox, 'gcpin')
   fs.mkdirSync(dir)
