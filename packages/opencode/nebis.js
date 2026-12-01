@@ -1,3 +1,4 @@
+// nebis-plugin: installed by `nebis adapters --apply`; safe to delete.
 /**
  * nebis adapter for opencode.
  *

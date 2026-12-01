@@ -43,7 +43,7 @@ reflect --done          close the batch after the proposals are written
 reflect --cancel        discard the open batch
 status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
-adapters --apply        plan hook wiring (dry run); --write to apply
+adapters --apply        plan hook/plugin wiring (dry run); --write to apply
 adapters --uninstall    remove the hook entries again
 export                  plan skill/memory export (dry run)
 export --write          symlink store skills + generate nebis-memory

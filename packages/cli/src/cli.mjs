@@ -541,11 +541,11 @@ function cmdAdapters(flags, cwd) {
     const plans = selected.map((a) =>
       flags.uninstall
         ? planUnwiring(a, { cwd: planCwd, home, scope })
-        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command }),
+        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, kernelRoot: KERNEL_ROOT }),
     )
     const results = plans.map((plan) => applyPlan(plan, { write: flags.write }))
 
-    const changed = results.filter((r) => r.action === 'create' || r.action === 'update')
+    const changed = results.filter((r) => ['create', 'update', 'remove'].includes(r.action))
     const errors = results.filter((r) => r.action === 'error')
 
     const verb = flags.uninstall ? 'unwiring' : 'wiring'

@@ -1419,8 +1419,8 @@ check('adapters --apply is a dry run by default', () => {
   const out = JSON.parse(wt(['adapters', '--apply'], { env: envWithNebis }).stdout)
   if (out.dryRun !== true) throw new Error('not a dry run')
   if (out.scope !== 'project') throw new Error(`scope ${out.scope}`)
-  const create = out.plans.filter((p) => p.action === 'create')
-  if (create.length !== 4) throw new Error(`expected 4 config adapters, got ${create.length}`)
+  const create = out.plans.filter((p) => p.action === 'create' || p.action === 'unsupported')
+  if (create.length !== 6) throw new Error(`expected 6 adapters planned, got ${create.length}`)
   for (const plan of create) if (fs.existsSync(plan.file)) throw new Error(`dry run wrote ${plan.file}`)
 })
 
@@ -1483,12 +1483,54 @@ check('an explicit --command bypasses the PATH probe', () => {
   if (out.plans[0].action !== 'create') throw new Error(`expected create, got ${out.plans[0].action}`)
 })
 
-check('plugin adapters report unsupported instead of pretending to wire', () => {
+check('a plugin adapter without a shipped plugin file reports unsupported', () => {
   const out = JSON.parse(wt(['adapters', '--apply'], { env: envWithNebis }).stdout)
-  for (const id of ['deepseek-harness', 'opencode']) {
-    const plan = out.plans.find((p) => p.id === id)
-    if (plan.action !== 'unsupported') throw new Error(`${id}: expected unsupported, got ${plan.action}`)
+  const plan = out.plans.find((p) => p.id === 'deepseek-harness')
+  if (plan.action !== 'unsupported') throw new Error(`deepseek-harness: expected unsupported, got ${plan.action}`)
+})
+
+check('opencode plugin installs into the directory the host scans', () => {
+  const dir = path.join(sandbox, 'pluginlab')
+  fs.mkdirSync(dir)
+  const args = ['adapters', '--apply', '--scope', 'project', '--tool', 'opencode', '--json']
+  const first = JSON.parse(run(args, { cwd: dir, env: envWithNebis }).stdout)
+  if (first.plans[0].action !== 'create') throw new Error(`first action=${first.plans[0].action}`)
+  const file = path.join(dir, '.opencode', 'plugin', 'nebis.js')
+  if (fs.existsSync(file)) throw new Error('dry run wrote the plugin')
+
+  run([...args, '--write'], { cwd: dir, env: envWithNebis })
+  const text = fs.readFileSync(file, 'utf8')
+  if (!text.includes('nebis-plugin')) throw new Error('installed plugin has no ownership marker')
+  if (!text.includes('hook --tool opencode') && !text.includes("'opencode'")) {
+    throw new Error('installed plugin is not the opencode adapter')
   }
+
+  const again = JSON.parse(run([...args, '--write'], { cwd: dir, env: envWithNebis }).stdout)
+  if (again.plans[0].action !== 'unchanged') throw new Error(`second action=${again.plans[0].action}`)
+
+  const removed = JSON.parse(
+    run(['adapters', '--uninstall', '--write', '--scope', 'project', '--tool', 'opencode', '--json'], {
+      cwd: dir,
+      env: envWithNebis,
+    }).stdout,
+  )
+  if (removed.plans[0].action !== 'remove') throw new Error(`uninstall action=${removed.plans[0].action}`)
+  if (fs.existsSync(file)) throw new Error('plugin file survived uninstall')
+})
+
+check('uninstall leaves a hand-written file at the plugin path alone', () => {
+  const dir = path.join(sandbox, 'pluginforeign')
+  fs.mkdirSync(path.join(dir, '.opencode', 'plugin'), { recursive: true })
+  const file = path.join(dir, '.opencode', 'plugin', 'nebis.js')
+  fs.writeFileSync(file, 'export default async function handWritten() { return {} }\n')
+  const out = JSON.parse(
+    run(['adapters', '--uninstall', '--write', '--scope', 'project', '--tool', 'opencode', '--json'], {
+      cwd: dir,
+      env: envWithNebis,
+    }).stdout,
+  )
+  if (out.plans[0].action !== 'unchanged') throw new Error(`action=${out.plans[0].action}`)
+  if (!fs.existsSync(file)) throw new Error('a hand-written plugin was deleted')
 })
 
 check('--write creates every config file as valid JSON', () => {

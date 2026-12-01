@@ -164,6 +164,21 @@ function unwireCursor(config) {
   return { cfg, changed: true }
 }
 
+/**
+ * Plugin adapters are not a JSON merge: the host loads a JS file, so wiring is
+ * "copy our plugin into the directory the host scans". `source` is resolved
+ * from the kernel package, which keeps a single copy to maintain.
+ */
+const PLUGIN_MARKER = 'nebis-plugin'
+const PLUGIN_INSTALL = {
+  opencode: {
+    // packages/cli/src → packages/opencode/nebis.js
+    source: (kernelRoot) => path.join(kernelRoot, '..', 'opencode', 'nebis.js'),
+    project: (cwd) => path.join(cwd, '.opencode', 'plugin', 'nebis.js'),
+    user: (home) => path.join(home, '.config', 'opencode', 'plugin', 'nebis.js'),
+  },
+}
+
 const STRATEGIES = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
   codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true },
@@ -173,11 +188,84 @@ const STRATEGIES = {
 
 /* ------------------------------------------------------------- planning */
 
+function planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verifyPath, env }) {
+  const base = { id: adapter.id, label: adapter.label, tier: adapter.tier, mechanism: adapter.mechanism }
+  if (!kernelRoot) {
+    return { ...base, action: 'unsupported', reason: 'plugin source needs the kernel package path' }
+  }
+  const source = plugin.source(kernelRoot)
+  let text
+  try {
+    text = fs.readFileSync(source, 'utf8')
+  } catch {
+    return {
+      ...base,
+      action: 'unsupported',
+      reason: `plugin source not shipped with this install (${source}); install @nebis/opencode from npm`,
+    }
+  }
+
+  const file = plugin[scope](scope === 'user' ? home : cwd)
+  let before = null
+  try {
+    before = fs.readFileSync(file, 'utf8')
+  } catch {
+    before = null
+  }
+
+  const resolved = resolveOnPath('nebis', env)
+  if (!resolved && verifyPath) {
+    return {
+      ...base,
+      file,
+      action: 'error',
+      verified: false,
+      documented: true,
+      reason:
+        '`nebis` is not on PATH, so the plugin would fail to record — install it globally ' +
+        '(`npm i -g @nebis/cli`) or set NEBIS_CMD in the host environment',
+    }
+  }
+  // Bake the resolved kernel path in so a GUI-launched host, whose PATH often
+  // differs from the shell's, still finds it.
+  const after = resolved
+    ? text.replace(
+        "const command = process.env.NEBIS_CMD ?? options.command ?? 'nebis'",
+        `const command = process.env.NEBIS_CMD ?? options.command ?? ${JSON.stringify(resolved)}`,
+      )
+    : text
+
+  const action = before === null ? 'create' : before === after ? 'unchanged' : 'update'
+  return {
+    ...base,
+    file,
+    exists: before !== null,
+    action,
+    verified: false,
+    documented: true,
+    command: resolved ?? 'nebis',
+    before,
+    after,
+  }
+}
+
 export function planWiring(
   adapter,
-  { cwd = process.cwd(), home = process.env.HOME, command, scope = 'user', env = process.env, verifyPath = true } = {},
+  {
+    cwd = process.cwd(),
+    home = process.env.HOME,
+    command,
+    scope = 'user',
+    env = process.env,
+    verifyPath = true,
+    kernelRoot = null,
+  } = {},
 ) {
   const strategy = STRATEGIES[adapter.id]
+  const plugin = PLUGIN_INSTALL[adapter.id]
+  if (!strategy && plugin) {
+    return planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verifyPath, env })
+  }
   if (!strategy) {
     return {
       id: adapter.id,
@@ -263,8 +351,34 @@ export function planWiring(
   }
 }
 
-export function planUnwiring(adapter, { cwd = process.cwd(), home = process.env.HOME, scope = 'user' } = {}) {
+export function planUnwiring(
+  adapter,
+  { cwd = process.cwd(), home = process.env.HOME, scope = 'user' } = {},
+) {
   const strategy = STRATEGIES[adapter.id]
+  const plugin = PLUGIN_INSTALL[adapter.id]
+  if (!strategy && plugin) {
+    const file = plugin[scope](scope === 'user' ? home : cwd)
+    let before = null
+    try {
+      before = fs.readFileSync(file, 'utf8')
+    } catch {
+      before = null
+    }
+    if (before === null) {
+      return { id: adapter.id, label: adapter.label, file, action: 'unchanged', reason: 'plugin is not installed' }
+    }
+    if (!before.includes(PLUGIN_MARKER)) {
+      return {
+        id: adapter.id,
+        label: adapter.label,
+        file,
+        action: 'unchanged',
+        reason: 'this file was not installed by nebis; leaving it alone',
+      }
+    }
+    return { id: adapter.id, label: adapter.label, file, exists: true, action: 'remove', before, after: null }
+  }
   if (!strategy) {
     return { id: adapter.id, label: adapter.label, action: 'unsupported', reason: 'nothing to unwire' }
   }
@@ -295,6 +409,11 @@ export function planUnwiring(adapter, { cwd = process.cwd(), home = process.env.
 /* -------------------------------------------------------------- writing */
 
 export function applyPlan(plan, { write = false, now = Date.now() } = {}) {
+  if (plan.action === 'remove') {
+    if (!write) return { ...plan, applied: false, dryRun: true }
+    fs.rmSync(plan.file, { force: true })
+    return { ...plan, applied: true, backup: null }
+  }
   if (!['create', 'update'].includes(plan.action)) return { ...plan, applied: false }
   if (!write) return { ...plan, applied: false, dryRun: true }
 
@@ -316,6 +435,7 @@ export function formatPlan(plan) {
   if (plan.action === 'unchanged') {
     return `${head}\n                   ${plan.reason ?? `already wired (found ${MARK}), nothing to do`}`
   }
+  if (plan.action === 'remove') return `${head}\n                   - installed plugin file removed`
   const flag =
     plan.verified === true
       ? ''
