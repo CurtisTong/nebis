@@ -214,6 +214,18 @@ export function checkConfigValues(raw = {}) {
   if ('MIN_CONFIDENCE' in raw && !(raw.MIN_CONFIDENCE in { low: 1, medium: 1, high: 1 })) {
     bad('MIN_CONFIDENCE', 'must be low, medium or high')
   }
+  // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
+  // broken entry rather than a typo the tool can absorb. `schedule` prints them
+  // verbatim, so they have to be validated here like any other enforced value.
+  for (const key of ['DAILY_BATCH', 'WEEKLY_REPLAY']) {
+    if (!(key in raw)) continue
+    const value = String(raw[key] ?? '').trim()
+    const time = /(?:^|\s)(\d{1,2}):(\d{2})$/.exec(value)
+    const valid =
+      time && Number(time[1]) >= 0 && Number(time[1]) <= 23 && Number(time[2]) >= 0 && Number(time[2]) <= 59
+    if (!valid) bad(key, 'must be a time like 22:00 (optionally prefixed with a day, e.g. SUN 21:00)')
+  }
+
   for (const key of ['SIGMA_MULTIPLIER', 'SKILL_DESC_BUDGET_PCT', 'BUDGET_RATIO']) {
     if (!(key in raw)) continue
     const value = Number(raw[key])

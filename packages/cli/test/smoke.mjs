@@ -3941,6 +3941,34 @@ check('a skill write names itself in the ledger', () => {
   }
 })
 
+check('a schedule time that is not a time is reported, not printed into a crontab', () => {
+  const dir = path.join(sandbox, 'scheduletime')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const configFile = path.join(dir, '.nebis', 'config.json')
+
+  const schedule = (value) => {
+    fs.writeFileSync(configFile, JSON.stringify({ DAILY_BATCH: value }))
+    return JSON.parse(run(['schedule', '--json'], { cwd: dir }).stdout).daily.at
+  }
+
+  // `schedule` prints these verbatim for a crontab, so a nonsense value is a
+  // broken entry rather than something the reader can absorb.
+  for (const good of ['22:00', '07:05', '23:59', 'SUN 21:00', 'MON 09:30']) {
+    if (schedule(good) !== good) throw new Error(`${good} was rejected`)
+  }
+  for (const bad of ['25:99', '24:00', '22:60', '2200', 'SUN', '']) {
+    if (schedule(bad) !== '22:00') throw new Error(`${bad} was accepted and would break a crontab`)
+  }
+
+  fs.writeFileSync(configFile, JSON.stringify({ DAILY_BATCH: '25:99', WEEKLY_REPLAY: 'later' }))
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const keys = status.configWarnings.map((item) => item.key).sort()
+  if (keys.join(',') !== 'DAILY_BATCH,WEEKLY_REPLAY') throw new Error(`reported: ${keys.join(',')}`)
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (report.defects.invalidConfigValues.length !== 2) throw new Error('doctor did not report them')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

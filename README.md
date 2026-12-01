@@ -190,7 +190,7 @@ These keys are enforced:
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7); covers merged proposals **and** memory claims no proposal accounts for (promoted ones included) |
-| `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule` (no daemon) |
+| `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule` (no daemon); validated as `HH:MM`, optionally prefixed with a day (`SUN 21:00`) |
 | `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
 | `VERSION_RETENTION` | skill versions kept per skill (default 50) |
 | `REPLAY_RETENTION_DAYS` | replay run window (default 90) |
@@ -343,6 +343,7 @@ re-promotes deliberately.
 - `record` waits up to 2 seconds for the lock, `hook` up to 0.7. Every holder does a handful of file operations, so two seconds is generous; a host waiting on a hook cannot afford thirty, which turned a concurrent write into a stalled turn.
 - `hook` also skips rather than refuses an unusable scope: `--scope project` fired from the home directory (or a mistyped `--scope`) returns `{queued: false, reason}` with exit 0, because the `die()` that `record` uses would block the host's turn. `record` keeps refusing loudly.
 - `--command` is a verbatim override, so a bare path runs the kernel with no subcommand: it prints help and records nothing while the hook looks wired. The PATH-probe error now says what to pass (`"<path> hook --tool claude-code"`) instead of "an explicit path", and a dry run that gets an override with neither `hook` nor `record` in it carries a `note` in both views.
+- `DAILY_BATCH` / `WEEKLY_REPLAY` are validated: `schedule` prints them verbatim for a crontab or launchd plist, where `25:99` is a broken entry rather than a typo to absorb. An unusable value falls back to `22:00` / `SUN 21:00` and is reported by `status` and `doctor`.
 - `VERSION_RETENTION` can actually prune. Every skill write appends a ledger row carrying the previous body's hash, and pinning **every** ledger `before` pinned every version ever written — so in any store that had been used, retention could never remove a file, exactly as pinning `after` once made it a dead knob. A `before` is now pinned only when something could still roll back to it: a `proposal:<id>` write whose proposal is still merged or pending, or a `restore:` write. Skill-write ledger rows also carry `event: "skill:write"`; they were the one event a reader could not identify.
 - `memory.jsonl` is append-only by design and `gc` never prunes it: `rollbackMemoryProposal` restores `superseded` and `retired` rows from that same file, so deleting history would silently make rollback unable to undo an amend. `status` therefore shows the growth — `memory=1 +2 history` — instead of a live count that makes an append-only log look like a fixed-size set.
 - `promote` refuses (`3`) when a project store it was given has unreadable rows, naming the file. "Seen in two projects" is a conclusion; deciding it from the one file that happens to parse would invent the second observation.
