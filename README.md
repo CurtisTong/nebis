@@ -273,6 +273,11 @@ in at least two project stores into the user store. Dry run is the default; the
 kernel counts distinct project roots with `shouldPromote()` and does not ask a
 model. A claim already present in user scope is skipped.
 
+A claim a human rolled back (or retired) stays that way: `promote` skips it and
+reports `already-rolled_back-in-user-scope`. Without that, the next promote run
+would resurrect exactly what `audit --rollback` had just removed. `--force`
+re-promotes deliberately.
+
 ## Reliability
 
 - `record`, `reflect`, `propose`, `promote --write`, `export --write`, `versions --restore` and `proposal accept/reject/rollback` take a per-store lock, so concurrent sessions cannot lose counter increments, exceed the pending ceiling, or apply the same proposal twice. `audit --rollback` reports a failed item and continues with the rest.

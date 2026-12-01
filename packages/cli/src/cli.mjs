@@ -1261,12 +1261,29 @@ function cmdPromote(flags, cwd) {
     }
   }
 
-  const userMemory = readMemory('user', { cwd, home }).filter((entry) => entry && entry.status === 'merged')
-  const userClaims = new Set(userMemory.map((entry) => String(entry.claim ?? '').trim()))
+  const userMemory = readMemory('user', { cwd, home }).filter((entry) => entry)
+  const userClaims = new Set(
+    userMemory.filter((entry) => entry.status === 'merged').map((entry) => String(entry.claim ?? '').trim()),
+  )
+  // A claim a human rolled back must stay rolled back. Treating only `merged`
+  // as "already handled" meant the next promote run resurrected exactly what
+  // `audit --rollback` had just removed, which makes the rollback pointless.
+  const decided = new Map()
+  for (const entry of userMemory) {
+    const claim = String(entry.claim ?? '').trim()
+    if (!claim || entry.status === 'merged') continue
+    if (!decided.has(claim)) decided.set(claim, entry.status)
+  }
   const promotions = []
+  const skipped = []
   for (const group of groups.values()) {
     if (!shouldPromote(group.entries, 2)) continue
     if (userClaims.has(group.claim)) continue
+    const previous = decided.get(group.claim)
+    if (previous && !flags.force) {
+      skipped.push({ claim: group.claim, reason: `already-${previous}-in-user-scope` })
+      continue
+    }
     promotions.push({
       claim: group.claim,
       kind: group.kind,
@@ -1317,9 +1334,9 @@ function cmdPromote(flags, cwd) {
     promotions.length === 0 ? 'nothing to promote.' : `${promotions.length} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
   ].join('\n')
   out(
-    { dryRun: !flags.write, roots: uniqueRoots, promotions },
+    { dryRun: !flags.write, roots: uniqueRoots, promotions, skipped },
     flags.json,
-    text,
+    [...text.split('\n'), ...(skipped.length > 0 ? ['', ...skipped.map((item) => `  skipped ${item.claim}: ${item.reason} (use --force to promote again)`) ] : [])].join('\n'),
   )
 }
 

@@ -1461,6 +1461,65 @@ check('gc reports a directory it could not read instead of pruning nothing', () 
   if (clean.warnings.length !== 0) throw new Error(`a clean run warned: ${JSON.stringify(clean.warnings)}`)
 })
 
+check('a rolled-back promotion stays rolled back until forced', () => {
+  const home = path.join(sandbox, 'promokeephome')
+  const a = path.join(sandbox, 'promokeep-a')
+  const b = path.join(sandbox, 'promokeep-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  for (const [repo, id] of [
+    [a, 'p-20261201-950'],
+    [b, 'p-20261201-951'],
+  ]) {
+    run(['init', '--json'], { cwd: repo, env })
+    const file = path.join(repo, 'keep.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'Rolled back promotion claim.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: repo, env })
+    run(['proposal', 'accept', id], { cwd: repo, env })
+  }
+
+  const promote = (extra = []) =>
+    JSON.parse(
+      run(['promote', '--projects', `${a},${b}`, '--write', '--json', ...extra], { cwd: a, env }).stdout,
+    )
+
+  if (promote().promotions.length !== 1) throw new Error('first promotion did not happen')
+
+  // Simulate the human rollback that `audit --rollback` performs.
+  const userMemory = path.join(home, '.nebis', 'memory.jsonl')
+  const rows = fs
+    .readFileSync(userMemory, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const entry = JSON.parse(line)
+      return entry.status === 'merged' ? { ...entry, status: 'rolled_back' } : entry
+    })
+  fs.writeFileSync(userMemory, rows.map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+
+  const blocked = promote()
+  if (blocked.promotions.length !== 0) throw new Error('a rolled-back claim was promoted again')
+  if (blocked.skipped[0]?.reason !== 'already-rolled_back-in-user-scope') {
+    throw new Error(`skip reason=${JSON.stringify(blocked.skipped)}`)
+  }
+
+  const forced = promote(['--force'])
+  if (forced.promotions.length !== 1) throw new Error('--force did not re-promote')
+  if (forced.skipped.length !== 0) throw new Error('--force still reported a skip')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
