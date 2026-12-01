@@ -643,7 +643,13 @@ function cmdStatus(flags, cwd) {
           s.scope === 'user' && s.memory > 0
             ? ` (${s.memoryProjects} project${s.memoryProjects === 1 ? '' : 's'}${s.memoryCrossProject > 0 ? `, ${s.memoryCrossProject} cross-project` : ''})`
             : ''
-        return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${origin}`
+        // History rows are not pruned — `rollbackMemoryProposal` restores
+        // superseded and retired entries from this same file — so the file
+        // grows with every amend. Say so rather than showing only the live
+        // count, which makes an append-only log look like a fixed-size set.
+        const history = s.memoryRows - s.memory
+        const historyNote = history > 0 ? ` +${history} history` : ''
+        return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${historyNote}${origin}`
       }),
       '',
       `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,

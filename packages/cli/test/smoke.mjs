@@ -3749,7 +3749,8 @@ check('status says the user store spans more than one project', () => {
   if (user.memoryCrossProject !== 1) throw new Error(`memoryCrossProject=${user.memoryCrossProject}`)
 
   const text = run(['status'], { cwd: repo, env }).stdout
-  if (!/memory=3 \(2 projects, 1 cross-project\)/.test(text)) throw new Error(`text: ${text}`)
+  // `+1 history` sits between the count and the origin breakdown.
+  if (!/memory=3 \+1 history \(2 projects, 1 cross-project\)/.test(text)) throw new Error(`text: ${text}`)
   // A project store's claims are all its own: no breakdown noise.
   const projectLine = text.split('\n').find((line) => line.includes('project') && line.includes(repo))
   if (/projects?,/.test(projectLine ?? '')) throw new Error(`project line got a breakdown: ${projectLine}`)
@@ -3837,6 +3838,35 @@ check('promote refuses to decide on a store it cannot read', () => {
   )
   const ok = JSON.parse(run(['promote', '--projects', `${a},${b}`, '--write', '--json'], { cwd: a, env }).stdout)
   if (ok.promotions.length !== 1) throw new Error(`promotions=${ok.promotions.length}`)
+})
+
+check('status shows history rows, which are never pruned', () => {
+  const dir = path.join(sandbox, 'historyrows')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'memory.jsonl'),
+    [
+      JSON.stringify({ id: 'm-1', status: 'merged', claim: 'live', kind: 'fact' }),
+      JSON.stringify({ id: 'm-2', status: 'superseded', claim: 'old', kind: 'fact', supersededBy: 'm-1' }),
+      JSON.stringify({ id: 'm-3', status: 'retired', claim: 'gone', kind: 'fact' }),
+    ].join('\n') + '\n',
+  )
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const project = status.scopes.find((scope) => scope.scope === 'project')
+  if (project.memory !== 1) throw new Error(`memory=${project.memory}`)
+  if (project.memoryRows !== 3) throw new Error(`memoryRows=${project.memoryRows}`)
+
+  // `rollbackMemoryProposal` restores superseded and retired rows, so they stay
+  // in the file forever. A live count with no history hides that.
+  const text = run(['status'], { cwd: dir }).stdout
+  if (!/memory=1 \+2 history/.test(text)) throw new Error(`text: ${text}`)
+
+  // `gc` must not touch them: that would break rollback.
+  run(['gc', '--write'], { cwd: dir })
+  const rows = fs.readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8').split('\n').filter(Boolean)
+  if (rows.length !== 3) throw new Error(`gc removed history rows: ${rows.length}`)
 })
 
 check('a bad invocation exits 2, not 1', () => {
