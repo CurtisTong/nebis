@@ -1811,6 +1811,28 @@ check('doctor names a pending proposal whose replay run is gone', () => {
   }
 })
 
+check('init does not create directories the kernel never writes', () => {
+  const dir = path.join(sandbox, 'noempty')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const created = fs.readdirSync(path.join(dir, '.nebis'))
+  // An empty directory nobody writes is a promise the store does not keep.
+  if (created.includes('adapters')) throw new Error('init still creates an unread adapters/')
+  if (created.includes('reports')) throw new Error('init creates reports/ although nothing writes it')
+  for (const needed of ['skills', 'queue', 'versions', 'proposals', 'replay']) {
+    if (!created.includes(needed)) throw new Error(`init stopped creating ${needed}/`)
+  }
+
+  // gc still handles a reports/ that something else created.
+  const reports = path.join(dir, '.nebis', 'reports')
+  fs.mkdirSync(reports, { recursive: true })
+  fs.writeFileSync(path.join(reports, 'old.txt'), 'x')
+  const past = new Date(Date.now() - 400 * 86400000)
+  fs.utimesSync(path.join(reports, 'old.txt'), past, past)
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.plans.reports.length !== 1) throw new Error('gc stopped pruning reports/')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -194,7 +194,8 @@ These keys are enforced:
 | `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
 | `VERSION_RETENTION` | skill versions kept per skill (default 50) |
 | `REPLAY_RETENTION_DAYS` | replay run window (default 90) |
-| `BATCH_RETENTION_DAYS` / `REPORT_RETENTION_DAYS` | closed batch / report windows |
+| `BATCH_RETENTION_DAYS` | closed batch window |
+| `REPORT_RETENTION_DAYS` | `reports/` window; the kernel writes no reports, but prunes files a tool puts there |
 | `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180) |
 
 `nebis schedule` prints the `DAILY_BATCH` / `WEEKLY_REPLAY` plan; the kernel has
@@ -341,6 +342,11 @@ while a merged or pending proposal, or a ledger entry, still names its hash:
 retention must not quietly turn a rollbackable merge into an unrollbackable one.
 The same applies to replay runs: one cited by any proposal is kept, because
 deleting it turns the evidence behind a merge into a file nobody can read.
+
+`init` creates only the directories the kernel writes. `reports/` is not one of
+them: nothing in the kernel produces a report, so the directory appears only
+when a tool or a human puts something there — and `gc` prunes it by
+`REPORT_RETENTION_DAYS` when it does.
 
 ## Releasing
 

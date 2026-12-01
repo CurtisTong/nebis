@@ -52,7 +52,9 @@ export function layout(scope, opts) {
     batches: path.join(root, 'batches'),
     replayTasks: path.join(root, 'replay', 'tasks'),
     replayRuns: path.join(root, 'replay', 'runs'),
-    adapters: path.join(root, 'adapters'),
+    // `reports/` is not created by the kernel: nothing here writes it. It is
+    // kept in the layout only so `gc` can prune files a human or an agent put
+    // there. `adapters/` used to exist and was read by nothing at all.
     reports: path.join(root, 'reports'),
     versions: path.join(root, 'versions'),
   }
@@ -104,8 +106,9 @@ export function initScope(scope, opts = {}) {
     paths.batches,
     paths.replayTasks,
     paths.replayRuns,
-    paths.adapters,
-    paths.reports,
+    // Not created on purpose: an empty directory nobody writes is a promise
+    // the store does not keep. `reports/` appears the first time something
+    // writes into it, and `gc` treats a missing one as empty.
     paths.versions,
   ]) {
     ensureDir(dir)
