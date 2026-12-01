@@ -2275,6 +2275,65 @@ check('export works when the tool directory is itself a symlink', () => {
   if (fs.existsSync(link)) throw new Error('the link was not removed')
 })
 
+check('a preset proposal cannot deadlock the pending ceiling', () => {
+  const dir = path.join(sandbox, 'presetdead')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'preset.json')
+  const body = {
+    id: 'p-20261201-595',
+    scope: 'preset',
+    action: 'config',
+    target: 'agent-preset',
+    confidence: 'high',
+    claim: 'tune the preset',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  }
+
+  // The kernel never applies a preset change, so filing one only creates an
+  // entry that can never merge — and it holds a slot while it waits.
+  fs.writeFileSync(file, JSON.stringify(body))
+  const refused = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  if (!/never applies preset changes/.test(refused.stderr)) {
+    throw new Error(`preset proposal was accepted: ${refused.stderr}`)
+  }
+  if (fs.readdirSync(path.join(dir, '.nebis', 'proposals', 'pending')).length !== 0) {
+    throw new Error('a refused preset proposal still took a pending slot')
+  }
+
+  // A hand-written one must not need --force just to be cleared away.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-596.json'),
+    JSON.stringify({ ...body, id: 'p-20261201-596' }),
+  )
+  const accepted = run(['proposal', 'accept', 'p-20261201-596'], { cwd: dir, expectExit: 4 })
+  if (!/edit the profile yourself/.test(accepted.stderr)) throw new Error(`unhelpful: ${accepted.stderr}`)
+  if (fs.existsSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-596.json'))) {
+    throw new Error('the preset proposal stayed pending and keeps blocking the ceiling')
+  }
+  const rejected = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'rejected', 'p-20261201-596.json'), 'utf8'),
+  )
+  if (!String(rejected.reason).includes('never-applied')) {
+    throw new Error(`no reason recorded: ${JSON.stringify(rejected.reason)}`)
+  }
+
+  // With the slot free, ordinary proposals fit again.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-597',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'after the preset',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

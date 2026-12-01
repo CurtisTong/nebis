@@ -899,6 +899,20 @@ function cmdProposal(flags, args, cwd) {
         }
       }
     }
+    // Preset changes are never applied, so `--force` must not be a prerequisite
+    // for getting rid of one: free the slot and say why, before the risk gate.
+    if (proposal.scope === 'preset') {
+      moveProposal(
+        scope,
+        id,
+        'pending',
+        'rejected',
+        { reason: 'preset-changes-are-never-applied: edit the profile yourself' },
+        { cwd },
+      )
+      die(`${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`, 4)
+    }
+
     const usage = proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}
     if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
     risk = classify(proposal, config, usage)
@@ -967,8 +981,6 @@ function cmdProposal(flags, args, cwd) {
       } else {
         die(`${id}: unknown memory action: ${proposal.action}`, 3)
       }
-    } else {
-      die(`${id}: preset changes are never applied by the kernel — edit the profile yourself`, 4)
     }
 
     moveProposal(
@@ -1135,6 +1147,16 @@ function cmdPropose(flags, args, cwd) {
   } catch (err) {
     if (err instanceof ValidationError) die(err.message, 3)
     throw err
+  }
+
+  // The kernel refuses every preset change at accept, so filing one only
+  // creates a pending entry that can never be merged — and it occupies a slot
+  // in MAX_PROPOSALS_PER_BATCH while it waits.
+  if (proposal.scope === 'preset') {
+    die(
+      'the kernel never applies preset changes: edit the profile yourself and do not file a proposal',
+      3,
+    )
   }
 
   if (touchesProtected(proposal)) {

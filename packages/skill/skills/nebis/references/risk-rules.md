@@ -23,6 +23,7 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 | Adding a claim that is already merged verbatim | **high** | `duplicate-claim`; it would be listed twice |
 | An `add` that shadows a skill from a broader scope | **high** | `shadows-<scope>-skill`; the override is a decision, not an accident |
 | A replay run with fewer samples than the card asked for | **blocked** | `run-weakened`; re-run at full strength, or `--force` |
+| A preset change | **refused** | the kernel never applies one; `propose` rejects it and a hand-written one is closed at `accept` |
 | `--force` past a rule | **recorded** | the merged proposal keeps `forced: true` and the `risk:`/`gate:` reasons overridden; a hash fence or rule-tampering still refuses |
 
 Thresholds are resolved from `builtin/defaults.json`, then user, then project
