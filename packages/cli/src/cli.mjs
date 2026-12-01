@@ -1070,6 +1070,10 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     runId,
     cases: 1,
     runs: run.runs,
+    // Carried through so the gate can tell a full-strength run from one that
+    // was executed with fewer samples than the card asked for.
+    runsRequested: run.runsRequested ?? run.runs,
+    runsOverridden: Boolean(run.runsOverridden),
     baseline: run.baseline?.mean ?? 0,
     candidate: run.candidate?.mean ?? 0,
     sigma: run.sigma ?? 0,

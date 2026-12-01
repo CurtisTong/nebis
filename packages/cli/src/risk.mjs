@@ -144,6 +144,15 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)
   if (!(runs >= 3)) return { pass: false, reason: `replay-too-few-runs(${runs})` }
+  // A task card states how many runs the change needs. Running fewer and
+  // citing the result as "improved" is weaker evidence wearing the same shape,
+  // so it does not pass on its own; `--force` records it as a human override.
+  if (replayRun.runsOverridden === true) {
+    return {
+      pass: false,
+      reason: `run-weakened(${runs}/${replayRun.runsRequested ?? '?'} runs, card asked for more)`,
+    }
+  }
   const sigma = Number(replayRun.sigma ?? 0)
   if (!(sigma > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
   const delta = Number.isFinite(replayRun.delta)

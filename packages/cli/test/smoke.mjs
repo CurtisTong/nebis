@@ -367,6 +367,26 @@ check('config enforces the gate and skill budget', () => {
   }
   if (validateBudget({ skills: 16 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS was ignored')
   if (!validateBudget({ skills: 15 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS boundary is wrong')
+  const noisy = {
+    id: 'r-w',
+    target: 's',
+    runs: 3,
+    runsRequested: 8,
+    runsOverridden: true,
+    sigma: 0.5,
+    delta: 5,
+    verdict: 'improved',
+  }
+  const weakened = passesGate({ scope: 'skill', action: 'add', target: 's' }, { SIGMA_MULTIPLIER: 2 }, noisy)
+  if (weakened.pass) throw new Error('a weakened run passed the gate')
+  if (!/run-weakened\(3\/8/.test(weakened.reason)) throw new Error(`reason=${weakened.reason}`)
+  const full = passesGate(
+    { scope: 'skill', action: 'add', target: 's' },
+    { SIGMA_MULTIPLIER: 2 },
+    { ...noisy, runs: 8, runsOverridden: false },
+  )
+  if (!full.pass) throw new Error(`a full-strength run was blocked: ${full.reason}`)
+
   if (validateBudget({ skills: 1, descPct: 2 }, { SKILL_DESC_BUDGET_PCT: 1 }).ok) {
     throw new Error('SKILL_DESC_BUDGET_PCT was ignored')
   }
@@ -1548,6 +1568,60 @@ check('a replay run records whether it beat the card on evidence size', () => {
   if (record.runsOverridden !== true) throw new Error('lowering the run count was not recorded')
   if (!/overrides the task card's 5/.test(lowered.stderr)) {
     throw new Error(`no warning about the override: ${lowered.stderr}`)
+  }
+})
+
+check('a run that lowered the card\'s sample size is blocked at accept', () => {
+  const dir = path.join(sandbox, 'weakened')
+  const counter = path.join(dir, 'counter')
+  fs.mkdirSync(counter, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const base = `n=$(cat ${counter}/b 2>/dev/null || echo 0); echo $n; echo $((n+1)) > ${counter}/b`
+  const cand = `m=$(cat ${counter}/c 2>/dev/null || echo 100); echo $m; echo $((m+1)) > ${counter}/c`
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-w.json'),
+    JSON.stringify({
+      id: 'rt-w',
+      target: 'weakonly',
+      score: { type: 'number' },
+      runs: 8,
+      baseline: { cmd: base },
+      candidate: { cmd: cand },
+    }),
+  )
+
+  // The card asks for 8 runs; this executes 3 and still calls itself improved.
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-w', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  if (runOut.verdict !== 'improved') throw new Error(`fixture is not improved: ${runOut.verdict}`)
+  if (runOut.runsOverridden !== true) throw new Error('fixture is not weakened')
+
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-843',
+      scope: 'skill',
+      action: 'add',
+      target: 'weakonly',
+      confidence: 'high',
+      claim: 'weakened evidence',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: weakonly\ndescription: x\n---\nb\n' },
+      replay: { runId: runOut.id },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  // Verdict "improved" is not enough when the run was weaker than the card.
+  const blocked = run(['proposal', 'accept', 'p-20261201-843'], { cwd: dir, expectExit: 3 })
+  if (!/run-weakened\(3\/8/.test(blocked.stderr)) throw new Error(`gate message=${blocked.stderr}`)
+
+  run(['proposal', 'accept', 'p-20261201-843', '--force'], { cwd: dir })
+  const merged = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-843.json'), 'utf8'),
+  )
+  if (!merged.overrode?.some((entry) => entry.startsWith('gate:run-weakened'))) {
+    throw new Error(`the override was not recorded: ${JSON.stringify(merged.overrode)}`)
   }
 })
 
