@@ -3249,6 +3249,63 @@ check('a future-stamped record does not re-enter every reflection window', () =>
   if (last.ts !== skew) throw new Error(`clock skew was discarded: ${last.ts}`)
 })
 
+check('one project spelled two ways is still one project', () => {
+  const home = path.join(sandbox, 'promospellhome')
+  const repo = path.join(sandbox, 'promospellrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  const file = path.join(repo, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-362',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Single project claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: repo, env })
+  run(['proposal', 'accept', 'p-20261201-362'], { cwd: repo, env })
+
+  // The rule is "seen in two projects". The same store reached by a second
+  // spelling — a symlinked /tmp, a `..` segment — must not satisfy it.
+  const twin = `${repo}/../${path.basename(repo)}`
+  const refused = run(['promote', '--projects', `${repo},${twin}`, '--write'], { cwd: repo, env, expectExit: 2 })
+  if (!/at least two project roots/.test(refused.stderr)) {
+    throw new Error(`one project was accepted as two: ${refused.stderr}`)
+  }
+  if (fs.existsSync(path.join(home, '.nebis', 'memory.jsonl'))) {
+    throw new Error('a single project promoted on its own')
+  }
+
+  // Two genuinely different stores still promote.
+  const other = path.join(sandbox, 'promospellother')
+  fs.mkdirSync(other, { recursive: true })
+  run(['init', '--json'], { cwd: other, env })
+  const otherFile = path.join(other, 'p.json')
+  fs.writeFileSync(
+    otherFile,
+    JSON.stringify({
+      id: 'p-20261201-363',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Single project claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', otherFile], { cwd: other, env })
+  run(['proposal', 'accept', 'p-20261201-363'], { cwd: other, env })
+  const promoted = JSON.parse(run(['promote', '--projects', `${repo},${other}`, '--write', '--json'], { cwd: repo, env }).stdout)
+  if (promoted.promotions.length !== 1) throw new Error(`two real projects did not promote: ${promoted.promotions.length}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

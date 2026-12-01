@@ -1590,8 +1590,21 @@ function cmdPromote(flags, cwd) {
       if (value.trim()) roots.push(path.resolve(cwd, value.trim()))
     }
   }
-  if (currentRoot && !roots.includes(currentRoot)) roots.push(currentRoot)
-  const uniqueRoots = [...new Set(roots)]
+  if (currentRoot) roots.push(currentRoot)
+  // Canonicalise before de-duplicating. `/tmp/x` and `/private/tmp/x` are one
+  // project on macOS, and counting them as two satisfied the "seen in two
+  // projects" rule with a single store.
+  const uniqueRoots = [
+    ...new Set(
+      roots.map((root) => {
+        try {
+          return fs.realpathSync(root)
+        } catch {
+          return root
+        }
+      }),
+    ),
+  ]
   if (uniqueRoots.length < 2) {
     die('promote needs at least two project roots (--projects a,b, or run inside one of them)', 2)
   }

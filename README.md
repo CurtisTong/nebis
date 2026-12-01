@@ -276,6 +276,8 @@ in at least two project stores into the user store. Dry run is the default; the
 kernel counts distinct project roots with `shouldPromote()` and does not ask a
 model. A claim already present in user scope is skipped.
 
+Project roots are canonicalised before counting, so one store reached by two spellings (`/tmp/x` and `/private/tmp/x`, or a `..` path) is still one project — the "seen in two projects" rule cannot be satisfied by a single store.
+
 A claim a human rolled back (or retired) stays that way: `promote` skips it and
 reports `already-rolled_back-in-user-scope`. Without that, the next promote run
 would resurrect exactly what `audit --rollback` had just removed. `--force`
