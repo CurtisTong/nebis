@@ -106,6 +106,26 @@ export function assertProposalSkillName(name) {
  * same rule has to hold at the write, or a restore reintroduces exactly what
  * `export` refuses to hand over.
  */
+/**
+ * Frontmatter is not decoration: a SKILL.md without `name` and `description` is
+ * not loadable by the agent-side skill loader, so writing one produces a file
+ * that sits in the store, exports cleanly and does nothing. `--force` overrides
+ * risk and the replay gate, never a structural requirement like this one.
+ */
+export function assertSkillFrontmatter(text, { expectedName = null, label = 'skill body' } = {}) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)
+  if (!front) throw new ValidationError(`${label} has no frontmatter block (start it with ---)`)
+  const name = /^name:\s*(\S.*?)\s*$/m.exec(front[1])?.[1] ?? ''
+  const description = /^description:\s*(\S.*?)\s*$/m.exec(front[1])?.[1] ?? ''
+  if (!name) throw new ValidationError(`${label} frontmatter has no name`)
+  if (!description) throw new ValidationError(`${label} frontmatter has no description`)
+  if (expectedName !== null && name !== expectedName) {
+    throw new ValidationError(
+      `${label} frontmatter names "${name}" but the proposal targets "${expectedName}"`,
+    )
+  }
+}
+
 export function assertSkillBody(text, label = 'skill body') {
   // Accept a Buffer when the caller has raw bytes: a string has already been
   // decoded, so invalid input would have been replaced by U+FFFD and would pass
@@ -167,6 +187,7 @@ export function assertProposalShape(proposal) {
         )
       }
     }
+    assertSkillFrontmatter(after, { expectedName: proposal.target, label: 'patch.after' })
   }
   if (proposal.claim.length > 300) {
     throw new ValidationError(`proposal claim is too long (${proposal.claim.length} > 300)`)
