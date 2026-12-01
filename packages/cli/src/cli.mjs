@@ -585,9 +585,17 @@ function cmdStatus(flags, cwd) {
     // The user store aggregates repositories, so "3 claims" means something
     // different there than in a project store. Say how many projects they came
     // from, and how many are cross-project conclusions.
-    const projects = new Set(
-      merged.map((entry) => (typeof entry.project === 'string' && entry.project ? entry.project : null)).filter(Boolean),
-    )
+    // Every repository the store references, not just the ones an entry claims
+    // outright: a promoted claim names its origins in `promotedFrom`, and those
+    // are repositories the user store knows about. Counting only `project` said
+    // "2 projects" for a store spanning four.
+    const projects = new Set()
+    for (const entry of merged) {
+      if (typeof entry.project === 'string' && entry.project) projects.add(entry.project)
+      for (const root of Array.isArray(entry.promotedFrom) ? entry.promotedFrom : []) {
+        if (typeof root === 'string' && root) projects.add(root)
+      }
+    }
     return {
       scope,
       root,

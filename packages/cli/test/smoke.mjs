@@ -3788,6 +3788,28 @@ check('status says the user store spans more than one project', () => {
   // A project store's claims are all its own: no breakdown noise.
   const projectLine = text.split('\n').find((line) => line.includes('project') && line.includes(repo))
   if (/projects?,/.test(projectLine ?? '')) throw new Error(`project line got a breakdown: ${projectLine}`)
+
+  // A promoted claim names its origins in `promotedFrom`; those repositories are
+  // ones the store knows about, so counting only `project` understates the span.
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'memory.jsonl'),
+    [
+      JSON.stringify({ id: 'm-1', status: 'merged', claim: 'a', kind: 'fact', project: repo }),
+      JSON.stringify({
+        id: 'm-2',
+        status: 'merged',
+        claim: 'b',
+        kind: 'rule',
+        promotedFrom: [path.join(sandbox, 'third'), path.join(sandbox, 'fourth')],
+      }),
+    ].join('\n') + '\n',
+  )
+  const spanning = JSON.parse(run(['status', '--json'], { cwd: repo, env }).stdout).scopes.find(
+    (scope) => scope.scope === 'user',
+  )
+  if (spanning.memoryProjects !== 3) {
+    throw new Error(`expected 3 distinct origins (1 project + 2 promoted), got ${spanning.memoryProjects}`)
+  }
 })
 
 check('audit covers memory claims that no proposal accounts for', () => {
