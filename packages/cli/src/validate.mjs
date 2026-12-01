@@ -25,6 +25,10 @@ const CONFIDENCE = new Set(['low', 'medium', 'high'])
 const MAX_SESSION = 128
 const MAX_EVIDENCE = 20
 const MAX_STEP = 100000
+// A skill body is loaded into the agent's context and copied into versions/ on
+// every later write. Real SKILL.md files are a few KB; 256 KiB is generous and
+// still refuses a 5 MB paste.
+const MAX_PATCH_BYTES = 256 * 1024
 // `kind` is rendered into the generated skill as `[kind]`, so it has to be a
 // short slug rather than free text.
 const KIND = /^[a-z][a-z0-9-]{0,23}$/
@@ -127,6 +131,18 @@ export function assertProposalShape(proposal) {
     const after = proposal.patch?.after
     if (typeof after !== 'string' || after.trim() === '') {
       throw new ValidationError('skill proposal needs a non-empty patch.after')
+    }
+    for (const [label, text] of [
+      ['patch.after', after],
+      ['patch.before', proposal.patch?.before],
+    ]) {
+      if (typeof text !== 'string') continue
+      const bytes = Buffer.byteLength(text, 'utf8')
+      if (bytes > MAX_PATCH_BYTES) {
+        throw new ValidationError(
+          `${label} is ${bytes} bytes; a skill body is limited to ${MAX_PATCH_BYTES}`,
+        )
+      }
     }
   }
   if (proposal.claim.length > 300) {

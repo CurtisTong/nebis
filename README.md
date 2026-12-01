@@ -332,6 +332,8 @@ re-promotes deliberately.
 ## Known limitations
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
+- A replay command that never ran is not scored. A command exceeding the 8 MiB capture limit is killed with `ENOBUFS` and leaves a partial stdout, which used to be parsed as a measurement — a truncated `yes 12345` scored 12345 with `sigma: 0`. Runs carry `runError` and the run records `command-did-not-run(...)`.
+- A skill body is limited to 256 KiB (`patch.after` / `patch.before`). A skill is loaded into the agent's context and copied into `versions/` on every later write, so a 5 MB paste is refused rather than stored.
 - A replay run records `runs`, `runsRequested` and `runsOverridden`. `--runs` can lower the sample size a card asks for, which weakens the evidence; the run carries both numbers, the CLI warns at the time, and the gate refuses to pass on it (`run-weakened(3/8 runs, card asked for more)`) unless `--force` records a human override.
 - A merged proposal with no readable `appliedAt` is reported as `age=unknown` and counted in the audit summary as `undated`. It is not treated as stale (rolling back on a guess is worse than asking), but it is never silently exempt either. A numeric `appliedAt` used to be coerced by `Date.parse` into a year ~1000 away and reported as an age of -3.7 million days.
 - `nebis audit` lists every forced merge with the rule it overrode, whether or not it is stale: the T+7 window is for unused items, but a forced merge is worth revisiting at any age.

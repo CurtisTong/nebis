@@ -101,6 +101,10 @@ export function verdictOf(delta, sigma, multiplier = 2) {
 }
 
 function scoreOf(task, result) {
+  // A command that never really ran cannot be scored. Without this, an
+  // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
+  // clean measurement with sigma 0.
+  if (result.spawnError) return { score: 0, parseError: true, runError: result.spawnError }
   if (task.score.type === 'number') {
     const line = String(result.stdout ?? '')
       .split('\n')
@@ -126,12 +130,23 @@ export function runCommand(cmd, { cwd, timeoutMs }) {
       env: process.env,
     })
   } catch (err) {
-    return { exit: null, signal: null, timedOut: false, error: err.message, durationMs: Date.now() - started, stdout: '' }
+    return {
+      exit: null,
+      signal: null,
+      timedOut: false,
+      spawnError: err.code ?? 'EUNKNOWN',
+      error: err.message,
+      durationMs: Date.now() - started,
+      stdout: '',
+    }
   }
   return {
     exit: result.status,
     signal: result.signal ?? null,
     timedOut: result.error?.code === 'ETIMEDOUT',
+    // ENOBUFS means the command produced more than maxBuffer and was killed:
+    // whatever landed in stdout is a prefix, not the output.
+    spawnError: result.error?.code ?? null,
     error: result.error?.message ?? null,
     durationMs: Date.now() - started,
     stdout: result.stdout ?? '',
@@ -164,7 +179,17 @@ export function runReplay(task, { cwd, runs }) {
   const parseErrors =
     baselineResults.filter((entry) => entry.parseError).length +
     candidateResults.filter((entry) => entry.parseError).length
+  const failedRuns = [...baselineResults, ...candidateResults].filter((entry) => entry.runError)
   const warnings = []
+  if (failedRuns.length > 0) {
+    const codes = [...new Set(failedRuns.map((entry) => entry.runError))].join(', ')
+    warnings.push(
+      `command-did-not-run(${failedRuns.length}/${totalRuns * 2} runs, ${codes}): ` +
+        (codes.includes('ENOBUFS')
+          ? 'output exceeded the 8 MiB capture limit'
+          : 'the command could not be executed'),
+    )
+  }
   if (parseErrors > 0) {
     warnings.push(
       task.score.type === 'number'
@@ -188,29 +213,35 @@ export function runReplay(task, { cwd, runs }) {
       cmd: baselineCmd,
       cwd: baselineCwd,
       ...baselineStats,
-      results: baselineResults.map(({ exit, signal, timedOut, durationMs, score, parseError, error }) => ({
-        exit,
-        signal,
-        timedOut,
-        durationMs,
-        score,
-        parseError,
-        error,
-      })),
+      results: baselineResults.map(
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError }) => ({
+          exit,
+          signal,
+          timedOut,
+          durationMs,
+          score,
+          parseError,
+          runError: runError ?? null,
+          error,
+        }),
+      ),
     },
     candidate: {
       cmd: candidateCmd,
       cwd: candidateCwd,
       ...candidateStats,
-      results: candidateResults.map(({ exit, signal, timedOut, durationMs, score, parseError, error }) => ({
-        exit,
-        signal,
-        timedOut,
-        durationMs,
-        score,
-        parseError,
-        error,
-      })),
+      results: candidateResults.map(
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError }) => ({
+          exit,
+          signal,
+          timedOut,
+          durationMs,
+          score,
+          parseError,
+          runError: runError ?? null,
+          error,
+        }),
+      ),
     },
     sigma,
     warnings,

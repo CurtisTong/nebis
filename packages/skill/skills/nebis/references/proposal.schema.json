@@ -16,8 +16,9 @@
     "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}$", "description": "rendered as [kind] in the generated memory skill" },
     "patch": {
       "type": "object",
-      "description": "skill proposals need a non-empty patch.after; the kernel rejects one without it",
-      "properties": { "before": { "type": "string" }, "after": { "type": "string", "minLength": 1 } }
+      "description": "skill proposals need a non-empty patch.after of at most 256 KiB; the kernel rejects one without it",
+      "additionalProperties": false,
+      "properties": { "before": { "type": "string", "maxLength": 262144 }, "after": { "type": "string", "minLength": 1, "maxLength": 262144 } }
     },
     "baseHash": { "type": ["string", "null"], "description": "set by the kernel at propose time; must still match at accept" },
     "memoryId": { "type": "string", "description": "required for memory amend/retire; id of the merged entry" },
@@ -37,14 +38,6 @@
           "signal": { "enum": ["S1", "S2"] },
           "excerpt": { "type": "string", "maxLength": 200 }
         }
-      }
-    },
-    "patch": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "before": { "type": "string" },
-        "after": { "type": "string" }
       }
     },
     "replay": {

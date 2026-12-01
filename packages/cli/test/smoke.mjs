@@ -2599,6 +2599,78 @@ check('gc refuses to prune when the ledger that pins versions is unreadable', ()
   }
 })
 
+check('a replay command that never ran is not scored as a measurement', () => {
+  const dir = path.join(sandbox, 'replayoverrun')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-overrun.json'),
+    JSON.stringify({
+      id: 'rt-overrun',
+      target: 'overrun',
+      score: { type: 'number' },
+      runs: 3,
+      // More than the 8 MiB capture limit: spawnSync kills it with ENOBUFS and
+      // leaves a partial stdout, which used to be parsed as a clean number.
+      baseline: { cmd: 'yes 12345 | head -c 12000000' },
+      candidate: { cmd: 'echo 1' },
+    }),
+  )
+  const out = JSON.parse(run(['replay', 'run', 'rt-overrun', '--json'], { cwd: dir }).stdout)
+  if (!out.warnings?.some((warning) => /command-did-not-run.*ENOBUFS/.test(warning))) {
+    throw new Error(`no overrun warning: ${JSON.stringify(out.warnings)}`)
+  }
+  const first = out.baseline.results[0]
+  if (first.runError !== 'ENOBUFS') throw new Error(`runError=${first.runError}`)
+  if (first.score !== 0) throw new Error(`a truncated run was scored ${first.score}`)
+  if (out.baseline.mean !== 0) throw new Error(`the partial output was still averaged: ${out.baseline.mean}`)
+})
+
+check('a skill body is limited to something an agent can actually read', () => {
+  const dir = path.join(sandbox, 'patchsize')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const propose = (after) => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: 'p-20261201-442',
+        scope: 'skill',
+        action: 'add',
+        target: 'size-probe',
+        confidence: 'high',
+        claim: 'size probe',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: { after },
+      }),
+    )
+    return run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  }
+
+  const huge = propose('A'.repeat(5 * 1024 * 1024))
+  if (!/limited to 262144/.test(huge.stderr)) throw new Error(`a 5 MB body was accepted: ${huge.stderr}`)
+  if (fs.existsSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-442.json'))) {
+    throw new Error('the oversized proposal was still filed')
+  }
+
+  // Just under the limit must pass, or the bound is wrong.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-443',
+      scope: 'skill',
+      action: 'add',
+      target: 'size-probe',
+      confidence: 'high',
+      claim: 'size probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: 'B'.repeat(256 * 1024 - 64) },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
