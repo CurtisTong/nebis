@@ -78,6 +78,26 @@ function pinnedVersions(scope, opts, paths) {
   return pinned
 }
 
+/**
+ * Replay runs that a proposal still cites.
+ *
+ * `gc` pruned runs by age, including the one a pending or merged proposal
+ * named as its evidence. After that the gate could only report
+ * `replay-run-missing`, and a merged proposal pointed at a file nobody could
+ * read again: retention quietly deleting the thing that justified a change.
+ * Same rule as version files — the safety net outranks the storage policy.
+ */
+function pinnedReplayRuns(scope, opts) {
+  const pinned = new Set()
+  for (const bucket of ['merged', 'pending', 'rolled_back', 'rejected']) {
+    for (const proposal of listProposals(scope, bucket, opts)) {
+      const runId = proposal?.replay?.runId
+      if (typeof runId === 'string' && runId !== '') pinned.add(runId)
+    }
+  }
+  return pinned
+}
+
 export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Date.now() } = {}) {
   const paths = layout(scope, { cwd, home })
   const queueDays = days(config.QUEUE_RETENTION_DAYS, 90)
@@ -124,7 +144,10 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     for (const item of files.slice(versionKeep)) versions.push(item.file)
   }
 
-  const replayRuns = listFiles(paths.replayRuns, warnings).filter((file) => oldEnough(file, now - replayDays * DAY_MS))
+  const citedRuns = pinnedReplayRuns(scope, { cwd, home })
+  const replayRuns = listFiles(paths.replayRuns, warnings).filter(
+    (file) => oldEnough(file, now - replayDays * DAY_MS) && !citedRuns.has(path.basename(file, '.json')),
+  )
   const batches = listFiles(paths.batches, warnings).filter((file) => oldEnough(file, now - batchDays * DAY_MS))
   const reports = listFiles(paths.reports, warnings).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
 

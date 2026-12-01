@@ -338,6 +338,8 @@ skill, prunes old replay runs, closed batches and reports, and rewrites
 and the open `batch.json` are never deleted by gc. A version file is also kept
 while a merged or pending proposal, or a ledger entry, still names its hash:
 retention must not quietly turn a rollbackable merge into an unrollbackable one.
+The same applies to replay runs: one cited by any proposal is kept, because
+deleting it turns the evidence behind a merge into a file nobody can read.
 
 ## Releasing
 

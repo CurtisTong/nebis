@@ -1701,6 +1701,67 @@ check('reviving a retired claim needs a human, and duplicates are named', () => 
   if (duplicated.duplicates.length === 0) throw new Error('duplicate ids are not recorded')
 })
 
+check('gc keeps the replay run a proposal cites, and prunes the rest', () => {
+  const dir = path.join(sandbox, 'gcpinrun')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
+  for (const [id, target] of [
+    ['rt-cited', 'cited'],
+    ['rt-unused', 'unused'],
+  ]) {
+    fs.writeFileSync(
+      path.join(tasks, `${id}.json`),
+      JSON.stringify({
+        id,
+        target,
+        score: { type: 'exit' },
+        runs: 3,
+        baseline: { cmd: 'true' },
+        candidate: { cmd: 'true' },
+      }),
+    )
+  }
+  const cited = JSON.parse(run(['replay', 'run', 'rt-cited', '--json'], { cwd: dir }).stdout)
+  const unused = JSON.parse(run(['replay', 'run', 'rt-unused', '--json'], { cwd: dir }).stdout)
+
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-812',
+      scope: 'skill',
+      action: 'add',
+      target: 'cited',
+      confidence: 'high',
+      claim: 'cited run',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: cited\ndescription: x\n---\nb\n' },
+      replay: { runId: cited.id },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_RETENTION_DAYS: 1 }))
+  const runsDir = path.join(dir, '.nebis', 'replay', 'runs')
+  const past = new Date(Date.now() - 30 * 86400000)
+  for (const name of fs.readdirSync(runsDir)) fs.utimesSync(path.join(runsDir, name), past, past)
+
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const planned = plan.plans.replayRuns.map((entry) => path.basename(entry, '.json'))
+  if (planned.includes(cited.id)) throw new Error('gc planned to delete the run a proposal cites')
+  if (!planned.includes(unused.id)) throw new Error('gc left an uncited run behind')
+
+  run(['gc', '--write', '--json'], { cwd: dir })
+  if (!fs.existsSync(path.join(runsDir, `${cited.id}.json`))) throw new Error('the cited run was deleted')
+  if (fs.existsSync(path.join(runsDir, `${unused.id}.json`))) throw new Error('the uncited run survived')
+
+  // The evidence has to remain readable: accept still sees the run, so the
+  // gate reports its real verdict rather than replay-run-missing.
+  const accepted = run(['proposal', 'accept', 'p-20261201-812', '--force'], { cwd: dir })
+  if (accepted.code !== 0) throw new Error('accept failed after gc')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
