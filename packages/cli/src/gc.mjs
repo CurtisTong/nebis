@@ -93,7 +93,12 @@ function pinnedVersions(scope, opts, paths) {
  */
 function pinnedReplayRuns(scope, opts) {
   const pinned = new Set()
-  for (const bucket of ['merged', 'pending', 'rolled_back', 'rejected']) {
+  // Only a change that is still live can need its evidence read again. A
+  // rejected proposal was never applied and a rolled-back one was undone, and
+  // neither bucket is ever pruned — pinning their runs meant those files could
+  // never age out, so run retention quietly stopped working once a store had
+  // any history. Same trap as pinning `afterHash` for versions.
+  for (const bucket of ['merged', 'pending']) {
     for (const proposal of listProposals(scope, bucket, opts)) {
       const runId = proposal?.replay?.runId
       if (typeof runId === 'string' && runId !== '') pinned.add(runId)

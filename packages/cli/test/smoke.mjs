@@ -1701,6 +1701,101 @@ check('reviving a retired claim needs a human, and duplicates are named', () => 
   if (duplicated.duplicates.length === 0) throw new Error('duplicate ids are not recorded')
 })
 
+check('a rejected proposal does not pin its replay run forever', () => {
+  const dir = path.join(sandbox, 'gcrejected')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-rej.json'),
+    JSON.stringify({
+      id: 'rt-rej',
+      target: 'rejected-target',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-rej', '--json'], { cwd: dir }).stdout)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-592',
+      scope: 'skill',
+      action: 'add',
+      target: 'rejected-target',
+      confidence: 'high',
+      claim: 'rejected later',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: rejected-target\ndescription: x\n---\nb\n' },
+      replay: { runId: runOut.id },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'reject', 'p-20261201-592', '--reason', 'not now'], { cwd: dir })
+
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_RETENTION_DAYS: 1 }))
+  const runsDir = path.join(dir, '.nebis', 'replay', 'runs')
+  const past = new Date(Date.now() - 30 * 86400000)
+  for (const name of fs.readdirSync(runsDir)) fs.utimesSync(path.join(runsDir, name), past, past)
+
+  // Rejected proposals are never pruned, so pinning their runs meant run
+  // retention stopped working after any history. A rejection needs no evidence.
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const planned = plan.plans.replayRuns.map((entry) => path.basename(entry, '.json'))
+  if (!planned.includes(runOut.id)) throw new Error('a rejected proposal still pins its run')
+
+  // The pending/merged case keeps working: that run is the live justification.
+  const keep = JSON.parse(run(['replay', 'run', 'rt-rej', '--json'], { cwd: dir }).stdout)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-593',
+      scope: 'skill',
+      action: 'add',
+      target: 'rejected-target-two',
+      confidence: 'high',
+      claim: 'still pending',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: rejected-target-two\ndescription: x\n---\nb\n' },
+      replay: { runId: keep.id },
+    }),
+  )
+  // The second task targets another skill, so record its run against it.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-keep.json'),
+    JSON.stringify({
+      id: 'rt-keep',
+      target: 'rejected-target-two',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  const kept = JSON.parse(run(['replay', 'run', 'rt-keep', '--json'], { cwd: dir }).stdout)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-594',
+      scope: 'skill',
+      action: 'add',
+      target: 'rejected-target-two',
+      confidence: 'high',
+      claim: 'still pending',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: rejected-target-two\ndescription: x\n---\nb\n' },
+      replay: { runId: kept.id },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  fs.utimesSync(path.join(runsDir, `${kept.id}.json`), past, past)
+  const after = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const plannedAfter = after.plans.replayRuns.map((entry) => path.basename(entry, '.json'))
+  if (plannedAfter.includes(kept.id)) throw new Error('a pending proposal stopped pinning its run')
+})
+
 check('gc keeps the replay run a proposal cites, and prunes the rest', () => {
   const dir = path.join(sandbox, 'gcpinrun')
   fs.mkdirSync(dir)

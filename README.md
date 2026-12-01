@@ -347,8 +347,11 @@ could never prune once a store had any history.
 
 `ledger.jsonl` itself has no retention: it is the audit trail, and it is what
 `gc` reads to find legacy rollback targets. It stays append-only.
-The same applies to replay runs: one cited by any proposal is kept, because
-deleting it turns the evidence behind a merge into a file nobody can read.
+The same applies to replay runs, with one limit: a run cited by a **pending or
+merged** proposal is kept, because deleting it turns the evidence behind a live
+change into a file nobody can read. Rejected and rolled-back proposals do not
+pin — neither bucket is ever pruned, so pinning their runs would mean no run
+ever aged out once a store had history.
 
 `init` creates only the directories the kernel writes. `reports/` is not one of
 them: nothing in the kernel produces a report, so the directory appears only
