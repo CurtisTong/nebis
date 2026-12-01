@@ -1,0 +1,25 @@
+{
+  "name": "@nebis/dsh",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness adapter for nebis — emits a normalized record on turn end.",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "nebis-adapter.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@nebis/cli": "^0.1.0"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

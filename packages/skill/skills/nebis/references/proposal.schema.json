@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "nebis/proposal.schema.json",
+  "title": "nebis proposal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "scope", "action", "target", "claim", "evidence"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^p-[0-9]{8}-[0-9]{3}$" },
+    "ts": { "type": "string", "format": "date-time" },
+    "scope": { "enum": ["memory", "skill", "preset"] },
+    "action": { "enum": ["add", "amend", "retire", "config"] },
+    "target": { "type": "string", "minLength": 1 },
+    "risk": { "enum": ["low", "high"], "description": "set by the kernel, do not author it" },
+    "confidence": { "enum": ["low", "medium", "high"] },
+    "claim": { "type": "string", "maxLength": 300 },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "step", "signal"],
+        "properties": {
+          "session": { "type": "string" },
+          "step": { "type": "integer", "minimum": 0 },
+          "signal": { "enum": ["S1", "S2"] },
+          "excerpt": { "type": "string", "maxLength": 200 }
+        }
+      }
+    },
+    "patch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "before": { "type": "string" },
+        "after": { "type": "string" }
+      }
+    },
+    "replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cases": { "type": "integer", "minimum": 0 },
+        "runs": { "type": "integer", "minimum": 0 },
+        "baseline": { "type": "number" },
+        "candidate": { "type": "number" },
+        "sigma": { "type": "number" },
+        "verdict": { "enum": ["improved", "tie", "regressed", "not_run"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@nebis/cli",
+  "version": "0.1.0",
+  "description": "The nebis kernel: an inert, auditable gate for agent learning. Zero network, zero model calls, plain files.",
+  "type": "module",
+  "bin": {
+    "nebis": "./bin/nebis.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "builtin/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node test/smoke.mjs"
+  },
+  "keywords": [
+    "agent-skills",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "deepseek-harness",
+    "zcode",
+    "self-improving",
+    "memory"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

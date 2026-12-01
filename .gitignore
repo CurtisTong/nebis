@@ -1,0 +1,28 @@
+# --- nebis: project-scope state that must NOT be committed ---
+
+# machine-local proposal queue and counters
+.nebis/proposals/
+.nebis/queue/
+.nebis/counter.json
+.nebis/adapters/
+.nebis/reports/
+.nebis/replay/runs/
+.nebis/versions/
+
+# what SHOULD be committed from .nebis/ (allow-list):
+#   .nebis/config.json
+#   .nebis/memory.jsonl
+#   .nebis/skills/
+#   .nebis/replay/tasks/
+
+# --- node / os ---
+node_modules/
+npm-debug.log*
+*.tsbuildinfo
+.DS_Store
+
+# --- local scratch ---
+.tmp/
+*.local.json
+.env
+.env.*

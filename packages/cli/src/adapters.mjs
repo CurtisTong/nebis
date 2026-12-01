@@ -1,0 +1,242 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+/**
+ * Adapters come in two kinds.
+ *
+ * BUILTIN — plain configuration files, no code to maintain. They ship inside
+ * @nebis/cli and cost nothing to keep in sync.
+ *
+ * EXTERNAL — a real plugin for a tool with no hooks surface (DSH, opencode).
+ * These live in their own npm packages and are discovered at runtime, so a
+ * broken or lagging plugin can never hold back a kernel release. Each one
+ * ships a `nebis-adapter.json` manifest next to its package.json.
+ *
+ * KNOWN_EXTERNAL is the roster of adapters we ship but do not require. Its only
+ * job is to let `doctor` say "this tool could be wired up, install this
+ * package" instead of silently omitting the tool altogether.
+ *
+ * Tiers encode a measured capability difference, not marketing:
+ *   T0  — an end-of-turn/session hook exists and can block or continue
+ *   T0* — only a per-turn hook exists (no session end)
+ *   T1  — no usable shell hook; needs a plugin or an external scheduler
+ */
+
+const HOOK_MARKER = 'nebis'
+const MANIFEST = 'nebis-adapter.json'
+
+export const BUILTIN_ADAPTERS = [
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    tier: 'T0',
+    mechanism: 'config',
+    resume: 'Stop hook exit code 2 continues the conversation',
+    projectFiles: (cwd) => [path.join(cwd, '.claude', 'settings.json')],
+    homeFiles: (home) => [path.join(home, '.claude', 'settings.json')],
+    notes: ['no native memory — notes live in the nebis store'],
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI',
+    tier: 'T0',
+    mechanism: 'config',
+    resume: 'Stop hook returning decision:"block" continues',
+    projectFiles: (cwd) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
+    homeFiles: (home) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
+    notes: ['first run requires trusting non-managed hooks via /hooks, otherwise it stays silent'],
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    tier: 'T0',
+    mechanism: 'config',
+    resume: 'stop hook followup_message (loop_limit defaults to 5)',
+    projectFiles: (cwd) => [path.join(cwd, '.cursor', 'hooks.json')],
+    homeFiles: (home) => [path.join(home, '.cursor', 'hooks.json')],
+    notes: ['hooks fail open by default — absence of output is not evidence of a run'],
+  },
+  {
+    id: 'zcode',
+    label: 'ZCode',
+    tier: 'T0*',
+    mechanism: 'config',
+    resume: 'Stop hook block, at most 3 consecutive times',
+    projectFiles: (cwd) => [path.join(cwd, '.zcode', 'config.json')],
+    homeFiles: (home) => [path.join(home, '.zcode', 'cli', 'config.json')],
+    notes: ['no SessionEnd hook — session-level reflection is unavailable, only per-turn'],
+  },
+]
+
+function readIf(p) {
+  try {
+    return fs.readFileSync(p, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+function readJsonIf(p) {
+  const text = readIf(p)
+  if (text === null) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+/* ------------------------------------------------------------ discovery */
+
+function nodeModulesRoots(cwd, kernelRoot) {
+  const roots = new Set()
+  if (process.env.NEBIS_ADAPTERS) {
+    for (const dir of process.env.NEBIS_ADAPTERS.split(':')) {
+      if (dir.trim()) roots.add(path.resolve(dir))
+    }
+  }
+  let dir = path.resolve(cwd)
+  for (;;) {
+    roots.add(path.join(dir, 'node_modules'))
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  if (kernelRoot) roots.add(path.join(path.dirname(kernelRoot), 'node_modules'))
+  roots.add(path.join(kernelRoot ?? '', 'node_modules'))
+  return [...roots]
+}
+
+/** Read every manifest reachable from the given node_modules roots. */
+export function discoverExternal({ cwd = process.cwd(), kernelRoot = null } = {}) {
+  const found = []
+  const seen = new Set()
+
+  for (const nm of nodeModulesRoots(cwd, kernelRoot)) {
+    if (!fs.existsSync(nm)) continue
+    const candidates = []
+
+    const scopeDir = path.join(nm, '@nebis')
+    if (fs.existsSync(scopeDir)) {
+      for (const entry of fs.readdirSync(scopeDir)) candidates.push(path.join(scopeDir, entry))
+    }
+    // third-party adapters are allowed too — that is the point of a manifest
+    for (const entry of fs.readdirSync(nm)) {
+      if (entry.startsWith('.') || entry.startsWith('@')) continue
+      candidates.push(path.join(nm, entry))
+    }
+
+    for (const dir of candidates) {
+      const manifestPath = path.join(dir, MANIFEST)
+      if (!fs.existsSync(manifestPath)) continue
+      const manifest = readJsonIf(manifestPath)
+      if (!manifest?.id || seen.has(manifest.id)) continue
+      seen.add(manifest.id)
+      found.push({
+        ...manifest,
+        mechanism: manifest.mechanism ?? 'plugin',
+        source: 'external',
+        packageDir: dir,
+        // manifests carry paths as arrays of strings; the kernel wants resolvers
+        projectFiles: Array.isArray(manifest.projectFiles)
+          ? (cwd) => manifest.projectFiles.map((p) => path.join(cwd, p))
+          : undefined,
+        homeFiles: Array.isArray(manifest.homeFiles)
+          ? (home) => manifest.homeFiles.map((p) => path.join(home, p))
+          : undefined,
+        packageName: readJsonIf(path.join(dir, 'package.json'))?.name ?? path.basename(dir),
+        packageVersion: readJsonIf(path.join(dir, 'package.json'))?.version ?? null,
+      })
+    }
+  }
+  return found
+}
+
+/** Adapters we publish but do not bundle. Listed so doctor can report them missing. */
+export const KNOWN_EXTERNAL = [
+  {
+    id: 'deepseek-harness',
+    label: 'DeepSeek Harness',
+    tier: 'T1',
+    mechanism: 'plugin',
+    packageName: '@nebis/dsh',
+    resume: 'Cordis plugin on agent/turn-stopping, or schedule_create for a timed batch',
+    notes: ['no hooks.json surface — a plugin is required'],
+  },
+  {
+    id: 'opencode',
+    label: 'opencode',
+    tier: 'T1',
+    mechanism: 'plugin',
+    packageName: '@nebis/opencode',
+    resume: 'no end-of-turn hook — listens on session.idle, or use an external scheduler',
+    notes: ['plugin: process-internal JS, spawns the kernel on session.idle'],
+  },
+]
+
+/** All adapters this installation can see: builtin, then known-external, then third-party. */
+export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
+  const discovered = discoverExternal({ cwd, kernelRoot })
+  const byId = new Map(discovered.map((a) => [a.id, a]))
+
+  const builtin = BUILTIN_ADAPTERS.filter((a) => !byId.has(a.id)).map((a) => ({
+    ...a,
+    source: 'builtin',
+    packageName: '@nebis/cli',
+    packageVersion: readJsonIf(path.join(kernelRoot ?? '', 'package.json'))?.version ?? null,
+  }))
+
+  const known = KNOWN_EXTERNAL.map((stub) => {
+    const installed = byId.get(stub.id)
+    if (installed) return installed
+    return { ...stub, source: 'external-missing', packageVersion: null, installed: false }
+  })
+
+  const knownIds = new Set(KNOWN_EXTERNAL.map((a) => a.id))
+  const thirdParty = discovered.filter((a) => !knownIds.has(a.id) && !a.source)
+
+  return [...builtin, ...known, ...thirdParty]
+}
+
+export function getAdapter(id, opts = {}) {
+  return allAdapters(opts).find((a) => a.id === id || a.label === id) ?? null
+}
+
+/* ------------------------------------------------------------- inspect */
+
+export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = {}) {
+  const files = [
+    ...(adapter.projectFiles?.(cwd) ?? []),
+    ...(adapter.homeFiles?.(home) ?? []),
+  ]
+  const seen = files.map((p) => {
+    const text = readIf(p)
+    return { path: p, exists: text !== null, configured: text !== null && text.includes(HOOK_MARKER) }
+  })
+
+  let status
+  if (seen.some((s) => s.configured)) status = 'configured'
+  else if (seen.some((s) => s.exists)) status = 'present-but-unconfigured'
+  else if (adapter.source === 'external-missing') status = 'plugin-not-installed'
+  else if (adapter.mechanism === 'plugin') status = 'plugin-installed-unconfigured'
+  else status = 'absent'
+
+  return {
+    id: adapter.id,
+    label: adapter.label,
+    tier: adapter.tier,
+    mechanism: adapter.mechanism,
+    source: adapter.source,
+    packageName: adapter.packageName,
+    packageVersion: adapter.packageVersion,
+    status,
+    files: seen,
+    notes: adapter.notes ?? [],
+    resume: adapter.resume ?? null,
+  }
+}
+
+export function inspectAll(opts = {}) {
+  return allAdapters(opts).map((a) => inspect(a, opts))
+}

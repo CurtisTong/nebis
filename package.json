@@ -1,0 +1,19 @@
+{
+  "name": "nebis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Monorepo for nebis — a self-iterating loop for AI coding agents.",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node packages/cli/test/smoke.mjs",
+    "smoke": "node packages/cli/test/smoke.mjs",
+    "doctor": "node packages/cli/bin/nebis.mjs doctor"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

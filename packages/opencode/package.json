@@ -1,0 +1,23 @@
+{
+  "name": "@nebis/opencode",
+  "version": "0.1.0",
+  "description": "opencode adapter for nebis — emits a normalized record on session.idle.",
+  "type": "module",
+  "main": "nebis.js",
+  "exports": {
+    ".": "./nebis.js",
+    "./plugin": "./nebis.js"
+  },
+  "files": [
+    "nebis.js",
+    "nebis-adapter.json"
+  ],
+  "peerDependencies": {
+    "@nebis/cli": "^0.1.0"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

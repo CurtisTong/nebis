@@ -1,0 +1,13 @@
+{
+  "id": "deepseek-harness",
+  "label": "DeepSeek Harness",
+  "tier": "T1",
+  "mechanism": "plugin",
+  "resume": "Cordis plugin on agent/turn-stopping, or schedule_create for a timed batch",
+  "projectFiles": [".dsh/skills"],
+  "homeFiles": [".agents/skills"],
+  "notes": [
+    "no hooks.json surface — a plugin is required; skills are auto-discovered from .agents/skills",
+    "the plugin honours a 30s timeout and never blocks a turn on failure"
+  ]
+}

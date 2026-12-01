@@ -1,0 +1,97 @@
+import { nowIso } from './util.mjs'
+
+/**
+ * Signal grades. Only S1/S2 may justify a proposal; S3 seeds the replay
+ * baseline and is never learned from; S0 is forbidden outright.
+ *
+ * Rationale: with binary feedback, reflection amplifies errors. A failure
+ * signal must be machine-verifiable before it is worth remembering.
+ */
+export const SIGNALS = {
+  S1: 'strong — mechanical failure (non-zero exit, failed test/build, rollback)',
+  S2: 'medium — user correction ("no", "redo", "always do X")',
+  S3: 'weak — assumed success, baseline only',
+  S0: 'forbidden — model self-assessment',
+}
+
+const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
+
+export class RecordError extends Error {}
+
+export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new RecordError('record must be a JSON object')
+  }
+
+  const signals = Array.isArray(raw.signals) ? raw.signals : []
+  const cleaned = []
+  for (const s of signals) {
+    if (!VALID_SIGNALS.has(s?.type)) {
+      if (s?.type === 'S0') throw new RecordError('S0 signals are forbidden and must never be recorded')
+      throw new RecordError(`invalid signal type: ${JSON.stringify(s?.type)}`)
+    }
+    cleaned.push({
+      type: s.type,
+      name: String(s.name ?? 'unnamed').slice(0, 64),
+      count: Number.isInteger(s.count) && s.count > 0 ? s.count : 1,
+      refs: Array.isArray(s.refs) ? s.refs.slice(0, 10).map(String) : [],
+    })
+  }
+
+  const outcome = raw.outcome ?? 'unknown'
+  if (!['success', 'partial', 'failed', 'aborted', 'unknown'].includes(outcome)) {
+    throw new RecordError(`invalid outcome: ${outcome}`)
+  }
+
+  return {
+    ts: raw.ts ?? nowIso(),
+    tool: raw.tool ?? tool,
+    session: String(raw.session ?? raw.session_id ?? 'unknown').slice(0, 128),
+    project: raw.project ?? null,
+    cwd: raw.cwd ?? cwd,
+    outcome,
+    signals: cleaned,
+    artifacts: {
+      skills_used: Array.isArray(raw.artifacts?.skills_used)
+        ? raw.artifacts.skills_used.slice(0, 20).map(String)
+        : [],
+      files_written: Number.isInteger(raw.artifacts?.files_written) ? raw.artifacts.files_written : 0,
+    },
+    tokens: {
+      in: Number.isInteger(raw.tokens?.in) ? raw.tokens.in : 0,
+      out: Number.isInteger(raw.tokens?.out) ? raw.tokens.out : 0,
+    },
+  }
+}
+
+/** True when the record carries evidence strong enough to learn from. */
+export function isLearnable(record) {
+  return record.signals.some((s) => s.type === 'S1' || s.type === 'S2')
+}
+
+/**
+ * Decide whether this record should wake the reflection step.
+ * Returns a decision, never performs the work — the kernel stays inert.
+ *
+ * Every task counts toward N, including one that showed no failure. But a
+ * batch is only worth reflecting on if something in the window failed:
+ * reflecting on a clean run invents lessons that were never there.
+ */
+export function decideTrigger(record, counter, options = {}) {
+  const n = options.n ?? 5
+  const next = (counter.n ?? 0) + 1
+  const learnableInWindow = options.hasLearnableInWindow ?? isLearnable(record)
+
+  if (next < n) {
+    return { reflect: false, reason: `below-threshold(${next}/${n})`, counter: next }
+  }
+  if (!learnableInWindow) {
+    return { reflect: false, reason: 'clean-window', counter: next, reset: true }
+  }
+  return { reflect: true, reason: `n-tasks(${n})`, counter: next }
+}
+
+export function summarize(record) {
+  const sig = record.signals.map((s) => `${s.type}:${s.name}×${s.count}`).join(' ')
+  return `${record.outcome} ${record.tool} ${sig || '(no signal)'}`
+}

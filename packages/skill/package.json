@@ -1,0 +1,23 @@
+{
+  "name": "@nebis/skill",
+  "version": "0.1.0",
+  "description": "The nebis skill for AI coding agents: reflect, review, audit. Distributed through the Agent Skills ecosystem.",
+  "type": "module",
+  "files": [
+    "skills/"
+  ],
+  "keywords": [
+    "agent-skills",
+    "skill",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "deepseek-harness"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}
