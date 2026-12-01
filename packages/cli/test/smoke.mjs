@@ -2208,6 +2208,42 @@ check('a proposal records when it was created, and no phantom fields', () => {
   if ('cases' in withReplay.replay) throw new Error('replay.cases is still written')
 })
 
+check('doctor and adapters --apply agree about whether the plugin is installed', () => {
+  const dir = path.join(sandbox, 'doctorplugin')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const plugin = path.join(dir, '.opencode', 'plugin', 'nebis.js')
+  const read = () =>
+    JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).adapters.find((row) => row.id === 'opencode')
+
+  // Nothing installed yet.
+  if (read().verdict === 'live') throw new Error('an uninstalled plugin reported live')
+
+  // `adapters --apply` writes this exact file; `doctor` has to see it.
+  fs.mkdirSync(path.dirname(plugin), { recursive: true })
+  fs.writeFileSync(plugin, '// nebis-plugin\nexport default async function () { return {} }\n')
+  const installed = read()
+  if (installed.status !== 'configured') throw new Error(`plugin file not seen: status=${installed.status}`)
+  if (installed.verdict !== 'configured-never-triggered') {
+    throw new Error(`installed but idle should say so: ${installed.verdict}`)
+  }
+
+  // A record is direct evidence; the file check is an inference. Evidence wins.
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'opencode', session: 's1', outcome: 'success', signals: [] }),
+  })
+  const live = read()
+  if (live.verdict !== 'live') throw new Error(`a record did not make the adapter live: ${live.verdict}`)
+  if (live.recorded !== 1) throw new Error(`recorded=${live.recorded}`)
+
+  fs.rmSync(plugin)
+  const stillLive = read()
+  if (stillLive.verdict !== 'live') {
+    throw new Error('a moved plugin file hid the fact that the adapter is running')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -498,7 +498,16 @@ function cmdDoctor(flags, cwd) {
     ...r,
     recorded: queueByTool[r.id] ?? 0,
     lastSeen: lastSeenByTool[r.id] ?? null,
-    verdict: r.status === 'configured' ? (queueByTool[r.id] ? 'live' : 'configured-never-triggered') : r.status,
+    // A record is direct evidence that the adapter ran; the file check is an
+    // inference about configuration. Evidence wins: a tool whose hook file was
+    // moved (or installed somewhere this process cannot see) is still live if
+    // it produced records, and a missing file is worth reporting next to that
+    // fact rather than instead of it.
+    verdict: queueByTool[r.id]
+      ? 'live'
+      : r.status === 'configured'
+        ? 'configured-never-triggered'
+        : r.status,
   }))
 
   const activeScope = defaultWriteScope({ cwd })

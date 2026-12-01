@@ -216,6 +216,10 @@ export const KNOWN_EXTERNAL = [
     tier: 'T1',
     mechanism: 'plugin',
     packageName: '@nebis/opencode',
+    // `adapters --apply` installs this file, so `doctor` has to look at the
+    // same paths or the two commands disagree about whether it is installed.
+    projectFiles: (cwd) => [path.join(cwd, '.opencode', 'plugin', 'nebis.js')],
+    homeFiles: (home) => [path.join(home, '.config', 'opencode', 'plugin', 'nebis.js')],
     resume: 'no end-of-turn hook — listens on session.idle, or use an external scheduler',
     notes: [
       'plugin verified on opencode 1.19.6: session.messages({path:{id}}) → {data:[{info,parts}]}',
