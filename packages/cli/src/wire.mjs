@@ -426,6 +426,16 @@ export function planUnwiring(
     file,
     exists: true,
     action: changed ? 'update' : 'unchanged',
+    // "unchanged" alone leaves the operator guessing. The common cause is a
+    // command edited by hand: it no longer carries the mark nebis looks for, so
+    // nothing is recognised as ours and nothing is removed.
+    ...(changed
+      ? {}
+      : {
+          reason:
+            `no nebis hook entry found in ${path.basename(file)} — nothing to remove` +
+            ' (if the command was edited by hand, remove that entry yourself)',
+        }),
     before,
     after: JSON.stringify(cfg, null, 2) + '\n',
   }

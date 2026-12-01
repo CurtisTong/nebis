@@ -3555,6 +3555,38 @@ check('a settled proposal exits 4 with a useful message', () => {
   if (!/no proposal p-20261202-999 in project scope/.test(unknown.stderr)) throw new Error(unknown.stderr)
 })
 
+check('an uninstall that removes nothing says why', () => {
+  const home = path.join(sandbox, 'unwhyhome')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const settings = path.join(home, '.claude', 'settings.json')
+  const wire = ['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'claude-code', '--command', 'nebis hook --tool claude-code', '--json']
+  const unwire = ['adapters', '--uninstall', '--write', '--scope', 'user', '--tool', 'claude-code', '--json']
+
+  run(wire, { cwd: work, env })
+  if (!fs.readFileSync(settings, 'utf8').includes('nebis hook')) throw new Error('not wired')
+
+  // A hand edit that drops the mark: nebis cannot recognise the entry as its
+  // own, so it must say so instead of reporting a silent `unchanged`.
+  const edited = JSON.parse(fs.readFileSync(settings, 'utf8'))
+  edited.hooks.SessionEnd[0].hooks[0].command = 'someone-elses-hook --tool claude-code'
+  fs.writeFileSync(settings, JSON.stringify(edited, null, 2))
+
+  const out = JSON.parse(run(unwire, { cwd: work, env }).stdout)
+  const plan = out.plans[0]
+  if (plan.action !== 'unchanged') throw new Error(`action=${plan.action}`)
+  if (!/nothing to remove/.test(plan.reason ?? '')) throw new Error(`no reason: ${plan.reason}`)
+  // And it really did leave the foreign entry alone.
+  if (!fs.readFileSync(settings, 'utf8').includes('someone-elses-hook')) throw new Error('removed a foreign entry')
+
+  // A real entry is still removed.
+  fs.rmSync(settings)
+  run(wire, { cwd: work, env })
+  const removed = JSON.parse(run(unwire, { cwd: work, env }).stdout)
+  if (removed.plans[0].action !== 'update') throw new Error(`real uninstall action=${removed.plans[0].action}`)
+  if (fs.readFileSync(settings, 'utf8').includes('nebis hook')) throw new Error('the entry survived')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
