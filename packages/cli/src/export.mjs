@@ -227,6 +227,19 @@ export function applyExport(plan, { write = false } = {}) {
       // Relative links survive moving the repo (or the home directory) as a unit.
       const relative = path.relative(path.dirname(plan.dest), plan.source)
       fs.symlinkSync(relative, plan.dest, 'dir')
+      // The plan was computed outside the store lock, so the skill may have
+      // been removed in between (emptying memory removes nebis-memory). A link
+      // written now would point at nothing, which is the state the sweep
+      // exists to prevent — so undo it here rather than leave it for next run.
+      if (!fs.existsSync(plan.source)) {
+        fs.rmSync(plan.dest, { force: true })
+        return {
+          ...plan,
+          action: 'error',
+          reason: 'the store skill disappeared while exporting; link removed',
+          applied: false,
+        }
+      }
     } else {
       fs.unlinkSync(plan.dest)
     }

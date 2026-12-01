@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 import { looksLikeCorrection } from '../src/hook.mjs'
 import { passesGate, validateBudget } from '../src/risk.mjs'
-import { memorySkillText } from '../src/export.mjs'
+import { applyExport, generateMemorySkill, memorySkillText, planExport } from '../src/export.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
 
@@ -943,6 +943,70 @@ check('a record cannot claim a different repository', () => {
   if (!String(entry.project).includes(path.basename(dir))) {
     throw new Error(`memory project=${entry.project} is not this repository`)
   }
+})
+
+check('status counts active claims, not history rows', () => {
+  const dir = path.join(sandbox, 'statusmem')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  for (const [id, claim] of [
+    ['p-20261201-922', 'kept claim'],
+    ['p-20261201-923', 'rolled back claim'],
+  ]) {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+    run(['proposal', 'accept', id], { cwd: dir })
+  }
+  run(['proposal', 'rollback', 'p-20261201-923'], { cwd: dir })
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const project = status.scopes.find((scope) => scope.scope === 'project')
+  if (project.memory !== 1) throw new Error(`memory=${project.memory}, expected 1 active claim`)
+  if (project.memoryRows !== 2) throw new Error(`memoryRows=${project.memoryRows}, expected 2 rows`)
+})
+
+check('export removes a link it just made if the skill vanished', () => {
+  const dir = path.join(sandbox, 'exportrace')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'race.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-924',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'race claim',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-924'], { cwd: dir })
+
+  // Plan and write are separate phases; simulate the store skill disappearing
+  // between them by removing it right before the link is created.
+  generateMemorySkill('project', { cwd: dir })
+  const targets = planExport('project', [{ id: 't', label: 'T', project: (cwd) => path.join(cwd, 'out'), user: (cwd) => path.join(cwd, 'out') }], { cwd: dir })
+  const plan = targets.find((entry) => entry.skill === 'nebis-memory')
+  if (plan?.action !== 'create') throw new Error(`plan action=${plan?.action}`)
+  fs.rmSync(path.join(dir, '.nebis', 'skills', 'nebis-memory'), { recursive: true, force: true })
+  const applied = applyExport(plan, { write: true })
+  if (applied.action !== 'error') throw new Error(`action=${applied.action}, expected error`)
+  if (fs.existsSync(path.join(dir, 'out', 'nebis-memory'))) throw new Error('a link to nothing was left behind')
 })
 
 check('proposal without evidence is discarded', () => {

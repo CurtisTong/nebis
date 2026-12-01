@@ -353,7 +353,11 @@ function cmdStatus(flags, cwd) {
     root,
     exists: exists(root),
     skills: listSkills(scope, { cwd }).length,
-    memory: readMemory(scope, { cwd }).length,
+    // `memory` answers "how many claims are active", which is what a reader
+    // expects; superseded/rolled_back rows are history and are counted
+    // separately instead of inflating the number.
+    memory: readMemory(scope, { cwd }).filter((entry) => entry && entry.status === 'merged').length,
+    memoryRows: readMemory(scope, { cwd }).length,
   }))
   // The counter lives per scope; reading project unconditionally showed 0 for a
   // user-scope install.
