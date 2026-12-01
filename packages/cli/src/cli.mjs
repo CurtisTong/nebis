@@ -410,50 +410,61 @@ async function cmdRecord(flags, cwd) {
 }
 
 async function cmdHook(flags, cwd) {
-  if (!flags.tool) die('hook expects --tool <id>', 2)
-  const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
-  // `record --tool` already rejected unknown ids; `hook` passed them through,
-  // so a typo in a wired command produced records no adapter or `doctor` row
-  // could ever be matched to. Fail the same way in both entry points.
-  if (!adapter) {
-    die(`unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`, 2)
+  // A hook runs inside another tool's lifecycle. Claude Code treats exit code 2
+  // on a Stop hook as "block the conversation, continue it", so any failure here
+  // — an old wired command, a malformed payload, a read-only store — must never
+  // leave a non-zero status. Everything is reported on stderr only when
+  // NEBIS_DEBUG=1; the host's turn is never affected.
+  const skip = (reason, detail = '') => {
+    if (process.env.NEBIS_DEBUG === '1') process.stderr.write(`nebis: hook skipped: ${reason}${detail ? ` ${detail}` : ''}\n`)
+    if (flags.json) out({ queued: false, reason }, true)
   }
+
+  if (!flags.tool) return skip('missing-tool')
+  const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
+  if (!adapter) return skip('unknown-tool', flags.tool)
   const tool = adapter.id
   const scope = resolvedScope(flags, cwd)
 
-  const text = await readStdin()
-  if (!text) {
-    if (flags.json) out({ queued: false, reason: 'empty-payload' }, true)
-    return
+  let text
+  try {
+    text = await readStdin()
+  } catch (err) {
+    return skip('stdin-unreadable', err.message)
   }
+  if (!text) return skip('empty-payload')
 
   let raw
   try {
     raw = JSON.parse(text)
   } catch {
-    die('hook payload is not valid JSON', 2)
+    return skip('payload-not-json')
   }
 
   let translated
   try {
     translated = translateHook(raw, { tool, cwd })
   } catch (err) {
-    die(`hook translation failed: ${err.message}`, 2)
+    return skip('translation-failed', err.message)
   }
 
   let record
   try {
     record = normalize(translated, { tool, cwd })
   } catch (err) {
-    if (err instanceof RecordError) die(err.message, 2)
-    throw err
+    if (err instanceof RecordError) return skip('invalid-record', err.message)
+    return skip('normalize-failed', err.message)
   }
   record.project = record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
 
-  const result = ingestRecord(scope, record, cwd)
-  // Hooks run inside another tool's lifecycle. Stay quiet by default; stdout
-  // from a SessionEnd hook is noise, and a non-zero exit is a warning the user
-  // cannot act on. `--json` exists for tests and manual debugging.
+  let result
+  try {
+    result = ingestRecord(scope, record, cwd)
+  } catch (err) {
+    // A locked or read-only store is the classic case: the tool keeps working,
+    // this turn is simply not recorded.
+    return skip('ingest-failed', err.code ?? err.message)
+  }
   if (flags.json) out(result, true)
 }
 

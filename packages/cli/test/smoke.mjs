@@ -3048,6 +3048,43 @@ check('the store ignore list matches what is meant to be committed', () => {
   }
 })
 
+check('a hook never fails the host turn, whatever is wrong with the store', () => {
+  const dir = path.join(sandbox, 'hookquiet')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const payload = JSON.stringify({ session_id: 's', cwd: dir, hook_event_name: 'Stop' })
+
+  // Read-only store: the lock cannot even be created.
+  fs.chmodSync(path.join(dir, '.nebis'), 0o555)
+  try {
+    const ro = run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: payload })
+    if (ro.code !== 0) throw new Error(`exit ${ro.code} on a read-only store`)
+    if (ro.stderr !== '') throw new Error(`noisy by default: ${ro.stderr}`)
+    const skipped = JSON.parse(ro.stdout)
+    if (skipped.queued !== false) throw new Error(`queued anyway: ${JSON.stringify(skipped)}`)
+    if (skipped.reason !== 'ingest-failed') throw new Error(`reason=${skipped.reason}`)
+  } finally {
+    fs.chmodSync(path.join(dir, '.nebis'), 0o755)
+  }
+
+  // Corrupt queue, malformed payload, unknown tool: all exit 0 and stay quiet.
+  fs.writeFileSync(path.join(dir, '.nebis', 'queue', '2026-12-01.jsonl'), '{broken\n')
+  for (const [label, args, input] of [
+    ['corrupt queue', ['hook', '--tool', 'claude-code'], payload],
+    ['bad payload', ['hook', '--tool', 'claude-code'], 'not json'],
+    ['unknown tool', ['hook', '--tool', 'nope'], payload],
+    ['empty payload', ['hook', '--tool', 'claude-code'], ''],
+  ]) {
+    const out = run(args, { cwd: dir, input })
+    if (out.code !== 0) throw new Error(`${label}: exit ${out.code}`)
+    if (out.stderr !== '') throw new Error(`${label}: noisy: ${out.stderr}`)
+  }
+
+  // The trace is still available on demand.
+  const debug = run(['hook', '--tool', 'claude-code'], { cwd: dir, input: 'not json', env: { ...process.env, NEBIS_DEBUG: '1' } })
+  if (!/hook skipped: payload-not-json/.test(debug.stderr)) throw new Error(`debug hid the reason: ${debug.stderr}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
@@ -4687,7 +4724,9 @@ check('hook refuses an unknown tool instead of filing an unattributable record',
   const dir = path.join(sandbox, 'hookunknown')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['hook', '--tool', 'not-a-tool'], { cwd: dir, input: rec([]), expectExit: 2 })
+  // Exit 0 on purpose: a Stop hook that exits non-zero can block the host's
+  // turn, and a typo in a wired command must never do that.
+  run(['hook', '--tool', 'not-a-tool'], { cwd: dir, input: rec([]) })
   const queue = path.join(dir, '.nebis', 'queue')
   const files = fs.existsSync(queue) ? fs.readdirSync(queue) : []
   const lines = files.reduce(
