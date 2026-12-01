@@ -2244,6 +2244,37 @@ check('doctor and adapters --apply agree about whether the plugin is installed',
   }
 })
 
+check('export works when the tool directory is itself a symlink', () => {
+  const dir = path.join(sandbox, 'symlinktarget')
+  const shared = path.join(sandbox, 'symlinktarget-shared')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(shared)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: x\n---\nb\n')
+
+  // Sharing `.agents/skills` between projects by symlink is a normal setup.
+  fs.mkdirSync(path.join(dir, '.agents'), { recursive: true })
+  fs.symlinkSync(shared, path.join(dir, '.agents', 'skills'), 'dir')
+
+  run(['export', '--write', '--json'], { cwd: dir })
+  const link = path.join(shared, 'demo')
+  if (!fs.existsSync(link)) throw new Error('no link was created in the shared directory')
+  if (!fs.statSync(link).isDirectory()) {
+    throw new Error(`the link does not resolve: ${fs.readlinkSync(link)}`)
+  }
+
+  const again = JSON.parse(run(['export', '--write', '--json'], { cwd: dir }).stdout)
+  const plan = again.plans.find((entry) => entry.skill === 'demo')
+  if (plan.action !== 'unchanged') throw new Error(`re-export saw ${plan.action}: ${plan.reason ?? ''}`)
+
+  const removed = JSON.parse(run(['export', '--uninstall', '--write', '--json'], { cwd: dir }).stdout)
+  const removal = removed.plans.find((entry) => entry.skill === 'demo')
+  if (removal.action !== 'remove') throw new Error(`uninstall said ${removal.action}: ${removal.reason ?? ''}`)
+  if (fs.existsSync(link)) throw new Error('the link was not removed')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
