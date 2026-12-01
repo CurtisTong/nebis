@@ -1778,12 +1778,34 @@ function cmdPropose(flags, args, cwd) {
 }
 
 function cmdSkills(flags, cwd) {
-  const rows = resolutionOrder({ cwd }).map(({ scope }) => ({ scope, skills: listSkills(scope, { cwd }) }))
-  out(
-    rows,
-    flags.json,
-    rows.map((r) => `${r.scope.padEnd(8)} ${r.skills.length ? r.skills.join(', ') : '(none)'}`).join('\n'),
-  )
+  const order = resolutionOrder({ cwd }).map(({ scope }) => scope)
+  const rows = order.map((scope) => ({ scope, skills: listSkills(scope, { cwd }) }))
+  // A name can exist in several scopes, and only the most specific copy is
+  // loaded. Listing it twice without saying so invites editing a file that never
+  // runs, which is the mistake this list exists to prevent.
+  const specificity = (scope) => order.indexOf(scope)
+  const lines = []
+  for (const row of rows) {
+    if (row.skills.length === 0) {
+      lines.push(`${row.scope.padEnd(8)} (none)`)
+      continue
+    }
+    for (const name of row.skills) {
+      const owners = rows.filter((other) => other.skills.includes(name)).map((other) => other.scope)
+      const winner = owners.slice().sort((a, b) => specificity(a) - specificity(b))[0]
+      const note =
+        owners.length < 2
+          ? ''
+          : winner === row.scope
+            ? `  (shadows ${owners.filter((scope) => scope !== row.scope).join(', ')})`
+            : `  (shadowed by ${winner} — this copy is not loaded)`
+      lines.push(`${row.scope.padEnd(8)} ${name}${note}`)
+      // Keep the JSON close to the text: same facts, same words.
+      row.notes = row.notes ?? {}
+      row.notes[name] = winner === row.scope ? { shadows: owners.filter((scope) => scope !== row.scope) } : { shadowedBy: winner }
+    }
+  }
+  out(rows, flags.json, lines.join('\n'))
 }
 
 function cmdVersions(flags, args, cwd) {

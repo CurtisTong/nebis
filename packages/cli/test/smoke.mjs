@@ -4385,6 +4385,41 @@ check('a batch gets one verdict, however many times gc runs', () => {
   }
 })
 
+check('skills says which copy of a shadowed name is loaded', () => {
+  const home = path.join(sandbox, 'shadowhome')
+  const repo = path.join(sandbox, 'shadowrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const write = (root, name) => {
+    const dir = path.join(root, '.nebis', 'skills', name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} in ${root}\n---\nbody\n`)
+  }
+  write(repo, 'demo')
+  write(home, 'demo')
+  write(repo, 'solo')
+
+  const text = run(['skills'], { cwd: repo, env }).stdout
+  const lines = text.split('\n')
+  const projectDemo = lines.find((line) => line.startsWith('project') && line.includes('demo'))
+  const userDemo = lines.find((line) => line.startsWith('user') && line.includes('demo'))
+  // Listing the name twice without saying which copy runs invites editing the
+  // one that never loads.
+  if (!/shadows user/.test(projectDemo)) throw new Error(`project copy does not say it wins: ${projectDemo}`)
+  if (!/shadowed by project/.test(userDemo)) throw new Error(`user copy does not say it loses: ${userDemo}`)
+  const solo = lines.find((line) => line.includes('solo'))
+  if (/shadow/i.test(solo)) throw new Error(`an unshadowed skill was annotated: ${solo}`)
+
+  const rows = JSON.parse(run(['skills', '--json'], { cwd: repo, env }).stdout)
+  const byScope = Object.fromEntries(rows.map((row) => [row.scope, row]))
+  if (byScope.project.notes.demo.shadows[0] !== 'user') throw new Error('project notes missing')
+  if (byScope.user.notes.demo.shadowedBy !== 'project') throw new Error('user notes missing')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
