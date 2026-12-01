@@ -3645,6 +3645,43 @@ check('a read-only store is one actionable line, whichever command hit it', () =
   }
 })
 
+check('a user-scope memory skill says which project each claim came from', () => {
+  const home = path.join(sandbox, 'originshome')
+  const repo = path.join(sandbox, 'originsrepo')
+  const other = path.join(sandbox, 'originsother')
+  for (const dir of [home, repo, other]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'memory.jsonl'),
+    [
+      JSON.stringify({ id: 'm-1', status: 'merged', claim: 'Repo a uses Maven 3.6.3.', kind: 'fact', project: repo, ts: '2026-11-01T00:00:00.000Z' }),
+      JSON.stringify({ id: 'm-2', status: 'merged', claim: 'Repo b uses pnpm.', kind: 'fact', project: other, ts: '2026-11-02T00:00:00.000Z' }),
+      JSON.stringify({ id: 'm-3', status: 'merged', claim: 'Build offline first.', kind: 'rule', promotedFrom: [repo, other], ts: '2026-11-03T00:00:00.000Z' }),
+    ].join('\n') + '\n',
+  )
+
+  run(['export', '--write', '--scope', 'user', '--tool', 'agents', '--json'], { cwd: repo, env })
+  const skill = fs.readFileSync(path.join(home, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+
+  // Without the tag, "Repo a uses Maven" reads as if it applied to repo b too.
+  if (!skill.includes(`[${path.basename(repo)}] Repo a uses Maven 3.6.3.`)) {
+    throw new Error(`repo a claim is not tagged: ${skill.split('\n').filter((l) => l.startsWith('- [')).join(' | ')}`)
+  }
+  if (!skill.includes(`[${path.basename(other)}] Repo b uses pnpm.`)) throw new Error('repo b claim is not tagged')
+  if (!skill.includes('[cross-project] Build offline first.')) throw new Error('a promoted claim is not marked')
+
+  // A project-scope skill is all one project, so it stays untagged.
+  fs.copyFileSync(path.join(home, '.nebis', 'memory.jsonl'), path.join(repo, '.nebis', 'memory.jsonl'))
+  run(['export', '--write', '--tool', 'agents', '--json'], { cwd: repo, env })
+  const projectSkill = fs.readFileSync(path.join(repo, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (/\[cross-project\]|\[originsrepo\]/.test(projectSkill)) {
+    throw new Error('a project-scope skill was tagged')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

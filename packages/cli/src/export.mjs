@@ -380,6 +380,21 @@ function latestEntryDate(entries) {
 export const MAX_MEMORY_ENTRIES = 100
 export const MAX_CLAIM_CHARS = 500
 
+/**
+ * Where a user-scope claim came from, as a short tag.
+ *
+ * `project` is the repository root for a per-project entry and null for a
+ * promoted one (which lists its contributing roots in `promotedFrom`).
+ */
+function projectTag(entry) {
+  const roots = Array.isArray(entry.promotedFrom) ? entry.promotedFrom.filter(Boolean) : []
+  if (roots.length >= 2) return ' [cross-project]'
+  const root = typeof entry.project === 'string' && entry.project ? entry.project : roots[0] ?? ''
+  if (!root) return ''
+  const name = String(root).split('/').filter(Boolean).pop() ?? ''
+  return name ? ` [${name}]` : ''
+}
+
 export function memorySkillText(entries, date = null, scope = 'project') {
   const items = entries
     .slice(-MAX_MEMORY_ENTRIES)
@@ -391,7 +406,12 @@ export function memorySkillText(entries, date = null, scope = 'project') {
       // Only a real date is worth showing; a record with a junk `ts` used to
       // print `(not-a-date)` into the skill it hands the agent.
       const day = typeof entry.ts === 'string' && /^\d{4}-\d{2}-\d{2}/.test(entry.ts) ? entry.ts.slice(0, 10) : ''
-      return `- [${kind}]${day ? ` (${day})` : ''} ${claim}`
+      // The user store aggregates every repository, so a claim without its
+      // origin reads as if it applied to whatever repo the agent is in: "This
+      // repo uses Maven 3.6.3" is wrong in the pnpm one. The store already
+      // knows the project; the skill has to carry it.
+      const origin = scope === 'user' ? projectTag(entry) : ''
+      return `- [${kind}]${day ? ` (${day})` : ''}${origin} ${claim}`
     })
     .filter(Boolean)
 
