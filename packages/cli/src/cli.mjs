@@ -13,6 +13,8 @@ import {
   MEMORY_SKILL,
   applyExport,
   formatExportPlan,
+  MAX_CLAIM_CHARS,
+  MAX_MEMORY_ENTRIES,
   generateMemorySkill,
   memorySkillText,
   planExport,
@@ -603,6 +605,11 @@ function cmdDoctor(flags, cwd) {
   const memoryRatio = memoryTokens / budgetUsage.contextTokens
   const descBudgetPct = Number(config.SKILL_DESC_BUDGET_PCT) > 0 ? Number(config.SKILL_DESC_BUDGET_PCT) : 1
   const memoryBudgetRatio = Number(config.BUDGET_RATIO) > 0 ? Number(config.BUDGET_RATIO) : 0.1
+  // The renderer caps the skill at MAX_MEMORY_ENTRIES x MAX_CLAIM_CHARS, so the
+  // ratio can never exceed what those caps allow. A budget above that ceiling
+  // cannot fire, and a threshold that cannot fire is worse than none.
+  const memoryCapRatio = ((MAX_MEMORY_ENTRIES * MAX_CLAIM_CHARS) / 4) / budgetUsage.contextTokens
+  const mergedMemory = memoryEntries.length
   const budget = {
     ...budgetUsage,
     descBudgetPct,
@@ -611,6 +618,10 @@ function cmdDoctor(flags, cwd) {
     memoryRatio,
     memoryBudgetRatio,
     memoryOver: memoryRatio > memoryBudgetRatio,
+    memoryCapRatio,
+    memoryBudgetReachable: memoryBudgetRatio <= memoryCapRatio,
+    memoryRendered: Math.min(mergedMemory, MAX_MEMORY_ENTRIES),
+    memoryDropped: Math.max(0, mergedMemory - MAX_MEMORY_ENTRIES),
   }
   const batch = readBatch(activeScope, { cwd })
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
@@ -656,7 +667,12 @@ function cmdDoctor(flags, cwd) {
     ),
     '',
     `description budget: ${budget.descPct.toFixed(2)}% / ${budget.descBudgetPct}% (${budget.descChars} chars)${budget.descOver ? '  OVER' : ''}`,
-    `memory skill budget: ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(0)}% (${budget.memoryTokens} tokens)${budget.memoryOver ? '  OVER' : ''}`,
+    `memory skill budget: ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(0)}% (${budget.memoryTokens} tokens)${budget.memoryOver ? '  OVER' : ''}${budget.memoryBudgetReachable ? '' : `  (unreachable: the renderer caps at ${(budget.memoryCapRatio * 100).toFixed(2)}%)`}`,
+    ...(budget.memoryDropped > 0
+      ? [
+          `memory overflow: ${budget.memoryRendered} of ${mergedMemory} merged entries reach the skill; ${budget.memoryDropped} older one(s) do not`,
+        ]
+      : []),
     '',
     batch
       ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s), open ${batchAge(batch)?.label ?? '?'}, attempt ${batch.attempts ?? 0}); run \`nebis reflect\``
@@ -1794,6 +1810,22 @@ function cmdGc(flags, cwd) {
   )
 }
 
+/**
+ * Say what the renderer left out. A skill that claims to be project memory but
+ * silently omits the oldest claims is worse than one that says so.
+ */
+function memoryNoteSuffix(memory) {
+  if (!memory || typeof memory.dropped !== 'number') return ''
+  const parts = []
+  if (memory.dropped > 0) {
+    parts.push(
+      `${memory.rendered} of ${memory.entries} entries; ${memory.dropped} older entr${memory.dropped === 1 ? 'y' : 'ies'} not rendered`,
+    )
+  }
+  if (memory.truncated > 0) parts.push(`${memory.truncated} claim(s) cut at ${MAX_CLAIM_CHARS} chars`)
+  return parts.length > 0 ? ` (${parts.join('; ')})` : ''
+}
+
 function cmdExport(flags, cwd) {
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
@@ -1844,9 +1876,9 @@ function cmdExport(flags, cwd) {
       : memory.removed
         ? 'removed: no merged entries'
         : memory.written
-          ? 'generated'
+          ? `generated${memoryNoteSuffix(memory)}`
           : memory.unchanged
-            ? 'unchanged'
+            ? `unchanged${memoryNoteSuffix(memory)}`
             : memory.wouldWrite
               ? 'would generate'
               : 'no merged entries'

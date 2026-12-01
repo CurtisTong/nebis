@@ -2866,6 +2866,46 @@ check('the description budget measures real descriptions and fires', () => {
   }
 })
 
+check('export says what did not reach the memory skill, and doctor says why the budget cannot fire', () => {
+  const dir = path.join(sandbox, 'memorycap')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const rows = Array.from({ length: 150 }, (_, index) => ({
+    id: `m-${String(index).padStart(3, '0')}`,
+    status: 'merged',
+    claim: `claim-${String(index).padStart(3, '0')} ${'X'.repeat(600)}`,
+    kind: 'fact',
+  }))
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'memory.jsonl'),
+    rows.map((row) => JSON.stringify(row)).join('\n') + '\n',
+  )
+
+  const out = JSON.parse(run(['export', '--write', '--json'], { cwd: dir }).stdout)
+  // The store has 150 claims; the renderer keeps 100 and cuts each at 500 chars.
+  if (out.memory.entries !== 150) throw new Error(`entries=${out.memory.entries}`)
+  if (out.memory.rendered !== 100) throw new Error(`rendered=${out.memory.rendered}`)
+  if (out.memory.dropped !== 50) throw new Error(`dropped=${out.memory.dropped}`)
+  if (out.memory.truncated !== 150) throw new Error(`truncated=${out.memory.truncated}`)
+  // The counts come from the write path; a dry run only plans.
+  const text = run(['export', '--write'], { cwd: dir }).stdout
+  if (!/50 older entr(y|ies) not rendered/.test(text)) throw new Error(`export hides the drop: ${text}`)
+
+  // The oldest claims are genuinely absent from the skill.
+  const skill = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (skill.includes('claim-000')) throw new Error('the cap did not actually apply')
+  if (!skill.includes('claim-149')) throw new Error('the newest claim is missing')
+
+  const budget = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).budget
+  if (budget.memoryDropped !== 50) throw new Error(`doctor memoryDropped=${budget.memoryDropped}`)
+  // 100 x 500 characters is the renderer's ceiling: a 10% budget can never fire.
+  if (budget.memoryBudgetReachable !== false) throw new Error('an unreachable budget reported as reachable')
+  if (Math.abs(budget.memoryCapRatio - 0.0625) > 0.0001) throw new Error(`capRatio=${budget.memoryCapRatio}`)
+  const doctorText = run(['doctor'], { cwd: dir }).stdout
+  if (!/unreachable/.test(doctorText)) throw new Error('doctor does not explain the ceiling')
+  if (!/memory overflow/.test(doctorText)) throw new Error('doctor does not report the dropped entries')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

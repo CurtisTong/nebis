@@ -368,12 +368,17 @@ function latestEntryDate(entries) {
  * not: every `export --write` wrote a fresh version and ledger line, and the
  * version was pinned by the ledger so retention could not prune it.
  */
+// The renderer's own limits. They bound what `nebis-memory` can say, so the
+// report has to state them instead of dropping rows silently.
+export const MAX_MEMORY_ENTRIES = 100
+export const MAX_CLAIM_CHARS = 500
+
 export function memorySkillText(entries, date = null, scope = 'project') {
   const items = entries
-    .slice(-100)
+    .slice(-MAX_MEMORY_ENTRIES)
     .reverse()
     .map((entry) => {
-      const claim = String(entry.claim ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
+      const claim = String(entry.claim ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_CLAIM_CHARS)
       if (!claim) return null
       const kind = entry.kind ?? 'fact'
       // Only a real date is worth showing; a record with a junk `ts` used to
@@ -458,9 +463,17 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
   }
 
   const text = memorySkillText(entries, null, scope)
+  // What actually reached the skill, not what is in the store: 150 claims and a
+  // 100-claim renderer is a fact the caller has to be able to report.
+  const rendered = Math.min(entries.length, MAX_MEMORY_ENTRIES)
+  const dropped = entries.length - rendered
+  const truncated = entries.filter(
+    (entry) => String(entry.claim ?? '').replace(/\s+/g, ' ').trim().length > MAX_CLAIM_CHARS,
+  ).length
+  const counts = { entries: entries.length, rendered, dropped, truncated }
   if (existing && existing.text === text) {
-    return { written: false, unchanged: true, entries: entries.length }
+    return { written: false, unchanged: true, ...counts }
   }
   writeSkill(scope, MEMORY_SKILL, text, { reason: 'memory-export' }, { cwd, home })
-  return { written: true, entries: entries.length }
+  return { written: true, ...counts }
 }
