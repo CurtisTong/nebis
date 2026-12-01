@@ -4462,6 +4462,46 @@ check('export says when the copy it links will not be loaded', () => {
   if (single.plans[0].note) throw new Error(`an unshadowed export got a note: ${single.plans[0].note}`)
 })
 
+check('doctor states its verdict at the top, in both views', () => {
+  const dir = path.join(sandbox, 'doctorverdict')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // One problem, deliberately placed where the report is long.
+  const skillDir = path.join(dir, '.nebis', 'skills', 'binary')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), Buffer.from([0xff, 0xfe, 0x41]))
+
+  const text = run(['doctor'], { cwd: dir }).stdout
+  const head = text.split('\n').slice(0, 4).join('\n')
+  // The warnings sit below two tables and a page of adapter notes, so the
+  // answer to "is anything wrong?" has to be near the top.
+  if (!/problems: \d+ — .*unusable skill 1/.test(head)) throw new Error(`no verdict near the top:\n${head}`)
+
+  const json = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!json.problems || typeof json.problems.total !== 'number') throw new Error('the JSON has no summary')
+  if (json.problems.total !== json.problems.groups.reduce((sum, group) => sum + group.count, 0)) {
+    throw new Error('the total disagrees with the groups')
+  }
+  if (!json.problems.groups.some((group) => group.key === 'unusableSkills' && group.count === 1)) {
+    throw new Error(`the unusable skill is not in the summary: ${JSON.stringify(json.problems.groups)}`)
+  }
+
+  // A clean store still says so rather than staying silent.
+  const clean = path.join(sandbox, 'doctorverdict-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  const cleanOut = JSON.parse(run(['doctor', '--json'], { cwd: clean }).stdout)
+  const cleanText = run(['doctor'], { cwd: clean }).stdout
+  if (cleanOut.problems.groups.length > 0) {
+    // Only plugin-not-installed is expected here; assert the counts agree.
+    if (cleanOut.problems.total !== cleanOut.problems.groups.reduce((sum, g) => sum + g.count, 0)) {
+      throw new Error('the clean total disagrees with its groups')
+    }
+  }
+  if (!/problems: (none|\d+ —)/.test(cleanText)) throw new Error('no verdict line on a clean store')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

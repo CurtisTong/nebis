@@ -232,6 +232,34 @@ function skillFileIssues(cwd) {
   return issues
 }
 
+/**
+ * One verdict for `doctor`, used by both the text and the JSON view.
+ *
+ * With several problems the warnings sit below two tables and a page of adapter
+ * notes, so "is anything wrong?" needed a scroll; and a summary that only exists
+ * in one view drifts from the other.
+ */
+const PROBLEM_GROUPS = [
+  ['pluginNotInstalled', 'plugin not installed'],
+  ['configuredNeverTriggered', 'adapter never fired'],
+  ['unusableSkills', 'unusable skill'],
+  ['unparsableConfig', 'unparsable config'],
+  ['invalidConfigValues', 'invalid config value'],
+  ['unreadableProposals', 'unreadable proposal'],
+  ['emptyBatches', 'empty reflection batch'],
+  ['pendingInOtherScopes', 'pending in another scope'],
+  ['pendingMissingReplay', 'pending without its replay run'],
+]
+
+function summarizeProblems(defects) {
+  const groups = PROBLEM_GROUPS.map(([key, label]) => ({
+    key,
+    label,
+    count: Array.isArray(defects?.[key]) ? defects[key].length : 0,
+  })).filter((group) => group.count > 0)
+  return { total: groups.reduce((sum, group) => sum + group.count, 0), groups }
+}
+
 function countUnreadableMemory(scope, cwd) {
   let broken = 0
   readMemory(scope, { cwd, onError: () => (broken += 1) })
@@ -915,11 +943,33 @@ function cmdDoctor(flags, cwd) {
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
 
+  const defects = {
+    pluginNotInstalled: pluginMissing.map((r) => r.id),
+    configuredNeverTriggered: neverTriggered.map((r) => r.id),
+    pendingInOtherScopes: pendingElsewhere,
+    pendingMissingReplay: danglingReplay,
+    unreadableProposals,
+    unparsableConfig: brokenConfig,
+    invalidConfigValues: badConfigValues,
+    emptyBatches,
+    emptyStreak,
+    unusableSkills: badSkills,
+    reflectionDue: Boolean(batch),
+  }
+  const problemSummary = summarizeProblems(defects)
   const asText = [
     `nebis ${VERSION}  (kernel @nebis/cli)`,
     kernelOnPath
       ? `binary on PATH: ${kernelOnPath}`
       : 'binary on PATH: NOT FOUND — every hook below would fail silently',
+    // The verdict first: with several problems the warnings sit below two
+    // tables and a page of adapter notes, so "is anything wrong?" needed a
+    // scroll. This line answers it.
+    `problems: ${
+      problemSummary.total === 0
+        ? 'none'
+        : `${problemSummary.total} — ${problemSummary.groups.map((group) => `${group.label} ${group.count}`).join(', ')}`
+    }`,
     '',
     'adapter            tier  source    pkg version  status',
     ...rows.map(
@@ -1037,19 +1087,8 @@ function cmdDoctor(flags, cwd) {
       queueByTool,
       reflectionDue: Boolean(batch),
       batch: { ...summarizeBatch(batch), ageHours: batch ? (batchAge(batch)?.hours ?? null) : null },
-      defects: {
-        pluginNotInstalled: pluginMissing.map((r) => r.id),
-        configuredNeverTriggered: neverTriggered.map((r) => r.id),
-        pendingInOtherScopes: pendingElsewhere,
-        pendingMissingReplay: danglingReplay,
-        unreadableProposals,
-        unparsableConfig: brokenConfig,
-        invalidConfigValues: badConfigValues,
-        emptyBatches,
-        emptyStreak,
-        unusableSkills: badSkills,
-        reflectionDue: Boolean(batch),
-      },
+      defects,
+      problems: problemSummary,
     },
     flags.json,
     asText,
