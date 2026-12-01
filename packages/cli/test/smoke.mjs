@@ -2132,6 +2132,82 @@ check('evidence fields are bounded to what a record can actually hold', () => {
   run(['propose', '--file', file], { cwd: dir })
 })
 
+check('a proposal records when it was created, and no phantom fields', () => {
+  const dir = path.join(sandbox, 'proposalts')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-579',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'stamped proposal',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  const stored = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-579.json'), 'utf8'),
+  )
+  // The schema documents `ts`; nothing wrote it, so a proposal had no readable
+  // creation time.
+  if (typeof stored.ts !== 'string' || Number.isNaN(Date.parse(stored.ts))) {
+    throw new Error(`proposal has no usable ts: ${JSON.stringify(stored.ts)}`)
+  }
+
+  // `scopeOfChange` was written from a `changeScope` field nothing ever set.
+  const ledger = fs
+    .readFileSync(path.join(dir, '.nebis', 'ledger.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.event === 'proposal')
+  if (ledger.some((entry) => 'scopeOfChange' in entry)) {
+    throw new Error('the ledger still carries scopeOfChange')
+  }
+
+  const shown = run(['proposal', 'show', 'p-20261201-579'], { cwd: dir }).stdout
+  if (!shown.includes(`created: ${stored.ts}`)) throw new Error('proposal show hides the creation time')
+
+  // The replay block must not advertise a multi-case feature either.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-case.json'),
+    JSON.stringify({
+      id: 'rt-case',
+      target: 'caseless',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-case', '--json'], { cwd: dir }).stdout)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-580',
+      scope: 'skill',
+      action: 'add',
+      target: 'caseless',
+      confidence: 'high',
+      claim: 'caseless replay',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: caseless\ndescription: x\n---\nb\n' },
+      replay: { runId: runOut.id },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  const withReplay = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-580.json'), 'utf8'),
+  )
+  if ('cases' in withReplay.replay) throw new Error('replay.cases is still written')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

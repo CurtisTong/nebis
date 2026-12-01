@@ -567,7 +567,9 @@ export function findSkillWrite(scope, proposalId, opts = {}) {
 
 export function writeProposal(scope, proposal, opts = {}) {
   const paths = layout(scope, opts)
-  const p = { ...proposal, status: proposal.status ?? 'proposed' }
+  // `ts` is part of the schema and was never set: the file mtime is not part of
+  // the record, so a proposal had no creation time anyone could read.
+  const p = { ts: proposal.ts ?? nowIso(), ...proposal, status: proposal.status ?? 'proposed' }
   // The id is a filename stem. Validation here is a second line of defence:
   // cmdPropose already checked the same thing, but writeProposal is also
   // reachable from tests and future callers.
@@ -580,7 +582,6 @@ export function writeProposal(scope, proposal, opts = {}) {
     event: 'proposal',
     id: p.id,
     risk: p.risk,
-    scopeOfChange: p.changeScope,
   })
   return p
 }

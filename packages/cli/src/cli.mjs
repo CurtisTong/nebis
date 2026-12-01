@@ -803,6 +803,7 @@ function cmdProposal(flags, args, cwd) {
       flags.json,
       [
         `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
+        found.ts ? `created: ${found.ts}${found.appliedAt ? `  applied: ${found.appliedAt}` : ''}` : null,
         `claim: ${found.claim ?? ''}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         `evidence: ${(found.evidence ?? []).map((entry) => `${entry.session}:${entry.step}:${entry.signal}`).join(', ')}`,
@@ -1092,7 +1093,8 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
 
   proposal.replay = {
     runId,
-    cases: 1,
+    // No `cases` key: the runner executes one baseline/candidate pair, and a
+    // field fixed at 1 implied a multi-case feature that does not exist.
     runs: run.runs,
     // Carried through so the gate can tell a full-strength run from one that
     // was executed with fewer samples than the card asked for.
