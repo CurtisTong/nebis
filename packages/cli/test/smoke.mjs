@@ -1365,6 +1365,48 @@ check('gc prunes old history and keeps the configured window', () => {
   if (usageLines.length !== 1 || usageLines[0].name !== 'new') throw new Error('usage retention is wrong')
 })
 
+check('gc keeps a version that a merged proposal can still roll back to', () => {
+  const dir = path.join(sandbox, 'gcpin')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'config.json'),
+    JSON.stringify({ VERSION_RETENTION: 0 }),
+  )
+
+  const skillFile = path.join(dir, '.nebis', 'skills', 'pinned', 'SKILL.md')
+  fs.mkdirSync(path.dirname(skillFile), { recursive: true })
+  fs.writeFileSync(skillFile, '---\nname: pinned\ndescription: v2\n---\nv2 body\n')
+
+  const vdir = path.join(dir, '.nebis', 'versions', 'pinned')
+  fs.mkdirSync(vdir, { recursive: true })
+  const pinnedHash = 'abcdef123456'
+  const pinnedFile = path.join(vdir, `${pinnedHash}.md`)
+  fs.writeFileSync(pinnedFile, '---\nname: pinned\ndescription: v1\n---\nv1 body\n')
+  const spareFile = path.join(vdir, '999999999999.md')
+  fs.writeFileSync(spareFile, '---\nname: pinned\ndescription: v0\n---\nv0 body\n')
+
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-995.json'),
+    JSON.stringify({
+      id: 'p-20261201-995',
+      scope: 'skill',
+      action: 'amend',
+      target: 'pinned',
+      status: 'merged',
+      beforeHash: pinnedHash,
+      afterHash: 'f'.repeat(12),
+      appliedAt: new Date().toISOString(),
+    }),
+  )
+
+  const dry = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (dry.counts.versions !== 1) throw new Error(`versions=${dry.counts.versions}, expected only the spare`)
+  run(['gc', '--write', '--json'], { cwd: dir })
+  if (!fs.existsSync(pinnedFile)) throw new Error('gc deleted a version a merged proposal needs')
+  if (fs.existsSync(spareFile)) throw new Error('unreferenced version survived retention=0')
+})
+
 check('a proposal cannot target the generated memory skill', () => {
   const file = path.join(work, 'reserved-skill.json')
   fs.writeFileSync(

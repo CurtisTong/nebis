@@ -301,7 +301,9 @@ model. A claim already present in user scope is skipped.
 `QUEUE_RETENTION_DAYS`, keeps the newest `VERSION_RETENTION` version files per
 skill, prunes old replay runs, closed batches and reports, and rewrites
 `usage.jsonl` to drop records older than `USAGE_RETENTION_DAYS`. Skills, memory
-and the open `batch.json` are never deleted by gc.
+and the open `batch.json` are never deleted by gc. A version file is also kept
+while a merged or pending proposal, or a ledger entry, still names its hash:
+retention must not quietly turn a rollbackable merge into an unrollbackable one.
 
 ## Development
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { layout } from './store.mjs'
+import { layout, listProposals } from './store.mjs'
 import { readJsonl, writeJsonl } from './util.mjs'
 
 /**
@@ -44,6 +44,29 @@ function oldEnough(file, cutoffMs) {
   }
 }
 
+/**
+ * Version files that a replayable undo still points at.
+ *
+ * `proposal rollback` restores `beforeHash`, so deleting that file turns a
+ * merged proposal into an unrollbackable one. Retention is a storage policy,
+ * not a reason to break the safety net: a version stays while a merged
+ * proposal or an un-rolled-back ledger entry names it.
+ */
+function pinnedVersions(scope, opts, paths) {
+  const pinned = new Set()
+  for (const bucket of ['merged', 'pending']) {
+    for (const proposal of listProposals(scope, bucket, opts)) {
+      if (typeof proposal?.beforeHash === 'string') pinned.add(proposal.beforeHash)
+      if (typeof proposal?.afterHash === 'string') pinned.add(proposal.afterHash)
+    }
+  }
+  for (const entry of readJsonl(paths.ledger)) {
+    if (typeof entry?.before === 'string') pinned.add(entry.before)
+    if (typeof entry?.after === 'string') pinned.add(entry.after)
+  }
+  return pinned
+}
+
 export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Date.now() } = {}) {
   const paths = layout(scope, { cwd, home })
   const queueDays = days(config.QUEUE_RETENTION_DAYS, 90)
@@ -70,6 +93,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
 
   const versions = []
   try {
+    const pinned = pinnedVersions(scope, { cwd, home }, paths)
     for (const entry of fs.readdirSync(paths.versions, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
       const dir = path.join(paths.versions, entry.name)
@@ -77,6 +101,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
         .filter((file) => file.endsWith('.md'))
         .map((file) => ({ file, mtime: fs.statSync(file).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime)
+        .filter((item) => !pinned.has(path.basename(item.file, '.md')))
       for (const item of files.slice(versionKeep)) versions.push(item.file)
     }
   } catch {
