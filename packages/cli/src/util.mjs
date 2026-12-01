@@ -241,6 +241,11 @@ export function sha256(text) {
   return createHash('sha256').update(text).digest('hex')
 }
 
+/** Hash raw bytes: a version file must name itself by what is in it. */
+export function sha256Bytes(buffer) {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
 export function today(date = new Date()) {
   return date.toISOString().slice(0, 10)
 }

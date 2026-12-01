@@ -333,6 +333,8 @@ re-promotes deliberately.
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
 - A replay command that never ran is not scored. A command exceeding the 8 MiB capture limit is killed with `ENOBUFS` and leaves a partial stdout, which used to be parsed as a measurement — a truncated `yes 12345` scored 12345 with `sigma: 0`. Runs carry `runError` and the run records `command-did-not-run(...)`.
+- `versions --restore` and `proposal rollback` refuse a body that is over 256 KiB or not valid UTF-8, for the same reason `export` does: restoring it would put an unusable skill back in the agent's path. The check reads raw bytes first — a lossy UTF-8 decode would turn invalid input into U+FFFD and pass.
+- The previous skill body is versioned byte-for-byte, and its hash is computed over those bytes, so `versions/<name>/<hash>.md` is always a faithful copy.
 - A closed pipe is not a crash: `nebis proposal show | head` exits quietly instead of dying on EPIPE with a stack trace.
 - `proposal show` previews a long `patch.after` (40 lines / 4000 characters) and says how to get the rest; `--json` always carries the whole body. A 200 KiB body printed to a terminal buries the review it is meant to support.
 - A skill already in the store that is over 256 KiB, or is not valid UTF-8, is reported by `doctor` (`defects.unusableSkills`) and refused by `export` — an existing link to one is removed rather than left in the agent's path. Same limit as a proposal body, so the rule holds for skills that predate it.

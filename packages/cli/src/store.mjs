@@ -8,6 +8,7 @@ import {
   readJson,
   readJsonl,
   sha256,
+  sha256Bytes,
   today,
   acquireFileLock,
   withFileLock,
@@ -23,6 +24,7 @@ import {
   assertProposalSkillName,
   assertReplayRunId,
   assertReplayTaskId,
+  assertSkillBody,
   assertSkillName,
   assertVersionHash,
 } from './validate.mjs'
@@ -341,16 +343,24 @@ export function listSkills(scope, opts = {}) {
  * is always one command away from being undone.
  */
 export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts = {}) {
+  assertSkillBody(text, `${name} body`)
   const paths = layout(scope, opts)
   const dir = skillDir(scope, name, opts)
   const file = path.join(dir, 'SKILL.md')
   ensureDir(dir)
 
-  const before = exists(file) ? fs.readFileSync(file, 'utf8') : null
-  if (before !== null) {
+  // Read and keep the previous body as bytes: decoding it to a string would
+  // replace invalid sequences, so the version file would stop being a faithful
+  // copy of what was there.
+  const beforeBytes = exists(file) ? fs.readFileSync(file) : null
+  const before = beforeBytes === null ? null : beforeBytes.toString('utf8')
+  if (beforeBytes !== null) {
     const versionDir = path.join(paths.versions, name)
     ensureDir(versionDir)
-    writeText(path.join(versionDir, `${sha256(before).slice(0, 12)}.md`), before)
+    const hash = sha256Bytes(beforeBytes).slice(0, 12)
+    if (!exists(path.join(versionDir, `${hash}.md`))) {
+      fs.writeFileSync(path.join(versionDir, `${hash}.md`), beforeBytes)
+    }
   }
   writeTextAtomic(file, text)
 
@@ -359,7 +369,7 @@ export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts =
     scope,
     skill: name,
     reason,
-    before: before === null ? null : sha256(before).slice(0, 12),
+    before: beforeBytes === null ? null : sha256Bytes(beforeBytes).slice(0, 12),
     after: sha256(text).slice(0, 12),
   }
   appendJsonl(paths.ledger, record)
@@ -402,7 +412,11 @@ export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opt
   assertVersionHash(hash)
   const file = path.join(layout(scope, opts).versions, name, `${hash}.md`)
   if (!exists(file)) return null
-  const text = fs.readFileSync(file, 'utf8')
+  // Validate the bytes before decoding: a lossy decode would turn invalid UTF-8
+  // into U+FFFD and the body check would pass on corrupted input.
+  const raw = fs.readFileSync(file)
+  assertSkillBody(raw, `version ${hash} of ${name}`)
+  const text = raw.toString('utf8')
   const skill = writeSkill(scope, name, text, { reason: `restore:${hash} (${reason})` }, opts)
   return { name, hash, skill }
 }

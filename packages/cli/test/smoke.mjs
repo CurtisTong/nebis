@@ -2775,6 +2775,52 @@ check('a long patch is previewed in text and complete in JSON', () => {
   if (json.proposal.patch.after.length !== body.length) throw new Error('JSON lost part of the body')
 })
 
+check('restoring an unusable version is refused, and versions keep their bytes', () => {
+  const dir = path.join(sandbox, 'versionbounds')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: current\n---\ncurrent\n')
+
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  const oversized = path.join(vdir, 'aaaaaaaaaaaa.md')
+  const binary = path.join(vdir, 'bbbbbbbbbbbb.md')
+  const good = path.join(vdir, 'cccccccccccc.md')
+  fs.writeFileSync(oversized, Buffer.alloc(300 * 1024, 0x41))
+  fs.writeFileSync(binary, Buffer.from([0xff, 0xfe, 0x41]))
+  fs.writeFileSync(good, '---\nname: demo\ndescription: old\n---\nold\n')
+
+  const big = run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 2 })
+  if (!/limited to 262144/.test(big.stderr)) throw new Error(`oversized restore allowed: ${big.stderr}`)
+  const bin = run(['versions', 'demo', '--restore', 'bbbbbbbbbbbb'], { cwd: dir, expectExit: 2 })
+  // A lossy utf8 read would replace the invalid bytes with U+FFFD and pass.
+  if (!/not valid UTF-8/.test(bin.stderr)) throw new Error(`binary restore allowed: ${bin.stderr}`)
+  if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('current')) {
+    throw new Error('a refused restore still changed the skill')
+  }
+
+  run(['versions', 'demo', '--restore', 'cccccccccccc'], { cwd: dir })
+  if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('old')) {
+    throw new Error('a valid restore did not apply')
+  }
+
+  // The previous body is versioned as bytes: a binary body must be copied
+  // verbatim rather than through a lossy decode.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), Buffer.from([0xff, 0x00, 0x41]))
+  const record = JSON.parse(
+    run(['versions', 'demo', '--json'], { cwd: dir }).stdout,
+  )
+  if (!Array.isArray(record)) throw new Error('versions did not list')
+  const versioned = fs
+    .readdirSync(vdir)
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => ({ name, bytes: fs.readFileSync(path.join(vdir, name)) }))
+  const smallBinary = versioned.find((entry) => entry.bytes.length === 3 && entry.bytes[0] === 0xff)
+  if (!smallBinary) throw new Error('the binary body was not versioned byte-for-byte')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

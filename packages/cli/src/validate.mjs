@@ -98,6 +98,29 @@ export function assertProposalSkillName(name) {
  * Unknown top-level fields are left alone: hosts may add metadata, and this is
  * not a schema library.
  */
+/**
+ * A skill body has to be something an agent can load: bounded, and text.
+ *
+ * `propose` enforces this for new bodies, but `versions --restore` and
+ * `proposal rollback` write an *existing* version back as the live skill, so the
+ * same rule has to hold at the write, or a restore reintroduces exactly what
+ * `export` refuses to hand over.
+ */
+export function assertSkillBody(text, label = 'skill body') {
+  // Accept a Buffer when the caller has raw bytes: a string has already been
+  // decoded, so invalid input would have been replaced by U+FFFD and would pass
+  // this check forever.
+  const buffer = Buffer.isBuffer(text) ? text : Buffer.from(String(text), 'utf8')
+  if (buffer.length > MAX_PATCH_BYTES) {
+    throw new ValidationError(`${label} is ${buffer.length} bytes; a skill body is limited to ${MAX_PATCH_BYTES}`)
+  }
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    throw new ValidationError(`${label} is not valid UTF-8`)
+  }
+}
+
 export function assertProposalShape(proposal) {
   if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
     throw new ValidationError('proposal must be a JSON object')
