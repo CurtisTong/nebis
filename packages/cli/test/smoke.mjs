@@ -4171,6 +4171,45 @@ check('evidence cannot cite a signal the session never produced', () => {
   }
 })
 
+check('proposal list says why a pending proposal is high risk', () => {
+  const dir = path.join(sandbox, 'listreasons')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const propose = (id, session, signal, extra = {}) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session, step: 1, signal }],
+        ...extra,
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+  propose('p-20261202-163', 'ghost', 'S1')
+  propose('p-20261202-164', 's1', 'S1')
+
+  const text = run(['proposal', 'list'], { cwd: dir }).stdout
+  const flagged = text.split('\n').find((line) => line.includes('p-20261202-163'))
+  const clean = text.split('\n').find((line) => line.includes('p-20261202-164'))
+  // `high` alone sends the reviewer into every file to find out whether this is
+  // routine or serious.
+  if (!flagged.includes('evidence-not-observed(ghost)')) {
+    throw new Error(`the reason is missing from the list: ${flagged}`)
+  }
+  if (/\[/.test(clean)) throw new Error(`a clean proposal got a reason bracket: ${clean}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

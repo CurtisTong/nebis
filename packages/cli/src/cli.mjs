@@ -1140,10 +1140,13 @@ function cmdProposal(flags, args, cwd) {
       flags.json,
       [
         `pending (${pending.length})`,
-        ...pending.map(
-          (p) =>
-            `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}`,
-        ),
+        ...pending.map((p) => {
+          // `high` alone sends the reviewer into every file to find out whether
+          // this is routine (`replay-missing`) or serious (evidence citing a
+          // session nobody saw). The reason is one short field; put it here.
+          const why = Array.isArray(p.escalate) && p.escalate.length > 0 ? `  [${p.escalate.join(' ')}]` : ''
+          return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}${why}`
+        }),
         '',
         `merged (${merged.length})`,
         ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
