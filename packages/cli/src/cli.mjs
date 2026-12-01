@@ -1752,9 +1752,18 @@ function cmdReplay(flags, args, cwd) {
       throw err
     }
 
-    const runs = flags.runs === undefined ? normalized.runs ?? 3 : Number(flags.runs)
+    const taskRuns = normalized.runs ?? 3
+    const runs = flags.runs === undefined ? taskRuns : Number(flags.runs)
     if (!Number.isInteger(runs) || runs < 3 || runs > 10) {
       die('--runs must be an integer from 3 to 10', 2)
+    }
+    if (runs !== taskRuns) {
+      // A run card states how much evidence a change needs. Letting a flag
+      // lower it silently turns "3 runs proved this" into a claim whose size
+      // nobody can check afterwards.
+      process.stderr.write(
+        `nebis: --runs ${runs} overrides the task card's ${taskRuns}; the run records both\n`,
+      )
     }
     const dirs = [normalized.cwd, normalized.baseline.cwd, normalized.candidate?.cwd]
       .filter((value) => typeof value === 'string')
@@ -1774,6 +1783,10 @@ function cmdReplay(flags, args, cwd) {
     const record = {
       id: `r-${Date.now().toString(36)}`,
       task: normalized.id,
+      // Two numbers, so a later reader can tell whether the evidence was as
+      // strong as the card asked for.
+      runsRequested: taskRuns,
+      runsOverridden: runs !== taskRuns,
       started: nowIso(),
       ...result,
       finished: nowIso(),

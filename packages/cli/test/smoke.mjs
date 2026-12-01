@@ -3,7 +3,7 @@
  * End-to-end smoke test. Runs the real CLI in a scratch directory.
  * No network, no fixtures on disk beyond what the test writes itself.
  */
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,23 +28,20 @@ let passed = 0
 let failed = 0
 
 function run(args, { input = null, expectExit = 0, cwd = work, env = process.env } = {}) {
-  try {
-    const stdout = execFileSync(process.execPath, [BIN, ...args], {
-      cwd,
-      env,
-      input: input ?? undefined,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    if (expectExit !== 0) throw new Error(`expected exit ${expectExit}, got 0`)
-    return { code: 0, stdout }
-  } catch (err) {
-    const code = err.status ?? 1
-    if (code !== expectExit) {
-      throw new Error(`expected exit ${expectExit}, got ${code}\n${err.stderr ?? ''}`)
-    }
-    return { code, stdout: err.stdout ?? '', stderr: err.stderr ?? '' }
+  // spawnSync, not execFileSync: a warning printed on a *successful* run is
+  // evidence too, and execFileSync throws that stream away.
+  const result = spawnSync(process.execPath, [BIN, ...args], {
+    cwd,
+    env,
+    input: input ?? undefined,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const code = result.status ?? 1
+  if (code !== expectExit) {
+    throw new Error(`expected exit ${expectExit}, got ${code}\n${result.stderr ?? ''}`)
   }
+  return { code, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
 function check(name, fn) {
@@ -1518,6 +1515,40 @@ check('a rolled-back promotion stays rolled back until forced', () => {
   const forced = promote(['--force'])
   if (forced.promotions.length !== 1) throw new Error('--force did not re-promote')
   if (forced.skipped.length !== 0) throw new Error('--force still reported a skip')
+})
+
+check('a replay run records whether it beat the card on evidence size', () => {
+  const dir = path.join(sandbox, 'replayruns')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const task = path.join(dir, '.nebis', 'replay', 'tasks', 'rt-size.json')
+  fs.writeFileSync(
+    task,
+    JSON.stringify({
+      id: 'rt-size',
+      target: 'size-probe',
+      score: { type: 'exit' },
+      runs: 5,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+
+  const asWritten = JSON.parse(run(['replay', 'run', 'rt-size', '--json'], { cwd: dir }).stdout)
+  if (asWritten.runs !== 5) throw new Error(`runs=${asWritten.runs}`)
+  if (asWritten.runsRequested !== 5) throw new Error(`runsRequested=${asWritten.runsRequested}`)
+  if (asWritten.runsOverridden !== false) throw new Error('an unmodified run claimed an override')
+
+  // Lowering the sample size used to be silent, so a weaker run was
+  // indistinguishable from the one the card asked for.
+  const lowered = run(['replay', 'run', 'rt-size', '--runs', '3', '--json'], { cwd: dir })
+  const record = JSON.parse(lowered.stdout)
+  if (record.runs !== 3) throw new Error(`runs=${record.runs}`)
+  if (record.runsRequested !== 5) throw new Error(`runsRequested=${record.runsRequested}`)
+  if (record.runsOverridden !== true) throw new Error('lowering the run count was not recorded')
+  if (!/overrides the task card's 5/.test(lowered.stderr)) {
+    throw new Error(`no warning about the override: ${lowered.stderr}`)
+  }
 })
 
 check('proposal without evidence is discarded', () => {
