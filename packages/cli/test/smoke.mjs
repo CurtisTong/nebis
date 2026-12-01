@@ -15,10 +15,11 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-smoke-'))
 let passed = 0
 let failed = 0
 
-function run(args, { input = null, expectExit = 0, cwd = work } = {}) {
+function run(args, { input = null, expectExit = 0, cwd = work, env = process.env } = {}) {
   try {
     const stdout = execFileSync(process.execPath, [BIN, ...args], {
       cwd,
+      env,
       input: input ?? undefined,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -232,20 +233,56 @@ check('a known but uninstalled adapter is reported as a defect', () => {
 /* --------------------------------------------------------------- wiring */
 
 const wire = path.join(work, 'wire')
+const fakeBin = path.join(work, 'fakebin')
+fs.mkdirSync(wire, { recursive: true })
+fs.mkdirSync(fakeBin, { recursive: true })
+
+// A stand-in `nebis` so the PATH probe passes without a global install.
+const fakeNebis = path.join(fakeBin, 'nebis')
+fs.writeFileSync(fakeNebis, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+const envWithNebis = { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` }
+const envWithoutNebis = { ...process.env, PATH: '/usr/bin:/bin' }
+
+const wt = (args, opts = {}) => run([...args, '--scope', 'project', '--json'], { cwd: wire, ...opts })
 
 check('adapters --apply is a dry run by default', () => {
-  fs.mkdirSync(wire, { recursive: true })
-  const out = JSON.parse(run(['adapters', '--apply', '--json'], { cwd: wire }).stdout)
+  const out = JSON.parse(wt(['adapters', '--apply'], { env: envWithNebis }).stdout)
   if (out.dryRun !== true) throw new Error('not a dry run')
+  if (out.scope !== 'project') throw new Error(`scope ${out.scope}`)
   const create = out.plans.filter((p) => p.action === 'create')
   if (create.length !== 4) throw new Error(`expected 4 config adapters, got ${create.length}`)
-  for (const p of create) {
-    if (fs.existsSync(p.file)) throw new Error(`dry run wrote ${p.file}`)
+  for (const plan of create) if (fs.existsSync(plan.file)) throw new Error(`dry run wrote ${plan.file}`)
+})
+
+check('wiring defaults to the user scope, not the project', () => {
+  const out = JSON.parse(
+    run(['adapters', '--apply', '--json'], { cwd: wire, env: envWithNebis }).stdout,
+  )
+  if (out.scope !== 'user') throw new Error(`default scope is ${out.scope}, expected user`)
+  const claude = out.plans.find((p) => p.id === 'claude-code')
+  if (!claude.file.includes('/.claude/settings.json') || claude.file.includes(wire)) {
+    throw new Error(`user scope resolved to ${claude.file}`)
   }
 })
 
+check('wiring refuses when the command is not on PATH', () => {
+  const out = JSON.parse(wt(['adapters', '--apply', '--tool', 'claude-code'], { env: envWithoutNebis }).stdout)
+  const plan = out.plans[0]
+  if (plan.action !== 'error') throw new Error(`expected error, got ${plan.action}`)
+  if (!/not on PATH/.test(plan.reason ?? '')) throw new Error('reason does not explain the PATH problem')
+})
+
+check('an explicit --command bypasses the PATH probe', () => {
+  const out = JSON.parse(
+    wt(['adapters', '--apply', '--tool', 'claude-code', '--command', 'node /abs/nebis.mjs record'], {
+      env: envWithoutNebis,
+    }).stdout,
+  )
+  if (out.plans[0].action !== 'create') throw new Error(`expected create, got ${out.plans[0].action}`)
+})
+
 check('plugin adapters report unsupported instead of pretending to wire', () => {
-  const out = JSON.parse(run(['adapters', '--apply', '--json'], { cwd: wire }).stdout)
+  const out = JSON.parse(wt(['adapters', '--apply'], { env: envWithNebis }).stdout)
   for (const id of ['deepseek-harness', 'opencode']) {
     const plan = out.plans.find((p) => p.id === id)
     if (plan.action !== 'unsupported') throw new Error(`${id}: expected unsupported, got ${plan.action}`)
@@ -253,7 +290,7 @@ check('plugin adapters report unsupported instead of pretending to wire', () => 
 })
 
 check('--write creates every config file as valid JSON', () => {
-  run(['adapters', '--apply', '--write'], { cwd: wire })
+  wt(['adapters', '--apply', '--write'], { env: envWithNebis })
   const expected = ['.claude/settings.json', '.codex/hooks.json', '.cursor/hooks.json', '.zcode/config.json']
   for (const rel of expected) {
     const file = path.join(wire, rel)
@@ -269,67 +306,107 @@ check('--write creates every config file as valid JSON', () => {
 check('each tool gets the hook in its own nesting shape', () => {
   const read = (rel) => JSON.parse(fs.readFileSync(path.join(wire, rel), 'utf8'))
   const claude = read('.claude/settings.json')
-  if (!claude.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('claude-code')) {
-    throw new Error('claude shape wrong')
-  }
+  if (!claude.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('claude-code')) throw new Error('claude shape')
   const zcode = read('.zcode/config.json')
   if (zcode.hooks?.enabled !== true) throw new Error('zcode hooks.enabled not set')
-  if (!zcode.hooks?.events?.Stop?.[0]?.hooks?.[0]?.command?.includes('zcode')) {
-    throw new Error('zcode shape wrong')
-  }
+  if (!zcode.hooks?.events?.Stop?.[0]?.hooks?.[0]?.command?.includes('zcode')) throw new Error('zcode shape')
   const cursor = read('.cursor/hooks.json')
-  if (!cursor.hooks?.sessionEnd?.[0]?.command?.includes('cursor')) throw new Error('cursor shape wrong')
+  if (!cursor.hooks?.sessionEnd?.[0]?.command?.includes('cursor')) throw new Error('cursor shape')
   const codex = read('.codex/hooks.json')
-  if (!codex.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('codex')) throw new Error('codex shape wrong')
+  if (!codex.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('codex')) throw new Error('codex shape')
+})
+
+check('the cursor adapter is flagged as an unverified schema', () => {
+  const out = JSON.parse(wt(['adapters', '--apply', '--tool', 'cursor'], { env: envWithNebis }).stdout)
+  if (out.plans[0].verified !== false) throw new Error('cursor should be marked unverified')
 })
 
 check('wiring is idempotent', () => {
-  const before = fs.readFileSync(path.join(wire, '.claude/settings.json'), 'utf8')
-  const out = JSON.parse(run(['adapters', '--apply', '--write', '--json'], { cwd: wire }).stdout)
-  const claude = out.plans.find((p) => p.id === 'claude-code')
-  if (claude.action !== 'unchanged') throw new Error(`expected unchanged, got ${claude.action}`)
-  const after = fs.readFileSync(path.join(wire, '.claude/settings.json'), 'utf8')
-  if (before !== after) throw new Error('file changed on a no-op run')
+  const file = path.join(wire, '.claude/settings.json')
+  const before = fs.readFileSync(file, 'utf8')
+  const out = JSON.parse(wt(['adapters', '--apply', '--write', '--tool', 'claude-code'], { env: envWithNebis }).stdout)
+  if (out.plans[0].action !== 'unchanged') throw new Error(`expected unchanged, got ${out.plans[0].action}`)
+  if (fs.readFileSync(file, 'utf8') !== before) throw new Error('file changed on a no-op run')
 })
 
 check('wiring preserves unrelated keys in an existing config', () => {
   const file = path.join(wire, '.claude', 'settings.json')
-  fs.writeFileSync(
-    file,
-    JSON.stringify(
-      { permissions: { allow: ['Bash(npm test*)'] }, env: { FOO: 'bar' }, hooks: {} },
-      null,
-      2,
-    ),
-  )
-  run(['adapters', '--apply', '--write', '--tool', 'claude-code'], { cwd: wire })
+  const original = { permissions: { allow: ['Bash(npm test*)'] }, env: { FOO: 'bar' }, hooks: {} }
+  fs.writeFileSync(file, JSON.stringify(original, null, 2))
+  wt(['adapters', '--apply', '--write', '--tool', 'claude-code'], { env: envWithNebis })
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'))
   if (cfg.permissions?.allow?.[0] !== 'Bash(npm test*)') throw new Error('permissions clobbered')
   if (cfg.env?.FOO !== 'bar') throw new Error('env clobbered')
   if (!JSON.stringify(cfg.hooks).includes('nebis record')) throw new Error('hook not added')
 })
 
+check('uninstall removes our entry and restores the previous config exactly', () => {
+  const file = path.join(wire, '.claude', 'settings.json')
+  const original = { permissions: { allow: ['Bash(npm test*)'] }, env: { FOO: 'bar' }, hooks: {} }
+  fs.writeFileSync(file, JSON.stringify(original, null, 2))
+  wt(['adapters', '--apply', '--write', '--tool', 'claude-code'], { env: envWithNebis })
+  const out = JSON.parse(wt(['adapters', '--uninstall', '--write', '--tool', 'claude-code']).stdout)
+  if (out.plans[0].action !== 'update') throw new Error(`expected update, got ${out.plans[0].action}`)
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (JSON.stringify(after) !== JSON.stringify(original)) {
+    throw new Error(`config not restored:\n${JSON.stringify(after)}`)
+  }
+})
+
+check('uninstall on a config without our entry is a no-op', () => {
+  const file = path.join(wire, '.claude', 'settings.json')
+  const before = fs.readFileSync(file, 'utf8')
+  const out = JSON.parse(wt(['adapters', '--uninstall', '--write', '--tool', 'claude-code']).stdout)
+  if (out.plans[0].action !== 'unchanged') throw new Error(`expected unchanged, got ${out.plans[0].action}`)
+  if (fs.readFileSync(file, 'utf8') !== before) throw new Error('file changed')
+})
+
 check('a config file that is not valid JSON is refused, not overwritten', () => {
   const file = path.join(wire, '.cursor', 'hooks.json')
   fs.writeFileSync(file, '{ this is not json')
-  const out = JSON.parse(run(['adapters', '--apply', '--json', '--tool', 'cursor'], { cwd: wire }).stdout)
-  const plan = out.plans.find((p) => p.id === 'cursor')
-  if (plan.action !== 'error') throw new Error(`expected error, got ${plan.action}`)
+  const out = JSON.parse(wt(['adapters', '--apply', '--tool', 'cursor'], { env: envWithNebis }).stdout)
+  if (out.plans[0].action !== 'error') throw new Error(`expected error, got ${out.plans[0].action}`)
   if (fs.readFileSync(file, 'utf8') !== '{ this is not json') throw new Error('file was modified')
+  fs.unlinkSync(file)
 })
 
 check('writing leaves a backup beside the original', () => {
   const file = path.join(wire, '.zcode', 'config.json')
-  const original = fs.readFileSync(file, 'utf8')
-  fs.writeFileSync(file, JSON.stringify({ hooks: { enabled: true, events: {} } }, null, 2))
-  const out = JSON.parse(
-    run(['adapters', '--apply', '--write', '--tool', 'zcode', '--json'], { cwd: wire }).stdout,
+  const prior = JSON.stringify({ hooks: { enabled: true, events: {} } }, null, 2)
+  fs.writeFileSync(file, prior)
+  const out = JSON.parse(wt(['adapters', '--apply', '--write', '--tool', 'zcode'], { env: envWithNebis }).stdout)
+  if (!out.plans[0].backup) throw new Error('no backup recorded')
+  if (!fs.existsSync(out.plans[0].backup)) throw new Error('backup file missing')
+  if (fs.readFileSync(out.plans[0].backup, 'utf8') !== prior) throw new Error('backup content wrong')
+})
+
+check('every package in the workspace shares one version', () => {
+  const pkgs = ['cli', 'skill', 'dsh', 'opencode', 'nebis'].map((n) =>
+    JSON.parse(fs.readFileSync(path.join(REPO, 'packages', n, 'package.json'), 'utf8')),
   )
-  const plan = out.plans.find((p) => p.id === 'zcode')
-  if (!plan.backup) throw new Error('no backup recorded')
-  if (!fs.existsSync(plan.backup)) throw new Error('backup file missing')
-  if (fs.readFileSync(plan.backup, 'utf8') !== JSON.stringify({ hooks: { enabled: true, events: {} } }, null, 2)) {
-    throw new Error('backup content wrong')
+  const versions = new Set(pkgs.map((p) => p.version))
+  if (versions.size !== 1) throw new Error(`version drift: ${[...versions].join(', ')}`)
+})
+
+check('no package declares a peer dependency on the kernel', () => {
+  for (const n of ['dsh', 'opencode']) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', n, 'package.json'), 'utf8'))
+    if (pkg.peerDependencies?.['@nebis/cli']) {
+      throw new Error(`${n} still peers on @nebis/cli — plugins only spawn the command, they never import it`)
+    }
+  }
+})
+
+check('every publishable package carries the metadata provenance needs', () => {
+  for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis']) {
+    const dir = path.join(REPO, 'packages', n)
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+    if (!pkg.repository?.url) throw new Error(`${n}: missing repository.url (required for provenance)`)
+    if (!fs.existsSync(path.join(dir, 'README.md'))) throw new Error(`${n}: missing README.md`)
+    for (const entry of pkg.files ?? []) {
+      const target = path.join(dir, entry)
+      if (!fs.existsSync(target)) throw new Error(`${n}: files[] names missing path ${entry}`)
+    }
   }
 })
 

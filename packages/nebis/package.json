@@ -1,0 +1,43 @@
+{
+  "name": "nebis",
+  "version": "0.1.0",
+  "description": "npx entry point for nebis — a self-iterating loop for AI coding agents. Delegates to @nebis/cli.",
+  "type": "module",
+  "bin": {
+    "nebis": "./bin/nebis.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "dependencies": {
+    "@nebis/cli": "^0.1.0"
+  },
+  "keywords": [
+    "nebis",
+    "agent-skills",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "deepseek-harness",
+    "self-improving"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

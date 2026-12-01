@@ -4,7 +4,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
-import { applyWiring, formatPlan, planWiring } from './wire.mjs'
+import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
 import { RiskError, classify, passesGate, validateBudget } from './risk.mjs'
 import { defaultWriteScope, resolveConfig, resolutionOrder } from './scope.mjs'
@@ -42,6 +42,7 @@ Usage: nebis <command> [options]
   adapters                list adapters and their capability tier
   adapters --apply        show what hook wiring would change (dry run)
   adapters --apply --write  write the hook entries (leaves a .bak backup)
+  adapters --uninstall    remove the hook entries again
   proposal list           list pending proposals
   proposal accept <id>    apply a pending proposal (low risk only, gate enforced)
   proposal reject <id>    reject with a reason
@@ -53,6 +54,7 @@ Options:
   --scope <project|user>  which state root to act on
   --apply                 with adapters: plan hook wiring
   --write                 with --apply: actually write (default is dry run)
+  --uninstall             remove the nebis hook entries instead of adding them
   --command <cmd>         override the hook command (default: nebis record ...)
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
   --json                  machine-readable output
@@ -261,24 +263,33 @@ function cmdDoctor(flags, cwd) {
 function cmdAdapters(flags, cwd) {
   const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
 
-  if (flags.apply) {
+  if (flags.apply || flags.uninstall) {
     const selected = flags.tool
       ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
       : adapters
     if (selected.length === 0) die(`unknown --tool: ${flags.tool}`)
 
-    const scope = flags.scope ?? 'project'
+    // Hooks are a personal tool preference, not a project asset. Defaulting to
+    // the user scope keeps `--apply` from silently editing a config that gets
+    // committed and forced on the rest of the team.
+    const scope = flags.scope ?? 'user'
     if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`)
     const home = os.homedir()
 
     const plans = selected.map((a) =>
-      planWiring(a, { cwd, home, scope, command: flags.command }),
+      flags.uninstall
+        ? planUnwiring(a, { cwd, home, scope })
+        : planWiring(a, { cwd, home, scope, command: flags.command }),
     )
-    const results = plans.map((plan) => applyWiring(plan, { write: flags.write }))
+    const results = plans.map((plan) => applyPlan(plan, { write: flags.write }))
 
     const changed = results.filter((r) => r.action === 'create' || r.action === 'update')
+    const errors = results.filter((r) => r.action === 'error')
+
+    const verb = flags.uninstall ? 'unwiring' : 'wiring'
     const lines = [
-      flags.write ? 'wiring hooks (files written)' : 'wiring plan (dry run — add --write to apply)',
+      flags.write ? `${verb} hooks (files written)` : `${verb} plan (dry run — add --write to apply)`,
+      `scope: ${scope}`,
       '',
       ...results.map(formatPlan),
       '',
@@ -288,6 +299,7 @@ function cmdAdapters(flags, cwd) {
           ? `${changed.length} file(s) written; a .nebis-<ts>.bak backup was left beside each.`
           : `${changed.length} file(s) would change. Re-run with --write to apply.`,
     ]
+    if (errors.length > 0) lines.push('', `${errors.length} adapter(s) refused — see the reason above.`)
     const backups = results.filter((r) => r.backup).map((r) => r.backup)
     if (backups.length > 0) lines.push('', ...backups.map((b) => `backup: ${b}`))
 
@@ -295,12 +307,14 @@ function cmdAdapters(flags, cwd) {
       {
         scope,
         dryRun: !flags.write,
+        uninstall: Boolean(flags.uninstall),
         plans: results.map((r) => ({
           id: r.id,
           action: r.action,
           file: r.file ?? null,
           command: r.command ?? null,
           reason: r.reason ?? null,
+          verified: r.verified ?? null,
           applied: r.applied ?? false,
           backup: r.backup ?? null,
         })),
@@ -467,6 +481,7 @@ export async function main(argv = process.argv.slice(2)) {
         command: { type: 'string' },
         apply: { type: 'boolean', default: false },
         write: { type: 'boolean', default: false },
+        uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },

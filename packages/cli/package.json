@@ -33,5 +33,18 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors",
+  "exports": {
+    ".": "./src/api.mjs",
+    "./package.json": "./package.json"
   }
 }

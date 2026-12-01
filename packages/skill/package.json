@@ -4,7 +4,8 @@
   "description": "The nebis skill for AI coding agents: reflect, review, audit. Distributed through the Agent Skills ecosystem.",
   "type": "module",
   "files": [
-    "skills/"
+    "skills/",
+    "README.md"
   ],
   "keywords": [
     "agent-skills",
@@ -19,5 +20,14 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors"
 }

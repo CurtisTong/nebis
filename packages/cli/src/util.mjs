@@ -69,3 +69,25 @@ export function today(date = new Date()) {
 export function nowIso(date = new Date()) {
   return date.toISOString()
 }
+
+/**
+ * Resolve an executable on PATH.
+ *
+ * Hooks invoke `nebis record` by name. If that name does not resolve, every
+ * hook fails silently forever and doctor can only ever report
+ * configured-never-triggered — so wiring refuses to write such a command.
+ */
+export function resolveOnPath(name, env = process.env) {
+  const sep = process.platform === 'win32' ? ';' : ':'
+  for (const dir of (env.PATH ?? '').split(sep)) {
+    if (!dir) continue
+    const candidate = `${dir}/${name}`
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK)
+      return candidate
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null
+}

@@ -7,19 +7,26 @@
   "files": [
     "index.js",
     "cordis.patch.yml",
-    "nebis-adapter.json"
+    "nebis-adapter.json",
+    "README.md"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
-  "peerDependencies": {
-    "@nebis/cli": "^0.1.0"
-  },
   "license": "MIT",
   "publishConfig": {
     "access": "public",
     "provenance": true
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors"
 }

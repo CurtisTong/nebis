@@ -5,7 +5,6 @@
 A self-iterating loop for AI coding agents, with a gate that refuses to learn from noise.
 
 ```bash
-npm i -D @nebis/cli
 npx nebis init && npx nebis doctor
 ```
 
@@ -50,10 +49,15 @@ The plugins ship separately, so a lagging plugin can never hold back a kernel re
 
 | Package | What it is |
 |---|---|
+| `nebis` | metapackage so `npx nebis` resolves — pins a compatible kernel |
 | `@nebis/cli` | the kernel — 10 commands, zero dependencies |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |
+
+All five share one version until 1.0. Plugins are installed independently and
+never import the kernel — they only spawn the `nebis` command, so a lagging
+plugin cannot drag the kernel's release cadence.
 
 External adapters are discovered at runtime from `nebis-adapter.json` manifests in `node_modules`. Third-party adapters work the same way — that is the point of the manifest.
 
@@ -75,7 +79,18 @@ Then wire the hooks — **dry run first, always**:
 ```bash
 npx nebis adapters --apply          # show what would change, write nothing
 npx nebis adapters --apply --write  # write it, leaving a .bak beside each file
+npx nebis adapters --uninstall      # take it back out again
 ```
+
+`--apply` writes to the **user** scope by default, because a hook is a personal
+tool preference, not a project asset — defaulting to the project scope would
+edit a config that gets committed and forced on the rest of the team. Use
+`--scope project` when you do want it shared with the repo.
+
+Wiring also **refuses** when `nebis` is not on your `PATH`: a hook whose command
+cannot be found never fires, and installing one would manufacture exactly the
+silent failure this tool exists to catch. Install it globally, or pass
+`--command` with an explicit path.
 
 Then check what is actually wired:
 
@@ -112,7 +127,7 @@ Not all six tools can do the same thing, and pretending otherwise is how product
 |---|---|---|
 | Claude Code | **T0** | full hooks; `Stop` exit 2 can continue |
 | Codex CLI | **T0** | full hooks; `decision:"block"` can continue |
-| Cursor | **T0** | full hooks; `followup_message` (loop limit 5) |
+| Cursor | **T0** | full hooks; `followup_message` (loop limit 5). *Config schema unverified — no Cursor install was available to diff against* |
 | ZCode | **T0\*** | no `SessionEnd` — per-turn only |
 | opencode | **T1** | no end-of-turn hook; plugin on `session.idle` |
 | DeepSeek Harness | **T1** | no hooks file; Cordis plugin on `agent/turn-stopping` |
@@ -164,6 +179,7 @@ versions <skill>        stored versions
 - **Plain files only.** No database, no daemon. If it is not in `.nebis/`, it is not state.
 - **Every write is hash-fenced** and leaves a restorable prior version under `versions/`.
 - **No `postinstall` script.** Wiring is an explicit command you run after reading what it will do.
+- **Uninstall restores the prior config.** Unwiring removes only the entries carrying the `nebis record` marker; containers it did not create are left alone.
 
 ## License
 
