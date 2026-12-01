@@ -246,8 +246,12 @@ function ingestRecord(scope, record, cwd) {
       )
       resetCounter(scope, { cwd })
       batchId = batch.id
+      // The counter is gone, so reporting the pre-reset value described a file
+      // state that no longer existed.
+      decision.counter = 0
     } else if (decision.reset) {
       resetCounter(scope, { cwd })
+      decision.counter = 0
     }
   }
 
@@ -407,6 +411,18 @@ function skillDescriptionUsage(scope, cwd, config) {
   }
 }
 
+/**
+ * How long the open batch has waited. A batch is only closed by
+ * `nebis reflect --done`, so an open one never expires on its own: showing the
+ * age is what turns "due" into "stuck since Tuesday".
+ */
+function batchAge(batch, now = Date.now()) {
+  const created = Date.parse(batch?.created ?? '')
+  if (!Number.isFinite(created)) return null
+  const hours = Math.max(0, Math.floor((now - created) / 3600000))
+  return { hours, days: Math.floor(hours / 24), label: hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d` }
+}
+
 function cmdDoctor(flags, cwd) {
   const config = loadConfig(cwd)
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
@@ -476,7 +492,7 @@ function cmdDoctor(flags, cwd) {
     `memory skill budget: ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(0)}% (${budget.memoryTokens} tokens)${budget.memoryOver ? '  OVER' : ''}`,
     '',
     batch
-      ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
+      ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s), open ${batchAge(batch)?.label ?? '?'}, attempt ${batch.attempts ?? 0}); run \`nebis reflect\``
       : 'reflection: none due',
     '',
     ...(pluginMissing.length > 0
@@ -512,7 +528,7 @@ function cmdDoctor(flags, cwd) {
       budget,
       queueByTool,
       reflectionDue: Boolean(batch),
-      batch: summarizeBatch(batch),
+      batch: { ...summarizeBatch(batch), ageHours: batch ? (batchAge(batch)?.hours ?? null) : null },
       defects: {
         pluginNotInstalled: pluginMissing.map((r) => r.id),
         configuredNeverTriggered: neverTriggered.map((r) => r.id),

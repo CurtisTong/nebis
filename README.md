@@ -278,7 +278,7 @@ model. A claim already present in user scope is skipped.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
 - Wiring writes the resolved absolute command path (quoted when it contains spaces), and `resolveOnPath` honors `PATHEXT` on Windows.
-- `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets.
+- `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets, and how long an open reflection batch has waited — a batch never expires on its own.
 - ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.
 - `adapters --apply` installs the opencode plugin as a file (`.opencode/plugin/nebis.js` or `~/.config/opencode/plugin/nebis.js`) with the resolved kernel path baked in. Re-applying is idempotent, `--uninstall` removes only a file carrying the `nebis-plugin` marker, and a hand-written file at that path is left alone.
 - Claude Code 2.1.332 was exercised with a real `claude -p` project `SessionEnd` hook: the hook recorded `tool=claude-code` with the real session id, then `adapters --uninstall` removed it. The fake-hook e2e remains in the smoke suite.

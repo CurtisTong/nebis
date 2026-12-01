@@ -515,10 +515,14 @@ check('the reflection window crosses midnight', () => {
 })
 
 check('a clean window resets without firing', () => {
+  let last = null
   for (let i = 0; i < 5; i += 1) {
-    const out = JSON.parse(run(['record', '--json'], { input: rec([]) }).stdout)
-    if (out.reflect) throw new Error('fired on a clean window')
+    last = JSON.parse(run(['record', '--json'], { input: rec([]) }).stdout)
+    if (last.reflect) throw new Error('fired on a clean window')
   }
+  // `record` reports the counter it just wrote; after a reset that is 0, not
+  // the pre-reset total, or the JSON describes a file state that is gone.
+  if (last.counter !== 0) throw new Error(`record reported counter ${last.counter} after a reset`)
   const status = JSON.parse(run(['status', '--json']).stdout)
   if (status.counter.n !== 0) throw new Error('counter should have reset on a clean window')
 })
@@ -526,6 +530,26 @@ check('a clean window resets without firing', () => {
 check('counter resets after a trigger', () => {
   const out = JSON.parse(run(['status', '--json']).stdout)
   if (out.counter.n !== 0) throw new Error(`counter not reset: ${out.counter.n}`)
+})
+
+check('doctor shows how long an open batch has waited', () => {
+  const dir = path.join(sandbox, 'batchage')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'batch.json'),
+    JSON.stringify({
+      id: 'b-20261201-001',
+      created: new Date(Date.now() - 3 * 86400000 - 5 * 3600000).toISOString(),
+      reason: 'n-tasks(5)',
+      records: [],
+      attempts: 1,
+    }),
+  )
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (report.batch.ageHours !== 77) throw new Error(`ageHours=${report.batch.ageHours}, expected 77`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!text.includes('open 3d')) throw new Error('doctor text does not show the batch age')
 })
 
 check('proposal without evidence is discarded', () => {
