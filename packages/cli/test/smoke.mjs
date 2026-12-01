@@ -2034,6 +2034,20 @@ check('ZCode user config uses the real Stop/hooks.events shape', () => {
   if (blocked.plans[0].action !== 'error') throw new Error('explicit hooks.enabled=false was overwritten')
 })
 
+check('hook refuses an unknown tool instead of filing an unattributable record', () => {
+  const dir = path.join(sandbox, 'hookunknown')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['hook', '--tool', 'not-a-tool'], { cwd: dir, input: rec([]), expectExit: 2 })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const files = fs.existsSync(queue) ? fs.readdirSync(queue) : []
+  const lines = files.reduce(
+    (sum, file) => sum + fs.readFileSync(path.join(queue, file), 'utf8').split('\n').filter(Boolean).length,
+    0,
+  )
+  if (lines !== 0) throw new Error(`${lines} record(s) were queued for an unknown tool`)
+})
+
 check('a real ZCode Stop payload records through the hook translator', () => {
   const dir = path.join(sandbox, 'zcode-hooklab')
   fs.mkdirSync(dir)

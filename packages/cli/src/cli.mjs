@@ -297,7 +297,13 @@ async function cmdRecord(flags, cwd) {
 async function cmdHook(flags, cwd) {
   if (!flags.tool) die('hook expects --tool <id>', 2)
   const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
-  const tool = adapter?.id ?? flags.tool
+  // `record --tool` already rejected unknown ids; `hook` passed them through,
+  // so a typo in a wired command produced records no adapter or `doctor` row
+  // could ever be matched to. Fail the same way in both entry points.
+  if (!adapter) {
+    die(`unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`, 2)
+  }
+  const tool = adapter.id
   const scope = resolvedScope(flags, cwd)
 
   const text = await readStdin()
