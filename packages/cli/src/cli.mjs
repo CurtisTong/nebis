@@ -816,6 +816,24 @@ function cmdDoctor(flags, cwd) {
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd)
+  // A reflection batch that closed without a proposal is the quiet failure of
+  // the whole loop: the observations were read and nothing came out.
+  const emptyBatches = (() => {
+    const dir = layout(activeScope, { cwd }).batches
+    if (!fs.existsSync(dir)) return []
+    const rows = []
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json'))) {
+      try {
+        const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+        if (batch?.closeReason === 'done' && batch.produced === 0) {
+          rows.push({ id: batch.id, records: (batch.records ?? []).length, closedAt: batch.closedAt ?? null })
+        }
+      } catch {
+        /* an unreadable batch is reported by gc, not here */
+      }
+    }
+    return rows
+  })()
   const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
@@ -895,6 +913,15 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(emptyBatches.length > 0
+      ? [
+          `WARNING — ${emptyBatches.length} reflection batch(es) closed without a proposal:`,
+          ...emptyBatches
+            .slice(-3)
+            .map((batch) => `  ${batch.id}  ${batch.records} record(s), closed ${batch.closedAt ?? 'unknown'}`),
+          '',
+        ]
+      : []),
     ...(badConfigValues.length > 0
       ? [
           'WARNING — config values that will be ignored:',
@@ -960,6 +987,7 @@ function cmdDoctor(flags, cwd) {
         unreadableProposals,
         unparsableConfig: brokenConfig,
         invalidConfigValues: badConfigValues,
+        emptyBatches,
         unusableSkills: badSkills,
         reflectionDue: Boolean(batch),
       },
@@ -2333,8 +2361,33 @@ function cmdReflect(flags, cwd) {
       die('batch.json is corrupt; run `nebis reflect --cancel` to clear it', 2)
     }
     const reason = flags.cancel ? 'cancelled' : 'done'
-    const batch = closeBatch(scope, { reason }, { cwd })
-    out({ closed: true, id: batch.id, reason }, flags.json, `${batch.id} closed (${reason})`)
+    // Did this batch produce anything? Every proposal written during its life
+    // counts, whichever bucket it ended in — the question is whether the loop
+    // turned observations into a decision, not whether a human accepted it.
+    const openBatch = readBatch(scope, { cwd })
+    const openedAt = Date.parse(openBatch?.created ?? '')
+    const produced = Number.isFinite(openedAt)
+      ? ['pending', 'merged', 'rejected', 'rolled_back'].reduce(
+          (sum, bucket) =>
+            sum +
+            listProposals(scope, bucket, { cwd }).filter((proposal) => {
+              const when = Date.parse(proposal?.ts ?? '')
+              return Number.isFinite(when) && when >= openedAt
+            }).length,
+          0,
+        )
+      : null
+    const batch = closeBatch(scope, { reason, produced }, { cwd })
+    const empty = produced === 0 && reason === 'done'
+    out(
+      { closed: true, id: batch.id, reason, produced },
+      flags.json,
+      `${batch.id} closed (${reason})` +
+        (empty
+          ? `\n\n${batch.records?.length ?? 0} record(s) produced no proposal. ` +
+            'If they contained nothing learnable that is fine; otherwise the reflection did not do its job.'
+          : ''),
+    )
     return
   }
 

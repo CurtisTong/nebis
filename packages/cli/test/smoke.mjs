@@ -4210,6 +4210,60 @@ check('proposal list says why a pending proposal is high risk', () => {
   if (/\[/.test(clean)) throw new Error(`a clean proposal got a reason bracket: ${clean}`)
 })
 
+check('a batch that closed without a proposal is reported, not forgotten', () => {
+  const dir = path.join(sandbox, 'emptybatch')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const record = (session) =>
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+      }),
+    })
+
+  // Five observations open a batch; closing it without filing anything means the
+  // loop read the evidence and produced nothing.
+  for (let i = 0; i < 5; i += 1) record(`empty${i}`)
+  const closed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: dir }).stdout)
+  if (closed.produced !== 0) throw new Error(`produced=${closed.produced}`)
+  const text = run(['reflect', '--done'], { cwd: dir, expectExit: 2 })
+  if (!/no open reflection batch/.test(text.stderr)) throw new Error('closing twice should be a bad invocation')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const flagged = report.defects.emptyBatches ?? []
+  if (flagged.length !== 1) throw new Error(`emptyBatches=${flagged.length}`)
+  if (flagged[0].records !== 5) throw new Error(`records=${flagged[0].records}`)
+  const doctorText = run(['doctor'], { cwd: dir }).stdout
+  if (!/closed without a proposal/.test(doctorText)) throw new Error('doctor hides the empty batch')
+
+  // A batch that did produce a proposal records it and is not flagged.
+  for (let i = 0; i < 5; i += 1) record(`full${i}`)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261202-172',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'From the batch.',
+      evidence: [{ session: 'full0', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  const productive = JSON.parse(run(['reflect', '--done', '--json'], { cwd: dir }).stdout)
+  if (productive.produced !== 1) throw new Error(`produced=${productive.produced}`)
+  const after = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if ((after.defects.emptyBatches ?? []).length !== 1) {
+    throw new Error(`a productive batch was flagged: ${JSON.stringify(after.defects.emptyBatches)}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

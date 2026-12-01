@@ -561,7 +561,7 @@ export function writeBatch(scope, batch, opts = {}) {
   return batch
 }
 
-export function closeBatch(scope, { reason = 'done' } = {}, opts = {}) {
+export function closeBatch(scope, { reason = 'done', produced = null } = {}, opts = {}) {
   const paths = layout(scope, opts)
   const batch = readJson(paths.batch, null)
   if (!batch) return null
@@ -570,6 +570,10 @@ export function closeBatch(scope, { reason = 'done' } = {}, opts = {}) {
     ...batch,
     closedAt: nowIso(),
     closeReason: reason,
+    // How many proposals came out of this batch. A batch closed with zero means
+    // the loop read the observations and produced nothing, which is the failure
+    // nobody would otherwise notice.
+    ...(produced === null ? {} : { produced }),
   })
   fs.unlinkSync(paths.batch)
   appendJsonl(paths.ledger, {
