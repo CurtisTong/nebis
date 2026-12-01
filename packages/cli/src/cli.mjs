@@ -312,7 +312,7 @@ function newBatchId() {
  * only place the counter and the durable reflection batch are advanced, so the
  * two entry points cannot drift.
  */
-function ingestRecord(scope, record, cwd) {
+function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   return withStoreLock(scope, () => {
   appendQueue(scope, record, { cwd })
   const before = readCounter(scope, { cwd })
@@ -376,7 +376,7 @@ function ingestRecord(scope, record, cwd) {
     // turn into a failed ingest the caller might retry (duplicating the row).
     warnings: batchProblems.map((err) => `${err.file} could not be read (${err.message}); treated as no open batch`),
   }
-  }, { cwd })
+  }, { cwd, timeoutMs: lockTimeoutMs })
 }
 
 async function cmdRecord(flags, cwd) {
@@ -459,7 +459,10 @@ async function cmdHook(flags, cwd) {
 
   let result
   try {
-    result = ingestRecord(scope, record, cwd)
+    // A hook cannot wait: if another writer holds the store, this turn is
+    // dropped rather than stalling the host. `record` (the plugins' entry
+    // point) keeps the normal window.
+    result = ingestRecord(scope, record, cwd, { lockTimeoutMs: 700 })
   } catch (err) {
     // A locked or read-only store is the classic case: the tool keeps working,
     // this turn is simply not recorded.

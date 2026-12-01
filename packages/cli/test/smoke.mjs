@@ -3085,6 +3085,53 @@ check('a hook never fails the host turn, whatever is wrong with the store', () =
   if (!/hook skipped: payload-not-json/.test(debug.stderr)) throw new Error(`debug hid the reason: ${debug.stderr}`)
 })
 
+check('a lock behaves by ownership, and a hook does not wait for it', () => {
+  const dir = path.join(sandbox, 'lockpolicy')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const lock = path.join(dir, '.nebis', '.lock')
+  const record = (session) =>
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'x', count: 1 }],
+      }),
+    })
+
+  // A dead owner is broken at once: a killed process must not wedge the store.
+  fs.writeFileSync(lock, '999999 1700000000000 dead\n')
+  if (JSON.parse(record('dead').stdout).queued !== true) throw new Error('a dead lock was not broken')
+  if (fs.existsSync(lock)) throw new Error('the dead lock is still there')
+
+  // A live owner is not overruled inside the wait window. Stealing it would let
+  // two writers run at once, which the lock exists to prevent.
+  fs.writeFileSync(lock, `${process.pid} 1700000000000 live\n`)
+  const blocked = run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'live', outcome: 'failed', signals: [] }),
+    expectExit: 1,
+  })
+  if (!/lock timeout/.test(blocked.stderr)) throw new Error(`unexpected failure: ${blocked.stderr}`)
+  if (!fs.existsSync(lock)) throw new Error('a live lock was stolen')
+
+  // A hook gives up quickly and quietly instead of stalling the host.
+  const started = Date.now()
+  const hook = run(['hook', '--tool', 'claude-code', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'h', cwd: dir, hook_event_name: 'Stop' }),
+  })
+  const elapsed = Date.now() - started
+  if (JSON.parse(hook.stdout).reason !== 'ingest-failed') throw new Error('the hook did not report the lock')
+  if (elapsed > 1500) throw new Error(`the hook waited ${elapsed}ms on a held lock`)
+  if (!fs.existsSync(lock)) throw new Error('the hook stole a live lock')
+
+  fs.rmSync(lock)
+  if (JSON.parse(record('after').stdout).queued !== true) throw new Error('the store did not recover')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

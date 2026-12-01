@@ -120,8 +120,13 @@ function sleepMs(ms) {
  * Advisory lock for read-modify-write sequences (counter, batch, proposal
  * apply). `wx` creation is atomic; a lock left by a killed process is broken
  * after `staleMs`. An exit hook removes locks held by `die()`'s process.exit.
+ *
+ * Both windows are short on purpose: a holder does a handful of file
+ * operations, so two seconds is generous, while a host waiting on `hook` or a
+ * plugin waiting on `record` cannot afford thirty. Waiting that long turns a
+ * concurrent write into a stalled agent turn.
  */
-export function acquireFileLock(lockPath, { timeoutMs = 30000, staleMs = 30000 } = {}) {
+export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } = {}) {
   ensureDir(path.dirname(lockPath))
   if (!exitHookInstalled) {
     process.once('exit', releaseAllLocks)
@@ -148,16 +153,25 @@ export function acquireFileLock(lockPath, { timeoutMs = 30000, staleMs = 30000 }
       }
     } catch (err) {
       if (err.code !== 'EEXIST') throw err
+      // The owner decides: a dead owner is broken at once, a live one is only
+      // overruled after `staleMs`. Age alone is not enough — a legitimate writer
+      // that happens to take longer than the wait window would otherwise have
+      // its lock stolen while it is still working, and two writers would run.
+      let ownerAlive = false
+      let ownerKnown = false
       try {
         const owner = Number(fs.readFileSync(lockPath, 'utf8').trim().split(/\s+/)[0])
         if (Number.isInteger(owner) && owner > 0) {
+          ownerKnown = true
           try {
             process.kill(owner, 0)
+            ownerAlive = true
           } catch (killErr) {
             if (killErr.code === 'ESRCH') {
               fs.unlinkSync(lockPath)
               continue
             }
+            ownerAlive = true
           }
         }
       } catch {
@@ -165,7 +179,9 @@ export function acquireFileLock(lockPath, { timeoutMs = 30000, staleMs = 30000 }
       }
       try {
         const stat = fs.statSync(lockPath)
-        if (Date.now() - stat.mtimeMs > staleMs) {
+        const age = Date.now() - stat.mtimeMs
+        // Unknown owner (unparsable content) falls back to age alone.
+        if (age > staleMs && !(ownerKnown && ownerAlive)) {
           fs.unlinkSync(lockPath)
           continue
         }
