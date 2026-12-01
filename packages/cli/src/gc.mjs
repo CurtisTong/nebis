@@ -256,19 +256,32 @@ export function applyGc(plan, { write = false } = {}) {
   // loop that has been idle for months then looks healthy. Keep the verdict in
   // the ledger, which is never pruned, before the file goes.
   const paths = layout(plan.scope, { write: false, cwd: plan.cwd, home: plan.home })
+  // A batch whose deletion fails would otherwise get a fresh verdict on every
+  // run, and `doctor` would count one batch three times. One verdict per batch.
+  const alreadyRecorded = new Set()
+  try {
+    for (const entry of readJsonl(paths.ledger)) {
+      if (entry?.event === 'batch:pruned' && typeof entry.id === 'string') alreadyRecorded.add(entry.id)
+    }
+  } catch {
+    /* an unreadable ledger cannot tell us what is recorded; writing nothing is
+       safer than writing duplicates */
+    alreadyRecorded.add('*')
+  }
   for (const file of plan.plans.batches ?? []) {
     try {
       const batch = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (typeof batch?.produced === 'number') {
-        appendJsonl(paths.ledger, {
-          ts: nowIso(),
-          scope: plan.scope,
-          event: 'batch:pruned',
-          id: batch.id ?? null,
-          produced: batch.produced,
-          records: Array.isArray(batch.records) ? batch.records.length : 0,
-        })
-      }
+      if (typeof batch?.produced !== 'number') continue
+      if (alreadyRecorded.has('*') || alreadyRecorded.has(batch.id)) continue
+      appendJsonl(paths.ledger, {
+        ts: nowIso(),
+        scope: plan.scope,
+        event: 'batch:pruned',
+        id: batch.id ?? null,
+        produced: batch.produced,
+        records: Array.isArray(batch.records) ? batch.records.length : 0,
+      })
+      alreadyRecorded.add(batch.id)
     } catch {
       /* a batch that cannot be read leaves no verdict behind */
     }

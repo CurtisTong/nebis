@@ -4306,6 +4306,62 @@ check('a batch that closed without a proposal is reported, not forgotten', () =>
   }
 })
 
+check('a batch gets one verdict, however many times gc runs', () => {
+  const dir = path.join(sandbox, 'verdictonce')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  for (let i = 0; i < 5; i += 1) {
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session: `v${i}`,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+      }),
+    })
+  }
+  run(['reflect', '--done'], { cwd: dir })
+
+  const bdir = path.join(dir, '.nebis', 'batches')
+  const past = new Date(Date.now() - 400 * 86400000)
+  for (const name of fs.readdirSync(bdir)) fs.utimesSync(path.join(bdir, name), past, past)
+
+  // A deletion that fails leaves the file in place, so a naive implementation
+  // writes a fresh verdict on every run and one batch is counted three times.
+  const writable = !(process.getuid?.() === 0)
+  if (writable) fs.chmodSync(bdir, 0o555)
+  try {
+    run(['gc', '--write'], { cwd: dir, expectExit: writable ? 1 : 0 })
+    run(['gc', '--write'], { cwd: dir, expectExit: writable ? 1 : 0 })
+  } finally {
+    if (writable) fs.chmodSync(bdir, 0o755)
+  }
+
+  const rows = fs
+    .readFileSync(path.join(dir, '.nebis', 'ledger.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.event === 'batch:pruned')
+  const ids = rows.map((row) => row.id)
+  if (new Set(ids).size !== ids.length) throw new Error(`duplicate verdicts: ${ids.join(', ')}`)
+  if (rows.length !== 1) throw new Error(`expected one verdict, got ${rows.length}`)
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).defects
+  if (report.emptyBatches.length !== 1) throw new Error(`counted ${report.emptyBatches.length} times`)
+
+  // A store that already holds duplicates (written before this rule) is
+  // collapsed by id rather than reported twice.
+  const ledger = path.join(dir, '.nebis', 'ledger.jsonl')
+  const [row] = rows
+  fs.appendFileSync(ledger, JSON.stringify({ ...row, ts: new Date().toISOString() }) + '\n')
+  const deduped = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).defects
+  if (deduped.emptyBatches.length !== 1) {
+    throw new Error(`an existing duplicate was counted twice: ${deduped.emptyBatches.length}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

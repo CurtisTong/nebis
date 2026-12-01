@@ -859,7 +859,19 @@ function cmdDoctor(flags, cwd) {
     } catch {
       /* an unreadable ledger is its own warning elsewhere */
     }
-    return rows.sort((a, b) => String(a.closedAt ?? '').localeCompare(String(b.closedAt ?? '')))
+    // One row per batch: a store written before verdicts were de-duplicated can
+    // hold several for the same id, and a live file plus its ledger row are the
+    // same batch seen twice.
+    const byId = new Map()
+    for (const row of rows) {
+      const key = row.id ?? `${row.source}:${row.closedAt}`
+      const existing = byId.get(key)
+      // Prefer the live file (it says whether the batch still exists).
+      if (!existing || existing.source === 'ledger') byId.set(key, row)
+    }
+    return [...byId.values()].sort((a, b) =>
+      String(a.closedAt ?? '').localeCompare(String(b.closedAt ?? '')),
+    )
   })()
   const emptyBatches = closedBatches.filter((batch) => batch.produced === 0)
   let emptyStreak = 0
