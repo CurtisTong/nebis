@@ -635,6 +635,20 @@ function cmdAdapters(flags, cwd) {
   )
 }
 
+/**
+ * A proposal id may exist in exactly one bucket. `moveProposal` writes the
+ * destination before unlinking the source, so a crash in between leaves the id
+ * in two buckets; replaying `accept` on that duplicate would apply the change
+ * twice. Both entry points refuse an id that already left `pending`.
+ */
+function settledCopy(scope, id, cwd) {
+  for (const bucket of ['merged', 'rolled_back', 'rejected']) {
+    const found = listProposals(scope, bucket, { cwd }).find((proposal) => proposal?.id === id)
+    if (found) return { bucket, proposal: found }
+  }
+  return null
+}
+
 function cmdProposal(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
@@ -704,6 +718,14 @@ function cmdProposal(flags, args, cwd) {
     const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
     if (!proposal) die(`no pending proposal ${id}`)
     if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
+    const settled = settledCopy(scope, id, cwd)
+    if (settled) {
+      die(
+        `${id} is already ${settled.bucket}; the pending copy is a duplicate (an interrupted move). ` +
+          `Inspect ${id}.json in both directories before deleting either`,
+        4,
+      )
+    }
 
     try {
       assertProposalShape(proposal)
@@ -1007,6 +1029,11 @@ function cmdPropose(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
+  const settled = settledCopy(scope, proposal.id, cwd)
+  if (settled) {
+    die(`${proposal.id} was already ${settled.bucket}; proposal ids are not reusable`, 3)
+  }
+
   const pending = listProposals(scope, 'pending', { cwd }).length
   const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
   const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3

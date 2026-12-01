@@ -552,6 +552,42 @@ check('doctor shows how long an open batch has waited', () => {
   if (!text.includes('open 3d')) throw new Error('doctor text does not show the batch age')
 })
 
+check('a duplicate pending copy cannot apply a proposal twice', () => {
+  const dir = path.join(sandbox, 'dupid')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'dup.json')
+  const proposal = {
+    id: 'p-20261201-996',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: 'Duplicate guard claim.',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  }
+  fs.writeFileSync(file, JSON.stringify(proposal))
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-996'], { cwd: dir })
+
+  // Simulate a crash between writing the destination and unlinking the source.
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-996.json')
+  fs.copyFileSync(merged, path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-996.json'))
+
+  run(['proposal', 'accept', 'p-20261201-996'], { cwd: dir, expectExit: 4 })
+  const memory = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.claim === 'Duplicate guard claim.')
+  if (memory.length !== 1) throw new Error(`memory entries=${memory.length}, expected 1`)
+
+  // An id that already settled cannot be reused for a new proposal either.
+  fs.writeFileSync(file, JSON.stringify({ ...proposal, claim: 'Reused id claim.' }))
+  run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

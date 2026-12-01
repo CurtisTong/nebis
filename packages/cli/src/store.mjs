@@ -575,6 +575,13 @@ export function listProposals(scope, bucket = 'pending', opts = {}) {
     .filter(Boolean)
 }
 
+/**
+ * Move a proposal between buckets. The destination is written before the
+ * source is unlinked, so a crash can leave the id in both buckets; that is
+ * recoverable (the duplicate is visible) whereas unlinking first would lose
+ * the proposal. `propose` and `proposal accept` refuse an id that already sits
+ * in a settled bucket, which is what stops the duplicate from applying twice.
+ */
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   assertProposalId(id)
   const paths = layout(scope, opts)
