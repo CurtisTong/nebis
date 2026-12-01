@@ -294,8 +294,21 @@ export function listSkills(scope, opts = {}) {
   if (!exists(dir)) return []
   return fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && exists(path.join(dir, d.name, 'SKILL.md')))
-    .map((d) => d.name)
+    // A symlinked skill directory is followed here for the same reason
+    // `readSkill` follows it: the kernel writes real directories, but sharing
+    // one skill between stores by symlink is a reasonable thing for a user to
+    // do, and `skills` listing nothing while `versions` worked was incoherent.
+    .filter((entry) => {
+      if (entry.isDirectory()) return true
+      if (!entry.isSymbolicLink()) return false
+      try {
+        return fs.statSync(path.join(dir, entry.name)).isDirectory()
+      } catch {
+        return false
+      }
+    })
+    .filter((entry) => exists(path.join(dir, entry.name, 'SKILL.md')))
+    .map((entry) => entry.name)
     .sort()
 }
 
@@ -377,6 +390,10 @@ export function skillVersions(scope, name, opts = {}) {
   return fs
     .readdirSync(dir)
     .filter((f) => f.endsWith('.md'))
+    // `versions --restore` validates a 12-hex hash, so a file with any other
+    // name is listed but can never be used. Showing it invites a command that
+    // is guaranteed to fail.
+    .filter((f) => /^[a-f0-9]{12}\.md$/.test(f))
     .map((f) => ({ hash: f.replace(/\.md$/, ''), file: path.join(dir, f) }))
     .sort()
 }

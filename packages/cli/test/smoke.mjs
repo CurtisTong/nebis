@@ -1330,6 +1330,41 @@ check('a junk timestamp is not rendered into the generated skill', () => {
   if (!text.includes('(2026-12-01) good ts claim')) throw new Error('a real date was dropped')
 })
 
+check('a symlinked skill directory is listed and exported', () => {
+  const dir = path.join(sandbox, 'symskill')
+  const outside = path.join(sandbox, 'symskill-outside')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(outside)
+  fs.mkdirSync(path.join(outside, 'linked'), { recursive: true })
+  fs.writeFileSync(path.join(outside, 'linked', 'SKILL.md'), '---\nname: linked\ndescription: shared\n---\nbody\n')
+  run(['init', '--json'], { cwd: dir })
+  fs.symlinkSync(path.join(outside, 'linked'), path.join(dir, '.nebis', 'skills', 'linked'), 'dir')
+
+  const skills = run(['skills'], { cwd: dir }).stdout
+  if (!skills.includes('linked')) throw new Error(`symlinked skill is invisible to skills:\n${skills}`)
+  const plan = JSON.parse(run(['export', '--json'], { cwd: dir }).stdout)
+  if (!plan.plans.some((entry) => entry.skill === 'linked' && entry.action === 'create')) {
+    throw new Error('symlinked skill was not exported')
+  }
+})
+
+check('versions lists only hashes it can restore', () => {
+  const dir = path.join(sandbox, 'versionnames')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  for (const name of ['aaaaaaaaaaaa.md', 'nothex.md', 'aaaaaaaaaaaa.txt', 'ABCDEF123456.md']) {
+    fs.writeFileSync(path.join(vdir, name), 'body')
+  }
+  const list = JSON.parse(run(['versions', 'demo', '--json'], { cwd: dir }).stdout)
+  const hashes = list.map((entry) => entry.hash)
+  if (!hashes.includes('aaaaaaaaaaaa')) throw new Error('a valid version is missing')
+  if (hashes.includes('nothex')) throw new Error('a hash that --restore always rejects was listed')
+  if (hashes.includes('ABCDEF123456')) throw new Error('an uppercase hash cannot be restored but was listed')
+  if (hashes.length !== 1) throw new Error(`unexpected versions: ${hashes.join(',')}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

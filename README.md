@@ -277,6 +277,8 @@ model. A claim already present in user scope is skipped.
 
 - `record`, `reflect`, `propose`, `promote --write`, `export --write`, `versions --restore` and `proposal accept/reject/rollback` take a per-store lock, so concurrent sessions cannot lose counter increments, exceed the pending ceiling, or apply the same proposal twice. `audit --rollback` reports a failed item and continues with the rest.
 - JSON and `SKILL.md` writes are staged in a temp file and renamed; a crash leaves either the old or the new file, not a truncated one.
+- A symlinked skill directory inside `.nebis/skills` is listed and exported like a real one, which is what `readSkill` already assumed.
+- `versions` lists only 12-hex hashes, because those are the only ones `--restore` accepts; a stray `nothex.md` used to appear as a version that could never be restored.
 - A skill inherited from a broader scope is addressed explicitly by `versions` too: it names the scope that holds the skill and the flag that would find it.
 - A skill inherited from a broader scope is addressed explicitly: `amend` on a user-scope skill from a project tells you to re-run with `--scope user`, and an `add` that would shadow one is escalated as `shadows-<scope>-skill` instead of silently overriding it.
 - `confidence` is exactly `low`, `medium` or `high`. An unknown word used to rank as `undefined`, so `confidence: "very-high"` skipped the `MIN_CONFIDENCE` escalation; `classify` now also treats an unknown word as the floor, so a hand-written proposal cannot skip it either.
