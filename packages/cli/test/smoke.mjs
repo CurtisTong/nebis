@@ -2392,6 +2392,60 @@ check('one unreadable proposal does not hide the others or block pruning safety'
   if (after.counts.versions !== 1) throw new Error('pruning did not resume after the file was removed')
 })
 
+check('a broken config file is reported, not silently replaced by defaults', () => {
+  const dir = path.join(sandbox, 'brokenconfig')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const configFile = path.join(dir, '.nebis', 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify({ N_TASKS: 2 }))
+  const tuned = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (tuned.config.N_TASKS !== 2) throw new Error(`config not applied: ${tuned.config.N_TASKS}`)
+  if (tuned.configErrors.length !== 0) throw new Error('a good config reported an error')
+
+  fs.writeFileSync(configFile, '{broken')
+  const broken = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  // Falling back to defaults is right; doing it silently is not.
+  if (broken.config.N_TASKS !== 5) throw new Error(`defaults not used: ${broken.config.N_TASKS}`)
+  if (!String(broken.configErrors?.[0]?.file).endsWith('.nebis/config.json')) {
+    throw new Error(`status did not name the broken config: ${JSON.stringify(broken.configErrors)}`)
+  }
+  const text = run(['status'], { cwd: dir }).stdout
+  if (!text.includes('do not parse')) throw new Error('status text hides the broken config')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!report.defects.unparsableConfig?.length) throw new Error('doctor does not flag the broken config')
+})
+
+check('a broken replay task file does not hide the readable ones', () => {
+  const dir = path.join(sandbox, 'brokentask')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
+  fs.writeFileSync(
+    path.join(tasks, 'rt-good.json'),
+    JSON.stringify({
+      id: 'rt-good',
+      target: 'ok',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  fs.writeFileSync(path.join(tasks, 'rt-bad.json'), '{broken')
+
+  const list = JSON.parse(run(['replay', '--json'], { cwd: dir }).stdout)
+  if (list.tasks.length !== 1) throw new Error(`readable task hidden: ${list.tasks.length}`)
+  if (!String(list.unreadable?.[0]?.file).endsWith('rt-bad.json')) {
+    throw new Error(`the torn task is not named: ${JSON.stringify(list.unreadable)}`)
+  }
+  const text = run(['replay'], { cwd: dir }).stdout
+  if (!text.includes('could not be read')) throw new Error('the text view hides the torn task')
+
+  // A run of the readable task still works.
+  run(['replay', 'run', 'rt-good', '--json'], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

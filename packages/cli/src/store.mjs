@@ -507,12 +507,18 @@ export function readReplayTask(scope, id, opts = {}) {
 export function listReplayTasks(scope, opts = {}) {
   const dir = layout(scope, opts).replayTasks
   if (!exists(dir)) return []
-  return fs
-    .readdirSync(dir)
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => readJson(path.join(dir, file)))
-    .filter(Boolean)
-    .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+  const tasks = []
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+    const full = path.join(dir, file)
+    try {
+      const parsed = readJson(full)
+      if (parsed) tasks.push(parsed)
+    } catch (err) {
+      // Same rule as proposals: one torn task file must not hide the others.
+      if (typeof opts.onError === 'function') opts.onError({ file: full, message: err.message })
+    }
+  }
+  return tasks.sort((a, b) => String(a.id).localeCompare(String(b.id)))
 }
 
 export function readReplayRun(scope, id, opts = {}) {
@@ -538,12 +544,17 @@ export function writeReplayRun(scope, run, opts = {}) {
 export function listReplayRuns(scope, opts = {}) {
   const dir = layout(scope, opts).replayRuns
   if (!exists(dir)) return []
-  return fs
-    .readdirSync(dir)
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => readJson(path.join(dir, file)))
-    .filter(Boolean)
-    .sort((a, b) => String(a.finished ?? a.id).localeCompare(String(b.finished ?? b.id)))
+  const runs = []
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+    const full = path.join(dir, file)
+    try {
+      const parsed = readJson(full)
+      if (parsed) runs.push(parsed)
+    } catch (err) {
+      if (typeof opts.onError === 'function') opts.onError({ file: full, message: err.message })
+    }
+  }
+  return runs.sort((a, b) => String(a.finished ?? a.id).localeCompare(String(b.finished ?? b.id)))
 }
 
 /* ------------------------------------------------------------ proposals */

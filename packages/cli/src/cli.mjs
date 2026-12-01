@@ -160,6 +160,20 @@ function loadConfig(cwd) {
   return config
 }
 
+/**
+ * Config files that exist but do not parse.
+ *
+ * `resolveConfig` skipped them so a typo cannot take down the whole CLI — but
+ * skipping silently meant every threshold quietly fell back to its default and
+ * nothing said so. A broken config is a state the operator has to know about.
+ */
+function configErrors(cwd) {
+  const { __sources } = resolveConfig({ cwd })
+  return (__sources ?? [])
+    .filter((source) => source.error)
+    .map((source) => ({ scope: source.scope, file: source.file, error: source.error }))
+}
+
 function out(value, asJson, raw) {
   if (asJson) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
   else process.stdout.write((raw ?? JSON.stringify(value, null, 2)) + '\n')
@@ -406,6 +420,7 @@ function cmdStatus(flags, cwd) {
     reflectionDue: Boolean(batch),
     batch: summarizeBatch(batch),
     config,
+    configErrors: configErrors(cwd),
   }
   out(
     payload,
@@ -421,6 +436,13 @@ function cmdStatus(flags, cwd) {
       batch
         ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
         : 'reflection: none due',
+      ...(payload.configErrors.length > 0
+        ? [
+            '',
+            'WARNING — config file(s) that do not parse, using defaults instead:',
+            ...payload.configErrors.map((item) => `  ${item.file}`),
+          ]
+        : []),
     ].join('\n'),
   )
 }
@@ -531,6 +553,7 @@ function cmdDoctor(flags, cwd) {
   const batch = readBatch(activeScope, { cwd })
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
+  const brokenConfig = configErrors(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
       cwd,
@@ -590,6 +613,13 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(brokenConfig.length > 0
+      ? [
+          'WARNING — config file(s) that do not parse; every threshold is at its default:',
+          ...brokenConfig.map((item) => `  ${item.file}`),
+          '',
+        ]
+      : []),
     ...(unreadableProposals.length > 0
       ? [
           'WARNING — proposal files that could not be read:',
@@ -637,6 +667,7 @@ function cmdDoctor(flags, cwd) {
         pendingInOtherScopes: pendingElsewhere,
         pendingMissingReplay: danglingReplay,
         unreadableProposals,
+        unparsableConfig: brokenConfig,
         reflectionDue: Boolean(batch),
       },
     },
@@ -1830,10 +1861,12 @@ function cmdReplay(flags, args, cwd) {
   const action = args[0] ?? 'list'
 
   if (action === 'list') {
-    const tasks = listReplayTasks(scope, { cwd })
-    const runs = listReplayRuns(scope, { cwd })
+    const broken = []
+    const onError = (err) => broken.push(err)
+    const tasks = listReplayTasks(scope, { cwd, onError })
+    const runs = listReplayRuns(scope, { cwd, onError })
     out(
-      { tasks, runs },
+      { tasks, runs, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
       flags.json,
       [
         `replay tasks (${tasks.length})`,
@@ -1844,6 +1877,9 @@ function cmdReplay(flags, args, cwd) {
           (run) =>
             `  ${run.id}  ${run.task}  ${run.verdict}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
         ),
+        ...(broken.length > 0
+          ? ['', `WARNING — ${broken.length} replay file(s) could not be read:`, ...broken.map((err) => `  ${err.file}`)]
+          : []),
       ].join('\n'),
     )
     return
