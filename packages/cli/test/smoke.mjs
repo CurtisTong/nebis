@@ -2821,6 +2821,51 @@ check('restoring an unusable version is refused, and versions keep their bytes',
   if (!smallBinary) throw new Error('the binary body was not versioned byte-for-byte')
 })
 
+check('the description budget measures real descriptions and fires', () => {
+  const dir = path.join(sandbox, 'descbudget')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const write = (name, description) => {
+    const skillDir = path.join(dir, '.nebis', 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nbody\n`)
+  }
+
+  write('small', 'a short description')
+  const first = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).budget
+  if (first.descChars !== 'a short description'.length) {
+    throw new Error(`descChars=${first.descChars}, expected the description length`)
+  }
+  if (first.descOver) throw new Error('one small description is over budget')
+
+  // 1% of a 200k context is 2000 tokens = 8000 characters at 4 chars/token.
+  for (let i = 0; i < 4; i += 1) write(`big${i}`, 'E'.repeat(3000))
+  const over = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).budget
+  if (!over.descOver) throw new Error(`descPct=${over.descPct} did not exceed the budget`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/OVER/.test(text)) throw new Error('the text view does not show the budget is over')
+
+  // And it reaches the risk classifier, not just the report.
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-411',
+      scope: 'skill',
+      action: 'add',
+      target: 'budgetprobe',
+      confidence: 'high',
+      claim: 'budget probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: budgetprobe\ndescription: x\n---\nb\n' },
+    }),
+  )
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (!proposed.escalate.some((reason) => reason.startsWith('description-budget-exceeded'))) {
+    throw new Error(`the budget did not escalate: ${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
@@ -3961,6 +4006,8 @@ check('doctor reports adapters with tiers', () => {
   if (rows.length !== 6) throw new Error(`expected 6 adapters, got ${rows.length}`)
   if (typeof report.budget?.descPct !== 'number') throw new Error('description budget missing')
   if (report.budget.contextTokens !== 200000) throw new Error(`contextTokens=${report.budget.contextTokens}`)
+  // A budget that always measures zero is worse than none: it looks measured.
+  if (!(report.budget.descChars >= 0)) throw new Error('descChars is not a number')
   if (typeof report.budget.memoryRatio !== 'number') throw new Error('memory budget missing')
   const tiers = new Set(rows.map((r) => r.tier))
   if (!tiers.has('T1')) throw new Error('expected at least one T1 adapter')

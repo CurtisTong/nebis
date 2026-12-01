@@ -187,7 +187,7 @@ These keys are enforced:
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
 | `MAX_SKILLS` | exceeding it makes a skill add high risk |
 | `CONTEXT_TOKENS` | nominal context for budget percentages (default 200000) |
-| `SKILL_DESC_BUDGET_PCT` | description budget; exceeding it escalates to high |
+| `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` warns when exceeded |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7) |
 | `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule` (no daemon) |
@@ -333,6 +333,7 @@ re-promotes deliberately.
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
 - A replay command that never ran is not scored. A command exceeding the 8 MiB capture limit is killed with `ENOBUFS` and leaves a partial stdout, which used to be parsed as a measurement — a truncated `yes 12345` scored 12345 with `sigma: 0`. Runs carry `runError` and the run records `command-did-not-run(...)`.
+- The description budget actually measures. `skillDescriptionUsage` treated `readSkill`'s `{name, file, text, hash}` as a string, so every description counted as zero and `SKILL_DESC_BUDGET_PCT` could never fire — a gate that read as measured while measuring nothing.
 - `versions --restore` and `proposal rollback` refuse a body that is over 256 KiB or not valid UTF-8, for the same reason `export` does: restoring it would put an unusable skill back in the agent's path. The check reads raw bytes first — a lossy UTF-8 decode would turn invalid input into U+FFFD and pass.
 - The previous skill body is versioned byte-for-byte, and its hash is computed over those bytes, so `versions/<name>/<hash>.md` is always a faithful copy.
 - A closed pipe is not a crash: `nebis proposal show | head` exits quietly instead of dying on EPIPE with a stack trace.

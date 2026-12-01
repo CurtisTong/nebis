@@ -511,7 +511,9 @@ function skillDescriptionUsage(scope, cwd, config) {
   let chars = 0
   for (const current of ['project', 'user', 'builtin']) {
     for (const name of listSkills(current, { cwd })) {
-      const text = readSkill(current, name, { cwd }) ?? ''
+      // `readSkill` returns {name, file, text, hash}; treating it as a string
+      // made every description measure as zero, so the budget never fired.
+      const text = readSkill(current, name, { cwd })?.text ?? ''
       const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
       const match = /^description:\s*(.*)$/m.exec(front?.[1] ?? '')
       chars += (match?.[1] ?? '').trim().length
