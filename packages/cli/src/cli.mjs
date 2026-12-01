@@ -484,6 +484,16 @@ async function cmdHook(flags, cwd) {
     if (flags.json) out({ queued: false, reason }, true)
   }
 
+  try {
+    return await hookInner(flags, cwd, skip)
+  } catch (err) {
+    // Nothing may escape: an unexpected throw would leave a non-zero status and
+    // the host would treat this as a blocked turn.
+    return skip('hook-failed', err?.code ?? err?.message)
+  }
+}
+
+async function hookInner(flags, cwd, skip) {
   if (!flags.tool) return skip('missing-tool')
   const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
   if (!adapter) return skip('unknown-tool', flags.tool)

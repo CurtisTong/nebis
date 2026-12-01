@@ -3477,6 +3477,40 @@ check('a hook with an unusable scope is skipped, not a refusal', () => {
   if (!/refusing project scope/.test(refused.stderr)) throw new Error(`record did not explain: ${refused.stderr}`)
 })
 
+check('no payload shape can make a hook exit non-zero', () => {
+  const dir = path.join(sandbox, 'hookfuzz')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // Each of these used to be able to reach `die()` through a different path.
+  // The guard is now an outer try/catch: whatever throws, the hook reports and
+  // returns 0, because a non-zero Stop hook can block the host's turn.
+  const payloads = [
+    '[]',
+    'null',
+    '"a string"',
+    '123',
+    '{}',
+    '{"cwd":123}',
+    '{"cwd":[]}',
+    '{"hook_event_name":{"a":1}}',
+    '{"transcript_path":123}',
+    JSON.stringify({ cwd: '/tmp/a\u0000b' }),
+    JSON.stringify({ cwd: '/' + 'x'.repeat(4000) }),
+    'not json at all',
+  ]
+  for (const payload of payloads) {
+    const out = run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: payload })
+    if (out.code !== 0) throw new Error(`${payload.slice(0, 30)} -> exit ${out.code}`)
+    if (out.stderr !== '') throw new Error(`${payload.slice(0, 30)} -> noisy: ${out.stderr}`)
+    const result = JSON.parse(out.stdout)
+    if (typeof result.queued !== 'boolean') throw new Error(`${payload.slice(0, 30)} -> ${out.stdout}`)
+    if (result.queued === false && typeof result.reason !== 'string') {
+      throw new Error(`${payload.slice(0, 30)} -> skipped without a reason`)
+    }
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
