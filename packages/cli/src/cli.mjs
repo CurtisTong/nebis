@@ -1880,10 +1880,11 @@ function cmdAudit(flags, cwd) {
   const usage = readUsage(scope, { cwd, home, onError: (err) => usageProblems.push(err) })
   const now = Date.now()
   const brokenProposals = []
-  const rows = listProposals(scope, 'merged', {
+  const mergedProposals = listProposals(scope, 'merged', {
     cwd,
     onError: (err) => brokenProposals.push(err),
-  }).map((proposal) => {
+  })
+  const rows = mergedProposals.map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
     // -3,768,602 days instead of admitting it could not read the timestamp.
@@ -1925,11 +1926,71 @@ function cmdAudit(flags, cwd) {
       stale: usageProblems.length === 0 && ageDays !== null && ageDays >= windowDays && !used,
     }
   })
+  // Memory claims that no merged proposal accounts for — promoted ones, and
+  // entries written into the store directly. `usage memory <id>` has always been
+  // recorded for them and nothing ever read it, so a rule that reached every
+  // agent on the machine was exempt from the audit that exists to prune unread
+  // rules. They cannot be rolled back (there is no proposal), but they can be
+  // retired, and `retireMemory` keeps its own hash fence.
+  const covered = new Set(mergedProposals.map((proposal) => proposal.memoryId).filter(Boolean))
+  const memoryProblems = []
+  const standalone = readMemory(scope, { cwd, home, onError: (err) => memoryProblems.push(err) })
+    .filter((entry) => entry && entry.status === 'merged' && typeof entry.id === 'string')
+    .filter((entry) => !covered.has(entry.id))
+    .map((entry) => {
+      const merged = Date.parse(entry.ts)
+      const appliedMs = Number.isFinite(merged) ? merged : null
+      const used = usage.some((record) => {
+        if (record.kind !== 'memory' || record.name !== entry.id) return false
+        if (appliedMs === null) return true
+        const when = Date.parse(record.ts)
+        return Number.isFinite(when) && when >= appliedMs
+      })
+      const ageDays = appliedMs === null ? null : (now - appliedMs) / 86400000
+      return {
+        id: entry.id,
+        source: 'memory',
+        scope: 'memory',
+        target: entry.id,
+        claim: typeof entry.claim === 'string' ? entry.claim : '',
+        appliedAt: entry.ts ?? null,
+        ageDays,
+        used,
+        forced: false,
+        overrode: [],
+        ageUnknown: ageDays === null,
+        usageUnknown: usageProblems.length > 0 || memoryProblems.length > 0,
+        stale:
+          usageProblems.length === 0 &&
+          memoryProblems.length === 0 &&
+          ageDays !== null &&
+          ageDays >= windowDays &&
+          !used,
+      }
+    })
+  rows.push(...standalone)
+
   if (flags.rollback) {
     const release = acquireStoreLock(scope, { cwd })
     try {
       for (const row of rows) {
         if (!row.stale) continue
+        if (row.source === 'memory') {
+          const entry = readMemory(scope, { cwd, home }).find((item) => item?.id === row.id)
+          if (!entry) {
+            row.retired = false
+            row.rollbackError = `memory entry disappeared: ${row.id}`
+            continue
+          }
+          const result = retireMemory(
+            scope,
+            { id: `audit:t+7:${row.id}`, memoryId: row.id, baseHash: memoryHash(entry) },
+            { cwd, home },
+          )
+          row.retired = !result?.error
+          if (result?.error) row.rollbackError = result.error
+          continue
+        }
         const result = rollbackMergedProposal(scope, row.id, cwd, 'audit:t+7')
         row.rolledBack = result.ok
         if (!result.ok) row.rollbackError = result.error
@@ -1945,7 +2006,10 @@ function cmdAudit(flags, cwd) {
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
+        // A memory row is identified only by its hash; the claim is what the
+        // reviewer actually needs to decide whether it still earns its place.
+        (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
     ...(usageProblems.length > 0

@@ -3755,6 +3755,57 @@ check('status says the user store spans more than one project', () => {
   if (/projects?,/.test(projectLine ?? '')) throw new Error(`project line got a breakdown: ${projectLine}`)
 })
 
+check('audit covers memory claims that no proposal accounts for', () => {
+  const home = path.join(sandbox, 'auditmemhome')
+  const repo = path.join(sandbox, 'auditmemrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const old = new Date(Date.now() - 40 * 86400000).toISOString()
+  const memory = path.join(home, '.nebis', 'memory.jsonl')
+  fs.writeFileSync(
+    memory,
+    [
+      JSON.stringify({ id: 'n-a', status: 'merged', claim: 'Unread promoted rule.', kind: 'rule', project: repo, ts: old }),
+      JSON.stringify({ id: 'n-b', status: 'merged', claim: 'Read promoted rule.', kind: 'rule', provided: repo, ts: old }),
+    ].join('\n') + '\n',
+  )
+
+  // `usage memory` was already recorded for these; nothing ever read it.
+  run(['usage', 'memory', 'n-b', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'success', signals: [] }),
+  })
+
+  const before = JSON.parse(run(['audit', '--json', '--scope', 'user'], { cwd: repo, env }).stdout)
+  const rows = Object.fromEntries(before.rows.map((row) => [row.id, row]))
+  if (!rows['n-a']) throw new Error('a standalone memory claim is not audited at all')
+  if (rows['n-a'].source !== 'memory') throw new Error(`source=${rows['n-a'].source}`)
+  if (rows['n-a'].used !== false || rows['n-a'].stale !== true) {
+    throw new Error(`unread claim: used=${rows['n-a'].used} stale=${rows['n-a'].stale}`)
+  }
+  if (rows['n-b'].used !== true || rows['n-b'].stale !== false) {
+    throw new Error(`read claim reported stale: used=${rows['n-b'].used} stale=${rows['n-b'].stale}`)
+  }
+
+  const text = run(['audit', '--scope', 'user'], { cwd: repo, env }).stdout
+  if (!/Unread promoted rule/.test(text)) throw new Error(`the claim is not shown: ${text}`)
+
+  // There is no proposal to roll back, so `--rollback` retires instead.
+  run(['audit', '--rollback', '--scope', 'user'], { cwd: repo, env })
+  const after = fs
+    .readFileSync(memory, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  if (after.find((entry) => entry.id === 'n-a')?.status !== 'retired') throw new Error('the stale claim was not retired')
+  if (after.find((entry) => entry.id === 'n-b')?.status !== 'merged') throw new Error('a read claim was retired')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
