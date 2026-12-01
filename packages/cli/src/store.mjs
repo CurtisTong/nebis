@@ -381,6 +381,9 @@ export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts =
   const record = {
     ts: nowIso(),
     scope,
+    // Every other ledger event names itself (`proposal`, `memory:amend`, …);
+    // a skill write was the one row a reader could not identify.
+    event: 'skill:write',
     skill: name,
     reason,
     before: beforeBytes === null ? null : sha256Bytes(beforeBytes).slice(0, 12),

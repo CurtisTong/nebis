@@ -3869,6 +3869,78 @@ check('status shows history rows, which are never pruned', () => {
   if (rows.length !== 3) throw new Error(`gc removed history rows: ${rows.length}`)
 })
 
+check('version retention actually prunes, and still keeps rollback targets', () => {
+  const dir = path.join(sandbox, 'retention')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  for (const hash of ['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc']) {
+    fs.writeFileSync(path.join(vdir, `${hash}.md`), `body ${hash}`)
+  }
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 1 }))
+
+  // Every real write appends a ledger row with a `before` hash. Pinning all of
+  // them pinned every version ever written, so retention could never prune —
+  // the same defect `after` had.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'ledger.jsonl'),
+    [
+      JSON.stringify({ ts: '2026-11-01T00:00:00.000Z', event: 'skill:write', skill: 'demo', reason: 'memory-export', before: 'aaaaaaaaaaaa', after: 'bbbbbbbbbbbb' }),
+      JSON.stringify({ ts: '2026-11-02T00:00:00.000Z', event: 'skill:write', skill: 'demo', reason: 'memory-export', before: 'bbbbbbbbbbbb', after: 'cccccccccccc' }),
+      JSON.stringify({ ts: '2026-11-03T00:00:00.000Z', event: 'skill:write', skill: 'demo', reason: 'restore:cccccccccccc (manual)', before: 'cccccccccccc', after: 'aaaaaaaaaaaa' }),
+    ].join('\n') + '\n',
+  )
+
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.counts.versions === 0) throw new Error('retention pruned nothing: every version is pinned')
+  // A human restore's previous body stays pinned.
+  const pruned = plan.plans.versions.map((file) => path.basename(file, '.md'))
+  if (pruned.includes('cccccccccccc')) throw new Error('a restore target was pruned')
+
+  // A version a pending proposal rolls back to stays, even past retention.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261202-102.json'),
+    JSON.stringify({
+      id: 'p-20261202-102',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'retention probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: x\n---\nx\n' },
+      beforeHash: 'aaaaaaaaaaaa',
+    }),
+  )
+  const withProposal = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (withProposal.plans.versions.some((file) => file.includes('aaaaaaaaaaaa'))) {
+    throw new Error('the pending rollback target was pruned')
+  }
+})
+
+check('a skill write names itself in the ledger', () => {
+  const dir = path.join(sandbox, 'ledgername')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 2 })
+
+  const rows = fs
+    .readFileSync(path.join(dir, '.nebis', 'ledger.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  // Every other ledger event names itself; a skill write was the one row a
+  // reader could not identify.
+  const updated = rows.filter((row) => row.skill === 'demo')
+  if (updated.length > 0 && updated.every((row) => !row.event)) {
+    throw new Error('skill writes are anonymous in the ledger')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

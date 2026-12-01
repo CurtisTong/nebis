@@ -85,8 +85,26 @@ function pinnedVersions(scope, opts, paths, onError) {
     if (typeof onError === 'function') onError({ file: paths.ledger, message: err.message })
     return pinned
   }
+  // Only a `before` that something could still roll back is pinned: a write
+  // driven by a proposal that is still in merged/ or pending/, or a human
+  // restore whose previous body may be wanted back. Pinning *every* `before`
+  // pinned every version ever written — every write records one — so
+  // `VERSION_RETENTION` could never prune anything in a real store, the same
+  // way pinning `after` used to.
+  const reachable = new Set(
+    [...listProposals(scope, 'merged', { ...opts, onError }), ...listProposals(scope, 'pending', { ...opts, onError })]
+      .map((proposal) => proposal?.id)
+      .filter(Boolean),
+  )
   for (const entry of ledger) {
-    if (typeof entry?.before === 'string') pinned.add(entry.before)
+    if (typeof entry?.before !== 'string') continue
+    const reason = typeof entry.reason === 'string' ? entry.reason : ''
+    const fromProposal = /proposal:([^\s]+)/.exec(reason)?.[1]
+    if (fromProposal) {
+      if (reachable.has(fromProposal)) pinned.add(entry.before)
+      continue
+    }
+    if (reason.startsWith('restore:')) pinned.add(entry.before)
   }
   return pinned
 }
