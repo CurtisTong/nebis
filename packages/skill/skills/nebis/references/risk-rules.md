@@ -18,6 +18,8 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 | An `add` whose target already exists | **high** | stored as an amend; human review |
 | An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
 | Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
+| Re-adding a claim that was retired or rolled back | **high** | `revives-<status>-claim`; a human retired it |
+| Adding a claim that is already merged verbatim | **high** | `duplicate-claim`; it would be listed twice |
 | An `add` that shadows a skill from a broader scope | **high** | `shadows-<scope>-skill`; the override is a decision, not an accident |
 | A replay run with fewer samples than the card asked for | **blocked** | `run-weakened`; re-run at full strength, or `--force` |
 | `--force` past a rule | **recorded** | the merged proposal keeps `forced: true` and the `risk:`/`gate:` reasons overridden; a hash fence or rule-tampering still refuses |

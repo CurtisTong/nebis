@@ -1625,6 +1625,82 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
   }
 })
 
+check('reviving a retired claim needs a human, and duplicates are named', () => {
+  const dir = path.join(sandbox, 'revive')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const write = (name, value) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, JSON.stringify(value))
+    return file
+  }
+
+  const first = write('add.json', {
+    id: 'p-20261201-824',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: 'A claim someone will retire.',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  })
+  run(['propose', '--file', first], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-824'], { cwd: dir })
+  const [entry] = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+
+  const retire = write('retire.json', {
+    id: 'p-20261201-825',
+    scope: 'memory',
+    action: 'retire',
+    target: 'memory.jsonl',
+    memoryId: entry.id,
+    confidence: 'high',
+    claim: 'retire it',
+    evidence: [{ session: 's', step: 2, signal: 'S1' }],
+  })
+  run(['propose', '--file', retire], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-825', '--force'], { cwd: dir })
+
+  // The same words coming back must be a decision, not a side effect.
+  const again = write('again.json', {
+    id: 'p-20261201-826',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: '  a claim   someone will retire. ',
+    evidence: [{ session: 's', step: 3, signal: 'S1' }],
+  })
+  const revived = JSON.parse(run(['propose', '--file', again, '--json'], { cwd: dir }).stdout)
+  if (revived.risk !== 'high') throw new Error(`reviving is not escalated: ${revived.risk}`)
+  if (!revived.escalate.includes('revives-retired-claim')) {
+    throw new Error(`escalate=${JSON.stringify(revived.escalate)}`)
+  }
+  if (revived.revives?.[0]?.status !== 'retired') throw new Error('the retired entry is not recorded')
+  run(['proposal', 'accept', 'p-20261201-826'], { cwd: dir, expectExit: 3 })
+  run(['proposal', 'accept', 'p-20261201-826', '--force'], { cwd: dir })
+
+  // Now the same claim exists as merged, so the next add is a duplicate.
+  const dup = write('dup.json', {
+    id: 'p-20261201-827',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: 'A claim someone will retire.',
+    evidence: [{ session: 's', step: 4, signal: 'S1' }],
+  })
+  const duplicated = JSON.parse(run(['propose', '--file', dup, '--json'], { cwd: dir }).stdout)
+  if (!duplicated.escalate.includes('duplicate-claim')) {
+    throw new Error(`a duplicate claim was not named: ${JSON.stringify(duplicated.escalate)}`)
+  }
+  if (duplicated.duplicates.length === 0) throw new Error('duplicate ids are not recorded')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

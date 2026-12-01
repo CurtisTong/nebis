@@ -81,6 +81,16 @@ export function classify(proposal, config = {}, usage = {}) {
   if (proposal.scope === 'skill' && proposal.action === 'add' && proposal.shadows?.scope) {
     escalate.push(`shadows-${proposal.shadows.scope}-skill`)
   }
+  // Bringing back a claim a human retired (or rolled back) needs to be meant,
+  // not the side effect of a reflection pass noticing the same words again.
+  if (proposal.scope === 'memory' && proposal.action === 'add' && proposal.revives?.length > 0) {
+    escalate.push(`revives-${proposal.revives[0].status}-claim`)
+  }
+  // The exact same claim already merged: not dangerous, but the generated skill
+  // would list it twice and nothing would say why.
+  if (proposal.scope === 'memory' && proposal.action === 'add' && proposal.duplicates?.length > 0) {
+    escalate.push('duplicate-claim')
+  }
   // Defense in depth: `propose` already rejects an unknown word, but a proposal
   // read straight from disk must not skip the threshold because its confidence
   // ranked `undefined`. Unknown words are treated as the floor.

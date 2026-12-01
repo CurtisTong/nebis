@@ -212,6 +212,8 @@ the generated memory-skill budget.
 | an amend whose `baseHash` no longer matches | forbidden | rejected; re-propose against the current body |
 | memory amend/retire without `memoryId` or a matching `baseHash` | forbidden | rejected; rollback restores the prior entry |
 | retire anything | high | `--force` after human review |
+| re-adding a claim that was retired or rolled back | high | `revives-<status>-claim`; retirement cannot be undone by the next reflection pass |
+| adding a claim that is already merged verbatim | high | `duplicate-claim`; the generated skill would list it twice |
 | any preset change | high | never applied by the kernel; edit the profile yourself |
 | the risk rules, thresholds or budgets | forbidden | `rule-tampering`; rejected at `propose` |
 | `--force` past a rule | high | allowed, and the merged record keeps `forced: true` plus the exact `risk:`/`gate:` reasons it overrode. It never crosses a hash fence or rule-tampering |

@@ -1146,6 +1146,21 @@ function cmdPropose(flags, args, cwd) {
       proposal.baseHash = memoryHash(target)
     } else if (proposal.action === 'add') {
       proposal.baseHash = null
+      // Retiring a claim is a human decision. Re-adding the same words used to
+      // come back as a plain low-risk add, so retirement could be undone by the
+      // next reflection pass without anyone noticing — the same hole `promote`
+      // had with rolled-back claims.
+      const words = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+      const wanted = words(proposal.claim)
+      const existing = readMemory(scope, { cwd }).filter(
+        (entry) => entry && words(entry.claim) === wanted,
+      )
+      proposal.revives = existing
+        .filter((entry) => entry.status === 'retired' || entry.status === 'rolled_back')
+        .map((entry) => ({ id: entry.id, status: entry.status }))
+      proposal.duplicates = existing
+        .filter((entry) => entry.status === 'merged')
+        .map((entry) => entry.id)
     }
   }
 
