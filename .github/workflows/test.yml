@@ -24,3 +24,75 @@ jobs:
             echo "kernel source must not contain network calls" >&2
             exit 1
           fi
+
+  packaged:
+    # The suite runs from source, where every file is present. This job packs
+    # the tarballs and runs the installed CLI, so a wrong `files` entry or a
+    # path that only exists in the repo fails here instead of at install time.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: pack
+        run: |
+          set -eu
+          for pkg in cli skill opencode dsh; do
+            ( cd "packages/$pkg" && npm pack --json > "pack-$pkg.json" )
+          done
+      - name: install into a scratch project
+        run: |
+          set -eu
+          mkdir -p /tmp/nebis-pack/bin
+          cd /tmp/nebis-pack
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund \
+            "$GITHUB_WORKSPACE"/packages/cli/*.tgz \
+            "$GITHUB_WORKSPACE"/packages/opencode/*.tgz
+          printf '#!/bin/sh\nexec node %s/node_modules/@nebis/cli/bin/nebis.mjs "$@"\n' \
+            /tmp/nebis-pack > /tmp/nebis-pack/bin/nebis
+          chmod +x /tmp/nebis-pack/bin/nebis
+      - name: run the installed CLI
+        run: |
+          set -eu
+          export PATH="/tmp/nebis-pack/bin:$PATH"
+          mkdir -p /tmp/nebis-pack/proj
+          cd /tmp/nebis-pack/proj
+          nebis --help >/dev/null
+          nebis init --json >/dev/null
+          printf '%s\n' '{"tool":"claude-code","session":"ci","outcome":"failed","signals":[{"type":"S1","name":"tool_exit_nonzero","count":1}]}' \
+            | nebis record --json > /dev/null
+          nebis status --json | node -e '
+            let raw = ""
+            process.stdin.on("data", (chunk) => (raw += chunk))
+            process.stdin.on("end", () => {
+              const status = JSON.parse(raw)
+              if (status.config?.N_TASKS !== 5) {
+                console.error("builtin/defaults.json did not ship"); process.exit(1)
+              }
+              if (status.counter?.n !== 1) {
+                console.error("record did not reach the store"); process.exit(1)
+              }
+            })
+          '
+          nebis doctor --json > /dev/null
+          nebis gc --json > /dev/null
+          nebis audit --json > /dev/null
+          nebis schedule --json > /dev/null
+      - name: the plugin source ships as a sibling package
+        run: |
+          set -eu
+          export PATH="/tmp/nebis-pack/bin:$PATH"
+          cd /tmp/nebis-pack/proj
+          nebis adapters --apply --write --scope project --tool opencode --json > plan.json
+          node -e '
+            const fs = require("fs")
+            const plan = JSON.parse(fs.readFileSync("plan.json", "utf8")).plans[0]
+            if (plan.action !== "create") {
+              console.error("plugin install failed: " + JSON.stringify(plan)); process.exit(1)
+            }
+            if (!fs.existsSync(".opencode/plugin/nebis.js")) {
+              console.error("plugin file missing"); process.exit(1)
+            }
+          '

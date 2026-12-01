@@ -306,8 +306,12 @@ and the open `batch.json` are never deleted by gc.
 ## Development
 
 `npm test` runs the kernel smoke suite plus adapter summariser and event-forwarding tests. CI
-(`.github/workflows/test.yml`) runs both on Node 20 and 22 and asserts that the
-kernel source contains no `fetch`/`http` call. The skill is mirrored at
+(`.github/workflows/test.yml`) runs both on Node 20 and 22, asserts that the
+kernel source contains no `fetch`/`http` call, then packs the real tarballs,
+installs them into a scratch project and runs the installed CLI (`init`,
+`record`, `status`, `doctor`, `gc`, `audit`, `schedule`) plus the opencode plugin
+install. A wrong `files` entry or a path that only exists in the repo fails
+there instead of at install time. The skill is mirrored at
 `skills/nebis` so `npx skills add CurtisTong/nebis` finds it at the repo root.
 
 ## License
