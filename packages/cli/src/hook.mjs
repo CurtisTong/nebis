@@ -130,6 +130,25 @@ function textBlocks(entry) {
   return texts
 }
 
+const USER_ROLES = new Set(['user'])
+
+/**
+ * A transcript that holds only the assistant's final message — which is all
+ * ZCode's `transcript_path` ever contains — says nothing about whether the turn
+ * went well. Counting it as `success` is the same overclaim as trusting a
+ * truncated read.
+ */
+function hasSessionEvidence(entries) {
+  let found = false
+  for (const entry of entries) {
+    walkGeneric(entry, (node) => {
+      if (found) return
+      if (USER_ROLES.has(node.role) || TOOL_OUTPUT_TYPES.has(node.type)) found = true
+    })
+  }
+  return found
+}
+
 const TOOL_OUTPUT_TYPES = new Set([
   'custom_tool_call_output',
   'function_call_output',
@@ -340,9 +359,10 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
       acc.errors = 1
       acc.errorRefs.push('payload:error')
     }
+    const evidenced = entries.length > 0 && hasSessionEvidence(entries)
     return {
       ...base,
-      outcome: acc.errors > 0 ? 'partial' : read?.truncated ? 'unknown' : entries.length > 0 ? 'success' : 'unknown',
+      outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
       signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
       artifacts: { files_written: acc.writes },
       tokens: acc.tokens,

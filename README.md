@@ -284,6 +284,7 @@ model. A claim already present in user scope is skipped.
 - `project` is derived from `cwd` by the kernel. A payload or proposal that names a different repository is ignored, so `memory.jsonl` cannot claim a claim came from somewhere it never ran.
 - `hook --tool` and `record --tool` accept only a known adapter id; a typo exits 2 instead of filing a record no adapter or `doctor` row can be matched to.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
+- A transcript with no user turn and no tool output is also `unknown`. ZCode's `transcript_path` holds nothing but the assistant's final message, so a ZCode session counts toward `N_TASKS` but can never raise S1/S2 — the hook has no failure data to read.
 - A corrupt `counter.json` / `batch.json` / proposal is reported as an error. It is never silently treated as an empty store.
 - Hook entries are identified by command shape, including `--command 'node /abs/nebis.mjs record'`; re-applying is idempotent and uninstall removes it.
 - Wiring writes the resolved absolute command path (quoted when it contains spaces), and `resolveOnPath` honors `PATHEXT` on Windows.

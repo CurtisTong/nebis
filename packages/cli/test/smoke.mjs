@@ -2717,6 +2717,32 @@ check('a real ZCode Stop payload records through the hook translator', () => {
   const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
   if (record.tool !== 'zcode') throw new Error(`tool=${record.tool}`)
   if (record.session !== 'sess-zcode') throw new Error(`session=${record.session}`)
+  // ZCode's transcript carries only the assistant's last message. There is no
+  // user turn and no tool result in it, so the record cannot claim the turn was
+  // clean: it counts toward N_TASKS and nothing else.
+  if (record.outcome !== 'unknown') throw new Error(`outcome=${record.outcome}, expected unknown for a bare transcript`)
+  if (record.signals.length !== 0) throw new Error(`signals=${JSON.stringify(record.signals)}`)
+})
+
+check('a transcript with a user turn is still allowed to be success', () => {
+  const dir = path.join(sandbox, 'evidencelab')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const transcript = path.join(dir, 't.jsonl')
+  fs.writeFileSync(
+    transcript,
+    [
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'do it' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] } }),
+    ].join('\n') + '\n',
+  )
+  run(['hook', '--tool', 'codex', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'cx', cwd: dir, transcript_path: transcript }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
   if (record.outcome !== 'success') throw new Error(`outcome=${record.outcome}`)
 })
 

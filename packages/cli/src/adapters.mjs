@@ -96,6 +96,7 @@ export const BUILTIN_ADAPTERS = [
     notes: [
       'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
       'user config verified on ZCode 0.18.0; workspace hooks require review in Settings',
+      'transcript_path holds only the last assistant message: no tool results, so no S1/S2',
     ],
   },
 ]
