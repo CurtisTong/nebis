@@ -54,8 +54,14 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     throw new RecordError(`invalid outcome: ${outcome}`)
   }
 
+  // A timestamp from the payload is only usable if it is plausible. A future
+  // one is not: the reflection window is `ts >= since`, so a record stamped in
+  // 2099 re-enters every later batch and inflates its size forever. A small
+  // tolerance covers ordinary clock skew between host and kernel.
+  const FUTURE_TOLERANCE_MS = 60_000
+  const parsed = typeof raw.ts === 'string' ? Date.parse(raw.ts) : NaN
   const ts =
-    typeof raw.ts === 'string' && !Number.isNaN(Date.parse(raw.ts)) ? raw.ts : nowIso()
+    Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   return {

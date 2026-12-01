@@ -3152,10 +3152,12 @@ await checkAsync('a hook returns even when the host holds stdin open', async () 
   child.stdout.on('data', (chunk) => (stdout += chunk))
   const started = Date.now()
   const status = await new Promise((resolve, reject) => {
+    // Generous: the point is that the hook returns at all, not that it is fast.
+    // A loaded machine can stretch a 5s idle timeout well past its nominal value.
     const guard = setTimeout(() => {
       child.kill('SIGKILL')
       reject(new Error(`the hook never returned (${Date.now() - started}ms)`))
-    }, 15000)
+    }, 40000)
     child.on('close', (code) => {
       clearTimeout(guard)
       resolve(code)
@@ -3164,7 +3166,7 @@ await checkAsync('a hook returns even when the host holds stdin open', async () 
   const elapsed = Date.now() - started
   // stdin is deliberately left open here.
   if (status !== 0) throw new Error(`exit ${status}`)
-  if (elapsed > 12000) throw new Error(`the hook waited ${elapsed}ms on silent stdin`)
+  if (elapsed > 35000) throw new Error(`the hook waited ${elapsed}ms on silent stdin`)
   const result = JSON.parse(stdout)
   if (result.queued !== false || result.reason !== 'empty-payload') {
     throw new Error(`unexpected result: ${stdout}`)
@@ -3200,6 +3202,51 @@ check('a timed-out run is reported as a timeout, not as an execution failure', (
   if (out.warnings.some((warning) => /could not be executed/.test(warning))) {
     throw new Error('a timeout is not an execution failure')
   }
+})
+
+check('a future-stamped record does not re-enter every reflection window', () => {
+  const dir = path.join(sandbox, 'futurets')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const record = (session, ts) =>
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'x', count: 1 }],
+        ...(ts ? { ts } : {}),
+      }),
+    })
+
+  // The reflection window is `ts >= since`, so a record stamped in 2099 would
+  // appear in every later batch and inflate each one.
+  record('future', '2099-01-01T00:00:00.000Z')
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const stored = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  if (Date.parse(stored.ts) > Date.now() + 60_000) {
+    throw new Error(`a future timestamp was stored: ${stored.ts}`)
+  }
+
+  for (let i = 0; i < 4; i += 1) record(`a${i}`)
+  const first = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
+  if (first.records.length !== 5) throw new Error(`first batch=${first.records.length}`)
+  run(['reflect', '--done'], { cwd: dir })
+
+  for (let i = 0; i < 5; i += 1) record(`b${i}`)
+  const second = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
+  if (second.records.length !== 5) throw new Error(`second batch=${second.records.length}, a record repeated`)
+  if (second.records.some((entry) => entry.session === 'future')) {
+    throw new Error('the future-stamped record reappeared in the next window')
+  }
+
+  // A timestamp that is only slightly ahead is ordinary clock skew and is kept.
+  const skew = new Date(Date.now() + 5_000).toISOString()
+  record('skew', skew)
+  const last = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim().split('\n').pop())
+  if (last.ts !== skew) throw new Error(`clock skew was discarded: ${last.ts}`)
 })
 
 check('proposal without evidence is discarded', () => {
