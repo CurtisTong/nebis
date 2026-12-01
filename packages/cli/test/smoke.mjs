@@ -588,6 +588,55 @@ check('a duplicate pending copy cannot apply a proposal twice', () => {
   run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
 })
 
+check('a proposal cannot silently shadow or mis-address an inherited skill', () => {
+  const home = path.join(sandbox, 'scopehome')
+  const repo = path.join(sandbox, 'scoperepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+  const userSkill = path.join(home, '.nebis', 'skills', 'shared', 'SKILL.md')
+  fs.mkdirSync(path.dirname(userSkill), { recursive: true })
+  fs.writeFileSync(userSkill, '---\nname: shared\ndescription: user level\n---\nuser body\n')
+
+  const amendFile = path.join(repo, 'amend-shared.json')
+  fs.writeFileSync(
+    amendFile,
+    JSON.stringify({
+      id: 'p-20261201-972',
+      scope: 'skill',
+      action: 'amend',
+      target: 'shared',
+      confidence: 'high',
+      claim: 'amend inherited',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  const amend = run(['propose', '--file', amendFile], { cwd: repo, env, expectExit: 3 })
+  if (!/user-scope skill/.test(amend.stderr)) throw new Error(`unhelpful amend error: ${amend.stderr}`)
+
+  const addFile = path.join(repo, 'add-shared.json')
+  fs.writeFileSync(
+    addFile,
+    JSON.stringify({
+      id: 'p-20261201-973',
+      scope: 'skill',
+      action: 'add',
+      target: 'shared',
+      confidence: 'high',
+      claim: 'shadow the user skill',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: shared\ndescription: project\n---\nproject body\n' },
+    }),
+  )
+  const add = JSON.parse(run(['propose', '--file', addFile, '--json'], { cwd: repo, env }).stdout)
+  if (!add.escalate.includes('shadows-user-skill')) {
+    throw new Error(`shadowing was not escalated: ${JSON.stringify(add.escalate)}`)
+  }
+  if (add.shadows?.scope !== 'user') throw new Error('shadow source scope not recorded')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

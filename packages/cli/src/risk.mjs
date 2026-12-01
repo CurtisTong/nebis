@@ -75,6 +75,12 @@ export function classify(proposal, config = {}, usage = {}) {
 
   const escalate = []
   if (hasRuleBypassText(proposal)) escalate.push('semantic-rule-bypass')
+  // An add that overrides a skill from a broader scope is invisible at runtime:
+  // the agent keeps reading the project copy even after the user-scope skill is
+  // improved. Make a human look at it.
+  if (proposal.scope === 'skill' && proposal.action === 'add' && proposal.shadows?.scope) {
+    escalate.push(`shadows-${proposal.shadows.scope}-skill`)
+  }
   const confidenceRank = { low: 0, medium: 1, high: 2 }
   if (confidenceRank[proposal.confidence ?? 'low'] < confidenceRank[cfg.MIN_CONFIDENCE]) {
     escalate.push('confidence-below-threshold')

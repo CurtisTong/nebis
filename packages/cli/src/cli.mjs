@@ -412,6 +412,21 @@ function skillDescriptionUsage(scope, cwd, config) {
 }
 
 /**
+ * The same skill name can exist in several scopes. Writes default to one scope,
+ * but reads resolve project -> user -> builtin, so a proposal can target a body
+ * it cannot see. `add` over an inherited skill silently shadows it; `amend`
+ * reports "does not exist" while `nebis skills` lists it.
+ */
+function inheritedSkill(scope, name, cwd) {
+  for (const other of ['project', 'user', 'builtin']) {
+    if (other === scope) continue
+    const found = readSkill(other, name, { cwd })
+    if (found) return { scope: other, hash: found.hash.slice(0, 12) }
+  }
+  return null
+}
+
+/**
  * How long the open batch has waited. A batch is only closed by
  * `nebis reflect --done`, so an open one never expires on its own: showing the
  * age is what turns "due" into "stuck since Tuesday".
@@ -1007,11 +1022,20 @@ function cmdPropose(flags, args, cwd) {
       throw err
     }
     existing = readSkill(scope, proposal.target, { cwd })
+    const inherited = existing ? null : inheritedSkill(scope, proposal.target, cwd)
     if (proposal.action === 'amend' && !existing) {
-      die(`amend target does not exist: ${proposal.target}`, 3)
+      die(
+        inherited
+          ? `amend target is a ${inherited.scope}-scope skill, not ${scope}: re-run with --scope ${inherited.scope}`
+          : `amend target does not exist: ${proposal.target}`,
+        3,
+      )
     }
     if (proposal.action === 'add' && existing) proposal.action = 'amend'
     proposal.baseHash = existing ? existing.hash.slice(0, 12) : null
+    // Shadowing is allowed — a project may legitimately override a user skill —
+    // but it must be a decision, not an accident of scope resolution.
+    proposal.shadows = inherited ? { scope: inherited.scope, hash: inherited.hash } : null
   } else if (proposal.scope === 'memory') {
     if (proposal.action === 'amend' || proposal.action === 'retire') {
       if (typeof proposal.memoryId !== 'string' || proposal.memoryId === '') {
