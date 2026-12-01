@@ -2495,6 +2495,51 @@ check('a torn usage log does not disable audit, usage or gc', () => {
   }
 })
 
+check('memory with an unreadable row is reported, and never exported', () => {
+  const dir = path.join(sandbox, 'tornmemory')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const memoryFile = path.join(dir, '.nebis', 'memory.jsonl')
+  const good = { id: 'm-1', status: 'merged', claim: 'good claim', ts: '2026-12-01T00:00:00.000Z' }
+
+  // Valid first, so the refusal below is about corruption, not emptiness.
+  fs.writeFileSync(memoryFile, JSON.stringify(good) + '\n')
+  run(['export', '--write', '--json'], { cwd: dir })
+  const skillFile = path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md')
+  const before = fs.readFileSync(skillFile, 'utf8')
+
+  // A raw control byte: not escaped, so JSON.parse rejects the line.
+  fs.writeFileSync(
+    memoryFile,
+    Buffer.concat([
+      Buffer.from(JSON.stringify(good) + '\n'),
+      Buffer.from([0x7b, 0x22, 0x69, 0x64, 0x22, 0x3a, 0x22, 0x62, 0x61, 0x64, 0x22, 0x2c, 0x22, 0x63, 0x6c, 0x61, 0x69, 0x6d, 0x22, 0x3a, 0x22]),
+      Buffer.from([0x00]),
+      Buffer.from('x"}\n'),
+    ]),
+  )
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const project = status.scopes.find((entry) => entry.scope === 'project')
+  if (project.memoryUnreadable !== 1) throw new Error(`status did not notice: ${project.memoryUnreadable}`)
+  const text = run(['status'], { cwd: dir }).stdout
+  if (!text.includes('unreadable rows')) throw new Error('status text hides the corrupt memory')
+
+  // Shipping a generated skill that silently omits a claim is worse than
+  // shipping none, so export refuses.
+  const refused = run(['export', '--write'], { cwd: dir, expectExit: 3 })
+  if (!/refusing to generate a skill/.test(refused.stderr)) {
+    throw new Error(`export did not refuse: ${refused.stderr}`)
+  }
+  if (fs.readFileSync(skillFile, 'utf8') !== before) {
+    throw new Error('export rewrote the skill from partial memory')
+  }
+
+  // Reporting commands keep working.
+  run(['audit', '--json'], { cwd: dir })
+  run(['proposal', 'list', '--json'], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

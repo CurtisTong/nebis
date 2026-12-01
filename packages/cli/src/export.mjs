@@ -368,13 +368,30 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
     }
   }
 
-  const entries = readMemory(scope, { cwd, home }).filter(
+  // Named as `unreadableMemory` so the caller can fail the export: shipping a
+  // generated skill that silently omits a claim is worse than shipping none.
+  const memoryProblems = []
+  const entries = readMemory(scope, {
+    cwd,
+    home,
+    onError: (err) => memoryProblems.push(err),
+  }).filter(
     (entry) =>
       entry &&
       entry.status === 'merged' &&
       typeof entry.claim === 'string' &&
       entry.claim.trim() !== '',
   )
+
+  if (memoryProblems.length > 0) {
+    return {
+      written: false,
+      entries: entries.length,
+      error:
+        `${memoryProblems[0].file} has unreadable rows (${memoryProblems[0].message}); ` +
+        'refusing to generate a skill that would silently drop them',
+    }
+  }
 
   if (entries.length === 0) {
     if (existing) {

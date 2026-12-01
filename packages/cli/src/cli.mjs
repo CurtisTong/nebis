@@ -167,6 +167,16 @@ function loadConfig(cwd) {
  * skipping silently meant every threshold quietly fell back to its default and
  * nothing said so. A broken config is a state the operator has to know about.
  */
+/**
+ * Does this scope's memory.jsonl parse? Kept separate from the count so
+ * `status` can report both without reading the file twice into the same call.
+ */
+function countUnreadableMemory(scope, cwd) {
+  let broken = 0
+  readMemory(scope, { cwd, onError: () => (broken += 1) })
+  return broken
+}
+
 function configErrors(cwd) {
   const { __sources } = resolveConfig({ cwd })
   return (__sources ?? [])
@@ -392,8 +402,11 @@ function cmdStatus(flags, cwd) {
     // `memory` answers "how many claims are active", which is what a reader
     // expects; superseded/rolled_back rows are history and are counted
     // separately instead of inflating the number.
-    memory: readMemory(scope, { cwd }).filter((entry) => entry && entry.status === 'merged').length,
-    memoryRows: readMemory(scope, { cwd }).length,
+    memory: readMemory(scope, { cwd, onError: () => {} }).filter(
+      (entry) => entry && entry.status === 'merged',
+    ).length,
+    memoryRows: readMemory(scope, { cwd, onError: () => {} }).length,
+    memoryUnreadable: countUnreadableMemory(scope, cwd),
     tokens: readQueueSince(scope, 0, { cwd }).reduce(
       (sum, record) => ({
         in: sum.in + (Number(record?.tokens?.in) || 0),
@@ -436,6 +449,15 @@ function cmdStatus(flags, cwd) {
       batch
         ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
         : 'reflection: none due',
+      ...payload.scopes.some((entry) => entry.memoryUnreadable > 0)
+        ? [
+            '',
+            'WARNING — memory.jsonl has unreadable rows; counts above are partial:',
+            ...payload.scopes
+              .filter((entry) => entry.memoryUnreadable > 0)
+              .map((entry) => `  ${entry.scope}: ${entry.root}/memory.jsonl`),
+          ]
+        : [],
       ...(payload.configErrors.length > 0
         ? [
             '',
@@ -1714,7 +1736,10 @@ function cmdExport(flags, cwd) {
   if (!targets) die(`unknown --tool: ${flags.tool}`, 2)
   if (targets.length === 0) die('no export targets detected; pass --tool or --all', 2)
 
-  const merged = readMemory(scope, { cwd: base, home }).filter(
+  // Tolerant here: the counts are for display. `generateMemorySkill` is the
+  // place that refuses to write from an unreadable file, so `--write` still
+  // fails loudly instead of shipping a skill with holes.
+  const merged = readMemory(scope, { cwd: base, home, onError: () => {} }).filter(
     (entry) =>
       entry &&
       entry.status === 'merged' &&

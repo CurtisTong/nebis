@@ -158,7 +158,19 @@ export function appendUsage(scope, record, opts = {}) {
 }
 
 export function readMemory(scope, opts = {}) {
-  return readJsonl(layout(scope, opts).memory)
+  const file = layout(scope, opts).memory
+  try {
+    return readJsonl(file)
+  } catch (err) {
+    // Memory is the product, so a caller that *generates* from it must refuse
+    // (see generateMemorySkill); callers that only report can keep working with
+    // the rows that parse, provided they pass `onError` and say so.
+    if (typeof opts.onError === 'function') {
+      opts.onError({ file, message: err.message })
+      return []
+    }
+    throw err
+  }
 }
 
 /** Stable 12-char hash of the fields an amend/retire is allowed to replace. */
