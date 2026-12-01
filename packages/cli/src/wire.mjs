@@ -181,7 +181,9 @@ const PLUGIN_INSTALL = {
 
 const STRATEGIES = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
-  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true },
+  // Codex parses the file but refuses to run an untrusted non-managed hook, so
+  // the plan has to say so instead of leaving the user with a silent no-op.
+  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true, needsTrust: true },
   cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false, documented: true },
   zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true, documented: true },
 }
@@ -345,6 +347,7 @@ export function planWiring(
     action: changed ? (exists ? 'update' : 'create') : 'unchanged',
     verified: strategy.verified,
     documented: strategy.documented,
+    needsTrust: Boolean(strategy.needsTrust),
     command: cmd,
     before,
     after: JSON.stringify(cfg, null, 2) + '\n',
@@ -442,5 +445,8 @@ export function formatPlan(plan) {
       : plan.documented === true
         ? '  (schema documented, not run here)'
         : '  (unverified schema)'
-  return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}`
+  const trust = plan.needsTrust
+    ? '\n                   run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change'
+    : ''
+  return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}${trust}`
 }

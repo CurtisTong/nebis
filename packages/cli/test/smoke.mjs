@@ -2524,6 +2524,17 @@ check('Codex and Cursor are documented but unrun; ZCode is verified', () => {
   if (zcode.plans[0].verified !== true) throw new Error('zcode should be marked verified')
 })
 
+check('Codex wiring tells the user the hook needs /hooks trust', () => {
+  const home = path.join(sandbox, 'codextrust')
+  fs.mkdirSync(home)
+  const env = { ...process.env, HOME: home }
+  const args = ['adapters', '--apply', '--tool', 'codex', '--command', 'node /abs/nebis.mjs hook --tool codex']
+  const plan = JSON.parse(run([...args, '--json'], { cwd: work, env }).stdout)
+  if (plan.plans[0].needsTrust !== true) throw new Error('codex plan does not flag the trust requirement')
+  const text = run(args, { cwd: work, env }).stdout
+  if (!text.includes('/hooks')) throw new Error('the plan does not tell the user to trust it')
+})
+
 check('Codex wiring stays inside the 3s SessionEnd cap', () => {
   const home = path.join(sandbox, 'codexhome')
   fs.mkdirSync(home)

@@ -58,9 +58,9 @@ export const BUILTIN_ADAPTERS = [
     notes: [
       'parsed by Codex 0.172.0 hooks/list: eventName sessionEnd, handlerType command, no warnings',
       'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
-      'reports trustStatus untrusted until /hooks trust; the trust hash changes with the command',
+      'does not run until trusted in /hooks: a marker hook wrote nothing before trust, under a real codex exec',
+      'trust is bound to the command hash, so a new --command needs re-trusting',
       'builds older than the hooks default need [features] hooks = true in config.toml',
-      'a live SessionEnd fire is unproven — no Codex credentials on the verifying machine',
     ],
   },
   {
