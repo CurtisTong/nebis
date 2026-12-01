@@ -1350,6 +1350,10 @@ function cmdAudit(flags, cwd) {
       appliedAt: proposal.appliedAt ?? null,
       ageDays,
       used,
+      // A forced merge is the one a reviewer should revisit: it went in
+      // against a rule, not on its own evidence.
+      forced: Boolean(proposal.forced),
+      overrode: proposal.overrode ?? [],
       stale: ageDays !== null && ageDays >= windowDays && !used,
     }
   })
@@ -1367,11 +1371,12 @@ function cmdAudit(flags, cwd) {
     }
   }
 
+  const forced = rows.filter((row) => row.forced)
   const text = [
-    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale)`,
+    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced)`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? '?' : row.ageDays.toFixed(1)}d  used=${row.used}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? '?' : row.ageDays.toFixed(1)}d  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
   ].filter(Boolean).join('\n')

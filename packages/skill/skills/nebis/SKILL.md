@@ -154,7 +154,9 @@ After reading `nebis-memory`, run `nebis usage skill nebis-memory` (or the
 scope-qualified command printed in that skill). `nebis audit` reports merged
 items older than `AUTO_MERGE_ROLLBACK_DAYS` with no recorded usage. Review the
 list, then run `nebis audit --rollback` (or `nebis proposal rollback <id>` for
-one item).
+one item). Forced merges appear there at any age, with the rule each one
+overrode: read those first, since they went in against a rule rather than on
+their own evidence.
 
 ## Scopes
 

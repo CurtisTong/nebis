@@ -788,6 +788,37 @@ check('a forced merge records what it overrode', () => {
   if (!shown.includes('forced: yes')) throw new Error('proposal show hides the override')
 })
 
+check('audit lists a forced merge even when it is fresh', () => {
+  const dir = path.join(sandbox, 'auditforced')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'forced.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-979',
+      scope: 'skill',
+      action: 'add',
+      target: 'audit-forced',
+      confidence: 'low',
+      claim: 'Forced for audit.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: audit-forced\ndescription: x\n---\nbody\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-979', '--force'], { cwd: dir })
+
+  const report = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  const row = report.rows.find((entry) => entry.id === 'p-20261201-979')
+  if (!row?.forced) throw new Error(`audit did not mark the forced merge: ${JSON.stringify(row)}`)
+  if (row.stale) throw new Error('a fresh merge should not be stale')
+  if (!row.overrode.length) throw new Error('audit lost the override reasons')
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!text.includes('1 forced')) throw new Error('audit summary does not count forced merges')
+  if (!text.includes('FORCED(')) throw new Error('audit row does not show FORCED')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

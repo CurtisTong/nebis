@@ -250,7 +250,7 @@ promote --projects <a,b>  promote claims seen in >=2 project stores to user scop
 gc                      plan history retention (dry run)
 gc --write              remove old queue/versions/replay/batches/reports
 usage [kind] <name>     record that a skill/memory/proposal was read
-audit                   report merged items past the T+7 window without usage
+audit                   report merged items past the T+7 window without usage, and every forced merge
 audit --rollback        roll back stale merged items explicitly
 schedule                print the external daily/weekly scheduler plan
 propose --file <json>   submit a proposal (evidence required)
@@ -294,6 +294,7 @@ model. A claim already present in user scope is skipped.
 ## Known limitations
 
 - **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
+- `nebis audit` lists every forced merge with the rule it overrode, whether or not it is stale: the T+7 window is for unused items, but a forced merge is worth revisiting at any age.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
 - **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
