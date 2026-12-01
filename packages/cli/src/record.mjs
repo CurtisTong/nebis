@@ -18,6 +18,17 @@ const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
 
 export class RecordError extends Error {}
 
+/**
+ * A counter that cannot go backwards.
+ *
+ * `Number.isInteger` accepted -500 and 1e308, and `status` then summed them:
+ * one buggy adapter could make the total negative or Infinity, which is the
+ * opposite of an auditable number.
+ */
+function nonNegativeInt(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
 export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RecordError('record must be a JSON object')
@@ -62,11 +73,11 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
       skills_used: Array.isArray(raw.artifacts?.skills_used)
         ? raw.artifacts.skills_used.slice(0, 20).map(String)
         : [],
-      files_written: Number.isInteger(raw.artifacts?.files_written) ? raw.artifacts.files_written : 0,
+      files_written: nonNegativeInt(raw.artifacts?.files_written),
     },
     tokens: {
-      in: Number.isInteger(raw.tokens?.in) ? raw.tokens.in : 0,
-      out: Number.isInteger(raw.tokens?.out) ? raw.tokens.out : 0,
+      in: nonNegativeInt(raw.tokens?.in),
+      out: nonNegativeInt(raw.tokens?.out),
     },
   }
 }

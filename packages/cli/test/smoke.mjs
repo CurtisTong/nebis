@@ -1163,6 +1163,48 @@ check('one correction is counted once even when the request blob repeats it', ()
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('a counter cannot be made negative or unsafe', () => {
+  const dir = path.join(sandbox, 'tokenguard')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  for (const [session, tokens, files] of [
+    ['neg', { in: -500, out: -1 }, -3],
+    ['huge', { in: 1e308, out: Number.MAX_VALUE }, 1e308],
+    ['ok', { in: 10, out: 5 }, 2],
+  ]) {
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session,
+        signals: [],
+        tokens,
+        artifacts: { skills_used: [], files_written: files },
+      }),
+    })
+  }
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const records = fs
+    .readFileSync(path.join(queue, file), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const bySession = Object.fromEntries(records.map((record) => [record.session, record]))
+  for (const [session, record] of Object.entries(bySession)) {
+    for (const value of [record.tokens.in, record.tokens.out, record.artifacts.files_written]) {
+      if (!Number.isSafeInteger(value) || value < 0) {
+        throw new Error(`${session} kept an impossible counter: ${JSON.stringify(record)}`)
+      }
+    }
+  }
+  if (bySession.ok.tokens.in !== 10) throw new Error('a valid count was dropped')
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const total = status.scopes.find((scope) => scope.scope === 'project').tokens
+  if (total.in !== 10 || total.out !== 5) throw new Error(`status total=${JSON.stringify(total)}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
