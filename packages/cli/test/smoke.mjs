@@ -27,6 +27,21 @@ fs.mkdirSync(work, { recursive: true })
 let passed = 0
 let failed = 0
 
+/**
+ * Run and return stdout, whatever the exit status.
+ *
+ * `run` asserts a status because most tests care; a view comparison does not.
+ */
+function runAny(args, { cwd = work, env = process.env } = {}) {
+  const result = spawnSync(process.execPath, [BIN, ...args], {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  return result.stdout ?? ''
+}
+
 function run(args, { input = null, expectExit = 0, cwd = work, env = process.env } = {}) {
   // spawnSync, not execFileSync: a warning printed on a *successful* run is
   // evidence too, and execFileSync throws that stream away.
@@ -4500,6 +4515,75 @@ check('doctor states its verdict at the top, in both views', () => {
     }
   }
   if (!/problems: (none|\d+ —)/.test(cleanText)) throw new Error('no verdict line on a clean store')
+})
+
+
+check('every warning the text shows is also in the JSON', () => {
+  // Two rounds in a row a field was printed in the text view and dropped by the
+  // JSON projection. Rather than patch a third case, assert the invariant: a
+  // message the reader is shown has to exist in the machine-readable view too.
+  const home = path.join(sandbox, 'viewshome')
+  const repo = path.join(sandbox, 'viewsrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const squash = (value) => String(value).replace(/\s+/g, ' ')
+  const normalise = (line) =>
+    squash(line)
+      .replace(/^\s*(WARNING|note)\s*[:—-]\s*/, '')
+      .replace(/^\s*!\s*/, '')
+      .replace(/^\s+/, '')
+      .trim()
+
+  const assertAgree = (label, args, cwd = repo) => {
+    // Both views print whatever the exit code is (export/adapters refuse with
+    // 5); this compares output, not status.
+    const text = runAny([...args], { cwd, env })
+    const json = squash(runAny([...args, '--json'], { cwd, env }))
+    const messages = text
+      .split('\n')
+      .filter((line) => /^\s*(WARNING|note)\b/.test(line) || /^\s{2}!\s/.test(line))
+      .map(normalise)
+      // A line ending in ':' is a heading for the items below it, not data.
+      .filter((line) => line.length > 12 && !line.startsWith('-') && !line.endsWith(':'))
+    for (const message of messages) {
+      // Compare on a stable prefix: the text may wrap or abbreviate.
+      const probe = message.slice(0, 40)
+      if (!json.includes(probe)) {
+        throw new Error(`${label}: "${probe}…" is in the text but not in --json`)
+      }
+    }
+    return messages.length
+  }
+
+  // A store with several simultaneous problems, so most warnings fire.
+  const skillDir = path.join(repo, '.nebis', 'skills', 'binary')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), Buffer.from([0xff, 0xfe, 0x41]))
+  fs.writeFileSync(path.join(repo, '.nebis', 'proposals', 'pending', 'p-20261202-777.json'), '{broken\n')
+
+  // A shadowed skill makes `export` print its `!` note, so the comparison has an
+  // annotation to find as well as warnings.
+  const writeSkill = (root) => {
+    const dir = path.join(root, '.nebis', 'skills', 'demo')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: demo\ndescription: shadowed\n---\nbody\n')
+  }
+  writeSkill(repo)
+  writeSkill(home)
+
+  let checked = 0
+  checked += assertAgree('doctor', ['doctor'])
+  checked += assertAgree('status', ['status'])
+  checked += assertAgree('gc', ['gc'])
+  checked += assertAgree('proposal list', ['proposal', 'list'])
+  checked += assertAgree('replay', ['replay'])
+  checked += assertAgree('export', ['export', '--scope', 'user', '--tool', 'agents'])
+
+  if (checked === 0) throw new Error('no messages were compared; the assertion is vacuous')
 })
 
 check('a bad invocation exits 2, not 1', () => {
