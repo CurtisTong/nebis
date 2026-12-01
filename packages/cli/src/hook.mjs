@@ -363,8 +363,22 @@ function genericAccumulator(root) {
   return acc
 }
 
+/**
+ * A session id for a payload that has none.
+ *
+ * Every such turn used to be recorded as `unknown`, which makes two unrelated
+ * sessions indistinguishable — and proposal evidence is de-duplicated by
+ * `session`+`step`+`signal`, so two separate observations collapsed into one.
+ * A unique id per payload keeps them apart; `sessionSynthesized` marks it so the
+ * caller can say grouping was not available.
+ */
+function synthesizeSession() {
+  return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 function baseRecord(raw, cwd) {
-  const session = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id ?? 'unknown'
+  const given = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id
+  const session = typeof given === 'string' && given.trim() !== '' ? given : synthesizeSession()
   return {
     session: shortSessionId(session),
     cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd,

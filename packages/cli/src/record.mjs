@@ -67,7 +67,15 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
   return {
     ts,
     tool: adapterTool,
-    session: shortSessionId(raw.session ?? raw.session_id ?? 'unknown'),
+    // Same rule as the hook: a payload with no session id gets a unique one, not
+    // the shared word `unknown`, so two turns never look like one observation.
+    session: shortSessionId(
+      (() => {
+        const given = raw.session ?? raw.session_id
+        if (typeof given === 'string' && given.trim() !== '') return given
+        return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      })(),
+    ),
     // `project` is derived from cwd by the caller, never taken from the
     // payload: a record that can claim another repository is not evidence of
     // anything. `cwd` carries where it actually happened.

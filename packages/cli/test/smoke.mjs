@@ -3969,6 +3969,48 @@ check('a schedule time that is not a time is reported, not printed into a cronta
   if (report.defects.invalidConfigValues.length !== 2) throw new Error('doctor did not report them')
 })
 
+check('a payload with no session id gets its own, not the shared word unknown', () => {
+  const dir = path.join(sandbox, 'nosession')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const readSessions = () =>
+    fs
+      .readdirSync(queue)
+      .filter((name) => name.endsWith('.jsonl'))
+      .flatMap((name) =>
+        fs
+          .readFileSync(path.join(queue, name), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line).session),
+      )
+
+  for (let i = 0; i < 3; i += 1) {
+    run(['hook', '--tool', 'claude-code'], { cwd: dir, input: JSON.stringify({ hook_event_name: 'Stop' }) })
+  }
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', outcome: 'failed', signals: [] }),
+  })
+
+  const sessions = readSessions()
+  if (sessions.length !== 4) throw new Error(`records=${sessions.length}`)
+  if (sessions.includes('unknown')) throw new Error('a payload without a session id was recorded as "unknown"')
+  // Evidence is de-duplicated by session+step+signal, so two unrelated turns
+  // sharing an id would collapse into a single observation.
+  if (new Set(sessions).size !== sessions.length) {
+    throw new Error(`session ids collide: ${sessions.join(', ')}`)
+  }
+
+  // A payload that does carry one keeps it.
+  run(['hook', '--tool', 'claude-code'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'real-session', hook_event_name: 'Stop' }),
+  })
+  if (!readSessions().includes('real-session')) throw new Error('a real session id was replaced')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
