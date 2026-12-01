@@ -1483,7 +1483,8 @@ function cmdUsage(flags, args, cwd) {
   const home = os.homedir()
 
   if (args.length === 0 || args[0] === 'list') {
-    const usage = readUsage(scope, { cwd, home })
+    const broken = []
+    const usage = readUsage(scope, { cwd, home, onError: (err) => broken.push(err) })
     const summary = new Map()
     for (const record of usage) {
       const key = `${record.kind}:${record.name}`
@@ -1493,7 +1494,14 @@ function cmdUsage(flags, args, cwd) {
       summary.set(key, current)
     }
     const rows = [...summary.values()]
-    out({ usage, summary: rows }, flags.json, rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`).join('\n') || 'no usage recorded')
+    const lines = rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`).join('\n') || 'no usage recorded'
+    out(
+      { usage, summary: rows, unreadable: broken.map((err) => err.file) },
+      flags.json,
+      broken.length > 0
+        ? `${lines}\n\nWARNING — ${broken[0].file} has unreadable lines; counts may be incomplete`
+        : lines,
+    )
     return
   }
 
@@ -1531,7 +1539,8 @@ function cmdAudit(flags, cwd) {
   const config = loadConfig(cwd)
   const configured = Number(config.AUTO_MERGE_ROLLBACK_DAYS)
   const windowDays = Number.isFinite(configured) && configured > 0 ? configured : 7
-  const usage = readUsage(scope, { cwd, home })
+  const usageProblems = []
+  const usage = readUsage(scope, { cwd, home, onError: (err) => usageProblems.push(err) })
   const now = Date.now()
   const brokenProposals = []
   const rows = listProposals(scope, 'merged', {
@@ -1573,7 +1582,10 @@ function cmdAudit(flags, cwd) {
       // No readable timestamp means the age is unknown, not zero: an item that
       // could never go stale would be permanently exempt from the T+7 audit.
       ageUnknown: ageDays === null,
-      stale: ageDays !== null && ageDays >= windowDays && !used,
+      // With an unreadable usage log, "not used" is unproven: never call an
+      // item stale on missing evidence.
+      usageUnknown: usageProblems.length > 0,
+      stale: usageProblems.length === 0 && ageDays !== null && ageDays >= windowDays && !used,
     }
   })
   if (flags.rollback) {
@@ -1599,6 +1611,13 @@ function cmdAudit(flags, cwd) {
         `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}`,
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
+    ...(usageProblems.length > 0
+      ? [
+          '',
+          `WARNING — the usage log could not be read, so nothing is reported stale:`,
+          ...usageProblems.map((err) => `  ${err.file}  (${err.message})`),
+        ]
+      : []),
     ...(brokenProposals.length > 0
       ? [
           '',

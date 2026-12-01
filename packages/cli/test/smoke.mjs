@@ -2446,6 +2446,55 @@ check('a broken replay task file does not hide the readable ones', () => {
   run(['replay', 'run', 'rt-good', '--json'], { cwd: dir })
 })
 
+check('a torn usage log does not disable audit, usage or gc', () => {
+  const dir = path.join(sandbox, 'tornusage')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'm.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-461',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'usage probe',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-461'], { cwd: dir })
+  const memoryId = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-461.json'), 'utf8'),
+  ).memoryId
+  run(['usage', 'memory', memoryId, '--json'], { cwd: dir })
+
+  // A torn append: the machine-local log stops `audit`, `usage` and `gc` at once.
+  fs.appendFileSync(path.join(dir, '.nebis', 'usage.jsonl'), '{broken\n')
+
+  const audit = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  if (audit.rows.length !== 1) throw new Error('audit stopped listing rows')
+  // "Not used" is unproven when the log cannot be read.
+  if (audit.rows[0].stale) throw new Error('audit called an item stale on a log it could not read')
+  if (!audit.rows[0].usageUnknown) throw new Error('audit did not mark the usage as unknown')
+  const auditText = run(['audit'], { cwd: dir }).stdout
+  if (!auditText.includes('nothing is reported stale')) throw new Error('audit hides the torn log')
+
+  const usage = JSON.parse(run(['usage', '--json'], { cwd: dir }).stdout)
+  if (!usage.unreadable?.length) throw new Error('usage does not report the torn log')
+
+  const gc = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (!gc.warnings.some((warning) => /usage retention skipped/.test(warning))) {
+    throw new Error(`gc did not skip usage retention: ${JSON.stringify(gc.warnings)}`)
+  }
+  // The log must not be rewritten from the rows that happened to parse: the
+  // torn line has to still be there, or data was dropped without a word.
+  if (!fs.readFileSync(path.join(dir, '.nebis', 'usage.jsonl'), 'utf8').includes('{broken')) {
+    throw new Error('the torn log was rewritten from partial data')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

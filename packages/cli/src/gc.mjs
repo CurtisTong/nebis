@@ -172,12 +172,24 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
 
   let usage = { file: paths.usage, dropped: 0, keep: [] }
   if (fs.existsSync(paths.usage)) {
-    const records = readJsonl(paths.usage)
+    let records
+    try {
+      records = readJsonl(paths.usage)
+    } catch (err) {
+      // Rewriting a torn log from the rows that happen to parse would drop the
+      // rest permanently. Skip it and say why.
+      warnings.push(`could not read ${paths.usage} (${err.message}); usage retention skipped`)
+      records = null
+    }
+    if (records === null) {
+      usage = { file: paths.usage, dropped: 0, keep: [], skipped: true }
+    } else {
     const keepRecords = records.filter((record) => {
       const ts = Date.parse(record?.ts)
       return !Number.isFinite(ts) || ts >= now - usageDays * DAY_MS
     })
     usage = { file: paths.usage, dropped: records.length - keepRecords.length, keep: keepRecords }
+    }
   }
 
   if (unreadable.length > 0) {

@@ -139,7 +139,16 @@ export function appendMemory(scope, entry, opts = {}) {
 }
 
 export function readUsage(scope, opts = {}) {
-  return readJsonl(layout(scope, opts).usage)
+  const file = layout(scope, opts).usage
+  try {
+    return readJsonl(file)
+  } catch (err) {
+    // The usage log is machine-local telemetry: one torn append must not take
+    // down `audit`, `usage` and `gc` together. Callers get the readable rows
+    // plus the reason the rest are missing.
+    if (typeof opts.onError === 'function') opts.onError({ file, message: err.message })
+    return []
+  }
 }
 
 export function appendUsage(scope, record, opts = {}) {
