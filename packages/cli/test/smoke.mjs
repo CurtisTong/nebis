@@ -1092,6 +1092,43 @@ check('a real Codex transcript yields its signals and its token total', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('one correction is counted once even when the request blob repeats it', () => {
+  const dir = path.join(sandbox, 'claudeblob')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // Real Claude Code transcripts re-send the prompt history in
+  // `api-request-blob` entries, so the same user text appears several times.
+  const prompt = '不对，重做'
+  const lines = [
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
+    { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
+    { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
+    {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', is_error: true, content: 'exit 7' }],
+      },
+    },
+  ]
+  const transcript = path.join(dir, 'claude.jsonl')
+  fs.writeFileSync(transcript, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+
+  run(['hook', '--tool', 'claude-code', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'cl', cwd: dir, transcript_path: transcript }),
+  })
+  const queue = path.join(dir, '.nebis', 'queue')
+  const file = fs.readdirSync(queue).find((name) => name.endsWith('.jsonl'))
+  const record = JSON.parse(fs.readFileSync(path.join(queue, file), 'utf8').trim())
+  const s1 = record.signals.find((signal) => signal.type === 'S1')
+  const s2 = record.signals.find((signal) => signal.type === 'S2')
+  if (!s1 || s1.count !== 1) throw new Error(`S1=${JSON.stringify(s1)}`)
+  if (!s2) throw new Error('S2 missing')
+  if (s2.count !== 1) throw new Error(`S2 counted ${s2.count} times for one correction`)
+  if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

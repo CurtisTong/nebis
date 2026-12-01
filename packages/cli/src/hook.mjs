@@ -197,8 +197,19 @@ function makeSignals(errors, corrections, errorRefs, correctionRefs) {
   return signals
 }
 
+/**
+ * Claude records every API request as an `api-request-blob`, and that blob
+ * repeats the whole prompt history. Counting each blob's user text as a new
+ * correction made one "不对，重做" look like two. Corrections are identified by
+ * their text, not by how many copies of it the transcript happens to contain.
+ */
+function normalizeCorrection(text) {
+  return String(text).replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
 function claudeAccumulator(entries) {
   const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [] }
+  const seenCorrections = new Set()
 
   entries.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object') return
@@ -242,8 +253,11 @@ function claudeAccumulator(entries) {
     }
 
     if ((entry.type === 'user' || entry.message?.role === 'user') && !hadToolResult) {
-      const texts = textBlocks(entry)
-      if (texts.some((text) => looksLikeCorrection(text))) {
+      for (const text of textBlocks(entry)) {
+        if (!looksLikeCorrection(text)) continue
+        const key = normalizeCorrection(text)
+        if (seenCorrections.has(key)) continue
+        seenCorrections.add(key)
         acc.corrections += 1
         acc.correctionRefs.push(ref)
       }
@@ -279,6 +293,7 @@ const DUPLICATE_EVENT_ITEM_TYPES = new Set([
 
 function genericAccumulator(root) {
   const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
+  const seenCorrections = new Set()
   let index = 0
   const seenUsers = new WeakSet()
 
@@ -312,7 +327,11 @@ function genericAccumulator(root) {
     if (isUser) {
       if (seenUsers.has(node)) return
       seenUsers.add(node)
-      if (textBlocks(node).some((text) => looksLikeCorrection(text))) {
+      for (const text of textBlocks(node)) {
+        if (!looksLikeCorrection(text)) continue
+        const key = normalizeCorrection(text)
+        if (seenCorrections.has(key)) continue
+        seenCorrections.add(key)
         acc.corrections += 1
         acc.correctionRefs.push(ref)
       }
