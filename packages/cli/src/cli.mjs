@@ -1951,13 +1951,22 @@ function cmdGc(flags, cwd) {
     () => applyGc(planGc(scope, { cwd, home, config }), { write: flags.write }),
     { cwd },
   )
+  const planned = Object.values(result.plans).reduce((sum, files) => sum + files.length, 0)
   const text = [
-    flags.write ? 'gc (files removed)' : 'gc plan (dry run — add --write to apply)',
+    flags.write
+      ? result.failed > 0
+        ? `gc (${result.removed.length - (result.usageDropped > 0 ? 1 : 0)} of ${planned} removed, ${result.failed} failed)`
+        : 'gc (files removed)'
+      : 'gc plan (dry run — add --write to apply)',
     `scope: ${scope}`,
     ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
     `usage        ${String(result.usage.dropped).padStart(4)}`,
     '',
-    result.removed.length > 0 ? `${result.removed.length} file(s) updated/removed.` : 'nothing removed.',
+    result.failed > 0
+      ? `${result.failed} file(s) could not be removed; they are still in the store.`
+      : result.removed.length > 0
+        ? `${result.removed.length} file(s) updated/removed.`
+        : 'nothing removed.',
     ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
   ].join('\n')
   out(
@@ -1972,10 +1981,14 @@ function cmdGc(flags, cwd) {
       usage: { file: result.usage.file, dropped: result.usage.dropped },
       removed: result.removed,
       warnings: result.warnings ?? [],
+      failed: result.failed ?? 0,
     },
     flags.json,
     text,
   )
+  // A deletion that did not happen is a runtime failure, not a success with a
+  // warning: a cron job pruning the store needs to notice.
+  if (result.failed > 0) process.exit(1)
 }
 
 /**

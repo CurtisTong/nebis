@@ -2581,10 +2581,16 @@ check('gc refuses to prune when the ledger that pins versions is unreadable', ()
   run(['init', '--json'], { cwd: dir })
   const vdir = path.join(dir, '.nebis', 'versions', 'demo')
   fs.mkdirSync(vdir, { recursive: true })
-  const version = path.join(vdir, 'aaaaaaaaaaaa.md')
-  fs.writeFileSync(version, 'body')
+  // `VERSION_RETENTION` is a count of versions kept, not days: keep 1 means the
+  // older of two is prunable.
+  const older = path.join(vdir, 'aaaaaaaaaaaa.md')
+  const newer = path.join(vdir, 'bbbbbbbbbbbb.md')
+  fs.writeFileSync(older, 'body')
+  fs.writeFileSync(newer, 'body')
   const past = new Date(Date.now() - 400 * 86400000)
-  fs.utimesSync(version, past, past)
+  fs.utimesSync(older, past, past)
+  fs.utimesSync(newer, new Date(), new Date())
+  const version = older
 
   // With a trailing newline: an unterminated last line is the torn-append case
   // `readJsonl` deliberately forgives, so it would not exercise this path.
@@ -3531,6 +3537,47 @@ check('a bad invocation exits 2, not 1', () => {
     if (!/^nebis: /.test(out.stderr)) throw new Error(`${label}: no message`)
     if (/set NEBIS_DEBUG/.test(out.stderr)) throw new Error(`${label}: reported as a crash`)
   }
+})
+
+check('a deletion that failed is not reported as a successful prune', () => {
+  const dir = path.join(sandbox, 'gcfail')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 1 }))
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  // `VERSION_RETENTION` is a count of versions kept, not days: keep 1 means the
+  // older of two is prunable.
+  const version = path.join(vdir, 'aaaaaaaaaaaa.md')
+  const newer = path.join(vdir, 'bbbbbbbbbbbb.md')
+  fs.writeFileSync(version, 'body')
+  fs.writeFileSync(newer, 'body')
+  const past = new Date(Date.now() - 400 * 86400000)
+  fs.utimesSync(version, past, past)
+  fs.utimesSync(newer, new Date(), new Date())
+
+  // Root can delete regardless of the directory bit, so this check is only
+  // meaningful where the mode is enforced.
+  if (process.getuid?.() === 0) return
+  fs.chmodSync(vdir, 0o555)
+  try {
+    const out = run(['gc', '--write'], { cwd: dir, expectExit: 1 })
+    // `files removed` with `versions 1` under it was the old text: the header
+    // claimed success while the file was still there.
+    if (/files removed/.test(out.stdout)) throw new Error('a failed prune reported success in the header')
+    if (!/could not be removed/.test(out.stdout)) throw new Error('no summary of the failure')
+    if (!/WARNING: could not remove/.test(out.stdout)) throw new Error('no warning naming the file')
+    if (!fs.existsSync(version)) throw new Error('the file was removed after all?')
+
+    const json = JSON.parse(run(['gc', '--write', '--json'], { cwd: dir, expectExit: 1 }).stdout)
+    if (json.failed !== 1) throw new Error(`failed=${json.failed}`)
+  } finally {
+    fs.chmodSync(vdir, 0o755)
+  }
+
+  // A prune that works still exits 0.
+  run(['gc', '--write'], { cwd: dir })
+  if (fs.existsSync(version)) throw new Error('the writable prune did not remove the file')
 })
 
 check('proposal without evidence is discarded', () => {

@@ -227,7 +227,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
 }
 
 export function applyGc(plan, { write = false } = {}) {
-  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0, warnings: plan.warnings ?? [] }
+  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0, warnings: plan.warnings ?? [], failed: 0 }
   const removed = []
   const warnings = [...(plan.warnings ?? [])]
   for (const files of Object.values(plan.plans)) {
@@ -248,7 +248,10 @@ export function applyGc(plan, { write = false } = {}) {
     usageDropped = plan.usage.dropped
     removed.push(plan.usage.file)
   }
-  return { ...plan, dryRun: false, removed, usageDropped, warnings }
+  // Planned is not removed. Reporting the plan counts under a "files removed"
+  // header said `versions 1` while the delete had failed.
+  const failed = warnings.filter((warning) => warning.startsWith('could not remove '))
+  return { ...plan, dryRun: false, removed, usageDropped, warnings, failed: failed.length }
 }
 
 export function formatGc(plan) {
