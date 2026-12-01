@@ -4262,6 +4262,19 @@ check('a batch that closed without a proposal is reported, not forgotten', () =>
   if ((after.defects.emptyBatches ?? []).length !== 1) {
     throw new Error(`a productive batch was flagged: ${JSON.stringify(after.defects.emptyBatches)}`)
   }
+
+  // Retention deletes the batch files. Without a surviving verdict, a loop that
+  // has been idle for months looks healthy the moment gc runs.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ BATCH_RETENTION_DAYS: 30 }))
+  run(['gc', '--write'], { cwd: dir })
+  const batchesLeft = fs.existsSync(path.join(dir, '.nebis', 'batches'))
+    ? fs.readdirSync(path.join(dir, '.nebis', 'batches')).length
+    : 0
+  const kept = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).defects.emptyBatches ?? []
+  if (batchesLeft === 0) {
+    if (kept.length !== 1) throw new Error(`the verdict vanished with the file: ${kept.length}`)
+    if (kept[0].source !== 'ledger') throw new Error(`source=${kept[0].source}`)
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {

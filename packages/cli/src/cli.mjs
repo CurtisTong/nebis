@@ -820,17 +820,29 @@ function cmdDoctor(flags, cwd) {
   // the whole loop: the observations were read and nothing came out.
   const emptyBatches = (() => {
     const dir = layout(activeScope, { cwd }).batches
-    if (!fs.existsSync(dir)) return []
     const rows = []
-    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json'))) {
-      try {
-        const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
-        if (batch?.closeReason === 'done' && batch.produced === 0) {
-          rows.push({ id: batch.id, records: (batch.records ?? []).length, closedAt: batch.closedAt ?? null })
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json'))) {
+        try {
+          const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+          if (batch?.closeReason === 'done' && batch.produced === 0) {
+            rows.push({ id: batch.id, records: (batch.records ?? []).length, closedAt: batch.closedAt ?? null, source: 'batch' })
+          }
+        } catch {
+          /* an unreadable batch is reported by gc, not here */
         }
-      } catch {
-        /* an unreadable batch is reported by gc, not here */
       }
+    }
+    // Retention deletes the batch files, so the verdict `applyGc` wrote into the
+    // ledger is the only surviving evidence that a batch produced nothing.
+    try {
+      for (const entry of readJsonl(path.join(layout(activeScope, { cwd }).ledger))) {
+        if (entry?.event === 'batch:pruned' && entry.produced === 0) {
+          rows.push({ id: entry.id, records: entry.records ?? 0, closedAt: entry.ts ?? null, source: 'ledger' })
+        }
+      }
+    } catch {
+      /* an unreadable ledger is its own warning elsewhere */
     }
     return rows
   })()

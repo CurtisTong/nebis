@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { layout, listProposals } from './store.mjs'
-import { readJsonl, writeJsonl } from './util.mjs'
+import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 
 /**
  * Retention for machine-local history.
@@ -241,6 +241,10 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     usage,
     warnings,
     unreadable,
+    // `applyGc` needs the store roots to write the ledger, and a plan is what it
+    // is given.
+    cwd,
+    home,
   }
 }
 
@@ -248,6 +252,27 @@ export function applyGc(plan, { write = false } = {}) {
   if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0, warnings: plan.warnings ?? [], failed: 0 }
   const removed = []
   const warnings = [...(plan.warnings ?? [])]
+  // Deleting a batch deletes the only record that it produced nothing, and a
+  // loop that has been idle for months then looks healthy. Keep the verdict in
+  // the ledger, which is never pruned, before the file goes.
+  const paths = layout(plan.scope, { write: false, cwd: plan.cwd, home: plan.home })
+  for (const file of plan.plans.batches ?? []) {
+    try {
+      const batch = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (typeof batch?.produced === 'number') {
+        appendJsonl(paths.ledger, {
+          ts: nowIso(),
+          scope: plan.scope,
+          event: 'batch:pruned',
+          id: batch.id ?? null,
+          produced: batch.produced,
+          records: Array.isArray(batch.records) ? batch.records.length : 0,
+        })
+      }
+    } catch {
+      /* a batch that cannot be read leaves no verdict behind */
+    }
+  }
   for (const files of Object.values(plan.plans)) {
     for (const file of files) {
       try {
