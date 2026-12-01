@@ -3,7 +3,7 @@
  * End-to-end smoke test. Runs the real CLI in a scratch directory.
  * No network, no fixtures on disk beyond what the test writes itself.
  */
-import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -3130,6 +3130,45 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
 
   fs.rmSync(lock)
   if (JSON.parse(record('after').stdout).queued !== true) throw new Error('the store did not recover')
+})
+
+await checkAsync('a hook returns even when the host holds stdin open', async () => {
+  const dir = path.join(sandbox, 'openstdin')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // Real hang: a pipe that is never written to and never closed. `for await`
+  // waits for EOF, so without the idle timeout the hook never returns.
+  const child = spawn(process.execPath, [BIN, 'hook', '--tool', 'claude-code', '--json'], {
+    cwd: dir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  child.stdout.on('data', (chunk) => (stdout += chunk))
+  const started = Date.now()
+  const status = await new Promise((resolve, reject) => {
+    const guard = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`the hook never returned (${Date.now() - started}ms)`))
+    }, 15000)
+    child.on('close', (code) => {
+      clearTimeout(guard)
+      resolve(code)
+    })
+  })
+  const elapsed = Date.now() - started
+  // stdin is deliberately left open here.
+  if (status !== 0) throw new Error(`exit ${status}`)
+  if (elapsed > 12000) throw new Error(`the hook waited ${elapsed}ms on silent stdin`)
+  const result = JSON.parse(stdout)
+  if (result.queued !== false || result.reason !== 'empty-payload') {
+    throw new Error(`unexpected result: ${stdout}`)
+  }
+
+  // A real payload is still read in full.
+  const payload = JSON.stringify({ session_id: 's', cwd: dir, hook_event_name: 'Stop' })
+  const ok = run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: payload })
+  if (JSON.parse(ok.stdout).queued !== true) throw new Error('a normal payload stopped being read')
 })
 
 check('proposal without evidence is discarded', () => {

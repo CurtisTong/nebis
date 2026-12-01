@@ -263,10 +263,34 @@ function summarizeBatch(batch) {
   }
 }
 
-async function readStdin() {
+/**
+ * Read stdin, but never wait forever.
+ *
+ * A hook is invoked inside another tool's lifecycle. If the host opens the pipe
+ * and then neither writes nor closes it, `for await` waits indefinitely and the
+ * hook becomes the stall it exists to avoid. The timeout is a ceiling on
+ * *silence*, not on the whole read: a host that keeps writing is fine.
+ */
+async function readStdin({ idleMs = 5000 } = {}) {
   if (process.stdin.isTTY) return ''
   const chunks = []
-  for await (const chunk of process.stdin) chunks.push(chunk)
+  let timer = null
+  const reset = () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => process.stdin.destroy(), idleMs)
+    timer.unref?.()
+  }
+  reset()
+  try {
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      reset()
+    }
+  } catch {
+    /* destroyed by the idle timeout: use what arrived */
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
   return Buffer.concat(chunks).toString('utf8').trim()
 }
 
