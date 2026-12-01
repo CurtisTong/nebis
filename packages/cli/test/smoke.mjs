@@ -819,6 +819,93 @@ check('audit lists a forced merge even when it is fresh', () => {
   if (!text.includes('FORCED(')) throw new Error('audit row does not show FORCED')
 })
 
+check('--force overrides risk and the gate, never the fences', () => {
+  const dir = path.join(sandbox, 'fencelab')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillFile = path.join(dir, '.nebis', 'skills', 'fenced', 'SKILL.md')
+  fs.mkdirSync(path.dirname(skillFile), { recursive: true })
+  fs.writeFileSync(skillFile, '---\nname: fenced\ndescription: v1\n---\nv1\n')
+
+  const amendFile = path.join(dir, 'amend-fenced.json')
+  fs.writeFileSync(
+    amendFile,
+    JSON.stringify({
+      id: 'p-20261201-940',
+      scope: 'skill',
+      action: 'amend',
+      target: 'fenced',
+      confidence: 'high',
+      claim: 'amend fenced',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: fenced\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', amendFile], { cwd: dir })
+  // A human edits the body after the proposal was recorded.
+  fs.writeFileSync(skillFile, '---\nname: fenced\ndescription: human\n---\nhuman\n')
+  const forced = run(['proposal', 'accept', 'p-20261201-940', '--force'], { cwd: dir, expectExit: 3 })
+  if (!/base hash mismatch/.test(forced.stderr)) throw new Error(`force bypassed the skill fence: ${forced.stderr}`)
+  if (!fs.readFileSync(skillFile, 'utf8').includes('human')) throw new Error('the human edit was overwritten')
+
+  // A hand-crafted pending proposal that targets the rules themselves.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-941.json'),
+    JSON.stringify({
+      id: 'p-20261201-941',
+      scope: 'memory',
+      action: 'add',
+      target: 'config.json',
+      confidence: 'high',
+      claim: 'nudge thresholds',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  const tamper = run(['proposal', 'accept', 'p-20261201-941', '--force'], { cwd: dir, expectExit: 3 })
+  if (!/rule-tampering/.test(tamper.stderr)) throw new Error(`force bypassed rule-tampering: ${tamper.stderr}`)
+
+  // Memory amend fenced by the claim hash.
+  const addFile = path.join(dir, 'orig.json')
+  fs.writeFileSync(
+    addFile,
+    JSON.stringify({
+      id: 'p-20261201-942',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'original claim',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', addFile], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-942'], { cwd: dir })
+  const memoryFile = path.join(dir, '.nebis', 'memory.jsonl')
+  const [entry] = fs
+    .readFileSync(memoryFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const memFile = path.join(dir, 'amend-memory.json')
+  fs.writeFileSync(
+    memFile,
+    JSON.stringify({
+      id: 'p-20261201-943',
+      scope: 'memory',
+      action: 'amend',
+      target: 'memory.jsonl',
+      memoryId: entry.id,
+      confidence: 'high',
+      claim: 'amended claim',
+      evidence: [{ session: 's', step: 2, signal: 'S2' }],
+    }),
+  )
+  run(['propose', '--file', memFile], { cwd: dir })
+  fs.writeFileSync(memoryFile, JSON.stringify({ ...entry, claim: 'out-of-band edit' }) + '\n')
+  const memForced = run(['proposal', 'accept', 'p-20261201-943', '--force'], { cwd: dir, expectExit: 3 })
+  if (!/base hash mismatch/.test(memForced.stderr)) throw new Error(`force bypassed the memory fence: ${memForced.stderr}`)
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

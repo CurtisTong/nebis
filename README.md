@@ -214,7 +214,7 @@ the generated memory-skill budget.
 | retire anything | high | `--force` after human review |
 | any preset change | high | never applied by the kernel; edit the profile yourself |
 | the risk rules, thresholds or budgets | forbidden | `rule-tampering`; rejected at `propose` |
-| `--force` past a rule | high | allowed, and the merged record keeps `forced: true` plus the exact `risk:`/`gate:` reasons it overrode |
+| `--force` past a rule | high | allowed, and the merged record keeps `forced: true` plus the exact `risk:`/`gate:` reasons it overrode. It never crosses a hash fence or rule-tampering |
 
 Skill bodies are hash-fenced. `propose` records the current `baseHash`; `accept`
 rejects an `add` over an existing skill and an `amend` whose base moved, so a human
@@ -279,6 +279,7 @@ model. A claim already present in user scope is skipped.
 - JSON and `SKILL.md` writes are staged in a temp file and renamed; a crash leaves either the old or the new file, not a truncated one.
 - A skill inherited from a broader scope is addressed explicitly by `versions` too: it names the scope that holds the skill and the flag that would find it.
 - A skill inherited from a broader scope is addressed explicitly: `amend` on a user-scope skill from a project tells you to re-run with `--scope user`, and an `add` that would shadow one is escalated as `shadows-<scope>-skill` instead of silently overriding it.
+- `--force` overrides risk and the replay gate only. A skill whose body changed since the proposal, a memory claim that changed, and a target that touches the rules are still refused — the hash fence is what makes a human edit safe, so a flag must not be able to skip it.
 - A proposal id may live in exactly one bucket. An interrupted bucket move can leave a duplicate, so `propose` and `proposal accept` refuse an id that already settled — a replayed accept cannot apply the change twice.
 - `hook --tool` and `record --tool` accept only a known adapter id; a typo exits 2 instead of filing a record no adapter or `doctor` row can be matched to.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
