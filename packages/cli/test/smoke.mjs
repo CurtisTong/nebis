@@ -4420,6 +4420,48 @@ check('skills says which copy of a shadowed name is loaded', () => {
   if (byScope.user.notes.demo.shadowedBy !== 'project') throw new Error('user notes missing')
 })
 
+check('export says when the copy it links will not be loaded', () => {
+  const home = path.join(sandbox, 'exportshadowhome')
+  const repo = path.join(sandbox, 'exportshadowrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const write = (root, body) => {
+    const dir = path.join(root, '.nebis', 'skills', 'demo')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: demo\ndescription: ${body}\n---\n${body}\n`)
+  }
+  write(repo, 'project copy')
+  write(home, 'user copy')
+
+  // Exporting the user copy links a file the agent never loads in this repo.
+  const userPlan = JSON.parse(
+    run(['export', '--write', '--scope', 'user', '--tool', 'agents', '--json'], { cwd: repo, env }).stdout,
+  )
+  if (!/shadowed by the project copy/.test(userPlan.plans[0].note ?? '')) {
+    throw new Error(`no shadow note: ${JSON.stringify(userPlan.plans[0].note)}`)
+  }
+  const userText = run(['export', '--scope', 'user', '--tool', 'agents'], { cwd: repo, env }).stdout
+  if (!/shadowed by the project copy/.test(userText)) throw new Error('the note is missing from the text view')
+
+  const projectPlan = JSON.parse(
+    run(['export', '--write', '--scope', 'project', '--tool', 'agents', '--json'], { cwd: repo, env }).stdout,
+  )
+  if (!/shadows the user-scope copy/.test(projectPlan.plans[0].note ?? '')) {
+    throw new Error(`no shadows note: ${JSON.stringify(projectPlan.plans[0].note)}`)
+  }
+
+  // With only one copy there is nothing to say.
+  fs.rmSync(path.join(home, '.nebis', 'skills', 'demo'), { recursive: true })
+  const single = JSON.parse(
+    run(['export', '--write', '--scope', 'project', '--tool', 'agents', '--json'], { cwd: repo, env }).stdout,
+  )
+  if (single.plans[0].note) throw new Error(`an unshadowed export got a note: ${single.plans[0].note}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

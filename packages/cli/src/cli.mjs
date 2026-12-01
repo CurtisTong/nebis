@@ -2414,6 +2414,9 @@ function cmdExport(flags, cwd) {
         dest: r.dest,
         action: r.action,
         reason: r.reason,
+        // Same lesson as the `adapters` plan: a field the text view prints and
+        // the JSON projection forgets is a field that only half exists.
+        note: r.note ?? null,
         applied: r.applied ?? false,
       })),
     },

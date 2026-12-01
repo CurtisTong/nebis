@@ -236,6 +236,24 @@ function unusableSkill(file) {
   return null
 }
 
+/**
+ * Whether the copy being exported will actually be loaded.
+ *
+ * A skill exported from user scope is shadowed by the project copy of the same
+ * name while the agent works in that repository — linking a file nothing reads
+ * is the same trap `nebis skills` warns about.
+ */
+function shadowNote(scope, skill, { cwd, home }) {
+  const has = (other) => listSkills(other, { cwd, home }).includes(skill)
+  if (scope === 'user' && has('project')) {
+    return { note: 'shadowed by the project copy while inside this repository' }
+  }
+  if (scope === 'project' && has('user')) {
+    return { note: 'shadows the user-scope copy of the same name' }
+  }
+  return {}
+}
+
 export function planExport(scope, targets, { cwd = process.cwd(), home = os.homedir(), uninstall = false } = {}) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   const skills = listSkills(scope, { cwd, home })
@@ -273,8 +291,8 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
         }
         continue
       }
-      plans.push(
-        planOne({
+      plans.push({
+        ...planOne({
           target,
           root,
           skill,
@@ -282,7 +300,11 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
           dest: path.join(root, skill),
           uninstall,
         }),
-      )
+        // Exporting a copy that the agent will not load is worth saying: the
+        // same name in a more specific scope wins, which is what `nebis skills`
+        // now reports. Only for a real write, and only when both copies exist.
+        ...(uninstall ? {} : shadowNote(scope, skill, { cwd, home })),
+      })
     }
     if (!uninstall) {
       // An install-time sweep, not a delete of user data: these links already
@@ -354,9 +376,10 @@ export function applyExport(plan, { write = false } = {}) {
 
 export function formatExportPlan(plan) {
   const head = `${plan.label.padEnd(28)} ${plan.action.padEnd(10)} ${plan.skill.padEnd(22)} ${plan.dest}`
-  if (plan.action === 'create') return `${head}\n  + ${plan.source}`
+  const note = plan.note ? `\n  ! ${plan.note}` : ''
+  if (plan.action === 'create') return `${head}\n  + ${plan.source}${note}`
   if (plan.action === 'remove') return `${head}\n  - ${plan.source}`
-  if (plan.action === 'unchanged') return head
+  if (plan.action === 'unchanged') return `${head}${note}`
   return `${head}\n  ${plan.reason ?? plan.action}`
 }
 
