@@ -203,6 +203,32 @@ function danglingLinks(storeSkills, root) {
   return found
 }
 
+const MAX_SKILL_BYTES = 256 * 1024
+
+/**
+ * Why a skill cannot be exported, or null when it is fine.
+ *
+ * A body over the limit, or one that is not valid UTF-8, is not a skill an
+ * agent can use — linking it just moves the problem into the agent's context.
+ */
+function unusableSkill(file) {
+  let bytes
+  try {
+    bytes = fs.readFileSync(file)
+  } catch {
+    return 'the skill file cannot be read'
+  }
+  if (bytes.length > MAX_SKILL_BYTES) {
+    return `${bytes.length} bytes exceeds the ${MAX_SKILL_BYTES}-byte limit`
+  }
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return 'the body is not valid UTF-8'
+  }
+  return null
+}
+
 export function planExport(scope, targets, { cwd = process.cwd(), home = os.homedir(), uninstall = false } = {}) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   const skills = listSkills(scope, { cwd, home })
@@ -210,12 +236,42 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
   for (const target of targets) {
     const root = targetRoot(target, { scope, cwd, home })
     for (const skill of skills) {
+      const source = path.join(storeSkills, skill)
+      const problem = uninstall ? null : unusableSkill(path.join(source, 'SKILL.md'))
+      if (problem) {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        // A link that already exists still hands the agent a skill it cannot
+        // use, so this is a repair, not just a refusal.
+        if (current?.isSymbolicLink() && sameTarget(linkTarget(dest, fs.readlinkSync(dest)), source)) {
+          plans.push({
+            id: target.id,
+            label: target.label,
+            skill,
+            source,
+            dest,
+            action: 'remove',
+            reason: `not exported: ${problem}`,
+          })
+        } else {
+          plans.push({
+            id: target.id,
+            label: target.label,
+            skill,
+            source,
+            dest,
+            action: 'error',
+            reason: `not exported: ${problem}`,
+          })
+        }
+        continue
+      }
       plans.push(
         planOne({
           target,
           root,
           skill,
-          source: path.join(storeSkills, skill),
+          source,
           dest: path.join(root, skill),
           uninstall,
         }),

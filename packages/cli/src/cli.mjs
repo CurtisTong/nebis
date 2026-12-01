@@ -49,6 +49,7 @@ import {
   readQueue,
   readSkill,
   readQueueSince,
+  skillDir,
   readReplayRun,
   readReplayTask,
   readUsage,
@@ -171,6 +172,39 @@ function loadConfig(cwd) {
  * Does this scope's memory.jsonl parse? Kept separate from the count so
  * `status` can report both without reading the file twice into the same call.
  */
+/**
+ * Skills the kernel should not hand to an agent.
+ *
+ * The proposal path caps a body at 256 KiB; a skill that predates that cap (or
+ * was written by hand) can still be enormous or not even be text. Neither is a
+ * skill an agent can use, and both are invisible from `skills`, which only
+ * lists names.
+ */
+const MAX_SKILL_BYTES = 256 * 1024
+
+function skillFileIssues(cwd) {
+  const issues = []
+  for (const scope of ['project', 'user', 'builtin']) {
+    for (const name of listSkills(scope, { cwd })) {
+      const file = path.join(skillDir(scope, name, { cwd }), 'SKILL.md')
+      let bytes
+      try {
+        bytes = fs.readFileSync(file)
+      } catch {
+        continue
+      }
+      const entry = { scope, name, bytes: bytes.length }
+      if (bytes.length > MAX_SKILL_BYTES) issues.push({ ...entry, problem: 'oversized' })
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } catch {
+        issues.push({ ...entry, problem: 'not-utf8' })
+      }
+    }
+  }
+  return issues
+}
+
 function countUnreadableMemory(scope, cwd) {
   let broken = 0
   readMemory(scope, { cwd, onError: () => (broken += 1) })
@@ -580,6 +614,7 @@ function cmdDoctor(flags, cwd) {
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd)
+  const badSkills = skillFileIssues(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
       cwd,
@@ -639,6 +674,16 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(badSkills.length > 0
+      ? [
+          'WARNING — skills the agent cannot use:',
+          ...badSkills.map(
+            (item) =>
+              `  ${item.scope}/${item.name}  ${item.problem === 'oversized' ? `${item.bytes} bytes (limit ${MAX_SKILL_BYTES})` : 'not valid UTF-8'}`,
+          ),
+          '',
+        ]
+      : []),
     ...(brokenConfig.length > 0
       ? [
           'WARNING — config file(s) that do not parse; every threshold is at its default:',
@@ -694,6 +739,7 @@ function cmdDoctor(flags, cwd) {
         pendingMissingReplay: danglingReplay,
         unreadableProposals,
         unparsableConfig: brokenConfig,
+        unusableSkills: badSkills,
         reflectionDue: Boolean(batch),
       },
     },

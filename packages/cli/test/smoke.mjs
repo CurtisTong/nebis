@@ -2671,6 +2671,65 @@ check('a skill body is limited to something an agent can actually read', () => {
   run(['propose', '--file', file], { cwd: dir })
 })
 
+check('doctor and export refuse a skill the agent cannot use', () => {
+  const dir = path.join(sandbox, 'badskills')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  const good = path.join(dir, '.nebis', 'skills', 'good')
+  fs.mkdirSync(good, { recursive: true })
+  fs.writeFileSync(path.join(good, 'SKILL.md'), '---\nname: good\ndescription: fine\n---\nbody\n')
+
+  // Over the same limit the proposal path enforces.
+  const huge = path.join(dir, '.nebis', 'skills', 'huge')
+  fs.mkdirSync(huge, { recursive: true })
+  fs.writeFileSync(path.join(huge, 'SKILL.md'), Buffer.alloc(300 * 1024, 0x41))
+
+  // Not UTF-8 at all.
+  const binary = path.join(dir, '.nebis', 'skills', 'binary')
+  fs.mkdirSync(binary, { recursive: true })
+  fs.writeFileSync(path.join(binary, 'SKILL.md'), Buffer.from([0xff, 0xfe, 0x00, 0x41]))
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const flagged = report.defects.unusableSkills ?? []
+  const problems = Object.fromEntries(flagged.map((entry) => [entry.name, entry.problem]))
+  if (problems.huge !== 'oversized') throw new Error(`huge not flagged: ${JSON.stringify(problems)}`)
+  if (problems.binary !== 'not-utf8') throw new Error(`binary not flagged: ${JSON.stringify(problems)}`)
+  if (problems.good) throw new Error('a good skill was flagged')
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!text.includes('skills the agent cannot use')) throw new Error('doctor text hides them')
+
+  // They are not handed to the agent: the export refuses them (and says so with
+  // a non-zero exit, because a target was refused).
+  const links = path.join(dir, '.agents', 'skills')
+  fs.mkdirSync(links, { recursive: true })
+  // One target only: every detected tool directory reports the same refusal, so
+  // `--tool agents` keeps the assertions about this target, not the count.
+  const refused = JSON.parse(
+    run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, expectExit: 5 }).stdout,
+  )
+  const actions = Object.fromEntries(refused.plans.map((entry) => [entry.skill, entry.action]))
+  if (actions.huge !== 'error' || actions.binary !== 'error') {
+    throw new Error(`unusable skills were exported: ${JSON.stringify(actions)}`)
+  }
+  if (actions.good !== 'create') throw new Error(`a usable skill was not exported: ${actions.good}`)
+
+  // A link that already exists is a repair, not just a refusal.
+  fs.symlinkSync(huge, path.join(links, 'huge'), 'dir')
+  fs.symlinkSync(binary, path.join(links, 'binary'), 'dir')
+  const repaired = JSON.parse(
+    run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout,
+  )
+  const fixes = Object.fromEntries(repaired.plans.map((entry) => [entry.skill, entry.action]))
+  if (fixes.huge !== 'remove' || fixes.binary !== 'remove') {
+    throw new Error(`stale links not repaired: ${JSON.stringify(fixes)}`)
+  }
+  if (fs.existsSync(path.join(links, 'huge')) || fs.existsSync(path.join(links, 'binary'))) {
+    throw new Error('a link to an unusable skill survived')
+  }
+  if (!fs.existsSync(path.join(links, 'good'))) throw new Error('the good skill was not linked')
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))
