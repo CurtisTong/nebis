@@ -2070,6 +2070,68 @@ check('one observation cannot be counted as two pieces of evidence', () => {
   run(['propose', '--file', file], { cwd: dir })
 })
 
+check('evidence fields are bounded to what a record can actually hold', () => {
+  const dir = path.join(sandbox, 'evidencebounds')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const propose = (evidence) => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: 'p-20261201-576',
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'bounded evidence',
+        evidence,
+      }),
+    )
+    return run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  }
+
+  // A record stores `session` at 128 characters, so a longer id cannot name one.
+  const longSession = propose([{ session: 'S'.repeat(5000), step: 1, signal: 'S1' }])
+  if (!/cannot name one/.test(longSession.stderr)) throw new Error(`long session accepted: ${longSession.stderr}`)
+
+  const hugeStep = propose([{ session: 's', step: 1000000000, signal: 'S1' }])
+  if (!/from 0 to 100000/.test(hugeStep.stderr)) throw new Error(`huge step accepted: ${hugeStep.stderr}`)
+
+  const many = propose(
+    Array.from({ length: 500 }, (_, index) => ({ session: `s${index}`, step: index, signal: 'S1' })),
+  )
+  if (!/at most 20 are kept/.test(many.stderr)) throw new Error(`500 entries accepted: ${many.stderr}`)
+
+  // The limits themselves must still pass, or the bound is off by one.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-577',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'at the limits',
+      evidence: [{ session: 's'.repeat(128), step: 99999, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-578',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'twenty entries',
+      evidence: Array.from({ length: 20 }, (_, index) => ({ session: `s${index}`, step: index, signal: 'S1' })),
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

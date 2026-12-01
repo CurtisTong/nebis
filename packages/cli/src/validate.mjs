@@ -20,6 +20,11 @@ const SCOPES = new Set(['memory', 'skill', 'preset'])
 const ACTIONS = new Set(['add', 'amend', 'retire', 'config'])
 const EVIDENCE_SIGNALS = new Set(['S1', 'S2'])
 const CONFIDENCE = new Set(['low', 'medium', 'high'])
+// A record stores `session` at most 128 characters, so a longer id can never
+// name a real record: it is uncheckable by construction.
+const MAX_SESSION = 128
+const MAX_EVIDENCE = 20
+const MAX_STEP = 100000
 // `kind` is rendered into the generated skill as `[kind]`, so it has to be a
 // short slug rather than free text.
 const KIND = /^[a-z][a-z0-9-]{0,23}$/
@@ -130,6 +135,12 @@ export function assertProposalShape(proposal) {
   if (!Array.isArray(proposal.evidence) || proposal.evidence.length === 0) {
     throw new ValidationError('proposal has no evidence — proposals without evidence are discarded by rule')
   }
+  // Unbounded, the list is a way to look thorough without saying more.
+  if (proposal.evidence.length > MAX_EVIDENCE) {
+    throw new ValidationError(
+      `proposal has ${proposal.evidence.length} evidence entries; at most ${MAX_EVIDENCE} are kept`,
+    )
+  }
   // One observation counted twice is not two observations. Padding the list
   // makes a proposal look better supported than it is, which is the one thing
   // this field exists to prevent.
@@ -141,8 +152,14 @@ export function assertProposalShape(proposal) {
     if (typeof entry.session !== 'string' || entry.session === '') {
       throw new ValidationError(`evidence[${index}].session is required`)
     }
-    if (!Number.isInteger(entry.step) || entry.step < 0) {
-      throw new ValidationError(`evidence[${index}].step must be a non-negative integer`)
+    if (entry.session.length > MAX_SESSION) {
+      throw new ValidationError(
+        `evidence[${index}].session is ${entry.session.length} characters; a record stores at most ${MAX_SESSION}, ` +
+          `so this id cannot name one`,
+      )
+    }
+    if (!Number.isInteger(entry.step) || entry.step < 0 || entry.step > MAX_STEP) {
+      throw new ValidationError(`evidence[${index}].step must be an integer from 0 to ${MAX_STEP}`)
     }
     if (!EVIDENCE_SIGNALS.has(entry.signal)) {
       throw new ValidationError(`evidence[${index}].signal must be S1 or S2`)
