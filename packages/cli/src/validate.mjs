@@ -130,6 +130,10 @@ export function assertProposalShape(proposal) {
   if (!Array.isArray(proposal.evidence) || proposal.evidence.length === 0) {
     throw new ValidationError('proposal has no evidence — proposals without evidence are discarded by rule')
   }
+  // One observation counted twice is not two observations. Padding the list
+  // makes a proposal look better supported than it is, which is the one thing
+  // this field exists to prevent.
+  const seenEvidence = new Map()
   proposal.evidence.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new ValidationError(`evidence[${index}] must be an object`)
@@ -143,6 +147,14 @@ export function assertProposalShape(proposal) {
     if (!EVIDENCE_SIGNALS.has(entry.signal)) {
       throw new ValidationError(`evidence[${index}].signal must be S1 or S2`)
     }
+    const key = `${entry.session}\u0000${entry.step}\u0000${entry.signal}`
+    if (seenEvidence.has(key)) {
+      throw new ValidationError(
+        `evidence[${index}] repeats evidence[${seenEvidence.get(key)}] ` +
+          `(${entry.session}:${entry.step}:${entry.signal}); one observation cannot count twice`,
+      )
+    }
+    seenEvidence.set(key, index)
   })
 
   return proposal

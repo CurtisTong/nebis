@@ -2016,6 +2016,60 @@ check('a long session id is shortened, not renamed into another session', () => 
   if (new Set(after).size !== 3) throw new Error('the hook path collapsed a session id')
 })
 
+check('one observation cannot be counted as two pieces of evidence', () => {
+  const dir = path.join(sandbox, 'dupevidence')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const base = {
+    id: 'p-20261201-573',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: 'padded evidence',
+  }
+  const propose = (evidence) => {
+    fs.writeFileSync(file, JSON.stringify({ ...base, evidence }))
+    return run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  }
+
+  const repeated = propose([
+    { session: 's1', step: 3, signal: 'S1' },
+    { session: 's1', step: 3, signal: 'S1' },
+  ])
+  if (!/repeats evidence\[0\]/.test(repeated.stderr)) {
+    throw new Error(`a padded proposal was not rejected: ${repeated.stderr}`)
+  }
+  if (!/s1:3:S1/.test(repeated.stderr)) throw new Error('the message does not name the repeated observation')
+
+  // Real distinct observations are still fine.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      ...base,
+      id: 'p-20261201-574',
+      evidence: [
+        { session: 's1', step: 3, signal: 'S1' },
+        { session: 's2', step: 3, signal: 'S1' },
+      ],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      ...base,
+      id: 'p-20261201-575',
+      evidence: [
+        { session: 's1', step: 3, signal: 'S1' },
+        { session: 's1', step: 4, signal: 'S1' },
+      ],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

@@ -289,6 +289,7 @@ re-promotes deliberately.
 - `versions` lists only 12-hex hashes, because those are the only ones `--restore` accepts; a stray `nothex.md` used to appear as a version that could never be restored.
 - A skill inherited from a broader scope is addressed explicitly by `versions` too: it names the scope that holds the skill and the flag that would find it.
 - A skill inherited from a broader scope is addressed explicitly: `amend` on a user-scope skill from a project tells you to re-run with `--scope user`, and an `add` that would shadow one is escalated as `shadows-<scope>-skill` instead of silently overriding it.
+- Evidence entries are unique by `session`+`step`+`signal`: one observation cannot be listed twice to look better supported. A repeat is rejected at `propose` with the index of the original.
 - `confidence` is exactly `low`, `medium` or `high`. An unknown word used to rank as `undefined`, so `confidence: "very-high"` skipped the `MIN_CONFIDENCE` escalation; `classify` now also treats an unknown word as the floor, so a hand-written proposal cannot skip it either.
 - `--force` overrides risk and the replay gate only. A skill whose body changed since the proposal, a memory claim that changed, and a target that touches the rules are still refused — the hash fence is what makes a human edit safe, so a flag must not be able to skip it.
 - A proposal id may live in exactly one bucket. An interrupted bucket move can leave a duplicate, so `propose` and `proposal accept` refuse an id that already settled — a replayed accept cannot apply the change twice.
