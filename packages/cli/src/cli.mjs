@@ -1297,7 +1297,7 @@ function cmdProposal(flags, args, cwd) {
 
     const usage = {
       ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
-      observedSessions: observedSessions(scope, cwd),
+      ...observedSessions(scope, cwd),
     }
     if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
     risk = classify(proposal, config, usage)
@@ -1532,7 +1532,7 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
  * proposal only needs "was this session observed" — the set, not the rows.
  */
 function observedSessions(scope, cwd) {
-  const seen = new Set()
+  const seen = new Map()
   // Both scopes: a hook records into whichever store it was wired for, so a
   // user-scope proposal routinely cites sessions the project queue saw. Read the
   // raw files rather than `readQueueSince(…, 0)`, because a session observed in
@@ -1540,13 +1540,24 @@ function observedSessions(scope, cwd) {
   for (const current of new Set([scope, 'project', 'user'])) {
     try {
       for (const record of readQueueRows(current, { cwd })) {
-        if (typeof record?.session === 'string' && record.session !== '') seen.add(record.session)
+        if (typeof record?.session !== 'string' || record.session === '') continue
+        const types = seen.get(record.session) ?? new Set()
+        for (const signal of record.signals ?? []) {
+          if (typeof signal?.type === 'string') types.add(signal.type)
+        }
+        seen.set(record.session, types)
       }
     } catch {
       /* an unreadable queue simply does not vouch for anything */
     }
   }
-  return [...seen].slice(0, 5000)
+  const sessions = [...seen.keys()].slice(0, 5000)
+  return {
+    observedSessions: sessions,
+    // Per session, which signals it actually produced. Bounded by the same
+    // session cap; the values are at most a couple of words.
+    observedSignals: Object.fromEntries(sessions.map((session) => [session, [...(seen.get(session) ?? [])]])),
+  }
 }
 
 
@@ -1658,7 +1669,7 @@ function cmdPropose(flags, args, cwd) {
 
   const usage = {
     ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
-    observedSessions: observedSessions(scope, cwd),
+    ...observedSessions(scope, cwd),
   }
   if (proposal.scope === 'skill' && proposal.action === 'add' && !existing) usage.skills += 1
   let risk

@@ -4096,6 +4096,81 @@ check('evidence that cites a session the store never saw is escalated', () => {
   }
 })
 
+check('evidence cannot cite a signal the session never produced', () => {
+  const dir = path.join(sandbox, 'signalevidence')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 's1',
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+    }),
+  })
+  const proposeWith = (id, signal) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session: 's1', step: 1, signal }],
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+
+  // The session exists but only ever produced S1.
+  const wrong = proposeWith('p-20261202-153', 'S2')
+  if (wrong.risk !== 'high') throw new Error(`risk=${wrong.risk}`)
+  if (!wrong.escalate.some((reason) => reason.startsWith('evidence-signal-unobserved(s1:S2)'))) {
+    throw new Error(`not escalated: ${JSON.stringify(wrong.escalate)}`)
+  }
+
+  // The signal it did produce is fine.
+  const right = proposeWith('p-20261202-154', 'S1')
+  if (right.escalate.some((reason) => reason.startsWith('evidence-signal-unobserved'))) {
+    throw new Error(`a real signal was flagged: ${JSON.stringify(right.escalate)}`)
+  }
+
+  // A session that produced both accepts either.
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 's2',
+      outcome: 'failed',
+      signals: [
+        { type: 'S1', name: 'a', count: 1 },
+        { type: 'S2', name: 'b', count: 1 },
+      ],
+    }),
+  })
+  const file = path.join(dir, 'p-20261202-155.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261202-155',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'both signals',
+      evidence: [{ session: 's2', step: 1, signal: 'S2' }],
+    }),
+  )
+  const both = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (both.escalate.some((reason) => reason.startsWith('evidence-signal-unobserved'))) {
+    throw new Error('a signal that was observed was flagged')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

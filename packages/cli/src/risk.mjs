@@ -113,11 +113,26 @@ export function classify(proposal, config = {}, usage = {}) {
   // evidence", it is invented evidence.
   if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
     const observed = new Set(usage.observedSessions)
-    const unseen = (proposal.evidence ?? [])
+    const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
+    const unseen = evidence
       .map((entry) => entry?.session)
       .filter((session) => typeof session === 'string' && session !== '' && !observed.has(session))
     if (unseen.length > 0) {
       escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).join(', ')})`)
+    }
+    // A session exists but did not produce this signal: citing S2 for a turn
+    // that only ever produced S1 is the same overclaim one level down.
+    const signals = usage.observedSignals ?? {}
+    const mismatched = []
+    for (const entry of evidence) {
+      const session = entry?.session
+      if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
+      const seen = signals[session]
+      if (!Array.isArray(seen) || seen.length === 0) continue
+      if (!seen.includes(entry?.signal)) mismatched.push(`${session}:${entry?.signal}`)
+    }
+    if (mismatched.length > 0) {
+      escalate.push(`evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).join(', ')})`)
     }
   }
   const budget = validateBudget(usage, cfg)
