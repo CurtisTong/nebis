@@ -62,13 +62,16 @@ export function layout(scope, opts) {
   }
 }
 
+// Files the store treats as machine-local. The allow-list comment in the root
+// .gitignore says what is meant to be committed; this list has to match it, or
+// `git add` picks up an append-only log that conflicts on every merge.
 const MACHINE_LOCAL_IGNORE = `# nebis machine-local state — do not commit
 batch.json
 batches/
 proposals/
 queue/
 counter.json
-adapters/
+ledger.jsonl
 reports/
 replay/runs/
 versions/
@@ -118,6 +121,17 @@ export function initScope(scope, opts = {}) {
   if (!exists(paths.ledger)) writeText(paths.ledger, '')
   if (!exists(paths.memory)) writeText(paths.memory, '')
   if (scope !== 'builtin') ensureMachineIgnore(paths.root)
+  // The user store aggregates memory from every repository on this machine, so
+  // it is not world-readable: 0700 on the root keeps other accounts out of the
+  // whole tree regardless of individual file modes. A project store is meant to
+  // be committed and shared, so its mode is left alone.
+  if (scope === 'user') {
+    try {
+      fs.chmodSync(paths.root, 0o700)
+    } catch {
+      /* an fs that cannot chmod (or a root we do not own) is not fatal */
+    }
+  }
   return { created, root: paths.root }
 }
 

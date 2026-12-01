@@ -2993,6 +2993,61 @@ check('a config value that cannot mean anything is reported, not silently defaul
   if (clean.configWarnings.length !== 0) throw new Error(`valid config warned: ${JSON.stringify(clean.configWarnings)}`)
 })
 
+check('the user store is not world-readable, and a project store is', () => {
+  const home = path.join(sandbox, 'permhome')
+  const repo = path.join(sandbox, 'permrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  // `~/.nebis` aggregates memory from every repository on the machine.
+  const userMode = fs.statSync(path.join(home, '.nebis')).mode & 0o777
+  if (userMode !== 0o700) throw new Error(`user store mode is ${userMode.toString(8)}, expected 700`)
+
+  // A project store is meant to be committed, so it keeps the usual mode.
+  const projectMode = fs.statSync(path.join(repo, '.nebis')).mode & 0o777
+  if (projectMode !== 0o755) throw new Error(`project store mode is ${projectMode.toString(8)}, expected 755`)
+
+  // A store created before this rule is tightened by the next init.
+  fs.chmodSync(path.join(home, '.nebis'), 0o755)
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+  const retightened = fs.statSync(path.join(home, '.nebis')).mode & 0o777
+  if (retightened !== 0o700) throw new Error(`re-init left mode ${retightened.toString(8)}`)
+
+  // And the store still works.
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+  })
+})
+
+check('the store ignore list matches what is meant to be committed', () => {
+  const dir = path.join(sandbox, 'ignorelist')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const ignore = fs.readFileSync(path.join(dir, '.nebis', '.gitignore'), 'utf8')
+
+  // Machine-local: the append-only log conflicts on every merge and is not part
+  // of the product, so committing it would fight the repo.
+  for (const entry of ['ledger.jsonl', 'queue/', 'proposals/', 'versions/', 'usage.jsonl', '.lock']) {
+    if (!ignore.split('\n').includes(entry)) throw new Error(`${entry} is not ignored`)
+  }
+  // Allow-listed: the product and the team config.
+  for (const entry of ['config.json', 'memory.jsonl', 'skills/', 'replay/tasks/']) {
+    if (ignore.split('\n').some((line) => line.trim() === entry)) {
+      throw new Error(`${entry} must be committable`)
+    }
+  }
+  // A directory the kernel stopped creating should not be listed as ignored.
+  if (ignore.split('\n').includes('adapters/')) {
+    throw new Error('the ignore list still mentions the removed adapters/ directory')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

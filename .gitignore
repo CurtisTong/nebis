@@ -3,6 +3,7 @@
 # machine-local proposal queue and counters
 .nebis/.lock
 .nebis/usage.jsonl
+.nebis/ledger.jsonl
 .nebis/batch.json
 .nebis/batches/
 .nebis/proposals/
