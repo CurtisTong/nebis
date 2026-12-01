@@ -144,12 +144,36 @@ function die(message, code = 1) {
  * stack trace from whichever call site happened to throw first. `NEBIS_DEBUG=1`
  * keeps the trace for when the failure really is a bug.
  */
+/**
+ * A filesystem failure the operator can act on.
+ *
+ * `EACCES: permission denied, mkdir '.../skills'` plus "set NEBIS_DEBUG=1 to see
+ * the stack trace" invites a stack trace for a cause the stack cannot explain —
+ * the directory is not writable. One line that names the path and the fix is
+ * more useful than a trace, so these codes get their own wording and no hint.
+ */
+const FS_ADVICE = {
+  EACCES: 'permission denied — the store (or a tool directory) is not writable',
+  EPERM: 'operation not permitted',
+  EROFS: 'the filesystem is read-only',
+  ENOSPC: 'no space left on device',
+  EISDIR: 'a directory is in the way',
+  ENOTDIR: 'a path component is not a directory',
+  ENAMETOOLONG: 'the path is too long',
+}
+
 function reportCrash(err) {
   if (process.env.NEBIS_DEBUG === '1') {
     process.stderr.write(`${err?.stack ?? String(err)}\n`)
     process.exit(1)
   }
   const message = String(err?.message ?? err).replace(/^Error:\s*/, '')
+  const advice = err?.code ? FS_ADVICE[err.code] : null
+  if (advice) {
+    const target = err.path ? ` (${err.path})` : ''
+    process.stderr.write(`nebis: ${advice}${target}\n`)
+    process.exit(1)
+  }
   // Node already prefixes the code ("EACCES: permission denied ..."), so only
   // add it when the message does not carry it.
   const code = err?.code && !message.startsWith(`${err.code}:`) ? `${err.code}: ` : ''

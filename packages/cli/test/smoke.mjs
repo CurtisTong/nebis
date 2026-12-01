@@ -1437,13 +1437,14 @@ check('an unexpected failure prints one line, not a stack trace', () => {
   try {
     const out = run(['init'], { cwd: dir, expectExit: 1 })
     if (/\n\s+at /.test(out.stderr)) throw new Error(`a stack trace reached the user: ${out.stderr}`)
-    if (!/EACCES/.test(out.stderr)) throw new Error(`the cause is missing: ${out.stderr}`)
-    if ((out.stderr.match(/EACCES/g) ?? []).length !== 1) {
-      throw new Error(`the error code is repeated: ${out.stderr}`)
-    }
-    if (!/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error('no way to ask for the trace')
+    // A filesystem failure the operator can act on: what is wrong, and where.
+    if (!/not writable/.test(out.stderr)) throw new Error(`the cause is not explained: ${out.stderr}`)
+    if (!out.stderr.includes(path.join(dir, '.nebis'))) throw new Error(`the path is missing: ${out.stderr}`)
+    // A stack trace would not help, so it is not offered.
+    if (/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error(`a trace was offered for a permission error: ${out.stderr}`)
+    if (out.stderr.trim().split('\n').length !== 1) throw new Error(`not one line: ${out.stderr}`)
 
-    // The escape hatch has to actually work, or the message above is a lie.
+    // The escape hatch still exists for the cases where a trace does help.
     const debug = run(['init'], { cwd: dir, expectExit: 1, env: { ...process.env, NEBIS_DEBUG: '1' } })
     if (!/\n\s+at /.test(debug.stderr)) throw new Error('NEBIS_DEBUG=1 did not print a stack trace')
   } finally {
@@ -3585,6 +3586,63 @@ check('an uninstall that removes nothing says why', () => {
   const removed = JSON.parse(run(unwire, { cwd: work, env }).stdout)
   if (removed.plans[0].action !== 'update') throw new Error(`real uninstall action=${removed.plans[0].action}`)
   if (fs.readFileSync(settings, 'utf8').includes('nebis hook')) throw new Error('the entry survived')
+})
+
+check('a read-only store is one actionable line, whichever command hit it', () => {
+  const home = path.join(sandbox, 'rohome')
+  const repo = path.join(sandbox, 'rohome-repo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const other = path.join(sandbox, 'rohome-other')
+  fs.mkdirSync(other, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  // Both repos need the same merged claim, or there is nothing to promote and
+  // the command exits before it touches the user store.
+  for (const [root, id] of [
+    [repo, 'p-20261202-050'],
+    [other, 'p-20261202-051'],
+  ]) {
+    run(['init', '--json'], { cwd: root, env })
+    const file = path.join(root, 'p.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'Shared claim for the promote probe.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: root, env })
+    run(['proposal', 'accept', id], { cwd: root, env })
+  }
+
+  // `promote` writes the user store, which is where the permission is missing.
+  fs.mkdirSync(path.join(home, '.nebis'), { recursive: true })
+  if (process.getuid?.() === 0) return
+  fs.chmodSync(path.join(home, '.nebis'), 0o555)
+  try {
+    const out = run(['promote', '--projects', `${repo},${other}`, '--write'], { cwd: repo, env, expectExit: 1 })
+    if (!/not writable/.test(out.stderr)) throw new Error(`not explained: ${out.stderr}`)
+    if (!out.stderr.includes(path.join(home, '.nebis'))) throw new Error(`no path: ${out.stderr}`)
+    if (/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error('a trace was offered for a permission error')
+    if (/\n\s+at /.test(out.stderr)) throw new Error('a stack trace reached the user')
+
+    // Same store, a different command: same wording.
+    const rec = run(['record', '--json', '--scope', 'user'], {
+      cwd: repo,
+      env,
+      input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+      expectExit: 1,
+    })
+    if (!/not writable/.test(rec.stderr)) throw new Error(`record said: ${rec.stderr}`)
+  } finally {
+    fs.chmodSync(path.join(home, '.nebis'), 0o755)
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {
