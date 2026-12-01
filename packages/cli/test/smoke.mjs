@@ -716,6 +716,44 @@ check('versions points at the scope that actually holds the skill', () => {
   }
 })
 
+check('a backlog in another scope is visible from here', () => {
+  const home = path.join(sandbox, 'backloghome')
+  const repo = path.join(sandbox, 'backlogrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const file = path.join(repo, 'user-pending.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-961',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'User backlog claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file, '--scope', 'user'], { cwd: repo, env })
+
+  const list = JSON.parse(run(['proposal', 'list', '--json'], { cwd: repo, env }).stdout)
+  if (list.pending.length !== 0) throw new Error('project view should have no pending')
+  if (!list.elsewhere?.some((entry) => entry.scope === 'user' && entry.count === 1)) {
+    throw new Error(`other-scope backlog not reported: ${JSON.stringify(list.elsewhere)}`)
+  }
+  const text = run(['proposal', 'list'], { cwd: repo, env }).stdout
+  if (!text.includes('pending in other scopes: user=1')) throw new Error('text view hides the backlog')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout)
+  if (!report.defects.pendingInOtherScopes?.some((entry) => entry.scope === 'user')) {
+    throw new Error('doctor does not flag the other-scope backlog')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

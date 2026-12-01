@@ -487,6 +487,7 @@ function cmdDoctor(flags, cwd) {
     memoryOver: memoryRatio > memoryBudgetRatio,
   }
   const batch = readBatch(activeScope, { cwd })
+  const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
@@ -524,6 +525,13 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...(pendingElsewhere.length > 0
+      ? [
+          'WARNING — pending proposals in another scope are not shown by default:',
+          ...pendingElsewhere.map((entry) => `  ${entry.scope}: ${entry.count}  (nebis proposal list --scope ${entry.scope})`),
+          '',
+        ]
+      : []),
     ...rows
       .filter((r) => r.notes.length > 0 || r.status !== 'configured')
       .flatMap((r) => [`${r.label}:`, ...r.notes.map((n) => `  - ${n}`), ...(r.resume ? [`  resume: ${r.resume}`] : [])]),
@@ -547,6 +555,7 @@ function cmdDoctor(flags, cwd) {
       defects: {
         pluginNotInstalled: pluginMissing.map((r) => r.id),
         configuredNeverTriggered: neverTriggered.map((r) => r.id),
+        pendingInOtherScopes: pendingElsewhere,
         reflectionDue: Boolean(batch),
       },
     },
@@ -664,6 +673,20 @@ function settledCopy(scope, id, cwd) {
   return null
 }
 
+/**
+ * Pending proposals that the current scope cannot show.
+ *
+ * The store is layered and `proposal list` reads one layer, so a user-scope
+ * backlog was invisible from inside a project: the loop could sit with an
+ * unreviewed proposal and every command said zero.
+ */
+function pendingInOtherScopes(scope, cwd) {
+  return ['project', 'user', 'builtin']
+    .filter((other) => other !== scope)
+    .map((other) => ({ scope: other, count: listProposals(other, 'pending', { cwd }).length }))
+    .filter((entry) => entry.count > 0)
+}
+
 function cmdProposal(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
@@ -675,8 +698,9 @@ function cmdProposal(flags, args, cwd) {
     const merged = listProposals(scope, 'merged', { cwd })
     const rejected = listProposals(scope, 'rejected', { cwd })
     const rolledBack = listProposals(scope, 'rolled_back', { cwd })
+    const elsewhere = pendingInOtherScopes(scope, cwd)
     out(
-      { pending, merged, rejected, rolledBack },
+      { pending, merged, rejected, rolledBack, elsewhere },
       flags.json,
       [
         `pending (${pending.length})`,
@@ -693,6 +717,9 @@ function cmdProposal(flags, args, cwd) {
         '',
         `rolled back (${rolledBack.length})`,
         ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        ...(elsewhere.length > 0
+          ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
+          : []),
       ].join('\n'),
     )
     return
