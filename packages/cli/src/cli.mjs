@@ -577,6 +577,7 @@ function cmdAdapters(flags, cwd) {
           command: r.command ?? null,
           reason: r.reason ?? null,
           verified: r.verified ?? null,
+          documented: r.documented ?? null,
           applied: r.applied ?? false,
           backup: r.backup ?? null,
         })),

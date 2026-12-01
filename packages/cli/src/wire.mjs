@@ -83,19 +83,26 @@ function mergeZcode(config, command) {
 
 /** Codex CLI: hooks.json → hooks.<Event>[].hooks[]. Wiring targets hooks.json
  *  rather than config.toml so the merge stays pure JSON and no TOML parser is
- *  needed. config.toml is still read for detection. */
+ *  needed. config.toml is still read for detection.
+ *
+ *  Codex clamps SessionEnd to 3 seconds and warns on every startup when the
+ *  config asks for more, so the timeout is 3, not the 60 used elsewhere. */
+const CODEX_SESSION_END_TIMEOUT = 3
+
 function mergeCodex(config, command) {
   const cfg = clone(config)
   cfg.hooks ??= {}
   cfg.hooks.SessionEnd ??= []
   if (cfg.hooks.SessionEnd.some(owns)) return { cfg, changed: false }
-  cfg.hooks.SessionEnd.push({ hooks: [{ type: 'command', command, timeout: 60 }] })
+  cfg.hooks.SessionEnd.push({
+    hooks: [{ type: 'command', command, timeout: CODEX_SESSION_END_TIMEOUT }],
+  })
   return { cfg, changed: true }
 }
 
-/** Cursor: hooks.json → hooks.<event>[{ command }]. Event names are camelCase.
- *  NOTE: this shape is documented but unverified: no Cursor install was
- *  available to diff against. Remove the entry with --uninstall if wrong. */
+/** Cursor: hooks.json → hooks.<event>[{ command }]. Event names are camelCase
+ *  and entries are flat `{ command }`, not Claude's nested `hooks[]`.
+ *  Schema confirmed against Cursor's hooks docs; not yet run on an install. */
 function mergeCursor(config, command) {
   const cfg = clone(config)
   if (cfg.version === undefined) cfg.version = 1
@@ -158,10 +165,10 @@ function unwireCursor(config) {
 }
 
 const STRATEGIES = {
-  'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true },
-  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false },
-  cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false },
-  zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true },
+  'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
+  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true },
+  cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false, documented: true },
+  zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true, documented: true },
 }
 
 /* ------------------------------------------------------------- planning */
@@ -221,6 +228,7 @@ export function planWiring(
       file,
       action: 'error',
       verified: strategy.verified,
+      documented: strategy.documented,
       reason:
         'ZCode hooks.enabled is false; enable hooks in ZCode Settings before wiring (nebis will not override a global opt-out)',
     }
@@ -233,6 +241,7 @@ export function planWiring(
       file,
       action: 'error',
       verified: strategy.verified,
+      documented: strategy.documented,
       reason:
         '`nebis` is not on PATH, so this hook would never fire — install it globally ' +
         '(`npm i -g @nebis/cli`) or pass --command with an explicit path',
@@ -247,6 +256,7 @@ export function planWiring(
     exists,
     action: changed ? (exists ? 'update' : 'create') : 'unchanged',
     verified: strategy.verified,
+    documented: strategy.documented,
     command: cmd,
     before,
     after: JSON.stringify(cfg, null, 2) + '\n',
@@ -306,6 +316,11 @@ export function formatPlan(plan) {
   if (plan.action === 'unchanged') {
     return `${head}\n                   ${plan.reason ?? `already wired (found ${MARK}), nothing to do`}`
   }
-  const flag = plan.verified === false ? '  (unverified schema)' : ''
+  const flag =
+    plan.verified === true
+      ? ''
+      : plan.documented === true
+        ? '  (schema documented, not run here)'
+        : '  (unverified schema)'
   return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}`
 }

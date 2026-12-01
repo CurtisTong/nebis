@@ -55,7 +55,12 @@ export const BUILTIN_ADAPTERS = [
       project: (cwd) => path.join(cwd, '.codex', 'hooks.json'),
       user: (home) => path.join(home, '.codex', 'hooks.json'),
     },
-    notes: ['first run requires trusting non-managed hooks via /hooks, otherwise it stays silent'],
+    notes: [
+      'schema per vendor docs: hooks.json → hooks.<Event>[].hooks[]; not run on an install',
+      'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
+      'builds older than the hooks default need [features] hooks = true in config.toml',
+      'first run requires trusting non-managed hooks via /hooks, otherwise it stays silent',
+    ],
   },
   {
     id: 'cursor',
@@ -69,7 +74,10 @@ export const BUILTIN_ADAPTERS = [
       project: (cwd) => path.join(cwd, '.cursor', 'hooks.json'),
       user: (home) => path.join(home, '.cursor', 'hooks.json'),
     },
-    notes: ['hooks fail open by default — absence of output is not evidence of a run'],
+    notes: [
+      'schema per vendor docs: version 1 + flat hooks.sessionEnd[{command}]; not run on an install',
+      'hooks fail open by default — absence of output is not evidence of a run',
+    ],
   },
   {
     id: 'zcode',

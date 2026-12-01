@@ -289,7 +289,7 @@ model. A claim already present in user scope is skipped.
 - **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
 - **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
 - **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
-- **Codex/Cursor hook schemas are unverified.** ZCode 0.18.0 was verified with a real `zcode -p` Stop payload; Codex and Cursor remain flagged `(unverified schema)`.
+- **Codex/Cursor schemas are documented but not run.** Both were checked against vendor docs (Codex `hooks.json` `hooks.<Event>[].hooks[]`, Cursor flat `hooks.sessionEnd[{command}]` with `version: 1`) and are flagged `(schema documented, not run here)`. Codex clamps `SessionEnd` to 3 seconds, so the wiring uses `timeout: 3`; builds older than the hooks default also need `[features] hooks = true` in `~/.codex/config.toml`, which the kernel does not edit. Codex also requires trusting non-managed hooks via `/hooks` once.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
 - **No Windows support.**
 

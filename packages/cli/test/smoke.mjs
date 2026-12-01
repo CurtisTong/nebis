@@ -1619,13 +1619,44 @@ check('each tool gets the hook in its own nesting shape', () => {
   if (!codex.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('codex')) throw new Error('codex shape')
 })
 
-check('Codex and Cursor are unverified; ZCode is verified', () => {
+check('Codex and Cursor are documented but unrun; ZCode is verified', () => {
   for (const id of ['codex', 'cursor']) {
     const out = JSON.parse(wt(['adapters', '--apply', '--tool', id], { env: envWithNebis }).stdout)
-    if (out.plans[0].verified !== false) throw new Error(`${id} should be marked unverified`)
+    if (out.plans[0].verified !== false) throw new Error(`${id} should not claim a real run`)
+    if (out.plans[0].documented !== true) throw new Error(`${id} should be marked documented`)
   }
   const zcode = JSON.parse(wt(['adapters', '--apply', '--tool', 'zcode'], { env: envWithNebis }).stdout)
   if (zcode.plans[0].verified !== true) throw new Error('zcode should be marked verified')
+})
+
+check('Codex wiring stays inside the 3s SessionEnd cap', () => {
+  const home = path.join(sandbox, 'codexhome')
+  fs.mkdirSync(home)
+  const out = JSON.parse(
+    run(
+      ['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'codex', '--command', 'node /abs/nebis.mjs hook --tool codex', '--json'],
+      { cwd: work, env: { ...process.env, HOME: home } },
+    ).stdout,
+  )
+  if (out.plans[0].action !== 'create') throw new Error(`codex action=${out.plans[0].action}`)
+  const cfg = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'))
+  const hook = cfg.hooks?.SessionEnd?.[0]?.hooks?.[0]
+  if (!hook?.command?.includes('nebis')) throw new Error('codex SessionEnd hook missing')
+  if (hook.timeout > 3) throw new Error(`codex SessionEnd timeout=${hook.timeout}, Codex clamps at 3s`)
+})
+
+check('Cursor wiring uses the flat {command} entry under hooks.sessionEnd', () => {
+  const home = path.join(sandbox, 'cursorhome')
+  fs.mkdirSync(home)
+  run(
+    ['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'cursor', '--command', 'node /abs/nebis.mjs hook --tool cursor', '--json'],
+    { cwd: work, env: { ...process.env, HOME: home } },
+  )
+  const cfg = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8'))
+  if (cfg.version !== 1) throw new Error(`cursor version=${cfg.version}`)
+  const entry = cfg.hooks?.sessionEnd?.[0]
+  if (!entry?.command?.includes('nebis')) throw new Error('cursor sessionEnd entry missing')
+  if ('hooks' in entry) throw new Error('cursor entries must be flat, not Claude-style nested')
 })
 
 check('ZCode user config uses the real Stop/hooks.events shape', () => {
