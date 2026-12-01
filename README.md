@@ -280,6 +280,7 @@ model. A claim already present in user scope is skipped.
 - `doctor` inspects plugin manifest files and directories; third-party `nebis-adapter.json` packages are listed beside the six built-ins. It also reports description-token and generated-memory-skill budgets.
 - ZCode wiring uses the verified `hooks.events.Stop` shape and preserves an explicit `hooks.enabled:false`; uninstall removes the empty wrapper.
 - Claude Code 2.1.332 was exercised with a real `claude -p` project `SessionEnd` hook: the hook recorded `tool=claude-code` with the real session id, then `adapters --uninstall` removed it. The fake-hook e2e remains in the smoke suite.
+- `@nebis/opencode` was exercised against opencode 1.19.6. Real findings that changed the code: `Plugin` is async, `session.messages` takes `{ path: { id } }` and returns `{ data: [{ info, parts }] }`, and a non-zero bash exit is `status: "completed"` with `metadata.exit`, not `"error"`.
 
 ## Known limitations
 
@@ -287,7 +288,7 @@ model. A claim already present in user scope is skipped.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
 - **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
-- **Plugin turn summarisers and event forwarding are tested; their real host payloads are not.** `packages/cli/test/plugins.mjs` covers S1/S2 logic and a fake kernel command, but `@nebis/dsh` / `@nebis/opencode` have not been run against the real host runtimes.
+- **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
 - **Codex/Cursor hook schemas are unverified.** ZCode 0.18.0 was verified with a real `zcode -p` Stop payload; Codex and Cursor remain flagged `(unverified schema)`.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
 - **No Windows support.**

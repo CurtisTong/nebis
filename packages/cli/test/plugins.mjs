@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { apply, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
-import nebisPlugin, { looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
+import nebisPlugin, { isToolFailure, looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
 
 let passed = 0
 let failed = 0
@@ -99,6 +99,66 @@ check('an opencode tool error and correction produce S1/S2', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('opencode counts a non-zero exit, not just status=error', () => {
+  // Real opencode 1.19.6: a failing bash call is status "completed" with
+  // metadata.exit; only a thrown/denied tool is "error".
+  if (!isToolFailure({ status: 'completed', metadata: { exit: 7 } })) throw new Error('exit 7 missed')
+  if (isToolFailure({ status: 'completed', metadata: { exit: 0 } })) throw new Error('exit 0 counted')
+  if (!isToolFailure({ status: 'error' })) throw new Error('error status missed')
+  if (isToolFailure({ status: 'pending' })) throw new Error('pending counted')
+  if (isToolFailure(undefined)) throw new Error('missing state counted')
+
+  const record = summarize(
+    [
+      {
+        info: { role: 'assistant' },
+        parts: [{ type: 'tool', tool: 'bash', state: { status: 'completed', metadata: { exit: 7 } } }],
+      },
+      { info: { role: 'user' }, parts: [{ type: 'text', text: '不对，重做' }] },
+    ],
+    'ses-real-shape',
+  )
+  const types = record.signals.map((signal) => signal.type).sort()
+  if (types.join(',') !== 'S1,S2') throw new Error(`signals=${types.join(',')}`)
+  if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
+})
+
+await checkAsync('opencode reads the { data } wrapper from session.messages', async () => {
+  const { dir, script, capture } = captureCommand()
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  const calls = []
+  try {
+    const plugin = await nebisPlugin({
+      project: {},
+      client: {
+        session: {
+          messages: async (input) => {
+            calls.push(input)
+            return {
+              data: [
+                {
+                  info: { role: 'assistant' },
+                  parts: [{ type: 'tool', tool: 'bash', state: { status: 'completed', metadata: { exit: 1 } } }],
+                },
+              ],
+            }
+          },
+        },
+      },
+    })
+    await plugin.event({ event: { type: 'session.idle', properties: { sessionID: 'ses-wrapper' } } })
+    if (calls[0]?.path?.id !== 'ses-wrapper') throw new Error(`messages called with ${JSON.stringify(calls[0])}`)
+    const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    if (record.tool !== 'opencode') throw new Error(`tool=${record.tool}`)
+    if (!record.signals.some((signal) => signal.type === 'S1')) throw new Error('S1 missing from wrapped record')
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await checkAsync('DSH apply forwards a turn to the kernel command', async () => {
   const { dir, script, capture } = captureCommand()
   try {
@@ -125,7 +185,7 @@ await checkAsync('opencode plugin forwards session.idle to the kernel command', 
   const previous = process.env.NEBIS_CMD
   process.env.NEBIS_CMD = script
   try {
-    const plugin = nebisPlugin({
+    const plugin = await nebisPlugin({
       project: {},
       client: {
         session: {

@@ -206,7 +206,11 @@ export const KNOWN_EXTERNAL = [
     mechanism: 'plugin',
     packageName: '@nebis/opencode',
     resume: 'no end-of-turn hook — listens on session.idle, or use an external scheduler',
-    notes: ['plugin: process-internal JS, spawns the kernel on session.idle'],
+    notes: [
+      'plugin verified on opencode 1.19.6: session.messages({path:{id}}) → {data:[{info,parts}]}',
+      'plugin: process-internal JS, spawns the kernel on session.idle',
+      'a failing bash call is status "completed" with metadata.exit',
+    ],
   },
 ]
 

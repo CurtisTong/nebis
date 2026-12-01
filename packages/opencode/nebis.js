@@ -7,8 +7,10 @@
  * Drop this file in `.opencode/plugin/nebis.js` (project scope) or
  * `~/.config/opencode/plugin/nebis.js` (user scope).
  *
- * STATUS: starter. Validate the event payload against the installed opencode
- * version before relying on the field names below.
+ * Verified against opencode 1.19.6: `Plugin` is an async function returning
+ * `Hooks`, `session.idle` carries `properties.sessionID`, and
+ * `client.session.messages({ path: { id } })` returns
+ * `{ data: Array<{ info, parts }> }` — not `{ role, parts }`.
  */
 
 import { spawn } from 'node:child_process'
@@ -33,14 +35,37 @@ export function looksLikeCorrection(text) {
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
+/**
+ * Count signals in session messages. opencode returns `{ info, parts }`; older
+ * shapes and tests use `{ role, parts }`. Both are accepted so a payload change
+ * degrades to "no signal", never to a crash.
+ */
+/**
+ * opencode 1.19.6 marks a plain non-zero exit as `status: "completed"` and puts
+ * the code in `state.metadata.exit`; only a thrown/denied tool is `"error"`.
+ * Counting only `"error"` meant a failing bash call never produced S1.
+ */
+export function isToolFailure(state) {
+  if (!state || typeof state !== 'object') return false
+  if (state.status === 'error') return true
+  const exit = state.metadata?.exit
+  return typeof exit === 'number' && exit !== 0
+}
+
 export function summarize(messages, sessionId, command) {
   let toolErrors = 0
   let corrections = 0
 
   for (const message of messages ?? []) {
-    for (const part of message.parts ?? []) {
-      if (part.type === 'tool' && part.state?.status === 'error') toolErrors += 1
-      if (part.type === 'text' && message.role === 'user' && looksLikeCorrection(part.text)) corrections += 1
+    const role = message?.info?.role ?? message?.role
+    const parts = Array.isArray(message?.parts)
+      ? message.parts
+      : Array.isArray(message?.info?.parts)
+        ? message.info.parts
+        : []
+    for (const part of parts) {
+      if (part?.type === 'tool' && isToolFailure(part.state)) toolErrors += 1
+      if (part?.type === 'text' && role === 'user' && looksLikeCorrection(part.text)) corrections += 1
     }
   }
 
@@ -79,18 +104,42 @@ function emit(record, command, commandArgs = []) {
  * version: this follows the documented "plugin is a function taking the
  * plugin context" convention.
  */
-export default function nebisPlugin({ project, client }) {
-  const command = process.env.NEBIS_CMD ?? 'nebis'
+export default async function nebisPlugin({ project, client }, options = {}) {
+  const command = process.env.NEBIS_CMD ?? options.command ?? 'nebis'
   const commandArgs = process.env.NEBIS_CMD_ARGS
     ? process.env.NEBIS_CMD_ARGS.split(' ').filter(Boolean)
-    : []
+    : Array.isArray(options.commandArgs)
+      ? options.commandArgs.map(String)
+      : []
+
+  async function listMessages(sessionID) {
+    if (!sessionID || typeof client?.session?.messages !== 'function') return []
+    // opencode 1.19.x takes an options object and wraps the body in `data`.
+    try {
+      const result = await client.session.messages({ path: { id: sessionID } })
+      if (Array.isArray(result)) return result
+      if (Array.isArray(result?.data)) return result.data
+      return []
+    } catch {
+      // Older builds accepted the bare session id.
+      try {
+        const result = await client.session.messages(sessionID)
+        if (Array.isArray(result)) return result
+        if (Array.isArray(result?.data)) return result.data
+      } catch {
+        /* no messages is a no-op, not an error */
+      }
+      return []
+    }
+  }
 
   return {
     event: async ({ event }) => {
       if (event?.type !== 'session.idle') return
       try {
-        const messages = await client?.session?.messages?.(event.properties?.sessionID)
-        const record = summarize(messages, event.properties?.sessionID, command)
+        const sessionID = event.properties?.sessionID
+        const messages = await listMessages(sessionID)
+        const record = summarize(messages, sessionID, command)
         await emit(record, command, commandArgs)
       } catch {
         // a broken adapter must never break the user's session

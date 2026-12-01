@@ -4,7 +4,13 @@ opencode adapter for nebis.
 
 opencode exposes no end-of-turn hook. The nearest thing is the `session.idle`
 event, so this adapter listens for it and emits one record per idle session,
-including clean ones, so `N_TASKS` counts tasks. `NEBIS_CMD` / `NEBIS_CMD_ARGS`
+including clean ones, so `N_TASKS` counts tasks.
+
+Verified against opencode 1.19.6. Three host facts the adapter depends on:
+`Plugin` is async and returns `Hooks`; `session.messages({ path: { id } })`
+returns `{ data: [{ info, parts }] }`; and a failing bash call is
+`status: "completed"` with `metadata.exit`, so a non-zero exit is what raises S1
+(`status: "error"` means the tool was thrown or denied). `NEBIS_CMD` / `NEBIS_CMD_ARGS`
 override the command if the kernel is not on PATH. The pure summariser is
 covered by `packages/cli/test/plugins.mjs`.
 
