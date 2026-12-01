@@ -176,18 +176,22 @@ export function runReplay(task, { cwd, runs }) {
   // A `number` task whose command never prints a parseable last line scores 0
   // on every run: sigma 0, verdict tie, forever. Say so instead of leaving the
   // reader to guess why the task never improves.
-  const parseErrors =
-    baselineResults.filter((entry) => entry.parseError).length +
-    candidateResults.filter((entry) => entry.parseError).length
+  // Only runs that actually executed can have a parse problem; a run that never
+  // ran is already reported below, and counting it twice says nothing new.
   const failedRuns = [...baselineResults, ...candidateResults].filter((entry) => entry.runError)
+  const parseErrors =
+    baselineResults.filter((entry) => entry.parseError && !entry.runError).length +
+    candidateResults.filter((entry) => entry.parseError && !entry.runError).length
   const warnings = []
   if (failedRuns.length > 0) {
-    const codes = [...new Set(failedRuns.map((entry) => entry.runError))].join(', ')
+    const codes = [...new Set(failedRuns.map((entry) => entry.runError))]
+    const reasons = codes.map((code) => {
+      if (code === 'ENOBUFS') return 'output exceeded the 8 MiB capture limit'
+      if (code === 'ETIMEDOUT') return 'timed out'
+      return `could not be executed (${code})`
+    })
     warnings.push(
-      `command-did-not-run(${failedRuns.length}/${totalRuns * 2} runs, ${codes}): ` +
-        (codes.includes('ENOBUFS')
-          ? 'output exceeded the 8 MiB capture limit'
-          : 'the command could not be executed'),
+      `command-did-not-run(${failedRuns.length}/${totalRuns * 2} runs): ${reasons.join('; ')}`,
     )
   }
   if (parseErrors > 0) {

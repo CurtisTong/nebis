@@ -2617,8 +2617,13 @@ check('a replay command that never ran is not scored as a measurement', () => {
     }),
   )
   const out = JSON.parse(run(['replay', 'run', 'rt-overrun', '--json'], { cwd: dir }).stdout)
-  if (!out.warnings?.some((warning) => /command-did-not-run.*ENOBUFS/.test(warning))) {
+  if (!out.warnings?.some((warning) => /command-did-not-run.*capture limit/.test(warning))) {
     throw new Error(`no overrun warning: ${JSON.stringify(out.warnings)}`)
+  }
+  // A run that never executed has no parse to report: saying both would be
+  // counting one failure twice.
+  if (out.warnings.some((warning) => /score-unparsed/.test(warning))) {
+    throw new Error(`a failed run was also reported as unparsed: ${JSON.stringify(out.warnings)}`)
   }
   const first = out.baseline.results[0]
   if (first.runError !== 'ENOBUFS') throw new Error(`runError=${first.runError}`)
@@ -3169,6 +3174,32 @@ await checkAsync('a hook returns even when the host holds stdin open', async () 
   const payload = JSON.stringify({ session_id: 's', cwd: dir, hook_event_name: 'Stop' })
   const ok = run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: payload })
   if (JSON.parse(ok.stdout).queued !== true) throw new Error('a normal payload stopped being read')
+})
+
+check('a timed-out run is reported as a timeout, not as an execution failure', () => {
+  const dir = path.join(sandbox, 'replaytimeout')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-timeout.json'),
+    JSON.stringify({
+      id: 'rt-timeout',
+      target: 'timeout',
+      score: { type: 'exit' },
+      runs: 3,
+      timeout_ms: 1000,
+      baseline: { cmd: 'sleep 5' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  const out = JSON.parse(run(['replay', 'run', 'rt-timeout', '--json'], { cwd: dir }).stdout)
+  if (out.baseline.results[0].timedOut !== true) throw new Error('the timeout was not recorded')
+  if (!out.warnings.some((warning) => /command-did-not-run.*timed out/.test(warning))) {
+    throw new Error(`the timeout is described wrongly: ${JSON.stringify(out.warnings)}`)
+  }
+  if (out.warnings.some((warning) => /could not be executed/.test(warning))) {
+    throw new Error('a timeout is not an execution failure')
+  }
 })
 
 check('proposal without evidence is discarded', () => {
