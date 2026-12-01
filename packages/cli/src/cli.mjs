@@ -576,27 +576,39 @@ async function hookInner(flags, cwd, skip) {
 
 function cmdStatus(flags, cwd) {
   const config = resolveConfig({ cwd })
-  const scopes = resolutionOrder({ cwd }).map(({ scope, root }) => ({
-    scope,
-    root,
-    exists: exists(root),
-    skills: listSkills(scope, { cwd }).length,
-    // `memory` answers "how many claims are active", which is what a reader
-    // expects; superseded/rolled_back rows are history and are counted
-    // separately instead of inflating the number.
-    memory: readMemory(scope, { cwd, onError: () => {} }).filter(
-      (entry) => entry && entry.status === 'merged',
-    ).length,
-    memoryRows: readMemory(scope, { cwd, onError: () => {} }).length,
-    memoryUnreadable: countUnreadableMemory(scope, cwd),
+  const scopes = resolutionOrder({ cwd }).map(({ scope, root }) => {
+    // One read: the counts below all come from the same rows.
+    const unreadable = []
+    const rows = readMemory(scope, { cwd, onError: (err) => unreadable.push(err) })
+    const merged = rows.filter((entry) => entry && entry.status === 'merged')
+    // The user store aggregates repositories, so "3 claims" means something
+    // different there than in a project store. Say how many projects they came
+    // from, and how many are cross-project conclusions.
+    const projects = new Set(
+      merged.map((entry) => (typeof entry.project === 'string' && entry.project ? entry.project : null)).filter(Boolean),
+    )
+    return {
+      scope,
+      root,
+      exists: exists(root),
+      skills: listSkills(scope, { cwd }).length,
+      // `memory` answers "how many claims are active", which is what a reader
+      // expects; superseded/rolled_back rows are history and are counted
+      // separately instead of inflating the number.
+      memory: merged.length,
+      memoryRows: rows.length,
+      memoryUnreadable: unreadable.length,
+      memoryProjects: projects.size,
+      memoryCrossProject: merged.filter((entry) => (entry.promotedFrom ?? []).length >= 2).length,
     tokens: readQueueSince(scope, 0, { cwd }).reduce(
       (sum, record) => ({
         in: sum.in + (Number(record?.tokens?.in) || 0),
         out: sum.out + (Number(record?.tokens?.out) || 0),
-      }),
-      { in: 0, out: 0 },
-    ),
-  }))
+        }),
+        { in: 0, out: 0 },
+      ),
+    }
+  })
   // The counter lives per scope; reading project unconditionally showed 0 for a
   // user-scope install.
   const activeScope = resolvedScope(flags, cwd)
@@ -624,9 +636,15 @@ function cmdStatus(flags, cwd) {
     [
       `nebis ${VERSION}`,
       '',
-      ...scopes.map(
-        (s) => `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}`,
-      ),
+      ...scopes.map((s) => {
+        // Only the user store spans repositories, so only it needs the
+        // breakdown; a project store's claims are all its own by definition.
+        const origin =
+          s.scope === 'user' && s.memory > 0
+            ? ` (${s.memoryProjects} project${s.memoryProjects === 1 ? '' : 's'}${s.memoryCrossProject > 0 ? `, ${s.memoryCrossProject} cross-project` : ''})`
+            : ''
+        return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${origin}`
+      }),
       '',
       `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,
       batch

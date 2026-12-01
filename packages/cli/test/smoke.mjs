@@ -3714,6 +3714,39 @@ check("a user-scope skill's description does not claim to be this repository", (
   if (budget.descOver) throw new Error(`the descriptions alone exceed the budget: ${budget.descPct}%`)
 })
 
+check('status says the user store spans more than one project', () => {
+  const home = path.join(sandbox, 'uviewhome')
+  const repo = path.join(sandbox, 'uviewrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'memory.jsonl'),
+    [
+      JSON.stringify({ id: 'm-1', status: 'merged', claim: 'a', kind: 'fact', project: repo }),
+      JSON.stringify({ id: 'm-2', status: 'merged', claim: 'b', kind: 'fact', project: path.join(sandbox, 'elsewhere') }),
+      JSON.stringify({ id: 'm-3', status: 'merged', claim: 'c', kind: 'rule', promotedFrom: [repo, path.join(sandbox, 'elsewhere')] }),
+      JSON.stringify({ id: 'm-4', status: 'superseded', claim: 'd', kind: 'fact', project: repo }),
+    ].join('\n') + '\n',
+  )
+
+  const status = JSON.parse(run(['status', '--json'], { cwd: repo, env }).stdout)
+  const user = status.scopes.find((scope) => scope.scope === 'user')
+  if (user.memory !== 3) throw new Error(`memory=${user.memory}`)
+  if (user.memoryRows !== 4) throw new Error(`history rows not counted separately: ${user.memoryRows}`)
+  if (user.memoryProjects !== 2) throw new Error(`memoryProjects=${user.memoryProjects}`)
+  if (user.memoryCrossProject !== 1) throw new Error(`memoryCrossProject=${user.memoryCrossProject}`)
+
+  const text = run(['status'], { cwd: repo, env }).stdout
+  if (!/memory=3 \(2 projects, 1 cross-project\)/.test(text)) throw new Error(`text: ${text}`)
+  // A project store's claims are all its own: no breakdown noise.
+  const projectLine = text.split('\n').find((line) => line.includes('project') && line.includes(repo))
+  if (/projects?,/.test(projectLine ?? '')) throw new Error(`project line got a breakdown: ${projectLine}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
