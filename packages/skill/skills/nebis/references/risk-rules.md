@@ -46,9 +46,10 @@ Accept only when the run has:
 - `candidate.mean - baseline.mean > SIGMA_MULTIPLIER (2.0) × σ`,
 - a `target` equal to the proposal's target.
 
-A gain smaller than the noise floor is not a gain. It is the same run twice. A
-task whose baseline σ is 0 is a `tie`: a deterministic task cannot prove a
-change either way.
+A gain smaller than the noise floor is not a gain. It is the same run twice. σ is
+pooled from both samples — measuring only the baseline let a wild candidate pass
+on its mean — and a task where both sides are deterministic is a `tie`: a
+deterministic task cannot prove a change either way.
 
 Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious

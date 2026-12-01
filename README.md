@@ -183,7 +183,7 @@ These keys are enforced:
 |---|---|
 | `N_TASKS` | queue count that opens a durable reflection batch |
 | `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
-| `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`) |
+| `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`, σ pooled from both samples) |
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
 | `MAX_SKILLS` | exceeding it makes a skill add high risk |
 | `CONTEXT_TOKENS` | nominal context for budget percentages (default 200000) |

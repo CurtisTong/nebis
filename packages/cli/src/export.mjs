@@ -194,7 +194,22 @@ export function formatExportPlan(plan) {
   return `${head}\n  ${plan.reason ?? plan.action}`
 }
 
-export function memorySkillText(entries, date = today(), scope = 'project') {
+function latestEntryDate(entries) {
+  let latest = null
+  for (const entry of entries) {
+    const day = typeof entry?.ts === 'string' ? entry.ts.slice(0, 10) : null
+    if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && (latest === null || day > latest)) latest = day
+  }
+  return latest
+}
+
+/**
+ * The body must be a pure function of the entries. It used to stamp
+ * `updated ${today()}`, so the text changed at midnight even when memory had
+ * not: every `export --write` wrote a fresh version and ledger line, and the
+ * version was pinned by the ledger so retention could not prune it.
+ */
+export function memorySkillText(entries, date = null, scope = 'project') {
   const items = entries
     .slice(-100)
     .reverse()
@@ -209,9 +224,10 @@ export function memorySkillText(entries, date = today(), scope = 'project') {
 
   const count = items.length
   const noun = count === 1 ? 'entry' : 'entries'
+  const stamp = date ?? latestEntryDate(entries) ?? today()
   return `---
 name: ${MEMORY_SKILL}
-description: Project memory captured by nebis — read before starting work in this repository. ${count} merged ${noun}, updated ${date}.
+description: Project memory captured by nebis — read before starting work in this repository. ${count} merged ${noun}, updated ${stamp}.
 license: MIT
 ---
 
@@ -263,7 +279,7 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
     return { written: false, entries: 0 }
   }
 
-  const text = memorySkillText(entries, today(), scope)
+  const text = memorySkillText(entries, null, scope)
   if (existing && existing.text === text) {
     return { written: false, unchanged: true, entries: entries.length }
   }

@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 
 import { looksLikeCorrection } from '../src/hook.mjs'
 import { passesGate, validateBudget } from '../src/risk.mjs'
+import { memorySkillText } from '../src/export.mjs'
+import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
@@ -1448,6 +1450,83 @@ check('gc keeps a version that a merged proposal can still roll back to', () => 
   run(['gc', '--write', '--json'], { cwd: dir })
   if (!fs.existsSync(pinnedFile)) throw new Error('gc deleted a version a merged proposal needs')
   if (fs.existsSync(spareFile)) throw new Error('unreferenced version survived retention=0')
+})
+
+check('the noise floor includes the candidate variance', () => {
+  // Baseline [1,2,3] has sigma 1; candidate [100,0,0] has sigma 57.7. Measuring
+  // only the baseline made 2*1 look beaten by delta 31.
+  const baseline = [1, 2, 3]
+  const candidate = [100, 0, 0]
+  const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length
+  const sigmaOf = (values) => {
+    const m = mean(values)
+    return Math.sqrt(values.reduce((sum, value) => sum + (value - m) ** 2, 0) / (values.length - 1))
+  }
+  const pooled = combinedSigma(sigmaOf(baseline), sigmaOf(candidate))
+  const delta = mean(candidate) - mean(baseline)
+  if (delta <= 2 * sigmaOf(baseline)) throw new Error('fixture no longer reproduces the hole')
+  if (delta > 2 * pooled) throw new Error(`pooled sigma ${pooled.toFixed(3)} still passes delta ${delta}`)
+
+  // Two deterministic samples still have no noise floor, so the verdict is tie.
+  if (combinedSigma(0, 0) !== 0) throw new Error('two deterministic samples must give sigma 0')
+  // One deterministic side must not erase the other side's noise.
+  if (!(combinedSigma(0, 2) > 0)) throw new Error('a noisy candidate must contribute to the floor')
+})
+
+check('the generated memory body does not change at midnight', () => {
+  const entries = [
+    { claim: 'Stable claim.', kind: 'fact', ts: '2026-11-20T10:00:00.000Z', status: 'merged' },
+    { claim: 'Later claim.', kind: 'fact', ts: '2026-11-25T10:00:00.000Z', status: 'merged' },
+  ]
+  const first = memorySkillText(entries, null, 'project')
+  const second = memorySkillText(entries, null, 'project')
+  if (first !== second) throw new Error('the same entries produced different bodies')
+  if (!first.includes('updated 2026-11-25')) throw new Error('stamp is not the newest entry date')
+  if (first.includes(new Date().toISOString().slice(0, 10)) && !first.includes('2026-11-25')) {
+    throw new Error('body still stamps today')
+  }
+  const changed = memorySkillText([...entries, { claim: 'New claim.', kind: 'fact', ts: '2026-11-28T00:00:00.000Z', status: 'merged' }], null, 'project')
+  if (changed === first) throw new Error('a new claim did not change the body')
+})
+
+check('export --write is byte-identical across two runs on the same entries', () => {
+  const dir = path.join(sandbox, 'exportstable')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'stable.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-998',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Stable export claim.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-998'], { cwd: dir })
+  const skillFile = path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md')
+  const firstRun = JSON.parse(run(['export', '--write', '--json'], { cwd: dir }).stdout)
+  const afterFirst = fs.readFileSync(skillFile, 'utf8')
+  const secondRun = JSON.parse(run(['export', '--write', '--json'], { cwd: dir }).stdout)
+  const afterSecond = fs.readFileSync(skillFile, 'utf8')
+  if (afterFirst !== afterSecond) throw new Error('the generated skill changed between identical runs')
+  if (secondRun.memory.written) throw new Error('the second run rewrote an unchanged skill')
+  if (!firstRun.memory.written) throw new Error('the first run did not write the skill')
+  // The first write had no previous body, so it snapshots nothing. The second
+  // run must not create one either: that is the churn this test exists for.
+  const versionDir = path.join(dir, '.nebis', 'versions', 'nebis-memory')
+  if (fs.existsSync(versionDir) && fs.readdirSync(versionDir).length !== 0) {
+    throw new Error(`versions=${fs.readdirSync(versionDir).length}, expected none for an unchanged body`)
+  }
+  const ledger = fs
+    .readFileSync(path.join(dir, '.nebis', 'ledger.jsonl'), 'utf8')
+    .split('\n')
+    .filter((line) => line.includes('"skill":"nebis-memory"'))
+  if (ledger.length !== 1) throw new Error(`ledger writes=${ledger.length}, expected 1`)
 })
 
 check('a proposal cannot target the generated memory skill', () => {

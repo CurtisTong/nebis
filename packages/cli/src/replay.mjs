@@ -74,6 +74,23 @@ export function stats(scores) {
   return { n, mean, sigma: Math.sqrt(variance) }
 }
 
+/**
+ * Noise floor for a two-sample comparison.
+ *
+ * Only the baseline sigma used to be measured, which let a wildly unstable
+ * candidate pass on its mean alone: with `number` scoring, baseline
+ * [1,2,3] (sigma 1) and candidate [100,0,0] (sigma 57.7) showed delta 31,
+ * cleared 2 x 1, and were written down as `improved`. The candidate is the
+ * change under test, so its variance belongs in the noise floor. Pooling the
+ * two sample variances is the standard estimator for a difference of means.
+ */
+export function combinedSigma(baselineSigma, candidateSigma) {
+  const b = Number(baselineSigma) || 0
+  const c = Number(candidateSigma) || 0
+  if (!(b > 0) && !(c > 0)) return 0
+  return Math.sqrt((b ** 2 + c ** 2) / 2)
+}
+
 export function verdictOf(delta, sigma, multiplier = 2) {
   // A deterministic binary task has zero measured noise, so it cannot show a
   // gain: sigma=0 is a tie, never "improved".
@@ -143,7 +160,7 @@ export function runReplay(task, { cwd, runs }) {
 
   const baselineStats = stats(baselineResults.map((entry) => entry.score))
   const candidateStats = stats(candidateResults.map((entry) => entry.score))
-  const sigma = baselineStats.sigma
+  const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
   const delta = candidateStats.mean - baselineStats.mean
   const verdict = verdictOf(delta, sigma)
 
@@ -181,6 +198,8 @@ export function runReplay(task, { cwd, runs }) {
       })),
     },
     sigma,
+    sigmaBaseline: baselineStats.sigma,
+    sigmaCandidate: candidateStats.sigma,
     delta,
     verdict,
   }
