@@ -1365,6 +1365,54 @@ check('versions lists only hashes it can restore', () => {
   if (hashes.length !== 1) throw new Error(`unexpected versions: ${hashes.join(',')}`)
 })
 
+check('a failed skill write names the cause and keeps the proposal pending', () => {
+  const dir = path.join(sandbox, 'writefail')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'target')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: target\ndescription: v1\n---\nv1\n')
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-882',
+      scope: 'skill',
+      action: 'amend',
+      target: 'target',
+      confidence: 'high',
+      claim: 'amend',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: target\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+
+  fs.chmodSync(skillDir, 0o555)
+  try {
+    const out = run(['proposal', 'accept', 'p-20261201-882', '--force'], { cwd: dir, expectExit: 2 })
+    if (!/could not write skill target/.test(out.stderr)) {
+      throw new Error(`unhelpful failure message: ${out.stderr}`)
+    }
+    if (/\n\s+at /.test(out.stderr)) throw new Error(`a stack trace reached the user: ${out.stderr}`)
+    if (!/still pending/.test(out.stderr)) throw new Error('the message does not say where the proposal stands')
+  } finally {
+    fs.chmodSync(skillDir, 0o755)
+  }
+
+  // The body was not changed and the proposal is still pending, so a retry works.
+  if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('v1')) {
+    throw new Error('the skill body changed despite the failed write')
+  }
+  if (!fs.existsSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-882.json'))) {
+    throw new Error('the proposal left pending after a failed write')
+  }
+  run(['proposal', 'accept', 'p-20261201-882', '--force'], { cwd: dir })
+  if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('v2')) {
+    throw new Error('the retry did not apply the amendment')
+  }
+})
+
 check('proposal without evidence is discarded', () => {
   const file = path.join(work, 'no-evidence.json')
   fs.writeFileSync(file, JSON.stringify({ id: 'p-20261201-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'x', evidence: [] }))

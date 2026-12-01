@@ -871,7 +871,13 @@ function cmdProposal(flags, args, cwd) {
         afterHash = written.after
       } catch (err) {
         if (err instanceof ValidationError) die(`${id} rejected: ${err.message}`, 3)
-        throw err
+        // A read-only or full store is a normal failure, not a bug: print the
+        // cause instead of a stack trace, and say where the proposal stands.
+        die(
+          `${id} not applied: could not write skill ${proposal.target} (${err.code ?? err.message}). ` +
+            `The proposal is still pending; fix the store and re-run.`,
+          2,
+        )
       }
     } else if (proposal.scope === 'memory') {
       if (proposal.action === 'add') {
