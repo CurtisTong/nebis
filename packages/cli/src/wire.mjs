@@ -80,6 +80,24 @@ export function commandLooksInert(override) {
   return !/\b(hook|record)\b/.test(String(override))
 }
 
+/**
+ * The first word of a hook command, if it is an absolute or relative path.
+ *
+ * Deliberately narrow: only a token containing a separator is considered, because
+ * a bare word may be a shell builtin (`:`, `true`, `cd`) that exists without being
+ * on PATH. Returns null for anything else, so this can only ever warn about a
+ * command that names a file.
+ */
+export function commandProgram(override) {
+  if (!override) return null
+  const text = String(override).trim()
+  const quoted = /^(['"])([^'"]*)\1/.exec(text)
+  const first = quoted ? quoted[2] : text.split(/\s+/)[0] ?? ''
+  if (!first.includes('/') && !first.includes('\\')) return null
+  // `npx -y @nebis/cli hook …` starts with a bare program, correctly not a path.
+  return first
+}
+
 function clone(value) {
   return value && typeof value === 'object' ? structuredClone(value) : {}
 }
@@ -383,13 +401,37 @@ export function planWiring(
     verified: strategy.verified,
     documented: strategy.documented,
     needsTrust: Boolean(strategy.needsTrust),
-    ...(commandLooksInert(command)
-      ? {
-          note:
-            `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +
+    // `note` is one field, and two different things can be wrong with the same
+    // override — a bare path *and* a path that does not exist are both common. They
+    // were computed independently and the second overwrote the first, so only one
+    // of the two problems was ever visible.
+    note: (() => {
+      const problems = []
+      if (commandLooksInert(command)) {
+        problems.push(
+          `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +
             `which prints help and records nothing. Expected something like "<path> hook --tool ${adapter.id}".`,
+        )
+      }
+      // The default command is verified: unresolvable, it is refused. An override
+      // is taken verbatim and was never checked, so `--command "/nope/nebis hook …"`
+      // was written without a word — and so was the easy mistake of passing a path
+      // with spaces unquoted, where the shell runs `/tmp/dir` and stops.
+      const program = commandProgram(command)
+      if (program) {
+        const exists = program.startsWith('/')
+          ? fs.existsSync(program)
+          : fs.existsSync(path.resolve(cwd, program))
+        if (!exists) {
+          problems.push(
+            `--command names ${program}, which does not exist: the hook would fail on every turn. ` +
+              'Paths with spaces must be quoted (`"<path with spaces>/nebis" hook --tool ' +
+              `${adapter.id}\`).`,
+          )
         }
-      : {}),
+      }
+      return problems.length > 0 ? problems.join(' ') : null
+    })(),
     command: cmd,
     before,
     after: JSON.stringify(cfg, null, 2) + '\n',

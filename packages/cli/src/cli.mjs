@@ -128,7 +128,8 @@ Options:
   --apply                 with adapters: plan hook wiring
   --write                 with --apply: actually write (default is dry run)
   --uninstall             remove the nebis hook entries instead of adding them
-  --command <cmd>         override the hook command (default: nebis hook --tool ...)
+  --command <cmd>         override the hook command (default: nebis hook --tool ...);
+                          taken verbatim, so a path with spaces must be quoted
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)

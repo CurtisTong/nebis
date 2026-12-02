@@ -9677,6 +9677,50 @@ check('project wiring from a subdirectory lands at the repo root', () => {
 
 const wt = (args, opts = {}) => run([...args, '--scope', 'project', '--json'], { cwd: wire, ...opts })
 
+check('an override naming a program that is not there is called out', () => {
+  const home = path.join(sandbox, 'overridepath-home')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const plan = (command) =>
+    JSON.parse(
+      wt(['adapters', '--apply', '--tool', 'claude-code', '--command', command, '--json'], { env }).stdout,
+    ).plans[0]
+
+  // The default command is refused when `nebis` does not resolve; an override is
+  // taken verbatim and was never checked, so a typo was written without a word.
+  const missing = plan('/nope/nebis hook --tool claude-code')
+  if (missing.action !== 'create') throw new Error(`action=${missing.action}`)
+  if (!/names \/nope\/nebis, which does not exist/.test(missing.note ?? '')) {
+    throw new Error(`note=${missing.note}`)
+  }
+  // The easy mistake the note is really for: a path with spaces, unquoted. The
+  // shell runs `/tmp/hs/dir` and stops.
+  const spaced = plan('/nope dir with space/nebis hook --tool claude-code')
+  if (!/names \/nope, which does not exist/.test(spaced.note ?? '')) {
+    throw new Error(`spaced note=${spaced.note}`)
+  }
+  if (!/Paths with spaces must be quoted/.test(spaced.note ?? '')) throw new Error('no advice given')
+
+  // Both problems at once: a bare path *and* one that is missing. `note` is a
+  // single field, and the second used to overwrite the first.
+  const both = plan('/nope/nebis')
+  if (!/does not mention/.test(both.note ?? '')) throw new Error('the inert note was overwritten')
+  if (!/does not exist/.test(both.note ?? '')) throw new Error('the missing-program note was dropped')
+
+  // No false positives: a bare program (npx, env, a shell builtin), a quoted path
+  // that exists, and a command the suite can actually run.
+  for (const command of [
+    'nebis hook --tool claude-code',
+    'npx -y @nebis/cli hook --tool claude-code',
+    'env FOO=1 nebis hook --tool claude-code',
+    'true hook',
+    `'${BIN}' hook --tool claude-code`,
+    '/bin/sh hook --tool claude-code',
+  ]) {
+    if (plan(command).note) throw new Error(`a valid command was flagged: ${plan(command).note}`)
+  }
+})
+
 check('an override that runs the kernel with no subcommand is called out', () => {
   // `--command` replaces the whole hook command. Its own error message used to
   // advise "an explicit path", which produces exactly this: a hook that prints
@@ -9691,7 +9735,9 @@ check('an override that runs the kernel with no subcommand is called out', () =>
   const text = wt(['adapters', '--apply', '--tool', 'claude-code', '--command', '/tmp/bin/nebis']).stdout
   if (!/does not mention/.test(text)) throw new Error('the note is missing from the text view')
 
-  // A working override stays quiet.
+  // A working override stays quiet. The program has to exist: a `--command`
+  // naming a path that is not there gets its own note now, and a placeholder like
+  // `/tmp/bin/nebis` would exercise that instead of this.
   const good = JSON.parse(
     wt([
       'adapters',
@@ -9699,7 +9745,7 @@ check('an override that runs the kernel with no subcommand is called out', () =>
       '--tool',
       'claude-code',
       '--command',
-      '/tmp/bin/nebis hook --tool claude-code',
+      `${BIN} hook --tool claude-code`,
       '--json',
     ]).stdout,
   )
