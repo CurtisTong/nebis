@@ -6525,6 +6525,56 @@ check('usage says which scope holds the item it cannot find here', () => {
   if (!/no skill nowhere/.test(absent.stderr)) throw new Error(absent.stderr)
 })
 
+check('the proposal commands name the scope that holds the id', () => {
+  const home = path.join(sandbox, 'proposalscopehome')
+  const repo = path.join(sandbox, 'proposalscoperepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(repo, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261204-201',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Filed in user scope.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file, '--scope', 'user'], { cwd: repo, env })
+
+  // All four actions answered `no proposal p-…` for one filed in the other scope
+  // — the same "missing flag, not missing item" confusion `usage` had.
+  for (const action of ['show', 'accept', 'reject', 'rollback']) {
+    const out = run(['proposal', action, 'p-20261204-201'], { cwd: repo, env, expectExit: action === 'rollback' ? 3 : 2 })
+    if (!/pending in user — re-run with --scope user/.test(out.stderr)) {
+      throw new Error(`${action}: ${out.stderr.trim()}`)
+    }
+  }
+
+  // The right scope works.
+  run(['proposal', 'show', 'p-20261204-201', '--scope', 'user'], { cwd: repo, env })
+
+  // A genuinely absent id names no other scope.
+  for (const action of ['show', 'accept']) {
+    const absent = run(['proposal', action, 'p-99999999-999'], { cwd: repo, env, expectExit: 2 })
+    if (/it is .* in |re-run with --scope/.test(absent.stderr)) {
+      throw new Error(`${action}: a phantom scope was named: ${absent.stderr}`)
+    }
+    if (!/no proposal p-99999999-999 in project scope/.test(absent.stderr)) throw new Error(absent.stderr)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

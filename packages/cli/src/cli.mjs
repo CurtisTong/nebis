@@ -1484,6 +1484,33 @@ function cmdAdapters(flags, cwd) {
  * in two buckets; replaying `accept` on that duplicate would apply the change
  * twice. Both entry points refuse an id that already left `pending`.
  */
+/**
+ * Where else a proposal id lives, as the scope that has it.
+ *
+ * `proposal show/accept/reject/rollback` answered `no proposal p-…` for one filed
+ * in the other scope — the same "missing item vs missing flag" confusion `usage`
+ * and `versions` had. One lookup for all four.
+ */
+function proposalElsewhere(id, scope, cwd) {
+  for (const other of ['project', 'user', 'builtin']) {
+    if (other === scope) continue
+    for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
+      if (listProposals(other, bucket, { cwd }).some((proposal) => proposal?.id === id)) {
+        return { scope: other, bucket }
+      }
+    }
+  }
+  return null
+}
+
+/** The "not here" message, with the scope that has it when there is one. */
+function noProposalHere(id, scope, cwd) {
+  const other = proposalElsewhere(id, scope, cwd)
+  return other
+    ? `no proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
+    : `no proposal ${id} in ${scope} scope`
+}
+
 function settledCopy(scope, id, cwd) {
   for (const bucket of ['merged', 'rolled_back', 'rejected']) {
     const found = listProposals(scope, bucket, { cwd }).find((proposal) => proposal?.id === id)
@@ -1609,7 +1636,7 @@ function cmdProposal(flags, args, cwd) {
     const found = buckets
       .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ ...proposal, bucket })))
       .find((proposal) => proposal.id === id)
-    if (!found) die(`no proposal ${id}`, 2)
+    if (!found) die(noProposalHere(id, scope, cwd), 2)
     out(
       { bucket: found.bucket, proposal: found },
       flags.json,
@@ -1652,7 +1679,7 @@ function cmdProposal(flags, args, cwd) {
       // be a plain `die`, which reported `1` and told the caller nothing.
       const done = settledCopy(scope, id, cwd)
       if (done) die(`${id} is already ${done.bucket}; nothing to accept`, 4)
-      die(`no proposal ${id} in ${scope} scope`, 2)
+      die(noProposalHere(id, scope, cwd), 2)
     }
     if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
     const settled = settledCopy(scope, id, cwd)
@@ -1895,7 +1922,7 @@ function cmdProposal(flags, args, cwd) {
     if (!moved) {
       const done = settledCopy(scope, id, cwd)
       if (done) die(`${id} is already ${done.bucket}; nothing to reject`, 4)
-      die(`no proposal ${id} in ${scope} scope`, 2)
+      die(noProposalHere(id, scope, cwd), 2)
     }
     out({ id, rejected: true, reason }, flags.json, `${id} rejected (${reason})`)
     return
@@ -1930,7 +1957,17 @@ function cmdProposal(flags, args, cwd) {
 
 function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
   const merged = listProposals(scope, 'merged', { cwd }).find((proposal) => proposal.id === id)
-  if (!merged) return { ok: false, error: `no merged proposal ${id}` }
+  if (!merged) {
+    // A rollback asked about a proposal in the other scope is the same "missing
+    // flag, not missing item" case as the other three actions.
+    const other = proposalElsewhere(id, scope, cwd)
+    return {
+      ok: false,
+      error: other
+        ? `no merged proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
+        : `no merged proposal ${id}`,
+    }
+  }
 
   let beforeHash = merged.beforeHash
   let afterHash = merged.afterHash
