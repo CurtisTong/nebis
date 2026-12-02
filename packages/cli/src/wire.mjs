@@ -24,7 +24,10 @@ import { resolveOnPath } from './util.mjs'
 // A custom --command is often `node /abs/nebis.mjs record ...`; a plain
 // substring check missed it, so `--apply` appended a second hook and
 // `--uninstall` could not remove it.
-const MARK_RE = /(?:^|[\s"'=/\\])nebis(?:\.mjs|\.cmd|\.exe)?\\?"?\s+(?:record|hook)\b/
+// The command may be quoted: POSIX single quotes (`'/opt/my app/nebis' hook`)
+// or Windows double quotes. Matching only a closing `"` meant nebis could not
+// recognise the entries it had just written, so wiring was never idempotent.
+const MARK_RE = /(?:^|[\s"'=/\\])nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+(?:record|hook)\b/
 const MARK = 'nebis record | nebis hook'
 
 function owns(entry) {
@@ -35,8 +38,25 @@ function owns(entry) {
   }
 }
 
+/**
+ * Quote a path for the shell that will run the hook command.
+ *
+ * The old test was `/\s"'"/`: a path containing `$` or a backtick was left
+ * unquoted, and wrapping it in double quotes would not have helped either —
+ * both are still expanded inside them. So `/opt/$USER/bin` ran a different
+ * program, and `/opt/$(…)/bin` ran whatever the substitution produced.
+ *
+ * POSIX: single quotes are literal; only `'` needs the `'\''` dance.
+ * Windows: the command line is parsed by CommandLineToArgvW, where double
+ * quotes are the only quoting and an embedded quote is `\"`.
+ */
 function quoteCommand(value) {
-  return /[\s"']/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value
+  const text = String(value)
+  if (process.platform === 'win32') {
+    return /[\s"]/.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text
+  }
+  // The set most shells leave alone; anything else gets quoted.
+  return /[^\w@%+=:,./-]/.test(text) ? `'${text.replace(/'/g, `'\\''`)}'` : text
 }
 
 export function hookCommand(adapterId, override, resolved = null) {

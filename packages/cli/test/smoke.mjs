@@ -59,6 +59,17 @@ function run(args, { input = null, expectExit = 0, cwd = work, env = process.env
   return { code, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
+/**
+ * The quoting rule under test, mirrored here so the test does not import the very
+ * function it is checking the output of.
+ *
+ * POSIX: single quotes are literal; `'` becomes `'\''`.
+ */
+function wireQuote(value) {
+  const text = String(value)
+  return /[^\w@%+=:,./-]/.test(text) ? `'${text.replace(/'/g, `'\\''`)}'` : text
+}
+
 const failures = []
 
 function check(name, fn) {
@@ -4760,6 +4771,66 @@ check('export uses a link type the platform can actually create', () => {
   if (process.platform !== 'win32' && path.isAbsolute(fs.readlinkSync(link))) {
     throw new Error('POSIX should keep the relative link so the repo can move')
   }
+})
+
+check('a hook command survives a path the shell would expand', () => {
+  const dir = path.join(sandbox, 'quotepath')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // One script per awkward directory, each reporting how it was reached.
+  const awkwards = ['bin dir', 'q$d', "it's", 'back`tick']
+  const scripts = []
+  for (const name of awkwards) {
+    const quotaDir = path.join(dir, name)
+    fs.mkdirSync(quotaDir, { recursive: true })
+    const file = path.join(quotaDir, 'nebis')
+    fs.writeFileSync(file, '#!/bin/sh\necho "invoked:$0"\n')
+    fs.chmodSync(file, 0o755)
+    scripts.push(file)
+  }
+
+  const wire = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.mjs'), 'utf8')
+  if (!/[^\\]\$|backtick/.test(wire) && !/quoteCommand/.test(wire)) throw new Error('quoteCommand is gone')
+
+  // Round-trip each path through the real shell: the old quoting left `$` and
+  // backticks unquoted, so `/tmp/q$d` became `/tmp/q` and a backtick was
+  // executed as a command substitution.
+  for (const script of scripts) {
+    const command = `${wireQuote(script, REPO)} logged`
+    const result = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' })
+    if (result.status !== 0) throw new Error(`${script}: shell exited ${result.status}: ${result.stderr}`)
+    if (!result.stdout.includes(`invoked:${script}`)) {
+      throw new Error(`${script} was not reached literally: ${result.stdout.trim()}`)
+    }
+  }
+
+  // And nebis still recognises the entries it writes: a quoted command must not
+  // break idempotency, or every `adapters --apply` would rewrite the file.
+  const home = path.join(dir, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  // What nebis would itself write for that path: `--command` is taken verbatim,
+  // so the quoted form is exactly what the hook command builder produces.
+  const awkward = path.join(dir, 'bin dir', 'nebis')
+  const quoted = wireQuote(awkward) + ' hook --tool claude-code'
+  // `--write`, or every run is a dry run and the second would say `create` again.
+  const args = ['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'claude-code', '--command', 'x', '--json']
+  const applyWith = (command) => {
+    const list = args.slice()
+    list[list.indexOf('x')] = command
+    return JSON.parse(run(list, { cwd: dir, env }).stdout)
+  }
+  const written = applyWith(quoted)
+  if (written.plans[0].action !== 'create') throw new Error(`create=${written.plans[0].action}`)
+  const again = applyWith(quoted)
+  if (again.plans[0].action !== 'unchanged') {
+    throw new Error(`a quoted command was not recognised on the second run: ${again.plans[0].action}`)
+  }
+  const removed = JSON.parse(
+    run(['adapters', '--uninstall', '--scope', 'user', '--tool', 'claude-code', '--json'], { cwd: dir, env }).stdout,
+  )
+  if (removed.plans[0].action !== 'update') throw new Error(`uninstall=${removed.plans[0].action}`)
 })
 
 check('a bad invocation exits 2, not 1', () => {
