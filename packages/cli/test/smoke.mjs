@@ -7840,6 +7840,211 @@ check('doctor reports a pending proposal that can no longer apply', () => {
   if (blocked.some((item) => item.id === 'p-20261221-111')) throw new Error('a healthy pending add was flagged')
 })
 
+await checkAsync('the documented first-use flow runs end to end in a fresh home', async () => {
+  const home = path.join(sandbox, 'firstuse-home')
+  const repo = path.join(sandbox, 'firstuse-repo')
+  const bin = path.join(sandbox, 'firstuse-bin')
+  for (const dir of [home, repo, bin]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` }
+  // The hook command a user gets has to resolve outside this process, so the run
+  // gets a real `nebis` on PATH rather than a `--command` shim.
+  fs.symlinkSync(BIN, path.join(bin, 'nebis'))
+
+  const steps = []
+  const step = (name, args, options = {}) => {
+    const out = run(args, { cwd: repo, env, ...options })
+    steps.push(name)
+    return out
+  }
+
+  step('init', ['init', '--json'])
+  const wired = JSON.parse(step('wire', ['adapters', '--apply', '--write', '--tool', 'claude-code', '--json']).stdout)
+  if (wired.plans[0].action !== 'create') throw new Error(`wiring action=${wired.plans[0].action}`)
+  // The written command must be the plain one: `nebis` is on PATH in this env.
+  if (/--command/.test(JSON.stringify(wired.plans[0]))) throw new Error('wiring needed a shim')
+
+  step('record', ['record', '--json'], {
+    input: JSON.stringify({ tool: 'claude-code', session: 'first-use-1', outcome: 'failed', signals: [{ type: 'S1', name: 'build-failed', count: 1 }] }),
+  })
+  const reflected = JSON.parse(step('reflect', ['reflect', '--json']).stdout)
+  if (reflected.due !== true || (reflected.records ?? []).length !== 1) throw new Error('no batch opened')
+
+  // A skill add needs a measured run, so the flow goes through replay.
+  fs.mkdirSync(path.join(repo, '.nebis', 'replay', 'tasks'), { recursive: true })
+  fs.writeFileSync(
+    path.join(repo, '.nebis', 'replay', 'tasks', 'rt-first.json'),
+    JSON.stringify({
+      id: 'rt-first',
+      target: 'build-tip',
+      claim: 'first-use measurement',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: {
+        cmd: "n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac",
+      },
+      candidate: {
+        cmd: "n=$(cat .w 2>/dev/null || echo 0); n=$((n+1)); echo $n > .w; case $n in 1) echo 0.90;; 2) echo 0.92;; *) echo 0.88;; esac",
+      },
+    }),
+  )
+  const replayed = JSON.parse(step('replay', ['replay', 'run', 'rt-first', '--runs', '3', '--json']).stdout)
+  if (replayed.verdict !== 'improved') throw new Error(`verdict=${replayed.verdict}`)
+
+  const proposal = path.join(repo, 'tip.json')
+  fs.writeFileSync(
+    proposal,
+    JSON.stringify({
+      id: 'p-20261224-200',
+      scope: 'skill',
+      action: 'add',
+      target: 'build-tip',
+      confidence: 'high',
+      claim: 'Use Maven 3.6.3 with JDK 8.',
+      evidence: [{ session: 'first-use-1', step: 1, signal: 'S1' }],
+      replay: { runId: replayed.id },
+      patch: { after: '---\nname: build-tip\ndescription: Maven and JDK notes\n---\nUse Maven 3.6.3 with JDK 8.\n' },
+    }),
+  )
+  const proposed = JSON.parse(step('propose', ['propose', '--file', proposal, '--json']).stdout)
+  if (proposed.risk !== 'low') throw new Error(`a run-backed add classified ${proposed.risk}`)
+  step('accept', ['proposal', 'accept', 'p-20261224-200'])
+  step('export', ['export', '--write', '--tool', 'agents'])
+  if (!fs.existsSync(path.join(repo, '.agents', 'skills', 'build-tip'))) throw new Error('the skill was not linked')
+  step('usage', ['usage', 'skill', 'build-tip'])
+  const audited = JSON.parse(step('audit', ['audit', '--json']).stdout)
+  if (audited.rows.length === 0) throw new Error('the merge is not in the audit')
+  step('gc', ['gc', '--write'])
+
+  // Nothing was invented: the store never ended in a state the kernel cannot
+  // explain, which is what the flow is meant to demonstrate.
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout)
+  const wrong = Object.entries(report.defects).filter(
+    ([key, value]) => !['pluginNotInstalled', 'kernelNotOnPath', 'reflectionDue'].includes(key) && Array.isArray(value) ? value.length > 0 : false,
+  )
+  if (wrong.length > 0) throw new Error(`the flow left defects: ${JSON.stringify(wrong)}`)
+  if (steps.length < 10) throw new Error(`only ${steps.length} steps ran`)
+})
+
+await checkAsync('the user-scope flow needs no project store', async () => {
+  const home = path.join(sandbox, 'userscope-home')
+  const outside = path.join(sandbox, 'userscope-outside')
+  for (const dir of [home, outside]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  // Outside any repository: writes have to land in the user store.
+  const recorded = JSON.parse(
+    run(['record', '--json'], {
+      cwd: outside,
+      env,
+      input: JSON.stringify({ tool: 'claude-code', session: 'u1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    }).stdout,
+  )
+  if (recorded.scope !== 'user') throw new Error(`scope=${recorded.scope}`)
+  const status = JSON.parse(run(['status', '--json'], { cwd: outside, env }).stdout)
+  if (status.activeScope !== 'user') throw new Error(`activeScope=${status.activeScope}`)
+  const exported = JSON.parse(
+    run(['export', '--write', '--tool', 'agents', '--scope', 'user', '--json'], { cwd: outside, env }).stdout,
+  )
+  if (exported.scope !== 'user') throw new Error(`export scope=${exported.scope}`)
+
+  // A user-scope memory add is low risk and needs no replay — the SKILL.md rule.
+  const proposal = path.join(outside, 'memory.json')
+  fs.writeFileSync(
+    proposal,
+    JSON.stringify({
+      id: 'p-20261224-201',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A user-scope claim.',
+      evidence: [{ session: 'u1', step: 1, signal: 'S1' }],
+    }),
+  )
+  const proposed = JSON.parse(run(['propose', '--file', proposal, '--scope', 'user', '--json'], { cwd: outside, env }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`user memory add classified ${proposed.risk}`)
+  if (proposed.storeScope !== 'user') throw new Error(`storeScope=${proposed.storeScope}`)
+  run(['proposal', 'accept', 'p-20261224-201', '--scope', 'user'], { cwd: outside, env })
+  run(['export', '--write', '--tool', 'agents', '--scope', 'user'], { cwd: outside, env })
+  const memorySkill = fs.readFileSync(path.join(home, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (!/A user-scope claim/.test(memorySkill)) throw new Error('the claim did not reach the generated skill')
+})
+
+await checkAsync('a second-use store keeps working after an amend and a rollback', async () => {
+  const home = path.join(sandbox, 'seconduse-home')
+  const repo = path.join(sandbox, 'seconduse-repo')
+  for (const dir of [home, repo]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  const skillDir = path.join(repo, '.nebis', 'skills', 'existing')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const v1 = '---\nname: existing\ndescription: v1\n---\nv1\n'
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), v1)
+  fs.writeFileSync(
+    path.join(repo, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-old', status: 'merged', claim: 'An older claim.', kind: 'fact', ts: '2026-11-01T00:00:00.000Z' }) + '\n',
+  )
+  run(['export', '--write', '--tool', 'agents'], { cwd: repo, env })
+  // Re-export on a wired store changes nothing.
+  const again = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: repo, env }).stdout)
+  if (again.memory.written) throw new Error('an unchanged memory skill was rewritten')
+  if ((again.plans ?? []).some((plan) => plan.action !== 'unchanged')) {
+    throw new Error(`second export planned ${JSON.stringify(again.plans.map((p) => p.action))}`)
+  }
+
+  run(['record', '--json'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's2', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
+  })
+  const amend = path.join(repo, 'amend.json')
+  fs.writeFileSync(
+    amend,
+    JSON.stringify({
+      id: 'p-20261224-210',
+      scope: 'skill',
+      action: 'amend',
+      target: 'existing',
+      confidence: 'high',
+      claim: 'Amend.',
+      evidence: [{ session: 's2', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: existing\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  if (JSON.parse(run(['propose', '--file', amend, '--json'], { cwd: repo, env }).stdout).action !== 'amend') {
+    throw new Error('an amend was rewritten')
+  }
+  run(['proposal', 'accept', 'p-20261224-210', '--force'], { cwd: repo, env })
+  run(['proposal', 'rollback', 'p-20261224-210'], { cwd: repo, env })
+  if (fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8') !== v1) throw new Error('rollback did not restore v1')
+
+  // And the next amend still works: the version chain survived the rollback.
+  run(['record', '--json'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's3', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
+  })
+  const second = path.join(repo, 'amend2.json')
+  fs.writeFileSync(
+    second,
+    JSON.stringify({
+      id: 'p-20261224-211',
+      scope: 'skill',
+      action: 'amend',
+      target: 'existing',
+      confidence: 'high',
+      claim: 'Amend again.',
+      evidence: [{ session: 's3', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: existing\ndescription: v3\n---\nv3\n' },
+    }),
+  )
+  run(['propose', '--file', second], { cwd: repo, env })
+  run(['proposal', 'accept', 'p-20261224-211', '--force'], { cwd: repo, env })
+  if (!/description: v3/.test(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'))) {
+    throw new Error('the second amend did not apply')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
