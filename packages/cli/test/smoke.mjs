@@ -4878,6 +4878,34 @@ check('a redirect is recognised even when lstat calls it a directory', () => {
   if (!fs.existsSync(path.join(link, 'mine.txt'))) throw new Error('a foreign file was removed')
 })
 
+check('unwiring carries the same provenance flags as wiring', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.mjs'), 'utf8')
+  if (!/function provenance\(strategy\)/.test(source)) throw new Error('no shared provenance helper')
+  // Every unwire plan goes through it, or `formatPlan` falls back to
+  // "(unverified schema)" for an adapter whose wiring is verified.
+  const unwire = source.slice(source.indexOf('export function planUnwiring'))
+  const plans = unwire.match(/action: '(?:unchanged|update|remove|error|unsupported)'/g) ?? []
+  const carried = unwire.match(/\.\.\.provenance\(/g) ?? []
+  if (plans.length < 4) throw new Error(`unexpected shape: ${plans.length} action(s) in planUnwiring`)
+  if (carried.length < 4) {
+    throw new Error(`only ${carried.length} of ${plans.length} unwire plans carry provenance`)
+  }
+
+  // Behaviour: a real uninstall of a verified adapter does not claim the schema
+  // is unverified.
+  const home = path.join(sandbox, 'unwireprovhome')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: work, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: work, env })
+  const command = 'nebis hook --tool claude-code'
+  run(['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'claude-code', '--command', command], { cwd: work, env })
+  const text = run(['adapters', '--uninstall', '--write', '--scope', 'user', '--tool', 'claude-code'], { cwd: work, env }).stdout
+  const line = text.split('\n').find((entry) => entry.includes('Claude Code'))
+  if (!line) throw new Error(`no adapter line: ${text}`)
+  if (/unverified schema/.test(line)) throw new Error(`a verified adapter is labelled unverified: ${line}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

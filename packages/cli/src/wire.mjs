@@ -396,6 +396,22 @@ export function planWiring(
   }
 }
 
+/**
+ * Verification facts for an unwire plan.
+ *
+ * `planWiring` reports them, `planUnwiring` did not, so `formatPlan` fell through
+ * to "(unverified schema)" — telling the operator that removing a hook from
+ * Claude Code was based on an unverified schema, when the same adapter's wiring
+ * is verified.
+ */
+function provenance(strategy) {
+  return {
+    verified: strategy?.verified ?? null,
+    documented: strategy?.documented ?? null,
+    needsTrust: Boolean(strategy?.needsTrust),
+  }
+}
+
 export function planUnwiring(
   adapter,
   { cwd = process.cwd(), home = process.env.HOME, scope = 'user' } = {},
@@ -411,7 +427,14 @@ export function planUnwiring(
       before = null
     }
     if (before === null) {
-      return { id: adapter.id, label: adapter.label, file, action: 'unchanged', reason: 'plugin is not installed' }
+      return {
+        id: adapter.id,
+        label: adapter.label,
+        file,
+        action: 'unchanged',
+        reason: 'plugin is not installed',
+        ...provenance(null),
+      }
     }
     if (!before.includes(PLUGIN_MARKER)) {
       return {
@@ -420,9 +443,19 @@ export function planUnwiring(
         file,
         action: 'unchanged',
         reason: 'this file was not installed by nebis; leaving it alone',
+        ...provenance(null),
       }
     }
-    return { id: adapter.id, label: adapter.label, file, exists: true, action: 'remove', before, after: null }
+    return {
+      id: adapter.id,
+      label: adapter.label,
+      file,
+      exists: true,
+      action: 'remove',
+      before,
+      after: null,
+      ...provenance(null),
+    }
   }
   if (!strategy) {
     return { id: adapter.id, label: adapter.label, action: 'unsupported', reason: 'nothing to unwire' }
@@ -446,6 +479,7 @@ export function planUnwiring(
     file,
     exists: true,
     action: changed ? 'update' : 'unchanged',
+    ...provenance(strategy),
     // "unchanged" alone leaves the operator guessing. The common cause is a
     // command edited by hand: it no longer carries the mark nebis looks for, so
     // nothing is recognised as ours and nothing is removed.
