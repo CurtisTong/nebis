@@ -440,6 +440,20 @@ them: nothing in the kernel produces a report, so the directory appears only
 when a tool or a human puts something there — and `gc` prunes it by
 `REPORT_RETENTION_DAYS` when it does.
 
+## The audit trail
+
+`ledger.jsonl` is append-only and records every write that changes the store:
+`skill:write` (with `reason`, e.g. `proposal:<id>`, `memory-export`,
+`restore:<hash>`), `proposal:<bucket>`, `memory:amend` / `memory:retire` /
+`memory:promote`, `batch:pruned`, and `hook:dropped`. A promotion used to be the
+one write path that left nothing behind, so "when was this learned, and from
+which repositories" was recoverable only from a file mtime; it now carries the
+claim, the entry id and the contributing roots.
+
+`status`'s `lastRecorded` and `doctor`'s per-adapter `lastSeen` are the same
+quantity — the newest `ts` in the retained queue — computed for the whole store
+and per adapter respectively.
+
 ## Observability of the loop itself
 
 `doctor` answers "is anything wrong" for the store and the adapters; it also now

@@ -74,7 +74,7 @@ import {
   writeReplayRun,
   writeSkill,
 } from './store.mjs'
-import { exists, nowIso, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
+import { appendJsonl, exists, nowIso, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
 const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -2273,7 +2273,7 @@ function cmdPromote(flags, cwd) {
         for (const promotion of promotions) {
           if (written.has(promotion.claim)) continue
           written.add(promotion.claim)
-          appendMemory(
+          const entry = appendMemory(
             'user',
             {
               claim: promotion.claim,
@@ -2285,6 +2285,18 @@ function cmdPromote(flags, cwd) {
             },
             { cwd, home },
           )
+          // The memory row records what was learned; the ledger records that a
+          // human action happened. `promote` was the only write path that left
+          // nothing in the audit trail, so "when was this promoted, and from
+          // where" was only recoverable from a file mtime.
+          appendJsonl(layout('user', { cwd, home }).ledger, {
+            ts: nowIso(),
+            scope: 'user',
+            event: 'memory:promote',
+            id: entry?.id ?? null,
+            claim: promotion.claim,
+            projects: promotion.projects,
+          })
         }
       },
       { cwd, home },

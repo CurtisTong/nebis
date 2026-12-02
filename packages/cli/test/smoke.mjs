@@ -6041,6 +6041,67 @@ check('status tells an idle loop from one that is losing turns right now', () =>
   if (/drops:/.test(run(['status'], { cwd: clean }).stdout)) throw new Error('a clean store printed a drop line')
 })
 
+check('a promotion is written to the audit trail', () => {
+  const home = path.join(sandbox, 'promoteledgerhome')
+  const a = path.join(sandbox, 'promoteledger-a')
+  const b = path.join(sandbox, 'promoteledger-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  for (const [root, id] of [
+    [a, 'p-20261203-211'],
+    [b, 'p-20261203-212'],
+  ]) {
+    run(['init', '--json'], { cwd: root, env })
+    const file = path.join(root, 'p.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'Promoted once.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: root, env })
+    run(['proposal', 'accept', id], { cwd: root, env })
+  }
+
+  const promoted = JSON.parse(
+    run(['promote', '--projects', `${a},${b}`, '--write', '--json'], { cwd: a, env }).stdout,
+  )
+  if (promoted.promotions.length !== 1) throw new Error(`promotions=${promoted.promotions.length}`)
+
+  // `promote` was the only write path that left nothing in the ledger, so "when
+  // was this promoted, and from where" was recoverable only from a file mtime.
+  const ledger = path.join(home, '.nebis', 'ledger.jsonl')
+  const rows = fs
+    .readFileSync(ledger, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.event === 'memory:promote')
+  if (rows.length !== 1) throw new Error(`promote rows: ${rows.length}`)
+  if (rows[0].claim !== 'Promoted once.') throw new Error(`claim=${rows[0].claim}`)
+  if (!Array.isArray(rows[0].projects) || rows[0].projects.length !== 2) {
+    throw new Error(`projects=${JSON.stringify(rows[0].projects)}`)
+  }
+  if (typeof rows[0].id !== 'string') throw new Error('the promoted entry id is not recorded')
+
+  // Promoting the same claim again is a no-op, and must not add a second row.
+  run(['promote', '--projects', `${a},${b}`, '--write'], { cwd: a, env })
+  const after = fs
+    .readFileSync(ledger, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.event === 'memory:promote')
+  if (after.length !== 1) throw new Error(`a repeated promote added ${after.length - 1} row(s)`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
