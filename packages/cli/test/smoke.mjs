@@ -8350,6 +8350,92 @@ check('an export that loses the link race is not an error', () => {
   if (fs.readlinkSync(plan.dest) !== dir) throw new Error('the foreign link was replaced')
 })
 
+await checkAsync('concurrent writers do not lose rows or overshoot a limit', async () => {
+  const dir = path.join(sandbox, 'concurrentinvariants')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'demo'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: d\n---\nb\n',
+  )
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 3 }))
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+
+  // What this check is worth, stated honestly: with the locks removed by hand,
+  // these assertions still pass, because a single `appendFileSync` of a short line
+  // is atomic between processes. So it does not prove the locks are held — it pins
+  // the *outcome* they exist for, and it would catch the realistic regression: a
+  // path that switches from "append one line" to "read the file, add, write it
+  // back", which two processes can lose each other's rows in.
+  const usages = await Promise.all(Array.from({ length: 12 }, () => runAnyAsync(['usage', 'skill', 'demo'], { cwd: dir })))
+  const usageFailed = usages.filter((result) => result.code !== 0)
+  if (usageFailed.length > 0) throw new Error(`usage refused ${usageFailed.length} times: ${usageFailed[0].stderr}`)
+  const usageRows = fs
+    .readFileSync(path.join(dir, '.nebis', 'usage.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+  if (usageRows.length !== 12) throw new Error(`usage rows=${usageRows.length}`)
+  for (const line of usageRows) JSON.parse(line)
+
+  // Six concurrent `reflect`: one batch, and the attempt counter counts all six.
+  const reflects = await Promise.all(Array.from({ length: 6 }, () => runAnyAsync(['reflect', '--json'], { cwd: dir })))
+  for (const result of reflects) JSON.parse(result.stdout)
+  const batch = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
+  if (batch.attempts !== 6) throw new Error(`attempts=${batch.attempts}`)
+  const ids = new Set(reflects.map((result) => JSON.parse(result.stdout).batch?.id).filter(Boolean))
+  if (ids.size !== 1) throw new Error(`reflect opened ${ids.size} batches`)
+
+  // Ten concurrent proposes against a limit of three: exactly three land, and the
+  // limit is not something a race can walk past.
+  const ids10 = []
+  for (let index = 1; index <= 10; index += 1) {
+    const id = `p-20261230-${200 + index}`
+    ids10.push(id)
+    fs.writeFileSync(
+      path.join(dir, `${id}.json`),
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `Concurrent claim ${index}.`,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+  }
+  const proposes = await Promise.all(ids10.map((id) => runAnyAsync(['propose', '--file', path.join(dir, `${id}.json`)], { cwd: dir })))
+  const filed = proposes.filter((result) => result.code === 0)
+  const refused = proposes.filter((result) => result.code === 3)
+  if (filed.length !== 3) throw new Error(`filed=${filed.length}`)
+  if (refused.length !== 7) throw new Error(`refused=${refused.length}`)
+  const pending = fs.readdirSync(path.join(dir, '.nebis', 'proposals', 'pending'))
+  if (pending.length !== 3) throw new Error(`pending files=${pending.length}`)
+  for (const result of refused) {
+    if (!/limit reached/.test(result.stderr)) throw new Error(`a propose failed for another reason: ${result.stderr}`)
+  }
+
+  // Six concurrent accepts of different proposals: six memory rows, six ids.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 10 }))
+  const accepts = await Promise.all(
+    pending.map((file) => runAnyAsync(['proposal', 'accept', file.replace(/\.json$/, ''), '--force'], { cwd: dir })),
+  )
+  const acceptFailed = accepts.filter((result) => result.code !== 0)
+  if (acceptFailed.length > 0) throw new Error(`accept refused: ${acceptFailed[0].stderr}`)
+  const memory = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const merged = memory.filter((row) => row.status === 'merged')
+  if (merged.length !== 3) throw new Error(`merged rows=${merged.length}`)
+  if (new Set(merged.map((row) => row.id)).size !== merged.length) throw new Error('two merges shared an id')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
