@@ -7665,6 +7665,124 @@ check('SKILL.md and README describe the commands that exist', () => {
   run(['proposal', 'accept', 'p-20261218-130'], { cwd: dir })
 })
 
+check('the two READMEs list every command, and --force is described as it behaves', () => {
+  const root = path.join(REPO, 'packages')
+  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
+  const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
+  const commands = new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))
+
+  // The CLI README has its own fenced command table; it fell behind when
+  // `versions --show` was added, and a reader of that package's docs would not
+  // find it.
+  const cliReadme = fs.readFileSync(path.join(root, 'cli', 'README.md'), 'utf8')
+  const start = cliReadme.indexOf('```\ninit')
+  if (start < 0) throw new Error('the command table is gone')
+  const block = cliReadme.slice(start + 4, cliReadme.indexOf('```', start + 4))
+  const listed = new Set(
+    block
+      .split('\n')
+      .map((line) => /^([a-z][a-z-]*)/.exec(line.trim())?.[1])
+      .filter(Boolean),
+  )
+  const missing = [...commands].filter((name) => !listed.has(name))
+  if (missing.length > 0) throw new Error(`packages/cli/README.md does not list: ${missing.join(', ')}`)
+  const phantom = [...listed].filter((name) => !commands.has(name))
+  if (phantom.length > 0) throw new Error(`packages/cli/README.md lists non-commands: ${phantom.join(', ')}`)
+  if (!/versions <skill> --show <hash>/.test(cliReadme)) throw new Error('--show is not documented')
+
+  // `--force` does not bypass a hash fence, rule-tampering, or a structural
+  // refusal. Each claim is checked, because this paragraph is what a reader uses
+  // to decide whether `--force` is safe.
+  const dir = path.join(sandbox, 'forcereading')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'demo'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: v1\n---\nv1\n',
+  )
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const amend = path.join(dir, 'amend.json')
+  fs.writeFileSync(
+    amend,
+    JSON.stringify({
+      id: 'p-20261219-140',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'Amend.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', amend], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: hand\n---\nhand\n',
+  )
+  const fenced = run(['proposal', 'accept', 'p-20261219-140', '--force'], { cwd: dir, expectExit: 3 })
+  if (!/base hash mismatch/.test(fenced.stderr)) throw new Error(`--force crossed a hash fence: ${fenced.stderr}`)
+
+  const tooBig = path.join(dir, 'big.json')
+  fs.writeFileSync(
+    tooBig,
+    JSON.stringify({
+      id: 'p-20261219-141',
+      scope: 'skill',
+      action: 'add',
+      target: 'big',
+      confidence: 'high',
+      claim: 'Big.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: `---\nname: big\ndescription: d\n---\n${'A'.repeat(300 * 1024)}` },
+    }),
+  )
+  const oversized = run(['propose', '--file', tooBig], { cwd: dir, expectExit: 3 })
+  if (!/limited to 262144/.test(oversized.stderr)) throw new Error(oversized.stderr)
+
+  const protectedTarget = path.join(dir, 'protected.json')
+  fs.writeFileSync(
+    protectedTarget,
+    JSON.stringify({
+      id: 'p-20261219-142',
+      scope: 'skill',
+      action: 'add',
+      target: 'config.json',
+      confidence: 'high',
+      claim: 'Rules.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: config.json\ndescription: d\n---\nb\n' },
+    }),
+  )
+  const tampering = run(['propose', '--file', protectedTarget], { cwd: dir, expectExit: 3 })
+  if (!/rule-tampering/.test(tampering.stderr)) throw new Error(tampering.stderr)
+
+  // And a skill whose *text* mentions config.json is not editing it: protection
+  // matches the target path, which the README now says.
+  const mentions = path.join(dir, 'mentions.json')
+  fs.writeFileSync(
+    mentions,
+    JSON.stringify({
+      id: 'p-20261219-143',
+      scope: 'skill',
+      action: 'add',
+      target: 'docs-tip',
+      confidence: 'high',
+      claim: 'Docs tip.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: docs-tip\ndescription: d\n---\nedit config.json to raise N_TASKS\n' },
+    }),
+  )
+  const allowed = JSON.parse(run(['propose', '--file', mentions, '--json'], { cwd: dir }).stdout)
+  if ((allowed.escalate ?? []).some((reason) => reason.startsWith('rule-tampering'))) {
+    throw new Error('a body that mentions a protected file was called tampering')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

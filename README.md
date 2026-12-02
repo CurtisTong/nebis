@@ -108,6 +108,23 @@ npx nebis adapters --apply --write   # write it, leaving a .bak beside each file
 npx nebis adapters --uninstall       # take it back out
 ```
 
+A hook runs `nebis hook …` on its own, outside your shell, so the command it
+writes has to be resolvable there. With `npx` it is not: `npx` puts the binary on
+PATH only for the one process it starts, so `adapters --apply` refuses with
+`` `nebis` is not on PATH, so this hook would never fire `` (exit 5, and nothing is
+written). Two ways forward:
+
+```bash
+npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
+# or keep npx and pin the command:
+npx nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
+```
+
+`--command` is taken verbatim, so a path with spaces needs quoting (the wiring
+does that for you when it builds the default). The refusal is deliberate: a hook
+that cannot start is worse than no hook, because everything downstream reports an
+idle repository.
+
 `--apply` writes to the **user** scope by default. A hook is a personal tool
 preference, and defaulting to the project scope would edit a config that gets
 committed for the rest of the team. Pass `--scope project` to wire the repo.
@@ -381,6 +398,8 @@ re-promotes deliberately.
 - The origin tag on a user-scope memory claim uses `path.basename`, not a split on `/`, so a repository at `C:\repos\app` is tagged `[app]` rather than with its whole path.
 - When a smoke check fails, the run repeats the failures with their names and the first harness stack frame, and writes `smoke-failures.json` (gitignored). Chasing an intermittent failure from a one-line summary is guesswork: it happened once here, and the only record was `202 passed, 1 failed` with the failing test's name already scrolled past.
 - A smoke test asserts the invariant behind two rounds of bugs: for ten commands, every `WARNING`/`note`/`skipped`/`!` message the text view prints must have its significant words somewhere in the `--json` output. It found three further cases on introduction — `doctor` composing `project/binary not valid UTF-8` while the JSON held only `{problem: "not-utf8"}`, `usage` saying "counts may be incomplete" with no such field, and `promote` adding `(use --force to promote again)` to the text only. All three now carry the sentence in the payload and compose the text from it. Verified by removing `note` from the export projection — the guard fails with `"shadowed by the project copy…" is in the text but not in --json`, so a third case would be caught rather than patched.
+- The `npx` install path could not finish. A hook runs `nebis hook …` on its own, outside the shell that started it, and `npx` puts the binary on PATH only for the process it launches — so `npx nebis adapters --apply --write` refused with `` `nebis` is not on PATH `` and nothing was written. The Install section now says this and gives both ways forward (`npm i -g @nebis/cli`, or `--command "npx -y @nebis/cli hook --tool …"`), with the reason the refusal is deliberate: a hook that cannot start is worse than no hook, because every surface downstream then reports an idle repository.
+- `packages/cli/README.md` fell behind: its command table had no `versions --show`, and it did not describe `--force` at all. Both are there now, and `--force`'s limits are stated as the code enforces them — no hash fence, no `rule-tampering` (matched on the target path, so a skill that *documents* `config.json` is not editing it), no structural refusal — each of which is checked.
 - `SKILL.md` said "Only low-risk items with a kernel-written replay run that clears 2σ can be accepted without `--force`", which is wrong for a memory `add`: memory is additive and reversible, so a low-risk memory add needs no replay run at all. The paragraph now splits by kind of change, and both statements are checks: a memory add classifies low and accepts without `--force`; a skill change without a run is blocked. A guard also derives the command and flag lists from the parser and fails if `SKILL.md` or `README.md` names one that does not exist.
 - `references/risk-rules.md` named labels the kernel emits and a rule it never had. `evidence-not-observed(…)` and `evidence-signal-unobserved(…)` — both printed in `proposal list` brackets — were undocumented, while "the target skill was used in the last three sessions (touching a hot skill)" described an escalation `classify` does not perform: nothing reads recent usage when classifying. The gate's refusal labels (`below-noise-floor`, `run-weakened`, …) are named too. A check now extracts every label from `risk.mjs` and requires it in the doc, and rejects the two phrases that were wrong — the first version of that check missed the template-literal forms and passed while a name was deleted.
 - `scope` means two things and now says both. On a proposal it is the **kind** of change (`skill`/`memory`/`preset`); in `status`, `skills`, `export`, `gc` and `audit` it is the **store** (`project`/`user`). A script filtering proposals by `scope === 'user'` matched nothing, and this kernel's own code had that bug once. `propose`, `proposal list` and `proposal show` now also report `storeScope`, the rows keep their old meaning, and the schema documents the distinction.

@@ -64,10 +64,25 @@ proposal accept|reject|rollback
 skills                  list skills across scopes
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
+versions <skill> --show <hash>     print a stored version's body without applying it
 ```
 
 Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <
 `<repo>/.nebis/config.json`; `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 `MAX_PROPOSALS_PER_BATCH` and `MAX_SKILLS` are enforced.
+
+`--force` overrides the risk classification and the replay gate. It does **not**
+override:
+
+- a hash fence — `baseHash` after a human edited the body, or an `add` whose target
+  now exists;
+- `rule-tampering` — matched on the proposal's *target path* (`risk-rules.md`,
+  `config.json`, `defaults.json`, `risk.mjs`, `cordis.patch.yml`), not on skill
+  text, so a skill that documents `config.json` is not editing it;
+- a structural refusal — a body over 256 KiB or with unusable frontmatter, which is
+  what `export` would refuse to hand the agent anyway.
+
+The merged proposal records `forced: true` and the `risk:`/`gate:` reasons it
+overrode. `nebis --help` lists every command and option.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).
