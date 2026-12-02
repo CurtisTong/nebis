@@ -461,17 +461,33 @@ function projectTag(entry) {
   // is `C:\\repos\\app`, and splitting on the separator would tag the claim with
   // the whole path instead of the directory name.
   const nameOf = (root) => path.basename(String(root).replace(/[\\/]+$/, '')) || ''
-  if (roots.length >= 2) {
+  // Deduplicated first: the same root listed twice (a promotion that saw one
+  // store under two spellings) is one origin, and counting it as two made a
+  // single-repository claim read as cross-project.
+  const unique = [...new Set(roots.map((root) => String(root).replace(/[\\/]+$/, '')).filter(Boolean))]
+  if (unique.length >= 2) {
     // Name the origins rather than asserting "cross-project": the agent judging
     // whether a claim applies needs to know which projects it came from, and
     // the list is already in the store. Capped so a claim promoted across many
     // repositories stays one readable line.
-    const names = [...new Set(roots.map(nameOf).filter(Boolean))]
-    const shown = names.slice(0, 3)
-    const more = names.length > shown.length ? ` +${names.length - shown.length}` : ''
-    return shown.length > 0 ? ` [cross-project: ${shown.join(', ')}${more}]` : ' [cross-project]'
+    //
+    // Deduplicated by *path*, not by name: two repositories called `app` are two
+    // repositories, and collapsing them printed `[cross-project: app]` — singular
+    // — for a claim seen in two, saying the opposite of what it meant. When two
+    // names do collide, the last two path segments distinguish them.
+    const names = unique.map(nameOf).filter(Boolean)
+    const collided = new Set(names.filter((name, index) => names.indexOf(name) !== index))
+    const label = (root, index) => {
+      const name = names[index] ?? ''
+      if (!collided.has(name)) return name
+      const parts = String(root).split(/[\\/]+/).filter(Boolean)
+      return parts.length >= 2 ? parts.slice(-2).join('/') : name
+    }
+    const shownNames = unique.slice(0, 3).map((root, index) => label(root, index))
+    const more = unique.length > shownNames.length ? ` +${unique.length - shownNames.length}` : ''
+    return shownNames.length > 0 ? ` [cross-project: ${shownNames.join(', ')}${more}]` : ' [cross-project]'
   }
-  const root = typeof entry.project === 'string' && entry.project ? entry.project : roots[0] ?? ''
+  const root = typeof entry.project === 'string' && entry.project ? entry.project : unique[0] ?? ''
   const name = root ? nameOf(root) : ''
   return name ? ` [${name}]` : ''
 }

@@ -7208,6 +7208,34 @@ check('a merged skill that vanished is reported, not counted as unused', () => {
   }
 })
 
+check('two repositories with the same name are still two projects', () => {
+  // `projectTag` deduplicated origins by basename, so two distinct repos both
+  // called `app` collapsed into `[cross-project: app]` — singular, for a claim
+  // seen in two, which says the opposite of what the tag is for.
+  const tagOf = (promotedFrom) =>
+    memorySkillText(
+      [{ id: 'm-1', status: 'merged', claim: 'A claim.', kind: 'fact', ts: '2026-12-01T00:00:00.000Z', promotedFrom }],
+      '2026-12-02',
+      'user',
+    )
+
+  const collided = tagOf(['/work/a/app', '/home/b/app'])
+  if (!/\[cross-project: a\/app, b\/app\]/.test(collided)) throw new Error(`collided: ${collided}`)
+  // The same path twice is one origin, not two.
+  const twice = tagOf(['/work/a/app', '/work/a/app'])
+  if (!/\[app\]/.test(twice)) throw new Error(`duplicate: ${twice}`)
+  if (/cross-project/.test(twice)) throw new Error('one repository was called cross-project')
+  // Distinct names read exactly as before.
+  const distinct = tagOf(['/work/one', '/work/two', '/work/three'])
+  if (!/\[cross-project: one, two, three\]/.test(distinct)) throw new Error(`distinct: ${distinct}`)
+  // And the cap still applies to real paths, not to a collapsed set.
+  const many = tagOf(['/r/p1', '/r/p2', '/r/p3', '/r/p4', '/r/p5'])
+  if (!/\[cross-project: p1, p2, p3 \+2\]/.test(many)) throw new Error(`cap: ${many}`)
+  // Three same-named repos are three, and the suffix disambiguates each.
+  const threeSame = tagOf(['/x/one/svc', '/y/two/svc', '/z/three/svc'])
+  if (!/one\/svc, two\/svc, three\/svc/.test(threeSame)) throw new Error(`three same: ${threeSame}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
