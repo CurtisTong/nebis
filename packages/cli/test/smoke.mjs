@@ -13,7 +13,14 @@ import { fileURLToPath } from 'node:url'
 import { looksLikeCorrection } from '../src/hook.mjs'
 import { JSON_CONTRACT } from './json-contract.mjs'
 import { passesGate, validateBudget } from '../src/risk.mjs'
-import { applyExport, generateMemorySkill, memorySkillText, planExport } from '../src/export.mjs'
+import {
+  MAX_CLAIM_CHARS,
+  MAX_MEMORY_ENTRIES,
+  applyExport,
+  generateMemorySkill,
+  memorySkillText,
+  planExport,
+} from '../src/export.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
 
@@ -7234,6 +7241,110 @@ check('two repositories with the same name are still two projects', () => {
   // Three same-named repos are three, and the suffix disambiguates each.
   const threeSame = tagOf(['/x/one/svc', '/y/two/svc', '/z/three/svc'])
   if (!/one\/svc, two\/svc, three\/svc/.test(threeSame)) throw new Error(`three same: ${threeSame}`)
+})
+
+check('a shortened claim says it was shortened', () => {
+  const line = (claim) =>
+    memorySkillText(
+      [{ id: 'm', status: 'merged', claim, kind: 'fact', ts: '2026-12-01T00:00:00.000Z' }],
+      '2026-12-02',
+      'project',
+    )
+      .split('\n')
+      .find((row) => row.startsWith('- ['))
+  const limit = MAX_CLAIM_CHARS
+  // A cut claim used to end mid-word with nothing to say it had been cut — and the
+  // tail can hold the operative half of a rule ("… before committing").
+  const long = line(`${'ALWAYS run the build with '}${'x'.repeat(limit)} before committing.`)
+  if (!long.endsWith('\u2026')) throw new Error(`a shortened claim is not marked: ${long.slice(-20)}`)
+  if (!/\u2026$/.test(long)) throw new Error('the marker is not at the end')
+  // Exactly at the limit nothing was cut, so nothing is marked.
+  if (line('a'.repeat(limit)).endsWith('\u2026')) throw new Error('an uncut claim was marked')
+  if (!line('a'.repeat(limit + 1)).endsWith('\u2026')) throw new Error('a one-character cut was not marked')
+  // No stray space before the marker.
+  if (/:\s+\u2026$/.test(line(`${'b'.repeat(limit - 1)}  tail`))) throw new Error('space before the marker')
+
+  // The skill body explains what the marker means, so the agent knows to look up
+  // the full text instead of treating a truncated rule as complete.
+  const body = memorySkillText(
+    [{ id: 'm', status: 'merged', claim: 'x'.repeat(limit + 10), kind: 'fact', ts: '2026-12-01T00:00:00.000Z' }],
+    '2026-12-02',
+    'project',
+  )
+  if (!/A claim ending in \u2026 was shortened/.test(body)) throw new Error('the skill does not explain the marker')
+
+  // End to end: the store keeps the full text and the export reports the count.
+  const dir = path.join(sandbox, 'truncatedclaims')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'memory.jsonl'),
+    JSON.stringify({
+      id: 'm-long',
+      status: 'merged',
+      claim: `START ${'y'.repeat(limit + 20)} END-TAIL`,
+      kind: 'fact',
+      ts: '2026-12-01T00:00:00.000Z',
+    }) + '\n',
+  )
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+  })
+  const produced = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout).memory
+  if (produced.truncated !== 1) throw new Error(`truncated=${produced.truncated}`)
+  const skill = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (/END-TAIL/.test(skill)) throw new Error('the tail reached the skill but was not marked as cut')
+  const rendered = skill.split('\n').find((row) => row.startsWith('- [fact]') && row.includes('START'))
+  if (!rendered.endsWith('\u2026')) throw new Error('the end-to-end render lost its marker')
+
+  // The renderer also keeps only the newest MAX_MEMORY_ENTRIES. A file that lists
+  // 100 of 120 must not describe itself as the whole memory.
+  const over = path.join(sandbox, 'oversizedmemory')
+  fs.mkdirSync(over)
+  run(['init', '--json'], { cwd: over })
+  fs.writeFileSync(
+    path.join(over, '.nebis', 'memory.jsonl'),
+    Array.from({ length: MAX_MEMORY_ENTRIES + 5 }, (_, index) =>
+      JSON.stringify({
+        id: `m-${index}`,
+        status: 'merged',
+        claim: `Claim number ${index}.`,
+        kind: 'fact',
+        ts: '2026-12-01T00:00:00.000Z',
+      }),
+    ).join('\n') + '\n',
+  )
+  run(['record', '--json'], {
+    cwd: over,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+  })
+  const overProduced = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: over }).stdout).memory
+  if (overProduced.dropped !== 5) throw new Error(`dropped=${overProduced.dropped}`)
+  const overSkill = fs.readFileSync(path.join(over, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (!new RegExp(`${MAX_MEMORY_ENTRIES} of ${MAX_MEMORY_ENTRIES + 5} merged entries`).test(overSkill)) {
+    throw new Error('the description claims the file is the whole store')
+  }
+  if (!new RegExp(`This file lists the newest ${MAX_MEMORY_ENTRIES}; 5 older entries are in the store but not here`).test(overSkill)) {
+    throw new Error('the file does not say what it leaves out')
+  }
+
+  // Under the cap, neither the "of" form nor the note appears.
+  const under = path.join(sandbox, 'undersizedmemory')
+  fs.mkdirSync(under)
+  run(['init', '--json'], { cwd: under })
+  fs.writeFileSync(
+    path.join(under, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-1', status: 'merged', claim: 'One claim.', kind: 'fact', ts: '2026-12-01T00:00:00.000Z' }) + '\n',
+  )
+  run(['record', '--json'], {
+    cwd: under,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+  })
+  run(['export', '--write', '--tool', 'agents'], { cwd: under })
+  const underSkill = fs.readFileSync(path.join(under, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (/This file lists/.test(underSkill)) throw new Error('a complete file claims to be incomplete')
+  if (!/1 merged entry,/.test(underSkill)) throw new Error('the singular count is wrong')
 })
 
 check('a bad invocation exits 2, not 1', () => {
