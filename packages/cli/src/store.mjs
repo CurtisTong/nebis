@@ -25,6 +25,7 @@ import {
   assertReplayRunId,
   assertReplayTaskId,
   assertSkillBody,
+  assertSkillFrontmatter,
   assertSkillName,
   assertVersionHash,
 } from './validate.mjs'
@@ -452,6 +453,12 @@ export function orphanSkillDirs(scope, opts = {}) {
  */
 export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts = {}) {
   assertSkillBody(text, `${name} body`)
+  // The body must be loadable and must name the skill it is stored under — the
+  // same rule the proposal path enforces. Restoring a version that predates the
+  // rule, or one copied in by hand, could otherwise write a `demo/SKILL.md` whose
+  // frontmatter says `name: somethingelse`, and `export` would hand that to the
+  // agent as `demo`.
+  assertSkillFrontmatter(text, { expectedName: name, label: `${name} body` })
   const paths = layout(scope, opts)
   const dir = skillDir(scope, name, opts)
   const file = path.join(dir, 'SKILL.md')

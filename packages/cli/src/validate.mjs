@@ -121,7 +121,7 @@ export function assertSkillFrontmatter(text, { expectedName = null, label = 'ski
   if (!description) throw new ValidationError(`${label} frontmatter has no description`)
   if (expectedName !== null && name !== expectedName) {
     throw new ValidationError(
-      `${label} frontmatter names "${name}" but the proposal targets "${expectedName}"`,
+      `${label} frontmatter names "${name}" but it is stored as "${expectedName}"`,
     )
   }
 }

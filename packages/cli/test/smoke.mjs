@@ -2896,9 +2896,9 @@ check('restoring an unusable version is refused, and versions keep their bytes',
   fs.writeFileSync(binary, Buffer.from([0xff, 0xfe, 0x41]))
   fs.writeFileSync(good, '---\nname: demo\ndescription: old\n---\nold\n')
 
-  const big = run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 2 })
+  const big = run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 3 })
   if (!/limited to 262144/.test(big.stderr)) throw new Error(`oversized restore allowed: ${big.stderr}`)
-  const bin = run(['versions', 'demo', '--restore', 'bbbbbbbbbbbb'], { cwd: dir, expectExit: 2 })
+  const bin = run(['versions', 'demo', '--restore', 'bbbbbbbbbbbb'], { cwd: dir, expectExit: 3 })
   // A lossy utf8 read would replace the invalid bytes with U+FFFD and pass.
   if (!/not valid UTF-8/.test(bin.stderr)) throw new Error(`binary restore allowed: ${bin.stderr}`)
   if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('current')) {
@@ -3504,7 +3504,7 @@ check('a skill body without loadable frontmatter is refused, even with --force',
   // A name that disagrees with the target would write a skill under one name
   // whose own frontmatter claims another.
   const wrongName = propose('p-20261201-452', 'wanted', '---\nname: other\ndescription: d\n---\nbody\n')
-  if (!/names "other" but the proposal targets "wanted"/.test(wrongName.stderr)) {
+  if (!/names "other" but it is stored as "wanted"/.test(wrongName.stderr)) {
     throw new Error(`mismatched name accepted: ${wrongName.stderr}`)
   }
   if (fs.existsSync(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261201-452.json'))) {
@@ -6100,6 +6100,43 @@ check('a promotion is written to the audit trail', () => {
     .map((line) => JSON.parse(line))
     .filter((row) => row.event === 'memory:promote')
   if (after.length !== 1) throw new Error(`a repeated promote added ${after.length - 1} row(s)`)
+})
+
+check('a restore cannot write a body that disagrees with the skill it is stored under', () => {
+  const dir = path.join(sandbox, 'restorefrontmatter')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+
+  const attempt = (hash, body) => {
+    fs.writeFileSync(path.join(vdir, `${hash}.md`), body)
+    return run(['versions', 'demo', '--restore', hash], { cwd: dir, expectExit: 3 })
+  }
+
+  // The proposal path refuses these; a restore that accepted them would put a
+  // skill in the store whose own frontmatter names something else, and `export`
+  // would hand it to the agent under the directory's name.
+  const mismatch = attempt('aaaaaaaaaaaa', '---\nname: somethingelse\ndescription: d\n---\nbody\n')
+  if (!/names "somethingelse" but it is stored as "demo"/.test(mismatch.stderr)) {
+    throw new Error(`unhelpful: ${mismatch.stderr}`)
+  }
+  const bare = attempt('bbbbbbbbbbbb', 'just a body\n')
+  if (!/no frontmatter block/.test(bare.stderr)) throw new Error(bare.stderr)
+  const nodesc = attempt('cccccccccccc', '---\nname: demo\n---\nbody\n')
+  if (!/no description/.test(nodesc.stderr)) throw new Error(nodesc.stderr)
+
+  // Nothing was written by any refusal.
+  if (fs.existsSync(path.join(dir, '.nebis', 'skills', 'demo'))) {
+    throw new Error('a refused restore still created the skill')
+  }
+
+  // A matching body restores normally.
+  fs.writeFileSync(path.join(vdir, 'dddddddddddd.md'), '---\nname: demo\ndescription: ok\n---\nrestored\n')
+  run(['versions', 'demo', '--restore', 'dddddddddddd'], { cwd: dir })
+  if (!fs.readFileSync(path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'), 'utf8').includes('restored')) {
+    throw new Error('a valid restore did not apply')
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {
