@@ -2146,11 +2146,20 @@ function cmdUsage(flags, args, cwd) {
       summary.set(key, current)
     }
     const rows = [...summary.values()]
-    const lines = rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`).join('\n') || 'no usage recorded'
+    // `gc` prunes this log by `USAGE_RETENTION_DAYS`, so an empty file is "no
+    // usage in the retained window", not "nothing was ever read" — and a count
+    // of 3 is three reads in that window, not three ever.
+    const usageWindowDays = Number(loadConfig(cwd).USAGE_RETENTION_DAYS) > 0
+      ? Number(loadConfig(cwd).USAGE_RETENTION_DAYS)
+      : 180
+    const usageNote = `counts cover the last ${usageWindowDays}d; older records are pruned by gc`
+    const lines = rows.length > 0
+      ? [...rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`), '', usageNote].join('\n')
+      : `no usage recorded in the retained window (${usageWindowDays}d)`
     // The JSON says what the warning means, not only which file it is about.
     const unreadable = broken.map((err) => ({ file: err.file, detail: 'has unreadable lines; counts may be incomplete' }))
     out(
-      { usage, summary: rows, unreadable },
+      { usage, summary: rows, unreadable, windowDays: usageWindowDays, note: usageNote },
       flags.json,
       broken.length > 0 ? `${lines}\n\nWARNING — ${unreadable[0].file} ${unreadable[0].detail}` : lines,
     )

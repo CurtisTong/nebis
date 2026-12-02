@@ -5392,6 +5392,41 @@ check('a pruned queue does not turn a live adapter into "never fired"', () => {
   if (/configured but never triggered/.test(text)) throw new Error('the old absolute wording is back')
 })
 
+check('the usage summary says which window its counts cover', () => {
+  const dir = path.join(sandbox, 'usagewindow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  run(['usage', 'skill', 'demo'], { cwd: dir })
+
+  const withRecords = JSON.parse(run(['usage', '--json'], { cwd: dir }).stdout)
+  if (withRecords.windowDays !== 180) throw new Error(`windowDays=${withRecords.windowDays}`)
+  if (!/counts cover the last 180d/.test(withRecords.note ?? '')) throw new Error(`note: ${withRecords.note}`)
+  const text = run(['usage'], { cwd: dir }).stdout
+  if (!/counts cover the last 180d/.test(text)) throw new Error(`the text hides the window: ${text}`)
+
+  // `gc` prunes the log, and an empty log then read as "nothing was ever read" —
+  // in the one command whose job is reporting usage.
+  const past = new Date(Date.now() - 400 * 86400000).toISOString()
+  const file = path.join(dir, '.nebis', 'usage.jsonl')
+  const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  for (const row of rows) row.ts = past
+  fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ USAGE_RETENTION_DAYS: 30 }))
+  run(['gc', '--write'], { cwd: dir })
+
+  const afterText = run(['usage'], { cwd: dir }).stdout
+  if (/^no usage recorded$/m.test(afterText)) throw new Error('an empty log is reported as never used')
+  if (!/no usage recorded in the retained window \(30d\)/.test(afterText)) {
+    throw new Error(`the empty case does not name the window: ${afterText}`)
+  }
+  const afterJson = JSON.parse(run(['usage', '--json'], { cwd: dir }).stdout)
+  if (afterJson.summary.length !== 0) throw new Error(`summary=${afterJson.summary.length}`)
+  if (!/pruned by gc/.test(afterJson.note ?? '')) throw new Error('the JSON note vanished with the records')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
