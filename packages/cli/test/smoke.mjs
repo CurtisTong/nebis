@@ -4965,6 +4965,28 @@ check('the problem total counts proposals, not scopes', () => {
   }
 })
 
+check('a value flag given twice is refused, not silently overridden', () => {
+  // `parseArgs` keeps the last value and says nothing, so `--tool agents --tool
+  // codex` exported codex and dropped agents — the same "two flags ask for
+  // different things" problem as `--tool` with `--all`, which is already refused.
+  const repeated = [
+    ['export --tool twice', ['export', '--tool', 'agents', '--tool', 'codex']],
+    ['export --tool twice, = form', ['export', '--tool=agents', '--tool=codex']],
+    ['adapters --tool twice', ['adapters', '--apply', '--tool', 'a', '--tool', 'b']],
+    ['proposal list --scope twice', ['proposal', 'list', '--scope', 'project', '--scope', 'user']],
+  ]
+  for (const [label, args] of repeated) {
+    const out = run(args, { expectExit: 2 })
+    if (!/was given twice/.test(out.stderr)) throw new Error(`${label}: ${out.stderr}`)
+    if (/NEBIS_DEBUG/.test(out.stderr)) throw new Error(`${label}: reported as a crash`)
+  }
+
+  // One value, or a repeated boolean, stays fine.
+  run(['export', '--tool', 'agents', '--json'])
+  run(['status', '--json', '--json'])
+  run(['proposal', 'list', '--scope', 'project', '--json'])
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -2719,7 +2719,36 @@ function cmdReplay(flags, args, cwd) {
 
 /* ------------------------------------------------------------------ main */
 
+/**
+ * Reject a value flag given twice.
+ *
+ * `parseArgs` keeps the last value and says nothing, so `export --tool agents
+ * --tool codex` exported codex and dropped agents without a word — the same
+ * "two flags ask for different things" problem as `--tool` with `--all`, which
+ * is already refused. Every value flag is single-valued here.
+ */
+function assertNoRepeatedFlags(argv) {
+  const seen = new Map()
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (typeof arg !== 'string' || !arg.startsWith('--')) continue
+    // `--flag=value` and `--flag value` are both accepted by parseArgs.
+    const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
+    // Short aliases are booleans in this CLI; skipping them keeps `-h` from
+    // being counted as a value flag.
+    if (name === '-h' || name === '-v') continue
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    if (!valued) continue
+    const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
+    if (seen.has(name)) {
+      die(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`, 2)
+    }
+    seen.set(name, value)
+  }
+}
+
 export async function main(argv = process.argv.slice(2)) {
+  assertNoRepeatedFlags(argv)
   let parsed
   try {
     parsed = parseArgs({
