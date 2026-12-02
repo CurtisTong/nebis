@@ -767,6 +767,19 @@ function cmdStatus(flags, cwd) {
         const when = Date.parse(record?.ts)
         return Number.isFinite(when) && (min === null || when < min) ? when : min
       }, null)
+      const newest = records.reduce((max, record) => {
+        const when = Date.parse(record?.ts)
+        return Number.isFinite(when) && (max === null || when > max) ? when : max
+      }, null)
+      // "Nothing recorded" and "everything recorded was dropped" look identical
+      // from a counter at zero. The newest drop beats the newest record when the
+      // loop is losing turns right now, and that difference is the whole point of
+      // recording drops in the first place.
+      const drops = droppedTurns(scope, { cwd })
+      const newestDrop = drops.reduce((max, drop) => {
+        const when = Date.parse(drop?.ts)
+        return Number.isFinite(when) && (max === null || when > max) ? when : max
+      }, null)
       return {
         tokens: {
           in: records.reduce((sum, record) => sum + (Number(record?.tokens?.in) || 0), 0),
@@ -774,6 +787,14 @@ function cmdStatus(flags, cwd) {
           from: oldest === null ? null : new Date(oldest).toISOString(),
           windowDays: Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) > 0 ? Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) : 90,
           note: 'totals cover the retained queue window only; pruned records are not included',
+        },
+        lastRecorded: newest === null ? null : new Date(newest).toISOString(),
+        drops: {
+          count: drops.length,
+          last: newestDrop === null ? null : new Date(newestDrop).toISOString(),
+          // A drop newer than the newest record means the loop is losing turns
+          // now, not that it was busy in the past.
+          current: newestDrop !== null && (newest === null || newestDrop > newest),
         },
       }
     })(),
@@ -839,6 +860,13 @@ function cmdStatus(flags, cwd) {
       batch
         ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
         : 'reflection: none due',
+      ...(activeRow?.drops?.count > 0
+        ? [
+            activeRow.drops.current
+              ? `DROPPED: the newest drop (${activeRow.drops.last}) is later than the newest recorded turn — the loop is losing turns now`
+              : `drops: ${activeRow.drops.count} in the last 7 days, the newest ${activeRow.drops.last ?? 'unknown'} — recorded turns after that, so the loop recovered`,
+          ]
+        : []),
       ...payload.scopes.some((entry) => entry.memoryUnreadable > 0)
         ? [
             '',

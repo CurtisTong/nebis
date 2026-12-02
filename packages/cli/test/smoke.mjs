@@ -5989,6 +5989,58 @@ check('a dropped turn leaves a record that doctor finds', () => {
   if ((cleanReport.defects.droppedTurns ?? []).length !== 0) throw new Error('a clean store reported drops')
 })
 
+check('status tells an idle loop from one that is losing turns right now', () => {
+  const dir = path.join(sandbox, 'dropstate')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const ledger = path.join(dir, '.nebis', 'ledger.jsonl')
+  const at = (offsetMs) => new Date(Date.now() - offsetMs).toISOString()
+
+  // A record now, and a drop *before* it: the loop lost one turn and is
+  // recording again.
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+  })
+  fs.appendFileSync(
+    ledger,
+    JSON.stringify({ ts: at(60000), scope: 'project', event: 'hook:dropped', tool: 'claude-code', reason: 'ingest-failed' }) + '\n',
+  )
+  const recovered = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout).scopes.find(
+    (scope) => scope.scope === 'project',
+  )
+  if (recovered.drops.count !== 1) throw new Error(`drops=${recovered.drops.count}`)
+  if (recovered.drops.current !== false) throw new Error('a past drop was reported as current')
+  if (recovered.lastRecorded === null) throw new Error('lastRecorded is missing')
+  const recoveredText = run(['status'], { cwd: dir }).stdout
+  if (!/drops: 1 in the last 7 days.*loop recovered/.test(recoveredText)) {
+    throw new Error(`recovered wording: ${recoveredText}`)
+  }
+
+  // A drop newer than any record: the loop is losing turns now. This is the
+  // distinction a counter at zero cannot make.
+  fs.appendFileSync(
+    ledger,
+    JSON.stringify({ ts: new Date(Date.now() + 1000).toISOString(), scope: 'project', event: 'hook:dropped', tool: 'claude-code', reason: 'ingest-failed' }) + '\n',
+  )
+  const current = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout).scopes.find(
+    (scope) => scope.scope === 'project',
+  )
+  if (current.drops.current !== true) throw new Error('a newer drop was not flagged')
+  const currentText = run(['status'], { cwd: dir }).stdout
+  if (!/DROPPED: .*losing turns now/.test(currentText)) throw new Error(`current wording: ${currentText}`)
+
+  // No drops: no line at all, rather than a reassuring zero.
+  const clean = path.join(sandbox, 'dropstate-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  run(['record', '--json'], {
+    cwd: clean,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
+  })
+  if (/drops:/.test(run(['status'], { cwd: clean }).stdout)) throw new Error('a clean store printed a drop line')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

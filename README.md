@@ -459,6 +459,21 @@ is unavailable), and `doctor` reports the last seven days:
 `empty-payload` is excluded: a host that fires a hook with no event has not handed
 the kernel a turn to lose.
 
+`status` draws the distinction a counter cannot: `lastRecorded` plus a
+`drops.current` flag that is true when the newest drop is later than the newest
+recorded turn. A counter at zero looks the same whether nothing has happened or
+everything is being dropped, so:
+
+    DROPPED: the newest drop (…) is later than the newest recorded turn — the loop
+             is losing turns now
+    drops: 2 in the last 7 days, the newest (…) — recorded turns after that, so the
+           loop recovered
+
+The drop rows sit in `ledger.jsonl`, which has no retention: 20 000 of them is
+2.6 MB and leaves `status` at 0.02 s and `doctor` at 0.05 s, so growth is bounded
+by the same assumption as the rest of the ledger (an audit trail is worth its
+bytes).
+
 ## Concurrency
 
 Every read-modify-write path takes a per-store lock (`.nebis/.lock`), so a
