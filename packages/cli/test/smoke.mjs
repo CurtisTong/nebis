@@ -5189,6 +5189,62 @@ check('the replay list admits the files it could not read', () => {
   if (!/replay runs \(0, 1 unreadable\)/.test(text)) throw new Error(`runs: ${text}`)
 })
 
+check('the token total says it is bounded by the queue window', () => {
+  const dir = path.join(sandbox, 'tokenwindow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const queue = path.join(dir, '.nebis', 'queue')
+  // Two old daily files and one recent one, so a prune visibly changes the sum.
+  for (const day of ['2024-01-01', '2024-01-02']) {
+    fs.writeFileSync(
+      path.join(queue, `${day}.jsonl`),
+      JSON.stringify({
+        ts: `${day}T00:00:00.000Z`,
+        tool: 'claude-code',
+        session: day,
+        outcome: 'failed',
+        signals: [],
+        tokens: { in: 1000, out: 500 },
+      }) + '\n',
+    )
+  }
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ QUEUE_RETENTION_DAYS: 30 }))
+
+  const before = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout).scopes.find(
+    (scope) => scope.scope === 'project',
+  )
+  if (before.tokens.in !== 2000) throw new Error(`tokens=${before.tokens.in}`)
+  if (before.tokens.windowDays !== 30) throw new Error(`windowDays=${before.tokens.windowDays}`)
+  if (!/retained queue window/.test(before.tokens.note ?? '')) throw new Error('the total does not say it is bounded')
+
+  // After a prune the number drops; read as a lifetime total that is a lie, so
+  // the window has to be stated wherever it is reported.
+  run(['gc', '--write'], { cwd: dir })
+  const after = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout).scopes.find(
+    (scope) => scope.scope === 'project',
+  )
+  if (after.tokens.in !== 0) throw new Error(`tokens survived the prune: ${after.tokens.in}`)
+  if (!after.tokens.note) throw new Error('the note vanished with the records')
+
+  // And the text view says it too, instead of leaving tokens JSON-only.
+  const withTokens = path.join(sandbox, 'tokenwindowtext')
+  fs.mkdirSync(withTokens)
+  run(['init', '--json'], { cwd: withTokens })
+  run(['record', '--json'], {
+    cwd: withTokens,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 's',
+      outcome: 'failed',
+      signals: [],
+      tokens: { in: 700, out: 300 },
+    }),
+  })
+  const text = run(['status'], { cwd: withTokens }).stdout
+  if (!/tokens: 700 in \/ 300 out/.test(text)) throw new Error(`no token line: ${text}`)
+  if (!/retained queue window/.test(text)) throw new Error('the text line hides the window')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -661,18 +661,31 @@ function cmdStatus(flags, cwd) {
       memoryUnreadable: unreadable.length,
       memoryProjects: projects.size,
       memoryCrossProject: merged.filter((entry) => (entry.promotedFrom ?? []).length >= 2).length,
-    tokens: readQueueSince(scope, 0, { cwd }).reduce(
-      (sum, record) => ({
-        in: sum.in + (Number(record?.tokens?.in) || 0),
-        out: sum.out + (Number(record?.tokens?.out) || 0),
-        }),
-        { in: 0, out: 0 },
-      ),
+    // The total can only cover what the queue still holds: `gc` prunes it by
+    // `QUEUE_RETENTION_DAYS`, and the number used to drop from 6000 to 3000 after
+    // a prune with nothing to say so — read as a lifetime total, it just lied.
+    ...(() => {
+      const records = readQueueSince(scope, 0, { cwd })
+      const oldest = records.reduce((min, record) => {
+        const when = Date.parse(record?.ts)
+        return Number.isFinite(when) && (min === null || when < min) ? when : min
+      }, null)
+      return {
+        tokens: {
+          in: records.reduce((sum, record) => sum + (Number(record?.tokens?.in) || 0), 0),
+          out: records.reduce((sum, record) => sum + (Number(record?.tokens?.out) || 0), 0),
+          from: oldest === null ? null : new Date(oldest).toISOString(),
+          windowDays: Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) > 0 ? Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) : 90,
+          note: 'totals cover the retained queue window only; pruned records are not included',
+        },
+      }
+    })(),
     }
   })
   // The counter lives per scope; reading project unconditionally showed 0 for a
   // user-scope install.
   const activeScope = resolvedScope(flags, cwd)
+  const activeRow = scopes.find((row) => row.scope === activeScope) ?? null
   const counter = readCounter(activeScope, { cwd })
   const counters = {
     project: readCounter('project', { cwd }),
@@ -714,6 +727,13 @@ function cmdStatus(flags, cwd) {
       }),
       '',
       `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,
+      ...(activeRow && (activeRow.tokens.in > 0 || activeRow.tokens.out > 0)
+        ? [
+            `tokens: ${activeRow.tokens.in} in / ${activeRow.tokens.out} out` +
+              `${activeRow.tokens.from ? ` since ${activeRow.tokens.from.slice(0, 10)}` : ''}` +
+              ` — ${activeRow.tokens.note}`,
+          ]
+        : []),
       batch
         ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
         : 'reflection: none due',
