@@ -6845,6 +6845,55 @@ check('a skill with no usable frontmatter is not handed to the agent', () => {
   run(['export', '--write', '--tool', 'agents'], { cwd: dir })
 })
 
+check('a malformed argument is a bad invocation, not a rule refusal', () => {
+  const dir = path.join(sandbox, 'malformedargs')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'no frontmatter\n')
+
+  // `--restore zzzz` used to exit 3 while `--show zzzz` exited 2 for the same
+  // value: every ValidationError from restoreSkill was mapped to a refusal.
+  for (const action of ['--restore', '--show']) {
+    for (const hash of ['zzzz', 'abc', '../x', 'AAAAAAAAAAAA']) {
+      const out = run(['versions', 'demo', action, hash], { cwd: dir, expectExit: 2 })
+      if (!/invalid version hash/.test(out.stderr)) throw new Error(`${action} ${hash}: ${out.stderr}`)
+    }
+  }
+  // Content problems stay rule refusals, and a missing version stays a bad id.
+  run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 3 })
+  run(['versions', 'demo', '--restore', 'bbbbbbbbbbbb'], { cwd: dir, expectExit: 2 })
+
+  // `usage skill ../../x` reached the crash path (exit 1) while
+  // `usage memory ../../x` exited 2 — a malformed name is a bad invocation.
+  const dir2 = path.join(sandbox, 'malformedargs-usage')
+  fs.mkdirSync(dir2)
+  run(['init', '--json'], { cwd: dir2 })
+  for (const [kind, value] of [
+    ['skill', '../../x'],
+    ['skill', 'UPPER'],
+    ['memory', '../../x'],
+    ['proposal', '../../x'],
+  ]) {
+    const out = run(['usage', kind, value], { cwd: dir2, expectExit: 2 })
+    if (!/invalid|no merged/.test(out.stderr)) throw new Error(`${kind} ${value}: ${out.stderr}`)
+  }
+  // A value starting with `-` is the parser's objection, which is exit 2 as well.
+  run(['usage', 'skill', '--', '-bad'], { cwd: dir2, expectExit: 2 })
+
+  // `promote --projects /nope/a,/nope/b` satisfied "at least two roots" with two
+  // paths that are not stores, skipped both, and planned an empty promotion.
+  const bogus = run(['promote', '--projects', '/nope/a,/nope/b'], { cwd: dir, expectExit: 2 })
+  if (!/not a nebis project \(no \.nebis directory\): \/nope\/a, \/nope\/b/.test(bogus.stderr)) {
+    throw new Error(bogus.stderr)
+  }
+  const mixed = run(['promote', '--projects', `.,/nope/a`], { cwd: dir, expectExit: 2 })
+  if (!/\/nope\/a/.test(mixed.stderr) || /malformedargs/.test(mixed.stderr)) {
+    throw new Error('the refusal named the wrong roots: ' + mixed.stderr)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -30,6 +30,8 @@ import {
   assertProposalShape,
   assertProposalSkillName,
   assertSkillFrontmatter,
+  assertSkillName,
+  assertVersionHash,
 } from './validate.mjs'
 import {
   acquireStoreLock,
@@ -2361,6 +2363,17 @@ function cmdVersions(flags, args, cwd) {
   }
 
   if (flags.restore) {
+    // A malformed hash is a bad invocation, not a rule refusal — the same value
+    // gives 2 on `--show`, and `--restore zzzz` used to give 3 because every
+    // `ValidationError` from `restoreSkill` was mapped to a refusal. Validate the
+    // *format* here so the catch below only sees unusable content.
+    try {
+      assertVersionHash(flags.restore)
+      assertSkillName(name)
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
     const release = acquireStoreLock(scope, { cwd })
     try {
     let restored
@@ -2446,6 +2459,25 @@ function cmdPromote(flags, cwd) {
       }),
     ),
   ]
+  // `--projects /nope/a,/nope/b` satisfied "at least two roots" with two paths
+  // that are not stores: both were skipped below, the implicit cwd store was the
+  // only real input, and the command planned an empty promotion and exited 0. A
+  // named root that is not a nebis project is a typo worth refusing.
+  const named = flags.projects
+    ? flags.projects
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => path.resolve(cwd, value))
+    : []
+  const notStores = named.filter((root) => !fs.existsSync(path.join(root, '.nebis')))
+  if (notStores.length > 0) {
+    die(
+      `not a nebis project (no .nebis directory): ${notStores.join(', ')} — ` +
+        'pass roots that have been initialised, or run inside one of them',
+      2,
+    )
+  }
   if (uniqueRoots.length < 2) {
     die('promote needs at least two project roots (--projects a,b, or run inside one of them)', 2)
   }
@@ -2643,7 +2675,18 @@ function cmdUsage(flags, args, cwd) {
       const other = elsewhereFor(kind, name, scope, cwd)
       die(other ? `${message} in ${scope} scope; it is in ${other} — re-run with --scope ${other}` : `${message}`, 2)
     }
-    if (kind === 'skill' && !readSkill(scope, name, { cwd })) missing(`no skill ${name}`)
+    if (kind === 'skill') {
+      // `readSkill` validates the name and throws; unmapped, that reached the
+      // crash path — `usage skill ../../x` exited 1 while `usage memory ../../x`
+      // exited 2. A malformed name on the command line is a bad invocation.
+      try {
+        assertSkillName(name)
+      } catch (err) {
+        if (err instanceof ValidationError) die(err.message, 2)
+        throw err
+      }
+      if (!readSkill(scope, name, { cwd })) missing(`no skill ${name}`)
+    }
     if (kind === 'memory') {
       const problems = []
       const entries = readMemory(scope, { cwd, onError: (err) => problems.push(err) })
