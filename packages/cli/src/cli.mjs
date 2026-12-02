@@ -184,8 +184,28 @@ function writeJsonError(message, code) {
 }
 
 function die(message, code = 1) {
-  process.stderr.write(`nebis: ${message}\n`)
-  writeJsonError(message, code)
+  // One line, always. 91 call sites interpolate a value that came from a payload,
+  // an argument or a file name, and a newline in one of them produced a second
+  // `nebis:` line — which reads as a second, independent error:
+  //
+  //   nebis: patch.after frontmatter names "x" but it is stored as "no
+  //   nebis: fake error line"
+  //
+  // Sanitised here rather than at each site, because the site that is forgotten is
+  // the one that matters. The one message that is multi-line on purpose is the
+  // unknown-command help dump, and it passes its own text through `die` with a
+  // marker below.
+  const line = oneLine(String(message))
+  process.stderr.write(`nebis: ${line}\n`)
+  writeJsonError(line, code)
+  process.exit(code)
+}
+
+/** A refusal whose text is meant to span lines (the help dump). */
+function dieBlock(message, code = 2) {
+  process.stderr.write(`nebis: ${oneLine(String(message).split('\n')[0])}\n`)
+  process.stderr.write(String(message).split('\n').slice(1).join('\n') + '\n')
+  writeJsonError(String(message).split('\n')[0], code)
   process.exit(code)
 }
 
@@ -226,11 +246,13 @@ function reportCrash(err) {
     writeJsonError(String(err?.message ?? err).replace(/^Error:\s*/, ''), 1)
     process.exit(1)
   }
-  const message = String(err?.message ?? err).replace(/^Error:\s*/, '')
+  // Same reason as `die`: a path or a payload value can put a newline in here, and
+  // a second unprefixed line reads as output the kernel did not produce.
+  const message = oneLine(String(err?.message ?? err).replace(/^Error:\s*/, ''))
   const advice = err?.code ? FS_ADVICE[err.code] : null
   if (advice) {
     const target = err.path ? ` (${err.path})` : ''
-    const explained = `${advice}${target}`
+    const explained = oneLine(`${advice}${target}`)
     process.stderr.write(`nebis: ${explained}\n`)
     writeJsonError(explained, 1)
     process.exit(1)
@@ -733,7 +755,11 @@ async function cmdHook(flags, cwd) {
     if (reason !== 'empty-payload') {
       recordDroppedTurn(dropScope, { tool: flags.tool ?? null, reason, detail }, { cwd })
     }
-    if (process.env.NEBIS_DEBUG === '1') process.stderr.write(`nebis: hook skipped: ${reason}${detail ? ` ${detail}` : ''}\n`)
+    // Debug output still goes through `oneLine`: `detail` can be an error message
+    // carrying a path, and a stray newline would make one skip look like two.
+    if (process.env.NEBIS_DEBUG === '1') {
+      process.stderr.write(`nebis: hook skipped: ${oneLine(reason)}${detail ? ` ${oneLine(detail)}` : ''}\n`)
+    }
     if (flags.json) out({ queued: false, reason }, true)
   }
 
@@ -3137,7 +3163,7 @@ function cmdAudit(flags, cwd) {
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
@@ -3796,6 +3822,6 @@ async function dispatch(command, flags, args, cwd) {
     case 'versions':
       return cmdVersions(flags, args, cwd)
     default:
-      die(`unknown command: ${command}\n\n${HELP}`, 2)
+      dieBlock(`unknown command: ${oneLine(command)}\n\n${HELP}`, 2)
   }
 }

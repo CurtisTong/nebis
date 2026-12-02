@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, layout, listProposals } from './store.mjs'
+import { oneLine } from './text.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 
 /**
@@ -36,7 +37,7 @@ function readdir(dir, warnings) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true })
   } catch (err) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${dir} (${err.code ?? err.message})`)
+    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(dir)} (${oneLine(err.code ?? err.message)})`)
     return []
   }
 }
@@ -172,7 +173,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
       }
     }
   } catch (err) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${paths.queue} (${err.code ?? err.message})`)
+    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.queue)} (${oneLine(err.code ?? err.message)})`)
   }
 
   const versions = []
@@ -320,7 +321,9 @@ export function applyGc(plan, { write = false } = {}) {
       } catch (err) {
         // A file that would not delete is the difference between "pruned" and
         // "looked pruned"; saying nothing repeats the silent-zero mistake.
-        warnings.push(`could not remove ${file} (${err.code ?? err.message})`)
+        // `file` is a path and can be a name someone else chose: a newline in it
+        // would print a `WARNING:` line that the kernel did not write.
+        warnings.push(`could not remove ${oneLine(file)} (${oneLine(err.code ?? err.message)})`)
       }
     }
   }

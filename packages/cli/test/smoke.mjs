@@ -8596,6 +8596,102 @@ check('a file name cannot forge a line in a plan or a warning', () => {
   }
 })
 
+check('a refusal is one `nebis:` line, whatever value it echoes', () => {
+  // 91 `die` call sites interpolate a payload value, an argument or a file name. A
+  // newline in one produced a second `nebis:` line, which reads as a second,
+  // independent error:
+  //
+  //   nebis: patch.after frontmatter names "x" but it is stored as "no
+  //   nebis: fake error line"
+  const dir = path.join(sandbox, 'forgedrefusal')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const hostileTarget = 'no\nnebis: forged error line'
+  const proposal = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    proposal,
+    JSON.stringify({
+      id: 'p-20270104-100',
+      scope: 'skill',
+      action: 'amend',
+      target: hostileTarget,
+      confidence: 'high',
+      claim: 'c',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: x\ndescription: d\n---\nb\n' },
+    }),
+  )
+  const refused = run(['propose', '--file', proposal], { cwd: dir, expectExit: 3 })
+  for (const [label, stderr] of [['propose', refused.stderr]]) {
+    const forged = stderr.split('\n').filter((line) => /^nebis: forged error line/.test(line))
+    if (forged.length > 0) throw new Error(`${label} produced a second refusal line: ${forged[0]}`)
+    const nebisLines = stderr.split('\n').filter((line) => line.startsWith('nebis: '))
+    if (nebisLines.length !== 1) throw new Error(`${label} wrote ${nebisLines.length} \`nebis:\` lines`)
+  }
+
+  // The same from an argument, and from a scope.
+  for (const args of [['proposal', 'show', 'p-20270101-100\nnebis: forged'], ['status', '--scope', 'user\nnebis: forged']]) {
+    const out = run(args, { cwd: dir, expectExit: 2 })
+    const lines = out.stderr.split('\n').filter((line) => line.startsWith('nebis: '))
+    if (lines.length !== 1) throw new Error(`${args.join(' ')} wrote ${lines.length} refusals`)
+    if (!/forged/.test(lines[0])) throw new Error(`${args.join(' ')} lost the value: ${lines[0]}`)
+  }
+
+  // The one multi-line refusal — the help dump for an unknown command — still
+  // spans lines, because that is what it is for.
+  const help = run(['nosuchcommand'], { cwd: dir, expectExit: 2 })
+  if (!/unknown command: nosuchcommand/.test(help.stderr)) throw new Error('the unknown-command line is gone')
+  if (!/Usage: nebis/.test(help.stderr)) throw new Error('the help dump was collapsed into one line')
+  if ((help.stderr.match(/^nebis: /gm) ?? []).length !== 1) throw new Error('the help dump grew a second prefix')
+})
+
+check('every `nebis:` line comes from the one writer that sanitises it', () => {
+  // A structural guard: `die`, `dieBlock` and `reportCrash` are the only places that
+  // write the `nebis: ` prefix, and each collapses its own text. Any other site
+  // writing that prefix is either unsanitised or a new code path that skipped the
+  // rule — so the list is asserted rather than remembered.
+  const root = path.join(REPO, 'packages')
+  const allowed = [
+    'packages/cli/src/cli.mjs', // die / dieBlock / reportCrash / the debug skip
+    'packages/cli/bin/nebis.mjs', // the last-resort catch for an escaped throw
+  ]
+  const offenders = []
+  for (const file of allowed) {
+    const text = fs.readFileSync(path.join(root, '..', file), 'utf8')
+    for (const line of text.split('\n')) {
+      if (!/stderr\.write\(`nebis: /.test(line)) continue
+      // Each of these must be one of the sanitising writers.
+      const ok =
+        /nebis: \$\{line\}/.test(line) ||
+        /oneLine\(/.test(line) ||
+        /nebis: \$\{explained\}/.test(line) ||
+        /nebis: \$\{code\}\$\{message\}/.test(line) ||
+        /nebis: \$\{err\?\.stack/.test(line)
+      if (!ok) offenders.push(`${file}: ${line.trim().slice(0, 80)}`)
+    }
+  }
+  if (offenders.length > 0) throw new Error(`unsanitised \`nebis:\` writer: ${offenders.join(' | ')}`)
+
+  // And no other source file writes that prefix at all.
+  const walk = (dir) => {
+    const found = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) found.push(...walk(full))
+      else if (entry.name.endsWith('.mjs')) found.push(full)
+    }
+    return found
+  }
+  const stray = walk(path.join(root, 'cli'))
+    .filter((file) => !allowed.some((ok) => file.endsWith(ok.replace('packages/', ''))))
+    .filter((file) => /stderr\.write\(`nebis: /.test(fs.readFileSync(file, 'utf8')))
+  if (stray.length > 0) throw new Error(`a module writes the refusal prefix itself: ${stray.join(', ')}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
