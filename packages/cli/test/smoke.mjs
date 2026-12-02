@@ -5671,6 +5671,41 @@ check('one torn queue file does not stop the loop', () => {
   }
 })
 
+check('one predicate decides what a skill directory is', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'store.mjs'), 'utf8')
+  // `listSkills` and `orphanSkillDirs` were two copies of the same walk —
+  // including the symlink-following rule — and could drift apart.
+  const copies = [...source.matchAll(/withFileTypes: true/g)].length
+  if (!/function skillDirNames\(scope, opts\)/.test(source)) throw new Error('no shared walk')
+  if (!/export function listSkills[\s\S]{0,200}skillDirNames\(scope, opts\)/.test(source)) {
+    throw new Error('listSkills does not use the shared walk')
+  }
+  if (!/export function orphanSkillDirs[\s\S]{0,220}skillDirNames\(scope, opts\)/.test(source)) {
+    throw new Error('orphanSkillDirs does not use the shared walk')
+  }
+  // Skills plus the queue, proposal buckets, replay dirs and batches; the walk
+  // itself must not be repeated per caller.
+  if (copies > 3) throw new Error(`${copies} separate directory walks in store.mjs`)
+
+  // Behaviour on a symlinked skill directory: listed once, not reported as an
+  // orphan, and its absence of SKILL.md is reported when it is missing.
+  const dir = path.join(sandbox, 'sharedir')
+  const shared = path.join(sandbox, 'sharedir-target')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(shared)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(shared, 'SKILL.md'), '---\nname: linked\ndescription: d\n---\nb\n')
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills'), { recursive: true })
+  fs.symlinkSync(shared, path.join(dir, '.nebis', 'skills', 'linked'), 'dir')
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'empty'))
+
+  const skills = JSON.parse(run(['skills', '--json'], { cwd: dir }).stdout)
+  if (skills[0].skills.join(',') !== 'linked') throw new Error(`skills: ${skills[0].skills.join(',')}`)
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const orphans = (report.defects.unusableSkills ?? []).map((entry) => entry.name)
+  if (orphans.join(',') !== 'empty') throw new Error(`orphans: ${orphans.join(',')}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -63,14 +63,23 @@ function oldEnough(file, cutoffMs) {
  * not a reason to break the safety net: a version stays while a merged
  * proposal or an un-rolled-back ledger entry names it.
  */
+/**
+ * Proposals that can still be acted on, read once for both pinning rules.
+ *
+ * A rejected proposal was never applied and a rolled-back one was undone, so
+ * neither pins anything — and neither bucket is ever pruned, which is how
+ * pinning their runs once made run retention stop working entirely.
+ */
+function liveProposals(scope, opts, onError) {
+  return ['merged', 'pending'].flatMap((bucket) => listProposals(scope, bucket, { ...opts, onError }))
+}
+
 function pinnedVersions(scope, opts, paths, onError) {
   const pinned = new Set()
-  for (const bucket of ['merged', 'pending']) {
-    for (const proposal of listProposals(scope, bucket, { ...opts, onError })) {
-      // Only `beforeHash` is a rollback target. `afterHash` describes the body
-      // that is currently live, so no stored copy is needed for it.
-      if (typeof proposal?.beforeHash === 'string') pinned.add(proposal.beforeHash)
-    }
+  for (const proposal of liveProposals(scope, opts, onError)) {
+    // Only `beforeHash` is a rollback target. `afterHash` describes the body that
+    // is currently live, so no stored copy is needed for it.
+    if (typeof proposal?.beforeHash === 'string') pinned.add(proposal.beforeHash)
   }
   // Legacy fallback: merged proposals written before `beforeHash` existed rely
   // on their ledger `before`. The ledger is append-only, so `after` must stay
@@ -120,16 +129,10 @@ function pinnedVersions(scope, opts, paths, onError) {
  */
 function pinnedReplayRuns(scope, opts, onError) {
   const pinned = new Set()
-  // Only a change that is still live can need its evidence read again. A
-  // rejected proposal was never applied and a rolled-back one was undone, and
-  // neither bucket is ever pruned — pinning their runs meant those files could
-  // never age out, so run retention quietly stopped working once a store had
-  // any history. Same trap as pinning `afterHash` for versions.
-  for (const bucket of ['merged', 'pending']) {
-    for (const proposal of listProposals(scope, bucket, { ...opts, onError })) {
-      const runId = proposal?.replay?.runId
-      if (typeof runId === 'string' && runId !== '') pinned.add(runId)
-    }
+  // Only a change that is still live can need its evidence read again.
+  for (const proposal of liveProposals(scope, opts, onError)) {
+    const runId = proposal?.replay?.runId
+    if (typeof runId === 'string' && runId !== '') pinned.add(runId)
   }
   return pinned
 }

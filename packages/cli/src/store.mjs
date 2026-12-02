@@ -345,27 +345,37 @@ export function readSkill(scope, name, opts = {}) {
   return { name, file, text, hash: sha256(text) }
 }
 
-export function listSkills(scope, opts = {}) {
+/**
+ * Directory names under `skills/`, with a symlinked directory followed.
+ *
+ * A symlinked skill directory is followed for the same reason `readSkill`
+ * follows it: the kernel writes real directories, but sharing one skill between
+ * stores by symlink is a reasonable thing for a user to do, and `skills` listing
+ * nothing while `versions` worked was incoherent.
+ *
+ * One predicate, because `listSkills` and `orphanSkillDirs` were two copies of
+ * it and would eventually disagree about what counts as a skill directory.
+ */
+function skillDirNames(scope, opts) {
   const dir = layout(scope, opts).skills
   if (!exists(dir)) return []
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    // A symlinked skill directory is followed here for the same reason
-    // `readSkill` follows it: the kernel writes real directories, but sharing
-    // one skill between stores by symlink is a reasonable thing for a user to
-    // do, and `skills` listing nothing while `versions` worked was incoherent.
-    .filter((entry) => {
-      if (entry.isDirectory()) return true
-      if (!entry.isSymbolicLink()) return false
+  const names = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    let isDir = entry.isDirectory()
+    if (!isDir && entry.isSymbolicLink()) {
       try {
-        return fs.statSync(path.join(dir, entry.name)).isDirectory()
+        isDir = fs.statSync(path.join(dir, entry.name)).isDirectory()
       } catch {
-        return false
+        isDir = false
       }
-    })
-    .filter((entry) => exists(path.join(dir, entry.name, 'SKILL.md')))
-    .map((entry) => entry.name)
-    .sort()
+    }
+    if (isDir) names.push(entry.name)
+  }
+  return names.sort()
+}
+
+export function listSkills(scope, opts = {}) {
+  return skillDirNames(scope, opts).filter((name) => exists(path.join(layout(scope, opts).skills, name, 'SKILL.md')))
 }
 
 /**
@@ -377,21 +387,7 @@ export function listSkills(scope, opts = {}) {
  */
 export function orphanSkillDirs(scope, opts = {}) {
   const dir = layout(scope, opts).skills
-  if (!exists(dir)) return []
-  const found = []
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    let isDir = entry.isDirectory()
-    if (!isDir && entry.isSymbolicLink()) {
-      try {
-        isDir = fs.statSync(path.join(dir, entry.name)).isDirectory()
-      } catch {
-        isDir = false
-      }
-    }
-    if (!isDir) continue
-    if (!exists(path.join(dir, entry.name, 'SKILL.md'))) found.push(entry.name)
-  }
-  return found.sort()
+  return skillDirNames(scope, opts).filter((name) => !exists(path.join(dir, name, 'SKILL.md')))
 }
 
 /**
