@@ -476,6 +476,17 @@ export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opt
 export const VERSION_FILE = /^[a-f0-9]{12}\.md$/
 
 /**
+ * Files this kernel writes into its history directories.
+ *
+ * `gc` used to prune *every* file in `replay/runs/` and `batches/`, so a
+ * hand-written `notes.txt` or a copied `backup.json` was deleted as if it were
+ * history. The names are the ids the validators already require, so the same
+ * rule decides "ours" in the writer, the reader and the pruner.
+ */
+export const REPLAY_RUN_FILE = /^r-[a-z0-9][a-z0-9-]{0,63}\.json$/
+export const BATCH_FILE = /^b-[a-z0-9][a-z0-9-]{0,63}\.json$/
+
+/**
  * Files in a versions directory that this kernel did not write.
  *
  * Reported rather than deleted: a hand-copied backup is not history, and

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { VERSION_FILE, layout, listProposals } from './store.mjs'
+import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, layout, listProposals } from './store.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 
 /**
@@ -196,10 +196,18 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   }
 
   const citedRuns = pinnedReplayRuns(scope, { cwd, home }, onProposalError)
+  // Only files this kernel wrote: a hand-written `notes.txt` in a history
+  // directory is not history, and deleting it by location is the same overreach
+  // `versions/` had.
   const replayRuns = listFiles(paths.replayRuns, warnings).filter(
-    (file) => oldEnough(file, now - replayDays * DAY_MS) && !citedRuns.has(path.basename(file, '.json')),
+    (file) =>
+      REPLAY_RUN_FILE.test(path.basename(file)) &&
+      oldEnough(file, now - replayDays * DAY_MS) &&
+      !citedRuns.has(path.basename(file, '.json')),
   )
-  const batches = listFiles(paths.batches, warnings).filter((file) => oldEnough(file, now - batchDays * DAY_MS))
+  const batches = listFiles(paths.batches, warnings).filter(
+    (file) => BATCH_FILE.test(path.basename(file)) && oldEnough(file, now - batchDays * DAY_MS),
+  )
   const reports = listFiles(paths.reports, warnings).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
 
   let usage = { file: paths.usage, dropped: 0, keep: [] }

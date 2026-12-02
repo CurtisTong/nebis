@@ -5116,6 +5116,46 @@ check('a versions directory holding foreign files is neither hidden nor pruned',
   if (!planned.includes('aaaaaaaaaaaa.md')) throw new Error(`retention stopped pruning: ${planned.join(',')}`)
 })
 
+check('gc leaves files it did not write in its history directories', () => {
+  const dir = path.join(sandbox, 'foreignhistory')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const runs = path.join(dir, '.nebis', 'replay', 'runs')
+  const batches = path.join(dir, '.nebis', 'batches')
+  fs.mkdirSync(runs, { recursive: true })
+  fs.mkdirSync(batches, { recursive: true })
+  const past = new Date(Date.now() - 400 * 86400000)
+  // Files a human put there: a note, a copy, a misnamed batch.
+  for (const [dirPath, name] of [
+    [runs, 'notes.txt'],
+    [runs, 'handwritten.json'],
+    [batches, 'notes.md'],
+    [batches, 'backup.json'],
+  ]) {
+    fs.writeFileSync(path.join(dirPath, name), 'mine')
+    fs.utimesSync(path.join(dirPath, name), past, past)
+  }
+  // Plus real history that should still age out.
+  fs.writeFileSync(
+    path.join(runs, 'r-mx5gobtf.json'),
+    JSON.stringify({ id: 'r-mx5gobtf', task: 'rt-a', finished: '2020-01-01T00:00:00.000Z' }),
+  )
+  fs.utimesSync(path.join(runs, 'r-mx5gobtf.json'), past, past)
+  fs.writeFileSync(
+    path.join(batches, 'b-mx5gobtf.json'),
+    JSON.stringify({ id: 'b-mx5gobtf', records: [], closeReason: 'done' }),
+  )
+  fs.utimesSync(path.join(batches, 'b-mx5gobtf.json'), past, past)
+
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const planned = [...plan.plans.replayRuns, ...plan.plans.batches].map((file) => path.basename(file))
+  for (const foreign of ['notes.txt', 'handwritten.json', 'notes.md', 'backup.json']) {
+    if (planned.includes(foreign)) throw new Error(`gc would delete ${foreign}, which it did not write`)
+  }
+  if (!planned.includes('r-mx5gobtf.json')) throw new Error('real run history stopped ageing out')
+  if (!planned.includes('b-mx5gobtf.json')) throw new Error('real batch history stopped ageing out')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
