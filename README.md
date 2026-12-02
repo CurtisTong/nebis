@@ -440,6 +440,25 @@ them: nothing in the kernel produces a report, so the directory appears only
 when a tool or a human puts something there — and `gc` prunes it by
 `REPORT_RETENTION_DAYS` when it does.
 
+## Observability of the loop itself
+
+`doctor` answers "is anything wrong" for the store and the adapters; it also now
+answers it for the loop. A `hook` that cannot take its turn — a held lock, a
+read-only store, a wired command with a typo — skips silently on the host's
+streams, which is right, but used to leave nothing in the store either: three
+dropped turns and a wedged lock were indistinguishable from an idle repository.
+
+Each skip is appended to `ledger.jsonl` as `hook:dropped` (one short line,
+written without the lock, because the usual reason for the drop is that the lock
+is unavailable), and `doctor` reports the last seven days:
+
+    WARNING — 4 turn(s) were dropped in the last 7 days (not recorded):
+      ingest-failed  3
+      unknown-tool   1
+
+`empty-payload` is excluded: a host that fires a hook with no event has not handed
+the kernel a turn to lose.
+
 ## Concurrency
 
 Every read-modify-write path takes a per-store lock (`.nebis/.lock`), so a

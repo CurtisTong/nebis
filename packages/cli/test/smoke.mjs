@@ -5941,6 +5941,54 @@ await checkAsync('a restore racing gc either succeeds or refuses, never half-wri
   }
 })
 
+check('a dropped turn leaves a record that doctor finds', () => {
+  const dir = path.join(sandbox, 'droppedturn')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const lock = path.join(dir, '.nebis', '.lock')
+
+  // A held lock makes the hook skip its turn. Three skips used to leave nothing
+  // at all: a wedged lock would have looked exactly like an idle store.
+  fs.writeFileSync(lock, `${process.pid} 1700000000000 live\n`)
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      run(['hook', '--tool', 'claude-code', '--json'], {
+        cwd: dir,
+        input: JSON.stringify({ session_id: `drop${i}`, hook_event_name: 'Stop' }),
+      })
+    }
+  } finally {
+    fs.rmSync(lock, { force: true })
+  }
+  // A wiring typo is a dropped turn too, and the most valuable one to surface.
+  run(['hook', '--tool', 'nope', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'typo', hook_event_name: 'Stop' }),
+  })
+  // Nothing to record is not a lost turn.
+  run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: '' })
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const drops = report.defects.droppedTurns ?? []
+  if (drops.length !== 4) throw new Error(`recorded ${drops.length} drops`)
+  const reasons = drops.map((drop) => drop.reason).sort()
+  if (reasons.filter((reason) => reason === 'ingest-failed').length !== 3) throw new Error(`reasons: ${reasons.join(',')}`)
+  if (!reasons.includes('unknown-tool')) throw new Error('a wiring typo was not recorded')
+
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/3 turn\(s\) were dropped|4 turn\(s\) were dropped/.test(text)) throw new Error(`text: ${text}`)
+  if (!/ingest-failed\s+3/.test(text)) throw new Error('the reasons are not broken down')
+  const group = report.problems.groups.find((entry) => entry.key === 'droppedTurns')
+  if (!group || group.count !== 4) throw new Error(`the summary counts ${group?.count}`)
+
+  // A store that never dropped anything says nothing.
+  const clean = path.join(sandbox, 'droppedturn-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  const cleanReport = JSON.parse(run(['doctor', '--json'], { cwd: clean }).stdout)
+  if ((cleanReport.defects.droppedTurns ?? []).length !== 0) throw new Error('a clean store reported drops')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

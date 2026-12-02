@@ -47,6 +47,8 @@ import {
   findSkillWrite,
   foreignVersionFiles,
   memoryHash,
+  recordDroppedTurn,
+  droppedTurns,
   readBatch,
   readCounter,
   readMemory,
@@ -268,6 +270,8 @@ const PROBLEM_GROUPS = [
   // names the unit: two rows sharing one id shows as 2, not as one duplicate.
   ['duplicateMemoryIds', 'memory row sharing an id'],
   ['unreadableMemory', 'unreadable memory file'],
+  // A dropped turn means the loop missed an observation it was handed.
+  ['droppedTurns', 'dropped turn'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -625,13 +629,35 @@ async function cmdHook(flags, cwd) {
   // — an old wired command, a malformed payload, a read-only store — must never
   // leave a non-zero status. Everything is reported on stderr only when
   // NEBIS_DEBUG=1; the host's turn is never affected.
+  //
+  // The scope is resolved here, not inside `hookInner`, so a skipped turn can
+  // name the store it failed to write to.
+  const scopeChoice = hookScope(flags, cwd)
+  const dropScope = (() => {
+    if (scopeChoice.scope) return scopeChoice.scope
+    try {
+      // `--scope project` from the home directory is the common refusal; the
+      // store that would have been used is the user one.
+      return defaultWriteScope({ cwd })
+    } catch {
+      return null
+    }
+  })()
+
   const skip = (reason, detail = '') => {
+    // A skipped turn is a turn the kernel did not record. Staying quiet on the
+    // host's streams is right; staying quiet in the store was not — three
+    // dropped turns used to leave nothing behind for `doctor` to find.
+    // `empty-payload` is the exception: there was no turn to record.
+    if (reason !== 'empty-payload') {
+      recordDroppedTurn(dropScope, { tool: flags.tool ?? null, reason, detail }, { cwd })
+    }
     if (process.env.NEBIS_DEBUG === '1') process.stderr.write(`nebis: hook skipped: ${reason}${detail ? ` ${detail}` : ''}\n`)
     if (flags.json) out({ queued: false, reason }, true)
   }
 
   try {
-    return await hookInner(flags, cwd, skip)
+    return await hookInner(flags, cwd, skip, scopeChoice)
   } catch (err) {
     // Nothing may escape: an unexpected throw would leave a non-zero status and
     // the host would treat this as a blocked turn.
@@ -639,14 +665,14 @@ async function cmdHook(flags, cwd) {
   }
 }
 
-async function hookInner(flags, cwd, skip) {
+async function hookInner(flags, cwd, skip, scopeChoice) {
+  if (scopeChoice.error) return skip(scopeChoice.error)
+  const scope = scopeChoice.scope
+
   if (!flags.tool) return skip('missing-tool')
   const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
   if (!adapter) return skip('unknown-tool', flags.tool)
   const tool = adapter.id
-  const scopeChoice = hookScope(flags, cwd)
-  if (scopeChoice.error) return skip(scopeChoice.error)
-  const scope = scopeChoice.scope
 
   let text
   try {
@@ -1005,6 +1031,13 @@ function cmdDoctor(flags, cwd) {
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd)
+  // Turns the kernel was asked to take and did not. Silent drops made a wedged
+  // lock indistinguishable from an idle store.
+  const drops = droppedTurns(activeScope, { cwd })
+  const dropsByReason = drops.reduce((acc, drop) => {
+    acc[drop.reason] = (acc[drop.reason] ?? 0) + 1
+    return acc
+  }, {})
   // A reflection batch that closed without a proposal is the quiet failure of
   // the whole loop: the observations were read and nothing came out. Whether the
   // loop is idle *now* is a different question from whether it ever was — three
@@ -1110,6 +1143,7 @@ function cmdDoctor(flags, cwd) {
     unusableSkills: badSkills,
     duplicateMemoryIds: duplicateIds,
     unreadableMemory,
+    droppedTurns: drops,
     reflectionDue: Boolean(batch),
   }
   const problemSummary = summarizeProblems(defects)
@@ -1161,6 +1195,13 @@ function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(drops.length > 0
+      ? [
+          `WARNING — ${drops.length} turn(s) were dropped in the last 7 days (not recorded):`,
+          ...Object.entries(dropsByReason).map(([reason, count]) => `  ${reason}  ${count}`),
           '',
         ]
       : []),

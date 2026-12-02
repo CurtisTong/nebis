@@ -150,6 +150,62 @@ function newMemoryId() {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/**
+ * Record a turn the kernel was asked to take and did not.
+ *
+ * A `hook` that cannot get the lock skips its turn — correctly, since it must not
+ * stall the host — but three skipped turns used to leave no trace at all: the
+ * queue had no row, the counter had no increment, and `doctor` said the store was
+ * healthy. A wedged lock would have silently discarded every turn in every
+ * session.
+ *
+ * Written to the ledger, which is the audit trail, and deliberately *without*
+ * acquiring the lock: the usual reason for a drop is that the lock is unavailable.
+ * Each record is a single append of one short line, which appended-write semantics
+ * keep atomic between processes.
+ */
+export function recordDroppedTurn(scope, { tool = null, reason, detail = null } = {}, opts = {}) {
+  try {
+    // Including `layout`: a drop can be reported *because* the scope was
+    // unusable, so resolving the path must be inside the guard too.
+    if (scope !== 'project' && scope !== 'user') return false
+    appendJsonl(layout(scope, opts).ledger, {
+      ts: nowIso(),
+      scope,
+      event: 'hook:dropped',
+      tool,
+      reason,
+      ...(detail ? { detail: String(detail).slice(0, 200) } : {}),
+    })
+    return true
+  } catch {
+    // Never throw from the hook path: a record about a failure is not worth
+    // becoming one.
+    return false
+  }
+}
+
+/**
+ * Turns dropped in the last `days`, newest last.
+ *
+ * Read tolerantly: the ledger is shared with everything else and may hold a torn
+ * line from an interrupted write.
+ */
+export function droppedTurns(scope, { cwd, home, days = 7, now = Date.now() } = {}) {
+  const rows = []
+  try {
+    for (const entry of readJsonl(layout(scope, { cwd, home }).ledger)) {
+      if (entry?.event !== 'hook:dropped') continue
+      const when = Date.parse(entry.ts ?? '')
+      if (!Number.isFinite(when) || when < now - days * 86400000) continue
+      rows.push({ ts: entry.ts, tool: entry.tool ?? null, reason: entry.reason ?? 'unknown' })
+    }
+  } catch {
+    /* an unreadable ledger already has its own warning elsewhere */
+  }
+  return rows
+}
+
 export function appendMemory(scope, entry, opts = {}) {
   const paths = layout(scope, opts)
   const record = {
