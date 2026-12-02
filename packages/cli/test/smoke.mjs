@@ -6575,6 +6575,46 @@ check('the proposal commands name the scope that holds the id', () => {
   }
 })
 
+check('a refusal is a document when --json was asked for', () => {
+  const dir = path.join(sandbox, 'jsonerrors')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // 86 `die` sites and two crash paths all report through one shape, so a script
+  // does not have to parse a prose line out of stderr to learn what went wrong.
+  const refusal = run(['usage', 'skill', 'nope', '--json'], { cwd: dir, expectExit: 2 })
+  const parsed = JSON.parse(refusal.stdout)
+  if (parsed.code !== 2) throw new Error(`code=${parsed.code}`)
+  if (!/no skill nope/.test(parsed.error)) throw new Error(`error=${parsed.error}`)
+  // The human line is still on stderr, unchanged.
+  if (!/^nebis: no skill nope$/m.test(refusal.stderr)) throw new Error(`stderr=${refusal.stderr}`)
+
+  // Without --json, stdout stays empty: nothing that reads only the exit code or
+  // only stderr changes behaviour.
+  const plain = run(['usage', 'skill', 'nope'], { cwd: dir, expectExit: 2 })
+  if (plain.stdout !== '') throw new Error(`stdout was not empty: ${plain.stdout}`)
+
+  // A runtime failure (1) uses the same shape.
+  fs.writeFileSync(path.join(dir, '.nebis', 'counter.json'), '{broken')
+  const crash = JSON.parse(run(['status', '--json'], { cwd: dir, expectExit: 1 }).stdout)
+  if (crash.code !== 1) throw new Error(`crash code=${crash.code}`)
+  if (!/corrupt JSON/.test(crash.error)) throw new Error(`crash error=${crash.error}`)
+  // And in debug mode too, where the stack goes to stderr but the document must
+  // still appear.
+  const debug = run(['status', '--json'], { cwd: dir, env: { ...process.env, NEBIS_DEBUG: '1' }, expectExit: 1 })
+  if (JSON.parse(debug.stdout).code !== 1) throw new Error('debug mode emitted no document')
+  if (!/corrupt JSON/.test(debug.stderr)) throw new Error('debug mode lost the stack')
+  fs.rmSync(path.join(dir, '.nebis', 'counter.json'), { force: true })
+
+  // Success payloads never grow an `error` key.
+  for (const args of [['status', '--json'], ['doctor', '--json'], ['proposal', 'list', '--json']]) {
+    const payload = JSON.parse(run(args, { cwd: dir }).stdout)
+    if (payload && typeof payload === 'object' && 'error' in payload) {
+      throw new Error(`${args.join(' ')} carries an error key`)
+    }
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

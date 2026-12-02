@@ -144,8 +144,44 @@ Options:
   -v, --version
 `
 
+/**
+ * Whether `--json` was requested. Set once, right after parsing, so `die` can
+ * honour it without 86 call sites passing the flag down.
+ */
+let jsonRequested = false
+
+/**
+ * Report a refusal and exit.
+ *
+ * The human line always goes to stderr. When `--json` was asked for, the failure
+ * is *also* a document on stdout — a script that asked for machine-readable
+ * output should not have to parse a prose line out of stderr to find out what
+ * went wrong:
+ *
+ *     {"error": "no proposal p-… in project scope; it is pending in user …", "code": 2}
+ *
+ * The exit code is unchanged, and both streams carry the same message, so nothing
+ * that reads only stderr (or only the exit code) changes behaviour.
+ */
+/**
+ * The machine-readable half of a failure, when `--json` was asked for.
+ *
+ * Both refusal paths (`die` and `reportCrash`) go through this, so a script sees
+ * one shape whatever went wrong: `{error, code}` on stdout with the exit code
+ * unchanged, and the human line still on stderr.
+ */
+function writeJsonError(message, code) {
+  if (!jsonRequested) return
+  try {
+    process.stdout.write(JSON.stringify({ error: message, code }, null, 2) + '\n')
+  } catch {
+    /* a closed stdout must not turn a failure into a crash */
+  }
+}
+
 function die(message, code = 1) {
   process.stderr.write(`nebis: ${message}\n`)
+  writeJsonError(message, code)
   process.exit(code)
 }
 
@@ -180,13 +216,19 @@ const FS_ADVICE = {
 function reportCrash(err) {
   if (process.env.NEBIS_DEBUG === '1') {
     process.stderr.write(`${err?.stack ?? String(err)}\n`)
+    // The stack is for a human; the contract "with --json a failure is a
+    // document" holds in debug mode too, or a script that sets NEBIS_DEBUG=1
+    // silently gets nothing on stdout.
+    writeJsonError(String(err?.message ?? err).replace(/^Error:\s*/, ''), 1)
     process.exit(1)
   }
   const message = String(err?.message ?? err).replace(/^Error:\s*/, '')
   const advice = err?.code ? FS_ADVICE[err.code] : null
   if (advice) {
     const target = err.path ? ` (${err.path})` : ''
-    process.stderr.write(`nebis: ${advice}${target}\n`)
+    const explained = `${advice}${target}`
+    process.stderr.write(`nebis: ${explained}\n`)
+    writeJsonError(explained, 1)
     process.exit(1)
   }
   // Node already prefixes the code ("EACCES: permission denied ..."), so only
@@ -194,6 +236,7 @@ function reportCrash(err) {
   const code = err?.code && !message.startsWith(`${err.code}:`) ? `${err.code}: ` : ''
   process.stderr.write(`nebis: ${code}${message}\n`)
   process.stderr.write('nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
+  writeJsonError(`${code}${message}`, 1)
   process.exit(1)
 }
 
@@ -3324,6 +3367,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const flags = parsed.values
+  jsonRequested = Boolean(flags.json)
   const [command, ...args] = parsed.positionals
   const cwd = process.cwd()
 

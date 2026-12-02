@@ -229,6 +229,21 @@ memory `baseHash` and rejects a stale one. Rollback restores the superseded/reti
 entry and marks the replacement `rolled_back`; re-run `nebis export --write` to
 refresh `nebis-memory`.
 
+### `--json` on failure
+
+With `--json`, a failure is also a document on **stdout**, not just a line on
+stderr — a script that asked for machine-readable output should not have to parse
+prose to find out what went wrong:
+
+    $ nebis usage skill nope --json   # exit 2
+    {"error": "no skill nope", "code": 2}
+
+The human line stays on stderr and the exit code is unchanged, so nothing that
+reads only stderr or only the status is affected. Without `--json`, stdout stays
+empty. Every refusal (`die`) and both crash paths (`reportCrash`, including
+`NEBIS_DEBUG=1`) go through one writer, so the shape is the same whatever failed;
+success payloads never grow an `error` key.
+
 ## Commands
 
 ```
