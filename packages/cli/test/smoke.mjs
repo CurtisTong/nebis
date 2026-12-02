@@ -7063,6 +7063,112 @@ check('audit does not claim a replaced body was read', () => {
   if (typeof liveRow.used !== 'boolean') throw new Error(`used=${liveRow.used} for a live merge`)
 })
 
+check('a merged skill that vanished is reported, not counted as unused', () => {
+  const dir = path.join(sandbox, 'vanished')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261211-110',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'Merged then deleted.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261211-110', '--force'], { cwd: dir })
+
+  // Before: the merge is live.
+  const before = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout).rows[0]
+  if (before.liveState !== 'live') throw new Error(`liveState=${before.liveState}`)
+  if (before.superseded !== false) throw new Error('a live merge was called superseded')
+  if ((JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).defects.vanishedMerges ?? []).length !== 0) {
+    throw new Error('a live merge was reported as vanished')
+  }
+
+  // Replaced by an edit: superseded, but not vanished.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: hand\n---\nhand\n')
+  const replaced = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout).rows[0]
+  if (replaced.liveState !== 'replaced') throw new Error(`liveState=${replaced.liveState}`)
+  if ((JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).defects.vanishedMerges ?? []).length !== 0) {
+    throw new Error('a replaced body was reported as vanished')
+  }
+
+  // Deleted: the store records a live change to a skill that is not there.
+  fs.rmSync(skillDir, { recursive: true, force: true })
+  const gone = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout).rows[0]
+  if (gone.liveState !== 'missing') throw new Error(`liveState=${gone.liveState}`)
+  if (gone.used !== null) throw new Error(`used=${gone.used} for a skill that does not exist`)
+  if (gone.stale !== false) throw new Error('a vanished merge must not be retired as stale')
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!/SUPERSEDED\(the merged body is gone/.test(text)) throw new Error(`text: ${text}`)
+
+  // Refusing is right — a human deleted the skill — but the refusal has to carry
+  // the command that finishes the job, and the pre-merge body is stored.
+  const amendedRollback = run(['proposal', 'rollback', 'p-20261211-110'], { cwd: dir, expectExit: 3 })
+  if (!/pre-merge body is stored — run `nebis versions demo --restore [0-9a-f]{12}`/.test(amendedRollback.stderr)) {
+    throw new Error(`unhelpful refusal: ${amendedRollback.stderr}`)
+  }
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const vanished = report.defects.vanishedMerges ?? []
+  if (vanished.length !== 1 || vanished[0].target !== 'demo') throw new Error(JSON.stringify(vanished))
+  const group = report.problems.groups.find((entry) => entry.key === 'vanishedMerges')
+  if (!group || group.count !== 1) throw new Error(`the summary counts ${group?.count}`)
+  const doctorText = run(['doctor'], { cwd: dir }).stdout
+  if (!/merged skill changes whose skill no longer exists/.test(doctorText)) {
+    throw new Error('the text view hides it')
+  }
+  // The merged body was never stored, so "restore it" would be wrong advice.
+  if (!/the merged body was not kept; the pre-merge body is stored/.test(doctorText)) {
+    throw new Error('the advice names something unrecoverable')
+  }
+
+  // An `add` whose skill was deleted has no pre-merge body at all, and says so
+  // instead of offering a version that does not exist.
+  const addDir = path.join(sandbox, 'vanished-add')
+  fs.mkdirSync(addDir)
+  run(['init', '--json'], { cwd: addDir })
+  run(['record', '--json'], {
+    cwd: addDir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const addFile = path.join(addDir, 'p.json')
+  fs.writeFileSync(
+    addFile,
+    JSON.stringify({
+      id: 'p-20261211-111',
+      scope: 'skill',
+      action: 'add',
+      target: 'fresh',
+      confidence: 'high',
+      claim: 'Added then deleted.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: fresh\ndescription: v1\n---\nv1\n' },
+    }),
+  )
+  run(['propose', '--file', addFile], { cwd: addDir })
+  run(['proposal', 'accept', 'p-20261211-111', '--force'], { cwd: addDir })
+  fs.rmSync(path.join(addDir, '.nebis', 'skills', 'fresh'), { recursive: true, force: true })
+  const addRollback = run(['proposal', 'rollback', 'p-20261211-111'], { cwd: addDir, expectExit: 3 })
+  if (!/missing and its pre-merge body is not stored/.test(addRollback.stderr)) {
+    throw new Error(`an add offered a version that cannot exist: ${addRollback.stderr}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
