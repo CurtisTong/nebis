@@ -254,16 +254,24 @@ const PROBLEM_GROUPS = [
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
   ['emptyBatches', 'empty reflection batch'],
-  ['pendingInOtherScopes', 'pending in another scope'],
+  ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],
 ]
 
 function summarizeProblems(defects) {
-  const groups = PROBLEM_GROUPS.map(([key, label]) => ({
-    key,
-    label,
-    count: Array.isArray(defects?.[key]) ? defects[key].length : 0,
-  })).filter((group) => group.count > 0)
+  const groups = PROBLEM_GROUPS.map(([key, label]) => {
+    const value = defects?.[key]
+    if (!Array.isArray(value)) return { key, label, count: 0 }
+    // Some entries carry a count of their own (`pendingInOtherScopes` is one
+    // entry per scope). Counting entries would say "1" for a scope holding five
+    // proposals, which is the number the reader is deciding about.
+    const counted = value.every((entry) => entry && typeof entry.count === 'number')
+    return {
+      key,
+      label,
+      count: counted ? value.reduce((sum, entry) => sum + entry.count, 0) : value.length,
+    }
+  }).filter((group) => group.count > 0)
   return { total: groups.reduce((sum, group) => sum + group.count, 0), groups }
 }
 

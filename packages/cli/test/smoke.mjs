@@ -4906,6 +4906,65 @@ check('unwiring carries the same provenance flags as wiring', () => {
   if (/unverified schema/.test(line)) throw new Error(`a verified adapter is labelled unverified: ${line}`)
 })
 
+check('the problem total counts proposals, not scopes', () => {
+  const home = path.join(sandbox, 'countscopeshome')
+  const repo = path.join(sandbox, 'countscopesrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  // Three proposals waiting in the user store, seen from the project scope:
+  // `pendingInOtherScopes` is one entry per scope, so counting entries said "1".
+  for (let i = 1; i <= 3; i += 1) {
+    run(['record', '--json', '--scope', 'user'], {
+      cwd: repo,
+      env,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session: `scope${i}`,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'x', count: 1 }],
+      }),
+    })
+    const file = path.join(repo, `p-${i}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: `p-20261202-40${i}`,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `Claim ${i}.`,
+        evidence: [{ session: `scope${i}`, step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file, '--scope', 'user'], { cwd: repo, env })
+  }
+
+  const json = JSON.parse(run(['doctor', '--json'], { cwd: repo, env }).stdout)
+  const group = json.problems.groups.find((entry) => entry.key === 'pendingInOtherScopes')
+  if (!group) throw new Error('the pending proposals are not reported')
+  if (group.count !== 3) throw new Error(`counted ${group.count}, expected the three proposals`)
+  // The defect list stays one entry per scope — the summary is what counts.
+  if (json.defects.pendingInOtherScopes.length !== 1) {
+    throw new Error(`defects=${json.defects.pendingInOtherScopes.length}`)
+  }
+
+  // And the rule does not misfire: entries that merely carry other numbers are
+  // still counted one by one.
+  for (const key of ['unusableSkills', 'emptyBatches', 'unreadableProposals']) {
+    const value = json.defects[key] ?? []
+    const group2 = json.problems.groups.find((entry) => entry.key === key)
+    if (value.length === 0) continue
+    if (group2 && group2.count !== value.length) {
+      throw new Error(`${key}: ${group2.count} for ${value.length} entr(y/ies)`)
+    }
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
