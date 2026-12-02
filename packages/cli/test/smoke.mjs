@@ -7129,13 +7129,52 @@ check('a merged skill that vanished is reported, not counted as unused', () => {
   const group = report.problems.groups.find((entry) => entry.key === 'vanishedMerges')
   if (!group || group.count !== 1) throw new Error(`the summary counts ${group?.count}`)
   const doctorText = run(['doctor'], { cwd: dir }).stdout
-  if (!/merged skill changes whose skill no longer exists/.test(doctorText)) {
+  if (!/merged changes whose result no longer exists/.test(doctorText)) {
     throw new Error('the text view hides it')
   }
   // The merged body was never stored, so "restore it" would be wrong advice.
-  if (!/the merged body was not kept; the pre-merge body is stored/.test(doctorText)) {
+  if (!/a skill body is not kept once merged, but its pre-merge body is/.test(doctorText)) {
     throw new Error('the advice names something unrecoverable')
   }
+
+  // A memory claim has no version history: a vanished one is reported as
+  // `missing` by the audit rather than as an unread live claim, and `doctor`
+  // lists it beside the skill case.
+  const memDir = path.join(sandbox, 'vanished-memory')
+  fs.mkdirSync(memDir)
+  run(['init', '--json'], { cwd: memDir })
+  run(['record', '--json'], {
+    cwd: memDir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const memFile = path.join(memDir, 'p.json')
+  fs.writeFileSync(
+    memFile,
+    JSON.stringify({
+      id: 'p-20261211-112',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A claim whose row is later lost.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', memFile], { cwd: memDir })
+  run(['proposal', 'accept', 'p-20261211-112', '--force'], { cwd: memDir })
+  fs.writeFileSync(path.join(memDir, '.nebis', 'memory.jsonl'), '')
+  const memRow = JSON.parse(run(['audit', '--json'], { cwd: memDir }).stdout).rows.find(
+    (entry) => entry.id === 'p-20261211-112',
+  )
+  if (memRow.liveState !== 'missing') throw new Error(`memory liveState=${memRow.liveState}`)
+  if (memRow.used !== null) throw new Error(`memory used=${memRow.used} for a claim that is gone`)
+  if (memRow.stale !== false) throw new Error('a vanished claim must not be retired as stale')
+  if (!/SUPERSEDED\(the merged claim is gone/.test(run(['audit'], { cwd: memDir }).stdout)) {
+    throw new Error('the memory case is worded as a skill')
+  }
+  const memReport = JSON.parse(run(['doctor', '--json'], { cwd: memDir }).stdout)
+  const memVanished = (memReport.defects.vanishedMerges ?? []).filter((item) => item.kind === 'memory')
+  if (memVanished.length !== 1) throw new Error(`doctor missed the memory claim: ${JSON.stringify(memVanished)}`)
 
   // An `add` whose skill was deleted has no pre-merge body at all, and says so
   // instead of offering a version that does not exist.
@@ -7861,15 +7900,18 @@ check('audit --rollback keeps going when one item cannot be rolled back', () => 
     fs.writeFileSync(mergedFile, JSON.stringify(merged, null, 2) + '\n')
   }
 
-  // Simulate an out-of-band edit: the first claim is gone, so its rollback
-  // cannot find a merged entry. The second one must still roll back.
+  // Simulate an out-of-band edit that leaves the claim in place but no longer
+  // attributable: its `proposal` link is stripped, so the rollback finds nothing
+  // carrying this id. (Deleting the row outright is a different, detectable state
+  // — `liveState: missing` — which the audit reports instead of attempting.)
   const memoryFile = path.join(dir, '.nebis', 'memory.jsonl')
-  const kept = fs
+  const rows = fs
     .readFileSync(memoryFile, 'utf8')
     .split('\n')
     .filter(Boolean)
-    .filter((line) => !line.includes('partial claim 0'))
-  fs.writeFileSync(memoryFile, kept.join('\n') + '\n')
+    .map((line) => JSON.parse(line))
+  for (const row of rows) if (row.claim === 'partial claim 0') delete row.proposal
+  fs.writeFileSync(memoryFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
 
   const result = JSON.parse(run(['audit', '--rollback', '--json'], { cwd: dir }).stdout)
   const broken = result.rows.find((row) => row.id === ids[0])

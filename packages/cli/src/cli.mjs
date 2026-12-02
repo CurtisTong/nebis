@@ -344,7 +344,7 @@ const PROBLEM_GROUPS = [
   // A dropped turn means the loop missed an observation it was handed.
   ['droppedTurns', 'dropped turn'],
   ['unrollbackable', 'merge that cannot be rolled back'],
-  ['vanishedMerges', 'merged change whose skill is gone'],
+  ['vanishedMerges', 'merged change whose result is gone'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -1235,10 +1235,29 @@ function cmdDoctor(flags, cwd) {
   // A merged change whose skill is gone: the store says a change is live, the
   // store also says the skill does not exist. `proposal rollback` reports
   // `skill … is missing` on the attempt; nothing said it beforehand.
+  const memoryIds = new Set(
+    readMemory(activeScope, { cwd, home: os.homedir(), onError: () => {} })
+      .filter((entry) => entry && typeof entry.id === 'string')
+      .map((entry) => entry.id),
+  )
   const vanishedMerges = listProposals(activeScope, 'merged', { cwd })
-    .filter((proposal) => proposal?.scope === 'skill' && typeof proposal.afterHash === 'string')
-    .filter((proposal) => readSkill(activeScope, proposal.target, { cwd }) === null)
-    .map((proposal) => ({ id: proposal.id, target: proposal.target, afterHash: proposal.afterHash }))
+    .map((proposal) => {
+      if (proposal?.scope === 'skill' && typeof proposal.afterHash === 'string') {
+        return readSkill(activeScope, proposal.target, { cwd }) === null
+          ? { id: proposal.id, kind: 'skill', target: proposal.target, expected: proposal.afterHash }
+          : null
+      }
+      // A memory claim has no version history: if the row is gone, nothing in the
+      // store can bring it back, and the audit would otherwise report it as an
+      // unread live claim.
+      if (proposal?.scope === 'memory' && typeof proposal.memoryId === 'string') {
+        return memoryIds.has(proposal.memoryId)
+          ? null
+          : { id: proposal.id, kind: 'memory', target: proposal.memoryId, expected: null }
+      }
+      return null
+    })
+    .filter(Boolean)
 
   const unrollbackable = listProposals(activeScope, 'merged', { cwd })
     .filter((proposal) => proposal?.scope === 'skill' && typeof proposal.beforeHash === 'string')
@@ -1338,13 +1357,18 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(vanishedMerges.length > 0
       ? [
-          'WARNING — merged skill changes whose skill no longer exists:',
-          ...vanishedMerges.map((item) => `  ${item.id}  ${item.target}  (expected body ${item.afterHash})`),
+          'WARNING — merged changes whose result no longer exists:',
+          ...vanishedMerges.map(
+            (item) =>
+              `  ${item.id}  ${item.kind === 'memory' ? 'memory claim' : 'skill'} ${item.target}` +
+              (item.expected ? `  (expected body ${item.expected})` : ''),
+          ),
           // The merged body was never stored — `writeSkill` versions the body it
           // replaces. What is recoverable is the pre-merge body, which is exactly
           // the rollback target, so the advice names that rather than "restore it".
-          '  the merged body was not kept; the pre-merge body is stored — recreate it with ' +
-            '`versions <skill> --show/--restore`, or reject the merge record',
+          '  a skill body is not kept once merged, but its pre-merge body is — recreate it with ' +
+            '`versions <skill> --show/--restore`; a memory claim has no history, so restore or',
+          '  retire it by hand, then roll the merge record back',
           '',
         ]
       : []),
@@ -2661,6 +2685,34 @@ function cmdPromote(flags, cwd) {
 }
 
 /**
+ * Whether the artifact a merged proposal produced is still the live one.
+ *
+ * `live`     — nothing has replaced it.
+ * `replaced` — a later decision superseded it (a skill edit, a memory amend).
+ * `missing`  — it is gone, with nothing recorded that says why.
+ *
+ * The distinction matters to the audit: a superseded artifact is history, so
+ * "nobody read it" is not evidence of anything and a rollback would be a
+ * rollback of the change that superseded it. One helper, because skills and
+ * memory claims have to answer this the same way.
+ */
+function mergedLiveState(scope, proposal, { cwd, memory }) {
+  if (proposal?.scope === 'skill') {
+    if (typeof proposal.afterHash !== 'string') return 'live'
+    const live = readSkill(scope, proposal.target, { cwd })
+    if (live === null) return 'missing'
+    return live.hash.slice(0, 12) === proposal.afterHash ? 'live' : 'replaced'
+  }
+  if (proposal?.scope === 'memory') {
+    if (typeof proposal.memoryId !== 'string') return 'live'
+    const entry = memory?.get(proposal.memoryId)
+    if (!entry) return 'missing'
+    return entry.status === 'merged' ? 'live' : 'replaced'
+  }
+  return 'live'
+}
+
+/**
  * "Not here" with the scope that has it, or null.
  *
  * `versions` already says `it lives in user — re-run with --scope user`; `usage`
@@ -2802,6 +2854,13 @@ function cmdAudit(flags, cwd) {
     cwd,
     onError: (err) => brokenProposals.push(err),
   })
+  // Ids only: the audit asks whether the claim a proposal created is still the
+  // live one, and a map keeps that lookup from being a scan per row.
+  const memoryById = new Map(
+    readMemory(scope, { cwd, home, onError: () => {} })
+      .filter((entry) => entry && typeof entry.id === 'string')
+      .map((entry) => [entry.id, entry]),
+  )
   const rows = mergedProposals.map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
@@ -2818,16 +2877,12 @@ function cmdAudit(flags, cwd) {
     // same but the artifact is not, so a later read says nothing about this merge
     // — and neither does its absence, because there is nothing left to roll back.
     // `superseded` is that state; `used`/`stale` are claims about a live body.
-    // Three states, not two: the body this merge produced can still be live, can
-    // have been replaced by an edit, or can be gone entirely. The last two both
-    // mean the merge is history rather than a candidate for retirement, and a
-    // deleted body is worse than a replaced one — a merged change vanished.
-    const liveState = (() => {
-      if (proposal.scope !== 'skill' || typeof proposal.afterHash !== 'string') return 'live'
-      const live = readSkill(scope, proposal.target, { cwd })
-      if (live === null) return 'missing'
-      return live.hash.slice(0, 12) === proposal.afterHash ? 'live' : 'replaced'
-    })()
+    // Three states, not two: what this merge produced can still be live, can have
+    // been replaced (an edit for a skill, a later amend for a memory claim), or
+    // can be gone entirely. The last two both mean the merge is history rather
+    // than a candidate for retirement — auditing a superseded claim as "nobody
+    // read it" asks for a rollback of the very change that replaced it.
+    const liveState = mergedLiveState(scope, proposal, { cwd, memory: memoryById })
     const superseded = liveState !== 'live'
     const used = usage.some((record) => {
       const matches =
@@ -2958,7 +3013,7 @@ function cmdAudit(flags, cwd) {
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged body is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
