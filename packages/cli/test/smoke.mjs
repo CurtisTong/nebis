@@ -6433,6 +6433,56 @@ check('accept says when the skill it wrote is shadowed in this repository', () =
   if (clean.shadowWarning) throw new Error(`a winning skill was warned about: ${clean.shadowWarning}`)
 })
 
+check('every proposal bucket records when it was decided', () => {
+  const dir = path.join(sandbox, 'buckettimes')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const propose = (id) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `Claim ${id}.`,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+
+  propose('p-20261203-930')
+  run(['proposal', 'reject', 'p-20261203-930', '--reason', 'test'], { cwd: dir })
+  propose('p-20261203-931')
+  run(['proposal', 'accept', 'p-20261203-931', '--force'], { cwd: dir })
+  run(['proposal', 'rollback', 'p-20261203-931'], { cwd: dir })
+
+  const read = (id) =>
+    JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'proposals', ...id.split('/')), 'utf8'))
+  const rejected = read('rejected/p-20261203-930.json')
+  // `appliedAt` was stamped at the accept site; the other two buckets had no time
+  // at all, so "when was this decided" needed the ledger.
+  if (typeof rejected.rejectedAt !== 'string') throw new Error(`rejectedAt=${rejected.rejectedAt}`)
+  const rolled = read('rolled_back/p-20261203-931.json')
+  if (typeof rolled.appliedAt !== 'string') throw new Error(`appliedAt=${rolled.appliedAt}`)
+  if (typeof rolled.rolledBackAt !== 'string') throw new Error(`rolledBackAt=${rolled.rolledBackAt}`)
+
+  // And `proposal show` renders whichever applies.
+  const rejectedText = run(['proposal', 'show', 'p-20261203-930'], { cwd: dir }).stdout
+  if (!/created: .*  rejected: /.test(rejectedText)) throw new Error(`rejected: ${rejectedText.split('\n')[1]}`)
+  const rolledText = run(['proposal', 'show', 'p-20261203-931'], { cwd: dir }).stdout
+  if (!/created: .*  applied: .*  rolled back: /.test(rolledText)) {
+    throw new Error(`rolled: ${rolledText.split('\n')[1]}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

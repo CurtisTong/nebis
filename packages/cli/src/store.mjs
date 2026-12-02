@@ -938,8 +938,25 @@ export function listProposals(scope, bucket = 'pending', opts = {}) {
  * the proposal. `propose` and `proposal accept` refuse an id that already sits
  * in a settled bucket, which is what stops the duplicate from applying twice.
  */
+/**
+ * The bucket timestamp, stamped by the mover rather than by each caller.
+ *
+ * `appliedAt` was recorded at the one accept site; `rolledBackAt` and
+ * `rejectedAt` were not recorded anywhere, so "when was this decided" was only
+ * answerable from the ledger — and `proposal show` could print nothing for it.
+ * Seven call sites move a proposal to `rejected`; a timestamp that has to be
+ * remembered at each of them will be forgotten at the eighth.
+ */
+function decidedAt(to, extra) {
+  if (to === 'merged' && !extra.appliedAt) return { appliedAt: nowIso() }
+  if (to === 'rejected' && !extra.rejectedAt) return { rejectedAt: nowIso() }
+  if (to === 'rolled_back' && !extra.rolledBackAt) return { rolledBackAt: nowIso() }
+  return {}
+}
+
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   assertProposalId(id)
+  extra = { ...decidedAt(to, extra), ...extra }
   const paths = layout(scope, opts)
   const fromDir = paths[from === 'rolled_back' ? 'rolledBack' : from]
   const toDir = paths[to === 'rolled_back' ? 'rolledBack' : to]

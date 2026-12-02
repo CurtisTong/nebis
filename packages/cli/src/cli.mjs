@@ -1615,7 +1615,18 @@ function cmdProposal(flags, args, cwd) {
       flags.json,
       [
         `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
-        found.ts ? `created: ${found.ts}${found.appliedAt ? `  applied: ${found.appliedAt}` : ''}` : null,
+        // Each bucket now carries the time it was decided; show whichever applies,
+        // so "when" never has to be read out of the ledger by hand.
+        found.ts
+          ? [
+              `created: ${found.ts}`,
+              found.appliedAt ? `applied: ${found.appliedAt}` : null,
+              found.rejectedAt ? `rejected: ${found.rejectedAt}` : null,
+              found.rolledBackAt ? `rolled back: ${found.rolledBackAt}` : null,
+            ]
+              .filter(Boolean)
+              .join('  ')
+          : null,
         `claim: ${found.claim ?? ''}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         `evidence: ${(found.evidence ?? []).map((entry) => `${entry.session}:${entry.step}:${entry.signal}`).join(', ')}`,
@@ -1807,7 +1818,6 @@ function cmdProposal(flags, args, cwd) {
         beforeHash,
         afterHash,
         memoryId,
-        appliedAt: nowIso(),
         // `--force` is a human override, not a pass. Record which rule was
         // overridden, or a forced merge is indistinguishable afterwards from
         // one that cleared the gate on its own evidence.
@@ -1961,6 +1971,8 @@ function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
       }
     }
 
+    // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
+    // time for every bucket instead of relying on each caller to remember.
     const moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
     if (!moved) return { ok: false, error: `cannot roll back ${id}: proposal not found in merged` }
     return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
