@@ -1552,6 +1552,9 @@ function cmdAdapters(flags, cwd) {
           file: r.file ?? null,
           command: r.command ?? null,
           reason: r.reason ?? null,
+          // How many hook entries an unwiring removed: the text view says it, and
+          // a script reading the JSON should not have to infer it from the action.
+          removed: Number.isInteger(r.removed) ? r.removed : null,
           verified: r.verified ?? null,
           documented: r.documented ?? null,
           needsTrust: r.needsTrust ?? false,

@@ -479,6 +479,12 @@ export function planUnwiring(
     file,
     exists: true,
     action: changed ? 'update' : 'unchanged',
+    // How many entries went away, so the text view can say it instead of printing
+    // `+ undefined` for a rewrite that adds no command.
+    removed:
+      typeof strategy.unwire === 'function'
+        ? countMarkedEntries(JSON.parse(before)) - countMarkedEntries(cfg)
+        : 0,
     ...provenance(strategy),
     // "unchanged" alone leaves the operator guessing. The common cause is a
     // command edited by hand: it no longer carries the mark nebis looks for, so
@@ -518,6 +524,22 @@ export function applyPlan(plan, { write = false, now = Date.now() } = {}) {
 
 /* --------------------------------------------------------------- report */
 
+/**
+ * How many entries in a hook config carry the nebis mark.
+ *
+ * Used to describe an unwiring: the plan rewrites a file rather than adding a
+ * command, so "1 entry removed" is the fact the operator needs. Counts command
+ * objects, so a wrapper holding one marked command counts once.
+ */
+function countMarkedEntries(cfg) {
+  if (Array.isArray(cfg)) return cfg.reduce((sum, item) => sum + countMarkedEntries(item), 0)
+  if (cfg && typeof cfg === 'object') {
+    if (typeof cfg.command === 'string' && MARK_RE.test(cfg.command)) return 1
+    return Object.values(cfg).reduce((sum, item) => sum + countMarkedEntries(item), 0)
+  }
+  return 0
+}
+
 export function formatPlan(plan) {
   const head = `${plan.label.padEnd(18)} ${plan.action.padEnd(10)} ${plan.file ?? '-'}`
   if (plan.action === 'unsupported' || plan.action === 'error') return `${head}\n                   ${plan.reason}`
@@ -537,5 +559,13 @@ export function formatPlan(plan) {
   // A note is a warning about the command itself, so it has to be visible in the
   // text view too — not only in --json.
   const note = plan.note ? `\n                   ! ${plan.note}` : ''
+  // Unwiring rewrites a file without adding a command, so `plan.command` is
+  // undefined there — and the line printed `+ undefined`, which is what the
+  // operator saw instead of "one entry removed".
+  if (!plan.command) {
+    const removed = Number.isInteger(plan.removed) && plan.removed > 0 ? plan.removed : null
+    const what = removed === null ? 'nebis entries removed' : `${removed} nebis entr${removed === 1 ? 'y' : 'ies'} removed`
+    return `${head}${flag}\n                   - ${what}${note}`
+  }
   return `${head}${flag}\n                   + ${JSON.stringify(plan.command)}${trust}${note}`
 }

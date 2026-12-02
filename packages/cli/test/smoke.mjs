@@ -7394,6 +7394,56 @@ check('uninstall removes the links nebis left, including dead ones', () => {
   if (!entryExists(path.join(links, 'foreign-dead'))) throw new Error('a foreign dead link was removed')
 })
 
+check('unwiring says how many entries it removes', () => {
+  const home = path.join(sandbox, 'unwirecounthome')
+  const repo = path.join(sandbox, 'unwirecountrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const settings = path.join(home, '.claude', 'settings.json')
+  const command = 'nebis hook --tool claude-code'
+
+  // Unwiring rewrites a file rather than adding a command, so `plan.command` is
+  // undefined — and the plan line printed `+ undefined` instead of what changed.
+  fs.mkdirSync(path.dirname(settings), { recursive: true })
+  fs.writeFileSync(
+    settings,
+    JSON.stringify({
+      hooks: {
+        SessionEnd: [
+          { hooks: [{ type: 'command', command: 'echo unrelated' }] },
+          { hooks: [{ type: 'command', command }] },
+          { hooks: [{ type: 'command', command, timeout: 9, custom: 'hand-added' }] },
+        ],
+      },
+    }),
+  )
+
+  const plan = JSON.parse(run(['adapters', '--uninstall', '--tool', 'claude-code', '--json'], { cwd: repo, env }).stdout)
+  const entry = plan.plans[0]
+  if (entry.action !== 'update') throw new Error(`action=${entry.action}`)
+  // Two marked entries, one of them hand-edited: both are nebis hooks.
+  if (entry.removed !== 2) throw new Error(`removed=${entry.removed}`)
+  const text = run(['adapters', '--uninstall', '--tool', 'claude-code'], { cwd: repo, env }).stdout
+  if (/\+ undefined/.test(text)) throw new Error('the plan line still prints undefined')
+  if (!/- 2 nebis entries removed/.test(text)) throw new Error(`text: ${text}`)
+
+  run(['adapters', '--uninstall', '--write', '--tool', 'claude-code'], { cwd: repo, env })
+  const left = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks.SessionEnd
+  // Only the unrelated entry survives.
+  if (left.length !== 1 || !JSON.stringify(left[0]).includes('echo unrelated')) {
+    throw new Error(`left: ${JSON.stringify(left)}`)
+  }
+
+  // An already-clean file is `unchanged` with a reason, and says zero nowhere.
+  const clean = JSON.parse(run(['adapters', '--uninstall', '--tool', 'claude-code', '--json'], { cwd: repo, env }).stdout)
+  if (clean.plans[0].action !== 'unchanged') throw new Error(`clean action=${clean.plans[0].action}`)
+  if (!/no nebis hook entry found/.test(clean.plans[0].reason ?? '')) throw new Error('no reason given')
+  // And wiring still renders the command it adds.
+  const wired = run(['adapters', '--apply', '--tool', 'claude-code', '--command', command], { cwd: repo, env }).stdout
+  if (!/\+ "nebis hook --tool claude-code"/.test(wired)) throw new Error(`wiring: ${wired}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
