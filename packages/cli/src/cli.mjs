@@ -2667,7 +2667,18 @@ function cmdPromote(flags, cwd) {
   const promotions = []
   const skipped = []
   for (const group of groups.values()) {
-    if (!shouldPromote(group.entries, 2)) continue
+    // A claim held by one project is not promoted, and it used to vanish from the
+    // output entirely: `nothing to promote.` for a store that does hold claims
+    // reads as "there is nothing to look at" rather than "one project is not
+    // enough". Reported as a skip with the counts that decided it.
+    const projects = [...new Set(group.entries.map((entry) => entry.project))]
+    if (!shouldPromote(group.entries, 2)) {
+      skipped.push({
+        claim: group.claim,
+        reason: `seen-in-${projects.length}-project(s), needs 2`,
+      })
+      continue
+    }
     if (userClaims.has(group.claim)) continue
     const previous = decided.get(group.claim)
     if (previous && !flags.force) {

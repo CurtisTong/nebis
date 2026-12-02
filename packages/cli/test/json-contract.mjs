@@ -98,6 +98,9 @@ export const JSON_CONTRACT = {
     required: ['due', 'records'],
     allowed: ['due', 'records', 'batch', 'counter', 'reason'],
   },
+  // `skipped` carries a `reason` per claim: a claim only one project holds, or one
+  // already decided in the user store. Without it `nothing to promote.` covered
+  // both "no claims anywhere" and "claims that do not qualify".
   promote: {
     required: ['dryRun', 'roots', 'promotions', 'skipped'],
     allowed: ['dryRun', 'roots', 'promotions', 'skipped'],

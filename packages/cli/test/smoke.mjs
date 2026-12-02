@@ -8127,6 +8127,99 @@ check('a command that never ran is diagnosed, and cannot be evidence', () => {
   }
 })
 
+await checkAsync('the promotion flow reports why a claim was not promoted', async () => {
+  const home = path.join(sandbox, 'promoteflow-home')
+  const a = path.join(sandbox, 'promoteflow-a')
+  const b = path.join(sandbox, 'promoteflow-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const addClaim = (root, id, claim) => {
+    run(['init', '--json'], { cwd: root, env })
+    run(['record', '--json'], {
+      cwd: root,
+      env,
+      input: JSON.stringify({ tool: 'claude-code', session: `s-${id}`, outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    })
+    const file = path.join(root, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim,
+        evidence: [{ session: `s-${id}`, step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: root, env })
+    run(['proposal', 'accept', id], { cwd: root, env })
+  }
+
+  // One claim in both projects (promotable), one only in a (not).
+  addClaim(a, 'p-20261226-200', 'Seen in both projects.')
+  addClaim(b, 'p-20261226-201', 'Seen in both projects.')
+  addClaim(a, 'p-20261226-202', 'Seen in only one project.')
+
+  const plan = JSON.parse(run(['promote', '--projects', `${a},${b}`, '--json'], { cwd: a, env }).stdout)
+  if (plan.promotions.length !== 1 || plan.promotions[0].claim !== 'Seen in both projects.') {
+    throw new Error(`promotions=${JSON.stringify(plan.promotions.map((p) => p.claim))}`)
+  }
+  // `nothing to promote.` used to cover both "no claims anywhere" and "claims that
+  // do not qualify"; the second is now a named skip.
+  const notEnough = plan.skipped.find((item) => item.claim === 'Seen in only one project.')
+  if (!notEnough) throw new Error(`skipped=${JSON.stringify(plan.skipped)}`)
+  if (notEnough.reason !== 'seen-in-1-project(s), needs 2') throw new Error(`reason=${notEnough.reason}`)
+  const planText = run(['promote', '--projects', `${a},${b}`], { cwd: a, env }).stdout
+  if (!/skipped Seen in only one project\.: seen-in-1-project\(s\), needs 2/.test(planText)) {
+    throw new Error(`text: ${planText}`)
+  }
+
+  // Write it, then a second run is a no-op with the same explanation.
+  run(['promote', '--projects', `${a},${b}`, '--write'], { cwd: a, env })
+  const again = JSON.parse(run(['promote', '--projects', `${a},${b}`, '--json'], { cwd: a, env }).stdout)
+  if (again.promotions.length !== 0) throw new Error('a second promote re-promoted the same claim')
+  const userRows = fs
+    .readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  if (userRows.length !== 1) throw new Error(`user rows=${userRows.length}`)
+  const promoted = userRows[0]
+  if (promoted.promotedFrom.length !== 2) throw new Error(`promotedFrom=${JSON.stringify(promoted.promotedFrom)}`)
+
+  // The generated skill carries the origins, so a reader in a third repository
+  // knows the claim was not learned here.
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: a,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 'u', outcome: 'failed', signals: [] }),
+  })
+  run(['export', '--write', '--tool', 'agents', '--scope', 'user'], { cwd: a, env })
+  const memorySkill = fs.readFileSync(path.join(home, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (!/\[cross-project: [^\]]+\] Seen in both projects\./.test(memorySkill)) {
+    throw new Error('the promoted claim has no origin tag')
+  }
+
+  // A claim a human rolled back stays rolled back, and says so rather than
+  // looking like a claim that simply does not qualify yet.
+  const memoryFile = path.join(home, '.nebis', 'memory.jsonl')
+  const rows = fs
+    .readFileSync(memoryFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  for (const row of rows) row.status = 'rolled_back'
+  fs.writeFileSync(memoryFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const blocked = JSON.parse(run(['promote', '--projects', `${a},${b}`, '--json'], { cwd: a, env }).stdout)
+  if (blocked.promotions.length !== 0) throw new Error('a rolled-back claim was resurrected')
+  const decided = blocked.skipped.find((item) => item.claim === 'Seen in both projects.')
+  if (!decided || decided.reason !== 'already-rolled_back-in-user-scope') {
+    throw new Error(`decided=${JSON.stringify(decided)}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
