@@ -21,6 +21,7 @@ import {
   memorySkillText,
   planExport,
 } from '../src/export.mjs'
+import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
 import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
@@ -8308,6 +8309,45 @@ check('gc says which report entries it will never prune', () => {
   const clean = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
   if ((clean.unmanagedReports ?? []).length !== 0) throw new Error('a clean reports/ reported unmanaged entries')
   if (/not pruned/.test(run(['gc'], { cwd: dir }).stdout)) throw new Error('a clean reports/ printed the note')
+})
+
+check('an export that loses the link race is not an error', () => {
+  const dir = path.join(sandbox, 'exportlinkrace')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+
+  // `planExport`/`applyExport` run outside the store lock — they write into the
+  // tool's directory — so two exports can both see the link absent. The loser used
+  // to report `target appeared during export`, an error for a link that is exactly
+  // the one it wanted.
+  const plan = planExportForRace(
+    'project',
+    [
+      {
+        id: 'agents',
+        label: 'Agent Skills',
+        project: (root) => path.join(root, '.agents', 'skills'),
+        user: () => path.join(dir, '.agents', 'skills'),
+      },
+    ],
+    { cwd: dir, home: process.env.HOME },
+  ).find((entry) => entry.skill === 'demo')
+  const first = applyExportForRace(plan, { write: true })
+  if (first.action !== 'create') throw new Error(`first=${first.action}`)
+  const second = applyExportForRace(plan, { write: true })
+  if (second.action !== 'unchanged') throw new Error(`second=${second.action}`)
+  if (!/points at the same place/.test(second.reason ?? '')) throw new Error(`reason=${second.reason}`)
+
+  // A link someone else put there is still a conflict, and is left alone.
+  fs.rmSync(plan.dest, { force: true })
+  fs.symlinkSync(dir, plan.dest, 'dir')
+  const foreign = applyExportForRace(plan, { write: true })
+  if (foreign.action !== 'error') throw new Error(`foreign=${foreign.action}`)
+  if (!/target appeared during export/.test(foreign.reason ?? '')) throw new Error(`reason=${foreign.reason}`)
+  if (fs.readlinkSync(plan.dest) !== dir) throw new Error('the foreign link was replaced')
 })
 
 check('a bad invocation exits 2, not 1', () => {

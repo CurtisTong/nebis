@@ -377,6 +377,22 @@ export function applyExport(plan, { write = false } = {}) {
     if (plan.action === 'create') {
       fs.mkdirSync(path.dirname(plan.dest), { recursive: true })
       if (lstat(plan.dest)) {
+        // Two exports can run at once — the plan is computed outside the store lock
+        // because it writes into the tool's directory, not the store. If the entry
+        // that appeared is the link this call was about to make, losing the race is
+        // not a failure; only a differently-pointing entry is.
+        const existing = lstat(plan.dest)
+        const points = existing && isLink(plan.dest, existing)
+          ? linkTarget(plan.dest, fs.readlinkSync(plan.dest))
+          : null
+        if (points && sameTarget(points, plan.source)) {
+          return {
+            ...plan,
+            action: 'unchanged',
+            reason: 'another export created this link first; it points at the same place',
+            applied: false,
+          }
+        }
         return { ...plan, action: 'error', reason: 'target appeared during export', applied: false }
       }
       // Relative links survive moving the repo (or the home directory) as a
@@ -392,6 +408,31 @@ export function applyExport(plan, { write = false } = {}) {
       try {
         fs.symlinkSync(windows ? sourceReal : relative, plan.dest, windows ? 'junction' : 'dir')
       } catch (err) {
+        // `planExport` and `applyExport` run outside the store lock (they write to
+        // the tool's directory, which the store lock does not cover), so two
+        // exports can both see the link absent and both try to create it. Losing
+        // that race is not a failure: the link that won is the one this call would
+        // have made. Reported as unchanged, not as an error.
+        if (err.code === 'EEXIST') {
+          const existing = lstat(plan.dest)
+          const points = existing && isLink(plan.dest, existing)
+            ? linkTarget(plan.dest, fs.readlinkSync(plan.dest))
+            : null
+          if (points && sameTarget(points, plan.source)) {
+            return {
+              ...plan,
+              action: 'unchanged',
+              reason: 'another export created this link first; it points at the same place',
+              applied: false,
+            }
+          }
+          return {
+            ...plan,
+            action: 'error',
+            reason: 'target appeared during export as something else; left alone',
+            applied: false,
+          }
+        }
         if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err
         return {
           ...plan,
