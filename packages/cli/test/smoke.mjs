@@ -8045,6 +8045,88 @@ await checkAsync('a second-use store keeps working after an amend and a rollback
   }
 })
 
+check('a command that never ran is diagnosed, and cannot be evidence', () => {
+  const dir = path.join(sandbox, 'replaydeadcommand')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'demo'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: d\n---\nbody\n',
+  )
+  const taskDir = path.join(dir, '.nebis', 'replay', 'tasks')
+  fs.mkdirSync(taskDir, { recursive: true })
+  const writeTask = (id, baseline, candidate) =>
+    fs.writeFileSync(
+      path.join(taskDir, `${id}.json`),
+      JSON.stringify({ id, target: 'demo', claim: 'c', runs: 3, score: { type: 'number' }, baseline: { cmd: baseline }, candidate: { cmd: candidate } }),
+    )
+
+  // A missing binary exits 127 through the shell — the shell started fine, so this
+  // is not a spawn error. It used to be reported as `score-unparsed`, which sends
+  // the reader to their parsing when the command is what is missing.
+  writeTask('rt-dead', 'no-such-binary-nebis-test', 'echo 1')
+  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  if (!dead.warnings.some((warning) => /command-did-not-run/.test(warning) && /could not find the command/.test(warning))) {
+    throw new Error(`warnings=${JSON.stringify(dead.warnings)}`)
+  }
+  if (dead.warnings.some((warning) => /score-unparsed/.test(warning))) {
+    throw new Error('a missing command was reported as a parsing problem')
+  }
+  const deadText = run(['replay', 'run', 'rt-dead', '--runs', '3'], { cwd: dir }).stdout
+  if (!/the shell could not find the command \(exit 127\)/.test(deadText)) throw new Error('the text view hides it')
+
+  // A command that ran and printed nothing is still a parsing problem.
+  writeTask('rt-quiet', 'false', 'true')
+  const quiet = JSON.parse(run(['replay', 'run', 'rt-quiet', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  if (!quiet.warnings.some((warning) => /score-unparsed/.test(warning))) {
+    throw new Error('a real run with no output was called "did not run"')
+  }
+
+  // Half the samples never executing is not a measurement, whatever the verdict
+  // came out as: the surviving samples were compared against zeros.
+  writeTask('rt-half', 'echo 0.5', 'no-such-binary-nebis-test')
+  const half = JSON.parse(run(['replay', 'run', 'rt-half', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  if (!half.warnings.some((warning) => /command-did-not-run\(3\/6 runs\)/.test(warning))) {
+    throw new Error(`half-dead warnings=${JSON.stringify(half.warnings)}`)
+  }
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const proposal = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    proposal,
+    JSON.stringify({
+      id: 'p-20261225-120',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'Measured change.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      replay: { runId: half.id },
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', proposal], { cwd: dir })
+  // Two fences catch this and either is a refusal: the risk classification sees a
+  // `tie`, and the gate sees the dead samples. What must not happen is a silent
+  // pass — the reason below is the one that survives to the record.
+  const refused = run(['proposal', 'accept', 'p-20261225-120'], { cwd: dir, expectExit: 3 })
+  if (!/replay-tie|replay-command-did-not-run/.test(refused.stderr)) {
+    throw new Error(`the gate accepted a half-executed run: ${refused.stderr}`)
+  }
+  // And `--force`, which may still let it through, records exactly what was wrong.
+  run(['proposal', 'accept', 'p-20261225-120', '--force'], { cwd: dir })
+  const merged = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261225-120.json'), 'utf8'),
+  )
+  if (!merged.overrode.some((entry) => /replay-command-did-not-run/.test(entry))) {
+    throw new Error(`overrode=${JSON.stringify(merged.overrode)}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

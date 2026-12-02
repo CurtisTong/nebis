@@ -184,6 +184,14 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     return { pass: true, reason: 'memory-review-is-human' }
   }
   if (!replayRun) return { pass: false, reason: 'replay-run-missing' }
+  // A run that says some samples never executed is not a measurement of the
+  // change, whatever its verdict came out as: the surviving samples were compared
+  // against zeros. `replay run` already names it (`command-did-not-run`); the gate
+  // ignored the warning, so `--force` over a half-executed run recorded
+  // `replay-tie` and nothing about the missing samples.
+  const deadSamples = (Array.isArray(replayRun.warnings) ? replayRun.warnings : [])
+    .find((warning) => typeof warning === 'string' && warning.startsWith('command-did-not-run('))
+  if (deadSamples) return { pass: false, reason: `replay-command-did-not-run(${deadSamples})` }
   if (proposal.scope === 'skill' && (!replayRun.target || replayRun.target !== proposal.target)) {
     return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${proposal.target})` }
   }

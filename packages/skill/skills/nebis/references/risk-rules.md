@@ -87,6 +87,9 @@ A blocked proposal exits `3` with the reason named, and `--force` records which
 one it overrode (`gate:replay-not-improved(tie)`):
 
 - `replay-run-missing`: no run id, or the run file is not there
+- `replay-command-did-not-run(...)`: the run itself says some samples never
+  executed (`command-did-not-run`). A verdict computed over zeros is not a
+  measurement of the change, whatever it says
 - `replay-target-mismatch(run=…, proposal=…)`: the run measured a different skill
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant

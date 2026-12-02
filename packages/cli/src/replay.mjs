@@ -105,6 +105,16 @@ function scoreOf(task, result) {
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
   // clean measurement with sigma 0.
   if (result.spawnError) return { score: 0, parseError: true, runError: result.spawnError }
+  // A command that exited 127 never ran: the shell reached its "command not found"
+  // path. Reporting that as "the last non-empty stdout line was not a number" sends
+  // the reader to their parsing when the binary is missing — the same wrong-diagnosis
+  // failure as calling a pruned log empty.
+  if (result.exit === 127) {
+    return { score: 0, parseError: true, runError: 'command-not-found(127)' }
+  }
+  if (result.exit === 126) {
+    return { score: 0, parseError: true, runError: 'command-not-runnable(126)' }
+  }
   if (task.score.type === 'number') {
     const line = String(result.stdout ?? '')
       .split('\n')
@@ -201,6 +211,10 @@ export function runReplay(task, { cwd, runs }) {
     const reasons = codes.map((code) => {
       if (code === 'ENOBUFS') return 'output exceeded the 8 MiB capture limit'
       if (code === 'ETIMEDOUT') return 'timed out'
+      // Exit 127 through a shell is "no such command", not a kernel failure: say
+      // which so the reader fixes the task card rather than the harness.
+      if (code === 'command-not-found(127)') return 'the shell could not find the command (exit 127)'
+      if (code === 'command-not-runnable(126)') return 'the command is not executable (exit 126)'
       return `could not be executed (${code})`
     })
     warnings.push(
