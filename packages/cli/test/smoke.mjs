@@ -6356,6 +6356,83 @@ check('accepting over an unrestorable body says the merge cannot be undone', () 
   if (cleanApplied.rollbackWarning) throw new Error(`a rollbackable merge was warned about: ${cleanApplied.rollbackWarning}`)
 })
 
+check('accept says when the skill it wrote is shadowed in this repository', () => {
+  const home = path.join(sandbox, 'acceptshadowhome')
+  const repo = path.join(sandbox, 'acceptshadowrepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  // A user-scope skill proposed while it is the only copy...
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(repo, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261203-830',
+      scope: 'skill',
+      action: 'add',
+      target: 'shared',
+      confidence: 'high',
+      claim: 'user copy',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: shared\ndescription: user\n---\nuser\n' },
+    }),
+  )
+  run(['propose', '--file', file, '--scope', 'user'], { cwd: repo, env })
+  // ...and a project copy appears while it waits. Accepting writes a skill that
+  // this repository will never load.
+  const projectSkill = path.join(repo, '.nebis', 'skills', 'shared')
+  fs.mkdirSync(projectSkill, { recursive: true })
+  fs.writeFileSync(path.join(projectSkill, 'SKILL.md'), '---\nname: shared\ndescription: project\n---\nproject\n')
+
+  const applied = JSON.parse(
+    run(['proposal', 'accept', 'p-20261203-830', '--force', '--scope', 'user', '--json'], { cwd: repo, env }).stdout,
+  )
+  if (applied.applied !== true) throw new Error('the merge did not apply')
+  if (!/stored in user scope, but project also has it/.test(applied.shadowWarning ?? '')) {
+    throw new Error(`no shadow warning: ${JSON.stringify(applied.shadowWarning)}`)
+  }
+  const text = run(['proposal', 'accept', 'p-20261203-830', '--force', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    expectExit: 4,
+  })
+  void text
+
+  // A project-scope write wins the resolution, so it is not warned about.
+  run(['record', '--json'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 't', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
+  })
+  const winnerFile = path.join(repo, 'winner.json')
+  fs.writeFileSync(
+    winnerFile,
+    JSON.stringify({
+      id: 'p-20261203-831',
+      scope: 'skill',
+      action: 'add',
+      target: 'project-only',
+      confidence: 'high',
+      claim: 'project copy',
+      evidence: [{ session: 't', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: project-only\ndescription: d\n---\nb\n' },
+    }),
+  )
+  run(['propose', '--file', winnerFile], { cwd: repo, env })
+  const clean = JSON.parse(
+    run(['proposal', 'accept', 'p-20261203-831', '--force', '--json'], { cwd: repo, env }).stdout,
+  )
+  if (clean.shadowWarning) throw new Error(`a winning skill was warned about: ${clean.shadowWarning}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

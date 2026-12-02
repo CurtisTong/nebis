@@ -1842,10 +1842,39 @@ function cmdProposal(flags, args, cwd) {
       }
       return null
     })()
+    // A skill accepted into a scope that the *current* repository shadows is dead
+    // on arrival here. Propose-time recording cannot know: the shadowing copy may
+    // have appeared while the proposal waited. Same warning `export` gives, at the
+    // moment it matters.
+    const shadowNote = (() => {
+      if (proposal.scope !== 'skill') return null
+      // NOTE: `proposal.scope` is the *kind* of change (skill/memory), not the
+      // store scope, which is the outer `scope`. Mixing the two made every
+      // comparison against it meaningless.
+      //
+      // Resolution order is project -> user -> builtin, most specific first, so
+      // the first scope in that list holding the name is the copy that loads.
+      const order = ['project', 'user', 'builtin']
+      const winner = order.find((other) => readSkill(other, proposal.target, { cwd }))
+      if (!winner || winner === scope) return null
+      if (order.indexOf(winner) > order.indexOf(scope)) return null
+      return (
+        `${proposal.target} is stored in ${scope} scope, but ${winner} also has it and ` +
+        'loads first, so this copy is not read in this repository'
+      )
+    })()
     out(
-      { id, applied: true, risk: risk.risk, ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}) },
+      {
+        id,
+        applied: true,
+        risk: risk.risk,
+        ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}),
+        ...(shadowNote ? { shadowWarning: shadowNote } : {}),
+      },
       flags.json,
-      `${id} applied (${risk.risk})` + (rollbackNote ? `\nWARNING: ${rollbackNote}` : ''),
+      `${id} applied (${risk.risk})` +
+        (rollbackNote ? `\nWARNING: ${rollbackNote}` : '') +
+        (shadowNote ? `\nWARNING: ${shadowNote}` : ''),
     )
     return
   }
