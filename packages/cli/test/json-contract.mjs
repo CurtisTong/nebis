@@ -84,9 +84,14 @@ export const JSON_CONTRACT = {
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash',
     ],
   },
+  // `unmanagedReports`: directories in reports/ are outside the retention window,
+  // because gc removes files and never a tree a tool manages.
   gc: {
-    required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings'],
-    allowed: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'usage'],
+    required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'unmanagedReports'],
+    allowed: [
+      'dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings',
+      'usage', 'unmanagedReports',
+    ],
   },
   audit: {
     required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],

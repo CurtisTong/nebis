@@ -3218,6 +3218,14 @@ function cmdGc(flags, cwd) {
       : result.removed.length > 0
         ? `${result.removed.length} file(s) updated/removed.`
         : 'nothing removed.',
+    ...(result.unmanagedReports?.length
+      ? [
+          '',
+          `note — ${result.unmanagedReports.length} director${result.unmanagedReports.length === 1 ? 'y' : 'ies'} in reports/ ${result.unmanagedReports.length === 1 ? 'is' : 'are'} not pruned:`,
+          ...result.unmanagedReports.map((entry) => `  ${entry}`),
+          '  the retention window covers files directly inside reports/ only',
+        ]
+      : []),
     ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
   ].join('\n')
   out(
@@ -3231,6 +3239,9 @@ function cmdGc(flags, cwd) {
       plans: result.plans,
       usage: { file: result.usage.file, dropped: result.usage.dropped },
       removed: result.removed,
+      // Directories in reports/ are outside the retention window; saying so is
+      // better than a count that reads as "the whole directory is managed".
+      unmanagedReports: result.unmanagedReports ?? [],
       warnings: result.warnings ?? [],
       failed: result.failed ?? 0,
     },

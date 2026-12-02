@@ -212,6 +212,14 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     (file) => BATCH_FILE.test(path.basename(file)) && oldEnough(file, now - batchDays * DAY_MS),
   )
   const reports = listFiles(paths.reports, warnings).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
+  // `listFiles` takes files only, so a report written as a *bundle* in a
+  // subdirectory is never pruned — and `counts.reports` counting only files made
+  // it look like the whole directory was under retention. Same shape as the
+  // foreign-version report: name what this command will not touch, so the reader
+  // is not told a retention promise that does not hold.
+  const unmanagedReports = readdir(paths.reports, warnings)
+    .filter((entry) => !entry.isFile())
+    .map((entry) => path.join(paths.reports, entry.name))
 
   let usage = { file: paths.usage, dropped: 0, keep: [] }
   if (fs.existsSync(paths.usage)) {
@@ -252,6 +260,10 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     scope,
     paths,
     plans: { queue, versions, replayRuns, batches, reports },
+    // Directories in `reports/` are left alone on purpose — deleting a tree a tool
+    // manages is not this command's call — but silently leaving them meant the
+    // retention window covered only part of the directory.
+    unmanagedReports,
     usage,
     warnings,
     unreadable,

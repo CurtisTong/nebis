@@ -8266,6 +8266,49 @@ check('status and the scheduled reflect agree about what is due', () => {
   }
 })
 
+check('gc says which report entries it will never prune', () => {
+  const dir = path.join(sandbox, 'gcreports')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPORT_RETENTION_DAYS: 1 }))
+  const reports = path.join(dir, '.nebis', 'reports')
+  fs.mkdirSync(path.join(reports, 'bundle-2025'), { recursive: true })
+  fs.writeFileSync(path.join(reports, 'bundle-2025', 'a.md'), 'inner\n')
+  fs.writeFileSync(path.join(reports, 'stale.md'), 'outer\n')
+  const old = new Date(Date.now() - 10 * 86400000)
+  for (const target of [reports, path.join(reports, 'bundle-2025'), path.join(reports, 'bundle-2025', 'a.md'), path.join(reports, 'stale.md')]) {
+    fs.utimesSync(target, old, old)
+  }
+
+  // `listFiles` takes files only, so a report written as a bundle in a
+  // subdirectory is never pruned — and `counts.reports` counting only files made
+  // the directory look fully managed.
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if (plan.counts.reports !== 1) throw new Error(`counts.reports=${plan.counts.reports}`)
+  const unmanaged = (plan.unmanagedReports ?? []).map((entry) => path.basename(entry))
+  if (unmanaged.length !== 1 || unmanaged[0] !== 'bundle-2025') {
+    throw new Error(`unmanagedReports=${JSON.stringify(unmanaged)}`)
+  }
+  const text = run(['gc'], { cwd: dir }).stdout
+  if (!/1 directory in reports\/ is not pruned/.test(text)) throw new Error(`text: ${text}`)
+  if (!/the retention window covers files directly inside reports\/ only/.test(text)) {
+    throw new Error('the note does not say what is covered')
+  }
+
+  // The file is pruned; the directory and its contents are left alone.
+  run(['gc', '--write'], { cwd: dir })
+  if (fs.existsSync(path.join(reports, 'stale.md'))) throw new Error('the stale file survived')
+  if (!fs.existsSync(path.join(reports, 'bundle-2025', 'a.md'))) {
+    throw new Error('gc deleted inside a directory it does not manage')
+  }
+
+  // With only files, there is no note at all: a managed directory says nothing.
+  fs.rmSync(path.join(reports, 'bundle-2025'), { recursive: true, force: true })
+  const clean = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  if ((clean.unmanagedReports ?? []).length !== 0) throw new Error('a clean reports/ reported unmanaged entries')
+  if (/not pruned/.test(run(['gc'], { cwd: dir }).stdout)) throw new Error('a clean reports/ printed the note')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
