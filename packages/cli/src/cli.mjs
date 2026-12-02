@@ -351,6 +351,7 @@ const PROBLEM_GROUPS = [
   ['droppedTurns', 'dropped turn'],
   ['unrollbackable', 'merge that cannot be rolled back'],
   ['vanishedMerges', 'merged change whose result is gone'],
+  ['blockedPending', 'pending proposal that can no longer apply'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -1294,6 +1295,14 @@ function cmdDoctor(flags, cwd) {
       return null
     })
     .filter(Boolean)
+  // A pending proposal whose target now exists cannot be accepted: `accept` refuses
+  // it as add-over-existing, and the reviewer only finds out at that point. Two
+  // agents reflecting on overlapping evidence file these routinely.
+  const blockedPending = listProposals(activeScope, 'pending', { cwd })
+    .filter((proposal) => proposal?.scope === 'skill' && proposal.action === 'add')
+    .filter((proposal) => readSkill(activeScope, proposal.target, { cwd }) !== null)
+    .map((proposal) => ({ id: proposal.id, target: proposal.target }))
+
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
@@ -1317,6 +1326,7 @@ function cmdDoctor(flags, cwd) {
     unreadableMemory,
     droppedTurns: drops,
     unrollbackable,
+    blockedPending,
     vanishedMerges,
     reflectionDue: Boolean(batch),
   }
@@ -1383,6 +1393,14 @@ function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(blockedPending.length > 0
+      ? [
+          'WARNING — pending proposals whose target now exists (accept will refuse them):',
+          ...blockedPending.map((item) => `  ${item.id}  ${item.target}`),
+          '  reject them, or re-propose against the current body as an amend',
           '',
         ]
       : []),

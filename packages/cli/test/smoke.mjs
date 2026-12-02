@@ -7783,6 +7783,63 @@ check('the two READMEs list every command, and --force is described as it behave
   }
 })
 
+check('doctor reports a pending proposal that can no longer apply', () => {
+  const dir = path.join(sandbox, 'blockedpending')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const proposeAdd = (id, target) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'add',
+        target,
+        confidence: 'high',
+        claim: 'Add it.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: { after: `---\nname: ${target}\ndescription: d\n---\nb\n` },
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+  proposeAdd('p-20261221-110', 'claimed')
+  proposeAdd('p-20261221-111', 'free')
+
+  // The target appears after the proposal was filed — by another accepted
+  // proposal, by a hand edit, or by `versions --restore`. `accept` refuses it as
+  // add-over-existing, and nothing said so beforehand.
+  const skillDir = path.join(dir, '.nebis', 'skills', 'claimed')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: claimed\ndescription: hand\n---\nb\n')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const blocked = report.defects.blockedPending ?? []
+  if (blocked.length !== 1 || blocked[0].id !== 'p-20261221-110') {
+    throw new Error(`blocked=${JSON.stringify(blocked)}`)
+  }
+  const group = report.problems.groups.find((entry) => entry.key === 'blockedPending')
+  if (!group || group.count !== 1) throw new Error(`the summary counts ${group?.count}`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/pending proposals whose target now exists \(accept will refuse them\)/.test(text)) {
+    throw new Error(`text: ${text}`)
+  }
+  if (!/reject them, or re-propose against the current body as an amend/.test(text)) {
+    throw new Error('no next step given')
+  }
+
+  // Accept really does refuse it, so the warning is not the only symptom.
+  run(['proposal', 'accept', 'p-20261221-110', '--force'], { cwd: dir, expectExit: 3 })
+
+  // The healthy one is not flagged.
+  if (blocked.some((item) => item.id === 'p-20261221-111')) throw new Error('a healthy pending add was flagged')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
