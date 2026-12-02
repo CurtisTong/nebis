@@ -78,7 +78,7 @@ import {
   writeReplayRun,
   writeSkill,
 } from './store.mjs'
-import { appendJsonl, exists, nowIso, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
+import { appendJsonl, exists, nowIso, oneLine, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
 const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -1815,7 +1815,9 @@ function cmdProposal(flags, args, cwd) {
           // this is routine (`replay-missing`) or serious (evidence citing a
           // session nobody saw). The reason is one short field; put it here.
           const why = Array.isArray(p.escalate) && p.escalate.length > 0 ? `  [${p.escalate.join(' ')}]` : ''
-          return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}${why}`
+          // `claim` is agent-written and can carry a newline; `proposal list` is the
+          // human gate's index, where a forged line reads as kernel output.
+          return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${oneLine(p.claim)}${why}`
         }),
         '',
         heading('merged', merged.length),
@@ -1872,9 +1874,9 @@ function cmdProposal(flags, args, cwd) {
               .filter(Boolean)
               .join('  ')
           : null,
-        `claim: ${found.claim ?? ''}`,
+        `claim: ${oneLine(found.claim)}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
-        `evidence: ${(found.evidence ?? []).map((entry) => `${entry.session}:${entry.step}:${entry.signal}`).join(', ')}`,
+        `evidence: ${(found.evidence ?? []).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
         `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
         found.forced
           ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
@@ -2783,14 +2785,21 @@ function cmdPromote(flags, cwd) {
     flags.write ? 'promotion (files written)' : 'promotion plan (dry run — add --write to apply)',
     `roots: ${uniqueRoots.join(', ')}`,
     '',
-    ...promotions.map((p) => `  ${p.claim}\n    from ${p.projects.join(', ')}`),
+    ...promotions.map((p) => `  ${oneLine(p.claim)}\n    from ${p.projects.join(', ')}`),
     '',
     promotions.length === 0 ? 'nothing to promote.' : `${promotions.length} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
   ].join('\n')
   out(
     { dryRun: !flags.write, roots: uniqueRoots, promotions, skipped },
     flags.json,
-    [...text.split('\n'), ...(skipped.length > 0 ? ['', ...skipped.map((item) => `  skipped ${item.claim}: ${item.reason}${item.hint ? ` (${item.hint})` : ''}`)] : [])].join('\n'),
+    [...text.split('\n'), ...(skipped.length > 0
+      ? [
+          '',
+          ...skipped.map(
+            (item) => `  skipped ${oneLine(item.claim)}: ${item.reason}${item.hint ? ` (${item.hint})` : ''}`,
+          ),
+        ]
+      : [])].join('\n'),
   )
 }
 
@@ -3493,7 +3502,13 @@ function cmdReflect(flags, cwd) {
   const records = Array.isArray(batch.records) ? batch.records : []
   const text = [
     `reflection batch ${batch.id} — ${records.length} record(s), attempt ${batch.attempts}`,
-    ...records.map((record) => `  ${record.ts}  ${record.tool}  ${record.outcome}  ${summarize(record)}`),
+    // `summarize` already collapses its own fields; `tool` and `outcome` are
+    // interpolated here too, and a record written before that was true can still
+    // hold a newline.
+    ...records.map(
+      (record) =>
+        `  ${record.ts}  ${oneLine(record.tool)}  ${oneLine(record.outcome)}  ${summarize(record)}`,
+    ),
     '',
     'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
   ].join('\n')

@@ -6,6 +6,8 @@
  * touches this file, the thresholds, or the budget is rejected on sight.
  */
 
+import { oneLine } from './text.mjs'
+
 export const DEFAULTS = {
   N_TASKS: 5,
   DAILY_BATCH: '22:00',
@@ -126,7 +128,9 @@ export function classify(proposal, config = {}, usage = {}) {
       .map((entry) => entry?.session)
       .filter((session) => typeof session === 'string' && session !== '' && !observed.has(session))
     if (unseen.length > 0) {
-      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).join(', ')})`)
+      // These labels are printed in `proposal list` brackets, and the session ids
+      // come from the proposal: a newline in one forged a line in the gate's index.
+      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
     }
     // A session exists but did not produce this signal: citing S2 for a turn
     // that only ever produced S1 is the same overclaim one level down.
@@ -140,7 +144,9 @@ export function classify(proposal, config = {}, usage = {}) {
       if (!seen.includes(entry?.signal)) mismatched.push(`${session}:${entry?.signal}`)
     }
     if (mismatched.length > 0) {
-      escalate.push(`evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).join(', ')})`)
+      escalate.push(
+        `evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
+      )
     }
   }
   const budget = validateBudget(usage, cfg)

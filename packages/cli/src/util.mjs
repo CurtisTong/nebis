@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+// `oneLine` lives in a leaf module so `risk.mjs` and `validate.mjs` — which
+// import nothing — can use the same helper.
+export { oneLine } from './text.mjs'
 
 export function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true })

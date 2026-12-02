@@ -1,4 +1,4 @@
-import { nowIso, shortSessionId } from './util.mjs'
+import { nowIso, oneLine, shortSessionId } from './util.mjs'
 
 /**
  * Signal grades. Only S1/S2 may justify a proposal; S3 seeds the replay
@@ -43,9 +43,11 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     }
     cleaned.push({
       type: s.type,
-      name: String(s.name ?? 'unnamed').slice(0, 64),
+      // Payload-derived, and never meant to carry a line break: a record is a
+      // one-line summary, and the renderer must not have to defend itself.
+      name: oneLine(String(s.name ?? 'unnamed'), 64),
       count: Number.isInteger(s.count) && s.count > 0 ? s.count : 1,
-      refs: Array.isArray(s.refs) ? s.refs.slice(0, 10).map(String) : [],
+      refs: Array.isArray(s.refs) ? s.refs.slice(0, 10).map((ref) => oneLine(String(ref), 200)) : [],
     })
   }
 
@@ -66,7 +68,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   return {
     ts,
-    tool: adapterTool,
+    tool: oneLine(adapterTool, 64),
     // Same rule as the hook: a payload with no session id gets a unique one, not
     // the shared word `unknown`, so two turns never look like one observation.
     session: shortSessionId(
@@ -124,6 +126,8 @@ export function decideTrigger(record, counter, options = {}) {
 }
 
 export function summarize(record) {
-  const sig = record.signals.map((s) => `${s.type}:${s.name}×${s.count}`).join(' ')
-  return `${record.outcome} ${record.tool} ${sig || '(no signal)'}`
+  // `summarize` is what `reflect` prints per record, and `tool`/`name` arrive from
+  // a payload: a newline in either forged an entry that looked like kernel output.
+  const sig = record.signals.map((s) => `${s.type}:${oneLine(s.name)}×${s.count}`).join(' ')
+  return `${oneLine(record.outcome)} ${oneLine(record.tool)} ${sig || '(no signal)'}`
 }
