@@ -259,6 +259,9 @@ const PROBLEM_GROUPS = [
   ['pluginNotInstalled', 'plugin not installed'],
   ['configuredNeverTriggered', 'adapter with no records in the window'],
   ['unusableSkills', 'unusable skill'],
+  // The entries carry `count`, which `summarizeProblems` sums — so the label
+  // names the unit: two rows sharing one id shows as 2, not as one duplicate.
+  ['duplicateMemoryIds', 'memory row sharing an id'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -282,6 +285,31 @@ function summarizeProblems(defects) {
     }
   }).filter((group) => group.count > 0)
   return { total: groups.reduce((sum, group) => sum + group.count, 0), groups }
+}
+
+/**
+ * Merged memory rows sharing an id.
+ *
+ * Ids come from `Date.now().toString(36)` plus random, so a clash needs an
+ * outside cause — a bad merge, a hand edit, a copied store. It matters because
+ * amend and retire resolve an id to *one* claim and then act on the whole set:
+ * amending one duplicate supersedes both, so a separate claim disappears without
+ * ever being named. Reported rather than resolved, because the kernel cannot
+ * know which row is the real one.
+ */
+function duplicateMemoryIds(cwd) {
+  const found = []
+  for (const scope of ['project', 'user', 'builtin']) {
+    const counts = new Map()
+    for (const entry of readMemory(scope, { cwd, onError: () => {} })) {
+      if (!entry || entry.status !== 'merged' || typeof entry.id !== 'string' || entry.id === '') continue
+      counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1)
+    }
+    for (const [id, count] of counts) {
+      if (count > 1) found.push({ scope, id, count })
+    }
+  }
+  return found
 }
 
 function countUnreadableMemory(scope, cwd) {
@@ -987,6 +1015,7 @@ function cmdDoctor(flags, cwd) {
   }
   const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
+  const duplicateIds = duplicateMemoryIds(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
       cwd,
@@ -1024,6 +1053,7 @@ function cmdDoctor(flags, cwd) {
     emptyBatches,
     emptyStreak,
     unusableSkills: badSkills,
+    duplicateMemoryIds: duplicateIds,
     reflectionDue: Boolean(batch),
   }
   const problemSummary = summarizeProblems(defects)
@@ -1075,6 +1105,13 @@ function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(duplicateIds.length > 0
+      ? [
+          'WARNING — memory rows sharing an id (amending one would retire the other):',
+          ...duplicateIds.map((item) => `  ${item.scope}/${item.id}  ${item.count} merged rows`),
           '',
         ]
       : []),

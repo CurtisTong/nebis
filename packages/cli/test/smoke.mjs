@@ -5441,6 +5441,48 @@ check('the usage summary says which window its counts cover', () => {
   if (!/pruned by gc/.test(afterJson.note ?? '')) throw new Error('the JSON note vanished with the records')
 })
 
+check('memory rows sharing an id are reported before an amend eats one', () => {
+  const dir = path.join(sandbox, 'dupmemoryid')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const memory = path.join(dir, '.nebis', 'memory.jsonl')
+  // A bad merge or a hand edit can leave two distinct claims with one id.
+  fs.writeFileSync(
+    memory,
+    [
+      JSON.stringify({ id: 'm-dup', status: 'merged', claim: 'first version', kind: 'fact' }),
+      JSON.stringify({ id: 'm-dup', status: 'merged', claim: 'second version', kind: 'fact' }),
+      JSON.stringify({ id: 'm-unique', status: 'merged', claim: 'fine', kind: 'fact' }),
+    ].join('\n') + '\n',
+  )
+
+  const json = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const found = json.defects.duplicateMemoryIds ?? []
+  if (found.length !== 1) throw new Error(`reported ${found.length} duplicate ids`)
+  if (found[0].id !== 'm-dup' || found[0].count !== 2) throw new Error(JSON.stringify(found[0]))
+  const group = json.problems.groups.find((entry) => entry.key === 'duplicateMemoryIds')
+  if (!group || group.count !== 2) throw new Error(`the summary counts ${group?.count}`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/project\/m-dup\s+2 merged rows/.test(text)) throw new Error(`text: ${text}`)
+
+  // Two entries that merely share a claim are not duplicates: ids are what the
+  // store resolves, so only id collisions are reported.
+  fs.writeFileSync(
+    memory,
+    [
+      JSON.stringify({ id: 'm-a', status: 'merged', claim: 'same words', kind: 'fact' }),
+      JSON.stringify({ id: 'm-b', status: 'merged', claim: 'same words', kind: 'fact' }),
+      JSON.stringify({ id: 'm-c', status: 'superseded', claim: 'x', kind: 'fact' }),
+      JSON.stringify({ id: 'm-c', status: 'merged', claim: 'y', kind: 'fact' }),
+    ].join('\n') + '\n',
+  )
+  const clean = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  // `m-c` appears twice but only one row is merged: history is not a collision.
+  if ((clean.defects.duplicateMemoryIds ?? []).length !== 0) {
+    throw new Error(`false positive: ${JSON.stringify(clean.defects.duplicateMemoryIds)}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
