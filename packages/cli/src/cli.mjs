@@ -568,6 +568,12 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
     // The record is already queued at this point, so a torn batch file must not
     // turn into a failed ingest the caller might retry (duplicating the row).
     warnings: [
+      // The thresholds that decide `reflect` come from config. A file that does
+      // not parse falls back to the defaults, so the decision below may not be
+      // the one the operator configured — say so where the decision is reported.
+      ...configErrors(cwd).map(
+        (item) => `${item.file} does not parse; thresholds are at their defaults for this decision`,
+      ),
       ...counterProblems.map(
         (err) => `${err.file} could not be read (${err.message}); the reflection counter restarted at 0`,
       ),

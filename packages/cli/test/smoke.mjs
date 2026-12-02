@@ -5769,6 +5769,42 @@ check('a torn counter heals on record but status still refuses it', () => {
   run(['reflect', '--json'], { cwd: dir, expectExit: 1 })
 })
 
+check('a torn config is reported where the decision is made', () => {
+  const dir = path.join(sandbox, 'tornconfigdecision')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // `N_TASKS: 2` would fire a reflection on the second record; a torn file falls
+  // back to 5, so the decision `record` reports is not the configured one.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), '{broken')
+
+  const out = JSON.parse(
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    }).stdout,
+  )
+  if (out.queued !== true) throw new Error('a torn config stopped the record')
+  if (!out.warnings?.some((w) => /does not parse/.test(w) && /thresholds are at their defaults/.test(w))) {
+    throw new Error(`the fallback is silent: ${JSON.stringify(out.warnings)}`)
+  }
+
+  // Every command survives it, and the two diagnostic surfaces name it.
+  for (const args of [['status', '--json'], ['doctor', '--json'], ['reflect', '--json'], ['gc', '--json'], ['audit', '--json']]) {
+    JSON.parse(run(args, { cwd: dir }).stdout)
+  }
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (!status.configErrors?.length) throw new Error('status does not report the config')
+  const doctor = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!doctor.defects.unparsableConfig?.length) throw new Error('doctor does not report the config')
+
+  // The hook path stays silent: it runs inside another tool's turn.
+  const hook = run(['hook', '--tool', 'claude-code'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'h', hook_event_name: 'Stop' }),
+  })
+  if (hook.stderr !== '') throw new Error(`the hook got noisy: ${hook.stderr}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

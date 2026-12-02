@@ -440,6 +440,32 @@ them: nothing in the kernel produces a report, so the directory appears only
 when a tool or a human puts something there — and `gc` prunes it by
 `REPORT_RETENTION_DAYS` when it does.
 
+## What happens when a file is corrupt
+
+Corruption is not one policy. What a torn file should do depends on what the file
+is: history can be skipped and named, derived state can be rebuilt, the product
+must be refused rather than half-written, and a config typo must not take the CLI
+down.
+
+| File | Torn line or invalid JSON |
+|---|---|
+| `queue/*.jsonl` | skipped and named; `record` still queues (`its rows are not counted here`) |
+| `memory.jsonl` | reporting commands keep what parses and name the file; `export --write` **refuses** (`3`) rather than generate a skill with a hole |
+| `ledger.jsonl` | append-only, so appends still work; `gc` **stops pruning** versions and runs, because the ledger is the fallback source of rollback targets |
+| `counter.json` | `record` restarts at 0, heals the file and says so; `status`/`reflect` refuse, because reading it as zero would skip a reflection |
+| `batch.json` | `record` treats it as "no batch open" and says so; the file heals the next time a batch opens |
+| `usage.jsonl` | readable rows are used, the file is named, and `audit` reports nothing stale — "not used" is unproven |
+| `proposals/*.json` | skipped and named in `proposal list`/`show`/`doctor`/`audit`; `gc` stops pruning |
+| `replay/{tasks,runs}/*.json` | skipped and named; the readable ones still list and run |
+| `config.json` | skipped, every threshold at its default, and reported by `status`, `doctor` and `record` |
+| `SKILL.md` | not corrupt-able, but a body over 256 KiB or not valid UTF-8 is refused by `export` and reported by `doctor` |
+
+The rule behind the split: a file may be skipped when losing it cannot make the
+kernel claim something untrue. Skipping a queue row loses an observation;
+skipping a config typo loses nothing but surprises. Treating a torn
+`memory.jsonl` as empty, or a torn counter as zero, would let the kernel report a
+state it cannot verify — which is why those two refuse instead.
+
 ## Releasing
 
 Five packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,
