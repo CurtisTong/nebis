@@ -275,6 +275,7 @@ const PROBLEM_GROUPS = [
   ['unreadableMemory', 'unreadable memory file'],
   // A dropped turn means the loop missed an observation it was handed.
   ['droppedTurns', 'dropped turn'],
+  ['unrollbackable', 'merge that cannot be rolled back'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -1157,6 +1158,33 @@ function cmdDoctor(flags, cwd) {
       return run ? null : { id: proposal.id, runId }
     })
     .filter(Boolean)
+  // A merged skill change is supposed to be undoable — that is what
+  // `proposal rollback` and `audit --rollback` exist for. One whose stored
+  // `beforeHash` body is missing, or is itself unrestorable (a body written
+  // before the frontmatter rule), silently is not: the merge is permanent and
+  // nothing said so.
+  const unrollbackable = listProposals(activeScope, 'merged', { cwd })
+    .filter((proposal) => proposal?.scope === 'skill' && typeof proposal.beforeHash === 'string')
+    .map((proposal) => {
+      let shown = null
+      try {
+        shown = showVersion(activeScope, proposal.target, proposal.beforeHash, { cwd })
+      } catch {
+        shown = null
+      }
+      if (shown === null) return { id: proposal.id, target: proposal.target, beforeHash: proposal.beforeHash, reason: 'missing' }
+      if (!shown.restorable) {
+        return {
+          id: proposal.id,
+          target: proposal.target,
+          beforeHash: proposal.beforeHash,
+          reason: 'unrestorable',
+          detail: shown.problems[0] ?? null,
+        }
+      }
+      return null
+    })
+    .filter(Boolean)
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
@@ -1175,6 +1203,7 @@ function cmdDoctor(flags, cwd) {
     duplicateMemoryIds: duplicateIds,
     unreadableMemory,
     droppedTurns: drops,
+    unrollbackable,
     reflectionDue: Boolean(batch),
   }
   const problemSummary = summarizeProblems(defects)
@@ -1226,6 +1255,18 @@ function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(unrollbackable.length > 0
+      ? [
+          'WARNING — merged skill changes that cannot be rolled back:',
+          ...unrollbackable.map(
+            (item) =>
+              `  ${item.id}  ${item.target}  beforeHash ${item.beforeHash} is ${item.reason}` +
+              (item.detail ? ` (${item.detail})` : ''),
+          ),
+          '  repair with `versions <skill> --show <hash>` and a fresh proposal, or reject the merge',
           '',
         ]
       : []),

@@ -6225,6 +6225,66 @@ check('a version that cannot be restored can still be read', () => {
   run(['versions', 'demo', '--show', 'ffffffffffff'], { cwd: dir, expectExit: 2 })
 })
 
+check('doctor reports a merged change that can no longer be rolled back', () => {
+  const dir = path.join(sandbox, 'unrollbackable')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const live = '---\nname: demo\ndescription: v2\n---\nv2\n'
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), live)
+  const afterHash = createHash('sha256').update(live).digest('hex').slice(0, 12)
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged')
+  fs.mkdirSync(merged, { recursive: true })
+  const write = (id, beforeHash) =>
+    fs.writeFileSync(
+      path.join(merged, `${id}.json`),
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'amend',
+        target: 'demo',
+        confidence: 'high',
+        claim: 'x',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        appliedAt: '2026-12-01T00:00:00.000Z',
+        beforeHash,
+        afterHash,
+      }),
+    )
+
+  // Two ways a merge becomes permanent: the stored body is gone, or it is there
+  // but `--restore` refuses it. Both are silent otherwise — the merge looks
+  // normal until someone tries to undo it.
+  write('p-20261203-630', '999999999999')
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'legacy body\n')
+  write('p-20261203-631', 'aaaaaaaaaaaa')
+  // A healthy one, which must not be flagged.
+  fs.writeFileSync(path.join(vdir, 'bbbbbbbbbbbb.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  write('p-20261203-632', 'bbbbbbbbbbbb')
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const flagged = Object.fromEntries((report.defects.unrollbackable ?? []).map((item) => [item.id, item.reason]))
+  if (flagged['p-20261203-630'] !== 'missing') throw new Error(`missing case: ${JSON.stringify(flagged)}`)
+  if (flagged['p-20261203-631'] !== 'unrestorable') throw new Error(`unrestorable case: ${JSON.stringify(flagged)}`)
+  if ('p-20261203-632' in flagged) throw new Error('a rollbackable merge was flagged')
+
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/merged skill changes that cannot be rolled back/.test(text)) throw new Error('the text view hides it')
+  if (!/repair with `versions <skill> --show <hash>`/.test(text)) throw new Error('no repair advice')
+  const group = report.problems.groups.find((entry) => entry.key === 'unrollbackable')
+  if (!group || group.count !== 2) throw new Error(`the summary counts ${group?.count}`)
+
+  // A clean store reports nothing.
+  const clean = path.join(sandbox, 'unrollbackable-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  const cleanReport = JSON.parse(run(['doctor', '--json'], { cwd: clean }).stdout)
+  if ((cleanReport.defects.unrollbackable ?? []).length !== 0) throw new Error('a clean store reported one')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
