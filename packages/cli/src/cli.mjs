@@ -2170,6 +2170,19 @@ function cmdAudit(flags, cwd) {
   const usageProblems = []
   const usage = readUsage(scope, { cwd, home, onError: (err) => usageProblems.push(err) })
   const now = Date.now()
+  // `gc` prunes the usage log by `USAGE_RETENTION_DAYS`. A read older than that
+  // horizon has no surviving record, so "not used" stops being evidence and
+  // becomes an absence — the same distinction as an unreadable log, one row at a
+  // time. Without this, pruning turned a read item into a stale one and
+  // `--rollback` would retire it as never read.
+  const usageRetentionDays = Number(loadConfig(cwd).USAGE_RETENTION_DAYS) > 0
+    ? Number(loadConfig(cwd).USAGE_RETENTION_DAYS)
+    : 180
+  const usageHorizon = now - usageRetentionDays * 86400000
+  const olderThanUsageHorizon = (stamp) => {
+    const when = Date.parse(stamp ?? '')
+    return Number.isFinite(when) && when < usageHorizon
+  }
   const brokenProposals = []
   const mergedProposals = listProposals(scope, 'merged', {
     cwd,
@@ -2204,6 +2217,8 @@ function cmdAudit(flags, cwd) {
       appliedAt: proposal.appliedAt ?? null,
       ageDays,
       used,
+      // Their absence past the retention horizon says nothing.
+      usageTruncated: !used && olderThanUsageHorizon(proposal.appliedAt),
       // A forced merge is the one a reviewer should revisit: it went in
       // against a rule, not on its own evidence.
       forced: Boolean(proposal.forced),
@@ -2214,7 +2229,12 @@ function cmdAudit(flags, cwd) {
       // With an unreadable usage log, "not used" is unproven: never call an
       // item stale on missing evidence.
       usageUnknown: usageProblems.length > 0,
-      stale: usageProblems.length === 0 && ageDays !== null && ageDays >= windowDays && !used,
+      stale:
+        usageProblems.length === 0 &&
+        !(!used && olderThanUsageHorizon(proposal.appliedAt)) &&
+        ageDays !== null &&
+        ageDays >= windowDays &&
+        !used,
     }
   })
   // Memory claims that no merged proposal accounts for — promoted ones, and
@@ -2251,9 +2271,11 @@ function cmdAudit(flags, cwd) {
         overrode: [],
         ageUnknown: ageDays === null,
         usageUnknown: usageProblems.length > 0 || memoryProblems.length > 0,
+        usageTruncated: !used && olderThanUsageHorizon(entry.ts),
         stale:
           usageProblems.length === 0 &&
           memoryProblems.length === 0 &&
+          !(!used && olderThanUsageHorizon(entry.ts)) &&
           ageDays !== null &&
           ageDays >= windowDays &&
           !used,
@@ -2303,6 +2325,13 @@ function cmdAudit(flags, cwd) {
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
     ),
     flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
+    ...(rows.some((row) => row.usageTruncated)
+      ? [
+          '',
+          `note — ${rows.filter((row) => row.usageTruncated).length} item(s) are older than USAGE_RETENTION_DAYS ` +
+            `(${usageRetentionDays}d); a read that old has no surviving record, so they are not reported stale`,
+        ]
+      : []),
     ...(usageProblems.length > 0
       ? [
           '',
@@ -2332,6 +2361,8 @@ function cmdAudit(flags, cwd) {
         message: err.message,
         detail: 'could not be read, so nothing is reported stale',
       })),
+      usageRetentionDays,
+      usageTruncated: rows.filter((row) => row.usageTruncated).map((row) => row.id),
     },
     flags.json,
     text,

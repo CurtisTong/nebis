@@ -5245,6 +5245,66 @@ check('the token total says it is bounded by the queue window', () => {
   if (!/retained queue window/.test(text)) throw new Error('the text line hides the window')
 })
 
+check('a pruned usage log does not turn a read item into a stale one', () => {
+  const dir = path.join(sandbox, 'prunedusage')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, 'p.json'),
+    JSON.stringify({
+      id: 'p-20261202-610',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A claim that was read.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  run(['propose', '--file', path.join(dir, 'p.json')], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261202-610'], { cwd: dir })
+  const memoryId = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261202-610.json'), 'utf8'),
+  ).memoryId
+  run(['usage', 'memory', memoryId], { cwd: dir })
+
+  // Backdate the merge and the read past a short usage retention, so `gc` drops
+  // the only evidence that the item was ever read.
+  const old = new Date(Date.now() - 40 * 86400000)
+  const stamp = old.toISOString()
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261202-610.json')
+  const body = JSON.parse(fs.readFileSync(merged, 'utf8'))
+  body.appliedAt = stamp
+  fs.writeFileSync(merged, JSON.stringify(body))
+  const usageFile = path.join(dir, '.nebis', 'usage.jsonl')
+  const records = fs.readFileSync(usageFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  for (const record of records) record.ts = new Date(old.getTime() + 60000).toISOString()
+  fs.writeFileSync(usageFile, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ USAGE_RETENTION_DAYS: 7 }))
+
+  const before = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  if (before.rows[0].used !== true) throw new Error('the item was not registered as read')
+
+  run(['gc', '--write'], { cwd: dir })
+  const after = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  const row = after.rows[0]
+  // The absence of a record past the retention horizon is not evidence of no use.
+  if (row.stale) throw new Error('a pruned read was reported as unused')
+  if (row.usageTruncated !== true) throw new Error('the truncation is not marked')
+  if (after.usageTruncated[0] !== row.id) throw new Error('the JSON does not carry the truncated ids')
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!/older than USAGE_RETENTION_DAYS/.test(text)) throw new Error(`the text view hides it: ${text}`)
+
+  // And `--rollback` must not retire it on that basis.
+  run(['audit', '--rollback'], { cwd: dir })
+  const status = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8').trim()).status
+  if (status !== 'merged') throw new Error(`retired on pruned evidence: ${status}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
