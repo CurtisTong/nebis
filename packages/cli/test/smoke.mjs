@@ -7347,6 +7347,53 @@ check('a shortened claim says it was shortened', () => {
   if (!/1 merged entry,/.test(underSkill)) throw new Error('the singular count is wrong')
 })
 
+check('uninstall removes the links nebis left, including dead ones', () => {
+  const dir = path.join(sandbox, 'uninstalldangling')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+  const links = path.join(dir, '.agents', 'skills')
+  // `existsSync` follows the link, so a *dangling* symlink reports false as well —
+  // which made these assertions pass for the wrong reason. `lstat` answers about
+  // the entry itself.
+  const entryExists = (target) => {
+    try {
+      fs.lstatSync(target)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (!entryExists(path.join(links, 'demo'))) throw new Error('the link was not created')
+
+  // The store skill goes away, leaving a link that points at nothing. `--uninstall`
+  // — the command whose job is "remove what nebis put there" — used to report
+  // "nothing to change" and leave it, because it only walked skills still in the
+  // store. Only a plain export swept up dangling links.
+  fs.rmSync(skillDir, { recursive: true, force: true })
+  const plan = JSON.parse(run(['export', '--uninstall', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  const removal = plan.plans.find((entry) => entry.skill === 'demo')
+  if (!removal || removal.action !== 'remove') throw new Error(`planned ${JSON.stringify(plan.plans)}`)
+  if (!/points at nothing/.test(removal.reason)) throw new Error(`reason=${removal.reason}`)
+  run(['export', '--uninstall', '--write', '--tool', 'agents'], { cwd: dir })
+  if (entryExists(path.join(links, 'demo'))) throw new Error('the dead link survived uninstall')
+
+  // A symlink the user made elsewhere is not nebis's to remove.
+  const outside = path.join(sandbox, 'uninstalldangling-elsewhere')
+  fs.mkdirSync(outside, { recursive: true })
+  fs.symlinkSync(outside, path.join(links, 'mine'), 'dir')
+  run(['export', '--uninstall', '--write', '--tool', 'agents'], { cwd: dir })
+  if (!entryExists(path.join(links, 'mine'))) throw new Error('a user symlink was removed')
+
+  // And a dangling link pointing outside the store is left alone too.
+  fs.symlinkSync(path.join(sandbox, 'nowhere'), path.join(links, 'foreign-dead'), 'dir')
+  run(['export', '--uninstall', '--write', '--tool', 'agents'], { cwd: dir })
+  if (!entryExists(path.join(links, 'foreign-dead'))) throw new Error('a foreign dead link was removed')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

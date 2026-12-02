@@ -202,7 +202,7 @@ function planOne({ target, root, skill, source, dest, uninstall }) {
  * entry that resolves to nothing. Only links that point inside this scope's
  * store are pruned; anything else is someone else's.
  */
-function danglingLinks(storeSkills, root) {
+function danglingLinks(storeSkills, root, { uninstall = false } = {}) {
   const found = []
   let entries
   try {
@@ -222,7 +222,16 @@ function danglingLinks(storeSkills, root) {
     const inside = resolved === storeSkills || resolved.startsWith(`${storeSkills}${path.sep}`)
     if (!inside) continue
     if (fs.existsSync(resolved)) continue
-    found.push({ skill: entry.name, dest, source: resolved })
+    found.push({
+      skill: entry.name,
+      dest,
+      source: resolved,
+      // On uninstall the link belongs to the set being removed; on export it is
+      // a leftover the previous export left behind.
+      reason: uninstall
+        ? 'the store skill is gone, so this link points at nothing'
+        : 'the store skill is gone, so this link points at nothing',
+    })
   }
   return found
 }
@@ -334,10 +343,15 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
         ...(uninstall ? {} : shadowNote(scope, skill, { cwd, home })),
       })
     }
-    if (!uninstall) {
-      // An install-time sweep, not a delete of user data: these links already
-      // point at nothing.
-      for (const link of danglingLinks(storeSkills, root)) {
+    {
+      // A sweep for links that already point at nothing. It used to run only when
+      // exporting, so `nebis export --uninstall` — the command whose whole job is
+      // "remove what nebis put there" — reported "nothing to change" while leaving
+      // a link whose store skill had been deleted.
+      //
+      // Only links that resolve inside *this* store are touched, so a user's own
+      // symlink in the agent's skill directory is never removed.
+      for (const link of danglingLinks(storeSkills, root, { uninstall })) {
         const existing = plans.find((plan) => plan.dest === link.dest)
         if (existing) continue
         plans.push({
