@@ -6285,6 +6285,77 @@ check('doctor reports a merged change that can no longer be rolled back', () => 
   if ((cleanReport.defects.unrollbackable ?? []).length !== 0) throw new Error('a clean store reported one')
 })
 
+check('accepting over an unrestorable body says the merge cannot be undone', () => {
+  const dir = path.join(sandbox, 'acceptrollbackwarn')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  // A live body written before the frontmatter rule: the version `accept` stores
+  // from it can never be restored, so the merge is permanent.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), 'legacy live body\n')
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261203-713',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'amend over a legacy body',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: fixed\n---\nfixed\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  const applied = run(['proposal', 'accept', 'p-20261203-713', '--force', '--json'], { cwd: dir })
+  const parsed = JSON.parse(applied.stdout)
+  if (parsed.applied !== true) throw new Error('the merge did not apply')
+  // An operator should hear this while the change is in front of them.
+  if (!/cannot be rolled back/.test(parsed.rollbackWarning ?? '')) {
+    throw new Error(`no rollback warning: ${JSON.stringify(parsed.rollbackWarning)}`)
+  }
+  if (!/has no frontmatter block/.test(parsed.rollbackWarning)) throw new Error('the reason is missing')
+  const text = run(['proposal', 'accept', 'p-20261203-713', '--force'], { cwd: dir, expectExit: 4 })
+  void text
+
+  // A healthy live body produces no such warning.
+  const clean = path.join(sandbox, 'acceptrollbackwarn-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  const cleanSkill = path.join(clean, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(cleanSkill, { recursive: true })
+  fs.writeFileSync(path.join(cleanSkill, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['record', '--json'], {
+    cwd: clean,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const cleanFile = path.join(clean, 'p.json')
+  fs.writeFileSync(
+    cleanFile,
+    JSON.stringify({
+      id: 'p-20261203-714',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'amend over a good body',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', cleanFile], { cwd: clean })
+  const cleanApplied = JSON.parse(
+    run(['proposal', 'accept', 'p-20261203-714', '--force', '--json'], { cwd: clean }).stdout,
+  )
+  if (cleanApplied.rollbackWarning) throw new Error(`a rollbackable merge was warned about: ${cleanApplied.rollbackWarning}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

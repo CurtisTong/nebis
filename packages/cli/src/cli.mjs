@@ -1816,7 +1816,37 @@ function cmdProposal(flags, args, cwd) {
       },
       { cwd },
     )
-    out({ id, applied: true, risk: risk.risk }, flags.json, `${id} applied (${risk.risk})`)
+    // Accepting over a body that cannot be restored creates a merge that can
+    // never be undone. Nothing said so at write time, and `doctor` only found it
+    // afterwards — an operator should hear it while the change is in front of
+    // them, not in a later report.
+    const rollbackNote = (() => {
+      if (proposal.scope !== 'skill' || typeof beforeHash !== 'string') return null
+      let shown = null
+      try {
+        shown = showVersion(scope, proposal.target, beforeHash, { cwd })
+      } catch {
+        shown = null
+      }
+      if (shown === null) {
+        return `this merge unpins ${beforeHash}, which is no longer stored — it cannot be rolled back`
+      }
+      if (!shown.restorable) {
+        // The version is already named in this sentence; the problem detail
+        // starts by naming it again, so drop that prefix.
+        const detail = String(shown.problems[0] ?? 'unusable').replace(
+          new RegExp(`^version ${beforeHash} of ${proposal.target}\\s*`),
+          '',
+        )
+        return `this merge cannot be rolled back: version ${beforeHash} of ${proposal.target} is unrestorable (${detail})`
+      }
+      return null
+    })()
+    out(
+      { id, applied: true, risk: risk.risk, ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}) },
+      flags.json,
+      `${id} applied (${risk.risk})` + (rollbackNote ? `\nWARNING: ${rollbackNote}` : ''),
+    )
     return
   }
 
