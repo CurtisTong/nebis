@@ -5706,6 +5706,40 @@ check('one predicate decides what a skill directory is', () => {
   if (orphans.join(',') !== 'empty') throw new Error(`orphans: ${orphans.join(',')}`)
 })
 
+check('a torn memory.jsonl does not stop doctor or usage', () => {
+  const dir = path.join(sandbox, 'tornmemorycmd')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const memory = path.join(dir, '.nebis', 'memory.jsonl')
+  fs.writeFileSync(
+    memory,
+    JSON.stringify({ id: 'm-1', status: 'merged', claim: 'readable', kind: 'fact' }) + '\n{broken\n',
+  )
+
+  // `doctor` is what people run when something is wrong: a torn file must be one
+  // of the things it reports, not the thing that stops it.
+  const json = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const unreadable = json.defects.unreadableMemory ?? []
+  if (unreadable.length !== 1) throw new Error(`reported ${unreadable.length} unreadable files`)
+  if (!String(unreadable[0].file).endsWith('memory.jsonl')) throw new Error(JSON.stringify(unreadable[0]))
+  const group = json.problems.groups.find((entry) => entry.key === 'unreadableMemory')
+  if (!group || group.count !== 1) throw new Error('the summary does not count it')
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/budget below counts what parses/.test(text)) throw new Error(`text: ${text}`)
+
+  // `usage memory <id>` cannot verify the id, so it must not claim the id is
+  // absent — that reads as "your entry does not exist" when the file is broken.
+  const refused = run(['usage', 'memory', 'm-1'], { cwd: dir, expectExit: 3 })
+  if (!/could not be read/.test(refused.stderr)) throw new Error(`unhelpful: ${refused.stderr}`)
+  if (/no merged memory entry/.test(refused.stderr)) throw new Error('a verification failure was reported as absence')
+
+  // A readable store reports nothing.
+  fs.writeFileSync(memory, JSON.stringify({ id: 'm-1', status: 'merged', claim: 'readable', kind: 'fact' }) + '\n')
+  const clean = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if ((clean.defects.unreadableMemory ?? []).length !== 0) throw new Error('a readable store reported a defect')
+  run(['usage', 'memory', 'm-1'], { cwd: dir })
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

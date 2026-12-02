@@ -267,6 +267,7 @@ const PROBLEM_GROUPS = [
   // The entries carry `count`, which `summarizeProblems` sums — so the label
   // names the unit: two rows sharing one id shows as 2, not as one duplicate.
   ['duplicateMemoryIds', 'memory row sharing an id'],
+  ['unreadableMemory', 'unreadable memory file'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
@@ -952,8 +953,15 @@ function cmdDoctor(flags, cwd) {
 
   const activeScope = defaultWriteScope({ cwd })
   const budgetUsage = skillDescriptionUsage(activeScope, cwd, config)
+  // `doctor` is the command people run when something is wrong, so a torn
+  // memory.jsonl must be one of the things it reports — not the thing that stops
+  // it. The budget is computed from what parses and says so.
+  const unreadableMemory = []
   const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) =>
-    readMemory(scope, { cwd }).filter((entry) => entry && entry.status === 'merged'),
+    readMemory(scope, {
+      cwd,
+      onError: (err) => unreadableMemory.push({ scope, file: err.file, message: err.message }),
+    }).filter((entry) => entry && entry.status === 'merged'),
   )
   const memoryTokens = Math.ceil(memorySkillText(memoryEntries, today(), activeScope).length / 4)
   const memoryRatio = memoryTokens / budgetUsage.contextTokens
@@ -1085,6 +1093,7 @@ function cmdDoctor(flags, cwd) {
     emptyStreak,
     unusableSkills: badSkills,
     duplicateMemoryIds: duplicateIds,
+    unreadableMemory,
     reflectionDue: Boolean(batch),
   }
   const problemSummary = summarizeProblems(defects)
@@ -1136,6 +1145,13 @@ function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(unreadableMemory.length > 0
+      ? [
+          'WARNING — memory.jsonl could not be read; the budget below counts what parses:',
+          ...unreadableMemory.map((item) => `  ${item.file}  (${item.message})`),
           '',
         ]
       : []),
@@ -2249,8 +2265,20 @@ function cmdUsage(flags, args, cwd) {
   const release = acquireStoreLock(scope, { cwd })
   try {
     if (kind === 'skill' && !readSkill(scope, name, { cwd })) die(`no skill ${name}`, 2)
-    if (kind === 'memory' && !readMemory(scope, { cwd }).some((entry) => entry.id === name && entry.status === 'merged')) {
-      die(`no merged memory entry ${name}`, 2)
+    if (kind === 'memory') {
+      const problems = []
+      const entries = readMemory(scope, { cwd, onError: (err) => problems.push(err) })
+      if (problems.length > 0) {
+        // Cannot verify the id, so do not claim it does not exist.
+        die(
+          `${problems[0].file} could not be read (${problems[0].message}); ` +
+            `fix or restore it before recording a read of ${name}`,
+          3,
+        )
+      }
+      if (!entries.some((entry) => entry.id === name && entry.status === 'merged')) {
+        die(`no merged memory entry ${name}`, 2)
+      }
     }
     if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === name)) {
       die(`no merged proposal ${name}`, 2)
