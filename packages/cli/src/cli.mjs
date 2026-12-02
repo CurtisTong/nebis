@@ -257,7 +257,7 @@ function skillFileIssues(cwd) {
  */
 const PROBLEM_GROUPS = [
   ['pluginNotInstalled', 'plugin not installed'],
-  ['configuredNeverTriggered', 'adapter never fired'],
+  ['configuredNeverTriggered', 'adapter with no records in the window'],
   ['unusableSkills', 'unusable skill'],
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
@@ -831,6 +831,12 @@ function cmdDoctor(flags, cwd) {
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
   const queueByTool = {}
   const lastSeenByTool = {}
+  // `gc` prunes the queue by `QUEUE_RETENTION_DAYS`, so "no records for this
+  // adapter" means "none in the retained window" — not "never fired". Without
+  // this, pruning turned every live adapter that had gone quiet into a reported
+  // defect, and the `problems` total counted it.
+  const queueDays = Number(config.QUEUE_RETENTION_DAYS) > 0 ? Number(config.QUEUE_RETENTION_DAYS) : 90
+  let oldestQueuedAt = null
   // Each queue directory belongs to the scope it sits in. Reading the project
   // queue for both directories counted project records twice and user records
   // never: the exact wrong answer from the one command people use to find out
@@ -841,6 +847,9 @@ function cmdDoctor(flags, cwd) {
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const date = file.replace(/\.jsonl$/, '')
       for (const rec of readQueue(scope, date, { cwd })) {
+        if (typeof rec.ts === 'string' && (oldestQueuedAt === null || rec.ts < oldestQueuedAt)) {
+          oldestQueuedAt = rec.ts
+        }
         queueByTool[rec.tool] = (queueByTool[rec.tool] ?? 0) + 1
         if (rec.ts && (!lastSeenByTool[rec.tool] || rec.ts > lastSeenByTool[rec.tool])) {
           lastSeenByTool[rec.tool] = rec.ts
@@ -863,6 +872,16 @@ function cmdDoctor(flags, cwd) {
       : r.status === 'configured'
         ? 'configured-never-triggered'
         : r.status,
+    // `recorded: 0` only means the queue no longer holds a record, which `gc`
+    // can cause. Say so, so the verdict reads as "none in the window".
+    ...(queueByTool[r.id] || r.status !== 'configured'
+      ? {}
+      : {
+          note:
+            `no records in the retained queue window (${queueDays}d` +
+            `${oldestQueuedAt ? `, oldest kept ${String(oldestQueuedAt).slice(0, 10)}` : ''}); ` +
+            'it may have fired before the window',
+        }),
   }))
 
   const activeScope = defaultWriteScope({ cwd })
@@ -1045,8 +1064,10 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(neverTriggered.length > 0
       ? [
-          'WARNING — configured but never triggered. This is a defect, not a success:',
-          ...neverTriggered.map((r) => `  ${r.label}`),
+          // "never triggered" overstates what `recorded: 0` proves: the queue is
+          // pruned by age, so an adapter that fired months ago looks the same.
+          'WARNING — configured, but the queue holds no record of it firing:',
+          ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
           '',
         ]
       : []),

@@ -5353,6 +5353,45 @@ check('a failed rollback is not reported as "nothing to roll back"', () => {
   if (!/already rolled_back/.test(again.stderr)) throw new Error(again.stderr)
 })
 
+check('a pruned queue does not turn a live adapter into "never fired"', () => {
+  const dir = path.join(sandbox, 'adapterwindow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.claude', 'settings.json'),
+    JSON.stringify({
+      hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: 'nebis hook --tool claude-code' }] }] },
+    }),
+  )
+  const queue = path.join(dir, '.nebis', 'queue')
+  const day = '2024-01-01'
+  fs.writeFileSync(
+    path.join(queue, `${day}.jsonl`),
+    JSON.stringify({ ts: `${day}T00:00:00.000Z`, tool: 'claude-code', session: 'old', outcome: 'failed', signals: [] }) + '\n',
+  )
+
+  const before = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const live = before.adapters.find((row) => row.id === 'claude-code')
+  if (live.verdict !== 'live') throw new Error(`verdict=${live.verdict}`)
+  if (live.note) throw new Error(`a live adapter got a window note: ${live.note}`)
+
+  // `gc` prunes the queue by age, so `recorded: 0` afterwards means "none in the
+  // window", not "never fired".
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ QUEUE_RETENTION_DAYS: 30 }))
+  run(['gc', '--write'], { cwd: dir })
+  const after = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const quiet = after.adapters.find((row) => row.id === 'claude-code')
+  if (quiet.recorded !== 0) throw new Error(`recorded=${quiet.recorded}`)
+  if (!/retained queue window/.test(quiet.note ?? '')) throw new Error(`no window note: ${quiet.note}`)
+  if (!after.defects.configuredNeverTriggered.includes('claude-code')) {
+    throw new Error('the adapter is no longer listed as quiet at all')
+  }
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/queue holds no record of it firing/.test(text)) throw new Error(`text: ${text}`)
+  if (/configured but never triggered/.test(text)) throw new Error('the old absolute wording is back')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
