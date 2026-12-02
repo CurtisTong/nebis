@@ -533,8 +533,12 @@ export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opt
   // Validate the bytes before decoding: a lossy decode would turn invalid UTF-8
   // into U+FFFD and the body check would pass on corrupted input.
   const raw = fs.readFileSync(file)
+  // Name the *stored version* in every refusal, not the live skill it would
+  // become: "demo body has no frontmatter" sends the operator to the wrong file
+  // when the problem is `versions/demo/<hash>.md`.
   assertSkillBody(raw, `version ${hash} of ${name}`)
   const text = raw.toString('utf8')
+  assertSkillFrontmatter(text, { expectedName: name, label: `version ${hash} of ${name}` })
   const skill = writeSkill(scope, name, text, { reason: `restore:${hash} (${reason})` }, opts)
   return { name, hash, skill }
 }

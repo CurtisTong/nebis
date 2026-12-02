@@ -3,6 +3,7 @@
  * End-to-end smoke test. Runs the real CLI in a scratch directory.
  * No network, no fixtures on disk beyond what the test writes itself.
  */
+import { createHash } from 'node:crypto'
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -6117,14 +6118,18 @@ check('a restore cannot write a body that disagrees with the skill it is stored 
   // The proposal path refuses these; a restore that accepted them would put a
   // skill in the store whose own frontmatter names something else, and `export`
   // would hand it to the agent under the directory's name.
+  // Every refusal names the stored version, not the live skill it would become:
+  // "demo body has no frontmatter" sends the operator to the wrong file.
   const mismatch = attempt('aaaaaaaaaaaa', '---\nname: somethingelse\ndescription: d\n---\nbody\n')
-  if (!/names "somethingelse" but it is stored as "demo"/.test(mismatch.stderr)) {
+  if (!/version aaaaaaaaaaaa of demo frontmatter names "somethingelse" but it is stored as "demo"/.test(mismatch.stderr)) {
     throw new Error(`unhelpful: ${mismatch.stderr}`)
   }
   const bare = attempt('bbbbbbbbbbbb', 'just a body\n')
-  if (!/no frontmatter block/.test(bare.stderr)) throw new Error(bare.stderr)
+  if (!/version bbbbbbbbbbbb of demo has no frontmatter block/.test(bare.stderr)) throw new Error(bare.stderr)
   const nodesc = attempt('cccccccccccc', '---\nname: demo\n---\nbody\n')
-  if (!/no description/.test(nodesc.stderr)) throw new Error(nodesc.stderr)
+  if (!/version cccccccccccc of demo frontmatter has no description/.test(nodesc.stderr)) {
+    throw new Error(nodesc.stderr)
+  }
 
   // Nothing was written by any refusal.
   if (fs.existsSync(path.join(dir, '.nebis', 'skills', 'demo'))) {
@@ -6136,6 +6141,51 @@ check('a restore cannot write a body that disagrees with the skill it is stored 
   run(['versions', 'demo', '--restore', 'dddddddddddd'], { cwd: dir })
   if (!fs.readFileSync(path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'), 'utf8').includes('restored')) {
     throw new Error('a valid restore did not apply')
+  }
+})
+
+check('a rollback names the version it could not restore', () => {
+  const dir = path.join(sandbox, 'rollbacklegacy')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const live = '---\nname: demo\ndescription: v2\n---\nv2\n'
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), live)
+  // A version written before the frontmatter rule existed.
+  fs.mkdirSync(path.join(dir, '.nebis', 'versions', 'demo'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'versions', 'demo', 'aaaaaaaaaaaa.md'), 'legacy body\n')
+
+  // The merge is only rollbackable if the live body still matches `afterHash`.
+  const afterHash = createHash('sha256').update(live).digest('hex').slice(0, 12)
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261203-411.json')
+  fs.mkdirSync(path.dirname(merged), { recursive: true })
+  fs.writeFileSync(
+    merged,
+    JSON.stringify({
+      id: 'p-20261203-411',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'legacy amend',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      appliedAt: '2026-12-01T00:00:00.000Z',
+      beforeHash: 'aaaaaaaaaaaa',
+      afterHash,
+    }),
+  )
+
+  // Refused, and the message points at the stored version rather than at "demo".
+  const refused = run(['proposal', 'rollback', 'p-20261203-411'], { cwd: dir, expectExit: 3 })
+  if (!/version aaaaaaaaaaaa of demo has no frontmatter block/.test(refused.stderr)) {
+    throw new Error(`unhelpful: ${refused.stderr}`)
+  }
+  if (/demo body has no frontmatter/.test(refused.stderr)) {
+    throw new Error('the refusal names the live skill instead of the version')
+  }
+  if (fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8') !== live) {
+    throw new Error('a refused rollback changed the live skill')
   }
 })
 
