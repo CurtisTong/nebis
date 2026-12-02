@@ -864,8 +864,15 @@ function cmdStatus(flags, cwd) {
           in: records.reduce((sum, record) => sum + (Number(record?.tokens?.in) || 0), 0),
           out: records.reduce((sum, record) => sum + (Number(record?.tokens?.out) || 0), 0),
           from: oldest === null ? null : new Date(oldest).toISOString(),
-          windowDays: Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) > 0 ? Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) : 90,
-          note: 'totals cover the retained queue window only; pruned records are not included',
+          // `retentionDays`, for the same reason as `usage`: this is the queue's
+          // retention, and `audit` uses `windowDays` for its own T+N window.
+          retentionDays: Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) > 0 ? Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) : 90,
+          // The number, not just the idea: `usage` says `last 30d` for its window,
+          // and a note that says "the retained window" without a size leaves the
+          // reader to guess what the total covers.
+          note: `totals cover the last ${
+            Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) > 0 ? Number(loadConfig(cwd).QUEUE_RETENTION_DAYS) : 90
+          }d of the queue; pruned records are not included`,
         },
         lastRecorded: newest === null ? null : new Date(newest).toISOString(),
         drops: {
@@ -2791,7 +2798,12 @@ function cmdUsage(flags, args, cwd) {
     // The JSON says what the warning means, not only which file it is about.
     const unreadable = broken.map((err) => ({ file: err.file, detail: 'has unreadable lines; counts may be incomplete' }))
     out(
-      { usage, summary: rows, unreadable, windowDays: usageWindowDays, note: usageNote },
+      // `retentionDays`, not `windowDays`: in `audit` the same key means the
+      // *audit* window (`AUTO_MERGE_ROLLBACK_DAYS`), and two commands answering
+      // different questions with one name is a trap for anything reading both.
+      // `audit` calls this quantity `usageRetentionDays` because it needs the
+      // prefix to tell it from its own window.
+      { usage, summary: rows, unreadable, retentionDays: usageWindowDays, note: usageNote },
       flags.json,
       broken.length > 0 ? `${lines}\n\nWARNING — ${unreadable[0].file} ${unreadable[0].detail}` : lines,
     )

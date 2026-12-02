@@ -5263,8 +5263,16 @@ check('the token total says it is bounded by the queue window', () => {
     (scope) => scope.scope === 'project',
   )
   if (before.tokens.in !== 2000) throw new Error(`tokens=${before.tokens.in}`)
-  if (before.tokens.windowDays !== 30) throw new Error(`windowDays=${before.tokens.windowDays}`)
-  if (!/retained queue window/.test(before.tokens.note ?? '')) throw new Error('the total does not say it is bounded')
+  // `retentionDays`: `windowDays` belongs to `audit`'s own T+N window, and one
+  // name for two quantities in sibling commands was a trap.
+  if (before.tokens.retentionDays !== 30) throw new Error(`retentionDays=${before.tokens.retentionDays}`)
+  if ('windowDays' in before.tokens) throw new Error('the ambiguous key is still emitted')
+  // The window's size, not just the idea of one: `usage` says `last 30d`, and a
+  // note that says "the retained window" without a number leaves the reader to
+  // guess what the total covers.
+  if (!/totals cover the last 30d of the queue/.test(before.tokens.note ?? '')) {
+    throw new Error(`the total does not say what it is bounded by: ${before.tokens.note}`)
+  }
 
   // After a prune the number drops; read as a lifetime total that is a lie, so
   // the window has to be stated wherever it is reported.
@@ -5291,7 +5299,7 @@ check('the token total says it is bounded by the queue window', () => {
   })
   const text = run(['status'], { cwd: withTokens }).stdout
   if (!/tokens: 700 in \/ 300 out/.test(text)) throw new Error(`no token line: ${text}`)
-  if (!/retained queue window/.test(text)) throw new Error('the text line hides the window')
+  if (!/totals cover the last \d+d of the queue/.test(text)) throw new Error('the text line hides the window')
 })
 
 check('a pruned usage log does not turn a read item into a stale one', () => {
@@ -5451,7 +5459,10 @@ check('the usage summary says which window its counts cover', () => {
   run(['usage', 'skill', 'demo'], { cwd: dir })
 
   const withRecords = JSON.parse(run(['usage', '--json'], { cwd: dir }).stdout)
-  if (withRecords.windowDays !== 180) throw new Error(`windowDays=${withRecords.windowDays}`)
+  // `retentionDays`, not `windowDays`: in `audit` that name means the audit window,
+  // so one key answering two questions was a trap for anything reading both.
+  if (withRecords.retentionDays !== 180) throw new Error(`retentionDays=${withRecords.retentionDays}`)
+  if ('windowDays' in withRecords) throw new Error('the ambiguous key is still emitted')
   if (!/counts cover the last 180d/.test(withRecords.note ?? '')) throw new Error(`note: ${withRecords.note}`)
   const text = run(['usage'], { cwd: dir }).stdout
   if (!/counts cover the last 180d/.test(text)) throw new Error(`the text hides the window: ${text}`)

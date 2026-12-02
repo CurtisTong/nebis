@@ -25,6 +25,9 @@ export const JSON_CONTRACT = {
     required: ['queued', 'reason'],
     allowed: ['queued', 'reason', 'scope', 'counter', 'reflect', 'batch', 'summary', 'warnings', 'reflectionDue'],
   },
+  // Nested `tokens.retentionDays` and `usage.retentionDays` both name the queue/log
+  // retention; `audit.windowDays` is audit's own T+N window. The contract covers
+  // top-level keys, so this note is where the nested distinction is recorded.
   status: {
     required: ['version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue', 'config'],
     allowed: [
@@ -77,7 +80,10 @@ export const JSON_CONTRACT = {
     required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
     allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
   },
-  usage: { required: ['windowDays', 'summary', 'usage', 'unreadable', 'note'], allowed: ['windowDays', 'summary', 'usage', 'unreadable', 'note'] },
+  // `retentionDays` here is the usage-log retention; `audit` reports its own
+  // window as `windowDays` and the same retention as `usageRetentionDays`. One
+  // name used for two quantities in sibling commands was a trap.
+  usage: { required: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'], allowed: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'] },
   schedule: { required: ['daily', 'weekly', 'note'], allowed: ['daily', 'weekly', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
