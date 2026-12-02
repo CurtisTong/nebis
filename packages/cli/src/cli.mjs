@@ -455,8 +455,16 @@ function cmdInit(flags, cwd) {
   out({ scope, root, created }, flags.json, `${created ? 'created' : 'exists'}  ${scope}  ${root}`)
 }
 
+/**
+ * A new batch id.
+ *
+ * Time alone recycled an id whenever the clock moved backwards (an NTP
+ * correction, a restored VM), and `doctor` de-duplicates pruned verdicts by id —
+ * so a recycled id would merge two different batches into one row. The random
+ * suffix costs nothing.
+ */
 function newBatchId() {
-  return `b-${Date.now().toString(36)}`
+  return `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
 /**
@@ -2868,7 +2876,9 @@ function cmdReplay(flags, args, cwd) {
     }
 
     const record = {
-      id: `r-${Date.now().toString(36)}`,
+      // Same rule: a run id is resolved later (`replay show`, proposal replay
+      // references), so it must not depend on the clock alone.
+      id: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       task: normalized.id,
       // Two numbers, so a later reader can tell whether the evidence was as
       // strong as the card asked for.

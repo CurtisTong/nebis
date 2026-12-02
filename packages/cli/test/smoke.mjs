@@ -5483,6 +5483,88 @@ check('memory rows sharing an id are reported before an amend eats one', () => {
   }
 })
 
+check('ids generated in one burst are distinct', () => {
+  const home = path.join(sandbox, 'burstidhome')
+  const a = path.join(sandbox, 'burstid-a')
+  const b = path.join(sandbox, 'burstid-b')
+  for (const dir of [home, a, b]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+
+  // Eight claims seen in two projects -> eight promoted in one loop, inside one
+  // lock. With a time-only id every one of them received the same `m-<base36>`.
+  for (const root of [a, b]) {
+    run(['init', '--json'], { cwd: root, env })
+    for (let i = 1; i <= 8; i += 1) {
+      const file = path.join(root, `claim-${i}.json`)
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          id: `p-20261202-95${i}`,
+          scope: 'memory',
+          action: 'add',
+          target: 'memory.jsonl',
+          confidence: 'high',
+          claim: `Shared claim ${i}.`,
+          evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        }),
+      )
+      run(['propose', '--file', file], { cwd: root, env })
+      run(['proposal', 'accept', `p-20261202-95${i}`], { cwd: root, env })
+    }
+  }
+
+  const promoted = JSON.parse(
+    run(['promote', '--projects', `${a},${b}`, '--write', '--json'], { cwd: a, env }).stdout,
+  )
+  if (promoted.promotions.length !== 8) throw new Error(`promoted ${promoted.promotions.length}`)
+  const rows = fs
+    .readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const ids = rows.map((row) => row.id)
+  if (new Set(ids).size !== ids.length) {
+    throw new Error(`ids collided in one burst: ${[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].join(', ')}`)
+  }
+  // And the store reports no duplicate-id defect of its own making.
+  const report = JSON.parse(run(['doctor', '--scope', 'user', '--json'], { cwd: a, env }).stdout)
+  if ((report.defects.duplicateMemoryIds ?? []).length !== 0) {
+    throw new Error(`doctor reports duplicates: ${JSON.stringify(report.defects.duplicateMemoryIds)}`)
+  }
+})
+
+check('batch and run ids do not depend on the clock alone', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  // A batch id is de-duplicated by `doctor` across live and pruned verdicts, so a
+  // recycled id would merge two batches; a run id is resolved by `replay show`.
+  const batchTimed = /function newBatchId\(\) \{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(source)
+  const runTimed = /id: `r-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(source)
+  if (!batchTimed) throw new Error('batch ids are still time-only')
+  if (!runTimed) throw new Error('run ids are still time-only')
+
+  // Two batches opened back to back differ.
+  const dir = path.join(sandbox, 'burstids')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const ids = []
+  for (let round = 0; round < 2; round += 1) {
+    for (let i = 0; i < 5; i += 1) {
+      run(['record', '--json'], {
+        cwd: dir,
+        input: JSON.stringify({
+          tool: 'claude-code',
+          session: `burst-${round}-${i}`,
+          outcome: 'failed',
+          signals: [{ type: 'S1', name: 'x', count: 1 }],
+        }),
+      })
+    }
+    ids.push(JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8')).id)
+    run(['reflect', '--done'], { cwd: dir })
+  }
+  if (ids[0] === ids[1]) throw new Error(`two batches share the id ${ids[0]}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -137,10 +137,23 @@ export function initScope(scope, opts = {}) {
 
 /* ---------------------------------------------------------------- memory */
 
+/**
+ * A new memory id.
+ *
+ * Time alone is not enough: `promote --write` appends several claims in a loop
+ * inside one lock, and a fast machine lands them in the same millisecond — five
+ * promoted claims all received `m-mx5isquf`. Every command resolves an id to one
+ * claim and then acts on the whole set, so one amend would have superseded all
+ * five. The random suffix makes a collision need two machines to agree on both.
+ */
+function newMemoryId() {
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 export function appendMemory(scope, entry, opts = {}) {
   const paths = layout(scope, opts)
   const record = {
-    id: entry.id ?? `m-${Date.now().toString(36)}`,
+    id: entry.id ?? newMemoryId(),
     ts: entry.ts ?? nowIso(),
     scope,
     kind: entry.kind ?? 'fact',
