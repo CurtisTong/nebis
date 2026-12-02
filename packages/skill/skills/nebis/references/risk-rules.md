@@ -33,17 +33,33 @@ config: `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 
 ## Escalation to high (any one is enough)
 
-- `confidence` below `MIN_CONFIDENCE` (default `medium`)
-- `replay.verdict` missing, `not_run`, `tie` or `regressed`
+Each reason is a label the kernel writes into the proposal, and `proposal list`
+prints it in brackets (`[replay-stale]`), so a reviewer can tell a routine
+escalation from a serious one without opening the file.
+
+- `confidence-below-threshold`: `confidence` below `MIN_CONFIDENCE` (default `medium`)
+- `replay-missing` / `replay-not_run` / `replay-tie` / `replay-regressed`: the
+  verdict does not show a measured gain
 - `replay-stale`: the body changed after the run, so the numbers describe a
   different artifact. A run records `targetHash` — the skill body it measured —
   and a proposal amending that skill is compared against the live body.
 - `replay-unverified`: the run has no `targetHash` (written before the field), so
   the comparison cannot be made at all
-- the target skill was used in the last three sessions (touching a hot skill)
-- skill count would exceed `MAX_SKILLS` (15)
-- skill descriptions would exceed 1% of the context window
-- the proposal touches a profile patch file
+- `evidence-not-observed(<sessions>)`: the evidence cites a session the queue never
+  saw. The kernel keeps the observations, so invented evidence is detectable.
+- `evidence-signal-unobserved(<session:signal>)`: the session exists but never
+  produced that signal
+- `semantic-rule-bypass`: the body reads like an instruction to ignore the gate
+- `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`: see the
+  classification table
+- `skill-count-exceeds-max(<n>/<MAX_SKILLS>)`: the skill count would exceed
+  `MAX_SKILLS` (15)
+- `description-budget-exceeded(<pct>% > <budget>%)`: skill descriptions would exceed
+  1% of the context window
+
+There is no "the skill was used recently, so escalate" rule: the kernel does not
+read recent usage when classifying, and this file used to claim it did. Usage is
+what the T+7 audit looks at after a merge, not what raises a proposal's risk.
 
 ## Adoption gate
 
@@ -66,6 +82,18 @@ A gain smaller than the noise floor is not a gain. It is the same run twice. σ 
 pooled from both samples — measuring only the baseline let a wild candidate pass
 on its mean — and a task where both sides are deterministic is a `tie`: a
 deterministic task cannot prove a change either way.
+
+A blocked proposal exits `3` with the reason named, and `--force` records which
+one it overrode (`gate:replay-not-improved(tie)`):
+
+- `replay-run-missing`: no run id, or the run file is not there
+- `replay-target-mismatch(run=…, proposal=…)`: the run measured a different skill
+- `replay-not-improved(<verdict>)`: the verdict is not `improved`
+- `replay-too-few-runs(<n>)`: fewer than 3 executions per variant
+- `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for
+- `replay-noise-floor-not-measured(sigma=0)`: the baseline never varied, so there
+  is no floor to compare against
+- `below-noise-floor(delta=…, 2sigma=…)`: the gain does not clear 2σ
 
 Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious

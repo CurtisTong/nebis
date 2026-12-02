@@ -7567,6 +7567,36 @@ check('a proposal says which store it is in, not just what kind it is', () => {
   if (userProposed.scope !== 'memory') throw new Error(`user scope=${userProposed.scope}`)
 })
 
+check('every rule name the kernel emits is named in the reference', () => {
+  const root = path.join(REPO, 'packages')
+  const risk = fs.readFileSync(path.join(root, 'cli', 'src', 'risk.mjs'), 'utf8')
+  const doc = fs.readFileSync(path.join(root, 'skill', 'skills', 'nebis', 'references', 'risk-rules.md'), 'utf8')
+
+  // Labels the kernel writes into a proposal (`escalate`) and into a gate refusal.
+  // Any push, whatever the quoting: the template-literal forms
+  // (`evidence-not-observed(${...})`) were missed by a narrower pattern, so the
+  // guard passed while a name it was supposed to check had been deleted.
+  const names = [
+    ...risk.matchAll(/escalate\.push\([`'"]+([a-z][a-z-]*)/g),
+    ...risk.matchAll(/reason: `([a-z][a-z-]*)/g),
+  ]
+    .map((match) => match[1])
+    .filter(Boolean)
+  const unique = [...new Set(names)]
+  if (unique.length < 10) throw new Error(`parsed only ${unique.length} rule names`)
+  // These appear in `proposal list` brackets and in `blocked by replay gate: …`,
+  // so a reader meets them before they meet this file.
+  const missing = unique.filter((name) => !doc.includes(name))
+  if (missing.length > 0) throw new Error(`documented rules do not name: ${missing.join(', ')}`)
+
+  // And the doc must not describe a rule that does not exist: it claimed touching a
+  // recently-used skill escalates to high, which the kernel never did.
+  if (/used in the last three sessions|touching a hot skill/i.test(doc)) {
+    throw new Error('the doc still claims a hot-skill rule')
+  }
+  if (/budget-ratio-exceeded/.test(doc)) throw new Error('the doc names a rule the kernel does not emit')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
