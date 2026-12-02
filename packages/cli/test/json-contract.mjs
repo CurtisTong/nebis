@@ -28,10 +28,17 @@ export const JSON_CONTRACT = {
   // Nested `tokens.retentionDays` and `usage.retentionDays` both name the queue/log
   // retention; `audit.windowDays` is audit's own T+N window. The contract covers
   // top-level keys, so this note is where the nested distinction is recorded.
+  // `reflectionDue` is "a batch is open"; `reflectWouldOpen`/`learnableInWindow` are
+  // what the *scheduled* `nebis reflect` will do, which it decides by a different
+  // rule (any learnable record in the window, not the N_TASKS counter).
   status: {
-    required: ['version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue', 'config'],
+    required: [
+      'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
+      'reflectWouldOpen', 'learnableInWindow', 'config',
+    ],
     allowed: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
+      'reflectWouldOpen', 'learnableInWindow',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
   },

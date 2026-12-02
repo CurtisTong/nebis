@@ -8220,6 +8220,52 @@ await checkAsync('the promotion flow reports why a claim was not promoted', asyn
   }
 })
 
+check('status and the scheduled reflect agree about what is due', () => {
+  const dir = path.join(sandbox, 'scheduledreflect')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // The daily cron is a backstop: `record` opens a batch at N_TASKS, while
+  // `nebis reflect` opens one whenever the window holds a learnable record. Two
+  // rules, deliberately — but `status` used to answer with only the first, so it
+  // said `none due` and contradicted the command it tells you to schedule.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ N_TASKS: 5 }))
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'f', outcome: 'failed', signals: [{ type: 'S1', name: 'build', count: 1 }] }),
+  })
+
+  const before = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (before.reflectionDue !== false) throw new Error('a batch was already open')
+  if (before.reflectWouldOpen !== true) throw new Error('the scheduled reflect was not anticipated')
+  if (before.learnableInWindow !== 1) throw new Error(`learnableInWindow=${before.learnableInWindow}`)
+  const text = run(['status'], { cwd: dir }).stdout
+  if (!/none due yet — 1 learnable record\(s\) in the window, so the next scheduled `nebis reflect` will open a batch/.test(text)) {
+    throw new Error(`text: ${text.split('\n').find((line) => line.startsWith('reflection:'))}`)
+  }
+  // And the command really does what `status` promised.
+  const reflected = JSON.parse(run(['reflect', '--json'], { cwd: dir }).stdout)
+  if (reflected.due !== true) throw new Error('reflect did not open the batch status predicted')
+
+  // A window with nothing learnable says the plain thing.
+  const clean = path.join(sandbox, 'scheduledreflect-clean')
+  fs.mkdirSync(clean)
+  run(['init', '--json'], { cwd: clean })
+  run(['record', '--json'], {
+    cwd: clean,
+    input: JSON.stringify({ tool: 'claude-code', session: 'ok', outcome: 'success', signals: [] }),
+  })
+  const quiet = JSON.parse(run(['status', '--json'], { cwd: clean }).stdout)
+  if (quiet.reflectWouldOpen !== false) throw new Error('a clean window promised a batch')
+  if (quiet.learnableInWindow !== 0) throw new Error(`learnableInWindow=${quiet.learnableInWindow}`)
+  if (!/reflection: none due$/m.test(run(['status'], { cwd: clean }).stdout)) {
+    throw new Error('the clean case does not say "none due"')
+  }
+  // And reflect agrees.
+  if (JSON.parse(run(['reflect', '--json'], { cwd: clean }).stdout).due !== false) {
+    throw new Error('reflect opened a batch with nothing learnable')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

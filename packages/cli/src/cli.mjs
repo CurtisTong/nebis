@@ -900,6 +900,14 @@ function cmdStatus(flags, cwd) {
     user: readCounter('user', { cwd, onError: () => {} }),
   }
   const batch = readBatch(activeScope, { cwd })
+  // Whether the *scheduled* `nebis reflect` would open a batch even though the
+  // counter has not reached `N_TASKS`.
+  const learnableInWindow = (() => {
+    const sinceMs = new Date(counter.since ?? 0).getTime()
+    const since = Number.isFinite(sinceMs) ? sinceMs : 0
+    return readQueueSince(activeScope, since, { cwd, onError: () => {} }).filter(isLearnable).length
+  })()
+  const reflectWouldOpen = !batch && learnableInWindow > 0
   const payload = {
     version: VERSION,
     scopes,
@@ -907,6 +915,11 @@ function cmdStatus(flags, cwd) {
     counter,
     counters,
     reflectionDue: Boolean(batch),
+    // `reflectionDue` stays "a batch is open right now". These two say what the
+    // scheduled command will do next, which is a different question it answers by
+    // a different rule.
+    reflectWouldOpen,
+    learnableInWindow,
     batch: summarizeBatch(batch),
     config,
     configErrors: configErrors(cwd),
@@ -946,7 +959,14 @@ function cmdStatus(flags, cwd) {
         : []),
       batch
         ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
-        : 'reflection: none due',
+        : // Two triggers, deliberately different: `record` opens a batch when the
+          // counter reaches `N_TASKS`, and the scheduled `nebis reflect` opens one
+          // whenever the window holds a learnable record — the daily job is the
+          // backstop for a quiet day. `status` used to say `none due` for both,
+          // so it contradicted the command it schedules.
+          reflectWouldOpen
+          ? `reflection: none due yet — ${learnableInWindow} learnable record(s) in the window, so the next scheduled \`nebis reflect\` will open a batch`
+          : 'reflection: none due',
       ...(activeRow?.drops?.count > 0
         ? [
             activeRow.drops.current
