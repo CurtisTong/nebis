@@ -657,15 +657,15 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
       // not parse falls back to the defaults, so the decision below may not be
       // the one the operator configured — say so where the decision is reported.
       ...configErrors(cwd).map(
-        (item) => `${item.file} does not parse; thresholds are at their defaults for this decision`,
+        (item) => `${oneLine(item.file)} does not parse; thresholds are at their defaults for this decision`,
       ),
       ...counterProblems.map(
-        (err) => `${err.file} could not be read (${err.message}); the reflection counter restarted at 0`,
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); the reflection counter restarted at 0`,
       ),
       ...queueProblems.map(
-        (err) => `${err.file} could not be read (${err.message}); its rows are not counted here`,
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted here`,
       ),
-      ...batchProblems.map((err) => `${err.file} could not be read (${err.message}); treated as no open batch`),
+      ...batchProblems.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); treated as no open batch`),
     ],
   }
   }, { cwd, timeoutMs: lockTimeoutMs })
@@ -989,7 +989,7 @@ function cmdStatus(flags, cwd) {
             '',
             'WARNING — config values that will be ignored (the default is used instead):',
             ...payload.configWarnings.map(
-              (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${item.file} (${item.problem})`,
+              (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${oneLine(item.file)} (${oneLine(item.problem)})`,
             ),
           ]
         : []),
@@ -997,7 +997,7 @@ function cmdStatus(flags, cwd) {
         ? [
             '',
             'WARNING — config file(s) that do not parse, using defaults instead:',
-            ...payload.configErrors.map((item) => `  ${item.file}`),
+            ...payload.configErrors.map((item) => `  ${oneLine(item.file)}` ),
           ]
         : []),
     ].join('\n'),
@@ -1464,7 +1464,7 @@ function cmdDoctor(flags, cwd) {
     ...(unreadableMemory.length > 0
       ? [
           'WARNING — memory.jsonl could not be read; the budget below counts what parses:',
-          ...unreadableMemory.map((item) => `  ${item.file}  (${item.message})`),
+          ...unreadableMemory.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`),
           '',
         ]
       : []),
@@ -1503,7 +1503,7 @@ function cmdDoctor(flags, cwd) {
       ? [
           'WARNING — config values that will be ignored:',
           ...badConfigValues.map(
-            (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${item.file} (${item.problem})`,
+            (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${oneLine(item.file)} (${oneLine(item.problem)})`,
           ),
           '',
         ]
@@ -1511,14 +1511,14 @@ function cmdDoctor(flags, cwd) {
     ...(brokenConfig.length > 0
       ? [
           'WARNING — config file(s) that do not parse; every threshold is at its default:',
-          ...brokenConfig.map((item) => `  ${item.file}`),
+          ...brokenConfig.map((item) => `  ${oneLine(item.file)}`),
           '',
         ]
       : []),
     ...(unreadableProposals.length > 0
       ? [
           'WARNING — proposal files that could not be read:',
-          ...unreadableProposals.map((item) => `  ${item.file}  (${item.message})`),
+          ...unreadableProposals.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`),
           '',
         ]
       : []),
@@ -1835,7 +1835,7 @@ function cmdProposal(flags, args, cwd) {
           ? [
               '',
               `WARNING — ${broken.length} proposal file(s) could not be read and are not listed:`,
-              ...broken.map((err) => `  ${err.file}  (${err.message})`),
+              ...broken.map((err) => `  ${oneLine(err.file)}  (${oneLine(err.message)})`),
             ]
           : []),
       ].join('\n'),
@@ -2600,9 +2600,9 @@ function cmdVersions(flags, args, cwd) {
   // hiding it makes the directory look empty when it is not.
   const foreign = foreignVersionFiles(scope, name, { cwd })
   const text = [
-    ...(rows.length > 0 ? rows.map((r) => `${r.hash}  ${r.file}`) : [`no stored versions for ${name}`]),
+    ...(rows.length > 0 ? rows.map((r) => `${r.hash}  ${oneLine(r.file)}`) : [`no stored versions for ${name}`]),
     ...(foreign.length > 0
-      ? ['', `note — ${foreign.length} file(s) here are not versions nebis wrote (not restorable):`, ...foreign.map((file) => `  ${file}`)]
+      ? ['', `note — ${foreign.length} file(s) here are not versions nebis wrote (not restorable):`, ...foreign.map((file) => `  ${oneLine(file)}`)]
       : []),
   ].join('\n')
   out(
@@ -2890,7 +2890,7 @@ function cmdUsage(flags, args, cwd) {
       // prefix to tell it from its own window.
       { usage, summary: rows, unreadable, retentionDays: usageWindowDays, note: usageNote },
       flags.json,
-      broken.length > 0 ? `${lines}\n\nWARNING — ${unreadable[0].file} ${unreadable[0].detail}` : lines,
+      broken.length > 0 ? `${lines}\n\nWARNING — ${oneLine(unreadable[0].file)} ${oneLine(unreadable[0].detail)}` : lines,
     )
     return
   }

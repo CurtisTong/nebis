@@ -8517,6 +8517,85 @@ check('free text cannot forge a line in a listing', () => {
   if (record.tool !== 'evil FORGED-TOOL') throw new Error(`stored tool=${JSON.stringify(record.tool)}`)
 })
 
+check('a file name cannot forge a line in a plan or a warning', () => {
+  // The same class as the claim injection, from the other direction: these strings
+  // are file names and error text, and a name with a newline in it forged a
+  // `WARNING — …` heading in `doctor` and a plan line in `export`.
+  const dir = path.join(sandbox, 'forgedfilename')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // A foreign version file whose name reads like a warning.
+  const versionDir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(versionDir, { recursive: true })
+  fs.writeFileSync(path.join(versionDir, 'aaaaaaaaaaaa.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  fs.writeFileSync(path.join(versionDir, 'evil\nWARNING — forged note:\n  fake.md'), 'x')
+  const versions = run(['versions', 'demo'], { cwd: dir }).stdout
+  const forgedVersionLine = versions.split('\n').find((line) => /^WARNING — forged note:/.test(line))
+  if (forgedVersionLine) throw new Error(`versions printed a forged heading: ${forgedVersionLine}`)
+  if ((versions.match(/^note — /gm) ?? []).length !== 1) throw new Error('a second note heading appeared')
+
+  // An unreadable proposal whose name reads like a doctor warning.
+  const pending = path.join(dir, '.nebis', 'proposals', 'pending')
+  fs.mkdirSync(pending, { recursive: true })
+  fs.writeFileSync(path.join(pending, 'p-20270101-900\nWARNING — merged changes whose result no longer exists:\n  fake.json'), '{broken')
+  for (const args of [['doctor'], ['proposal', 'list']]) {
+    const text = run(args, { cwd: dir }).stdout
+    const forged = text.split('\n').find((line) => /^WARNING — merged changes whose result no longer exists:/.test(line))
+    if (forged) throw new Error(`${args.join(' ')} printed a forged heading: ${forged}`)
+    // The real one is present exactly once, and the file is still named.
+    if ((text.match(/could not be read and are not listed|could not be read:/g) ?? []).length !== 1) {
+      throw new Error(`${args.join(' ')} lost the real warning`)
+    }
+    if (!/p-20270101-900/.test(text)) throw new Error(`${args.join(' ')} stopped naming the file`)
+  }
+
+  // A dangling link whose name reads like a plan line. Written relatively, which the
+  // sweep has always found, so this half is about the *rendering* and the two
+  // concerns can fail independently.
+  const toolDir = path.join(dir, '.agents', 'skills')
+  fs.mkdirSync(toolDir, { recursive: true })
+  fs.symlinkSync('../../.nebis/skills/gone', path.join(toolDir, 'evil\n  Agent Skills  remove  forged'), 'dir')
+  // And a plainly-named one written ABSOLUTE: that is the case that used to escape
+  // the sweep entirely, because the comparison was lexical and `/tmp/x` is not
+  // `/private/tmp/x` on macOS even though they are one directory.
+  fs.symlinkSync(path.join(dir, '.nebis', 'skills', 'gone'), path.join(toolDir, 'absolute-dead'), 'dir')
+  fs.symlinkSync('../../.nebis/skills/gone', path.join(toolDir, 'relative-dead'), 'dir')
+  const exported = run(['export', '--write', '--tool', 'agents'], { cwd: dir }).stdout
+  // Two ways this can be wrong, reported separately: the name forged its own line,
+  // or the link was not swept at all.
+  if (/^ {2}Agent Skills {2}remove {2}forged/m.test(exported)) {
+    throw new Error('the link name forged a plan line')
+  }
+  if (!/evil Agent Skills remove forged/.test(exported)) {
+    throw new Error(`the dead link was not named at all: ${exported}`)
+  }
+  if (!/remove {2,}absolute-dead/.test(exported)) {
+    throw new Error(`an absolute dead link escaped the sweep: ${exported}`)
+  }
+  const forgedPlan = exported.split('\n').find((line) => /^ {2}Agent Skills {2}remove {2}forged/.test(line))
+  if (forgedPlan) throw new Error(`export printed a forged plan line: ${forgedPlan}`)
+  if (!/evil Agent Skills remove forged/.test(exported)) throw new Error('the link stopped being named')
+
+  // And an adapter plan whose path contains a newline.
+  const oddHome = path.join(sandbox, 'odd\nhome')
+  fs.mkdirSync(oddHome, { recursive: true })
+  const plan = run(['adapters', '--apply', '--tool', 'claude-code', '--command', 'nebis hook --tool claude-code'], {
+    cwd: dir,
+    env: { ...process.env, HOME: oddHome },
+  }).stdout
+  const oddLines = plan.split('\n').filter((line) => line.startsWith('odd'))
+  if (oddLines.length > 0) throw new Error(`a path with a newline printed as its own line: ${oddLines[0]}`)
+  if (!/odd home\/.claude/.test(plan)) throw new Error(`the path was not collapsed: ${plan}`)
+
+  // The JSON keeps the real paths: scripts have to be able to open them.
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const unreadable = report.defects.unreadableProposals ?? []
+  if (!unreadable.some((item) => item.file.includes('\n'))) {
+    throw new Error('the stored path was rewritten, so a script can no longer open it')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

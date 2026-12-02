@@ -5,6 +5,7 @@ import path from 'node:path'
 import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.mjs'
 import { today } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
+import { oneLine } from './text.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -219,7 +220,18 @@ function danglingLinks(storeSkills, root, { uninstall = false } = {}) {
     } catch {
       continue
     }
-    const inside = resolved === storeSkills || resolved.startsWith(`${storeSkills}${path.sep}`)
+    // Compare real paths, not lexical ones: on macOS `/tmp/x` and `/private/tmp/x`
+    // are one directory, and a link written with the other spelling was not
+    // recognised as ours — so the sweep that exists to remove dead links skipped it.
+    // `realpathSync` fails on the missing target itself, so the parent (which does
+    // exist, it is the store's `skills/` or a subdirectory of it) is resolved and
+    // the last segment appended.
+    const realStore = realOrSelf(storeSkills)
+    const realResolved = realOrSelf(path.dirname(resolved))
+    const inside =
+      realResolved === realStore ||
+      realResolved.startsWith(`${realStore}${path.sep}`) ||
+      path.join(realResolved, path.basename(resolved)) === realStore
     if (!inside) continue
     if (fs.existsSync(resolved)) continue
     found.push({
@@ -476,12 +488,19 @@ export function applyExport(plan, { write = false } = {}) {
 }
 
 export function formatExportPlan(plan) {
-  const head = `${plan.label.padEnd(28)} ${plan.action.padEnd(10)} ${plan.skill.padEnd(22)} ${plan.dest}`
-  const note = plan.note ? `\n  ! ${plan.note}` : ''
-  if (plan.action === 'create') return `${head}\n  + ${plan.source}${note}`
-  if (plan.action === 'remove') return `${head}\n  - ${plan.source}`
+  // Every field here can originate outside the kernel: `skill` and `dest` come from
+  // directory names in the tool's skill directory (a dangling link the sweep finds
+  // is named whatever the file system says), and `label`/`reason` carry paths and
+  // error text. A newline in any of them forged a plan line, which reads as a
+  // decision the kernel made.
+  const head = `${oneLine(plan.label).padEnd(28)} ${oneLine(plan.action).padEnd(10)} ${oneLine(
+    plan.skill,
+  ).padEnd(22)} ${oneLine(plan.dest)}`
+  const note = plan.note ? `\n  ! ${oneLine(plan.note)}` : ''
+  if (plan.action === 'create') return `${head}\n  + ${oneLine(plan.source)}${note}`
+  if (plan.action === 'remove') return `${head}\n  - ${oneLine(plan.source)}`
   if (plan.action === 'unchanged') return `${head}${note}`
-  return `${head}\n  ${plan.reason ?? plan.action}`
+  return `${head}\n  ${oneLine(plan.reason ?? plan.action)}`
 }
 
 function latestEntryDate(entries) {

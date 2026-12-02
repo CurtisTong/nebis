@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { oneLine } from './text.mjs'
 import { resolveOnPath } from './util.mjs'
 
 /**
@@ -723,7 +724,8 @@ function countMarkedEntries(cfg) {
 }
 
 export function formatPlan(plan) {
-  const head = `${plan.label.padEnd(18)} ${plan.action.padEnd(10)} ${plan.file ?? '-'}`
+  // `file` comes from HOME or cwd, `label` from an adapter; neither is a line.
+  const head = `${oneLine(plan.label).padEnd(18)} ${oneLine(plan.action).padEnd(10)} ${oneLine(plan.file ?? '-')}`
   if (plan.action === 'unsupported' || plan.action === 'error') return `${head}\n                   ${plan.reason}`
   if (plan.action === 'unchanged') {
     return `${head}\n                   ${plan.reason ?? `already wired (found ${MARK}), nothing to do`}`
