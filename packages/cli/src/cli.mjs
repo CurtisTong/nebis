@@ -220,13 +220,20 @@ function skillFileIssues(cwd) {
       } catch {
         continue
       }
+      // `detail` is the sentence the text view prints, carried in the JSON so the
+      // machine-readable view says the same thing instead of only encoding it in
+      // `problem: "not-utf8"`.
       const entry = { scope, name, bytes: bytes.length }
-      if (bytes.length > MAX_SKILL_BYTES) issues.push({ ...entry, problem: 'oversized' })
+      if (bytes.length > MAX_SKILL_BYTES) {
+        issues.push({ ...entry, problem: 'oversized', detail: `${bytes.length} bytes (limit ${MAX_SKILL_BYTES})` })
+      }
+      let text = true
       try {
         new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       } catch {
-        issues.push({ ...entry, problem: 'not-utf8' })
+        text = false
       }
+      if (!text) issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
     }
   }
   return issues
@@ -1011,7 +1018,7 @@ function cmdDoctor(flags, cwd) {
           'WARNING — skills the agent cannot use:',
           ...badSkills.map(
             (item) =>
-              `  ${item.scope}/${item.name}  ${item.problem === 'oversized' ? `${item.bytes} bytes (limit ${MAX_SKILL_BYTES})` : 'not valid UTF-8'}`,
+              `  ${item.scope}/${item.name}  ${item.detail}`,
           ),
           '',
         ]
@@ -1970,7 +1977,13 @@ function cmdPromote(flags, cwd) {
     if (userClaims.has(group.claim)) continue
     const previous = decided.get(group.claim)
     if (previous && !flags.force) {
-      skipped.push({ claim: group.claim, reason: `already-${previous}-in-user-scope` })
+      // The hint belongs to the record, not just to the sentence: a reader of
+      // `--json` gets the same advice the text gives.
+      skipped.push({
+        claim: group.claim,
+        reason: `already-${previous}-in-user-scope`,
+        hint: 'use --force to promote again',
+      })
       continue
     }
     promotions.push({
@@ -2025,7 +2038,7 @@ function cmdPromote(flags, cwd) {
   out(
     { dryRun: !flags.write, roots: uniqueRoots, promotions, skipped },
     flags.json,
-    [...text.split('\n'), ...(skipped.length > 0 ? ['', ...skipped.map((item) => `  skipped ${item.claim}: ${item.reason} (use --force to promote again)`) ] : [])].join('\n'),
+    [...text.split('\n'), ...(skipped.length > 0 ? ['', ...skipped.map((item) => `  skipped ${item.claim}: ${item.reason}${item.hint ? ` (${item.hint})` : ''}`)] : [])].join('\n'),
   )
 }
 
@@ -2046,12 +2059,12 @@ function cmdUsage(flags, args, cwd) {
     }
     const rows = [...summary.values()]
     const lines = rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`).join('\n') || 'no usage recorded'
+    // The JSON says what the warning means, not only which file it is about.
+    const unreadable = broken.map((err) => ({ file: err.file, detail: 'has unreadable lines; counts may be incomplete' }))
     out(
-      { usage, summary: rows, unreadable: broken.map((err) => err.file) },
+      { usage, summary: rows, unreadable },
       flags.json,
-      broken.length > 0
-        ? `${lines}\n\nWARNING — ${broken[0].file} has unreadable lines; counts may be incomplete`
-        : lines,
+      broken.length > 0 ? `${lines}\n\nWARNING — ${unreadable[0].file} ${unreadable[0].detail}` : lines,
     )
     return
   }
@@ -2244,7 +2257,18 @@ function cmdAudit(flags, cwd) {
     .filter(Boolean)
     .join('\n')
   out(
-    { windowDays, rows, unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })) },
+    {
+      windowDays,
+      rows,
+      unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })),
+      // The text names these; the JSON has to as well, or a reader of the JSON
+      // cannot tell why nothing was reported stale.
+      usageUnreadable: usageProblems.map((err) => ({
+        file: err.file,
+        message: err.message,
+        detail: 'could not be read, so nothing is reported stale',
+      })),
+    },
     flags.json,
     text,
   )

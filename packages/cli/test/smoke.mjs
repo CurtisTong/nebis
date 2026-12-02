@@ -4534,6 +4534,7 @@ check('every warning the text shows is also in the JSON', () => {
   const normalise = (line) =>
     squash(line)
       .replace(/^\s*(WARNING|note)\s*[:—-]\s*/, '')
+      .replace(/^\s*skipped\s+/, '')
       .replace(/^\s*!\s*/, '')
       .replace(/^\s+/, '')
       .trim()
@@ -4543,20 +4544,60 @@ check('every warning the text shows is also in the JSON', () => {
     // 5); this compares output, not status.
     const text = runAny([...args], { cwd, env })
     const json = squash(runAny([...args, '--json'], { cwd, env }))
-    const messages = text
-      .split('\n')
-      .filter((line) => /^\s*(WARNING|note)\b/.test(line) || /^\s{2}!\s/.test(line))
-      .map(normalise)
-      // A line ending in ':' is a heading for the items below it, not data.
-      .filter((line) => line.length > 12 && !line.startsWith('-') && !line.endsWith(':'))
-    for (const message of messages) {
-      // Compare on a stable prefix: the text may wrap or abbreviate.
-      const probe = message.slice(0, 40)
-      if (!json.includes(probe)) {
-        throw new Error(`${label}: "${probe}…" is in the text but not in --json`)
+    // A warning is either a one-line message or a heading followed by indented
+    // items (a path per line). Both forms carry data the JSON must also have.
+    const raw = text.split('\n')
+
+    const messages = []
+    for (let i = 0; i < raw.length; i += 1) {
+      const line = raw[i]
+      if (/^\s+!\s/.test(line)) {
+        messages.push(normalise(line))
+        continue
+      }
+      // `promote` says `skipped <claim>: <reason>` — the same kind of annotation.
+      if (/^\s+skipped\b/.test(line)) {
+        messages.push(normalise(line))
+        continue
+      }
+      if (!/^\s*(WARNING|note)\b/.test(line)) continue
+      const heading = normalise(line)
+      if (!heading.endsWith(':')) {
+        messages.push(heading)
+        continue
+      }
+      // Heading: compare the items beneath it, not the heading itself.
+      for (let j = i + 1; j < raw.length; j += 1) {
+        if (raw[j].trim() === '') break
+        if (!/^\s+\S/.test(raw[j])) break
+        messages.push(normalise(raw[j]))
       }
     }
-    return messages.length
+    // `- item` is a bullet (pure presentation); `--command` is not.
+    const compared = messages.filter((line) => line.length > 12 && !/^-\s/.test(line))
+    const lowerJson = json.toLowerCase()
+    for (const message of compared) {
+      // A composed line ("scope/name  detail") cannot appear verbatim in a
+      // structured JSON, so the invariant is that every significant word the
+      // reader is shown also exists somewhere in the machine-readable view.
+      const words = message
+        .toLowerCase()
+        // `/` separates the parts of a path or a `scope/name` pair, which a
+        // structured JSON stores as separate fields.
+        .split(/[^a-z0-9_.-]+/)
+        .filter((word) => word.length >= 4)
+      const missing = words.filter((word) => !lowerJson.includes(word))
+      if (missing.length > 0) {
+        throw new Error(
+          `${label}: "${message.slice(0, 60)}…" is in the text but its words ${JSON.stringify(missing)} are not in --json`,
+        )
+      }
+    }
+    if (process.env.NEBIS_DEBUG_VIEWS === '1') {
+      process.stderr.write(`${label}: ${compared.length} message(s)\n`)
+      for (const message of compared) process.stderr.write(`  · ${message.slice(0, 70)}\n`)
+    }
+    return compared.length
   }
 
   // A store with several simultaneous problems, so most warnings fire.
@@ -4564,6 +4605,12 @@ check('every warning the text shows is also in the JSON', () => {
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), Buffer.from([0xff, 0xfe, 0x41]))
   fs.writeFileSync(path.join(repo, '.nebis', 'proposals', 'pending', 'p-20261202-777.json'), '{broken\n')
+  // A torn replay task makes `replay` warn; a bad config value makes `status`.
+  fs.mkdirSync(path.join(repo, '.nebis', 'replay', 'tasks'), { recursive: true })
+  fs.writeFileSync(path.join(repo, '.nebis', 'replay', 'tasks', 'rt-torn.json'), '{broken\n')
+  const configFile = path.join(repo, '.nebis', 'config.json')
+  const config = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {}
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, DAILY_BATCH: '25:99' }))
 
   // A shadowed skill makes `export` print its `!` note, so the comparison has an
   // annotation to find as well as warnings.
@@ -4582,8 +4629,37 @@ check('every warning the text shows is also in the JSON', () => {
   checked += assertAgree('proposal list', ['proposal', 'list'])
   checked += assertAgree('replay', ['replay'])
   checked += assertAgree('export', ['export', '--scope', 'user', '--tool', 'agents'])
+  checked += assertAgree('adapters', ['adapters', '--apply', '--tool', 'claude-code', '--command', '/tmp/bin/nebis'])
 
-  if (checked === 0) throw new Error('no messages were compared; the assertion is vacuous')
+  // The usage log has its own warning pair; both views carry it.
+  const usageStore = path.join(sandbox, 'viewsusage')
+  fs.mkdirSync(usageStore)
+  run(['init', '--json'], { cwd: usageStore, env })
+  fs.writeFileSync(path.join(usageStore, '.nebis', 'usage.jsonl'), '{broken\n')
+  checked += assertAgree('usage', ['usage'], usageStore)
+  checked += assertAgree('audit', ['audit'], usageStore)
+
+  // `promote` prints `skipped` lines: a claim a human retired in user scope must
+  // not come back, and the run says so.
+  const promoteA = path.join(sandbox, 'viewspromote-a')
+  const promoteB = path.join(sandbox, 'viewspromote-b')
+  for (const root of [promoteA, promoteB]) {
+    fs.mkdirSync(root, { recursive: true })
+    run(['init', '--json'], { cwd: root, env })
+    fs.writeFileSync(
+      path.join(root, '.nebis', 'memory.jsonl'),
+      JSON.stringify({ id: `m-${path.basename(root)}`, status: 'merged', claim: 'Shared retired claim.', kind: 'fact' }) + '\n',
+    )
+  }
+  fs.mkdirSync(path.join(promoteA, '.nebis', 'memory.jsonl') ? promoteA : promoteA, { recursive: true })
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-user', status: 'retired', claim: 'Shared retired claim.', kind: 'fact' }) + '\n',
+  )
+  checked += assertAgree('promote', ['promote', '--projects', `${promoteA},${promoteB}`], promoteA)
+
+  // A vacuous guard is worse than none: require most commands to contribute.
+  if (checked < 8) throw new Error(`only ${checked} message(s) were compared; the assertion is weak`)
 })
 
 check('a bad invocation exits 2, not 1', () => {
