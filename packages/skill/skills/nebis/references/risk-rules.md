@@ -35,6 +35,11 @@ config: `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 
 - `confidence` below `MIN_CONFIDENCE` (default `medium`)
 - `replay.verdict` missing, `not_run`, `tie` or `regressed`
+- `replay-stale`: the body changed after the run, so the numbers describe a
+  different artifact. A run records `targetHash` — the skill body it measured —
+  and a proposal amending that skill is compared against the live body.
+- `replay-unverified`: the run has no `targetHash` (written before the field), so
+  the comparison cannot be made at all
 - the target skill was used in the last three sessions (touching a hot skill)
 - skill count would exceed `MAX_SKILLS` (15)
 - skill descriptions would exceed 1% of the context window
@@ -45,6 +50,10 @@ config: `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 A skill proposal must cite a **kernel-written** replay run: `replay.runId` from
 `nebis replay run <task>`. The kernel ignores `baseline`, `candidate` and `sigma`
 typed into the proposal.
+
+The run must also have measured *this* body: `replay.targetHash` matches the body
+the proposal amends (or both are absent, for an `add` of a skill that does not
+exist yet).
 
 Accept only when the run has:
 

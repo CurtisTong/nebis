@@ -2125,6 +2125,19 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     if (strict) die(`replay run ${runId} targets ${run.target ?? 'nothing'}, not ${proposal.target}`, 3)
     return null
   }
+  // The run measured a *body*, not a name. Compared against the body the
+  // proposal will change — read here rather than from `proposal.baseHash`,
+  // because `hydrateReplay` runs before that is computed.
+  //
+  // Four cases, and only the first two are usable evidence:
+  //   run has no `targetHash` key  -> written before the field, unverifiable
+  //   hash === current body        -> measured this body (or measured its absence)
+  //   hash !== current body        -> stale: the body changed after the run
+  //   null and a body exists now   -> the body appeared after the run
+  const current = proposal.scope === 'skill' ? readSkill(scope, proposal.target, { cwd }) : null
+  const currentHash = current ? current.hash.slice(0, 12) : null
+  const recordsHash = Object.prototype.hasOwnProperty.call(run, 'targetHash')
+  const stale = proposal.scope !== 'skill' || !recordsHash ? null : run.targetHash !== currentHash
 
   proposal.replay = {
     runId,
@@ -2139,6 +2152,12 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     candidate: run.candidate?.mean ?? 0,
     sigma: run.sigma ?? 0,
     verdict: run.verdict ?? 'not_run',
+    // `targetHash` is what the run measured (`null` = no body existed); `stale`
+    // is the comparison, and `verifiable` says whether the run recorded enough to
+    // make one at all.
+    ...(proposal.scope === 'skill'
+      ? { targetHash: recordsHash ? run.targetHash : null, verifiable: recordsHash, stale: stale === true }
+      : {}),
   }
   return run
 }
@@ -3348,11 +3367,21 @@ function cmdReplay(flags, args, cwd) {
       die(`replay failed: ${err.message}`, 1)
     }
 
+    // The body the run actually measured. Without it a run was evidence that a
+    // *target* improved, not evidence that *this* body improved — so a run taken
+    // against one body could carry a proposal that rewrites it into something
+    // else, and the 2σ gate would pass on a measurement of a different artifact.
+    const measured = readSkill(scope, normalized.target, { cwd })
+
     const record = {
       // Same rule: a run id is resolved later (`replay show`, proposal replay
       // references), so it must not depend on the clock alone.
       id: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       task: normalized.id,
+      // Absent when the target skill does not exist yet — a run can legitimately
+      // measure the absence of a body (`add` proposals), and `null` says so
+      // rather than pretending a hash was taken.
+      targetHash: measured ? measured.hash.slice(0, 12) : null,
       // Two numbers, so a later reader can tell whether the evidence was as
       // strong as the card asked for.
       runsRequested: taskRuns,

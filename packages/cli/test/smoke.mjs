@@ -6894,6 +6894,98 @@ check('a malformed argument is a bad invocation, not a rule refusal', () => {
   }
 })
 
+check('a replay run is evidence about a body, not about a name', () => {
+  const dir = path.join(sandbox, 'replaystale')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const body = (label) => `---\nname: demo\ndescription: ${label}\n---\n${label}\n`
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body('v1'))
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'tasks'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-stale.json'),
+    JSON.stringify({
+      id: 'rt-stale',
+      target: 'demo',
+      claim: 'measurable',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: {
+        cmd: "n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac",
+      },
+      candidate: {
+        cmd: "n=$(cat .w 2>/dev/null || echo 0); n=$((n+1)); echo $n > .w; case $n in 1) echo 0.90;; 2) echo 0.92;; *) echo 0.88;; esac",
+      },
+    }),
+  )
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+
+  const runId = JSON.parse(run(['replay', 'run', 'rt-stale', '--runs', '3', '--json'], { cwd: dir }).stdout).id
+  const runFile = path.join(dir, '.nebis', 'replay', 'runs', `${runId}.json`)
+  const recorded = JSON.parse(fs.readFileSync(runFile, 'utf8'))
+  // The run has to say which body it measured, or nothing can tell later.
+  if (typeof recorded.targetHash !== 'string') throw new Error(`targetHash=${recorded.targetHash}`)
+
+  const propose = (id) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'amend',
+        target: 'demo',
+        confidence: 'high',
+        claim: 'Measured change.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        replay: { runId },
+        patch: { after: body('v2') },
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+
+  // The body still matches what was measured: no staleness escalation.
+  const fresh = propose('p-20261209-220')
+  if ((fresh.replay ?? {}).stale !== false) throw new Error(`fresh stale=${fresh.replay?.stale}`)
+  if (fresh.replay.verifiable !== true) throw new Error('a new run should be verifiable')
+  if ((fresh.escalate ?? []).some((reason) => reason.startsWith('replay-stale'))) {
+    throw new Error('a matching body was called stale')
+  }
+
+  // The body changes after the run: the numbers now describe something else.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body('unrelated rewrite'))
+  const stale = propose('p-20261209-221')
+  if (stale.replay.stale !== true) throw new Error('a changed body was not detected as stale')
+  if (!(stale.escalate ?? []).includes('replay-stale')) throw new Error(`escalate=${stale.escalate}`)
+
+  // A run written before the hash existed cannot be checked, and says so.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body('v1'))
+  fs.writeFileSync(runFile, JSON.stringify({ ...recorded, targetHash: undefined }))
+  const legacy = propose('p-20261209-222')
+  if (legacy.replay.verifiable !== false) throw new Error('a hashless run claimed to be verifiable')
+  if (!(legacy.escalate ?? []).includes('replay-unverified')) throw new Error(`escalate=${legacy.escalate}`)
+
+  // And a stale run needs a human: accept refuses without --force.
+  fs.writeFileSync(runFile, JSON.stringify(recorded))
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body('edited again'))
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 't', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
+  })
+  // Two fences can catch this: the replay binding (`replay-stale`) and the base
+  // hash fence, which fires first because the body changed after the proposal was
+  // written. Either is a refusal; what must not happen is a silent pass.
+  const blocked = run(['proposal', 'accept', 'p-20261209-221'], { cwd: dir, expectExit: 3 })
+  if (!/replay-stale|base hash mismatch/.test(blocked.stderr)) {
+    throw new Error(`the gate let stale evidence through: ${blocked.stderr}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

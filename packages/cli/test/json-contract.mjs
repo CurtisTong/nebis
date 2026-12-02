@@ -66,7 +66,7 @@ export const JSON_CONTRACT = {
     allowed: [
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
-      'cwd', 'warnings', 'parseErrors', 'delta',
+      'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash',
     ],
   },
   gc: {

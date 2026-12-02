@@ -106,6 +106,14 @@ export function classify(proposal, config = {}, usage = {}) {
     if (!verdict || verdict === 'not_run' || verdict === 'tie' || verdict === 'regressed') {
       escalate.push(`replay-${verdict ?? 'missing'}`)
     }
+    // A run measures a body. If the body changed after the run, the numbers are
+    // about something else, and a gate that reads them anyway is not a gate. A
+    // run too old to carry the hash cannot be checked, which is its own reason
+    // for a human to look.
+    if (proposal.replay) {
+      if (proposal.replay.stale === true) escalate.push('replay-stale')
+      else if (proposal.replay.verifiable === false) escalate.push('replay-unverified')
+    }
   }
   // Evidence is free text written by the model. The kernel keeps the observations
   // in the queue, so it can ask whether the session a proposal cites was ever
