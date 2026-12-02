@@ -1,0 +1,95 @@
+/**
+ * The machine-readable output contract.
+ *
+ * `--json` output is an interface: scripts depend on these keys, and removing or
+ * renaming one breaks them silently — nothing in the kernel can tell that a
+ * consumer existed. So every command's shape is written down here and asserted by
+ * the smoke suite. Adding a key is fine, but it has to be added here first, which
+ * is the moment to ask whether it belongs.
+ *
+ *   required — present in every successful response
+ *   allowed  — every key that response may carry
+ *
+ * `emit` produces the response the check runs against. It takes a prepared `env`
+ * (a store with one skill, one merged memory entry and one completed replay run)
+ * and the `run` helper.
+ */
+export const JSON_CONTRACT = {
+  init: { required: ['created', 'root', 'scope'], allowed: ['created', 'root', 'scope'] },
+  record: {
+    required: ['queued', 'scope', 'counter', 'reflect', 'reason'],
+    allowed: ['queued', 'scope', 'counter', 'reflect', 'reason', 'batch', 'summary', 'warnings', 'reflectionDue'],
+  },
+  hook: {
+    // A skipped hook is still a successful response: `queued: false` plus why.
+    required: ['queued', 'reason'],
+    allowed: ['queued', 'reason', 'scope', 'counter', 'reflect', 'batch', 'summary', 'warnings', 'reflectionDue'],
+  },
+  status: {
+    required: ['version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue', 'config'],
+    allowed: [
+      'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
+      'batch', 'config', 'configErrors', 'configWarnings',
+    ],
+  },
+  doctor: {
+    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue'],
+    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool'],
+  },
+  skills: { array: true, required: ['scope', 'skills', 'notes'], allowed: ['scope', 'skills', 'notes'] },
+  adapters: {
+    array: true,
+    required: ['id', 'label', 'tier', 'source', 'mechanism', 'version'],
+    allowed: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume'],
+  },
+  versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },
+  'versions --restore': { required: ['name', 'hash', 'skill'], allowed: ['name', 'hash', 'skill'] },
+  propose: {
+    required: ['id', 'scope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
+    allowed: [
+      'id', 'scope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
+      'ts', 'baseHash', 'escalate', 'duplicates', 'revives',
+    ],
+  },
+  'proposal list': {
+    required: ['pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+    allowed: ['pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+  },
+  'proposal show': { required: ['bucket', 'proposal'], allowed: ['bucket', 'proposal'] },
+  'proposal accept': {
+    required: ['id', 'applied', 'risk'],
+    allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],
+  },
+  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable'] },
+  'replay run': {
+    required: ['id', 'task', 'target', 'verdict', 'score', 'sigma', 'baseline', 'candidate', 'runs', 'started', 'finished'],
+    allowed: [
+      'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
+      'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
+      'cwd', 'warnings', 'parseErrors', 'delta',
+    ],
+  },
+  gc: {
+    required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings'],
+    allowed: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'usage'],
+  },
+  audit: {
+    required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
+    allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
+  },
+  usage: { required: ['windowDays', 'summary', 'usage', 'unreadable', 'note'], allowed: ['windowDays', 'summary', 'usage', 'unreadable', 'note'] },
+  schedule: { required: ['daily', 'weekly', 'note'], allowed: ['daily', 'weekly', 'note'] },
+  export: {
+    required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
+  },
+  reflect: {
+    required: ['due', 'records'],
+    allowed: ['due', 'records', 'batch', 'counter', 'reason'],
+  },
+  promote: {
+    required: ['dryRun', 'roots', 'promotions', 'skipped'],
+    allowed: ['dryRun', 'roots', 'promotions', 'skipped'],
+  },
+  'failure with --json': { required: ['error', 'code'], allowed: ['error', 'code'] },
+}

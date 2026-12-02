@@ -11,6 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { looksLikeCorrection } from '../src/hook.mjs'
+import { JSON_CONTRACT } from './json-contract.mjs'
 import { passesGate, validateBudget } from '../src/risk.mjs'
 import { applyExport, generateMemorySkill, memorySkillText, planExport } from '../src/export.mjs'
 import { combinedSigma } from '../src/replay.mjs'
@@ -6613,6 +6614,151 @@ check('a refusal is a document when --json was asked for', () => {
       throw new Error(`${args.join(' ')} carries an error key`)
     }
   }
+})
+
+check('every --json shape matches the documented contract', () => {
+  const dir = path.join(sandbox, 'jsoncontract')
+  fs.mkdirSync(dir)
+  // One store holding one of each thing the shapes mention.
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'demo'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: d\n---\nbody\n',
+  )
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), '---\nname: demo\ndescription: old\n---\nold\n')
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'tasks'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-contract.json'),
+    JSON.stringify({ id: 'rt-contract', target: 'demo', claim: 'c', baseline: { cmd: 'echo b' }, candidate: { cmd: 'echo c' } }),
+  )
+  const recorded = () => {
+    return run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    })
+  }
+  recorded()
+
+  const propose = (id) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `Contract claim ${id}.`,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    return run(['propose', '--file', file, '--json'], { cwd: dir })
+  }
+
+  // `promote` needs two sibling project stores, so it gets its own pair.
+  const promoteHome = path.join(sandbox, 'jsoncontract-promote-home')
+  const promoteA = path.join(sandbox, 'jsoncontract-promote-a')
+  const promoteB = path.join(sandbox, 'jsoncontract-promote-b')
+  for (const root of [promoteHome, promoteA, promoteB]) fs.mkdirSync(root, { recursive: true })
+  for (const root of [promoteA, promoteB]) {
+    run(['init', '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
+    const file = path.join(root, 'p.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: 'p-20261205-401',
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'Promotable claim.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file, '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
+    run(['proposal', 'accept', 'p-20261205-401', '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
+  }
+
+  const execute = {
+    init: () => {
+      // `init` needs a directory it has not initialised yet.
+      const fresh = path.join(sandbox, 'jsoncontract-init')
+      fs.mkdirSync(fresh, { recursive: true })
+      fs.rmSync(path.join(fresh, '.nebis'), { recursive: true, force: true })
+      return run(['init', '--json'], { cwd: fresh })
+    },
+    record: () => recorded(),
+    hook: () =>
+      run(['hook', '--tool', 'claude-code', '--json'], {
+        cwd: dir,
+        input: JSON.stringify({ session_id: 'h', hook_event_name: 'Stop' }),
+      }),
+    status: () => run(['status', '--json'], { cwd: dir }),
+    doctor: () => run(['doctor', '--json'], { cwd: dir }),
+    skills: () => run(['skills', '--json'], { cwd: dir }),
+    adapters: () => run(['adapters', '--json'], { cwd: dir }),
+    versions: () => run(['versions', 'demo', '--json'], { cwd: dir }),
+    'versions --restore': () => run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa', '--json'], { cwd: dir }),
+    propose: () => propose('p-20261205-400'),
+    'proposal list': () => run(['proposal', 'list', '--json'], { cwd: dir }),
+    'proposal show': () => run(['proposal', 'show', 'p-20261205-400', '--json'], { cwd: dir }),
+    'proposal accept': () => run(['proposal', 'accept', 'p-20261205-400', '--force', '--json'], { cwd: dir }),
+    replay: () => run(['replay', '--json'], { cwd: dir }),
+    'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
+    gc: () => run(['gc', '--json'], { cwd: dir }),
+    audit: () => run(['audit', '--json'], { cwd: dir }),
+    usage: () => run(['usage', '--json'], { cwd: dir }),
+    schedule: () => run(['schedule', '--json'], { cwd: dir }),
+    export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    reflect: () => run(['reflect', '--json'], { cwd: dir }),
+    promote: () =>
+      run(['promote', '--projects', `${promoteA},${promoteB}`, '--json'], {
+        cwd: promoteA,
+        env: { ...process.env, HOME: promoteHome },
+      }),
+    'failure with --json': () => run(['usage', 'skill', 'nowhere', '--json'], { cwd: dir, expectExit: 2 }),
+  }
+
+  for (const [name, spec] of Object.entries(JSON_CONTRACT)) {
+    const runIt = execute[name]
+    if (!runIt) throw new Error(`no probe for ${name}`)
+    const payload = JSON.parse(runIt().stdout)
+    const sample = spec.array ? payload[0] : payload
+    if (spec.array) {
+      if (!Array.isArray(payload)) throw new Error(`${name}: expected an array`)
+      if (sample === undefined) throw new Error(`${name}: no array element to check`)
+    }
+    const keys = Object.keys(sample)
+    const missing = spec.required.filter((key) => !keys.includes(key))
+    if (missing.length > 0) throw new Error(`${name}: missing ${missing.join(', ')}`)
+    const undocumented = keys.filter((key) => !spec.allowed.includes(key))
+    if (undocumented.length > 0) {
+      throw new Error(`${name}: emitted undocumented ${undocumented.join(', ')} — add it to json-contract.mjs`)
+    }
+  }
+})
+
+check('every command has a JSON contract entry', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
+  const commands = [...new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))]
+  if (commands.length < 15) throw new Error(`parsed only ${commands.length} commands`)
+
+  // `promote` was missing from the first version of the contract: a command can
+  // ship a payload nothing checks unless the table is complete.
+  const documented = new Set(
+    Object.keys(JSON_CONTRACT).map((name) => name.split(' ')[0]),
+  )
+  const unguarded = commands.filter((name) => !documented.has(name))
+  if (unguarded.length > 0) throw new Error(`no contract for: ${unguarded.join(', ')}`)
+
+  // And no entry documents a command that does not exist.
+  const stale = [...documented].filter((name) => name !== 'failure' && !commands.includes(name))
+  if (stale.length > 0) throw new Error(`contract names unknown commands: ${stale.join(', ')}`)
 })
 
 check('a bad invocation exits 2, not 1', () => {

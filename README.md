@@ -244,6 +244,14 @@ empty. Every refusal (`die`) and both crash paths (`reportCrash`, including
 `NEBIS_DEBUG=1`) go through one writer, so the shape is the same whatever failed;
 success payloads never grow an `error` key.
 
+The success shapes are a written contract in `packages/cli/test/json-contract.mjs`:
+each command lists the keys it always emits (`required`) and every key it may emit
+(`allowed`). The smoke suite runs one probe per command against a store holding
+one of each thing, and fails on a removed key *and* on an undocumented new one —
+adding a field means editing the contract, which is the moment to ask whether it
+belongs in the public shape. Renaming a key is how a downstream script breaks
+without anyone noticing; this is the test that notices.
+
 ## Commands
 
 ```
