@@ -47,18 +47,23 @@ export const JSON_CONTRACT = {
   },
   versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },
   'versions --restore': { required: ['name', 'hash', 'skill'], allowed: ['name', 'hash', 'skill'] },
+  // `scope` on a proposal is the *kind* of change (skill/memory); `storeScope` is
+  // the store it lives in. Both are present so the two can never be confused.
   propose: {
-    required: ['id', 'scope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
+    required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
     allowed: [
-      'id', 'scope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
+      'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
       'ts', 'baseHash', 'escalate', 'duplicates', 'revives',
     ],
   },
   'proposal list': {
-    required: ['pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
-    allowed: ['pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+    required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+    allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
   },
-  'proposal show': { required: ['bucket', 'proposal'], allowed: ['bucket', 'proposal'] },
+  'proposal show': {
+    required: ['bucket', 'storeScope', 'proposal'],
+    allowed: ['bucket', 'storeScope', 'proposal'],
+  },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
     allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],

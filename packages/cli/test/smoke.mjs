@@ -7498,6 +7498,75 @@ check('the suite cannot write to the real home', () => {
   }
 })
 
+check('a proposal says which store it is in, not just what kind it is', () => {
+  const project = path.join(sandbox, 'storescope-project')
+  const home = path.join(sandbox, 'storescope-home')
+  for (const dir of [project, home]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: project, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: project, env })
+
+  // `scope` on a proposal is the *kind* of change (`skill`/`memory`); the store it
+  // lives in had no name in the payload at all, so a script filtering proposals by
+  // `scope === 'user'` matched nothing — the confusion this kernel's own code hit
+  // once and fixed silently.
+  const file = path.join(project, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261216-130',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Which store?',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['record', '--json'], {
+    cwd: project,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: project, env }).stdout)
+  if (proposed.scope !== 'memory') throw new Error(`scope=${proposed.scope}`)
+  if (proposed.storeScope !== 'project') throw new Error(`storeScope=${proposed.storeScope}`)
+
+  const list = JSON.parse(run(['proposal', 'list', '--json'], { cwd: project, env }).stdout)
+  if (list.storeScope !== 'project') throw new Error(`list.storeScope=${list.storeScope}`)
+  // The rows keep the old meaning, so nothing that reads them changes.
+  if (list.pending[0].scope !== 'memory') throw new Error(`row.scope=${list.pending[0].scope}`)
+
+  const shown = JSON.parse(run(['proposal', 'show', 'p-20261216-130', '--json'], { cwd: project, env }).stdout)
+  if (shown.storeScope !== 'project') throw new Error(`show.storeScope=${shown.storeScope}`)
+  if (shown.proposal.scope !== 'memory') throw new Error('the kind changed meaning')
+
+  // A user-scope proposal reports `user` without changing its kind.
+  const userFile = path.join(project, 'u.json')
+  fs.writeFileSync(
+    userFile,
+    JSON.stringify({
+      id: 'p-20261216-131',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'User store.',
+      evidence: [{ session: 'u', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['record', '--json', '--scope', 'user'], {
+    cwd: project,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 'u', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const userProposed = JSON.parse(
+    run(['propose', '--file', userFile, '--scope', 'user', '--json'], { cwd: project, env }).stdout,
+  )
+  if (userProposed.storeScope !== 'user') throw new Error(`user storeScope=${userProposed.storeScope}`)
+  if (userProposed.scope !== 'memory') throw new Error(`user scope=${userProposed.scope}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

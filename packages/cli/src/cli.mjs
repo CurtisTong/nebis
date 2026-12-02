@@ -1734,6 +1734,12 @@ function cmdProposal(flags, args, cwd) {
     }
     out(
       {
+        // `scope` on a proposal means the *kind* of change (`skill`/`memory`); the
+        // store it lives in had no name in this payload at all, so a script
+        // filtering proposals by `scope === 'user'` silently matched nothing — the
+        // exact confusion this kernel's own code hit once. `storeScope` is the
+        // unambiguous one, and every `scope` field below keeps its old meaning.
+        storeScope: scope,
         pending,
         merged,
         rejected,
@@ -1797,7 +1803,7 @@ function cmdProposal(flags, args, cwd) {
       .find((proposal) => proposal.id === id)
     if (!found) die(noProposalHere(id, scope, cwd), 2)
     out(
-      { bucket: found.bucket, proposal: found },
+      { bucket: found.bucket, storeScope: scope, proposal: found },
       flags.json,
       [
         `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
@@ -2413,7 +2419,13 @@ function cmdPropose(flags, args, cwd) {
   }
 
   const saved = writeProposal(scope, { ...proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
-  out(saved, flags.json, `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`)
+  // `storeScope`, so the payload never leaves the reader guessing whether `scope`
+  // is the kind of change or the store. `scope` keeps its documented meaning.
+  out(
+    { ...saved, storeScope: scope },
+    flags.json,
+    `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`,
+  )
   } finally {
     release()
   }

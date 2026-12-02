@@ -8,7 +8,10 @@
   "properties": {
     "id": { "type": "string", "pattern": "^p-[0-9]{8}-[0-9]{3}$" },
     "ts": { "type": "string", "format": "date-time" },
-    "scope": { "enum": ["memory", "skill", "preset"] },
+    "scope": {
+      "enum": ["memory", "skill", "preset"],
+      "description": "the KIND of change, not the store it lives in — the store is where the file is (project/.nebis/proposals or ~/.nebis/proposals), and `proposal list/show --json` report it as `storeScope`"
+    },
     "action": { "enum": ["add", "amend", "retire", "config"] },
     "target": { "type": "string", "minLength": 1 },
     "risk": { "enum": ["low", "high"], "description": "set by the kernel, do not author it" },
