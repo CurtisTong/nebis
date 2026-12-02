@@ -105,11 +105,50 @@ function clone(value) {
 /* ------------------------------------------------------- merge: write */
 
 /** Claude Code: settings.json → hooks.<Event>[].hooks[] */
-function mergeClaude(config, command) {
+/**
+ * Point an existing entry's command at a new value, leaving everything else alone.
+ *
+ * `--command` changes were silently dropped: every merge short-circuits on
+ * "an entry of ours is already here", so the plan said `unchanged` and the new
+ * command never landed — while the docs tell you to re-trust Codex *after* a
+ * `--command` change. Only an explicit override repoints: without one, the
+ * resolved default must not overwrite a command a human edited by hand.
+ *
+ * Walks the entry because each adapter nests the command differently (Claude and
+ * Codex put it inside `hooks[].hooks[]`, Cursor and ZCode keep it one level up),
+ * and keeps every sibling field (`timeout`, `enabled`, a hand-added key).
+ */
+function repointCommand(value, command) {
+  let changed = false
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.map(walk)
+    if (!node || typeof node !== 'object') return node
+    const next = { ...node }
+    if (typeof next.command === 'string' && MARK_RE.test(next.command) && next.command !== command) {
+      next.command = command
+      changed = true
+    }
+    for (const [key, child] of Object.entries(next)) {
+      if (key === 'command') continue
+      next[key] = walk(child)
+    }
+    return next
+  }
+  const updated = walk(value)
+  return changed ? updated : null
+}
+
+function mergeClaude(config, command, { explicit = false } = {}) {
   const cfg = clone(config)
   cfg.hooks ??= {}
   cfg.hooks.SessionEnd ??= []
-  if (cfg.hooks.SessionEnd.some(owns)) return { cfg, changed: false }
+  const mine = cfg.hooks.SessionEnd.findIndex(owns)
+  if (mine !== -1) {
+    const repointed = explicit ? repointCommand(cfg.hooks.SessionEnd[mine], command) : null
+    if (!repointed) return { cfg, changed: false }
+    cfg.hooks.SessionEnd[mine] = repointed
+    return { cfg, changed: true }
+  }
   cfg.hooks.SessionEnd.push({ hooks: [{ type: 'command', command, timeout: 60 }] })
   return { cfg, changed: true }
 }
@@ -117,7 +156,7 @@ function mergeClaude(config, command) {
 /** ZCode: config.json → hooks.enabled + hooks.events.<Event>[].hooks[]
  *  ZCode has no SessionEnd, so this wires Stop: which is why its tier is T0*.
  *  Verified against ZCode 0.18.0 with a real `zcode -p` Stop payload. */
-function mergeZcode(config, command) {
+function mergeZcode(config, command, { explicit = false } = {}) {
   const cfg = clone(config)
   cfg.hooks ??= {}
   // ZCode defaults hooks to disabled; set true only when the user has not
@@ -126,7 +165,13 @@ function mergeZcode(config, command) {
   if (cfg.hooks.enabled !== false) cfg.hooks.enabled = true
   cfg.hooks.events ??= {}
   cfg.hooks.events.Stop ??= []
-  if (cfg.hooks.events.Stop.some(owns)) return { cfg, changed: false }
+  const mine = cfg.hooks.events.Stop.findIndex(owns)
+  if (mine !== -1) {
+    const repointed = explicit ? repointCommand(cfg.hooks.events.Stop[mine], command) : null
+    if (!repointed) return { cfg, changed: false }
+    cfg.hooks.events.Stop[mine] = repointed
+    return { cfg, changed: true }
+  }
   cfg.hooks.events.Stop.push({ hooks: [{ type: 'command', command, enabled: true, timeout: 60 }] })
   return { cfg, changed: true }
 }
@@ -139,11 +184,17 @@ function mergeZcode(config, command) {
  *  config asks for more, so the timeout is 3, not the 60 used elsewhere. */
 const CODEX_SESSION_END_TIMEOUT = 3
 
-function mergeCodex(config, command) {
+function mergeCodex(config, command, { explicit = false } = {}) {
   const cfg = clone(config)
   cfg.hooks ??= {}
   cfg.hooks.SessionEnd ??= []
-  if (cfg.hooks.SessionEnd.some(owns)) return { cfg, changed: false }
+  const mine = cfg.hooks.SessionEnd.findIndex(owns)
+  if (mine !== -1) {
+    const repointed = explicit ? repointCommand(cfg.hooks.SessionEnd[mine], command) : null
+    if (!repointed) return { cfg, changed: false }
+    cfg.hooks.SessionEnd[mine] = repointed
+    return { cfg, changed: true }
+  }
   cfg.hooks.SessionEnd.push({
     hooks: [{ type: 'command', command, timeout: CODEX_SESSION_END_TIMEOUT }],
   })
@@ -153,12 +204,18 @@ function mergeCodex(config, command) {
 /** Cursor: hooks.json → hooks.<event>[{ command }]. Event names are camelCase
  *  and entries are flat `{ command }`, not Claude's nested `hooks[]`.
  *  Schema confirmed against Cursor's hooks docs; not yet run on an install. */
-function mergeCursor(config, command) {
+function mergeCursor(config, command, { explicit = false } = {}) {
   const cfg = clone(config)
   if (cfg.version === undefined) cfg.version = 1
   cfg.hooks ??= {}
   cfg.hooks.sessionEnd ??= []
-  if (cfg.hooks.sessionEnd.some(owns)) return { cfg, changed: false }
+  const mine = cfg.hooks.sessionEnd.findIndex(owns)
+  if (mine !== -1) {
+    const repointed = explicit ? repointCommand(cfg.hooks.sessionEnd[mine], command) : null
+    if (!repointed) return { cfg, changed: false }
+    cfg.hooks.sessionEnd[mine] = repointed
+    return { cfg, changed: true }
+  }
   cfg.hooks.sessionEnd.push({ command })
   return { cfg, changed: true }
 }
@@ -359,7 +416,9 @@ export function planWiring(
   // writing one. When it does resolve, write the absolute path.
   const resolved = command ? null : resolveOnPath('nebis', env)
   const cmd = hookCommand(adapter.id, command, resolved)
-  const { cfg, changed } = strategy.merge(parsed, cmd)
+  // `explicit` is what separates "re-point the entry the user asked for" from
+  // "this run resolved a default" — only the first may rewrite an existing command.
+  const { cfg, changed } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
 
   if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
     return {

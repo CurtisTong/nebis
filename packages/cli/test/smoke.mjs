@@ -9721,6 +9721,66 @@ check('an override naming a program that is not there is called out', () => {
   }
 })
 
+check('an explicit --command repoints the entry it already wired', () => {
+  const home = path.join(sandbox, 'repoint-home')
+  const repo = path.join(sandbox, 'repoint-repo')
+  for (const dir of [home, repo]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  const files = {
+    'claude-code': path.join(home, '.claude', 'settings.json'),
+    codex: path.join(home, '.codex', 'hooks.json'),
+    cursor: path.join(home, '.cursor', 'hooks.json'),
+    zcode: path.join(home, '.zcode', 'cli', 'config.json'),
+  }
+  const wiredCommand = (file) => {
+    const text = fs.readFileSync(file, 'utf8')
+    return /"command": "([^"]*)"/.exec(text)?.[1] ?? null
+  }
+
+  for (const [tool, file] of Object.entries(files)) {
+    run(['adapters', '--apply', '--write', '--tool', tool, '--command', `nebis hook --tool ${tool}`], { cwd: repo, env })
+    if (wiredCommand(file) !== `nebis hook --tool ${tool}`) throw new Error(`${tool}: not wired`)
+    // Every merge short-circuits on "an entry of ours is already here", so a new
+    // --command was reported `unchanged` and silently dropped — while the docs tell
+    // you to re-trust Codex *after* a --command change.
+    const second = JSON.parse(
+      run(['adapters', '--apply', '--write', '--tool', tool, '--command', `nebis hook --tool ${tool} --changed`, '--json'], {
+        cwd: repo,
+        env,
+      }).stdout,
+    ).plans[0]
+    if (second.action !== 'update') throw new Error(`${tool}: second wiring was ${second.action}`)
+    if (wiredCommand(file) !== `nebis hook --tool ${tool} --changed`) {
+      throw new Error(`${tool}: the new command did not land (${wiredCommand(file)})`)
+    }
+  }
+
+  // Without an override, a command a human edited stays theirs.
+  const claude = files['claude-code']
+  const edited = JSON.parse(fs.readFileSync(claude, 'utf8'))
+  edited.hooks.SessionEnd[0].hooks[0].command = 'nebis hook --tool claude-code --edited-by-hand'
+  fs.writeFileSync(claude, JSON.stringify(edited, null, 2))
+  const untouched = JSON.parse(
+    run(['adapters', '--apply', '--write', '--tool', 'claude-code', '--json'], { cwd: repo, env }).stdout,
+  ).plans[0]
+  if (untouched.action !== 'unchanged') throw new Error(`a hand-edited command was rewritten (${untouched.action})`)
+  if (!/edited-by-hand/.test(fs.readFileSync(claude, 'utf8'))) throw new Error('the hand edit was lost')
+
+  // An explicit repoint keeps the sibling fields on that entry.
+  const siblings = JSON.parse(fs.readFileSync(claude, 'utf8'))
+  siblings.hooks.SessionEnd[0].hooks[0].custom = 'keep me'
+  siblings.hooks.SessionEnd[0].hooks[0].timeout = 9
+  fs.writeFileSync(claude, JSON.stringify(siblings, null, 2))
+  run(['adapters', '--apply', '--write', '--tool', 'claude-code', '--command', 'nebis hook --tool claude-code --v2'], {
+    cwd: repo,
+    env,
+  })
+  const after = JSON.parse(fs.readFileSync(claude, 'utf8')).hooks.SessionEnd[0].hooks[0]
+  if (after.command !== 'nebis hook --tool claude-code --v2') throw new Error(`command=${after.command}`)
+  if (after.custom !== 'keep me' || after.timeout !== 9) throw new Error(`siblings lost: ${JSON.stringify(after)}`)
+})
+
 check('an override that runs the kernel with no subcommand is called out', () => {
   // `--command` replaces the whole hook command. Its own error message used to
   // advise "an explicit path", which produces exactly this: a hook that prints
