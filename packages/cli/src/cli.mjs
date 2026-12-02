@@ -45,6 +45,7 @@ import {
   moveProposal,
   orphanSkillDirs,
   findSkillWrite,
+  foreignVersionFiles,
   memoryHash,
   readBatch,
   readCounter,
@@ -1927,7 +1928,20 @@ function cmdVersions(flags, args, cwd) {
       die(`${name} has no versions in ${scope} scope; it lives in ${where} — re-run with --scope ${elsewhere[0].scope}`, 2)
     }
   }
-  out(rows, flags.json, rows.map((r) => `${r.hash}  ${r.file}`).join('\n') || `no stored versions for ${name}`)
+  // A file in this directory that this kernel did not write is not a version, but
+  // hiding it makes the directory look empty when it is not.
+  const foreign = foreignVersionFiles(scope, name, { cwd })
+  const text = [
+    ...(rows.length > 0 ? rows.map((r) => `${r.hash}  ${r.file}`) : [`no stored versions for ${name}`]),
+    ...(foreign.length > 0
+      ? ['', `note — ${foreign.length} file(s) here are not versions nebis wrote (not restorable):`, ...foreign.map((file) => `  ${file}`)]
+      : []),
+  ].join('\n')
+  out(
+    { versions: rows, foreign },
+    flags.json,
+    text,
+  )
 }
 
 function cmdPromote(flags, cwd) {

@@ -464,6 +464,34 @@ export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opt
   return { name, hash, skill }
 }
 
+/**
+ * What counts as a stored version.
+ *
+ * One rule, used by `skillVersions`, `versions --restore` and `gc`: a 12-hex
+ * name with a `.md` extension. `gc` used to prune any `.md` in a versions
+ * directory (so a stray `notes.md` was deleted as if it were history) while
+ * never touching a `…​.md`-less one, and `versions` hid everything that did not
+ * match — two different answers to "is this ours".
+ */
+export const VERSION_FILE = /^[a-f0-9]{12}\.md$/
+
+/**
+ * Files in a versions directory that this kernel did not write.
+ *
+ * Reported rather than deleted: a hand-copied backup is not history, and
+ * removing it because of its name would be the same overreach in the other
+ * direction.
+ */
+export function foreignVersionFiles(scope, name, opts = {}) {
+  assertSkillName(name)
+  const dir = path.join(layout(scope, opts).versions, name)
+  if (!exists(dir)) return []
+  return fs
+    .readdirSync(dir)
+    .filter((file) => !VERSION_FILE.test(file))
+    .sort()
+}
+
 export function skillVersions(scope, name, opts = {}) {
   assertSkillName(name)
   const dir = path.join(layout(scope, opts).versions, name)
@@ -474,7 +502,7 @@ export function skillVersions(scope, name, opts = {}) {
     // `versions --restore` validates a 12-hex hash, so a file with any other
     // name is listed but can never be used. Showing it invites a command that
     // is guaranteed to fail.
-    .filter((f) => /^[a-f0-9]{12}\.md$/.test(f))
+    .filter((f) => VERSION_FILE.test(f))
     .map((f) => ({ hash: f.replace(/\.md$/, ''), file: path.join(dir, f) }))
     .sort()
 }

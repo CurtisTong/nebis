@@ -1445,11 +1445,18 @@ check('versions lists only hashes it can restore', () => {
     fs.writeFileSync(path.join(vdir, name), 'body')
   }
   const list = JSON.parse(run(['versions', 'demo', '--json'], { cwd: dir }).stdout)
-  const hashes = list.map((entry) => entry.hash)
+  const hashes = list.versions.map((entry) => entry.hash)
   if (!hashes.includes('aaaaaaaaaaaa')) throw new Error('a valid version is missing')
   if (hashes.includes('nothex')) throw new Error('a hash that --restore always rejects was listed')
   if (hashes.includes('ABCDEF123456')) throw new Error('an uppercase hash cannot be restored but was listed')
   if (hashes.length !== 1) throw new Error(`unexpected versions: ${hashes.join(',')}`)
+  // The files it will not treat as versions are named, not hidden: a directory
+  // holding three unusable files must not look like an empty one.
+  if (!Array.isArray(list.foreign) || list.foreign.length !== 3) {
+    throw new Error(`foreign files not reported: ${JSON.stringify(list.foreign)}`)
+  }
+  const text = run(['versions', 'demo'], { cwd: dir }).stdout
+  if (!/not versions nebis wrote/.test(text)) throw new Error(`the text view hides them: ${text}`)
 })
 
 check('a failed skill write names the cause and keeps the proposal pending', () => {
@@ -2896,7 +2903,7 @@ check('restoring an unusable version is refused, and versions keep their bytes',
   const record = JSON.parse(
     run(['versions', 'demo', '--json'], { cwd: dir }).stdout,
   )
-  if (!Array.isArray(record)) throw new Error('versions did not list')
+  if (!Array.isArray(record.versions)) throw new Error('versions did not list')
   const versioned = fs
     .readdirSync(vdir)
     .filter((name) => name.endsWith('.md'))
@@ -5072,6 +5079,43 @@ check('a read-only store names the problem without assuming the direction', () =
   }
 })
 
+check('a versions directory holding foreign files is neither hidden nor pruned', () => {
+  const dir = path.join(sandbox, 'foreignversions')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'ours')
+  for (const name of ['notes.md', 'BBBBBBBBBBBB.md', 'cccccccccccc.txt']) {
+    fs.writeFileSync(path.join(vdir, name), 'not ours')
+  }
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 1 }))
+
+  // `versions` treats only 12-hex `.md` as its own; the rest used to be
+  // invisible, so the directory looked emptier than it was.
+  const json = JSON.parse(run(['versions', 'demo', '--json'], { cwd: dir }).stdout)
+  if (json.versions.length !== 1) throw new Error(`versions=${json.versions.length}`)
+  if (json.foreign.length !== 3) throw new Error(`foreign=${JSON.stringify(json.foreign)}`)
+  const text = run(['versions', 'demo'], { cwd: dir }).stdout
+  if (!/not versions nebis wrote/.test(text)) throw new Error(`text hides them: ${text}`)
+
+  // And `gc` shares the same rule: a hand-copied `notes.md` is not history, so
+  // it is not deleted — while a real old version still is.
+  const past = new Date(Date.now() - 400 * 86400000)
+  for (const name of ['notes.md', 'aaaaaaaaaaaa.md']) fs.utimesSync(path.join(vdir, name), past, past)
+  for (const hash of ['bbbbbbbbbbbb', 'cccccccccccc']) {
+    fs.writeFileSync(path.join(vdir, `${hash}.md`), 'ours')
+    fs.utimesSync(path.join(vdir, `${hash}.md`), new Date(), new Date())
+  }
+  const plan = JSON.parse(run(['gc', '--json'], { cwd: dir }).stdout)
+  const planned = plan.plans.versions.map((file) => path.basename(file))
+  if (planned.includes('notes.md')) throw new Error('gc would delete a file it did not write')
+  if (!planned.includes('aaaaaaaaaaaa.md')) throw new Error(`retention stopped pruning: ${planned.join(',')}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
@@ -5413,7 +5457,7 @@ check('the same proposal is accepted once it clears 2 sigma', () => {
 check('writing a skill version leaves the previous one restorable', () => {
   const v = run(['versions', 'maven-jdk8', '--json'])
   const rows = JSON.parse(v.stdout)
-  if (!Array.isArray(rows)) throw new Error('bad versions output')
+  if (!Array.isArray(rows.versions)) throw new Error('bad versions output')
 })
 
 check('an add over an existing skill is stored as a high-risk amend', () => {
@@ -5468,7 +5512,7 @@ check('an amend records hashes, rollback restores, and versions --restore works'
   if (!merged.beforeHash || !merged.afterHash) throw new Error('merge did not record hashes')
   if (!fs.readFileSync(skillFile, 'utf8').includes('(v2)')) throw new Error('amend body not written')
   const versions = JSON.parse(run(['versions', 'maven-jdk8', '--json'], { cwd: work }).stdout)
-  if (!versions.some((row) => row.hash === merged.beforeHash)) throw new Error('prior version not stored')
+  if (!versions.versions.some((row) => row.hash === merged.beforeHash)) throw new Error('prior version not stored')
 
   const rolled = JSON.parse(run(['proposal', 'rollback', 'p-20261201-006', '--json'], { cwd: work }).stdout)
   if (!rolled.rolledBack) throw new Error('rollback failed')

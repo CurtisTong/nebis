@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { layout, listProposals } from './store.mjs'
+import { VERSION_FILE, layout, listProposals } from './store.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 
 /**
@@ -178,7 +178,10 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     if (!entry.isDirectory()) continue
     const dir = path.join(paths.versions, entry.name)
     const files = listFiles(dir, warnings)
-      .filter((file) => file.endsWith('.md'))
+      // Only files this kernel wrote. Pruning any `.md` in a versions directory
+      // deleted a hand-copied `notes.md` while leaving `2024-01-01.txt` forever
+      // — a rule the `versions` command did not share.
+      .filter((file) => VERSION_FILE.test(path.basename(file)))
       .map((file) => {
         try {
           return { file, mtime: fs.statSync(file).mtimeMs }
