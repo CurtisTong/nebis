@@ -557,7 +557,20 @@ export function readQueueSince(scope, sinceMs, opts = {}) {
   if (!exists(dir)) return []
   const records = []
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
-    for (const record of readJsonl(path.join(dir, file))) {
+    const full = path.join(dir, file)
+    let rows
+    try {
+      rows = readJsonl(full)
+    } catch (err) {
+      // One torn day must not stop the loop. `record` and `reflect` read the whole
+      // queue, so a single malformed line in an old file used to make the front
+      // door of the loop fail — and `status`/`doctor` with it. The file is named
+      // and skipped; its rows are lost, which is what "unreadable" means.
+      if (typeof opts.onError === 'function') opts.onError({ file: full, message: err.message })
+      else throw err
+      continue
+    }
+    for (const record of rows) {
       const ts = new Date(record.ts).getTime()
       if (Number.isFinite(ts) && ts >= sinceMs) records.push(record)
     }

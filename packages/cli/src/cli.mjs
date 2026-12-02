@@ -130,6 +130,10 @@ Options:
   --session <id>          with usage: session id to attach
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
+  --file <path>           with propose: the proposal JSON the agent wrote
+  --force                 override risk and the replay gate (never a hash fence or rule-tampering)
+  --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
+  --rollback              with audit: roll back the items it reports stale
   --json                  machine-readable output
   -h, --help
   -v, --version
@@ -500,7 +504,13 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   // failure at 23:50 is not lost when the date rolls over.
   const sinceMs = new Date(before.since ?? 0).getTime()
   const since = Number.isFinite(sinceMs) ? sinceMs : 0
-  const windowRecords = readQueueSince(scope, since, { cwd })
+  // A torn queue file is skipped rather than fatal: `record` is the loop's front
+  // door, and one bad line in an old day must not stop new turns being recorded.
+  const queueProblems = []
+  const windowRecords = readQueueSince(scope, since, {
+    cwd,
+    onError: (err) => queueProblems.push(err),
+  })
   const hasLearnableInWindow = windowRecords.some(isLearnable)
   const config = loadConfig(cwd)
   const configuredN = Number(config.N_TASKS)
@@ -552,7 +562,12 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
     reflectionDue: Boolean(openBatch) || decision.reflect,
     // The record is already queued at this point, so a torn batch file must not
     // turn into a failed ingest the caller might retry (duplicating the row).
-    warnings: batchProblems.map((err) => `${err.file} could not be read (${err.message}); treated as no open batch`),
+    warnings: [
+      ...queueProblems.map(
+        (err) => `${err.file} could not be read (${err.message}); its rows are not counted here`,
+      ),
+      ...batchProblems.map((err) => `${err.file} could not be read (${err.message}); treated as no open batch`),
+    ],
   }
   }, { cwd, timeoutMs: lockTimeoutMs })
 }
@@ -707,7 +722,7 @@ function cmdStatus(flags, cwd) {
     // `QUEUE_RETENTION_DAYS`, and the number used to drop from 6000 to 3000 after
     // a prune with nothing to say so — read as a lifetime total, it just lied.
     ...(() => {
-      const records = readQueueSince(scope, 0, { cwd })
+      const records = readQueueSince(scope, 0, { cwd, onError: () => {} })
       const oldest = records.reduce((min, record) => {
         const when = Date.parse(record?.ts)
         return Number.isFinite(when) && (min === null || when < min) ? when : min
@@ -890,7 +905,14 @@ function cmdDoctor(flags, cwd) {
     if (!exists(dir)) continue
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const date = file.replace(/\.jsonl$/, '')
-      for (const rec of readQueue(scope, date, { cwd })) {
+      let dayRecords
+      try {
+        dayRecords = readQueue(scope, date, { cwd })
+      } catch {
+        // An unreadable day vouches for nothing; it must not take `doctor` down.
+        continue
+      }
+      for (const rec of dayRecords) {
         if (typeof rec.ts === 'string' && (oldestQueuedAt === null || rec.ts < oldestQueuedAt)) {
           oldestQueuedAt = rec.ts
         }
@@ -2728,7 +2750,7 @@ function cmdReflect(flags, cwd) {
     const counter = readCounter(scope, { cwd })
     const sinceMs = new Date(counter.since ?? 0).getTime()
     const since = Number.isFinite(sinceMs) ? sinceMs : 0
-    const records = readQueueSince(scope, since, { cwd })
+    const records = readQueueSince(scope, since, { cwd, onError: () => {} })
     if (!records.some(isLearnable)) {
       out(
         { due: false, reason: 'no-learnable-record', counter: counter.n, records: records.length },

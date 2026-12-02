@@ -5622,6 +5622,55 @@ check('help lists every command the dispatcher accepts', () => {
   }
 })
 
+check('help documents every option the parser accepts', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
+  const declared = [...new Set([...optionsBlock.matchAll(/^\s{8}([a-zA-Z]+):\s*\{ type:/gm)].map((m) => m[1]))]
+  if (declared.length < 15) throw new Error(`parsed only ${declared.length} options`)
+
+  const help = run(['--help']).stdout
+  const helpOptions = help.slice(help.indexOf('Options:'))
+  // `-h`/`-v` are documented under their long names on the same line.
+  const missing = declared.filter((name) => !new RegExp(`(^|[\\s,])--${name}\\b`, 'm').test(helpOptions))
+  // `--force`, `--reason`, `--rollback` and `--file` were all missing while the
+  // messages kept telling people to use `--force`.
+  if (missing.length > 0) throw new Error(`options absent from --help: ${missing.map((n) => `--${n}`).join(', ')}`)
+
+  // The escape hatch is described as narrowly as it actually is.
+  if (!/--force\s+override risk and the replay gate/.test(help)) throw new Error('--force is not described')
+})
+
+check('one torn queue file does not stop the loop', () => {
+  const dir = path.join(sandbox, 'tornqueue')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const queue = path.join(dir, '.nebis', 'queue')
+  // A terminated malformed line is not the torn-append case `readJsonl` forgives.
+  fs.writeFileSync(
+    path.join(queue, '2026-01-01.jsonl'),
+    JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', tool: 'claude-code', session: 'old', outcome: 'failed', signals: [] }) +
+      '\n{broken\n',
+  )
+
+  // `record` and `reflect` read the whole queue: a bad line in an old day used to
+  // make the front door of the loop fail, and `status`/`doctor` with it.
+  const recorded = JSON.parse(
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({ tool: 'claude-code', session: 'new', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    }).stdout,
+  )
+  if (recorded.queued !== true) throw new Error('the record was refused because of an unrelated file')
+  if (!recorded.warnings?.some((w) => /could not be read/.test(w) && /2026-01-01/.test(w))) {
+    throw new Error(`the partial window is not reported: ${JSON.stringify(recorded.warnings)}`)
+  }
+
+  for (const args of [['status', '--json'], ['doctor', '--json'], ['reflect', '--json'], ['audit', '--json'], ['gc', '--json']]) {
+    const out = run(args, { cwd: dir })
+    JSON.parse(out.stdout)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
