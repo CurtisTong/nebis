@@ -411,7 +411,10 @@ export const MAX_CLAIM_CHARS = 500
  */
 function projectTag(entry) {
   const roots = Array.isArray(entry.promotedFrom) ? entry.promotedFrom.filter(Boolean) : []
-  const nameOf = (root) => String(root).split('/').filter(Boolean).pop() ?? ''
+  // `path.basename` rather than splitting on '/': on Windows a repository path
+  // is `C:\\repos\\app`, and splitting on the separator would tag the claim with
+  // the whole path instead of the directory name.
+  const nameOf = (root) => path.basename(String(root).replace(/[\\/]+$/, '')) || ''
   if (roots.length >= 2) {
     // Name the origins rather than asserting "cross-project": the agent judging
     // whether a claim applies needs to know which projects it came from, and

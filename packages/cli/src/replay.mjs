@@ -118,11 +118,24 @@ function scoreOf(task, result) {
   return { score: result.exit === expect && !result.timedOut ? 1 : 0, parseError: false }
 }
 
+/**
+ * The shell a replay task's command runs in.
+ *
+ * `/bin/sh` does not exist on Windows, so `replay run` there failed with ENOENT
+ * before the command ever started. `cmd.exe /d /s /c` is the equivalent call;
+ * task bodies written for a POSIX shell (pipes, `head -c`) still need adapting,
+ * which the README says.
+ */
+const SHELL =
+  process.platform === 'win32'
+    ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c'] }
+    : { file: '/bin/sh', args: ['-c'] }
+
 export function runCommand(cmd, { cwd, timeoutMs }) {
   const started = Date.now()
   let result
   try {
-    result = spawnSync('/bin/sh', ['-c', cmd], {
+    result = spawnSync(SHELL.file, [...SHELL.args, cmd], {
       cwd,
       timeout: timeoutMs,
       encoding: 'utf8',

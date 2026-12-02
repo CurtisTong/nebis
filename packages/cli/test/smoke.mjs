@@ -4662,6 +4662,37 @@ check('every warning the text shows is also in the JSON', () => {
   if (checked < 8) throw new Error(`only ${checked} message(s) were compared; the assertion is weak`)
 })
 
+check('replay runs its command through a shell that exists on this platform', () => {
+  const dir = path.join(sandbox, 'replayshell')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-shell.json'),
+    JSON.stringify({
+      id: 'rt-shell',
+      target: 'shell',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  const out = JSON.parse(run(['replay', 'run', 'rt-shell', '--json'], { cwd: dir }).stdout)
+  // `/bin/sh` is hard-coded nowhere: on Windows it does not exist, and the run
+  // failed with ENOENT before the command started.
+  if (out.warnings.some((warning) => /could not be executed/.test(warning))) {
+    throw new Error(`the shell could not be started: ${JSON.stringify(out.warnings)}`)
+  }
+  if (out.warnings.length > 0) throw new Error(`unexpected warnings: ${JSON.stringify(out.warnings)}`)
+  if (out.baseline.results.some((result) => result.runError)) {
+    throw new Error(`a run failed to execute: ${JSON.stringify(out.baseline.results)}`)
+  }
+
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'replay.mjs'), 'utf8')
+  if (/spawnSync\('\/bin\/sh'/.test(source)) throw new Error("the shell path is hard-coded to '/bin/sh'")
+  if (!/process\.platform === 'win32'/.test(source)) throw new Error('no Windows branch for the shell')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
