@@ -440,6 +440,21 @@ them: nothing in the kernel produces a report, so the directory appears only
 when a tool or a human puts something there — and `gc` prunes it by
 `REPORT_RETENTION_DAYS` when it does.
 
+## Concurrency
+
+Every read-modify-write path takes a per-store lock (`.nebis/.lock`), so a
+concurrent writer never observes a half-applied change. What the lock does *not*
+promise is ordering among operations that both succeed: `export --write` and
+`proposal accept` interleaving means the generated `nebis-memory` is a snapshot
+from whichever instant `export` held the lock. That snapshot can be older than
+the store — re-running `export` converges it, and the skill's own description
+carries the entry count it was built from, so the difference is visible rather
+than implied.
+
+Races that cannot both win produce a refusal, not a partial write: `gc` pruning a
+version while `versions --restore` needs it makes the restore fail with
+`no version <hash> for <name>` rather than write a truncated skill.
+
 ## What happens when a file is corrupt
 
 Corruption is not one policy. What a torn file should do depends on what the file

@@ -117,6 +117,19 @@ function runAsync(args, { input = null, cwd = work, env = process.env } = {}) {
   })
 }
 
+/** Run without asserting the exit status; races produce honest refusals. */
+function runAnyAsync(args, { input = null, cwd = work, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [BIN, ...args],
+      { cwd, env, encoding: 'utf8' },
+      (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout: stdout ?? '', stderr: stderr ?? '' }),
+    )
+    child.stdin.end(input ?? '')
+  })
+}
+
 let verifiedRun = null
 
 const rec = (signals, extra = {}) =>
@@ -5803,6 +5816,129 @@ check('a torn config is reported where the decision is made', () => {
     input: JSON.stringify({ session_id: 'h', hook_event_name: 'Stop' }),
   })
   if (hook.stderr !== '') throw new Error(`the hook got noisy: ${hook.stderr}`)
+})
+
+await checkAsync('concurrent writers leave a store that still parses and converges', async () => {
+  const dir = path.join(sandbox, 'concurrent-writers')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const ids = []
+  for (let i = 1; i <= 3; i += 1) {
+    const id = `p-20261203-12${i}`
+    ids.push(id)
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `Concurrent claim ${i}.`,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+
+  // Accepts and exports interleave. Both take the store lock, so each export
+  // writes a snapshot taken at one instant — the point is that no interleaving
+  // leaves a half-written file, a lost memory row, or a skill that disagrees
+  // with the store after one more export.
+  const races = []
+  for (const id of ids) {
+    races.push(runAnyAsync(['proposal', 'accept', id], { cwd: dir }))
+    races.push(runAnyAsync(['export', '--write', '--tool', 'agents'], { cwd: dir }))
+  }
+  const settled = await Promise.all(races)
+  for (const result of settled) {
+    if (result.code !== 0) throw new Error(`a concurrent run exited ${result.code}: ${result.stderr.trim()}`)
+  }
+
+  // Every JSON/JSONL file in the store still parses.
+  const unparseable = []
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.jsonl')) {
+        // One record per line.
+        for (const line of fs.readFileSync(full, 'utf8').split('\n')) {
+          if (!line.trim()) continue
+          try {
+            JSON.parse(line)
+          } catch {
+            unparseable.push(full)
+          }
+        }
+      } else if (entry.name.endsWith('.json')) {
+        // Pretty-printed, so the whole file is one document.
+        try {
+          JSON.parse(fs.readFileSync(full, 'utf8'))
+        } catch {
+          unparseable.push(full)
+        }
+      }
+    }
+  }
+  walk(path.join(dir, '.nebis'))
+  if (unparseable.length > 0) throw new Error(`unparseable after the race: ${[...new Set(unparseable)].join(', ')}`)
+
+  // No memory row was lost, and one more export brings the skill up to date —
+  // a concurrent export can legitimately snapshot an earlier instant, but it
+  // must not leave the product permanently disagreeing with the store.
+  const memory = fs.readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8').split('\n').filter(Boolean)
+  if (memory.length !== 3) throw new Error(`memory rows after the race: ${memory.length}`)
+  const settledExport = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (settledExport.memory.entries !== 3) throw new Error(`export sees ${settledExport.memory.entries} entries`)
+  const skill = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  const rendered = skill.split('\n').filter((line) => line.startsWith('- [')).length
+  if (rendered !== 3) throw new Error(`the skill still lists ${rendered} of 3 claims after a re-export`)
+})
+
+await checkAsync('a restore racing gc either succeeds or refuses, never half-writes', async () => {
+  const dir = path.join(sandbox, 'restoregс')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: live\n---\nlive\n')
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  const bodies = {}
+  for (const hash of ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']) {
+    bodies[hash] = `---\nname: demo\ndescription: ${hash}\n---\nbody ${hash}\n`
+    fs.writeFileSync(path.join(vdir, `${hash}.md`), bodies[hash])
+  }
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 1 }))
+
+  // `gc` may prune the version a restore needs; the restore must then refuse
+  // with a readable reason rather than write a truncated skill.
+  const settled = await Promise.all(
+    ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'].flatMap((hash) => [
+      runAnyAsync(['versions', 'demo', '--restore', hash], { cwd: dir }),
+      runAnyAsync(['gc', '--write'], { cwd: dir }),
+    ]),
+  )
+  const valid = ['live\n', bodies.aaaaaaaaaaaa, bodies.bbbbbbbbbbbb]
+  const live = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')
+  // A restore writes the whole previous body; a skill that is none of them means
+  // a half-write.
+  if (!valid.some((body) => live.endsWith(body))) {
+    throw new Error(`the live skill is not a complete body: ${JSON.stringify(live.slice(-40))}`)
+  }
+  for (const result of settled) {
+    if (result.code === 0) continue
+    // A refusal must say which version and why, not fail silently.
+    if (!/no version|not valid|limited/.test(result.stderr)) {
+      throw new Error(`unreadable refusal: ${result.stderr.trim()}`)
+    }
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {
