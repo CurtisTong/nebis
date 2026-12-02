@@ -27,6 +27,7 @@ import {
   assertSkillBody,
   assertSkillFrontmatter,
   assertSkillName,
+  ValidationError,
   assertVersionHash,
 } from './validate.mjs'
 
@@ -525,6 +526,39 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
  * Restore a skill body from a version file. Used by `versions --restore` and by
  * proposal rollback; writeSkill() still versions the current body first.
  */
+/**
+ * Read a stored version's body without applying it.
+ *
+ * The escape hatch for a version that cannot be restored: a body written before
+ * the frontmatter rule, or one whose name does not match its directory. The
+ * operator can see exactly what is there, fix the frontmatter, and file a
+ * proposal — which is the path that has a gate. Reading is not a write, so this
+ * bypasses nothing.
+ *
+ * `problems` are reported rather than thrown: the whole point is to inspect a
+ * version that `--restore` refuses.
+ */
+export function showVersion(scope, name, hash, opts = {}) {
+  assertSkillName(name)
+  assertVersionHash(hash)
+  const file = path.join(layout(scope, opts).versions, name, `${hash}.md`)
+  if (!exists(file)) return null
+  const raw = fs.readFileSync(file)
+  const problems = []
+  try {
+    assertSkillBody(raw, `version ${hash} of ${name}`)
+  } catch (err) {
+    problems.push(err.message)
+  }
+  const text = raw.toString('utf8')
+  try {
+    assertSkillFrontmatter(text, { expectedName: name, label: `version ${hash} of ${name}` })
+  } catch (err) {
+    problems.push(err.message)
+  }
+  return { hash, file, text, bytes: raw.length, restorable: problems.length === 0, problems }
+}
+
 export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opts = {}) {
   assertSkillName(name)
   assertVersionHash(hash)
@@ -536,9 +570,18 @@ export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opt
   // Name the *stored version* in every refusal, not the live skill it would
   // become: "demo body has no frontmatter" sends the operator to the wrong file
   // when the problem is `versions/demo/<hash>.md`.
-  assertSkillBody(raw, `version ${hash} of ${name}`)
+  const hint = `— inspect it with \`nebis versions ${name} --show ${hash}\``
+  try {
+    assertSkillBody(raw, `version ${hash} of ${name}`)
+  } catch (err) {
+    throw new ValidationError(`${err.message} ${hint}`)
+  }
   const text = raw.toString('utf8')
-  assertSkillFrontmatter(text, { expectedName: name, label: `version ${hash} of ${name}` })
+  try {
+    assertSkillFrontmatter(text, { expectedName: name, label: `version ${hash} of ${name}` })
+  } catch (err) {
+    throw new ValidationError(`${err.message} ${hint}`)
+  }
   const skill = writeSkill(scope, name, text, { reason: `restore:${hash} (${reason})` }, opts)
   return { name, hash, skill }
 }

@@ -57,6 +57,7 @@ import {
   readQueueRows,
   readQueueSince,
   skillDir,
+  showVersion,
   readReplayRun,
   readReplayTask,
   readUsage,
@@ -117,6 +118,7 @@ Usage: nebis <command> [options]
   skills                  list skills across scopes
   versions <skill>        list stored versions of a skill
   versions <skill> --restore <hash>  restore a stored version
+  versions <skill> --show <hash>     print a stored version's body (read-only)
 
 Options:
   --scope <project|user>  which state root to act on
@@ -128,6 +130,7 @@ Options:
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
   --restore <hash>        with versions: restore a 12-char version hash
+  --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
   --done                  with reflect: close the open batch as consumed
@@ -2110,6 +2113,27 @@ function cmdVersions(flags, args, cwd) {
   const name = args[0]
   if (!name) die('versions requires a skill name', 2)
 
+  if (flags.show) {
+    // Read-only: the escape hatch for a version `--restore` refuses.
+    let shown
+    try {
+      shown = showVersion(scope, name, flags.show, { cwd })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!shown) die(`no version ${flags.show} for ${name}`, 2)
+    out(
+      { hash: shown.hash, file: shown.file, bytes: shown.bytes, restorable: shown.restorable, problems: shown.problems, text: shown.text },
+      flags.json,
+      [
+        ...(shown.restorable ? [] : [`note — --restore would refuse this version:`, ...shown.problems.map((p) => `  ${p}`), '']),
+        shown.text.replace(/\n$/, ''),
+      ].join('\n'),
+    )
+    return
+  }
+
   if (flags.restore) {
     const release = acquireStoreLock(scope, { cwd })
     try {
@@ -3110,6 +3134,7 @@ export async function main(argv = process.argv.slice(2)) {
         all: { type: 'boolean', default: false },
         runs: { type: 'string' },
         restore: { type: 'string' },
+        show: { type: 'string' },
         projects: { type: 'string' },
         session: { type: 'string' },
         rollback: { type: 'boolean' },

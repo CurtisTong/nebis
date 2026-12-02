@@ -6189,6 +6189,42 @@ check('a rollback names the version it could not restore', () => {
   }
 })
 
+check('a version that cannot be restored can still be read', () => {
+  const dir = path.join(sandbox, 'showversion')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const vdir = path.join(dir, '.nebis', 'versions', 'demo')
+  fs.mkdirSync(vdir, { recursive: true })
+  // A body written before the frontmatter rule: refused by `--restore`.
+  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'legacy body with no frontmatter\n')
+
+  const refused = run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 3 })
+  // The refusal has to say what to do next, or the version is a dead end.
+  if (!/--show aaaaaaaaaaaa/.test(refused.stderr)) throw new Error(`no escape hatch offered: ${refused.stderr}`)
+
+  const shown = JSON.parse(run(['versions', 'demo', '--show', 'aaaaaaaaaaaa', '--json'], { cwd: dir }).stdout)
+  if (shown.restorable !== false) throw new Error('an unrestorable version reported as restorable')
+  if (!shown.text.includes('legacy body')) throw new Error('the body was not returned')
+  if (!shown.problems.some((p) => /no frontmatter block/.test(p))) throw new Error(`problems: ${JSON.stringify(shown.problems)}`)
+
+  const text = run(['versions', 'demo', '--show', 'aaaaaaaaaaaa'], { cwd: dir }).stdout
+  if (!/--restore would refuse this version/.test(text)) throw new Error(`text: ${text}`)
+  if (!/legacy body with no frontmatter/.test(text)) throw new Error('the text view hides the body')
+
+  // A restorable version prints plainly, with no warning.
+  fs.writeFileSync(path.join(vdir, 'bbbbbbbbbbbb.md'), '---\nname: demo\ndescription: ok\n---\nbody\n')
+  const clean = JSON.parse(run(['versions', 'demo', '--show', 'bbbbbbbbbbbb', '--json'], { cwd: dir }).stdout)
+  if (clean.restorable !== true) throw new Error(`clean restorable=${clean.restorable}`)
+  if (/--restore would refuse/.test(run(['versions', 'demo', '--show', 'bbbbbbbbbbbb'], { cwd: dir }).stdout)) {
+    throw new Error('a restorable version was warned about')
+  }
+
+  // `--show` is read-only: nothing was applied and no skill exists.
+  if (fs.existsSync(path.join(dir, '.nebis', 'skills', 'demo'))) throw new Error('--show wrote a skill')
+  // An unknown hash is a bad invocation.
+  run(['versions', 'demo', '--show', 'ffffffffffff'], { cwd: dir, expectExit: 2 })
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
