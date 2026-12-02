@@ -7597,6 +7597,74 @@ check('every rule name the kernel emits is named in the reference', () => {
   if (/budget-ratio-exceeded/.test(doc)) throw new Error('the doc names a rule the kernel does not emit')
 })
 
+check('SKILL.md and README describe the commands that exist', () => {
+  const root = path.join(REPO, 'packages')
+  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
+  const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
+  const commands = new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))
+  const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
+  const options = new Set([...optionsBlock.matchAll(/^\s{8}([a-zA-Z]+):\s*\{ type:/gm)].map((match) => match[1]))
+  options.add('help')
+  options.add('version')
+
+  // `--help` has a guard that derives both lists from the parser; the two files an
+  // agent and a human actually read did not. A command renamed out from under them
+  // would send the reader to a command that no longer exists.
+  //
+  // Scope: top-level commands and flags only. `nebis proposal list` is checked as
+  // `proposal`; a renamed subcommand argument (`list` → `listing`) is not, because
+  // the docs write subcommands as bare words and the parser takes them positionally.
+  for (const [label, file] of [
+    ['SKILL.md', path.join(root, 'skill', 'skills', 'nebis', 'SKILL.md')],
+    ['README.md', path.join(root, '..', 'README.md')],
+  ]) {
+    const text = fs.readFileSync(file, 'utf8')
+    const missingCommands = [...new Set([...text.matchAll(/\bnebis ([a-z][a-z-]*)/g)].map((m) => m[1]))]
+      // Prose that happens to follow the word: "nebis could", "nebis entries".
+      .filter((word) => word.length > 3)
+      .filter((word) => !commands.has(word))
+      .filter((word) => !['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into'].includes(word))
+    if (missingCommands.length > 0) {
+      throw new Error(`${label} names commands that do not exist: ${missingCommands.join(', ')}`)
+    }
+    const missingFlags = [...new Set([...text.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))]
+      .filter((flag) => !options.has(flag))
+      // `npm publish --dry-run` is not a nebis flag.
+      .filter((flag) => flag !== 'dry-run')
+    if (missingFlags.length > 0) throw new Error(`${label} names flags that do not exist: ${missingFlags.join(', ')}`)
+  }
+
+  // And the accept rules SKILL.md states have to match `classify`/`passesGate`:
+  // a memory `add` needs no replay, a skill change does.
+  const skill = fs.readFileSync(path.join(root, 'skill', 'skills', 'nebis', 'SKILL.md'), 'utf8')
+  if (/Only low-risk items with a kernel-written replay run/.test(skill)) {
+    throw new Error('SKILL.md still claims every low-risk item needs a replay run')
+  }
+  const dir = path.join(sandbox, 'skilldocclaims')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const memoryProposal = path.join(dir, 'm.json')
+  fs.writeFileSync(
+    memoryProposal,
+    JSON.stringify({
+      id: 'p-20261218-130',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Memory needs no replay.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  const memoryRisk = JSON.parse(run(['propose', '--file', memoryProposal, '--json'], { cwd: dir }).stdout).risk
+  if (memoryRisk !== 'low') throw new Error(`a memory add is ${memoryRisk}`)
+  run(['proposal', 'accept', 'p-20261218-130'], { cwd: dir })
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

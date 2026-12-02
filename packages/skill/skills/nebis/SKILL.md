@@ -113,11 +113,18 @@ files in the store until this command symlinks them into the tool skill
 directories; merged memory is rendered as the generated `nebis-memory` skill.
 Do not edit `nebis-memory` by hand; it is regenerated from `memory.jsonl`.
 
-Only low-risk items with a kernel-written replay run that clears 2σ can be
-accepted without `--force`. High-risk means: amending existing memory, changing
-an existing skill, retiring anything, any preset change, or a replay run whose
-verdict is not `improved`. A skill proposal with no `replay.runId` is blocked at
-accept, regardless of the numbers it contains.
+What can be accepted without `--force` depends on the kind of change:
+
+- **A memory `add`** is low risk on its own and needs no replay run — a memory
+  entry is additive and reversible (`proposal rollback` removes it). Every other
+  memory change (amend, retire) is high risk.
+- **A skill change** needs a kernel-written run that clears 2σ *and* a low-risk
+  classification. A skill proposal with no `replay.runId` is blocked at accept
+  regardless of the numbers it contains, and no `verdict` other than `improved`
+  clears the gate.
+
+High risk in every case: amending existing memory, changing an existing skill,
+retiring anything, any preset change.
 
 The kernel's semantic scan is a phrase denylist. It escalates obvious
 "ignore the gate" text, but a paraphrase passes; read the full body before
