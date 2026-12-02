@@ -59,6 +59,8 @@ function run(args, { input = null, expectExit = 0, cwd = work, env = process.env
   return { code, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
+const failures = []
+
 function check(name, fn) {
   try {
     fn()
@@ -66,7 +68,15 @@ function check(name, fn) {
     process.stdout.write(`  ok    ${name}\n`)
   } catch (err) {
     failed += 1
-    process.stdout.write(`  FAIL  ${name}\n        ${String(err.message).split('\n')[0]}\n`)
+    // The message alone is not enough to chase an intermittent failure later:
+    // keep the name and the first stack frame inside the harness.
+    const message = String(err.message).split('\n')[0]
+    const frame = String(err.stack ?? '')
+      .split('\n')
+      .find((line) => /at .*smoke\.mjs:\d+/.test(line))
+      ?.trim()
+    failures.push({ name, message, frame })
+    process.stdout.write(`  FAIL  ${name}\n        ${message}\n`)
   }
 }
 
@@ -6661,5 +6671,22 @@ check('every publishable package carries the metadata provenance needs', () => {
 })
 
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+if (failures.length > 0) {
+  // A repeat at the end, so a failure survives a log you only glance at, and a
+  // machine-readable copy for the next time one does not reproduce.
+  process.stdout.write('\nfailed:\n')
+  for (const failure of failures) {
+    process.stdout.write(`  - ${failure.name}\n      ${failure.message}\n`)
+    if (failure.frame) process.stdout.write(`      ${failure.frame}\n`)
+  }
+  try {
+    fs.writeFileSync(
+      path.join(REPO, 'smoke-failures.json'),
+      JSON.stringify({ at: new Date().toISOString(), platform: process.platform, failures }, null, 2) + '\n',
+    )
+  } catch {
+    /* a read-only checkout should not turn a test failure into a crash */
+  }
+}
 fs.rmSync(sandbox, { recursive: true, force: true })
 process.exit(failed > 0 ? 1 : 0)

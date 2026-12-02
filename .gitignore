@@ -35,3 +35,5 @@ graphify-out/
 *.nebis-*.bak
 .env
 .env.*
+# written by the smoke test when something fails
+smoke-failures.json
