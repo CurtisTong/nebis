@@ -658,6 +658,62 @@ skipping a config typo loses nothing but surprises. Treating a torn
 `memory.jsonl` as empty, or a torn counter as zero, would let the kernel report a
 state it cannot verify — which is why those two refuse instead.
 
+## Verifying on a real host
+
+Some of this kernel's behaviour cannot be proven from a test suite, because it
+depends on another program's runtime. Those are listed here with the exact steps,
+so the next person does not have to rediscover what was and was not checked.
+
+### Codex: the hook has to be trusted once
+
+Codex parses the hook we write but refuses to run an untrusted non-managed command,
+and trust is bound to the command's hash — so a `--command` change needs re-trusting.
+On a machine with Codex installed:
+
+```bash
+nebis adapters --apply --write --tool codex    # prints a reminder to open /hooks
+codex                                          # then: /hooks -> trust the SessionEnd entry
+codex exec 'say hello'                         # a real turn, so the hook can fire
+nebis status --json | grep reflectionDue       # a record arrived if the counter moved
+```
+
+Trust cannot be granted from a command line; it is a GUI action in Codex.
+
+### Windows: fixed, never executed
+
+The shell (`cmd.exe /d /s /c` instead of `/bin/sh`), directory links (`junction`
+instead of a symlink, which needs elevation), atomic writes (`rename` retried), hook
+command quoting (`CommandLineToArgvW`), redirect detection (`isLink` rather than
+`isSymbolicLink`) and path handling all have Windows branches. None of them have run
+on Windows — the development machine is macOS. On a Windows box:
+
+```bash
+npm test                                       # the smoke suite exercises all of the above
+nebis init && nebis adapters --apply --tool claude-code --write
+nebis export --write --tool agents             # a junction should appear, not an error
+```
+
+A junction that fails with `EPERM`, a hook command that a `cmd.exe` prompt cannot
+run, or a `rename` that loses the target are the three failures to look for; the
+first two are handled by code paths that have only ever been read, not run.
+
+### Cursor and DeepSeek Harness: no binary to check against
+
+Both adapters exist from documentation; neither has been exercised against a real
+install here. `adapters --apply --tool cursor` is a dry run and prints the config
+path it would edit, which is the fastest way to confirm the path is right on a machine
+that has the tool. Those two rows in the tier table stay marked `(schema documented,
+not run here)` until someone runs them; changing that label without running them is
+the one thing to avoid.
+
+### npm: a scope and one secret
+
+The release workflow publishes on a `v*` tag with provenance (OIDC), and packs a dry
+run from `workflow_dispatch`. Publishing needs two things outside the repo: ownership
+of the `@nebis` scope on npm, and `NPM_TOKEN` as a repository secret. Checked against
+the registry while writing this: `@nebis/cli`, `@nebis/dsh` and `@nebis/opencode`
+return `404`, which means unclaimed rather than reserved.
+
 ## Releasing
 
 Five packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,

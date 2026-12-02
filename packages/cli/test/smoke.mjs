@@ -8735,6 +8735,65 @@ check('the trust table states the bounds the code enforces', () => {
   if (!/Collapsing is not escaping/.test(section)) throw new Error('the limit of the treatment is not stated')
 })
 
+check('the verification section matches what the adapters claim', () => {
+  // The README says which behaviour has run on a real host and which has not. That
+  // claim lives in two places — the prose and each adapter's `verified`/`documented`
+  // flags — and a section that says "verified" while the adapter says otherwise is
+  // worse than no section, because it is the one a reader relies on before trusting
+  // a hook.
+  const root = path.join(REPO, 'packages')
+  const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')
+  const start = readme.indexOf('## Verifying on a real host')
+  if (start < 0) throw new Error('the verification section is gone')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
+
+  // The adapters the section calls unrun must still be flagged unverified by code.
+  const rows = JSON.parse(run(['adapters', '--json']).stdout)
+  const byId = Object.fromEntries(rows.map((row) => [row.id, row]))
+  for (const id of ['cursor']) {
+    if (!byId[id]) throw new Error(`${id} is not listed`)
+  }
+  // `cursor` is documented-but-not-run here, and the section has to say so.
+  if (!/Cursor and DeepSeek Harness: no binary to check against/.test(section)) {
+    throw new Error('the unrun adapters are not named in the verification section')
+  }
+  if (!/schema documented,\n?\s*not run here|schema documented, not run here/.test(section)) {
+    throw new Error('the section does not use the same label as the tier table')
+  }
+  // Codex: trust is a GUI action and the plan says so.
+  const codex = JSON.parse(
+    run(['adapters', '--apply', '--tool', 'codex', '--command', 'nebis hook --tool codex', '--json']).stdout,
+  ).plans[0]
+  if (codex.needsTrust !== true) throw new Error('codex no longer reports needsTrust')
+  const codexText = run(['adapters', '--apply', '--tool', 'codex', '--command', 'nebis hook --tool codex']).stdout
+  if (!/run \/hooks in Codex to trust it/.test(codexText)) throw new Error('the /hooks reminder is gone')
+  // The section has to say trust is a manual, GUI-bound action — that is the whole
+  // reason the step is listed — and must not read as if the command did it.
+  if (!/Trust cannot be granted from a command line/.test(section)) {
+    throw new Error('the section does not say trust is a manual step')
+  }
+  if (/trusted automatically|trusts the hook for you/i.test(section)) {
+    throw new Error('the section claims the trust step is automatic')
+  }
+  if (!/\/hooks/.test(section)) throw new Error('the section does not mention the trust step')
+
+  // The Windows paragraph has to name each thing that has a Windows branch, in the
+  // clause that says what it replaces — a bare keyword anywhere in the section would
+  // pass even after the sentence was rewritten to say something else.
+  const windowsClauses = [
+    ['directory links', 'junction'],
+    ['The shell', 'cmd.exe /d /s /c'],
+    ['hook\ncommand quoting', 'CommandLineToArgvW'],
+    ['redirect detection', 'isLink'],
+  ]
+  for (const [clause, detail] of windowsClauses) {
+    if (!section.includes(clause)) throw new Error(`the Windows paragraph does not mention ${clause}`)
+    if (!new RegExp(`${clause}[\\s\\S]{0,160}${detail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(section)) {
+      throw new Error(`the "${clause}" clause does not name ${detail}`)
+    }
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
