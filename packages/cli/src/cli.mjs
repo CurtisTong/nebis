@@ -334,6 +334,7 @@ function skillFileIssues(cwd) {
  * in one view drifts from the other.
  */
 const PROBLEM_GROUPS = [
+  ['kernelNotOnPath', 'kernel not on PATH'],
   ['pluginNotInstalled', 'plugin not installed'],
   ['configuredNeverTriggered', 'adapter with no records in the window'],
   ['unusableSkills', 'unusable skill'],
@@ -1286,6 +1287,10 @@ function cmdDoctor(flags, cwd) {
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
 
   const defects = {
+    // Not on PATH means every wired hook fails silently: the loop records
+    // nothing, ever. That is a bigger problem than a missing plugin, and it used
+    // to be a line under the header while the verdict counted only plugins.
+    kernelNotOnPath: kernelOnPath ? [] : [{ path: null, warning: 'nebis is not on PATH — hooks will fail silently' }],
     pluginNotInstalled: pluginMissing.map((r) => r.id),
     configuredNeverTriggered: neverTriggered.map((r) => r.id),
     pendingInOtherScopes: pendingElsewhere,
@@ -1339,6 +1344,13 @@ function cmdDoctor(flags, cwd) {
       ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s), open ${batchAge(batch)?.label ?? '?'}, attempt ${batch.attempts ?? 0}); run \`nebis reflect\``
       : 'reflection: none due',
     '',
+    ...(kernelOnPath
+      ? []
+      : [
+          'WARNING — the nebis binary is not on PATH, so every wired hook fails silently:',
+          '  install it globally (`npm i -g @nebis/cli`) or re-wire with --command "<absolute path>"',
+          '',
+        ]),
     ...(pluginMissing.length > 0
       ? [
           'missing adapter packages:',

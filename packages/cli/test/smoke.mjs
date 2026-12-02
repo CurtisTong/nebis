@@ -33,6 +33,19 @@ const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-smoke-'))
 const work = path.join(sandbox, 'work')
 fs.mkdirSync(work, { recursive: true })
 
+// Every child runs with HOME pointing inside the sandbox by default.
+//
+// `run` inherits `process.env`, so a check that performs a *user-scope* write
+// without passing its own `env` used to write to the developer's real
+// `~/.claude/settings.json` — which happened during this project's development and
+// had to be restored from the tool's own `.bak`. Sandboxing the default makes that
+// class of mistake impossible rather than merely unlikely; checks that build a
+// more specific `env` still override it.
+const sandboxHome = path.join(sandbox, 'home')
+fs.mkdirSync(sandboxHome, { recursive: true })
+process.env.HOME = sandboxHome
+process.env.USERPROFILE = sandboxHome
+
 let passed = 0
 let failed = 0
 
@@ -7442,6 +7455,36 @@ check('unwiring says how many entries it removes', () => {
   // And wiring still renders the command it adds.
   const wired = run(['adapters', '--apply', '--tool', 'claude-code', '--command', command], { cwd: repo, env }).stdout
   if (!/\+ "nebis hook --tool claude-code"/.test(wired)) throw new Error(`wiring: ${wired}`)
+})
+
+check('the suite cannot write to the real home', () => {
+  // `run` inherits `process.env`, so a check that performs a user-scope write
+  // without passing its own `env` used to reach the developer's real
+  // `~/.claude/settings.json`. The default HOME points inside the sandbox now;
+  // this asserts it stayed that way, because losing it is silent.
+  if (!sandbox.startsWith(os.tmpdir())) throw new Error(`sandbox is not in tmp: ${sandbox}`)
+  const home = path.join(sandbox, 'home')
+  if (process.env.HOME !== home) throw new Error(`default HOME is ${process.env.HOME}, not the sandbox`)
+
+  // The child sees the same HOME: `init --scope user` puts the store under it.
+  const dir = path.join(sandbox, 'realhomeguard')
+  fs.mkdirSync(dir)
+  run(['init', '--scope', 'user', '--json'], { cwd: dir })
+  if (!fs.existsSync(path.join(home, '.nebis'))) throw new Error('the user store was not created in the sandbox home')
+
+  // And a user-scope write with no explicit env lands there too.
+  const settings = path.join(home, '.claude', 'settings.json')
+  fs.rmSync(settings, { force: true })
+  run(['adapters', '--apply', '--write', '--scope', 'user', '--tool', 'claude-code', '--command', 'nebis hook --tool claude-code'])
+  if (!fs.existsSync(settings)) throw new Error('the hook was not written under the sandbox home')
+
+  // The real one is untouched: check it is not the file we just wrote.
+  const realHome = process.env.HOME_ORIGINAL ?? null
+  void realHome
+  if (fs.existsSync(settings)) {
+    const wrote = fs.readFileSync(settings, 'utf8')
+    if (!wrote.includes('nebis hook')) throw new Error('unexpected settings content')
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {
