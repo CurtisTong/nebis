@@ -5156,6 +5156,39 @@ check('gc leaves files it did not write in its history directories', () => {
   if (!planned.includes('b-mx5gobtf.json')) throw new Error('real batch history stopped ageing out')
 })
 
+check('the replay list admits the files it could not read', () => {
+  const dir = path.join(sandbox, 'replaycount')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
+  const runs = path.join(dir, '.nebis', 'replay', 'runs')
+  fs.writeFileSync(
+    path.join(tasks, 'rt-ok.json'),
+    JSON.stringify({
+      id: 'rt-ok',
+      target: 't',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  fs.writeFileSync(path.join(tasks, 'rt-bad.json'), '{broken\n')
+
+  // `replay tasks (1)` with a torn file beside it makes the directory look
+  // shorter than it is — the same rule as `proposal list` buckets.
+  let text = run(['replay'], { cwd: dir }).stdout
+  if (!/replay tasks \(1, 1 unreadable\)/.test(text)) throw new Error(`tasks: ${text.split('\n')[0]}`)
+  if (!/replay runs \(0\)/.test(text)) throw new Error('a clean section got an annotation')
+
+  fs.rmSync(path.join(tasks, 'rt-bad.json'))
+  fs.writeFileSync(path.join(runs, 'r-mx5gobtf.json'), '{broken\n')
+  // The unreadable file is attributed to the section it belongs to.
+  text = run(['replay'], { cwd: dir }).stdout
+  if (!/replay tasks \(1\)/.test(text)) throw new Error('tasks gained a phantom unreadable')
+  if (!/replay runs \(0, 1 unreadable\)/.test(text)) throw new Error(`runs: ${text}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

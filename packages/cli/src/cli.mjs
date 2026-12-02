@@ -1281,7 +1281,7 @@ function cmdProposal(flags, args, cwd) {
     // `rejected (0)` while a file sits in rejected/ reads as an empty bucket. The
     // unreadable files are named at the bottom, but the count has to admit them
     // where it is read.
-    const countHeading = (bucket, count, label = bucket) => {
+    const heading = (bucket, count, label = bucket) => {
       const hidden = broken.filter((err) => err.bucket === bucket).length
       return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
     }
@@ -1303,7 +1303,7 @@ function cmdProposal(flags, args, cwd) {
       },
       flags.json,
       [
-        countHeading('pending', pending.length),
+        heading('pending', pending.length),
         ...pending.map((p) => {
           // `high` alone sends the reviewer into every file to find out whether
           // this is routine (`replay-missing`) or serious (evidence citing a
@@ -1312,13 +1312,13 @@ function cmdProposal(flags, args, cwd) {
           return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}${why}`
         }),
         '',
-        countHeading('merged', merged.length),
+        heading('merged', merged.length),
         ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         '',
-        countHeading('rejected', rejected.length),
+        heading('rejected', rejected.length),
         ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
         '',
-        countHeading('rolled_back', rolledBack.length, 'rolled back'),
+        heading('rolled_back', rolledBack.length, 'rolled back'),
         ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         ...(elsewhere.length > 0
           ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
@@ -2632,6 +2632,18 @@ function cmdReflect(flags, cwd) {
   }
 }
 
+/**
+ * A list heading that admits what could not be read.
+ *
+ * `rejected (0)` with an unreadable file in `rejected/` reads as an empty
+ * directory; `replay tasks (1)` with a torn task file reads as one task. The
+ * files are named below, but the count is what a reader trusts.
+ */
+function countHeading(label, count, broken, kind) {
+  const hidden = (broken ?? []).filter((err) => !kind || String(err.file ?? '').includes(kind)).length
+  return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
+}
+
 function cmdReplay(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const action = args[0] ?? 'list'
@@ -2645,10 +2657,12 @@ function cmdReplay(flags, args, cwd) {
       { tasks, runs, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
       flags.json,
       [
-        `replay tasks (${tasks.length})`,
+        // Same rule as `proposal list`: a count that silently excludes the files
+        // it could not read makes the list look shorter than the directory is.
+        countHeading(`replay tasks`, tasks.length, broken, 'tasks'),
         ...tasks.map((task) => `  ${task.id}  target=${task.target}  runs=${task.runs ?? 3}`),
         '',
-        `replay runs (${runs.length})`,
+        countHeading(`replay runs`, runs.length, broken, 'runs'),
         ...runs.map(
           (run) =>
             `  ${run.id}  ${run.task}  ${run.verdict}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
