@@ -52,6 +52,23 @@ function linkTarget(dest, link) {
   return path.resolve(realOrSelf(path.dirname(dest)), link)
 }
 
+/**
+ * Is this path a redirect we could have created?
+ *
+ * `isSymbolicLink()` is not enough on Windows: a directory junction is a
+ * reparse point, and whether `lstat` reports it as a symlink has varied. If it
+ * reports a plain directory, `planOne` calls its own link a `conflict` and
+ * `--uninstall` refuses to remove it — leaving exactly the link nebis created.
+ * A directory whose real path differs from its lexical one is a redirect
+ * whatever the runtime calls it.
+ */
+function isLink(dest, stat) {
+  if (!stat) return false
+  if (stat.isSymbolicLink()) return true
+  if (!stat.isDirectory()) return false
+  return realOrSelf(dest) !== path.resolve(dest)
+}
+
 const isDir = (p) => {
   try {
     return fs.statSync(p).isDirectory()
@@ -159,7 +176,7 @@ function planOne({ target, root, skill, source, dest, uninstall }) {
 
   if (uninstall) {
     if (!current) return { ...entry, action: 'missing', reason: 'not linked' }
-    if (!current.isSymbolicLink()) return { ...entry, action: 'skip', reason: 'existing path is not a nebis symlink' }
+    if (!isLink(dest, current)) return { ...entry, action: 'skip', reason: 'existing path is not a nebis symlink' }
     const link = fs.readlinkSync(dest)
     if (sameTarget(linkTarget(dest, link), path.resolve(source))) {
       return { ...entry, action: 'remove' }
@@ -168,7 +185,7 @@ function planOne({ target, root, skill, source, dest, uninstall }) {
   }
 
   if (!current) return { ...entry, action: 'create' }
-  if (!current.isSymbolicLink()) {
+  if (!isLink(dest, current)) {
     return { ...entry, action: 'conflict', reason: 'existing path is not a nebis symlink' }
   }
   const link = fs.readlinkSync(dest)
@@ -268,7 +285,7 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
         const current = lstat(dest)
         // A link that already exists still hands the agent a skill it cannot
         // use, so this is a repair, not just a refusal.
-        if (current?.isSymbolicLink() && sameTarget(linkTarget(dest, fs.readlinkSync(dest)), source)) {
+        if (isLink(dest, current) && sameTarget(linkTarget(dest, fs.readlinkSync(dest)), source)) {
           plans.push({
             id: target.id,
             label: target.label,

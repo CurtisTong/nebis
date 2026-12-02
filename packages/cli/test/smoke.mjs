@@ -4833,6 +4833,51 @@ check('a hook command survives a path the shell would expand', () => {
   if (removed.plans[0].action !== 'update') throw new Error(`uninstall=${removed.plans[0].action}`)
 })
 
+check('a redirect is recognised even when lstat calls it a directory', () => {
+  const dir = path.join(sandbox, 'redirectid')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+
+  // `isSymbolicLink()` is not enough on Windows: whether a directory junction is
+  // reported as a symlink has varied, and if it is reported as a directory then
+  // nebis calls its own link a conflict and refuses to remove it.
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.mjs'), 'utf8')
+  if (!/function isLink\(/.test(source)) throw new Error('no redirect-aware check')
+  if (!/realOrSelf\(dest\) !== path\.resolve\(dest\)/.test(source)) {
+    throw new Error('the redirect check does not compare real and lexical paths')
+  }
+
+  // Behaviour: our own link is unchanged then removed; someone else's directory
+  // is left alone.
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+  const link = path.join(dir, '.agents', 'skills', 'demo')
+  if (!fs.existsSync(link)) throw new Error('no link created')
+  const second = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (second.plans[0].action !== 'unchanged') throw new Error(`second run=${second.plans[0].action}`)
+  const removed = JSON.parse(
+    run(['export', '--write', '--uninstall', '--tool', 'agents', '--json'], { cwd: dir }).stdout,
+  )
+  if (removed.plans[0].action !== 'remove') throw new Error(`uninstall=${removed.plans[0].action}`)
+
+  fs.mkdirSync(link, { recursive: true })
+  fs.writeFileSync(path.join(link, 'mine.txt'), 'not ours')
+  // A refused path is exit 5; the plan still prints.
+  const conflict = JSON.parse(
+    run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, expectExit: 5 }).stdout,
+  )
+  if (conflict.plans[0].action !== 'conflict') throw new Error(`a real directory was not respected: ${conflict.plans[0].action}`)
+  // `skip` is not a refusal (nothing was asked for that could not be done), so
+  // only `conflict`/`error` raise the exit code.
+  const skipped = JSON.parse(
+    run(['export', '--write', '--uninstall', '--tool', 'agents', '--json'], { cwd: dir }).stdout,
+  )
+  if (skipped.plans[0].action !== 'skip') throw new Error(`uninstall touched a foreign directory: ${skipped.plans[0].action}`)
+  if (!fs.existsSync(path.join(link, 'mine.txt'))) throw new Error('a foreign file was removed')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
