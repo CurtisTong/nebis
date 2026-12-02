@@ -1269,6 +1269,13 @@ function cmdProposal(flags, args, cwd) {
     const rejected = read('rejected')
     const rolledBack = read('rolled_back')
     const elsewhere = pendingInOtherScopes(scope, cwd)
+    // `rejected (0)` while a file sits in rejected/ reads as an empty bucket. The
+    // unreadable files are named at the bottom, but the count has to admit them
+    // where it is read.
+    const countHeading = (bucket, count, label = bucket) => {
+      const hidden = broken.filter((err) => err.bucket === bucket).length
+      return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
+    }
     out(
       {
         pending,
@@ -1276,11 +1283,18 @@ function cmdProposal(flags, args, cwd) {
         rejected,
         rolledBack,
         elsewhere,
-        unreadable: broken.map((err) => ({ file: err.file, message: err.message })),
+        // `bucket` makes the count attributable: "rejected (0)" while a file sits
+        // in rejected/ is only understandable next to the bucket it could not be
+        // read from.
+        unreadable: broken.map((err) => ({
+          file: err.file,
+          bucket: err.bucket ?? null,
+          message: err.message,
+        })),
       },
       flags.json,
       [
-        `pending (${pending.length})`,
+        countHeading('pending', pending.length),
         ...pending.map((p) => {
           // `high` alone sends the reviewer into every file to find out whether
           // this is routine (`replay-missing`) or serious (evidence citing a
@@ -1289,13 +1303,13 @@ function cmdProposal(flags, args, cwd) {
           return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${p.claim ?? ''}${why}`
         }),
         '',
-        `merged (${merged.length})`,
+        countHeading('merged', merged.length),
         ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         '',
-        `rejected (${rejected.length})`,
+        countHeading('rejected', rejected.length),
         ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
         '',
-        `rolled back (${rolledBack.length})`,
+        countHeading('rolled_back', rolledBack.length, 'rolled back'),
         ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         ...(elsewhere.length > 0
           ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]

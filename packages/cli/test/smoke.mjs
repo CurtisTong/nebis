@@ -4987,6 +4987,41 @@ check('a value flag given twice is refused, not silently overridden', () => {
   run(['proposal', 'list', '--scope', 'project', '--json'])
 })
 
+check('a bucket count admits the files it could not read', () => {
+  const dir = path.join(sandbox, 'bucketcount')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const pending = path.join(dir, '.nebis', 'proposals', 'pending')
+  const rejected = path.join(dir, '.nebis', 'proposals', 'rejected')
+  fs.mkdirSync(rejected, { recursive: true })
+  fs.writeFileSync(
+    path.join(pending, 'p-20261202-510.json'),
+    JSON.stringify({
+      id: 'p-20261202-510',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'Readable.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  fs.writeFileSync(path.join(rejected, 'p-20261202-511.json'), '{broken\n')
+
+  // "rejected (0)" while a file sits in rejected/ reads as an empty bucket.
+  const text = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!/rejected \(0, 1 unreadable\)/.test(text)) {
+    throw new Error(`the bucket count hides the unreadable file: ${text.split('\n').filter((l) => l.includes('(')).join(' | ')}`)
+  }
+  if (!/pending \(1\)/.test(text)) throw new Error('a clean bucket got an annotation')
+
+  // And the JSON says which bucket each unreadable file belongs to.
+  const json = JSON.parse(run(['proposal', 'list', '--json'], { cwd: dir }).stdout)
+  if (json.unreadable?.[0]?.bucket !== 'rejected') {
+    throw new Error(`bucket=${json.unreadable?.[0]?.bucket}`)
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
