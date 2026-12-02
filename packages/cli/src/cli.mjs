@@ -43,6 +43,7 @@ import {
   listProposals,
   listSkills,
   moveProposal,
+  orphanSkillDirs,
   findSkillWrite,
   memoryHash,
   readBatch,
@@ -154,7 +155,9 @@ function die(message, code = 1) {
  * more useful than a trace, so these codes get their own wording and no hint.
  */
 const FS_ADVICE = {
-  EACCES: 'permission denied — the store (or a tool directory) is not writable',
+  // Covers both directions: `skills` lists a directory, `export` writes one, and
+  // telling a list command the store is "not writable" names the wrong problem.
+  EACCES: 'permission denied on the store (or a tool directory) — check its mode',
   EPERM: 'operation not permitted',
   EROFS: 'the filesystem is read-only',
   ENOSPC: 'no space left on device',
@@ -212,6 +215,11 @@ const MAX_SKILL_BYTES = 256 * 1024
 function skillFileIssues(cwd) {
   const issues = []
   for (const scope of ['project', 'user', 'builtin']) {
+    // A directory with no SKILL.md is not a skill, but leaving it unreported
+    // means a hand-created one (or an interrupted write) is invisible.
+    for (const name of orphanSkillDirs(scope, { cwd })) {
+      issues.push({ scope, name, bytes: 0, problem: 'no-skill-md', detail: 'no SKILL.md in this directory' })
+    }
     for (const name of listSkills(scope, { cwd })) {
       const file = path.join(skillDir(scope, name, { cwd }), 'SKILL.md')
       let bytes

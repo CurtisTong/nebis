@@ -353,6 +353,32 @@ export function listSkills(scope, opts = {}) {
 }
 
 /**
+ * Directories under `skills/` that hold no `SKILL.md`.
+ *
+ * `listSkills` filters them out, which is right — they are not skills — but a
+ * hand-created directory or an interrupted write then leaves no trace anywhere:
+ * `skills` is short by one and `doctor` says nothing.
+ */
+export function orphanSkillDirs(scope, opts = {}) {
+  const dir = layout(scope, opts).skills
+  if (!exists(dir)) return []
+  const found = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    let isDir = entry.isDirectory()
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        isDir = fs.statSync(path.join(dir, entry.name)).isDirectory()
+      } catch {
+        isDir = false
+      }
+    }
+    if (!isDir) continue
+    if (!exists(path.join(dir, entry.name, 'SKILL.md'))) found.push(entry.name)
+  }
+  return found.sort()
+}
+
+/**
  * Every write is hash-fenced and leaves a version behind, so a bad proposal
  * is always one command away from being undone.
  */

@@ -1508,7 +1508,7 @@ check('an unexpected failure prints one line, not a stack trace', () => {
     const out = run(['init'], { cwd: dir, expectExit: 1 })
     if (/\n\s+at /.test(out.stderr)) throw new Error(`a stack trace reached the user: ${out.stderr}`)
     // A filesystem failure the operator can act on: what is wrong, and where.
-    if (!/not writable/.test(out.stderr)) throw new Error(`the cause is not explained: ${out.stderr}`)
+    if (!/permission denied/.test(out.stderr)) throw new Error(`the cause is not explained: ${out.stderr}`)
     if (!out.stderr.includes(path.join(dir, '.nebis'))) throw new Error(`the path is missing: ${out.stderr}`)
     // A stack trace would not help, so it is not offered.
     if (/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error(`a trace was offered for a permission error: ${out.stderr}`)
@@ -3701,7 +3701,7 @@ check('a read-only store is one actionable line, whichever command hit it', () =
   fs.chmodSync(path.join(home, '.nebis'), 0o555)
   try {
     const out = run(['promote', '--projects', `${repo},${other}`, '--write'], { cwd: repo, env, expectExit: 1 })
-    if (!/not writable/.test(out.stderr)) throw new Error(`not explained: ${out.stderr}`)
+    if (!/permission denied/.test(out.stderr)) throw new Error(`not explained: ${out.stderr}`)
     if (!out.stderr.includes(path.join(home, '.nebis'))) throw new Error(`no path: ${out.stderr}`)
     if (/NEBIS_DEBUG=1/.test(out.stderr)) throw new Error('a trace was offered for a permission error')
     if (/\n\s+at /.test(out.stderr)) throw new Error('a stack trace reached the user')
@@ -3713,7 +3713,7 @@ check('a read-only store is one actionable line, whichever command hit it', () =
       input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
       expectExit: 1,
     })
-    if (!/not writable/.test(rec.stderr)) throw new Error(`record said: ${rec.stderr}`)
+    if (!/permission denied/.test(rec.stderr)) throw new Error(`record said: ${rec.stderr}`)
   } finally {
     fs.chmodSync(path.join(home, '.nebis'), 0o755)
   }
@@ -5019,6 +5019,56 @@ check('a bucket count admits the files it could not read', () => {
   const json = JSON.parse(run(['proposal', 'list', '--json'], { cwd: dir }).stdout)
   if (json.unreadable?.[0]?.bucket !== 'rejected') {
     throw new Error(`bucket=${json.unreadable?.[0]?.bucket}`)
+  }
+})
+
+check('a skill directory with no SKILL.md is reported, not silently dropped', () => {
+  const dir = path.join(sandbox, 'orphanskill')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const good = path.join(dir, '.nebis', 'skills', 'good')
+  fs.mkdirSync(good, { recursive: true })
+  fs.writeFileSync(path.join(good, 'SKILL.md'), '---\nname: good\ndescription: d\n---\nb\n')
+  // A hand-created directory, or an interrupted write, with no SKILL.md.
+  fs.mkdirSync(path.join(dir, '.nebis', 'skills', 'empty'), { recursive: true })
+
+  // `listSkills` filters it out, which is right — it is not a skill — but it
+  // used to leave no trace anywhere.
+  const skills = JSON.parse(run(['skills', '--json'], { cwd: dir }).stdout)
+  const project = skills.find((row) => row.scope === 'project')
+  if (project.skills.includes('empty')) throw new Error('a directory without SKILL.md was listed as a skill')
+
+  const json = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const orphan = (json.defects.unusableSkills ?? []).find((entry) => entry.name === 'empty')
+  if (!orphan) throw new Error(`not reported: ${JSON.stringify(json.defects.unusableSkills)}`)
+  if (orphan.problem !== 'no-skill-md') throw new Error(`problem=${orphan.problem}`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/project\/empty\s+no SKILL\.md/.test(text)) throw new Error(`not in the text view: ${text}`)
+
+  // A directory that does have one is not flagged.
+  if ((json.defects.unusableSkills ?? []).some((entry) => entry.name === 'good')) {
+    throw new Error('a usable skill was flagged')
+  }
+})
+
+check('a read-only store names the problem without assuming the direction', () => {
+  const dir = path.join(sandbox, 'readadvice')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skill = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skill, { recursive: true })
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  if (process.getuid?.() === 0) return
+  fs.chmodSync(path.join(dir, '.nebis', 'skills'), 0o000)
+  try {
+    // A *listing* command fails on a read, so "the store is not writable" named
+    // the wrong problem.
+    const out = run(['skills'], { cwd: dir, expectExit: 1 })
+    if (!/permission denied/.test(out.stderr)) throw new Error(out.stderr)
+    if (/not writable/.test(out.stderr)) throw new Error(`the advice assumes a write: ${out.stderr}`)
+    if (!out.stderr.includes(path.join(dir, '.nebis', 'skills'))) throw new Error('no path named')
+  } finally {
+    fs.chmodSync(path.join(dir, '.nebis', 'skills'), 0o755)
   }
 })
 
