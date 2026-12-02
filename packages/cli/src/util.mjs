@@ -80,18 +80,40 @@ export function writeTextAtomic(p, text) {
   try {
     fs.renameSync(tmp, p)
   } catch (err) {
-    if (err.code === 'EEXIST' || err.code === 'EPERM') {
-      try {
-        fs.unlinkSync(p)
-      } catch {
-        /* already gone */
-      }
-      fs.renameSync(tmp, p)
-    } else {
+    if (err.code !== 'EEXIST' && err.code !== 'EPERM') {
+      cleanup(tmp)
       throw err
+    }
+    // Windows refuses to replace a file another process has open (antivirus,
+    // an editor), and used to be handled by deleting the destination first —
+    // which loses the old copy if the rename then fails. Retry instead: the
+    // reader closes, the rename goes through, and the previous file is never
+    // removed before the new one is in place.
+    let last = err
+    for (let attempt = 0; attempt < 5 && last; attempt += 1) {
+      sleepMs(20)
+      try {
+        fs.renameSync(tmp, p)
+        last = null
+      } catch (retryErr) {
+        last = retryErr
+      }
+    }
+    if (last) {
+      cleanup(tmp)
+      throw last
     }
   }
   return p
+}
+
+/** Remove a temp file, ignoring a failure: the caller is already throwing. */
+function cleanup(file) {
+  try {
+    fs.unlinkSync(file)
+  } catch {
+    /* nothing useful to do while unwinding */
+  }
 }
 
 /* ------------------------------------------------------------------ locks */

@@ -4693,6 +4693,39 @@ check('replay runs its command through a shell that exists on this platform', ()
   if (!/process\.platform === 'win32'/.test(source)) throw new Error('no Windows branch for the shell')
 })
 
+check('an atomic write leaves no temp file behind', () => {
+  const dir = path.join(sandbox, 'atomicwrite')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // Writes go through tmp+rename all over the store: counter, batch, memory.
+  for (let i = 0; i < 5; i += 1) {
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session: `atomic${i}`,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+      }),
+    })
+  }
+  run(['reflect', '--done'], { cwd: dir })
+
+  const leftovers = []
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (/\.tmp-/.test(entry.name)) leftovers.push(full)
+    }
+  }
+  walk(path.join(dir, '.nebis'))
+  // A failed rename must not leave its half-written copy where gc and the
+  // readers will trip over it.
+  if (leftovers.length > 0) throw new Error(`temp files left behind: ${leftovers.join(', ')}`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
