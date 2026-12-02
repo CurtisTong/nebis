@@ -2777,6 +2777,15 @@ function cmdAudit(flags, cwd) {
     // had read since it landed was reported as in use — the audit hiding
     // exactly the stale item it exists to find.
     const appliedMs = Number.isFinite(applied) ? applied : null
+    // A merged skill body can be replaced out of band. After that the name is the
+    // same but the artifact is not, so a later read says nothing about this merge
+    // — and neither does its absence, because there is nothing left to roll back.
+    // `superseded` is that state; `used`/`stale` are claims about a live body.
+    const superseded = (() => {
+      if (proposal.scope !== 'skill' || typeof proposal.afterHash !== 'string') return false
+      const live = readSkill(scope, proposal.target, { cwd })
+      return live !== null && live.hash.slice(0, 12) !== proposal.afterHash
+    })()
     const used = usage.some((record) => {
       const matches =
         (record.kind === 'proposal' && record.name === proposal.id) ||
@@ -2793,7 +2802,9 @@ function cmdAudit(flags, cwd) {
       target: proposal.target,
       appliedAt: proposal.appliedAt ?? null,
       ageDays,
-      used,
+      // `null` when the merged body is gone: a read of the replacement says
+      // nothing about this merge, so neither `true` nor `false` is honest.
+      used: superseded ? null : used,
       // Their absence past the retention horizon says nothing.
       usageTruncated: !used && olderThanUsageHorizon(proposal.appliedAt),
       // A forced merge is the one a reviewer should revisit: it went in
@@ -2806,7 +2817,12 @@ function cmdAudit(flags, cwd) {
       // With an unreadable usage log, "not used" is unproven: never call an
       // item stale on missing evidence.
       usageUnknown: usageProblems.length > 0,
+      // The merged body is gone: the row is history, not a candidate for
+      // retirement, and its `used` flag cannot be trusted either way.
+      superseded,
       stale:
+        // Explicit rather than relying on `!null`: a superseded row is history.
+        !superseded &&
         usageProblems.length === 0 &&
         !(!used && olderThanUsageHorizon(proposal.appliedAt)) &&
         ageDays !== null &&
@@ -2896,7 +2912,7 @@ function cmdAudit(flags, cwd) {
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${(row.overrode ?? []).join('+') || 'unspecified'})` : ''}${row.superseded ? '  SUPERSEDED(the merged body was replaced; use=unknown)' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${row.rollbackError}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),

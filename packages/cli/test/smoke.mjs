@@ -6986,6 +6986,83 @@ check('a replay run is evidence about a body, not about a name', () => {
   }
 })
 
+check('audit does not claim a replaced body was read', () => {
+  const dir = path.join(sandbox, 'auditsuperseded')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261210-210',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'Merged change.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261210-210', '--force'], { cwd: dir })
+
+  // The merged body is replaced out of band, then the *name* is read. The read is
+  // of a different artifact, so "the merged change was used" is not a fact.
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: hand\n---\nother\n')
+  run(['usage', 'skill', 'demo'], { cwd: dir })
+
+  const row = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout).rows.find(
+    (entry) => entry.id === 'p-20261210-210',
+  )
+  if (row.superseded !== true) throw new Error('the replaced body was not reported')
+  if (row.used !== null) throw new Error(`used=${row.used} for a body that no longer exists`)
+  if (row.stale !== false) throw new Error('a superseded row must not be retired as stale')
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!/SUPERSEDED/.test(text)) throw new Error(`text: ${text}`)
+  if (!/used=unknown/.test(text)) throw new Error('the text view claims a use it cannot see')
+
+  // A merge whose body is still live keeps reporting `used` as a boolean.
+  const live = path.join(sandbox, 'auditsuperseded-live')
+  fs.mkdirSync(live)
+  run(['init', '--json'], { cwd: live })
+  const liveSkill = path.join(live, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(liveSkill, { recursive: true })
+  fs.writeFileSync(path.join(liveSkill, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['record', '--json'], {
+    cwd: live,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const liveFile = path.join(live, 'p.json')
+  fs.writeFileSync(
+    liveFile,
+    JSON.stringify({
+      id: 'p-20261210-211',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'Still live.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', liveFile], { cwd: live })
+  run(['proposal', 'accept', 'p-20261210-211', '--force'], { cwd: live })
+  const liveRow = JSON.parse(run(['audit', '--json'], { cwd: live }).stdout).rows.find(
+    (entry) => entry.id === 'p-20261210-211',
+  )
+  if (liveRow.superseded !== false) throw new Error('a live merge was called superseded')
+  if (typeof liveRow.used !== 'boolean') throw new Error(`used=${liveRow.used} for a live merge`)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
