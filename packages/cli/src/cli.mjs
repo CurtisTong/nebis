@@ -1596,9 +1596,12 @@ function cmdProposal(flags, args, cwd) {
     if (!result.ok) {
       // Rolling back something already rolled back is settled, not a rule
       // refusal: "no merged proposal" hid the fact that the proposal is one
-      // directory away, in `rolled_back/`.
+      // directory away, in `rolled_back/`. `merged` does NOT count — that is the
+      // normal state before a rollback, so treating it as settled reported a
+      // failed rollback as "nothing to do" and hid the real reason (a missing
+      // stored version).
       const done = settledCopy(scope, id, cwd)
-      if (done) die(`${id} is already ${done.bucket}; nothing to roll back`, 4)
+      if (done && done.bucket !== 'merged') die(`${id} is already ${done.bucket}; nothing to roll back`, 4)
       die(result.error, 3)
     }
     out(

@@ -5305,6 +5305,54 @@ check('a pruned usage log does not turn a read item into a stale one', () => {
   if (status !== 'merged') throw new Error(`retired on pruned evidence: ${status}`)
 })
 
+check('a failed rollback is not reported as "nothing to roll back"', () => {
+  const dir = path.join(sandbox, 'rollbackreason')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261202-711',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'amend',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: '---\nname: demo\ndescription: v2\n---\nv2\n' },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261202-711', '--force'], { cwd: dir })
+  const beforeHash = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261202-711.json'), 'utf8'),
+  ).beforeHash
+
+  // The stored version is what a rollback restores. Remove it, as `gc` could if
+  // it were not pinned, and the rollback must say why — not "already merged".
+  fs.rmSync(path.join(dir, '.nebis', 'versions', 'demo', `${beforeHash}.md`))
+  const failed = run(['proposal', 'rollback', 'p-20261202-711'], { cwd: dir, expectExit: 3 })
+  if (!/version .* not found/.test(failed.stderr)) throw new Error(`unhelpful: ${failed.stderr}`)
+  if (/already merged/.test(failed.stderr)) throw new Error('a failed rollback was called settled')
+
+  // A genuine repeat still reports the settled state.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'versions', 'demo', `${beforeHash}.md`),
+    '---\nname: demo\ndescription: v1\n---\nv1\n',
+  )
+  run(['proposal', 'rollback', 'p-20261202-711'], { cwd: dir })
+  const again = run(['proposal', 'rollback', 'p-20261202-711'], { cwd: dir, expectExit: 4 })
+  if (!/already rolled_back/.test(again.stderr)) throw new Error(again.stderr)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
