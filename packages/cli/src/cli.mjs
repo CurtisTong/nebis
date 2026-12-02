@@ -335,7 +335,12 @@ function skillFileIssues(cwd) {
  */
 const PROBLEM_GROUPS = [
   ['kernelNotOnPath', 'kernel not on PATH'],
-  ['pluginNotInstalled', 'plugin not installed'],
+  // `pluginNotInstalled` is deliberately NOT counted here. It means "a known
+  // adapter whose package is not installed on this machine", which is a capability
+  // the machine does not have rather than a fault in the setup — and on a fresh
+  // install it made every verdict read `problems: 2`, a constant offset that
+  // teaches the reader to ignore the number. It is reported as availability in the
+  // header instead, and stays in `defects` for anything that wants the list.
   ['configuredNeverTriggered', 'adapter with no records in the window'],
   ['unusableSkills', 'unusable skill'],
   // The entries carry `count`, which `summarizeProblems` sums — so the label
@@ -1317,6 +1322,13 @@ function cmdDoctor(flags, cwd) {
     // The verdict first: with several problems the warnings sit below two
     // tables and a page of adapter notes, so "is anything wrong?" needed a
     // scroll. This line answers it.
+    // Availability, not a fault: how many of the known adapters this machine can
+    // use, and which are missing. The verdict below is then about things that are
+    // actually wrong.
+    `adapters: ${
+      rows.length - pluginMissing.length
+    }/${rows.length} available` +
+      (pluginMissing.length > 0 ? ` (${pluginMissing.map((r) => r.id).join(', ')} not installed)` : ''),
     `problems: ${
       problemSummary.total === 0
         ? 'none'

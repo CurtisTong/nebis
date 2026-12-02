@@ -8804,12 +8804,23 @@ check('third-party adapter manifests are listed', () => {
   if (acme.source !== 'third-party') throw new Error(`source=${acme.source}`)
 })
 
-check('a known but uninstalled adapter is reported as a defect', () => {
+check('an uninstalled adapter is availability, not a problem', () => {
   const out = JSON.parse(run(['doctor', '--json']).stdout)
   const opencode = out.adapters.find((r) => r.id === 'opencode')
   if (!opencode) throw new Error('opencode adapter not listed')
   if (opencode.status !== 'plugin-not-installed') throw new Error(`unexpected status ${opencode.status}`)
   if (!out.defects.pluginNotInstalled.includes('opencode')) throw new Error('not surfaced as a defect')
+
+  // Availability, said on its own line: a machine without opencode installed is
+  // not a broken setup, and counting it made every fresh install read
+  // `problems: 2` — an offset that hides the one item worth noticing.
+  const text = run(['doctor']).stdout
+  if (!/adapters: \d+\/\d+ available/.test(text)) throw new Error(`no availability line: ${text.split('\n')[2]}`)
+  if (!/opencode not installed/.test(text)) throw new Error('the missing adapters are not named')
+  const group = out.problems.groups.find((entry) => entry.key === 'pluginNotInstalled')
+  if (group) throw new Error('a missing plugin is still counted as a problem')
+  // And it is still in `defects`, so a script can list what could be installed.
+  if (!Array.isArray(out.defects.pluginNotInstalled)) throw new Error('the defect list was dropped')
 })
 
 /* --------------------------------------------------------------- wiring */
