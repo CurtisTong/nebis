@@ -29,6 +29,7 @@ import {
   assertProposalId,
   assertProposalShape,
   assertProposalSkillName,
+  assertSkillFrontmatter,
 } from './validate.mjs'
 import {
   acquireStoreLock,
@@ -286,8 +287,11 @@ function skillFileIssues(cwd) {
       // machine-readable view says the same thing instead of only encoding it in
       // `problem: "not-utf8"`.
       const entry = { scope, name, bytes: bytes.length }
+      // One problem per skill: a 300 KiB non-UTF-8 body is reported by its size
+      // and encoding, not three times over. The listing prints one line each.
       if (bytes.length > MAX_SKILL_BYTES) {
         issues.push({ ...entry, problem: 'oversized', detail: `${bytes.length} bytes (limit ${MAX_SKILL_BYTES})` })
+        continue
       }
       let text = true
       try {
@@ -295,7 +299,26 @@ function skillFileIssues(cwd) {
       } catch {
         text = false
       }
-      if (!text) issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
+      if (!text) {
+        issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
+        continue
+      }
+
+      // A SKILL.md that loads as text but has no usable frontmatter is just as
+      // unusable to the agent as one that is not UTF-8 — and it used to pass here
+      // and then be *exported*, so `.agents/skills/<name>` pointed at a skill no
+      // host would load. `assertSkillFrontmatter` guards every write; this is the
+      // read-side check for a file that got in another way (hand-written, copied,
+      // or written before the rule existed).
+      try {
+        assertSkillFrontmatter(bytes.toString('utf8'), { expectedName: name, label: `${name} SKILL.md` })
+      } catch (err) {
+        // Only a validation refusal is a content problem. A `ReferenceError` here
+        // once got recorded as `bad-frontmatter` for every skill in the store,
+        // because the import was missing and the catch was wide.
+        if (!(err instanceof ValidationError)) throw err
+        issues.push({ ...entry, problem: 'bad-frontmatter', detail: err.message })
+      }
     }
   }
   return issues
@@ -1496,7 +1519,18 @@ function cmdAdapters(flags, cwd) {
     return
   }
 
-  const rows = allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => ({
+  // The listing used to ignore `--tool` entirely: `adapters --tool nope` printed
+  // all six rows and exited 0 while `adapters --apply --tool nope` refused the
+  // same value — one command, two answers. Filtering is the honest reading of the
+  // flag, and an id that matches nothing is a bad invocation here too.
+  const listed = flags.tool
+    ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
+    : adapters
+  if (flags.tool && listed.length === 0) {
+    die(`unknown --tool: ${flags.tool} (known: ${adapters.map((a) => a.id).join(', ')})`, 2)
+  }
+
+  const rows = listed.map((a) => ({
     id: a.id,
     label: a.label,
     tier: a.tier,
@@ -3369,6 +3403,15 @@ export async function main(argv = process.argv.slice(2)) {
   const flags = parsed.values
   jsonRequested = Boolean(flags.json)
   const [command, ...args] = parsed.positionals
+
+  // `--scope nope` is a bad invocation whatever the command is — and four of them
+  // (`doctor`, `skills`, `adapters`, `schedule`) used to accept it silently: they
+  // never call `resolvedScope`, so the value went unchecked and the command ran as
+  // if it had been typed correctly. Validated once, here, so no command can be the
+  // exception; `hook` keeps its own path because it must never exit non-zero.
+  if (flags.scope !== undefined && command !== 'hook' && !['project', 'user'].includes(flags.scope)) {
+    die(`invalid --scope: ${flags.scope}`, 2)
+  }
   const cwd = process.cwd()
 
   if (flags.version) return out(VERSION, flags.json, VERSION)

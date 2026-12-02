@@ -6761,6 +6761,90 @@ check('every command has a JSON contract entry', () => {
   if (stale.length > 0) throw new Error(`contract names unknown commands: ${stale.join(', ')}`)
 })
 
+check('a bad --scope or --tool is exit 2 in every command that takes one', () => {
+  const dir = path.join(sandbox, 'bogusflags')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // Four commands never called `resolvedScope`, so `--scope nope` went unchecked
+  // and they ran as if it had been typed correctly. Validated once now.
+  const scoped = [
+    ['status'], ['doctor'], ['skills'], ['versions', 'demo'], ['proposal', 'list'],
+    ['replay'], ['gc'], ['audit'], ['usage'], ['reflect'], ['schedule'], ['adapters'], ['export'],
+  ]
+  const disagreed = []
+  for (const args of scoped) {
+    const result = run([...args, '--scope', 'nope'], { cwd: dir, expectExit: 2 })
+    if (!/invalid --scope: nope/.test(result.stderr)) disagreed.push(args[0])
+  }
+  if (disagreed.length > 0) throw new Error(`scope not refused by: ${disagreed.join(', ')}`)
+
+  // `adapters --tool nope` listed every adapter and exited 0 while
+  // `adapters --apply --tool nope` refused the same value.
+  const toolRefusals = [
+    ['adapters', '--tool', 'nope'],
+    ['adapters', '--apply', '--tool', 'nope'],
+    ['adapters', '--uninstall', '--tool', 'nope'],
+    ['export', '--tool', 'nope'],
+    ['record', '--tool', 'nope'],
+  ]
+  for (const args of toolRefusals) {
+    run(args, { cwd: dir, expectExit: 2 })
+  }
+  // The listing honours the flag instead of ignoring it, by id and by label.
+  const one = JSON.parse(run(['adapters', '--tool', 'claude-code', '--json'], { cwd: dir }).stdout)
+  if (one.length !== 1 || one[0].id !== 'claude-code') throw new Error(`filtered to ${JSON.stringify(one.map((r) => r.id))}`)
+  const byLabel = JSON.parse(run(['adapters', '--tool', 'Claude Code', '--json'], { cwd: dir }).stdout)
+  if (byLabel.length !== 1) throw new Error('a label is no longer accepted')
+
+  // `hook` stays the exception: exit 0 with a named reason, because it runs inside
+  // another tool's turn.
+  const hook = run(['hook', '--tool', 'claude-code', '--scope', 'nope', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: 'h', hook_event_name: 'Stop' }),
+  })
+  if (JSON.parse(hook.stdout).reason !== 'invalid-scope') throw new Error(hook.stdout)
+})
+
+check('a skill with no usable frontmatter is not handed to the agent', () => {
+  const dir = path.join(sandbox, 'badfrontmatter')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillsDir = path.join(dir, '.nebis', 'skills')
+  fs.mkdirSync(path.join(skillsDir, 'bad'), { recursive: true })
+  fs.writeFileSync(path.join(skillsDir, 'bad', 'SKILL.md'), 'no frontmatter here\n')
+  fs.mkdirSync(path.join(skillsDir, 'mismatch'), { recursive: true })
+  fs.writeFileSync(path.join(skillsDir, 'mismatch', 'SKILL.md'), '---\nname: other\ndescription: d\n---\nb\n')
+  fs.mkdirSync(path.join(skillsDir, 'good'), { recursive: true })
+  fs.writeFileSync(path.join(skillsDir, 'good', 'SKILL.md'), '---\nname: good\ndescription: d\n---\nb\n')
+
+  // `writeSkill` refuses to write such a body, but a hand-written or copied skill
+  // can still be in the store — and it used to pass both `doctor` and `export`,
+  // so a link was created to a skill no host would load.
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const flagged = Object.fromEntries((report.defects.unusableSkills ?? []).map((item) => [item.name, item.problem]))
+  if (flagged.bad !== 'bad-frontmatter') throw new Error(`bad: ${JSON.stringify(flagged)}`)
+  if (flagged.mismatch !== 'bad-frontmatter') throw new Error(`mismatch: ${JSON.stringify(flagged)}`)
+  if ('good' in flagged) throw new Error('a usable skill was flagged')
+  if (!/skills the agent cannot use/.test(run(['doctor'], { cwd: dir }).stdout)) throw new Error('the text view hides it')
+
+  // The usable ones are still exported; only the unusable ones are refused, with
+  // exit 5 because a target was refused.
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir, expectExit: 5 })
+  const linked = fs.readdirSync(path.join(dir, '.agents', 'skills')).sort()
+  if (!linked.includes('good')) throw new Error(`good was not linked: ${linked.join(',')}`)
+  if (linked.includes('bad') || linked.includes('mismatch')) {
+    throw new Error(`an unusable skill was linked: ${linked.join(',')}`)
+  }
+
+  // Fixing the frontmatter clears the report and the refusal.
+  fs.writeFileSync(path.join(skillsDir, 'bad', 'SKILL.md'), '---\nname: bad\ndescription: fixed\n---\nb\n')
+  fs.rmSync(path.join(skillsDir, 'mismatch'), { recursive: true, force: true })
+  const after = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if ((after.defects.unusableSkills ?? []).length !== 0) throw new Error('still flagged after the fix')
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
@@ -7496,6 +7580,11 @@ check('a changed skill makes the proposal base hash stale', () => {
   if (!fs.existsSync(path.join(work, '.nebis', 'proposals', 'rejected', 'p-20261201-009.json'))) {
     throw new Error('stale proposal was not rejected')
   }
+  // Restore a usable body: this check deliberately leaves the skill hand-edited,
+  // and a body with no frontmatter is one `export` now refuses — leaving it here
+  // made every later export check depend on the store being in a state a user
+  // cannot actually get into without a deliberate hand edit.
+  fs.writeFileSync(skillFile, '---\nname: maven-jdk8\ndescription: Maven/JDK setup for this repo.\n---\nUse Maven 3.6.3 with JDK 8. (v3)\n')
 })
 
 check('a proposal id cannot escape the store', () => {

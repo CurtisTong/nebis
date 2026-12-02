@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.mjs'
 import { today } from './util.mjs'
-import { ValidationError } from './validate.mjs'
+import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -245,10 +245,21 @@ function unusableSkill(file) {
   if (bytes.length > MAX_SKILL_BYTES) {
     return `${bytes.length} bytes exceeds the ${MAX_SKILL_BYTES}-byte limit`
   }
+  let text
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
     return 'the body is not valid UTF-8'
+  }
+  // A body with no usable frontmatter is as unloadable as one that is not UTF-8.
+  // `writeSkill` refuses to write such a body, but a hand-written or copied skill
+  // can still be here — and this function used to pass it, so `export` linked a
+  // skill no host would load while `doctor` said nothing.
+  try {
+    assertSkillFrontmatter(text, { expectedName: path.basename(path.dirname(file)), label: 'the skill body' })
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err
+    return `the skill body has no usable frontmatter (${err.message})`
   }
   return null
 }
