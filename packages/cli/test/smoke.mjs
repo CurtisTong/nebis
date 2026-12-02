@@ -8692,6 +8692,49 @@ check('every `nebis:` line comes from the one writer that sanitises it', () => {
   if (stray.length > 0) throw new Error(`a module writes the refusal prefix itself: ${stray.join(', ')}`)
 })
 
+check('the trust table states the bounds the code enforces', () => {
+  // The README's "What is untrusted" table is the one place a reader learns what the
+  // kernel does with each kind of input. Every number in it is asserted here, so a
+  // changed bound cannot leave the table describing the old behaviour — that is how
+  // a document starts lying without anyone editing it.
+  const root = path.join(REPO, 'packages')
+  const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')
+  const start = readme.indexOf('## What is untrusted')
+  if (start < 0) throw new Error('the trust section is gone')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
+
+  const validate = fs.readFileSync(path.join(root, 'cli', 'src', 'validate.mjs'), 'utf8')
+  const exportSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'export.mjs'), 'utf8')
+  const hookSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'hook.mjs'), 'utf8')
+  const grab = (src, re) => Number((re.exec(src) ?? [])[1])
+
+  const bounds = {
+    'MAX_SESSION': grab(validate, /MAX_SESSION = (\d+)/),
+    'MAX_EVIDENCE': grab(validate, /MAX_EVIDENCE = (\d+)/),
+    'claim limit': grab(validate, /proposal\.claim\.length > (\d+)/),
+    'MAX_CLAIM_CHARS': grab(exportSrc, /MAX_CLAIM_CHARS = (\d+)/),
+    'MAX_MEMORY_ENTRIES': grab(exportSrc, /MAX_MEMORY_ENTRIES = (\d+)/),
+    'transcript MiB': grab(hookSrc, /MAX_TRANSCRIPT_BYTES = (\d+) \* 1024 \* 1024/),
+  }
+  for (const [name, value] of Object.entries(bounds)) {
+    if (!Number.isFinite(value) || value === 0) throw new Error(`could not read ${name} from the code`)
+  }
+  const expected = [
+    [`session ≤ ${bounds.MAX_SESSION}`, 'the evidence session bound'],
+    [`at ${bounds.MAX_EVIDENCE} entries`, 'the evidence count bound'],
+    [`capped at ${bounds['claim limit']} characters`, 'the proposal claim bound'],
+    [`longer than ${bounds.MAX_CLAIM_CHARS} is cut`, 'the rendered claim bound'],
+    [`up to ${bounds['transcript MiB']} MiB`, 'the transcript cap'],
+  ]
+  for (const [needle, what] of expected) {
+    if (!section.includes(needle)) throw new Error(`the table does not state ${what} (expected "${needle}")`)
+  }
+
+  // And the two claims at the end of the section that are easy to get wrong.
+  if (!/The JSON is not collapsed/.test(section)) throw new Error('the JSON exception is not stated')
+  if (!/Collapsing is not escaping/.test(section)) throw new Error('the limit of the treatment is not stated')
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

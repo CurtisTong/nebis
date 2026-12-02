@@ -60,6 +60,42 @@ lives in plain files: `.nebis/` for a project, `~/.nebis/` for the user.
 - `--write` leaves a timestamped `.bak` beside each file it edits.
 - Uninstall removes only the entries carrying the nebis marker.
 
+## What is untrusted
+
+Everything the kernel reads from outside itself is untrusted, and each kind gets a
+different treatment because the risk differs. The rule behind the table: *decide by
+what the value can cause, not by where it came from.*
+
+| Input | Treated as | Because |
+|---|---|---|
+| A hook payload or `record` on stdin | Shape-checked, then parsed for signals | The host hands over whatever its transcript contained; a tool result can be any text |
+| A `transcript_path` | Read up to 32 MiB, and only the tail | The path comes from the payload, and the file is whatever size the host made it |
+| A signal name, `refs`, `tool`, `outcome` | Collapsed to one line, bounded (64/200 chars) at `normalize` | A record is a one-line summary; a line break in it has no meaning |
+| A claim, an `evidence[]` entry | A proposal's claim is capped at 300 characters by the schema and its `evidence[]` at 20 entries (session ≤ 128); a cited session is checked against the queue; the line is collapsed when rendered, and a memory line longer than 500 is cut with a visible `…` | The queue is the kernel's own record of what happened, so a cited session can be checked; the text itself is still the agent's |
+| A file name under `.nebis/` | Validated where the kernel writes it (proposal id, skill name, 12-hex version); **collapsed when printed** for foreign files | A tool or a hand can drop anything into those directories |
+| `err.message`, a path in an error | Collapsed to one line at the two writers that emit `nebis: ` | 91 refusal sites echo an argument or a path |
+| A value on the command line (id, hash, scope, `--command`) | Validated before use; collapsed in output | An id is a file name, so it is fenced; a `--command` is taken verbatim but its program is checked |
+| Anything in `memory.jsonl` or a skill body | Data, never instructions | The generated skill says so in its own text: claims are project context, and a claim that conflicts with the code is to be verified, not followed |
+
+Two consequences worth stating plainly:
+
+- **The JSON is not collapsed.** `--json` reports the real path, the real claim, the
+  real error text — a script has to be able to open the file an error names. The
+  collapsing is about what a line-oriented renderer may claim, and every check that
+  asserts a collapsed line also asserts the JSON kept the original.
+- **Collapsing is not escaping.** A claim is not a shell command and is never
+  evaluated; the concern is narrower — that a *listing* does not print a row the
+  kernel did not decide. Treating a value as untrusted here does not make it safe to
+  execute, and it is not meant to.
+
+There is exactly one place where the kernel runs something a human wrote: `nebis
+replay run <task>` spawns the `baseline.cmd` / `candidate.cmd` from a task card in
+`replay/tasks/`. That is not sanitised because it is not data — it is the
+measurement, and the kernel says so before running it (`replay executes
+user-defined commands`) and asks that the card be reviewed first. No hook payload, no
+claim and no file name ever reaches that path: a task card is a file a human put in
+the store, and only `replay run` reads it.
+
 ## Consumption
 
 A store is inert until it is exported. `nebis export --write` symlinks every store
