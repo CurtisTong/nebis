@@ -498,7 +498,11 @@ function projectLabel(scope, record, cwd) {
 function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   return withStoreLock(scope, () => {
   appendQueue(scope, record, { cwd })
-  const before = readCounter(scope, { cwd })
+  // A torn counter is derived state, not history: the queue already holds the
+  // record. `bumpCounter` rewrites the file whole, so reading it tolerantly here
+  // both keeps the front door open and heals it.
+  const counterProblems = []
+  const before = readCounter(scope, { cwd, onError: (err) => counterProblems.push(err) })
   const counter = bumpCounter(scope, { cwd })
 
   // The window is a time range across day files, not today's filename, so a
@@ -564,6 +568,9 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
     // The record is already queued at this point, so a torn batch file must not
     // turn into a failed ingest the caller might retry (duplicating the row).
     warnings: [
+      ...counterProblems.map(
+        (err) => `${err.file} could not be read (${err.message}); the reflection counter restarted at 0`,
+      ),
       ...queueProblems.map(
         (err) => `${err.file} could not be read (${err.message}); its rows are not counted here`,
       ),
@@ -744,10 +751,13 @@ function cmdStatus(flags, cwd) {
   // user-scope install.
   const activeScope = resolvedScope(flags, cwd)
   const activeRow = scopes.find((row) => row.scope === activeScope) ?? null
+  // `status` stays strict: a corrupt counter is surfaced, not treated as zero.
+  // Only `record` — the loop's front door — heals it, because blocking new turns
+  // on derived state is worse than restarting the count and saying so.
   const counter = readCounter(activeScope, { cwd })
   const counters = {
-    project: readCounter('project', { cwd }),
-    user: readCounter('user', { cwd }),
+    project: readCounter('project', { cwd, onError: () => {} }),
+    user: readCounter('user', { cwd, onError: () => {} }),
   }
   const batch = readBatch(activeScope, { cwd })
   const payload = {

@@ -600,7 +600,10 @@ export function bumpCounter(scope, opts = {}) {
   // `since` is not stamped at first record: the record was appended just before
   // this call, so "now" would exclude it from its own reflection window. A new
   // counter starts at epoch; a reset writes an explicit timestamp.
-  const current = readJson(paths.counter, { n: 0 })
+  // A torn counter is rewritten whole just below, so reading it tolerantly here
+  // both keeps the caller working and heals the file. A silent reset is not
+  // acceptable though — the caller reports `onError` through its own channel.
+  const current = readCounter(scope, { ...opts, onError: opts.onError ?? (() => {}) })
   current.n = (current.n ?? 0) + 1
   if (current.since === undefined || current.since === null) current.since = 0
   current.updated = nowIso()
@@ -608,8 +611,26 @@ export function bumpCounter(scope, opts = {}) {
   return current
 }
 
+/**
+ * The reflection counter.
+ *
+ * A torn file must not stop the loop: `record` reads this before deciding
+ * whether a batch is due. It is derived state — the queue is the record of what
+ * happened — so a caller may pass `onError` and receive a fresh counter, which
+ * `bumpCounter` then rewrites whole (healing it). Without `onError` the error
+ * still propagates, because a silent reset would skip a reflection.
+ */
 export function readCounter(scope, opts = {}) {
-  return readJson(layout(scope, opts).counter, { n: 0 })
+  const file = layout(scope, opts).counter
+  try {
+    return readJson(file, { n: 0 })
+  } catch (err) {
+    if (typeof opts.onError === 'function') {
+      opts.onError({ file, message: err.message })
+      return { n: 0 }
+    }
+    throw err
+  }
 }
 
 export function resetCounter(scope, opts = {}) {

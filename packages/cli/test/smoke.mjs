@@ -5740,6 +5740,35 @@ check('a torn memory.jsonl does not stop doctor or usage', () => {
   run(['usage', 'memory', 'm-1'], { cwd: dir })
 })
 
+check('a torn counter heals on record but status still refuses it', () => {
+  const dir = path.join(sandbox, 'torncounter')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'counter.json'), '{broken')
+
+  // The counter is derived state and `bumpCounter` rewrites it whole, so the
+  // front door stays open — with the restart reported, never silently.
+  const out = JSON.parse(
+    run(['record', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    }).stdout,
+  )
+  if (out.queued !== true) throw new Error('the record was refused because of derived state')
+  if (out.counter !== 1) throw new Error(`counter=${out.counter}`)
+  if (!out.warnings?.some((w) => /counter\.json could not be read/.test(w) && /restarted at 0/.test(w))) {
+    throw new Error(`the restart is silent: ${JSON.stringify(out.warnings)}`)
+  }
+  const healed = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'counter.json'), 'utf8'))
+  if (healed.n !== 1) throw new Error(`counter not healed: ${JSON.stringify(healed)}`)
+
+  // `status` stays strict on purpose: a corrupt counter must be surfaced, not
+  // read as zero. Narrowing the tolerance is the point, not weakening the rule.
+  fs.writeFileSync(path.join(dir, '.nebis', 'counter.json'), '{broken')
+  run(['status', '--json'], { cwd: dir, expectExit: 1 })
+  run(['reflect', '--json'], { cwd: dir, expectExit: 1 })
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
