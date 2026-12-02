@@ -2458,6 +2458,29 @@ function cmdPromote(flags, cwd) {
   )
 }
 
+/**
+ * "Not here" with the scope that has it, or null.
+ *
+ * `versions` already says `it lives in user — re-run with --scope user`; `usage`
+ * said only `no skill uonly`, which sends the reader looking for a missing item
+ * instead of a missing flag. The lookup is the same shape for all three kinds.
+ */
+function elsewhereFor(kind, name, scope, cwd) {
+  const others = ['project', 'user', 'builtin'].filter((other) => other !== scope)
+  for (const other of others) {
+    const found =
+      kind === 'skill'
+        ? readSkill(other, name, { cwd })
+        : kind === 'memory'
+          ? readMemory(other, { cwd, onError: () => {} }).some(
+              (entry) => entry && entry.id === name && entry.status === 'merged',
+            )
+          : listProposals(other, 'merged', { cwd }).some((proposal) => proposal?.id === name)
+    if (found) return other
+  }
+  return null
+}
+
 function cmdUsage(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
@@ -2501,7 +2524,12 @@ function cmdUsage(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
-    if (kind === 'skill' && !readSkill(scope, name, { cwd })) die(`no skill ${name}`, 2)
+    // Every "not here" names the scope that has it, like `versions` does.
+    const missing = (message) => {
+      const other = elsewhereFor(kind, name, scope, cwd)
+      die(other ? `${message} in ${scope} scope; it is in ${other} — re-run with --scope ${other}` : `${message}`, 2)
+    }
+    if (kind === 'skill' && !readSkill(scope, name, { cwd })) missing(`no skill ${name}`)
     if (kind === 'memory') {
       const problems = []
       const entries = readMemory(scope, { cwd, onError: (err) => problems.push(err) })
@@ -2514,11 +2542,11 @@ function cmdUsage(flags, args, cwd) {
         )
       }
       if (!entries.some((entry) => entry.id === name && entry.status === 'merged')) {
-        die(`no merged memory entry ${name}`, 2)
+        missing(`no merged memory entry ${name}`)
       }
     }
     if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === name)) {
-      die(`no merged proposal ${name}`, 2)
+      missing(`no merged proposal ${name}`)
     }
     const record = {
       ts: nowIso(),

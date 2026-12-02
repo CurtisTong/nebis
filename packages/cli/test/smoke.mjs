@@ -6483,6 +6483,48 @@ check('every proposal bucket records when it was decided', () => {
   }
 })
 
+check('usage says which scope holds the item it cannot find here', () => {
+  const home = path.join(sandbox, 'usagescopehome')
+  const repo = path.join(sandbox, 'usagescoperepo')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(repo, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+
+  const write = (root, name) => {
+    const dir = path.join(root, '.nebis', 'skills', name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: d\n---\nb\n`)
+  }
+  write(home, 'user-only')
+  write(repo, 'project-only')
+  fs.writeFileSync(
+    path.join(home, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-user', status: 'merged', claim: 'u', kind: 'fact' }) + '\n',
+  )
+
+  // `versions` already points at the scope; `usage` said only "no skill".
+  for (const [kind, name, expected] of [
+    ['skill', 'user-only', 'project'],
+    ['memory', 'm-user', 'project'],
+  ]) {
+    const out = run(['usage', kind, name], { cwd: repo, env, expectExit: 2 })
+    if (!new RegExp(`${expected} scope; it is in user — re-run with --scope user`).test(out.stderr)) {
+      throw new Error(`${kind}: ${out.stderr}`)
+    }
+  }
+
+  // The right scope still records, and the project copy is found without a hint.
+  run(['usage', 'skill', 'user-only', '--scope', 'user'], { cwd: repo, env })
+  run(['usage', 'skill', 'project-only'], { cwd: repo, env })
+
+  // A genuinely absent item gets no misleading scope advice.
+  const absent = run(['usage', 'skill', 'nowhere'], { cwd: repo, env, expectExit: 2 })
+  if (/it is in/.test(absent.stderr)) throw new Error(`a phantom scope was named: ${absent.stderr}`)
+  if (!/no skill nowhere/.test(absent.stderr)) throw new Error(absent.stderr)
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.
