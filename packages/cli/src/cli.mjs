@@ -648,6 +648,10 @@ function cmdStatus(flags, cwd) {
         if (typeof root === 'string' && root) projects.add(root)
       }
     }
+    // A promoted claim keeps its origins forever, and a repository can be
+    // deleted or unmounted after the fact. Counting a path that is no longer
+    // there says the store spans more than it can still verify.
+    const missingOrigins = [...projects].filter((root) => !fs.existsSync(root))
     return {
       scope,
       root,
@@ -660,6 +664,7 @@ function cmdStatus(flags, cwd) {
       memoryRows: rows.length,
       memoryUnreadable: unreadable.length,
       memoryProjects: projects.size,
+      memoryOriginsMissing: missingOrigins.length,
       memoryCrossProject: merged.filter((entry) => (entry.promotedFrom ?? []).length >= 2).length,
     // The total can only cover what the queue still holds: `gc` prunes it by
     // `QUEUE_RETENTION_DAYS`, and the number used to drop from 6000 to 3000 after
@@ -711,18 +716,20 @@ function cmdStatus(flags, cwd) {
       `nebis ${VERSION}`,
       '',
       ...scopes.map((s) => {
-        // Only the user store spans repositories, so only it needs the
-        // breakdown; a project store's claims are all its own by definition.
-        const origin =
-          s.scope === 'user' && s.memory > 0
-            ? ` (${s.memoryProjects} project${s.memoryProjects === 1 ? '' : 's'}${s.memoryCrossProject > 0 ? `, ${s.memoryCrossProject} cross-project` : ''})`
-            : ''
         // History rows are not pruned — `rollbackMemoryProposal` restores
         // superseded and retired entries from this same file — so the file
         // grows with every amend. Say so rather than showing only the live
         // count, which makes an append-only log look like a fixed-size set.
         const history = s.memoryRows - s.memory
         const historyNote = history > 0 ? ` +${history} history` : ''
+        const missingNote =
+          s.memoryOriginsMissing > 0 ? `, ${s.memoryOriginsMissing} origin path(s) gone` : ''
+        // Only the user store spans repositories, so only it needs the
+        // breakdown; a project store's claims are all its own by definition.
+        const origin =
+          s.scope === 'user' && s.memory > 0
+            ? ` (${s.memoryProjects} project${s.memoryProjects === 1 ? '' : 's'}${s.memoryCrossProject > 0 ? `, ${s.memoryCrossProject} cross-project` : ''}${missingNote})`
+            : ''
         return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${historyNote}${origin}`
       }),
       '',

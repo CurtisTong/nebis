@@ -3828,7 +3828,11 @@ check('status says the user store spans more than one project', () => {
 
   const text = run(['status'], { cwd: repo, env }).stdout
   // `+1 history` sits between the count and the origin breakdown.
-  if (!/memory=3 \+1 history \(2 projects, 1 cross-project\)/.test(text)) throw new Error(`text: ${text}`)
+  // One of the two origins (`sandbox/elsewhere`) does not exist, and saying so is
+  // the point: the store references a repository it cannot verify.
+  if (!/memory=3 \+1 history \(2 projects, 1 cross-project, 1 origin path\(s\) gone\)/.test(text)) {
+    throw new Error(`text: ${text}`)
+  }
   // A project store's claims are all its own: no breakdown noise.
   const projectLine = text.split('\n').find((line) => line.includes('project') && line.includes(repo))
   if (/projects?,/.test(projectLine ?? '')) throw new Error(`project line got a breakdown: ${projectLine}`)
@@ -3853,6 +3857,16 @@ check('status says the user store spans more than one project', () => {
   )
   if (spanning.memoryProjects !== 3) {
     throw new Error(`expected 3 distinct origins (1 project + 2 promoted), got ${spanning.memoryProjects}`)
+  }
+
+  // Two of those origins do not exist on disk: the count still describes what
+  // the store references, and says how much of it is gone.
+  if (spanning.memoryOriginsMissing !== 2) {
+    throw new Error(`memoryOriginsMissing=${spanning.memoryOriginsMissing}`)
+  }
+  const missingText = run(['status'], { cwd: repo, env }).stdout
+  if (!/3 projects.*2 origin path\(s\) gone/.test(missingText)) {
+    throw new Error(`the text hides the vanished origins: ${missingText}`)
   }
 })
 
@@ -7336,6 +7350,15 @@ check('every publishable package carries the metadata provenance needs', () => {
 })
 
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+// A failure log from a previous run would outlive the failure it describes —
+// the same "stale evidence read as current" trap this suite keeps finding.
+if (failed === 0) {
+  try {
+    fs.rmSync(path.join(REPO, 'smoke-failures.json'), { force: true })
+  } catch {
+    /* a read-only checkout is not a test failure */
+  }
+}
 if (failures.length > 0) {
   // A repeat at the end, so a failure survives a log you only glance at, and a
   // machine-readable copy for the next time one does not reproduce.
