@@ -230,8 +230,11 @@ function unwireClaude(config) {
   if (!changed) return { cfg, changed: false }
   if (kept.length > 0) cfg.hooks.SessionEnd = kept
   else delete cfg.hooks.SessionEnd
-  // `hooks` is left in place even when empty: it may predate nebis, and
-  // unwiring restores the file as it was.
+  // `hooks` is left in place even when empty. Deleting it would tidy a file that
+  // was `{"theme":"dark"}`, but it would also drop a `hooks: {}` the user wrote —
+  // and "uninstall restores your config exactly" is the stronger promise. ZCode is
+  // the exception below, because nebis puts `enabled: true` *into* that object and
+  // has to take its value back out.
   return { cfg, changed: true }
 }
 
@@ -268,6 +271,7 @@ function unwireCursor(config) {
   if (!changed) return { cfg, changed: false }
   if (kept.length > 0) cfg.hooks.sessionEnd = kept
   else delete cfg.hooks.sessionEnd
+  // `hooks` and `version` stay: same reason as Claude Code above.
   return { cfg, changed: true }
 }
 
@@ -604,7 +608,61 @@ export function planUnwiring(
 
 /* -------------------------------------------------------------- writing */
 
-export function applyPlan(plan, { write = false, now = Date.now() } = {}) {
+/** Six base-36 characters: enough that a same-millisecond collision is not a thing. */
+function randomSuffix() {
+  return Math.random().toString(36).slice(2, 8)
+}
+
+/**
+ * Backups this kernel left beside a file, oldest first.
+ *
+ * Named `<file>.nebis-<ts>[-rand].bak`, so they are identifiable without a
+ * manifest — and a user's own `settings.json.bak` is not one of them.
+ */
+export function nebisBackups(file) {
+  try {
+    const dir = path.dirname(file)
+    const base = path.basename(file)
+    return fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(`${base}.nebis-`) && name.endsWith('.bak'))
+      .map((name) => path.join(dir, name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Remove the backups that hold a nebis-era snapshot, keeping the user's original.
+ *
+ * `--uninstall` says "take it back out", and it left one more backup per run
+ * instead: five `settings.json.nebis-*.bak` beside a config the command had just
+ * cleaned. The ones that contain our marker are intermediate states of a config we
+ * no longer wire; the one that does **not** is the file as it was before nebis ever
+ * touched it, which is the only copy worth keeping.
+ */
+function pruneNebisBackups(file) {
+  let removed = 0
+  for (const backup of nebisBackups(file)) {
+    let text
+    try {
+      text = fs.readFileSync(backup, 'utf8')
+    } catch {
+      continue
+    }
+    if (!MARK_RE.test(text)) continue
+    try {
+      fs.rmSync(backup, { force: true })
+      removed += 1
+    } catch {
+      /* a read-only directory leaves the backup; nothing to report per file */
+    }
+  }
+  return removed
+}
+
+export function applyPlan(plan, { write = false, now = Date.now(), pruneBackups = false } = {}) {
   if (plan.action === 'remove') {
     if (!write) return { ...plan, applied: false, dryRun: true }
     fs.rmSync(plan.file, { force: true })
@@ -616,11 +674,34 @@ export function applyPlan(plan, { write = false, now = Date.now() } = {}) {
   fs.mkdirSync(path.dirname(plan.file), { recursive: true })
   let backup = null
   if (plan.exists && plan.before !== null) {
-    backup = `${plan.file}.nebis-${now}.bak`
-    fs.writeFileSync(backup, plan.before, 'utf8')
+    // Two rewires in the same millisecond asked for the same name, and the second
+    // silently overwrote the first backup — a safety net that can be replaced is
+    // not one. The random suffix makes the name unique and `wx` makes the
+    // uniqueness a guarantee rather than an assumption.
+    const base = `${plan.file}.nebis-${now}`
+    for (let attempt = 0; attempt < 20 && backup === null; attempt += 1) {
+      const candidate = attempt === 0 ? `${base}.bak` : `${base}-${randomSuffix()}.bak`
+      try {
+        fs.writeFileSync(candidate, plan.before, { encoding: 'utf8', flag: 'wx' })
+        backup = candidate
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err
+      }
+    }
+    if (backup === null) {
+      // Better to refuse than to write the config without a copy of what it was.
+      return {
+        ...plan,
+        applied: false,
+        error: `cannot write a backup beside ${plan.file}; the file was left untouched`,
+      }
+    }
   }
   fs.writeFileSync(plan.file, plan.after, 'utf8')
-  return { ...plan, applied: true, backup }
+  // Only after the file is safely written: a failure above must leave every backup
+  // where it was.
+  const pruned = pruneBackups ? pruneNebisBackups(plan.file) : 0
+  return { ...plan, applied: true, backup, prunedBackups: pruned }
 }
 
 /* --------------------------------------------------------------- report */

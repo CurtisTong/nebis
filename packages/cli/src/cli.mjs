@@ -1589,10 +1589,19 @@ function cmdAdapters(flags, cwd) {
         ? planUnwiring(a, { cwd: planCwd, home, scope })
         : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, kernelRoot: KERNEL_ROOT }),
     )
-    const results = plans.map((plan) => applyPlan(plan, { write: flags.write }))
+    const results = plans.map((plan) =>
+      // `--uninstall` takes its own backups back out: it says "remove what nebis put
+      // here", and a trail of `.nebis-*.bak` files is part of what it put there.
+      applyPlan(plan, { write: flags.write, pruneBackups: Boolean(flags.uninstall) }),
+    )
 
-    const changed = results.filter((r) => ['create', 'update', 'remove'].includes(r.action))
-    const errors = results.filter((r) => r.action === 'error')
+    // `action` describes the intent; `error` says the write did not happen. A failed
+    // backup leaves the plan `update` with `applied: false`, and counting it as
+    // written would report a file changed that is untouched.
+    const errors = results.filter((r) => r.action === 'error' || r.error)
+    const changed = results.filter(
+      (r) => !r.error && ['create', 'update', 'remove'].includes(r.action),
+    )
 
     const verb = flags.uninstall ? 'unwiring' : 'wiring'
     const lines = [
@@ -1608,8 +1617,13 @@ function cmdAdapters(flags, cwd) {
           : `${changed.length} file(s) would change. Re-run with --write to apply.`,
     ]
     if (errors.length > 0) lines.push('', `${errors.length} adapter(s) refused — see the reason above.`)
+    for (const failure of results.filter((r) => r.error)) lines.push(`  ${failure.label}: ${failure.error}`)
     const backups = results.filter((r) => r.backup).map((r) => r.backup)
     if (backups.length > 0) lines.push('', ...backups.map((b) => `backup: ${b}`))
+    const pruned = results.reduce((sum, r) => sum + (r.prunedBackups ?? 0), 0)
+    if (pruned > 0) {
+      lines.push('', `${pruned} earlier .nebis-*.bak backup(s) removed; the file as it was before nebis is kept`)
+    }
 
     out(
       {

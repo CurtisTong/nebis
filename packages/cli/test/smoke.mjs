@@ -21,6 +21,7 @@ import {
   memorySkillText,
   planExport,
 } from '../src/export.mjs'
+import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
 
@@ -10262,6 +10263,80 @@ check('wiring preserves unrelated keys in an existing config', () => {
   if (cfg.permissions?.allow?.[0] !== 'Bash(npm test*)') throw new Error('permissions clobbered')
   if (cfg.env?.FOO !== 'bar') throw new Error('env clobbered')
   if (!JSON.stringify(cfg.hooks).includes('hook --tool')) throw new Error('hook not added')
+})
+
+check('two writes in the same millisecond cannot share a backup', () => {
+  // `now` is a parameter so two calls can be made to collide on purpose: the
+  // timestamp alone named both backups the same, and the second write replaced the
+  // first — a safety net that can be overwritten is not one.
+  const file = path.join(sandbox, 'collide-settings.json')
+  fs.writeFileSync(file, '{}')
+  const plan = { action: 'update', file, exists: true, before: '{"a":1}', after: '{"a":2}' }
+  const written = []
+  for (let index = 0; index < 4; index += 1) {
+    const result = applyPlan({ ...plan, before: `{"run":${index}}` }, { write: true, now: 1234567 })
+    if (!result.backup) throw new Error('no backup written')
+    written.push([result.backup, fs.readFileSync(result.backup, 'utf8')])
+  }
+  if (new Set(written.map(([name]) => name)).size !== written.length) {
+    throw new Error(`shared backup names: ${written.map(([name]) => name).join(', ')}`)
+  }
+  // And each one still holds what it was given.
+  const lost = written.filter(([, body], index) => body !== `{"run":${index}}`)
+  if (lost.length > 0) throw new Error(`a backup was overwritten: ${JSON.stringify(lost)}`)
+})
+
+check('backups are unique, and uninstall takes its own back out', () => {
+  const home = path.join(sandbox, 'backups-home')
+  const repo = path.join(sandbox, 'backups-repo')
+  for (const dir of [home, repo]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  const file = path.join(home, '.claude', 'settings.json')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, JSON.stringify({ theme: 'dark' }, null, 2))
+
+  // Each rewrite leaves a backup; two in the same millisecond used to ask for the
+  // same name and the second silently replaced the first.
+  const stamps = []
+  for (let i = 1; i <= 4; i += 1) {
+    const out = JSON.parse(
+      run(['adapters', '--apply', '--write', '--tool', 'claude-code', '--command', `nebis hook --tool claude-code # v${i}`, '--json'], {
+        cwd: repo,
+        env,
+      }).stdout,
+    )
+    if (out.plans[0].backup) stamps.push(out.plans[0].backup)
+  }
+  // The file existed before the first wiring, so every one of the four writes has
+  // something to save.
+  if (stamps.length !== 4) throw new Error(`backups reported: ${stamps.length}`)
+  if (new Set(stamps).size !== stamps.length) throw new Error('two rewrites shared a backup name')
+  const onDisk = fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith('.bak'))
+  if (onDisk.length !== 4) throw new Error(`backup files: ${onDisk.join(', ')}`)
+  // Every one of them is a complete file, not a half-written one.
+  for (const name of onDisk) JSON.parse(fs.readFileSync(path.join(path.dirname(file), name), 'utf8'))
+
+  // `--uninstall` says "take it back out": the backups holding a nebis-era snapshot
+  // go, and the one that is the file as it was before nebis stays — that is the
+  // only copy worth keeping.
+  const result = JSON.parse(run(['adapters', '--uninstall', '--write', '--tool', 'claude-code', '--json'], { cwd: repo, env }).stdout)
+  void result
+  const survivors = fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith('.bak'))
+  if (survivors.length !== 1) throw new Error(`backups after uninstall: ${survivors.join(', ')}`)
+  const kept = fs.readFileSync(path.join(path.dirname(file), survivors[0]), 'utf8')
+  if (JSON.stringify(JSON.parse(kept)) !== JSON.stringify({ theme: 'dark' })) {
+    throw new Error(`the surviving backup is not the pre-nebis file: ${kept}`)
+  }
+  // The config loses our entry. It keeps an empty `hooks: {}` when it had none
+  // before: recovering the exact pre-nebis text would mean restoring the oldest
+  // backup, which would also discard anything the user changed after wiring. Every
+  // other key is untouched, and a `hooks` object the user did have comes back
+  // unchanged (the check above asserts that case byte for byte).
+  const restored = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (restored.theme !== 'dark') throw new Error(`config not restored: ${JSON.stringify(restored)}`)
+  if (JSON.stringify(restored.hooks) !== '{}') throw new Error(`our entry survived: ${JSON.stringify(restored)}`)
+  if (Object.keys(restored).length !== 2) throw new Error(`unexpected keys: ${JSON.stringify(restored)}`)
 })
 
 check('uninstall removes our entry and restores the previous config exactly', () => {
