@@ -22,6 +22,7 @@ import {
   planExport,
 } from '../src/export.mjs'
 import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
+import { acquireFileLock } from '../src/util.mjs'
 import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { stats, verdictOf } from '../src/replay.mjs'
@@ -3253,11 +3254,16 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
   })
   const elapsed = Date.now() - started
   if (JSON.parse(hook.stdout).reason !== 'ingest-failed') throw new Error('the hook did not report the lock')
-  // The hook's window is 700ms and the shared default was 30s, so the bound only
-  // has to sit between them. A wall-clock assertion tight to 700ms flakes on a
-  // loaded machine without testing anything extra; 25s still catches a
-  // regression to the 30s default, which is what this exists to prevent.
-  if (elapsed > 25000) throw new Error(`the hook waited ${elapsed}ms on a held lock`)
+  // The hook does not wait at all: one attempt, then skip. That is not a tightened
+  // wall-clock bound but the removal of the wait itself, after finding that the
+  // lock's retry backoff (`Atomics.wait`) can return 47 seconds late on a throttled
+  // process — a timer is not a deadline, and a hook that waits on one can stall the
+  // host turn it is supposed to be invisible to. 2s leaves room for a loaded machine
+  // and still fails loudly if a sleep ever comes back into this path.
+  if (elapsed > 2000) throw new Error(`the hook waited ${elapsed}ms on a held lock`)
+  // And the recorded reason is that it did not wait, not that it timed out after a
+  // budget it no longer has.
+  if (/lock timeout/.test(hook.stderr ?? '')) throw new Error('the hook still reports a lock timeout it cannot have waited for')
   if (!fs.existsSync(lock)) throw new Error('the hook stole a live lock')
 
   fs.rmSync(lock)
@@ -8792,6 +8798,89 @@ check('the verification section matches what the adapters claim', () => {
       throw new Error(`the "${clause}" clause does not name ${detail}`)
     }
   }
+})
+
+check('the open-decision papers describe the behaviour that exists', () => {
+  // Each of these four is a product judgement, and the paragraph that opens it says
+  // what the kernel does *today*. That "today" is the part that rots: if B1 is ever
+  // implemented, the paper must stop claiming every merge needs a human.
+  const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')
+  const start = readme.indexOf('## Open decisions')
+  if (start < 0) throw new Error('the open-decisions section is gone')
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
+  const cli = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+
+  // B1: no auto-accept, and `reflect` cannot move a proposal.
+  const reflect = (() => {
+    const from = cli.indexOf('function cmdReflect(')
+    return cli.slice(from, cli.indexOf('\nfunction ', from + 10))
+  })()
+  const movesProposal = /moveProposal\(/.test(reflect)
+  const claimsNoAuto = /Every merge goes through `proposal accept`/.test(section)
+  if (movesProposal && claimsNoAuto) throw new Error('B1 says every merge needs a human, but reflect moves proposals')
+  if (!movesProposal && !claimsNoAuto) throw new Error('B1 no longer states what happens today')
+
+  // B3: the scheduler prints; it does not install.
+  const schedule = (() => {
+    const from = cli.indexOf('function cmdSchedule(')
+    return cli.slice(from, cli.indexOf('\nfunction ', from + 10))
+  })()
+  const writesAnything = /writeFile|writeJson|writeText/.test(schedule)
+  if (writesAnything) throw new Error('B3 says the scheduler only prints, but cmdSchedule writes files')
+  if (!/says the kernel has\s+no daemon|no daemon/.test(section)) throw new Error('B3 lost its "prints, does not install" claim')
+
+  // B4: a denylist, and the paper must say so with the real count.
+  const riskSrc = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'risk.mjs'), 'utf8')
+  const block = riskSrc.slice(riskSrc.indexOf('const RULE_BYPASS_PATTERNS = ['))
+  const patterns = (block.slice(0, block.indexOf(']')).match(/^\s+\//gm) ?? []).length
+  if (!new RegExp(`${patterns}-pattern denylist`).test(section)) {
+    throw new Error(`B4 does not state the real denylist size (${patterns})`)
+  }
+
+  // And every paper names a decision id, so a reader can refer to one.
+  for (const id of ['B1', 'B2', 'B3', 'B4']) {
+    if (!new RegExp(`^### ${id} — `, 'm').test(section)) throw new Error(`${id} is not a heading in the section`)
+  }
+})
+
+check('a lock budget is a deadline, not a timer', () => {
+  // Found by reproducing the flake: `sleepMs` is `Atomics.wait`, and on a throttled
+  // process a 10ms wait was measured returning after 47 seconds. The loop used to
+  // check its budget only *after* sleeping, so one oversleep blew the budget by 4700×
+  // — and the hook, whose whole job is to not delay the host's turn, inherited it.
+  const dir = path.join(sandbox, 'lockdeadline')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const lock = path.join(dir, '.nebis', '.lock')
+  fs.writeFileSync(lock, `${process.pid} 1700000000000 live\n`)
+
+  // A zero budget means "do not wait": one attempt, and it must return immediately.
+  const started = Date.now()
+  let threw = null
+  try {
+    acquireFileLock(lock, { timeoutMs: 0 })
+  } catch (err) {
+    threw = err
+  }
+  const elapsed = Date.now() - started
+  if (!threw) throw new Error('a held lock was acquired with a zero budget')
+  if (!/lock timeout after 0ms/.test(threw.message)) throw new Error(`message=${threw.message}`)
+  if (elapsed > 1000) throw new Error(`a zero budget took ${elapsed}ms — it slept`)
+
+  // The budget is consulted before the wait, and the wait is capped by what is left.
+  const util = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'util.mjs'), 'utf8')
+  if (!/const remaining = timeoutMs - waited/.test(util)) throw new Error('the pre-sleep deadline check is gone')
+  if (!/sleepMs\(Math\.min\(10, remaining\)\)/.test(util)) throw new Error('the wait is no longer capped by the budget')
+  // A wait that overslept reports what happened rather than only what was allowed.
+  if (!/gave up after \$\{waited\}ms \(budget \$\{timeoutMs\}ms/.test(util)) {
+    throw new Error('an overslept wait still reports only its budget')
+  }
+  // And the hook path does not wait at all.
+  const cli = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  if (!/ingestRecord\(scope, record, cwd, \{ lockTimeoutMs: 0 \}\)/.test(cli)) {
+    throw new Error('the hook waits on the lock again')
+  }
+  fs.rmSync(lock, { force: true })
 })
 
 check('a bad invocation exits 2, not 1', () => {

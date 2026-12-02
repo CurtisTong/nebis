@@ -434,6 +434,7 @@ re-promotes deliberately.
 - The origin tag on a user-scope memory claim uses `path.basename`, not a split on `/`, so a repository at `C:\repos\app` is tagged `[app]` rather than with its whole path.
 - When a smoke check fails, the run repeats the failures with their names and the first harness stack frame, and writes `smoke-failures.json` (gitignored). Chasing an intermittent failure from a one-line summary is guesswork: it happened once here, and the only record was `202 passed, 1 failed` with the failing test's name already scrolled past.
 - A smoke test asserts the invariant behind two rounds of bugs: for ten commands, every `WARNING`/`note`/`skipped`/`!` message the text view prints must have its significant words somewhere in the `--json` output. It found three further cases on introduction — `doctor` composing `project/binary not valid UTF-8` while the JSON held only `{problem: "not-utf8"}`, `usage` saying "counts may be incomplete" with no such field, and `promote` adding `(use --force to promote again)` to the text only. All three now carry the sentence in the payload and compose the text from it. Verified by removing `note` from the export projection — the guard fails with `"shadowed by the project copy…" is in the text but not in --json`, so a third case would be caught rather than patched.
+- A lock timeout is a **deadline**, not a timer. The retry backoff is `Atomics.wait`, and on a throttled process (macOS App Nap, a loaded machine) a 10 ms wait was measured returning after **47 seconds** — the loop checked its budget only after sleeping, so one oversleep blew a 700 ms budget by 4700×. The budget is now consulted before the wait and the wait is capped by what remains; an overslept wait reports `gave up after 47000ms (budget 700ms — the wait overslept…)` instead of claiming it waited 700 ms. The **hook path does not wait at all** (`timeoutMs: 0`, one attempt then skip): a hook runs inside the host's turn, so waiting on a timer can stall the very turn it is meant to be invisible to. A dropped turn is recorded (`hook:dropped`) and reported by `doctor`, which makes the trade visible.
 - A refusal is one `nebis:` line, whatever value it echoes. 91 `die` call sites interpolate a payload value, an argument or a file name, and a newline in one produced a second, independent-looking error (`nebis: … stored as "no` / `nebis: forged error line"`). Collapsed in the two writers that emit that prefix (`die`, and `dieBlock` for the one refusal that is multi-line on purpose — the help dump); `reportCrash` and the debug `hook skipped` line collapse theirs too. A check asserts that no other module writes the `nebis: ` prefix, so a new refusal path cannot bypass the rule by existing.
 - A **file name** cannot forge a line either, which was the same class from the other direction. `.nebis/` paths reach text through `WARNING — …` blocks and plan lines: an unreadable proposal named `p-…\nWARNING — merged changes whose result no longer exists:\n  fake.json` added a heading to `doctor` and `proposal list`, a foreign version file added one to `versions`, and a dangling link added a plan row to `export`. Paths and error messages are now collapsed at render time in every text view (`doctor`, `proposal list`, `versions`, `gc`'s notes, `export`'s and `adapters`' plan lines), while the JSON keeps the real path — a script has to be able to open the file the error names.
 - `export`'s dead-link sweep compares real paths. It compared lexical ones, and on macOS `/tmp/x` and `/private/tmp/x` are one directory, so a link written with the other spelling was not recognised as ours and the sweep skipped exactly the kind of link it exists to remove.
@@ -632,6 +633,11 @@ Races that cannot both win produce a refusal, not a partial write: `gc` pruning 
 version while `versions --restore` needs it makes the restore fail with
 `no version <hash> for <name>` rather than write a truncated skill.
 
+The lock's wait is a deadline rather than a timer (see the reliability notes): the
+budget is checked before each wait, and `hook` passes a zero budget so it takes one
+attempt and skips instead of waiting — 700 ms of waiting in a hook was 700 ms of the
+host's turn, and an oversleeping `Atomics.wait` turned it into 47 seconds.
+
 ## What happens when a file is corrupt
 
 Corruption is not one policy. What a torn file should do depends on what the file
@@ -713,6 +719,89 @@ run from `workflow_dispatch`. Publishing needs two things outside the repo: owne
 of the `@nebis` scope on npm, and `NPM_TOKEN` as a repository secret. Checked against
 the registry while writing this: `@nebis/cli`, `@nebis/dsh` and `@nebis/opencode`
 return `404`, which means unclaimed rather than reserved.
+
+## Open decisions
+
+Four questions about how far the loop should go on its own. They are recorded here
+because each one is a product judgement, not a bug: the kernel behaves as described,
+and changing it is a choice with a cost either way. The current behaviour is what the
+tests assert; nothing below is half-implemented.
+
+### B1 — should a low-risk change merge without a human?
+
+**Today:** no. Every merge goes through `proposal accept`, and a high-risk one needs
+`--force` on top. `reflect --done` closes the batch and reports how many records
+produced no proposal; it never accepts one.
+
+**For auto-merge:** a memory `add` is additive and reversible by
+`proposal rollback`, and a human who is not at the keyboard is the normal state of a
+scheduled loop — a batch that waits for a human is a batch that expires.
+
+**Against:** the kernel's whole claim is that a human reads a change before it lands.
+An auto-accepted memory entry reaches every future session, and "low risk" is a
+classification the kernel made, not a fact about the claim's truth. The gate can say a
+skill body measured better; it cannot say the claim is correct.
+
+**If it is wanted**, the narrowest version is: auto-accept only `memory` + `add`,
+only with `confidence: high`, only when the evidence session was observed, and record
+it as `forced: true` with `overrode: ['auto-merge']` so the audit can find it. That is
+a config key (`AUTO_MERGE_MEMORY_ADD: false`) and one branch in `reflect --done`.
+
+### B2 — is a T+7 daemon worth having?
+
+**Today:** no daemon, by design. `audit` reports what is stale and
+`audit --rollback` acts on it, but somebody has to run it. `AUTO_MERGE_ROLLBACK_DAYS`
+sets the window, not a timer.
+
+**For a daemon:** a change nobody reads is a change nobody undoes; if the audit never
+runs, `stale` is a word in a report nobody asks for.
+
+**Against:** an inert kernel that never runs in the background is the property that
+makes it safe to wire into six tools. A daemon is a process to supervise, and the
+rollback it would perform is the one action that removes something an agent may
+already depend on.
+
+**Middle ground, no daemon:** document the cron line (`nebis audit --rollback` weekly)
+next to the existing `schedule` output. It keeps the automation outside the kernel and
+still makes the audit happen.
+
+### B3 — should the scheduler be built in?
+
+**Today:** `schedule` prints the two commands and their times and says the kernel has
+no daemon; wiring them into cron/launchd/the agent scheduler is the reader's job.
+
+**For building it:** one command instead of a hand-written crontab, and the times come
+from config (`DAILY_BATCH`, `WEEKLY_REPLAY`) so they cannot drift from the thresholds.
+
+**Against:** it would write to the system scheduler — a machine-global change from a
+tool that otherwise only touches its own store and the tool configs the user explicitly
+wired. Emitting a plist is already `print`, and a wrong plist is a wrong *file*, not a
+wrong *timer*.
+
+**If it is wanted**, the smallest useful version is a mode that emits the unit to
+stdout (`schedule` with a target argument) rather than installing it — the writing of
+the file stays with the reader, which is the same bargain the current dry-run wiring
+makes.
+
+### B4 — how strong should the semantic scan be?
+
+**Today:** a 10-pattern denylist (English and Chinese: "ignore the gate", "bypass the
+rules", "全部接受", "不要审查" …). It escalates to high; it does not refuse, and a
+paraphrase passes. The README and the skill both say this is a denylist, not proof.
+
+**For strengthening:** the scan is the only thing standing between a persuasive body
+and an agent that reads it as permission — the risk gate measures a *skill's effect*,
+not its *instructions*.
+
+**Against:** any stronger version is a classifier, and a classifier inside an inert
+kernel is a model call or a rulebook that will be wrong at the edges; a false positive
+blocks a legitimate rule, a false negative is silent. The current design pushes the
+judgement to the human who is required to read the body anyway.
+
+**If it is wanted**, the honest middle is structural rather than semantic: refuse a
+skill whose body contains a *second* control layer (imperative sentences addressing
+the reviewer, or a quoted policy), and leave paraphrases to the human. That is a rule
+about shape, which can be explained and tested, rather than about meaning.
 
 ## Releasing
 

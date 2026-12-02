@@ -817,7 +817,13 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     // A hook cannot wait: if another writer holds the store, this turn is
     // dropped rather than stalling the host. `record` (the plugins' entry
     // point) keeps the normal window.
-    result = ingestRecord(scope, record, cwd, { lockTimeoutMs: 700 })
+    // No wait at all: a hook runs inside the host's turn, and the lock's retry
+    // backoff is `Atomics.wait` — which on a throttled process has been measured
+    // returning after 47 seconds instead of 10ms. A hook that waits on a timer can
+    // therefore stall the turn it is supposed to be invisible to. One attempt, then
+    // skip; a dropped turn is recorded (`hook:dropped`) and reported by `doctor`, so
+    // the trade is visible rather than silent.
+    result = ingestRecord(scope, record, cwd, { lockTimeoutMs: 0 })
   } catch (err) {
     // A locked or read-only store is the classic case: the tool keeps working,
     // this turn is simply not recorded.

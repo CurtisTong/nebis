@@ -213,10 +213,26 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
       } catch {
         /* lock disappeared between open and stat */
       }
-      if (Date.now() - started > timeoutMs) {
-        throw new Error(`lock timeout after ${timeoutMs}ms: ${lockPath}`)
+      // Checked before sleeping as well as after: `sleepMs` is `Atomics.wait`, and on
+      // a throttled process (macOS App Nap, a loaded machine) a 10ms wait has been
+      // observed to return after **47 seconds**. One such oversleep blows any budget,
+      // so the deadline is consulted before the wait and the wait itself is capped by
+      // what remains — and the hook path passes `timeoutMs: 0` so it never sleeps at
+      // all. A timer is not a deadline.
+      const waited = Date.now() - started
+      const remaining = timeoutMs - waited
+      if (remaining <= 0) {
+        // Report what actually elapsed, not only the budget. A throttled process can
+        // oversleep one wait by tens of seconds, and a message saying "after 700ms"
+        // then describes a wait the caller did not experience — the operator reads it
+        // as a kernel that waited politely instead of a machine that stalled.
+        throw new Error(
+          waited > timeoutMs + 1000
+            ? `lock timeout: gave up after ${waited}ms (budget ${timeoutMs}ms — the wait overslept, which a throttled process does): ${lockPath}`
+            : `lock timeout after ${timeoutMs}ms: ${lockPath}`,
+        )
       }
-      sleepMs(10)
+      sleepMs(Math.min(10, remaining))
     }
   }
 }
