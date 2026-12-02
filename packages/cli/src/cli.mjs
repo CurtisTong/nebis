@@ -88,6 +88,7 @@ Usage: nebis <command> [options]
   reflect                 show the durable reflection batch (creates one if due)
   reflect --done          mark the open batch consumed
   reflect --cancel        discard the open batch
+  propose --file <path>   file a proposal written from a reflection batch
   replay                  list replay tasks and recorded runs
   replay run <task>       execute baseline/candidate runs and record a run
   replay show <run>       show a recorded run

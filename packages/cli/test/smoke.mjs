@@ -5526,6 +5526,45 @@ check('ids generated in one burst are distinct', () => {
   if (new Set(ids).size !== ids.length) {
     throw new Error(`ids collided in one burst: ${[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].join(', ')}`)
   }
+  // An amend creates a new claim too, and had its own timestamp-only id.
+  const skillLess = path.join(sandbox, 'burstidamend')
+  fs.mkdirSync(skillLess, { recursive: true })
+  run(['init', '--json'], { cwd: skillLess, env })
+  fs.writeFileSync(
+    path.join(skillLess, '.nebis', 'memory.jsonl'),
+    JSON.stringify({ id: 'm-seed', status: 'merged', claim: 'seed', kind: 'fact' }) + '\n',
+  )
+  run(['record', '--json'], {
+    cwd: skillLess,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const amendFile = path.join(skillLess, 'amend.json')
+  fs.writeFileSync(
+    amendFile,
+    JSON.stringify({
+      id: 'p-20261202-959',
+      scope: 'memory',
+      action: 'amend',
+      target: 'memory.jsonl',
+      memoryId: 'm-seed',
+      confidence: 'high',
+      claim: 'amended claim',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', amendFile], { cwd: skillLess, env })
+  run(['proposal', 'accept', 'p-20261202-959', '--force'], { cwd: skillLess, env })
+  const amended = fs
+    .readFileSync(path.join(skillLess, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .find((row) => row.status === 'merged')
+  if (!/^m-[a-z0-9]+-[a-z0-9]{4,}$/.test(amended.id)) {
+    throw new Error(`an amended claim got a time-only id: ${amended.id}`)
+  }
+
   // And the store reports no duplicate-id defect of its own making.
   const report = JSON.parse(run(['doctor', '--scope', 'user', '--json'], { cwd: a, env }).stdout)
   if ((report.defects.duplicateMemoryIds ?? []).length !== 0) {
@@ -5563,6 +5602,24 @@ check('batch and run ids do not depend on the clock alone', () => {
     run(['reflect', '--done'], { cwd: dir })
   }
   if (ids[0] === ids[1]) throw new Error(`two batches share the id ${ids[0]}`)
+})
+
+check('help lists every command the dispatcher accepts', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
+  const handled = [...new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))].sort()
+  if (handled.length < 15) throw new Error(`parsed only ${handled.length} commands`)
+
+  const help = run(['--help']).stdout
+  const missing = handled.filter((name) => !new RegExp(`^\\s{2}${name}\\b`, 'm').test(help))
+  // `propose` was the command that files every proposal and was absent from the
+  // one place a person looks for it.
+  if (missing.length > 0) throw new Error(`not in --help: ${missing.join(', ')}`)
+
+  // And the usage line for each appears at least once.
+  for (const name of ['propose', 'reflect', 'versions', 'audit', 'promote']) {
+    if (!help.includes(name)) throw new Error(`${name} missing from the help body`)
+  }
 })
 
 check('a bad invocation exits 2, not 1', () => {

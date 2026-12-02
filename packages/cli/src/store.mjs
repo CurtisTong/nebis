@@ -226,7 +226,10 @@ export function amendMemory(scope, proposal, opts = {}) {
   }
 
   const now = nowIso()
-  const newId = `m-${Date.now().toString(36)}`
+  // The same generator as `appendMemory`: an amend creates a new claim in the
+  // same millisecond as everything else that command writes, and a plain
+  // timestamp put them back in the collision the burst fix removed.
+  const newId = newMemoryId()
   const replacement = {
     id: newId,
     ts: now,
