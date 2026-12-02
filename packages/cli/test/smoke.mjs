@@ -4726,6 +4726,32 @@ check('an atomic write leaves no temp file behind', () => {
   if (leftovers.length > 0) throw new Error(`temp files left behind: ${leftovers.join(', ')}`)
 })
 
+check('export uses a link type the platform can actually create', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.mjs'), 'utf8')
+  // A directory symlink on Windows needs Developer Mode or elevation, which
+  // would make `export` unusable there; a junction needs neither but needs an
+  // absolute target.
+  if (!/windows \? 'junction' : 'dir'/.test(source)) throw new Error('no junction branch for Windows')
+  if (!/windows \? sourceReal : relative/.test(source)) throw new Error('the junction target is not absolute')
+  if (!/cannot create a directory link here/.test(source)) {
+    throw new Error('a refused link creation has no advice')
+  }
+
+  // On this platform the relative form is used and still resolves.
+  const dir = path.join(sandbox, 'linktype')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nb\n')
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+  const link = path.join(dir, '.agents', 'skills', 'demo')
+  if (!fs.existsSync(link)) throw new Error('the link was not created')
+  if (process.platform !== 'win32' && path.isAbsolute(fs.readlinkSync(link))) {
+    throw new Error('POSIX should keep the relative link so the repo can move')
+  }
+})
+
 check('a bad invocation exits 2, not 1', () => {
   // The README promises `2` for a bad invocation, so a script can tell "I called
   // it wrong" (fixable) from "it broke" (retry/report). These all used to exit 1.

@@ -341,14 +341,32 @@ export function applyExport(plan, { write = false } = {}) {
       // unit — but they have to be relative to where the link *really* lives.
       // With a symlinked tool directory (`.agents/skills -> /shared`), a link
       // computed from the lexical path resolved to nothing.
-      const relative = path.relative(realOrSelf(path.dirname(plan.dest)), realOrSelf(plan.source))
-      fs.symlinkSync(relative, plan.dest, 'dir')
+      const sourceReal = realOrSelf(plan.source)
+      // Windows refuses a directory symlink unless Developer Mode is on or the
+      // process is elevated, which would make `export` unusable there. A junction
+      // needs neither, and needs an absolute target — hence the two branches.
+      const windows = process.platform === 'win32'
+      const relative = path.relative(realOrSelf(path.dirname(plan.dest)), sourceReal)
+      try {
+        fs.symlinkSync(windows ? sourceReal : relative, plan.dest, windows ? 'junction' : 'dir')
+      } catch (err) {
+        if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err
+        return {
+          ...plan,
+          action: 'error',
+          reason:
+            'cannot create a directory link here (' +
+            `${err.code}); on Windows enable Developer Mode or run elevated, ` +
+            'or export into a directory that already allows links',
+          applied: false,
+        }
+      }
       if (!fs.existsSync(plan.dest)) {
         fs.rmSync(plan.dest, { force: true })
         return {
           ...plan,
           action: 'error',
-          reason: `the new link does not resolve (${relative}); check for a symlinked tool directory`,
+          reason: `the new link does not resolve (${windows ? sourceReal : relative}); check for a symlinked tool directory`,
           applied: false,
         }
       }
