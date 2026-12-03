@@ -270,7 +270,15 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | P0-01 候选绑定 | 任务卡新增 `candidate.artifact`；run 在**执行前**哈希并记录 `candidateHash`；`hydrateReplay` 算 `candidateVerified`；门禁与 `classify` 拒绝 `replay-candidate-mismatch` / `replay-candidate-unbound` | 不同 body 复用同一 run：`propose` 即 high risk，`accept` 退出 3；同一 body 的 exit 卡片可直接 accept |
 | P1-07 子问题（顺带） | `ensureMachineIgnore()` 改为合并缺失条目，新增 `replay/candidates/` 到忽略列表 | 旧 store 的 `.gitignore` 补齐缺失行且不重复、不丢自定义规则 |
 
-仍然开放（第二批及以后）：P1-04 纠正误判、P1-05 证据来源等级、P1-06 计数单位、P0-03 沙箱执行、P1-07 多人协作治理、P2-10/11/12。
+### 第二批（已落地）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| P1-05 证据来源 | 记录新增 `source`：`native-hook`（仅 `nebis hook` 写入）、`plugin`（DSH/opencode 适配器）、`agent`（默认，外部调用）。`observedSessions` 保留 session→signal→来源，`classify` 对只有 agent 断言的证据升级 `evidence-agent-asserted`；自动合并随 `classify` 跳过 | 默认来源为 agent、`--source native-hook` 被 `record` 拒绝、agent 断言证据 high risk、plugin/native 不升级 |
+| P1-04 纠正误判 | 四个采集器统一规则：用户消息之前必须发生过 agent 动作。Claude/通用 transcript 看 assistant 或 tool_result；opencode 看 assistant/tool part；DSH 用 `priorTurns`（事件切片从 turn 边界开始） | 首条消息 "不对，重做" 不再计 S2；动作之后同样的消息计入 |
+| P1-06 计数单位 | `N_TASKS` 改为窗口内**不同 session** 数；同 session 的后续记录仍入队但返回 `same-session(<id>)` 且不推进计数 | 单 session 五次 turn = 1 个任务；五个 session 触发；同一 session 不触发 |
+
+仍然开放：P0-03 沙箱执行（产品/部署决策）、P1-07 多人协作治理、P2-10/11/12（长期演进）。
 
 ---
 
