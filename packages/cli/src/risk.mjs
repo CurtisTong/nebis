@@ -188,6 +188,29 @@ export function classify(proposal, config = {}, usage = {}) {
         `evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
+    // The session produced the signal, but only because something asserted it.
+    // S1 is meant to be mechanical and S2 a user's words; an agent calling
+    // `record --source agent` is the model grading its own work, which S0
+    // already forbids in spirit. A claim resting only on those needs a human,
+    // the same way an unobserved session does. Records written before `source`
+    // existed are `unknown` and pass this check: they neither vouch nor accuse.
+    const sources = usage.observedSources ?? {}
+    const assertedOnly = []
+    for (const entry of evidence) {
+      const session = entry?.session
+      if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
+      const produced = signals[session]
+      if (!Array.isArray(produced) || !produced.includes(entry?.signal)) continue
+      const layers = sources[session]?.[entry.signal]
+      if (Array.isArray(layers) && layers.length > 0 && layers.every((layer) => layer === 'agent')) {
+        assertedOnly.push(`${session}:${entry.signal}`)
+      }
+    }
+    if (assertedOnly.length > 0) {
+      escalate.push(
+        `evidence-agent-asserted(${[...new Set(assertedOnly)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
+      )
+    }
   }
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)

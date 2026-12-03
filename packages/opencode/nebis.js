@@ -94,7 +94,7 @@ export function summarize(messages, sessionId, command) {
 
 function emit(record, command, commandArgs = []) {
   return new Promise((resolve) => {
-    const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--json'], {
+    const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--source', 'plugin', '--json'], {
       stdio: ['pipe', 'ignore', 'ignore'],
     })
     child.stdin.end(JSON.stringify(record))

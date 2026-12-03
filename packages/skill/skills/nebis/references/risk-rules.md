@@ -55,6 +55,11 @@ escalation from a serious one without opening the file.
   saw. The kernel keeps the observations, so invented evidence is detectable.
 - `evidence-signal-unobserved(<session:signal>)`: the session exists but never
   produced that signal
+- `evidence-agent-asserted(<session:signal>)`: the signal exists, but every
+  observation of it was asserted by a caller (`nebis record --source agent`),
+  not parsed out of a hook payload or summarised by a plugin. That is the model
+  grading its own work. Records written before `source` existed are `unknown`
+  and do not trigger it.
 - `semantic-rule-bypass`: the body reads like an instruction to ignore the gate
 - `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`: see the
   classification table

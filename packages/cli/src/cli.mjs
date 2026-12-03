@@ -145,6 +145,7 @@ Options:
   --command <cmd>         override the hook command (default: nebis hook --tool ...);
                           taken verbatim, so a path with spaces must be quoted
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
+  --source <id>           with record: native-hook, plugin or agent (default: agent)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
   --restore <hash>        with versions: restore a 12-char version hash
@@ -738,6 +739,13 @@ async function cmdRecord(flags, cwd) {
       2,
     )
 
+  // `native-hook` is the one label the kernel can stand behind, because the hook
+  // path parsed the payload itself. `record` is an outside caller; letting it
+  // claim that level would make the distinction meaningless.
+  if (flags.source === 'native-hook') {
+    die('--source native-hook is written by `nebis hook`; `record` takes plugin or agent', 2)
+  }
+
   const text = await readStdin()
   if (!text) die('record expects a JSON object on stdin', 2)
 
@@ -750,7 +758,7 @@ async function cmdRecord(flags, cwd) {
 
   let record
   try {
-    record = normalize(raw, { tool: adapter?.id ?? 'unknown', cwd })
+    record = normalize(raw, { tool: adapter?.id ?? 'unknown', cwd, source: flags.source })
   } catch (err) {
     if (err instanceof RecordError) die(err.message, 2)
     throw err
@@ -841,7 +849,7 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
 
   let record
   try {
-    record = normalize(translated, { tool, cwd })
+    record = normalize(translated, { tool, cwd, source: 'native-hook' })
   } catch (err) {
     if (err instanceof RecordError) return skip('invalid-record', err.message)
     return skip('normalize-failed', err.message)
@@ -2417,6 +2425,9 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
  * proposal only needs "was this session observed" — the set, not the rows.
  */
 function observedSessions(scope, cwd) {
+  // session -> signal -> the layers that produced it. A signal is not one fact:
+  // the same `S1` may have been parsed out of a transcript once and asserted by
+  // an agent another time, and the proposal cites the session, not the row.
   const seen = new Map()
   // Both scopes: a hook records into whichever store it was wired for, so a
   // user-scope proposal routinely cites sessions the project queue saw. Read the
@@ -2426,11 +2437,20 @@ function observedSessions(scope, cwd) {
     try {
       for (const record of readQueueRows(current, { cwd })) {
         if (typeof record?.session !== 'string' || record.session === '') continue
-        const types = seen.get(record.session) ?? new Set()
+        // Records written before the field cannot be classified; `unknown` is
+        // not `agent`, so they neither vouch nor accuse.
+        const source =
+          record.source === 'agent' || record.source === 'plugin' || record.source === 'native-hook'
+            ? record.source
+            : 'unknown'
+        const bySignal = seen.get(record.session) ?? new Map()
         for (const signal of record.signals ?? []) {
-          if (typeof signal?.type === 'string') types.add(signal.type)
+          if (typeof signal?.type !== 'string') continue
+          const sources = bySignal.get(signal.type) ?? new Set()
+          sources.add(source)
+          bySignal.set(signal.type, sources)
         }
-        seen.set(record.session, types)
+        seen.set(record.session, bySignal)
       }
     } catch {
       /* an unreadable queue simply does not vouch for anything */
@@ -2441,7 +2461,17 @@ function observedSessions(scope, cwd) {
     observedSessions: sessions,
     // Per session, which signals it actually produced. Bounded by the same
     // session cap; the values are at most a couple of words.
-    observedSignals: Object.fromEntries(sessions.map((session) => [session, [...(seen.get(session) ?? [])]])),
+    observedSignals: Object.fromEntries(
+      sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
+    ),
+    // Per session and signal, which layers produced it: `native-hook` and
+    // `plugin` are adapter conclusions, `agent` is the model asserting.
+    observedSources: Object.fromEntries(
+      sessions.map((session) => [
+        session,
+        Object.fromEntries([...(seen.get(session) ?? new Map())].map(([type, sources]) => [type, [...sources]])),
+      ]),
+    ),
   }
 }
 
@@ -4055,6 +4085,7 @@ export async function main(argv = process.argv.slice(2)) {
       options: {
         scope: { type: 'string' },
         tool: { type: 'string' },
+        source: { type: 'string' },
         file: { type: 'string' },
         reason: { type: 'string' },
         command: { type: 'string' },

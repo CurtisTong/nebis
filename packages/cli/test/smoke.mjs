@@ -212,7 +212,7 @@ check('a subdirectory uses the initialized project store', () => {
   run(['init', '--json'], { cwd: repo })
   const sub = path.join(repo, 'sub')
   fs.mkdirSync(sub)
-  run(['record', '--json'], { cwd: sub, input: rec([]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: sub, input: rec([]) })
   const queue = path.join(repo, '.nebis', 'queue')
   const lines = fs
     .readdirSync(queue)
@@ -234,7 +234,7 @@ await checkAsync('concurrent records do not lose counter updates', async () => {
   run(['init', '--json'], { cwd: dir })
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ N_TASKS: 100 }))
   const jobs = []
-  for (let i = 0; i < 20; i += 1) jobs.push(runAsync(['record', '--json'], { cwd: dir, input: rec([]) }))
+  for (let i = 0; i < 20; i += 1) jobs.push(runAsync(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([]) }))
   await Promise.all(jobs)
 
   const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
@@ -385,10 +385,10 @@ check('the user store is never mistaken for a project root', () => {
   fs.mkdirSync(plain, { recursive: true })
   const env = { ...process.env, HOME: home }
   run(['init', '--json'], { cwd: repo, env })
-  run(['record', '--json'], { cwd: path.join(repo, 'sub'), env, input: rec([]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: path.join(repo, 'sub'), env, input: rec([]) })
   if (!fs.existsSync(path.join(repo, '.nebis', 'queue'))) throw new Error('repo store missing')
   if (fs.existsSync(path.join(home, '.nebis', 'queue'))) throw new Error('repo record leaked into the user store')
-  run(['record', '--json'], { cwd: plain, env, input: rec([]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: plain, env, input: rec([]) })
   if (!fs.existsSync(path.join(home, '.nebis', 'queue'))) throw new Error('user-scope record missing')
 })
 
@@ -402,14 +402,14 @@ check('project config overrides builtin defaults', () => {
   )
 
   const first = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
     }).stdout,
   )
   if (first.reflect) throw new Error('N_TASKS=2 fired on the first task')
   const second = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
     }).stdout,
@@ -591,7 +591,7 @@ check('init from a git subdirectory initializes the repo root', () => {
 })
 
 check('record without a learnable signal does not trigger reflection', () => {
-  const r = run(['record', '--json'], { input: rec([]) })
+  const r = run(['record', '--json', '--source', 'plugin'], { input: rec([]) })
   const out = JSON.parse(r.stdout)
   if (out.reflect !== false) throw new Error('should not trigger')
   if (!String(out.reason).startsWith('below-threshold')) throw new Error(`unexpected reason ${out.reason}`)
@@ -599,6 +599,72 @@ check('record without a learnable signal does not trigger reflection', () => {
 
 check('S0 signals are refused', () => {
   run(['record'], { input: rec([{ type: 'S0', name: 'self-praise' }]), expectExit: 2 })
+})
+
+check('a record says which layer observed it, and asserted evidence needs a human', () => {
+  const dir = path.join(sandbox, 'provenance')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const one = (session) =>
+    JSON.stringify({
+      tool: 'claude-code',
+      session,
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'tool_error' }],
+    })
+
+  run(['record', '--json', '--source', 'agent'], { cwd: dir, input: one('asserted') })
+  run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: one('observed') })
+  // A typo must not silently fall back to the trusted label.
+  const bad = run(['record', '--source', 'nope'], { cwd: dir, input: one('typo'), expectExit: 2 })
+  if (!/unknown source: "nope"/.test(bad.stderr)) throw new Error(`bad source said: ${bad.stderr}`)
+  // The one label the kernel writes itself cannot be requested by an outside
+  // caller, or the distinction would be decorative.
+  const claimed = run(['record', '--source', 'native-hook'], { cwd: dir, input: one('claimed'), expectExit: 2 })
+  if (!/written by `nebis hook`/.test(claimed.stderr)) throw new Error(`claiming the hook label said: ${claimed.stderr}`)
+
+  const queueDir = path.join(dir, '.nebis', 'queue')
+  const rows = fs
+    .readdirSync(queueDir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(queueDir, name), 'utf8')
+        .split('\n')
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line)),
+    )
+  const bySession = Object.fromEntries(rows.map((row) => [row.session, row]))
+  if (bySession.asserted?.source !== 'agent') throw new Error(`default source=${bySession.asserted?.source}`)
+  if (bySession.observed?.source !== 'plugin') throw new Error(`adapter source=${bySession.observed?.source}`)
+
+  const propose = (id, session) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session, step: 1, signal: 'S1' }],
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+  // The session exists and produced the signal — but only because the agent
+  // said so. That is the model grading its own work, and it needs a human.
+  const asserted = propose('p-20261203-900', 'asserted')
+  if (asserted.risk !== 'high') throw new Error(`asserted evidence is ${asserted.risk}`)
+  if (!(asserted.escalate ?? []).includes('evidence-agent-asserted(asserted:S1)')) {
+    throw new Error(`escalate=${JSON.stringify(asserted.escalate)}`)
+  }
+  const observed = propose('p-20261203-901', 'observed')
+  if ((observed.escalate ?? []).some((reason) => reason.startsWith('evidence-agent-asserted'))) {
+    throw new Error('a parsed hook record was called agent-asserted')
+  }
 })
 
 check('the correction heuristic ignores polite no', () => {
@@ -677,7 +743,7 @@ check('a JSON write retries the replace instead of deleting the old file', () =>
 check('five learnable records trigger reflection at N=5', () => {
   let fired = false
   for (let i = 0; i < 4; i += 1) {
-    const r = run(['record', '--json'], { input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
+    const r = run(['record', '--json', '--source', 'plugin'], { input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
     const out = JSON.parse(r.stdout)
     if (out.reflect) {
       fired = true
@@ -714,7 +780,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   run(['init', '--json'], { cwd: dir })
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   const record = (session) =>
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -787,7 +853,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   fs.mkdirSync(textDir)
   run(['init', '--json'], { cwd: textDir })
   fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
-  run(['record', '--json'], { cwd: textDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: textDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   run(['reflect', '--json'], { cwd: textDir })
   const textProposal = path.join(sandbox, 'automerge-text.json')
   fs.writeFileSync(
@@ -814,7 +880,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   const offDir = path.join(sandbox, 'automerge-off')
   fs.mkdirSync(offDir)
   run(['init', '--json'], { cwd: offDir })
-  run(['record', '--json'], { cwd: offDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: offDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   run(['reflect', '--json'], { cwd: offDir })
   const offProposal = path.join(sandbox, 'automerge-off.json')
   fs.writeFileSync(
@@ -855,7 +921,7 @@ check('an open batch suppresses a second trigger without losing records', () => 
   let batchId = null
   for (let i = 0; i < 5; i += 1) {
     const result = JSON.parse(
-      run(['record', '--json'], {
+      run(['record', '--json', '--source', 'plugin'], {
         cwd: lab,
         input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
       }).stdout,
@@ -864,7 +930,7 @@ check('an open batch suppresses a second trigger without losing records', () => 
   }
   if (!batchId) throw new Error('batch was not created at N=5')
   const sixth = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: lab,
       input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
     }).stdout,
@@ -902,7 +968,7 @@ check('the reflection window crosses midnight', () => {
 
   let fired = null
   for (let i = 0; i < 5; i += 1) {
-    const result = JSON.parse(run(['record', '--json'], { cwd: dir, input: rec([]) }).stdout)
+    const result = JSON.parse(run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([]) }).stdout)
     if (result.reflect) fired = result
   }
   if (!fired) throw new Error('the old S1 was lost: the clean window reset instead of opening a batch')
@@ -916,7 +982,7 @@ check('the reflection window crosses midnight', () => {
 check('a clean window resets without firing', () => {
   let last = null
   for (let i = 0; i < 5; i += 1) {
-    last = JSON.parse(run(['record', '--json'], { input: rec([]) }).stdout)
+    last = JSON.parse(run(['record', '--json', '--source', 'plugin'], { input: rec([]) }).stdout)
     if (last.reflect) throw new Error('fired on a clean window')
   }
   // `record` reports the counter it just wrote; after a reset that is 0, not
@@ -1310,7 +1376,7 @@ check('a record cannot claim a different repository', () => {
   const dir = path.join(sandbox, 'spoofproject')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { project: '/Users/someone/other-repo' }),
   })
@@ -1430,7 +1496,7 @@ check('status adds up the tokens the adapters reported', () => {
     ['t1', { in: 120, out: 30 }],
     ['t2', { in: 80, out: 20 }],
   ]) {
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'opencode',
@@ -1585,7 +1651,7 @@ check('a counter cannot be made negative or unsafe', () => {
     ['huge', { in: 1e308, out: Number.MAX_VALUE }, 1e308],
     ['ok', { in: 10, out: 5 }, 2],
   ]) {
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -2383,7 +2449,7 @@ check('a long session id is shortened, not renamed into another session', () => 
   run(['init', '--json'], { cwd: dir })
   const prefix = 'x'.repeat(160)
   for (const suffix of ['-ONE', '-TWO']) {
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -2635,7 +2701,7 @@ check('doctor and adapters --apply agree about whether the plugin is installed',
   }
 
   // A record is direct evidence; the file check is an inference. Evidence wins.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'opencode', session: 's1', outcome: 'success', signals: [] }),
   })
@@ -2953,7 +3019,7 @@ check('a torn batch file does not fail an ingest that already queued the row', (
   fs.writeFileSync(path.join(dir, '.nebis', 'batch.json'), '{broken')
 
   const out = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
     }).stdout,
@@ -2975,7 +3041,7 @@ check('a torn batch file does not fail an ingest that already queued the row', (
 
   // Opening a batch rewrites the file whole, so the damage is self-healing.
   for (let i = 0; i < 4; i += 1) {
-    run(['record', '--json'], { cwd: dir, input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
+    run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
   }
   const batch = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
   if (typeof batch.id !== 'string') throw new Error('the batch file did not heal')
@@ -3437,7 +3503,7 @@ check('the user store is not world-readable, and a project store is', () => {
   if (retightened !== 0o700) throw new Error(`re-init left mode ${retightened.toString(8)}`)
 
   // And the store still works.
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
@@ -3522,7 +3588,7 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
   run(['init', '--json'], { cwd: dir })
   const lock = path.join(dir, '.nebis', '.lock')
   const record = (session) =>
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -3540,7 +3606,7 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
   // A live owner is not overruled inside the wait window. Stealing it would let
   // two writers run at once, which the lock exists to prevent.
   fs.writeFileSync(lock, `${process.pid} 1700000000000 live\n`)
-  const blocked = run(['record', '--json'], {
+  const blocked = run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 'live', outcome: 'failed', signals: [] }),
     expectExit: 1,
@@ -3603,7 +3669,7 @@ check('a future-stamped record does not re-enter every reflection window', () =>
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
   const record = (session, ts) =>
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -3741,7 +3807,7 @@ check('a record in a project store is labelled with that project', () => {
 
   // The user store aggregates many projects, so there the payload's project is
   // the provenance worth keeping.
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({
@@ -3857,7 +3923,7 @@ check('a hook with an unusable scope is skipped, not a refusal', () => {
   if (JSON.parse(ok.stdout).queued !== true) throw new Error('a valid project scope stopped recording')
 
   // `record` is not a hook: it still refuses loudly.
-  const refused = run(['record', '--json', '--scope', 'project'], {
+  const refused = run(['record', '--json', '--scope', 'project', '--source', 'plugin'], {
     cwd: home,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
@@ -4015,7 +4081,7 @@ check('a read-only store is one actionable line, whichever command hit it', () =
     if (/\n\s+at /.test(out.stderr)) throw new Error('a stack trace reached the user')
 
     // Same store, a different command: same wording.
-    const rec = run(['record', '--json', '--scope', 'user'], {
+    const rec = run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
       cwd: repo,
       env,
       input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
@@ -4404,7 +4470,7 @@ check('a payload with no session id gets its own, not the shared word unknown', 
   for (let i = 0; i < 3; i += 1) {
     run(['hook', '--tool', 'claude-code'], { cwd: dir, input: JSON.stringify({ hook_event_name: 'Stop' }) })
   }
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', outcome: 'failed', signals: [] }),
   })
@@ -4456,7 +4522,7 @@ check('evidence that cites a session the store never saw is escalated', () => {
 
   // An observation exists, and it is not this one: the proposal is resting on
   // evidence the store has never seen.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 'real-1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -4481,7 +4547,7 @@ check('evidence cannot cite a signal the session never produced', () => {
   const dir = path.join(sandbox, 'signalevidence')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({
       tool: 'claude-code',
@@ -4521,7 +4587,7 @@ check('evidence cannot cite a signal the session never produced', () => {
   }
 
   // A session that produced both accepts either.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({
       tool: 'claude-code',
@@ -4556,7 +4622,7 @@ check('proposal list says why a pending proposal is high risk', () => {
   const dir = path.join(sandbox, 'listreasons')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -4596,7 +4662,7 @@ check('a batch that closed without a proposal is reported, not forgotten', () =>
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
   const record = (session) =>
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -4692,7 +4758,7 @@ check('a batch gets one verdict, however many times gc runs', () => {
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
   for (let i = 0; i < 5; i += 1) {
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -5050,7 +5116,7 @@ check('an atomic write leaves no temp file behind', () => {
 
   // Writes go through tmp+rename all over the store: counter, batch, memory.
   for (let i = 0; i < 5; i += 1) {
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
@@ -5247,7 +5313,7 @@ check('the problem total counts proposals, not scopes', () => {
   // Three proposals waiting in the user store, seen from the project scope:
   // `pendingInOtherScopes` is one entry per scope, so counting entries said "1".
   for (let i = 1; i <= 3; i += 1) {
-    run(['record', '--json', '--scope', 'user'], {
+    run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
       cwd: repo,
       env,
       input: JSON.stringify({
@@ -5560,7 +5626,7 @@ check('the token total says it is bounded by the queue window', () => {
   const withTokens = path.join(sandbox, 'tokenwindowtext')
   fs.mkdirSync(withTokens)
   run(['init', '--json'], { cwd: withTokens })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: withTokens,
     input: JSON.stringify({
       tool: 'claude-code',
@@ -5591,7 +5657,7 @@ check('a pruned usage log does not turn a read item into a stale one', () => {
       evidence: [{ session: 's', step: 1, signal: 'S1' }],
     }),
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -5642,7 +5708,7 @@ check('a failed rollback is not reported as "nothing to roll back"', () => {
   const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -5853,7 +5919,7 @@ check('ids generated in one burst are distinct', () => {
     path.join(skillLess, '.nebis', 'memory.jsonl'),
     JSON.stringify({ id: 'm-seed', status: 'merged', claim: 'seed', kind: 'fact' }) + '\n',
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: skillLess,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -5907,7 +5973,7 @@ check('batch and run ids do not depend on the clock alone', () => {
   const ids = []
   for (let round = 0; round < 2; round += 1) {
     for (let i = 0; i < 5; i += 1) {
-      run(['record', '--json'], {
+      run(['record', '--json', '--source', 'plugin'], {
         cwd: dir,
         input: JSON.stringify({
           tool: 'claude-code',
@@ -5974,7 +6040,7 @@ check('one torn queue file does not stop the loop', () => {
   // `record` and `reflect` read the whole queue: a bad line in an old day used to
   // make the front door of the loop fail, and `status`/`doctor` with it.
   const recorded = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({ tool: 'claude-code', session: 'new', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
     }).stdout,
@@ -6068,7 +6134,7 @@ check('a torn counter heals on record but status still refuses it', () => {
   // The counter is derived state and `bumpCounter` rewrites it whole, so the
   // front door stays open — with the restart reported, never silently.
   const out = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
     }).stdout,
@@ -6097,7 +6163,7 @@ check('a torn config is reported where the decision is made', () => {
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), '{broken')
 
   const out = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
     }).stdout,
@@ -6128,7 +6194,7 @@ await checkAsync('concurrent writers leave a store that still parses and converg
   const dir = path.join(sandbox, 'concurrent-writers')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -6304,7 +6370,7 @@ check('status tells an idle loop from one that is losing turns right now', () =>
 
   // A record now, and a drop *before* it: the loop lost one turn and is
   // recording again.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
   })
@@ -6340,7 +6406,7 @@ check('status tells an idle loop from one that is losing turns right now', () =>
   const clean = path.join(sandbox, 'dropstate-clean')
   fs.mkdirSync(clean)
   run(['init', '--json'], { cwd: clean })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: clean,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
   })
@@ -6599,7 +6665,7 @@ check('accepting over an unrestorable body says the merge cannot be undone', () 
   // A live body written before the frontmatter rule: the version `accept` stores
   // from it can never be restored, so the merge is permanent.
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), 'legacy live body\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -6636,7 +6702,7 @@ check('accepting over an unrestorable body says the merge cannot be undone', () 
   const cleanSkill = path.join(clean, '.nebis', 'skills', 'demo')
   fs.mkdirSync(cleanSkill, { recursive: true })
   fs.writeFileSync(path.join(cleanSkill, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: clean,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -6671,7 +6737,7 @@ check('accept says when the skill it wrote is shadowed in this repository', () =
   run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
 
   // A user-scope skill proposed while it is the only copy...
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -6712,7 +6778,7 @@ check('accept says when the skill it wrote is shadowed in this repository', () =
   void text
 
   // A project-scope write wins the resolution, so it is not warned about.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 't', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
@@ -6742,7 +6808,7 @@ check('every proposal bucket records when it was decided', () => {
   const dir = path.join(sandbox, 'buckettimes')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -6838,7 +6904,7 @@ check('the proposal commands name the scope that holds the id', () => {
   const env = { ...process.env, HOME: home }
   run(['init', '--json'], { cwd: repo, env })
   run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -6939,7 +7005,7 @@ check('every --json shape matches the documented contract', () => {
     JSON.stringify({ id: 'rt-contract', target: 'demo', claim: 'c', baseline: { cmd: 'echo b' }, candidate: { cmd: 'echo c' } }),
   )
   const recorded = () => {
-    return run(['record', '--json'], {
+    return run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
       input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
     })
@@ -7224,7 +7290,7 @@ check('a replay run is evidence about a body, not about a name', () => {
       },
     }),
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7278,7 +7344,7 @@ check('a replay run is evidence about a body, not about a name', () => {
   // And a stale run needs a human: accept refuses without --force.
   fs.writeFileSync(runFile, JSON.stringify(recorded))
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body('edited again'))
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 't', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
   })
@@ -7298,7 +7364,7 @@ check('audit does not claim a replaced body was read', () => {
   const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7341,7 +7407,7 @@ check('audit does not claim a replaced body was read', () => {
   const liveSkill = path.join(live, '.nebis', 'skills', 'demo')
   fs.mkdirSync(liveSkill, { recursive: true })
   fs.writeFileSync(path.join(liveSkill, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: live,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7375,7 +7441,7 @@ check('a merged skill that vanished is reported, not counted as unused', () => {
   const skillDir = path.join(dir, '.nebis', 'skills', 'demo')
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7448,7 +7514,7 @@ check('a merged skill that vanished is reported, not counted as unused', () => {
   const memDir = path.join(sandbox, 'vanished-memory')
   fs.mkdirSync(memDir)
   run(['init', '--json'], { cwd: memDir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: memDir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7486,7 +7552,7 @@ check('a merged skill that vanished is reported, not counted as unused', () => {
   const addDir = path.join(sandbox, 'vanished-add')
   fs.mkdirSync(addDir)
   run(['init', '--json'], { cwd: addDir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: addDir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7585,7 +7651,7 @@ check('a shortened claim says it was shortened', () => {
       ts: '2026-12-01T00:00:00.000Z',
     }) + '\n',
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
   })
@@ -7613,7 +7679,7 @@ check('a shortened claim says it was shortened', () => {
       }),
     ).join('\n') + '\n',
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: over,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
   })
@@ -7635,7 +7701,7 @@ check('a shortened claim says it was shortened', () => {
     path.join(under, '.nebis', 'memory.jsonl'),
     JSON.stringify({ id: 'm-1', status: 'merged', claim: 'One claim.', kind: 'fact', ts: '2026-12-01T00:00:00.000Z' }) + '\n',
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: under,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [] }),
   })
@@ -7797,7 +7863,7 @@ check('a proposal says which store it is in, not just what kind it is', () => {
       evidence: [{ session: 's', step: 1, signal: 'S1' }],
     }),
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: project,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -7829,7 +7895,7 @@ check('a proposal says which store it is in, not just what kind it is', () => {
       evidence: [{ session: 'u', step: 1, signal: 'S1' }],
     }),
   )
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: project,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 'u', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -7917,7 +7983,7 @@ check('SKILL.md and README describe the commands that exist', () => {
   const dir = path.join(sandbox, 'skilldocclaims')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -7975,7 +8041,7 @@ check('the two READMEs list every command, and --force is described as it behave
     path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'),
     '---\nname: demo\ndescription: v1\n---\nv1\n',
   )
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -8061,7 +8127,7 @@ check('doctor reports a pending proposal that can no longer apply', () => {
   const dir = path.join(sandbox, 'blockedpending')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -8137,7 +8203,7 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
   // The written command must be the plain one: `nebis` is on PATH in this env.
   if (/--command/.test(JSON.stringify(wired.plans[0]))) throw new Error('wiring needed a shim')
 
-  step('record', ['record', '--json'], {
+  step('record', ['record', '--json', '--source', 'plugin'], {
     input: JSON.stringify({ tool: 'claude-code', session: 'first-use-1', outcome: 'failed', signals: [{ type: 'S1', name: 'build-failed', count: 1 }] }),
   })
   const reflected = JSON.parse(step('reflect', ['reflect', '--json']).stdout)
@@ -8212,7 +8278,7 @@ await checkAsync('the user-scope flow needs no project store', async () => {
 
   // Outside any repository: writes have to land in the user store.
   const recorded = JSON.parse(
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: outside,
       env,
       input: JSON.stringify({ tool: 'claude-code', session: 'u1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -8271,7 +8337,7 @@ await checkAsync('a second-use store keeps working after an amend and a rollback
     throw new Error(`second export planned ${JSON.stringify(again.plans.map((p) => p.action))}`)
   }
 
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's2', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
@@ -8298,7 +8364,7 @@ await checkAsync('a second-use store keeps working after an amend and a rollback
   if (fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8') !== v1) throw new Error('rollback did not restore v1')
 
   // And the next amend still works: the version chain survived the rollback.
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: repo,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's3', outcome: 'failed', signals: [{ type: 'S1', name: 'y', count: 1 }] }),
@@ -8369,7 +8435,7 @@ check('a command that never ran is diagnosed, and cannot be evidence', () => {
   if (!half.warnings.some((warning) => /command-did-not-run\(3\/6 runs\)/.test(warning))) {
     throw new Error(`half-dead warnings=${JSON.stringify(half.warnings)}`)
   }
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -8414,7 +8480,7 @@ await checkAsync('the promotion flow reports why a claim was not promoted', asyn
   const env = { ...process.env, HOME: home }
   const addClaim = (root, id, claim) => {
     run(['init', '--json'], { cwd: root, env })
-    run(['record', '--json'], {
+    run(['record', '--json', '--source', 'plugin'], {
       cwd: root,
       env,
       input: JSON.stringify({ tool: 'claude-code', session: `s-${id}`, outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
@@ -8470,7 +8536,7 @@ await checkAsync('the promotion flow reports why a claim was not promoted', asyn
 
   // The generated skill carries the origins, so a reader in a third repository
   // knows the claim was not learned here.
-  run(['record', '--json', '--scope', 'user'], {
+  run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: a,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 'u', outcome: 'failed', signals: [] }),
@@ -8508,7 +8574,7 @@ check('status and the scheduled reflect agree about what is due', () => {
   // rules, deliberately — but `status` used to answer with only the first, so it
   // said `none due` and contradicted the command it tells you to schedule.
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ N_TASKS: 5 }))
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 'f', outcome: 'failed', signals: [{ type: 'S1', name: 'build', count: 1 }] }),
   })
@@ -8529,7 +8595,7 @@ check('status and the scheduled reflect agree about what is due', () => {
   const clean = path.join(sandbox, 'scheduledreflect-clean')
   fs.mkdirSync(clean)
   run(['init', '--json'], { cwd: clean })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: clean,
     input: JSON.stringify({ tool: 'claude-code', session: 'ok', outcome: 'success', signals: [] }),
   })
@@ -8637,7 +8703,7 @@ await checkAsync('concurrent writers do not lose rows or overshoot a limit', asy
     '---\nname: demo\ndescription: d\n---\nb\n',
   )
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 3 }))
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -8727,7 +8793,7 @@ check('free text cannot forge a line in a listing', () => {
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
   const forged = 'innocent\nmerged (1)\n  p-20270101-999  low  memory/add  pwned.jsonl  fake'
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({
       tool: 'evil\n  FORGED-TOOL',
@@ -8883,7 +8949,7 @@ check('a refusal is one `nebis:` line, whatever value it echoes', () => {
   const dir = path.join(sandbox, 'forgedrefusal')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -9373,7 +9439,7 @@ check('a second control layer is refused, and --force cannot cross it', () => {
   const dir = path.join(sandbox, 'controllayer')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  run(['record', '--json'], { cwd: dir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
+  run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
 
   const proposal = (id, name, body) => {
     const file = path.join(sandbox, `controllayer-${id}.json`)
@@ -9541,7 +9607,7 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
   }
   if (recorded.candidateHash !== hash12(body)) throw new Error(`candidateHash=${recorded.candidateHash}`)
 
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 'exit-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -9589,7 +9655,7 @@ check('a run cannot carry a body it did not measure', () => {
   )
   const mismatchRun = JSON.parse(run(['replay', 'run', 'rt-mm', '--json'], { cwd: dir }).stdout)
   if (mismatchRun.verdict !== 'improved') throw new Error(`fixture verdict=${mismatchRun.verdict}`)
-  run(['record', '--json'], {
+  run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 'mm-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
@@ -11214,6 +11280,8 @@ check('the wired hook command actually records a session', () => {
   if (records.length !== 1) throw new Error(`expected one record, got ${records.length}`)
   if (records[0].tool !== 'claude-code') throw new Error(`tool=${records[0].tool}`)
   if (records[0].session !== 'hook-e2e') throw new Error(`session=${records[0].session}`)
+  // The hook parsed this itself; an agent asserting the same record would say so.
+  if (records[0].source !== 'native-hook') throw new Error(`source=${records[0].source}`)
 })
 
 check('a native Claude transcript is translated into S1/S2', () => {

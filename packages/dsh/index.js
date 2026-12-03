@@ -109,7 +109,7 @@ export function looksLikeCorrection(text) {
 
 function emit(record, command, commandArgs = []) {
   return new Promise((resolve) => {
-    const child = spawn(command, [...commandArgs, 'record', '--tool', record.tool, '--json'], {
+    const child = spawn(command, [...commandArgs, 'record', '--tool', record.tool, '--source', 'plugin', '--json'], {
       stdio: ['pipe', 'ignore', 'pipe'],
       // Pin the store to the user scope. Without this the kernel resolves the
       // scope from whatever directory the app happened to be started in, so the

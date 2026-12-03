@@ -40,8 +40,11 @@ function captureCommand() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-'))
   const script = path.join(dir, 'capture.sh')
   const capture = path.join(dir, 'record.json')
-  fs.writeFileSync(script, `#!/bin/sh\ncat > ${JSON.stringify(capture)}\n`, { mode: 0o755 })
-  return { dir, script, capture }
+  const argv = path.join(dir, 'argv.txt')
+  // Both the payload and the arguments: the kernel trusts the stdin shape, but
+  // `--source plugin` is what tells it an adapter, not an agent, asserted this.
+  fs.writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argv)}\ncat > ${JSON.stringify(capture)}\n`, { mode: 0o755 })
+  return { dir, script, capture, argv }
 }
 
 /** Poll until `read()` returns a truthy value, or fail after two seconds. */
@@ -192,7 +195,7 @@ await checkAsync('opencode reads the { data } wrapper from session.messages', as
 })
 
 await checkAsync('DSH apply records a turn on session/event turn/end', async () => {
-  const { dir, script, capture } = captureCommand()
+  const { dir, script, capture, argv: argvFile } = captureCommand()
   try {
     const ctx = {
       handlers: {},
@@ -221,6 +224,8 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
     if (record.tool !== 'deepseek-harness') throw new Error(`tool=${record.tool}`)
     if (record.session !== 'dsh-e2e') throw new Error(`session=${record.session}`)
     if (!record.signals.some((signal) => signal.type === 'S1')) throw new Error('S1 missing from forwarded record')
+    const argv = fs.readFileSync(argvFile, 'utf8').split('\n')
+    if (!argv.includes('--source') || !argv.includes('plugin')) throw new Error(`adapter argv=${JSON.stringify(argv)}`)
 
     // A second turn in the same session must not carry the first turn's events.
     fs.rmSync(capture, { force: true })
@@ -240,7 +245,7 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
 })
 
 await checkAsync('opencode plugin forwards session.idle to the kernel command', async () => {
-  const { dir, script, capture } = captureCommand()
+  const { dir, script, capture, argv: argvFile } = captureCommand()
   const previous = process.env.NEBIS_CMD
   process.env.NEBIS_CMD = script
   try {
@@ -258,6 +263,8 @@ await checkAsync('opencode plugin forwards session.idle to the kernel command', 
     const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
     if (record.tool !== 'opencode') throw new Error(`tool=${record.tool}`)
     if (!record.signals.some((signal) => signal.type === 'S2')) throw new Error('S2 missing from forwarded record')
+    const argv = fs.readFileSync(argvFile, 'utf8').split('\n')
+    if (!argv.includes('--source') || !argv.includes('plugin')) throw new Error(`adapter argv=${JSON.stringify(argv)}`)
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous

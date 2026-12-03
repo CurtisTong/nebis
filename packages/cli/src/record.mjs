@@ -16,7 +16,35 @@ export const SIGNALS = {
 
 const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
 
+/**
+ * Where a record came from, which is how much the kernel can vouch for it.
+ *
+ * `native-hook` is the tool's own payload or transcript, read by the kernel:
+ * the failure or correction is in the bytes it parsed. `plugin` is an adapter
+ * that summarised the session itself and handed the kernel a conclusion — one
+ * step further from the evidence. `agent` is everything else: a model (or a
+ * script) asserting a signal on stdin, which is the one thing that used to be
+ * indistinguishable from a measured failure.
+ */
+export const SOURCES = {
+  'native-hook': "the tool's own hook payload or transcript, parsed by the kernel",
+  plugin: 'a plugin adapter summarised the session and called `nebis record`',
+  agent: 'the caller asserted the signal; nothing was measured by the kernel',
+}
+
+const VALID_SOURCES = new Set(Object.keys(SOURCES))
+
 export class RecordError extends Error {}
+
+export function parseSource(value) {
+  const source = value ?? 'agent'
+  if (!VALID_SOURCES.has(source)) {
+    throw new RecordError(
+      `unknown source: ${JSON.stringify(source)} (known: ${[...VALID_SOURCES].join(', ')})`,
+    )
+  }
+  return source
+}
 
 /**
  * A counter that cannot go backwards.
@@ -29,7 +57,7 @@ function nonNegativeInt(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0
 }
 
-export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
+export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source = 'agent' } = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RecordError('record must be a JSON object')
   }
@@ -68,6 +96,10 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   return {
     ts,
+    // Which layer observed this, not just which tool it names. A record that
+    // says `tool: claude-code` can still have been composed by an agent; the
+    // kernel reads `source` to tell a parsed failure from an asserted one.
+    source: parseSource(source),
     tool: oneLine(adapterTool, 64),
     // Same rule as the hook: a payload with no session id gets a unique one, not
     // the shared word `unknown`, so two turns never look like one observation.
