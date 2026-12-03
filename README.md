@@ -705,14 +705,39 @@ A junction that fails with `EPERM`, a hook command that a `cmd.exe` prompt canno
 run, or a `rename` that loses the target are the three failures to look for; the
 first two are handled by code paths that have only ever been read, not run.
 
-### Cursor and DeepSeek Harness: no binary to check against
+### Cursor and DeepSeek Harness: nothing to diff against
 
-Both adapters exist from documentation; neither has been exercised against a real
-install here. `adapters --apply --tool cursor` is a dry run and prints the config
-path it would edit, which is the fastest way to confirm the path is right on a machine
-that has the tool. Those two rows in the tier table stay marked `(schema documented,
-not run here)` until someone runs them; changing that label without running them is
-the one thing to avoid.
+Cursor has no install here, so its hook schema (`version: 1` plus a flat
+`hooks.sessionEnd[{command}]`) is documentation-only; `adapters --apply --tool
+cursor` is a dry run and prints the config path it would edit, which is the fastest
+way to confirm the path is right on a machine that has the tool.
+
+DeepSeek Harness is different: the app *is* installed on the development machine,
+but it has no hooks file — the only surface is a Cordis plugin, so there is nothing
+to diff either. `nebis adapters --apply --tool deepseek-harness` says exactly that
+(`no config file — install the plugin package instead (@nebis/dsh)`), which is the
+one claim that could be checked without installing anything. The plugin itself has
+still only run against a fake kernel (`packages/cli/test/plugins.mjs`), and no
+`~/.nebis` user store exists here, so no real record has been produced.
+
+Those two rows in the tier table stay marked `(schema documented, not run here)`
+until someone runs them; changing that label without running them is the one thing
+to avoid.
+
+### ZCode: 0.18.0 was real, 4.1.2 is not checked
+
+The adapter's note says the user config was verified on ZCode 0.18.0, and this
+machine holds real evidence of that: `~/.zcode/security/workspace-hook-trust-v1.json`
+records a granted workspace-hook trust with `appVersionAtGrant: "0.18.0"` and
+`sourcePathAtGrant: ".zcode/config.json"` — the project-scope shape the adapter
+writes. But the installed app is now **4.1.2**. Its bundle still ships the same
+trust machinery (`workspaceHook`, `hookDeclarationDigest`, `PreToolUse`,
+`.zcode/config.json`) and still has no `SessionEnd` event, which is why the tier is
+`T0*`; the project-scope shape therefore looks unchanged. What is *not* checked on
+4.x is the user-scope path: `~/.zcode/cli/config.json` does not exist on this
+install, and the bundle never spells that path out literally — which is not proof
+it is wrong, because the app could assemble it from parts. Until a 4.x workspace is
+wired and its hook fires, treat user-scope wiring as verified against 0.18.0 only.
 
 ### npm: a scope and one secret
 

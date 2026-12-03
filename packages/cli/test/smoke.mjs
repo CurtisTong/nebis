@@ -8723,7 +8723,7 @@ check('the verification section matches what the adapters claim', () => {
     if (!byId[id]) throw new Error(`${id} is not listed`)
   }
   // `cursor` is documented-but-not-run here, and the section has to say so.
-  if (!/Cursor and DeepSeek Harness: no binary to check against/.test(section)) {
+  if (!/Cursor and DeepSeek Harness: nothing to diff against/.test(section)) {
     throw new Error('the unrun adapters are not named in the verification section')
   }
   if (!/schema documented,\n?\s*not run here|schema documented, not run here/.test(section)) {
