@@ -1095,10 +1095,25 @@ function cmdStatus(flags, cwd) {
     return readQueueSince(activeScope, since, { cwd, onError: () => {} }).filter(isLearnable).length
   })()
   const reflectWouldOpen = !batch && learnableInWindow > 0
+  // The team level is a read-only external source, but "is it there and is it
+  // healthy" belongs in the one command people run to see the state of the
+  // loop: a store can be perfectly healthy while the skills it exports are
+  // missing a level.
+  const team = loadTeam({ cwd, config })
   const payload = {
     version: VERSION,
     scopes,
     activeScope,
+    team: {
+      configured: team.configured,
+      usable: team.usable,
+      root: team.root,
+      id: team.manifest?.id ?? null,
+      name: team.manifest?.name ?? null,
+      version: team.manifest?.version ?? null,
+      skills: team.skills.length,
+      problems: team.problems.length,
+    },
     counter,
     counters,
     reflectionDue: Boolean(batch),
@@ -1135,6 +1150,13 @@ function cmdStatus(flags, cwd) {
             : ''
         return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${historyNote}${origin}`
       }),
+      ...(team.configured
+        ? [
+            team.usable
+              ? `team: ${oneLine(team.manifest.name)}${team.manifest.version ? ` ${oneLine(team.manifest.version)}` : ''} — ${team.skills.length} skill(s), read-only`
+              : `team: configured but unusable (${team.problems.length} problem(s)) — run nebis doctor`,
+          ]
+        : []),
       '',
       `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,
       ...(activeRow && (activeRow.tokens.in > 0 || activeRow.tokens.out > 0)
@@ -1891,6 +1913,19 @@ function cmdDoctor(flags, cwd) {
       batch: { ...summarizeBatch(batch), ageHours: batch ? (batchAge(batch)?.hours ?? null) : null },
       defects,
       problems: problemSummary,
+      // The external level as its own field, not only as a defect when it is
+      // broken: a script asking "is team knowledge available here" should not
+      // have to infer absence from an empty defects array.
+      team: {
+        configured: team.configured,
+        usable: team.usable,
+        root: team.root,
+        id: team.manifest?.id ?? null,
+        name: team.manifest?.name ?? null,
+        version: team.manifest?.version ?? null,
+        skills: team.skills.map((skill) => skill.name),
+        problems: team.problems,
+      },
     },
     flags.json,
     asText,

@@ -34,17 +34,17 @@ export const JSON_CONTRACT = {
   status: {
     required: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow', 'config',
+      'reflectWouldOpen', 'learnableInWindow', 'config', 'team',
     ],
     allowed: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow',
+      'reflectWouldOpen', 'learnableInWindow', 'team',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
   },
   doctor: {
-    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue'],
-    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool'],
+    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
+    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team'],
   },
   skills: { array: true, required: ['scope', 'skills', 'notes'], allowed: ['scope', 'skills', 'notes'] },
   adapters: {

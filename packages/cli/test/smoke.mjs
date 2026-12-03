@@ -3765,6 +3765,34 @@ check('the team level is read-only, shadowed by the project, and exported', () =
     throw new Error('doctor does not describe the team source')
   }
 
+  // The same facts in the two commands that report the state of an install:
+  // `status` for "what do I have", `doctor` for "is anything wrong".
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir, env }).stdout)
+  if (!status.team.configured || !status.team.usable) throw new Error(`status team=${JSON.stringify(status.team)}`)
+  if (status.team.name !== 'Platform Team' || status.team.skills !== 2) {
+    throw new Error(`status team=${JSON.stringify(status.team)}`)
+  }
+  if (!/team: Platform Team 2026\.12 — 2 skill\(s\), read-only/.test(run(['status'], { cwd: dir, env }).stdout)) {
+    throw new Error('the status text view does not name the team source')
+  }
+  const doctorTeam = report.team
+  if (!doctorTeam.configured || doctorTeam.skills.join(',') !== 'shared,team-only') {
+    throw new Error(`doctor team=${JSON.stringify(doctorTeam)}`)
+  }
+  // A machine with no source says so, rather than omitting the field.
+  const plain = path.join(sandbox, 'teamnone')
+  fs.mkdirSync(plain)
+  run(['init', '--json'], { cwd: plain })
+  const noneEnv = { ...process.env }
+  delete noneEnv.NEBIS_TEAM_DIR
+  const noneStatus = JSON.parse(run(['status', '--json'], { cwd: plain, env: noneEnv }).stdout)
+  if (noneStatus.team.configured !== false || noneStatus.team.root !== null) {
+    throw new Error(`unconfigured team=${JSON.stringify(noneStatus.team)}`)
+  }
+  if (/^team:/m.test(run(['status'], { cwd: plain, env: noneEnv }).stdout)) {
+    throw new Error('an unconfigured source still printed a team line')
+  }
+
   // Export links the team skill from its own directory, and the project copy
   // wins the name clash with a note saying so.
   const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)

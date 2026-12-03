@@ -237,6 +237,10 @@ prints the loser as shadowed rather than listing a file nothing will load.
 `nebis export --write` links the winning copy of each name, including team skills
 when a source is configured, so one export gives the agent the whole ladder.
 
+`nebis status` and `nebis doctor --json` both carry the level as a `team` field —
+configured or not, usable or not, which skills it offers — so a script does not
+have to infer its absence from an empty defect list.
+
 The team level is an **interface, not a feature**. The kernel does not publish,
 approve, version or expire anything there; it reads a directory a registry (or a
 git checkout, or a shared drive) already publishes, and never writes to it. The
