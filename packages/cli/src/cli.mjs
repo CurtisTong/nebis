@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { translateHook } from './hook.mjs'
-import { ReplayError, replayTaskHash, runReplay, validateReplayTask } from './replay.mjs'
+import { ReplayError, replayTaskHash, resolveExecutor, runReplay, validateReplayTask } from './replay.mjs'
 import { applyGc, planGc } from './gc.mjs'
 import {
   MEMORY_SKILL,
@@ -2729,6 +2729,10 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     task: typeof run.task === 'string' ? run.task : null,
     taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
     taskChanged: taskChanged === true,
+    // Which executor produced the numbers, so an isolation policy can be applied
+    // at `propose` (visible in the list) and again at accept.
+    executor: run.executor ?? null,
+    executorType: typeof run.executor?.type === 'string' ? run.executor.type : null,
     // `targetHash` is what the run measured (`null` = no body existed); `stale`
     // is the comparison, and `verifiable` says whether the run recorded enough to
     // make one at all.
@@ -4393,13 +4397,23 @@ function cmdReplay(flags, args, cwd) {
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) die(`replay cwd does not exist: ${dir}`, 2)
     }
 
+    // Resolving the executor before the warning means a card that asks for an
+    // unusable image fails as a bad invocation, not as a failed measurement.
+    let executor
+    try {
+      executor = resolveExecutor(normalized, loadConfig(cwd))
+    } catch (err) {
+      if (err instanceof ReplayError) die(err.message, 2)
+      throw err
+    }
     process.stderr.write(
       'nebis: replay executes user-defined commands (baseline and candidate); ' +
-        'they see an allowlisted environment, not the caller\'s\n',
+        `they run ${executor.type === 'docker' ? `in ${executor.image} with no network by default` : 'on this host'}, ` +
+        'and see an allowlisted environment, not the caller\'s\n',
     )
     let result
     try {
-      result = runReplay(normalized, { cwd, runs })
+      result = runReplay(normalized, { cwd, runs, config: loadConfig(cwd) })
     } catch (err) {
       // A card the runner rejects (its artifact is missing, its score type is
       // unusable) is a bad invocation: the operator has to fix the card, and a

@@ -50,7 +50,10 @@ escalation from a serious one without opening the file.
   the comparison cannot be made at all
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
-- `replay-task-changed`: the task card was edited after the run. The run pins the
+- `replay-task-changed`: the task card was edited after the run.
+- `replay-not-isolated`: `REPLAY_REQUIRE_ISOLATION` is on and the run executed on
+  the host. Configuring the policy in the store is what makes it binding; a
+  single run cannot opt out. The run pins the
   card by `taskHash`; the numbers describe the old commands, not the file on disk.
   Re-run the card, or re-propose against a run recorded after the edit.
 - `replay-candidate-unbound`: the run named no candidate body at all (no
@@ -169,6 +172,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-candidate-mismatch(run=…, proposal=…)`: the run measured a different
   body than `patch.after`
 - `replay-task-changed(<task>)`: the card was edited after the run recorded it
+- `replay-not-isolated(executor=…)`: the store requires a sandboxed run
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant
 - `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for
@@ -201,8 +205,12 @@ shape a human override takes, so `nebis audit` lists it and `proposal show` says
 what moved it. Any candidate that fails a condition stays pending and is named in
 `autoMerge.skipped` with the reason. `reflect --cancel` adopts nothing.
 
-`nebis replay run` executes the commands in the task card with the user's
-permissions. Review the card before running it.
+`nebis replay run` executes the commands in the task card. On the host that is
+with the user's permissions; with `executor: {type: "docker", image: "…"}` it is
+inside a container: `docker run --rm --network none -v <cwd>:<cwd> -w <cwd>`,
+as the caller's uid, with the environment passed by name and the image last.
+Either way the commands are user-written: review the card before running it.
+`REPLAY_REQUIRE_ISOLATION: true` makes the store refuse a host-measured run.
 
 ## Rollback audit (within 7 days of a merge)
 

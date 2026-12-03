@@ -110,7 +110,112 @@ export function validateReplayTask(task, id) {
       }
     }
   }
+  // An executor is a task-level choice: this card may need a toolchain the host
+  // does not have, or a team may require isolation for every measurement.
+  if (task.executor !== undefined) {
+    const exec = task.executor
+    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
+      throw new ReplayError('task.executor must be an object')
+    }
+    if (!['local', 'docker'].includes(exec.type)) {
+      throw new ReplayError(`unknown task.executor.type: ${JSON.stringify(exec.type)} (expected local or docker)`)
+    }
+    if (exec.type === 'docker') {
+      // The image may come from `REPLAY_IMAGE` instead, so a card is allowed to
+      // name only the executor; `resolveExecutor` is the place that requires one.
+      if (exec.image !== undefined && (typeof exec.image !== 'string' || !DOCKER_IMAGE.test(exec.image))) {
+        throw new ReplayError(
+          `task.executor.image must be an image reference like node:22-alpine (got ${JSON.stringify(exec.image)})`,
+        )
+      }
+      if (exec.network !== undefined && !['none', 'bridge', 'host'].includes(exec.network)) {
+        throw new ReplayError('task.executor.network must be none, bridge or host')
+      }
+      if (exec.args !== undefined) {
+        if (!Array.isArray(exec.args) || exec.args.length > 16) {
+          throw new ReplayError('task.executor.args must be an array of at most 16 strings')
+        }
+        for (const arg of exec.args) {
+          if (typeof arg !== 'string' || arg === '' || arg.length > 200) {
+            throw new ReplayError(`task.executor.args has an unusable entry: ${JSON.stringify(arg)}`)
+          }
+        }
+      }
+    }
+  }
   return { ...task, score: { ...(task.score ?? {}), type } }
+}
+
+/**
+ * A container image reference.
+ *
+ * Deliberately narrow: this string reaches `docker run` as an argument (never
+ * through a shell), and a reference with whitespace or a leading `-` is either a
+ * mistake or an attempt to smuggle an option where the image belongs.
+ */
+const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/-]*(:[\w.-]+)?(@sha256:[a-f0-9]{64})?$/i
+
+/**
+ * Which executor a run uses.
+ *
+ * The card decides; the config sets the default for cards that do not. A team
+ * can therefore require isolation in `config.json` (`REPLAY_EXECUTOR: "docker"`,
+ * `REPLAY_IMAGE`) without editing every card, and a single card can opt into a
+ * toolchain image without changing the store's policy.
+ */
+export function resolveExecutor(task = {}, config = {}) {
+  const declared = task.executor ?? null
+  const type = declared?.type ?? (config.REPLAY_EXECUTOR === 'docker' ? 'docker' : 'local')
+  if (type !== 'docker') return { type: 'local' }
+  const image = declared?.image ?? (typeof config.REPLAY_IMAGE === 'string' ? config.REPLAY_IMAGE : null)
+  if (!image) {
+    throw new ReplayError(
+      'executor docker needs an image: set task.executor.image, or REPLAY_IMAGE in config.json',
+    )
+  }
+  if (!DOCKER_IMAGE.test(image)) throw new ReplayError(`unusable image reference: ${JSON.stringify(image)}`)
+  return {
+    type: 'docker',
+    image,
+    network: declared?.network ?? 'none',
+    args: Array.isArray(declared?.args) ? declared.args : [],
+  }
+}
+
+/**
+ * The `docker run` argument list for one execution.
+ *
+ * Exported because it is the part that can be wrong without a daemon: the
+ * mounting, the working directory and the environment the container is given are
+ * the whole security story of this backend, and they are worth asserting on a
+ * machine that has no docker at all.
+ *
+ *   - the project is mounted at the same absolute path it has on the host, so a
+ *     card's relative paths and the run's recorded `cwd` mean the same thing;
+ *   - `--network none` by default: a measurement does not need to reach anything;
+ *   - the environment is passed by *name* (`-e NAME`) and read from the docker
+ *     CLI's own environment, so no value appears in the process table;
+ *   - `HOME` and `TMPDIR` point at `/tmp` inside the container, because the host
+ *     home is not mounted and a build that cannot write its cache fails for a
+ *     reason that has nothing to do with the change under test.
+ */
+export function dockerArgs({ cwd, image, network = 'none', envNames = [], extraArgs = [], cmd }) {
+  const args = ['run', '--rm']
+  // Root-owned files in a mounted repository are a trap: on POSIX, run as the
+  // caller. Docker Desktop on macOS ignores the mapping, which is why this is
+  // not a correctness requirement.
+  if (process.platform !== 'win32' && typeof process.getuid === 'function') {
+    args.push('--user', `${process.getuid()}:${process.getgid()}`)
+  }
+  args.push('--network', network, '-v', `${cwd}:${cwd}`, '-w', cwd)
+  for (const name of envNames) {
+    if (name === 'HOME' || name === 'TMPDIR') continue
+    args.push('-e', name)
+  }
+  args.push('-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp')
+  args.push(...extraArgs)
+  args.push(image, 'sh', '-c', cmd)
+  return args
 }
 
 /**
@@ -302,16 +407,32 @@ const SHELL =
     ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c'] }
     : { file: '/bin/sh', args: ['-c'] }
 
-export function runCommand(cmd, { cwd, timeoutMs, env = process.env }) {
+export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = { type: 'local' } }) {
   const started = Date.now()
   let result
+  const invocation =
+    executor.type === 'docker'
+      ? {
+          file: 'docker',
+          args: dockerArgs({
+            cwd,
+            image: executor.image,
+            network: executor.network,
+            envNames: Object.keys(env),
+            extraArgs: executor.args,
+            cmd,
+          }),
+        }
+      : { file: SHELL.file, args: [...SHELL.args, cmd] }
   try {
-    result = spawnSync(SHELL.file, [...SHELL.args, cmd], {
+    result = spawnSync(invocation.file, invocation.args, {
       cwd,
       timeout: timeoutMs,
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
       // The caller decides; `runReplay` passes the allowlist from `buildReplayEnv`.
+      // For docker this is the docker CLI's own environment, which is how
+      // `--env NAME` finds the value without it appearing in the arguments.
       env,
     })
   } catch (err) {
@@ -325,20 +446,29 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env }) {
       stdout: '',
     }
   }
+  // `docker run` reports "the container never started" as 125, and its reason is
+  // on stderr — a missing image, a stopped daemon, a bad mount. Keeping the tail
+  // of stderr is what lets the run say which instead of "exit 125".
+  const stderrTail =
+    executor.type === 'docker' && typeof result.stderr === 'string' && result.stderr.trim() !== ''
+      ? String(result.stderr).trim().split('\n').slice(-1)[0].slice(0, 300)
+      : null
   return {
     exit: result.status,
     signal: result.signal ?? null,
     timedOut: result.error?.code === 'ETIMEDOUT',
     // ENOBUFS means the command produced more than maxBuffer and was killed:
     // whatever landed in stdout is a prefix, not the output.
-    spawnError: result.error?.code ?? null,
-    error: result.error?.message ?? null,
+    spawnError:
+      result.error?.code ??
+      (executor.type === 'docker' && result.status === 125 ? 'docker-failed(125)' : null),
+    error: result.error?.message ?? stderrTail ?? null,
     durationMs: Date.now() - started,
     stdout: result.stdout ?? '',
   }
 }
 
-export function runReplay(task, { cwd, runs, parentEnv = process.env }) {
+export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {} }) {
   const base = path.resolve(cwd)
   const taskCwd = path.resolve(base, task.cwd ?? '.')
   const baselineCwd = path.resolve(base, task.baseline.cwd ?? task.cwd ?? '.')
@@ -368,9 +498,12 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env }) {
   // What the command may read. Same for both variants on purpose: a comparison
   // whose two sides saw different environments is not a comparison.
   const { env, passed, explicit } = buildReplayEnv(task, parentEnv)
+  // Where it runs. Also the same for both sides: a baseline measured on the host
+  // and a candidate in a container is not a comparison either.
+  const executor = resolveExecutor(task, config)
 
   const runOne = (cmd, runCwd) => {
-    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env })
+    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor })
     return { ...command, ...scoreOf(task, command) }
   }
 
@@ -460,6 +593,10 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env }) {
     // a file that gets committed and read by a model.
     taskHash: replayTaskHash(task),
     env: { passed, explicit, inherited: false },
+    // Which executor produced the numbers. A gate that requires isolation reads
+    // this; a reader comparing two runs can tell a host measurement from a
+    // sandboxed one.
+    executor: { type: executor.type, ...(executor.image ? { image: executor.image } : {}) },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),

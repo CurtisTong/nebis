@@ -2126,7 +2126,7 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
       confidence: 'high',
       claim: 'weakened evidence',
       evidence: [{ session: 's', step: 1, signal: 'S1' }],
-      patch: { after: body },
+      patch: { after: '---\nname: weakonly\ndescription: x\n---\nb\n' },
       replay: { runId: runOut.id },
     }),
   )
@@ -10296,6 +10296,198 @@ check('a replay command sees an allowlisted environment, not the caller\'s', () 
   run(['replay', 'run', 'rt-env3'], { cwd: dir, expectExit: 2 })
   card('rt-env4', { env_allow: 'NEBIS_TEST_VISIBLE' })
   run(['replay', 'run', 'rt-env4'], { cwd: dir, expectExit: 2 })
+})
+
+check('a replay card can run in a container, with the argv the backend promises', () => {
+  const dir = path.join(sandbox, 'replaydocker')
+  const bin = path.join(sandbox, 'replaydocker-bin')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(bin, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+
+  // A stand-in for `docker`: it records its arguments and then runs the command
+  // it was asked to run, so the whole backend — argv, env passing, exit codes —
+  // is exercised on a machine with no daemon and no image. What it cannot prove
+  // is that a container would behave the same; the README says so.
+  const argvFile = path.join(dir, 'docker-argv.json')
+  const fake = path.join(bin, 'docker')
+  fs.writeFileSync(
+    fake,
+    `#!${process.execPath}
+const fs = require('fs')
+const { spawnSync } = require('child_process')
+const args = process.argv.slice(2)
+fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args))
+if (args.includes('--fail-start')) {
+  process.stderr.write('Unable to find image locally')
+  process.exit(125)
+}
+const at = args.indexOf('sh')
+const cmd = args[at + 2]
+const r = spawnSync('/bin/sh', ['-c', cmd], { stdio: 'inherit', env: process.env, cwd: process.cwd() })
+process.exit(r.status ?? 1)
+`,
+    { mode: 0o755 },
+  )
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, NEBIS_TEST_SECRET: 's3cr3t' }
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-docker.json'),
+    JSON.stringify({
+      id: 'rt-docker',
+      target: 'sandboxed',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: {
+        cmd: 'printf "%s|%s" "${NEBIS_TEST_SECRET:-hidden}" "$(pwd)" > seen.txt; echo 2',
+      },
+      executor: { type: 'docker', image: 'node:22-alpine' },
+    }),
+  )
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-docker', '--json'], { cwd: dir, env }).stdout)
+  if (recorded.executor?.type !== 'docker' || recorded.executor?.image !== 'node:22-alpine') {
+    throw new Error(`executor=${JSON.stringify(recorded.executor)}`)
+  }
+  const argv = JSON.parse(fs.readFileSync(argvFile, 'utf8'))
+  const joined = argv.join(' ')
+  // The CLI resolves the project root through `realpath`, and on macOS
+  // `/var/...` is `/private/var/...`: the mount is the path the run recorded.
+  const real = fs.realpathSync(dir)
+  for (const expected of [
+    'run --rm',
+    '--network none',
+    `-v ${real}:${real}`,
+    `-w ${real}`,
+    '-e HOME=/tmp',
+    '-e TMPDIR=/tmp',
+    'node:22-alpine sh -c',
+  ]) {
+    if (!joined.includes(expected)) throw new Error(`docker argv is missing "${expected}": ${joined}`)
+  }
+  // The environment crosses by name, not by value: the container gets the
+  // allowlisted names, and the secret is not one of them.
+  if (argv.includes('NEBIS_TEST_SECRET=s3cr3t')) throw new Error('a secret value was passed as docker argv')
+  if (!argv.includes('PATH')) throw new Error('PATH was not passed through')
+  if (argv.join(' ').includes('s3cr3t')) throw new Error('a secret reached the argv')
+  // And the command really ran: the fake executed it in the recorded cwd.
+  const seen = fs.readFileSync(path.join(dir, 'seen.txt'), 'utf8')
+  if (!seen.startsWith('hidden|')) throw new Error(`the container saw ${seen}`)
+  if (fs.realpathSync(seen.trim().split('|')[1]) !== real) {
+    throw new Error(`cwd inside the container was ${seen.trim().split('|')[1]}`)
+  }
+
+  // A container that never starts is a run that never ran, and the reason is
+  // docker's, not the card's.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-dead.json'),
+    JSON.stringify({
+      id: 'rt-dead',
+      target: 'sandboxed',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'echo 2', artifact: '.nebis/replay/tasks/rt-dead.json' },
+      executor: { type: 'docker', image: 'node:22-alpine', args: ['--fail-start'] },
+    }),
+  )
+  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--json'], { cwd: dir, env }).stdout)
+  if (!dead.warnings.some((warning) => /command-did-not-run/.test(warning))) {
+    throw new Error(`dead container warnings=${JSON.stringify(dead.warnings)}`)
+  }
+  if (!dead.baseline.results.every((entry) => entry.runError === 'docker-failed(125)')) {
+    throw new Error(`runError=${JSON.stringify(dead.baseline.results.map((entry) => entry.runError))}`)
+  }
+  if (!/Unable to find image/.test(dead.baseline.results[0].error ?? '')) {
+    throw new Error(`the docker reason was dropped: ${dead.baseline.results[0].error}`)
+  }
+
+  // A docker card with no image is a bad invocation, not a broken measurement.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-noimage.json'),
+    JSON.stringify({
+      id: 'rt-noimage',
+      target: 'sandboxed',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      executor: { type: 'docker' },
+    }),
+  )
+  const noImage = run(['replay', 'run', 'rt-noimage'], { cwd: dir, env, expectExit: 2 })
+  if (!/needs an image/.test(noImage.stderr)) throw new Error(`no image said: ${noImage.stderr}`)
+})
+
+check('a store can require isolation, and then a host run is refused', () => {
+  const dir = path.join(sandbox, 'replayisolation')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const hostBody = '---\nname: isolated\ndescription: x\n---\nbody\n'
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'isolated.md'), hostBody)
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-host.json'),
+    JSON.stringify({
+      id: 'rt-host',
+      target: 'isolated',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'echo $((9 + $$ % 3))', artifact: '.nebis/replay/candidates/isolated.md' },
+    }),
+  )
+  const hostRun = JSON.parse(run(['replay', 'run', 'rt-host', '--json'], { cwd: dir }).stdout)
+  if (hostRun.executor?.type !== 'local') throw new Error(`executor=${JSON.stringify(hostRun.executor)}`)
+
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'iso-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261203-880',
+      scope: 'skill',
+      action: 'add',
+      target: 'isolated',
+      confidence: 'high',
+      claim: 'Measured on the host.',
+      evidence: [{ session: 'iso-s', step: 1, signal: 'S1' }],
+      replay: { runId: hostRun.id },
+      patch: { after: hostBody },
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  // Without the policy the run is fine.
+  const before = JSON.parse(run(['proposal', 'list', '--json'], { cwd: dir }).stdout)
+  if (!before.pending.some((proposal) => proposal.id === 'p-20261203-880')) {
+    throw new Error('the proposal was not filed')
+  }
+  if ((before.pending[0].escalate ?? []).includes('replay-not-isolated')) {
+    throw new Error('isolation was required before the policy was set')
+  }
+
+  // The policy is config, so it applies to runs that already exist.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_REQUIRE_ISOLATION: true }))
+  const refused = run(['proposal', 'accept', 'p-20261203-880'], { cwd: dir, expectExit: 3 })
+  if (!/replay-not-isolated/.test(refused.stderr)) throw new Error(`accept said: ${refused.stderr}`)
+  // The gate refuses it by name too, so `--force` records which policy was
+  // overridden rather than only that a human insisted. (`proposal list` keeps
+  // the escalation recorded at filing time; a policy set afterwards is applied
+  // when the proposal is accepted, which is where it has to hold.)
+  run(['proposal', 'accept', 'p-20261203-880', '--force'], { cwd: dir })
+  const merged = JSON.parse(
+    fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261203-880.json'), 'utf8'),
+  )
+  if (!(merged.overrode ?? []).some((entry) => /replay-not-isolated\(executor=local\)/.test(entry))) {
+    throw new Error(`overrode=${JSON.stringify(merged.overrode)}`)
+  }
+  // A typo in the setting must not silently fall back to the unsafe default.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_EXECUTOR: 'dockr' }))
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (!status.configWarnings.some((warning) => warning.key === 'REPLAY_EXECUTOR')) {
+    throw new Error('an unusable REPLAY_EXECUTOR was not reported')
+  }
 })
 
 check('a run pins the task card it executed', () => {

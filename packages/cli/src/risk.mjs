@@ -158,6 +158,11 @@ export function classify(proposal, config = {}, usage = {}) {
       // The card is the command. A run pins it by hash; if the card was edited
       // afterwards, the numbers belong to a task that no longer exists.
       if (proposal.replay.taskChanged === true) escalate.push('replay-task-changed')
+      // Same rule one level up: a policy configured in the store must be visible
+      // in `proposal list`, not only at accept.
+      if (cfg.REPLAY_REQUIRE_ISOLATION === true && proposal.replay.executorType !== 'docker') {
+        escalate.push('replay-not-isolated')
+      }
     }
   }
   // Evidence is free text written by the model. The kernel keeps the observations
@@ -393,6 +398,14 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     if (proposal.replay?.taskChanged === true) {
       return { pass: false, reason: `replay-task-changed(${proposal.replay.task ?? 'unknown'})` }
     }
+    // A team that requires isolation does not accept a number measured on the
+    // host: the point of the setting is that the two are not interchangeable.
+    if (cfg.REPLAY_REQUIRE_ISOLATION === true && replayRun.executor?.type !== 'docker') {
+      return {
+        pass: false,
+        reason: `replay-not-isolated(executor=${replayRun.executor?.type ?? 'unrecorded'})`,
+      }
+    }
   }
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)
@@ -467,6 +480,17 @@ export function checkConfigValues(raw = {}) {
   // that is not a real boolean so the merge cannot be enabled by a typo.
   if ('AUTO_MERGE_MEMORY_ADD' in raw && typeof raw.AUTO_MERGE_MEMORY_ADD !== 'boolean') {
     bad('AUTO_MERGE_MEMORY_ADD', 'must be true or false')
+  }
+  if ('REPLAY_REQUIRE_ISOLATION' in raw && typeof raw.REPLAY_REQUIRE_ISOLATION !== 'boolean') {
+    bad('REPLAY_REQUIRE_ISOLATION', 'must be true or false')
+  }
+  // A typo here would silently fall back to `local`, which is the one value a
+  // team that asked for isolation must not get by accident.
+  if ('REPLAY_EXECUTOR' in raw && !['local', 'docker'].includes(raw.REPLAY_EXECUTOR)) {
+    bad('REPLAY_EXECUTOR', 'must be local or docker')
+  }
+  if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
+    bad('REPLAY_IMAGE', 'must be an image reference or null')
   }
   // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
   // broken entry rather than a typo the tool can absorb. `schedule` prints them

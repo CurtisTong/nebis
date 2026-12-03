@@ -117,6 +117,7 @@ at `replay/tasks/<id>.json`:
   a locale and the common toolchain variables), not yours: a card that needs more
   names them in `env_allow`, and `env` sets values. Credential-shaped names are
   not in the default set — a replay cannot read a token you did not give it.
+- A card may run in a container: `"executor": { "type": "docker", "image": "node:22-alpine" }`. The store can require that for every card (`REPLAY_EXECUTOR`, `REPLAY_IMAGE`, `REPLAY_REQUIRE_ISOLATION`), and then a host measurement is refused. Use it when the toolchain is not on the machine or the command should not touch the host.
 - The run records `taskHash`, the card it executed. Editing the card afterwards
   makes that run stale (`replay-task-changed`), so re-run it before proposing.
 - Put the returned id in the proposal: `"replay": { "runId": "r-..." }`.
