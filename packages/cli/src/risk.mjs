@@ -155,6 +155,9 @@ export function classify(proposal, config = {}, usage = {}) {
       // `replay-stale` closes from the other side.
       if (proposal.replay.candidateVerified === false) escalate.push('replay-candidate-mismatch')
       else if (proposal.replay.candidateVerified !== true) escalate.push('replay-candidate-unbound')
+      // The card is the command. A run pins it by hash; if the card was edited
+      // afterwards, the numbers belong to a task that no longer exists.
+      if (proposal.replay.taskChanged === true) escalate.push('replay-task-changed')
     }
   }
   // Evidence is free text written by the model. The kernel keeps the observations
@@ -385,6 +388,11 @@ export function passesGate(proposal, config = {}, replayRun = null) {
       }
     }
     if (verified !== true) return { pass: false, reason: 'replay-candidate-unbound' }
+    // The numbers must still be about the card on disk: an edited card is a
+    // different measurement, not a stronger one.
+    if (proposal.replay?.taskChanged === true) {
+      return { pass: false, reason: `replay-task-changed(${proposal.replay.task ?? 'unknown'})` }
+    }
   }
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)

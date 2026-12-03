@@ -48,6 +48,9 @@ escalation from a serious one without opening the file.
   the comparison cannot be made at all
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
+- `replay-task-changed`: the task card was edited after the run. The run pins the
+  card by `taskHash`; the numbers describe the old commands, not the file on disk.
+  Re-run the card, or re-propose against a run recorded after the edit.
 - `replay-candidate-unbound`: the run named no candidate body at all (no
   `candidate.artifact` in the card, or a run written before the field), so
   nothing ties its numbers to the patch. `--force` still lets a human decide.
@@ -98,7 +101,9 @@ A skill proposal must cite a **kernel-written** replay run: `replay.runId` from
 `nebis replay run <task>`. The kernel ignores `baseline`, `candidate` and `sigma`
 typed into the proposal.
 
-The run must also have measured *this* body: `replay.targetHash` matches the body
+The run must also have measured *this* card and body: `replay.taskHash` matches the
+task card on disk (an edited card is a different measurement), `replay.targetHash`
+matches the body
 the proposal amends (or both are absent, for an `add` of a skill that does not
 exist yet), and `replay.candidateHash` matches `sha256(patch.after)`. The
 candidate hash comes from `candidate.artifact` in the task card, read before the
@@ -147,6 +152,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
   numbers are about an unnamed candidate rather than this patch
 - `replay-candidate-mismatch(run=…, proposal=…)`: the run measured a different
   body than `patch.after`
+- `replay-task-changed(<task>)`: the card was edited after the run recorded it
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant
 - `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for

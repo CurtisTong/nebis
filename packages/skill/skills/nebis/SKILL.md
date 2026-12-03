@@ -102,7 +102,12 @@ at `replay/tasks/<id>.json`:
 - `nebis replay` lists cards and recorded runs.
 - `nebis replay run <task>` executes the two commands three times each and writes
   `replay/runs/<id>.json`. **It executes user-defined commands**; review the card
-  before running it.
+  before running it. The command sees an allowlisted environment (`PATH`, `HOME`,
+  a locale and the common toolchain variables), not yours: a card that needs more
+  names them in `env_allow`, and `env` sets values. Credential-shaped names are
+  not in the default set — a replay cannot read a token you did not give it.
+- The run records `taskHash`, the card it executed. Editing the card afterwards
+  makes that run stale (`replay-task-changed`), so re-run it before proposing.
 - Put the returned id in the proposal: `"replay": { "runId": "r-..." }`.
 
 `candidate.artifact` is the file holding the body the candidate command tests.

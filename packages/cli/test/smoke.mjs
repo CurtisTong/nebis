@@ -9959,6 +9959,128 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
   if (!fs.existsSync(path.join(dir, '.nebis', 'skills', 'fix-build', 'SKILL.md'))) throw new Error('skill not written')
 })
 
+check('a replay command sees an allowlisted environment, not the caller\'s', () => {
+  const dir = path.join(sandbox, 'replayenv')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const card = (id, extra = {}) => {
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'replay', 'tasks', `${id}.json`),
+      JSON.stringify({
+        id,
+        target: 'envtest',
+        runs: 3,
+        score: { type: 'number' },
+        baseline: { cmd: 'echo 1' },
+        candidate: {
+          cmd: 'printf "%s|%s|%s" "${NEBIS_TEST_SECRET:-missing}" "${NEBIS_TEST_VISIBLE:-missing}" "${NEBIS_TEST_EXPLICIT:-missing}" > seen.txt; echo 2',
+        },
+        ...extra,
+      }),
+    )
+  }
+  const env = { ...process.env, NEBIS_TEST_SECRET: 's3cr3t', NEBIS_TEST_VISIBLE: 'visible' }
+  const seenAfter = () => fs.readFileSync(path.join(dir, 'seen.txt'), 'utf8').trim()
+
+  // Default: neither variable is passed, and PATH still is (a build needs it).
+  card('rt-env')
+  const plain = JSON.parse(run(['replay', 'run', 'rt-env', '--json'], { cwd: dir, env }).stdout)
+  if (seenAfter() !== 'missing|missing|missing') throw new Error(`plain env saw ${seenAfter()}`)
+  if (!plain.env.passed.includes('PATH')) throw new Error(`PATH not passed: ${JSON.stringify(plain.env)}`)
+  if (plain.env.passed.includes('NEBIS_TEST_SECRET')) throw new Error('a secret-shaped name was passed')
+  // The record names what it passed, never what the value was.
+  const recordText = fs.readFileSync(path.join(dir, '.nebis', 'replay', 'runs', `${plain.id}.json`), 'utf8')
+  if (recordText.includes('s3cr3t')) throw new Error('the run record captured a secret value')
+
+  // The card opts a name back in, and sets a value of its own.
+  card('rt-env2', {
+    env_allow: ['NEBIS_TEST_VISIBLE', 'NEBIS_TEST_SECRET'],
+    env: { NEBIS_TEST_EXPLICIT: 'from-card' },
+  })
+  const opted = JSON.parse(run(['replay', 'run', 'rt-env2', '--json'], { cwd: dir, env }).stdout)
+  // An explicit opt-in is honoured even for a credential-shaped name: the
+  // operator wrote it down. The default list is what refuses silently.
+  if (seenAfter() !== 's3cr3t|visible|from-card') throw new Error(`opted-in env saw ${seenAfter()}`)
+  if (!opted.env.explicit.includes('NEBIS_TEST_EXPLICIT')) throw new Error(`explicit=${JSON.stringify(opted.env)}`)
+  if (fs.readFileSync(path.join(dir, '.nebis', 'replay', 'runs', `${opted.id}.json`), 'utf8').includes('from-card')) {
+    throw new Error('the run record stored an explicit value')
+  }
+
+  // The two widening fields are validated like everything else on the card.
+  card('rt-env3', { env: { 'BAD-NAME': 'x' } })
+  run(['replay', 'run', 'rt-env3'], { cwd: dir, expectExit: 2 })
+  card('rt-env4', { env_allow: 'NEBIS_TEST_VISIBLE' })
+  run(['replay', 'run', 'rt-env4'], { cwd: dir, expectExit: 2 })
+})
+
+check('a run pins the task card it executed', () => {
+  const dir = path.join(sandbox, 'replaypin')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = '---\nname: pinned\ndescription: x\n---\nbody\n'
+  const card = (extra = {}) =>
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'replay', 'tasks', 'rt-pin.json'),
+      JSON.stringify({
+        id: 'rt-pin',
+        target: 'pinned',
+        runs: 3,
+        score: { type: 'number' },
+        baseline: { cmd: 'echo 1' },
+        candidate: { cmd: 'echo $((9 + $$ % 3))' },
+        ...extra,
+      }),
+    )
+  card()
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-pin', '--json'], { cwd: dir }).stdout)
+  if (typeof recorded.taskHash !== 'string' || recorded.taskHash.length !== 12) {
+    throw new Error(`taskHash=${recorded.taskHash}`)
+  }
+  // The same card hashes the same way: whitespace in the file is not content.
+  const before = recorded.taskHash
+  run(['replay', 'run', 'rt-pin', '--json'], { cwd: dir })
+  const again = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'replay', 'runs', fs.readdirSync(path.join(dir, '.nebis', 'replay', 'runs')).sort().pop()), 'utf8'))
+  if (again.taskHash !== before) throw new Error(`the same card hashed differently: ${before} vs ${again.taskHash}`)
+
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'pin-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const propose = (id) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'add',
+        target: 'pinned',
+        confidence: 'high',
+        claim: 'Pinned measurement.',
+        evidence: [{ session: 'pin-s', step: 1, signal: 'S1' }],
+        replay: { runId: recorded.id },
+        patch: { after: body },
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+
+  // Unchanged card: the run is usable.
+  const fresh = propose('p-20261203-940')
+  if (fresh.replay?.taskChanged !== false) throw new Error(`fresh taskChanged=${fresh.replay?.taskChanged}`)
+  if ((fresh.escalate ?? []).includes('replay-task-changed')) throw new Error('an unchanged card was called changed')
+
+  // Edited card: the numbers belong to commands that are no longer there.
+  card({ baseline: { cmd: 'echo 100' } })
+  const stale = propose('p-20261203-941')
+  if (stale.replay?.taskChanged !== true) throw new Error(`edited taskChanged=${stale.replay?.taskChanged}`)
+  if (!(stale.escalate ?? []).includes('replay-task-changed')) {
+    throw new Error(`escalate=${JSON.stringify(stale.escalate)}`)
+  }
+  const refused = run(['proposal', 'accept', 'p-20261203-941'], { cwd: dir, expectExit: 3 })
+  if (!/replay-task-changed/.test(refused.stderr)) throw new Error(`accept said: ${refused.stderr}`)
+})
+
 check('a run cannot carry a body it did not measure', () => {
   const dir = path.join(sandbox, 'artifactmismatch')
   fs.mkdirSync(dir)

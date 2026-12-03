@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { translateHook } from './hook.mjs'
-import { ReplayError, runReplay, validateReplayTask } from './replay.mjs'
+import { ReplayError, replayTaskHash, runReplay, validateReplayTask } from './replay.mjs'
 import { applyGc, planGc } from './gc.mjs'
 import {
   MEMORY_SKILL,
@@ -2585,6 +2585,28 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
   const candidateVerified =
     candidateHash === null || candidateExpected === null ? null : candidateHash === candidateExpected
 
+  // The card that produced the numbers, compared with the card on disk now. A
+  // run pins the exact commands it executed; editing the card afterwards changes
+  // what "this task" means, so the numbers describe a task that no longer exists.
+  // `null` means the run predates the field — unverifiable, not changed.
+  const taskChanged = (() => {
+    if (typeof run.taskHash !== 'string') return null
+    let currentTask = null
+    try {
+      currentTask = readReplayTask(scope, run.task, { cwd })
+    } catch {
+      currentTask = null
+    }
+    // A deleted card is not a change: the run is the surviving record of it.
+    if (currentTask === null) return null
+    try {
+      return replayTaskHash(validateReplayTask(currentTask, run.task)) !== run.taskHash
+    } catch {
+      // A card that no longer validates is changed past recognition.
+      return true
+    }
+  })()
+
   proposal.replay = {
     runId,
     // No `cases` key: the runner executes one baseline/candidate pair, and a
@@ -2598,6 +2620,10 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     candidate: run.candidate?.mean ?? 0,
     sigma: run.sigma ?? 0,
     verdict: run.verdict ?? 'not_run',
+    // Which card produced the numbers, and whether it still says the same thing.
+    task: typeof run.task === 'string' ? run.task : null,
+    taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
+    taskChanged: taskChanged === true,
     // `targetHash` is what the run measured (`null` = no body existed); `stale`
     // is the comparison, and `verifiable` says whether the run recorded enough to
     // make one at all.
@@ -4215,7 +4241,10 @@ function cmdReplay(flags, args, cwd) {
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) die(`replay cwd does not exist: ${dir}`, 2)
     }
 
-    process.stderr.write('nebis: replay executes user-defined commands (baseline and candidate)\n')
+    process.stderr.write(
+      'nebis: replay executes user-defined commands (baseline and candidate); ' +
+        'they see an allowlisted environment, not the caller\'s\n',
+    )
     let result
     try {
       result = runReplay(normalized, { cwd, runs })

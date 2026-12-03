@@ -14,8 +14,18 @@ import { assertSkillName } from './validate.mjs'
  * cite that kernel-written run id; numbers typed into a proposal are ignored.
  *
  * The commands are user-owned. A card can invoke a test suite or the user's own
- * headless agent; the kernel does not inspect or sandbox them. `nebis replay run`
- * prints that warning before it executes anything.
+ * headless agent; the kernel does not inspect the command text, and it does not
+ * sandbox the process. What it does do is bound what the command can read:
+ *
+ *   - the environment is an allowlist, not `process.env`. A card that needs one
+ *     more variable names it in `env_allow`; a card that needs a fixed value sets
+ *     it in `env`. Names that look like credentials are dropped from the default
+ *     set, so a replay command cannot read a token it was not given.
+ *   - the card itself is hashed (`taskHash`), so the run records the exact
+ *     commands that produced its numbers. Editing the card afterwards makes the
+ *     run stale, which `propose` reports and the gate refuses.
+ *
+ * `nebis replay run` prints that warning before it executes anything.
  */
 
 export class ReplayError extends Error {}
@@ -76,7 +86,109 @@ export function validateReplayTask(task, id) {
   if (task.timeout_ms !== undefined && (!Number.isInteger(task.timeout_ms) || task.timeout_ms < 1000 || task.timeout_ms > 3600000)) {
     throw new ReplayError('task.timeout_ms must be an integer from 1000 to 3600000')
   }
+  // The two ways a card may widen the allowlist. Both are bounded: an
+  // unbounded env block is a way to smuggle a whole environment into a run.
+  if (task.env !== undefined) {
+    if (!task.env || typeof task.env !== 'object' || Array.isArray(task.env)) {
+      throw new ReplayError('task.env must be an object of NAME: "value" pairs')
+    }
+    const names = Object.keys(task.env)
+    if (names.length > 32) throw new ReplayError('task.env may set at most 32 variables')
+    for (const [name, value] of Object.entries(task.env)) {
+      if (!ENV_NAME.test(name)) throw new ReplayError(`task.env has an invalid variable name: ${JSON.stringify(name)}`)
+      if (typeof value !== 'string') throw new ReplayError(`task.env.${name} must be a string`)
+      if (value.length > 4096) throw new ReplayError(`task.env.${name} is longer than 4096 characters`)
+    }
+  }
+  if (task.env_allow !== undefined) {
+    if (!Array.isArray(task.env_allow) || task.env_allow.length > 32) {
+      throw new ReplayError('task.env_allow must be an array of at most 32 variable names')
+    }
+    for (const name of task.env_allow) {
+      if (typeof name !== 'string' || !ENV_NAME.test(name)) {
+        throw new ReplayError(`task.env_allow has an invalid variable name: ${JSON.stringify(name)}`)
+      }
+    }
+  }
   return { ...task, score: { ...(task.score ?? {}), type } }
+}
+
+/**
+ * The environment a replay command runs in.
+ *
+ * `process.env` used to be handed over whole, which means a task card written by
+ * anyone — or a candidate command an agent composed — could read every token,
+ * key and password the operator happens to export. The default is now a short
+ * allowlist of things a build or test genuinely needs; a card that needs more
+ * names them, and the run records which names it was given (never the values).
+ *
+ * Credential-shaped names are removed even from the default list: `JAVA_HOME`
+ * stays, `GITHUB_TOKEN` does not, and a `*_KEY` added to the allowlist by a
+ * later edit is still dropped from the *default* set (an explicit `env_allow`
+ * entry is an operator decision and is honoured).
+ */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+const SAFE_ENV = [
+  // The shell and the filesystem it works in.
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'TMPDIR', 'TMP', 'TEMP',
+  // Locale, so output parsing does not depend on the caller's language.
+  'LANG', 'LC_ALL', 'LC_CTYPE',
+  // Common toolchains: a build that cannot find its JDK is a broken replay, not
+  // a secure one.
+  'JAVA_HOME', 'MAVEN_OPTS', 'M2_HOME', 'MAVEN_HOME', 'GRADLE_USER_HOME', 'GRADLE_OPTS',
+  'GOROOT', 'GOPATH', 'GOBIN', 'GOFLAGS', 'NODE_PATH', 'NVM_DIR', 'NVM_BIN',
+  'CARGO_HOME', 'RUSTUP_HOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'PIP_CACHE_DIR',
+  // Windows needs these to start most programs at all.
+  'SystemRoot', 'SystemDrive', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA',
+  'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'WINDIR',
+]
+
+const LOOKS_SECRET = /(TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY|PRIVATE_KEY|CREDENTIAL|AUTH|SESSION|COOKIE)/i
+
+export function isSecretName(name) {
+  return typeof name === 'string' && LOOKS_SECRET.test(name)
+}
+
+export function buildReplayEnv(task = {}, parent = process.env) {
+  const env = {}
+  const passed = []
+  for (const name of SAFE_ENV) {
+    if (parent[name] === undefined) continue
+    if (isSecretName(name)) continue
+    env[name] = parent[name]
+    passed.push(name)
+  }
+  // An explicit opt-in is honoured even for a credential-shaped name: the
+  // operator wrote it down, and a task that runs `gh` or `npm publish` may need
+  // it. The run records the name, never the value.
+  const allowed = Array.isArray(task.env_allow) ? task.env_allow : []
+  for (const name of allowed) {
+    if (parent[name] === undefined) continue
+    env[name] = parent[name]
+    if (!passed.includes(name)) passed.push(name)
+  }
+  const explicit = []
+  for (const [name, value] of Object.entries(task.env ?? {})) {
+    env[name] = String(value)
+    explicit.push(name)
+  }
+  passed.sort()
+  explicit.sort()
+  return { env, passed, explicit }
+}
+
+/** Stable JSON, so the same card always hashes the same way. */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`
+}
+
+/** The hash a run records: what `validateReplayTask` normalised, not the file text. */
+export function replayTaskHash(normalized) {
+  return sha256Bytes(Buffer.from(canonicalJson(normalized), 'utf8')).slice(0, 12)
 }
 
 export function stats(scores) {
@@ -190,7 +302,7 @@ const SHELL =
     ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c'] }
     : { file: '/bin/sh', args: ['-c'] }
 
-export function runCommand(cmd, { cwd, timeoutMs }) {
+export function runCommand(cmd, { cwd, timeoutMs, env = process.env }) {
   const started = Date.now()
   let result
   try {
@@ -199,7 +311,8 @@ export function runCommand(cmd, { cwd, timeoutMs }) {
       timeout: timeoutMs,
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
-      env: process.env,
+      // The caller decides; `runReplay` passes the allowlist from `buildReplayEnv`.
+      env,
     })
   } catch (err) {
     return {
@@ -225,7 +338,7 @@ export function runCommand(cmd, { cwd, timeoutMs }) {
   }
 }
 
-export function runReplay(task, { cwd, runs }) {
+export function runReplay(task, { cwd, runs, parentEnv = process.env }) {
   const base = path.resolve(cwd)
   const taskCwd = path.resolve(base, task.cwd ?? '.')
   const baselineCwd = path.resolve(base, task.baseline.cwd ?? task.cwd ?? '.')
@@ -252,8 +365,12 @@ export function runReplay(task, { cwd, runs }) {
     candidateHash = sha256Bytes(bytes).slice(0, 12)
   }
 
+  // What the command may read. Same for both variants on purpose: a comparison
+  // whose two sides saw different environments is not a comparison.
+  const { env, passed, explicit } = buildReplayEnv(task, parentEnv)
+
   const runOne = (cmd, runCwd) => {
-    const command = runCommand(cmd, { cwd: runCwd, timeoutMs })
+    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env })
     return { ...command, ...scoreOf(task, command) }
   }
 
@@ -338,6 +455,11 @@ export function runReplay(task, { cwd, runs }) {
     // The body the candidate command was pointed at, hashed before the runs.
     // `null` says the card named no artifact, which is a fact the gate reads.
     candidateHash,
+    // The card that produced these numbers, and the environment they ran in.
+    // Name lists only: a value in the record would put an operator's token into
+    // a file that gets committed and read by a model.
+    taskHash: replayTaskHash(task),
+    env: { passed, explicit, inherited: false },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
