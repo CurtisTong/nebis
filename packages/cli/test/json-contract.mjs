@@ -101,7 +101,15 @@ export const JSON_CONTRACT = {
   // window as `windowDays` and the same retention as `usageRetentionDays`. One
   // name used for two quantities in sibling commands was a trap.
   usage: { required: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'], allowed: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'] },
-  schedule: { required: ['daily', 'weekly', 'note'], allowed: ['daily', 'weekly', 'note'] },
+  // `audit` is the T+7 rollback slot (B2). `emit` is the hint a reader follows to
+  // turn the plan into a unit; the unit itself is its own response below.
+  schedule: {
+    required: ['daily', 'weekly', 'audit', 'note', 'emit'],
+    allowed: ['daily', 'weekly', 'audit', 'note', 'emit'],
+  },
+  // B3: the kernel prints the unit and never writes it. `job` is null for cron,
+  // where one block carries every job.
+  'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],

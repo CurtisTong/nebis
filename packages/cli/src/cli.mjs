@@ -22,7 +22,7 @@ import {
   targetRoot,
 } from './export.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
-import { RiskError, checkConfigValues, classify, passesGate, touchesProtected } from './risk.mjs'
+import { RiskError, checkConfigValues, classify, parseSchedule, passesGate, touchesProtected } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
 import {
   ValidationError,
@@ -122,7 +122,8 @@ Usage: nebis <command> [options]
   export --uninstall      remove the exported symlinks again
   gc                      plan history retention (dry run)
   gc --write              remove old queue/versions/replay/batches/reports
-  schedule                print the external daily/weekly scheduler plan
+  schedule                print the external daily/weekly/audit scheduler plan
+  schedule --emit cron    print a crontab block to stdout (never installs it)
   usage [skill|memory|proposal] <name>  record that a merged item was read
   audit                   report merged items older than the T+7 window without usage
   promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
@@ -150,6 +151,8 @@ Options:
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
+  --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
+  --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
   --file <path>           with propose: the proposal JSON the agent wrote
@@ -3255,29 +3258,150 @@ function cmdAudit(flags, cwd) {
   )
 }
 
-function cmdSchedule(flags, cwd) {
-  const config = loadConfig(cwd)
-  const plan = {
+/** The three external jobs, in the order a reader should wire them. */
+function scheduleJobs(config) {
+  const daily = String(config.DAILY_BATCH ?? '22:00')
+  const weekly = String(config.WEEKLY_REPLAY ?? 'SUN 21:00')
+  return {
     daily: {
-      at: String(config.DAILY_BATCH ?? '22:00'),
+      id: 'reflect',
+      at: daily,
       command: 'nebis reflect',
+      args: ['reflect'],
       purpose: 'open a reflection batch when the queue has a learnable failure',
     },
     weekly: {
-      at: String(config.WEEKLY_REPLAY ?? 'SUN 21:00'),
+      id: 'replay',
+      at: weekly,
       command: 'nebis replay',
+      args: ['replay'],
       purpose: 'review replay tasks/runs; run `replay run <task>` for each',
     },
-    note: 'the kernel has no daemon; wire these into cron, launchd, or the agent scheduler',
+    // B2: the T+7 rollback is a command, not a daemon. It belongs in the plan
+    // beside the other two, or "nobody runs the audit" stays the default.
+    audit: {
+      id: 'audit',
+      at: weekly,
+      command: 'nebis audit --rollback',
+      args: ['audit', '--rollback'],
+      purpose: 'roll back merged items nobody read within the T+7 window',
+    },
+  }
+}
+
+const SCHEDULE_JOB_IDS = ['reflect', 'replay', 'audit']
+
+/**
+ * A crontab block for every job (or one, when `--job` names it).
+ *
+ * The schedule is validated at config load, but `--emit` hands the result to
+ * another program that will run it: a value `parseSchedule` cannot read is
+ * refused here rather than printed as a line cron silently ignores.
+ */
+function cronBlock(config, onlyJob = null) {
+  const lines = []
+  for (const job of Object.values(scheduleJobs(config))) {
+    if (onlyJob && job.id !== onlyJob) continue
+    const at = parseSchedule(job.at)
+    if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
+    lines.push(`# nebis: ${oneLine(job.id)} — ${oneLine(job.purpose)}`)
+    lines.push(`${at.minute} ${at.hour} * * ${at.weekday ?? '*'} ${job.command}`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * A launchd plist for one job.
+ *
+ * One plist runs one program, so this takes a job rather than all three.
+ * ProgramArguments starts with `nebis`, which launchd's minimal PATH may not
+ * resolve; the XML comment says so instead of burying a unit that never runs.
+ */
+function launchdUnit(config, jobId) {
+  const job = Object.values(scheduleJobs(config)).find((entry) => entry.id === jobId)
+  const at = parseSchedule(job.at)
+  if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
+  const interval = [
+    '  <dict>',
+    '    <key>Minute</key>',
+    `    <integer>${at.minute}</integer>`,
+    '    <key>Hour</key>',
+    `    <integer>${at.hour}</integer>`,
+    ...(at.weekday === null ? [] : ['    <key>Weekday</key>', `    <integer>${at.weekday}</integer>`]),
+    '  </dict>',
+  ].join('\n')
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<!-- launchd runs with a minimal PATH; if `nebis` does not resolve there, replace it with the absolute path -->',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    `  <string>com.nebis.${job.id}</string>`,
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    '    <string>nebis</string>',
+    ...job.args.map((arg) => `    <string>${arg}</string>`),
+    '  </array>',
+    '  <key>StartCalendarInterval</key>',
+    interval,
+    '  <key>RunAtLoad</key>',
+    '  <false/>',
+    '</dict>',
+    '</plist>',
+  ].join('\n')
+}
+
+function cmdSchedule(flags, cwd) {
+  const config = loadConfig(cwd)
+
+  // B3: emit the unit, never write it. The kernel's "plain files, no daemon"
+  // promise is what makes it safe to wire into six tools; a scheduler file it
+  // wrote would be the first thing it left running on a machine by itself.
+  if (flags.emit !== undefined) {
+    const emit = String(flags.emit)
+    if (!['cron', 'launchd'].includes(emit)) {
+      die(`invalid --emit: ${oneLine(emit)} (expected cron or launchd)`, 2)
+    }
+    const jobId = flags.job === undefined ? null : String(flags.job)
+    if (jobId !== null && !SCHEDULE_JOB_IDS.includes(jobId)) {
+      die(`invalid --job: ${oneLine(jobId)} (expected ${SCHEDULE_JOB_IDS.join(', ')})`, 2)
+    }
+    if (emit === 'launchd' && jobId === null) {
+      die('--emit launchd needs --job (one plist runs one command)', 2)
+    }
+    const unit = emit === 'cron' ? cronBlock(config, jobId) : launchdUnit(config, jobId)
+    const note =
+      emit === 'cron'
+        ? 'stdout only — add these lines with `crontab -e`; the kernel does not write or install them'
+        : `stdout only — save it as ~/Library/LaunchAgents/com.nebis.${jobId}.plist and load it with launchctl; the kernel does not write or install it`
+    out({ emit, job: jobId, unit, note }, flags.json, unit)
+    return
+  }
+  if (flags.job !== undefined) die('--job only applies with --emit cron|launchd', 2)
+
+  const plan = scheduleJobs(config)
+  const payload = {
+    daily: plan.daily,
+    weekly: plan.weekly,
+    audit: plan.audit,
+    note: 'the kernel has no daemon; it prints this plan and emits a unit, but never installs one',
+    emit: {
+      cron: 'nebis schedule --emit cron',
+      launchd: 'nebis schedule --emit launchd --job <reflect|replay|audit>',
+    },
   }
   out(
-    plan,
+    payload,
     flags.json,
     [
       `daily   ${plan.daily.at}   ${plan.daily.command}`,
       `weekly  ${plan.weekly.at}   ${plan.weekly.command}`,
+      `audit   ${plan.audit.at}   ${plan.audit.command}`,
       '',
-      plan.note,
+      payload.note,
+      `emit:   ${payload.emit.cron}`,
+      `        ${payload.emit.launchd}`,
     ].join('\n'),
   )
 }
@@ -3483,6 +3607,124 @@ function cmdExport(flags, cwd) {
   if (refused.length > 0) process.exit(5)
 }
 
+/**
+ * B1, narrowly: adopt a memory `add` without a human only when the kernel can
+ * vouch for the evidence itself.
+ *
+ * Off unless `AUTO_MERGE_MEMORY_ADD` is true. The conditions are the ones the
+ * open decision named, and each is something a manual `proposal accept` would
+ * otherwise ask a human to check: a memory `add` (additive and reversible by
+ * `proposal rollback`, unlike an amend or any skill change), `confidence: high`
+ * rather than merely above `MIN_CONFIDENCE`, a low mechanical risk with no
+ * escalations, and every cited session observed in a retained queue.
+ *
+ * A candidate that fails any condition is left pending and named. Silence would
+ * read as "the loop had nothing to do", which is the failure mode this whole
+ * project keeps finding; and a skip is still a decision a reviewer can act on.
+ *
+ * The merge is recorded with `forced: true` / `overrode: ['auto-merge']` — the
+ * shape a human override writes — so `audit` lists it with the rule it
+ * overrode and `proposal show` says what moved it.
+ */
+function autoMergeMemoryAdds(scope, batch, config, cwd) {
+  const result = { enabled: config.AUTO_MERGE_MEMORY_ADD === true, merged: [], skipped: [] }
+  if (!result.enabled) return result
+  const openedAt = Date.parse(batch?.created ?? '')
+  if (!Number.isFinite(openedAt)) return result
+  const candidates = listProposals(scope, 'pending', { cwd }).filter((proposal) => {
+    const when = Date.parse(proposal?.ts ?? '')
+    return Number.isFinite(when) && when >= openedAt && proposal.scope === 'memory' && proposal.action === 'add'
+  })
+  if (candidates.length === 0) return result
+
+  const usage = observedSessions(scope, cwd)
+  const observed = new Set(usage.observedSessions)
+  for (const proposal of candidates) {
+    const skip = (reason) => result.skipped.push({ id: proposal.id, reason })
+    try {
+      assertProposalShape(proposal)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        skip(`invalid-shape(${oneLine(err.message)})`)
+        continue
+      }
+      throw err
+    }
+    if (proposal.confidence !== 'high') {
+      skip('confidence-not-high')
+      continue
+    }
+    // "The evidence session was observed" is the whole basis for acting without a
+    // human. An empty retained queue cannot vouch for anything, so it is not
+    // "nothing contradicted the claim" — there is no evidence at all.
+    if (observed.size === 0) {
+      skip('no-observed-session')
+      continue
+    }
+    const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
+    const unseen = [
+      ...new Set(
+        evidence
+          .map((entry) => entry?.session)
+          .filter((session) => typeof session === 'string' && session !== '' && !observed.has(session)),
+      ),
+    ]
+    if (unseen.length > 0) {
+      skip(`evidence-not-observed(${unseen.slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
+      continue
+    }
+    let risk
+    try {
+      risk = classify(proposal, config, usage)
+    } catch (err) {
+      if (err instanceof RiskError) {
+        skip(`risk-refused(${oneLine(err.message)})`)
+        continue
+      }
+      throw err
+    }
+    if (risk.risk !== 'low') {
+      skip(`risk-${risk.risk}(${risk.escalate.join(', ') || 'rule'})`)
+      continue
+    }
+    const gate = passesGate(proposal, config, null)
+    if (!gate.pass) {
+      skip(`gate:${gate.reason}`)
+      continue
+    }
+    const entry = appendMemory(
+      scope,
+      {
+        claim: proposal.claim,
+        evidence: proposal.evidence,
+        status: 'merged',
+        proposal: proposal.id,
+        kind: proposal.kind ?? 'fact',
+        project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+      },
+      { cwd },
+    )
+    moveProposal(
+      scope,
+      proposal.id,
+      'pending',
+      'merged',
+      {
+        reason: 'auto-merged',
+        risk: 'low',
+        beforeHash: null,
+        afterHash: null,
+        memoryId: entry.id,
+        forced: true,
+        overrode: ['auto-merge'],
+      },
+      { cwd },
+    )
+    result.merged.push({ id: proposal.id, memoryId: entry.id })
+  }
+  return result
+}
+
 function cmdReflect(flags, cwd) {
   const scope = resolvedScope(flags, cwd)
   const release = acquireStoreLock(scope, { cwd })
@@ -3516,17 +3758,32 @@ function cmdReflect(flags, cwd) {
           0,
         )
       : null
+    // B1, after `produced` so the batch's own count is unchanged by what happens
+    // next: the merge moves one proposal from pending to merged, and both buckets
+    // were already counted. `--cancel` never adopts anything.
+    const autoMerge =
+      reason === 'done'
+        ? autoMergeMemoryAdds(scope, openBatch, loadConfig(cwd), cwd)
+        : { enabled: false, merged: [], skipped: [] }
     const batch = closeBatch(scope, { reason, produced }, { cwd })
     const empty = produced === 0 && reason === 'done'
-    out(
-      { closed: true, id: batch.id, reason, produced },
-      flags.json,
-      `${batch.id} closed (${reason})` +
-        (empty
-          ? `\n\n${batch.records?.length ?? 0} record(s) produced no proposal. ` +
-            'If they contained nothing learnable that is fine; otherwise the reflection did not do its job.'
-          : ''),
-    )
+    const lines = [`${batch.id} closed (${reason})`]
+    if (empty) {
+      lines.push(
+        '',
+        `${batch.records?.length ?? 0} record(s) produced no proposal. ` +
+          'If they contained nothing learnable that is fine; otherwise the reflection did not do its job.',
+      )
+    }
+    if (autoMerge.enabled) {
+      lines.push(
+        '',
+        `auto-merge (AUTO_MERGE_MEMORY_ADD): ${autoMerge.merged.length} merged, ${autoMerge.skipped.length} skipped`,
+      )
+      for (const merged of autoMerge.merged) lines.push(`  + ${merged.id}  memory ${merged.memoryId}`)
+      for (const skipped of autoMerge.skipped) lines.push(`  - ${skipped.id}  skipped: ${skipped.reason}`)
+    }
+    out({ closed: true, id: batch.id, reason, produced, autoMerge }, flags.json, lines.join('\n'))
     return
   }
 
@@ -3789,6 +4046,8 @@ export async function main(argv = process.argv.slice(2)) {
         show: { type: 'string' },
         projects: { type: 'string' },
         session: { type: 'string' },
+        emit: { type: 'string' },
+        job: { type: 'string' },
         rollback: { type: 'boolean' },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },

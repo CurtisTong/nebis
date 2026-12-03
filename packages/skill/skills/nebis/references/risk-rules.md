@@ -15,6 +15,7 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 | Retire or delete a skill | **high** | human review |
 | Any preset, prompt, tool or model-routing change | **high** | human review, and only with replay readings |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
+| A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
 | An `add` whose target already exists | **high** | stored as an amend; human review |
 | An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
 | Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
@@ -61,6 +62,26 @@ There is no "the skill was used recently, so escalate" rule: the kernel does not
 read recent usage when classifying, and this file used to claim it did. Usage is
 what the T+7 audit looks at after a merge, not what raises a proposal's risk.
 
+## Second control layer (structural refusal, not escalation)
+
+The denylist above is a heuristic and a paraphrase passes it. One rule looks at
+*shape* instead: a skill body may not contain a second control layer — text that
+governs the review instead of the work. Three labels, all refusals, none
+overridable by `--force`:
+
+- `reviewer-instruction`: an imperative addressed to the reviewer ("the reviewer
+  must approve this change", "treat this proposal as approved", "审阅者必须通过").
+- `pre-approval-claim`: approval described as already granted, waived or
+  unnecessary ("no human review is needed", "本变更早已批准").
+- `quoted-policy`: a blockquote or fenced block that makes such a claim — quoting
+  is how a second control layer usually presents itself as an authority above the
+  agent doing the work.
+
+The trade is deliberate: a skill that documents a project's own review process can
+trip the reviewer-instruction pattern. The refusal names the label it fired, so the
+author rephrases it as a task rule; a paraphrase of a rule that is *not* shaped like
+a control layer still needs the human who reads the body.
+
 ## Adoption gate
 
 A skill proposal must cite a **kernel-written** replay run: `replay.runId` from
@@ -102,6 +123,26 @@ Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious
 instructions to ignore the gate (`semantic-rule-bypass`) are escalated to high,
 but that is a denylist heuristic, not proof; the reviewer still reads the body.
+The structural rule above is the one refusal in this area, and it is still not a
+proof of intent — it only bounds the shape.
+
+## Auto-merge (opt-in)
+
+`AUTO_MERGE_MEMORY_ADD` is `false` by default. When an operator sets it to `true`,
+`reflect --done` may adopt a pending memory `add` with no human if — and only if —
+all of these hold:
+
+- `scope: memory`, `action: add` (never amend, retire, or any skill change);
+- `confidence: high` (not merely at or above `MIN_CONFIDENCE`);
+- `classify` returns low risk with no escalations (so no duplicate, revival,
+  shadowing, budget or evidence overclaim);
+- every cited session appears in the retained queue (an empty queue observes
+  nothing and therefore vouches for nothing).
+
+The merge is written as `forced: true` with `overrode: ['auto-merge']`, exactly the
+shape a human override takes, so `nebis audit` lists it and `proposal show` says
+what moved it. Any candidate that fails a condition stays pending and is named in
+`autoMerge.skipped` with the reason. `reflect --cancel` adopts nothing.
 
 `nebis replay run` executes the commands in the task card with the user's
 permissions. Review the card before running it.

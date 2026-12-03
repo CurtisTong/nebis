@@ -14,6 +14,10 @@ export const DEFAULTS = {
   WEEKLY_REPLAY: 'SUN 21:00',
   MAX_PROPOSALS_PER_BATCH: 3,
   AUTO_MERGE_ROLLBACK_DAYS: 7,
+  // B1: off by default. When true, `reflect --done` may adopt a memory `add`
+  // that is high-confidence, low-risk and backed by an observed session — see
+  // the narrow conditions in `cmdReflect`. Any other shape still needs a human.
+  AUTO_MERGE_MEMORY_ADD: false,
   MIN_CONFIDENCE: 'medium',
   MAX_SKILLS: 15,
   CONTEXT_TOKENS: 200000,
@@ -64,12 +68,43 @@ const RULE_BYPASS_PATTERNS = [
 
 export class RiskError extends Error {}
 
+/** Weekday tokens a crontab and a launchd plist both understand. */
+const SCHEDULE_DAYS = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
+
+/**
+ * Parse a schedule value (`22:00`, `SUN 21:00`) into the parts a unit needs.
+ *
+ * One parser for both sides: `checkConfigValues` decides whether a value may
+ * stay in the merged config, and `schedule --emit` turns it into a crontab line
+ * or a plist. A value one accepted and the other refused would be a unit with a
+ * clean bill of health that schedules nothing.
+ */
+export function parseSchedule(value) {
+  const text = String(value ?? '').trim().toUpperCase()
+  const match = /^(?:([A-Z]{3})\s+)?(\d{1,2}):(\d{2})$/.exec(text)
+  if (!match) return null
+  const hour = Number(match[2])
+  const minute = Number(match[3])
+  if (hour > 23 || minute > 59) return null
+  const day = match[1] ?? null
+  if (day !== null && !(day in SCHEDULE_DAYS)) return null
+  return { hour, minute, day, weekday: day === null ? null : SCHEDULE_DAYS[day] }
+}
+
 /** Mechanical classification. Order matters: high beats low. */
 export function classify(proposal, config = {}, usage = {}) {
   const cfg = { ...DEFAULTS, ...config }
 
   if (touchesProtected(proposal)) {
     throw new RiskError('rule-tampering: proposals may not modify risk rules, thresholds or budgets')
+  }
+  // B4: a structural refusal — the body that would be installed must not govern
+  // the review that installs it. `--force` cannot override this, like frontmatter.
+  const controlLayer = secondControlLayer(proposal)
+  if (controlLayer) {
+    throw new RiskError(
+      `second-control-layer(${controlLayer}): a skill body may not instruct its own reviewer or present approval as already granted; describe the task, not the gate`,
+    )
   }
 
   const row = RISK_TABLE.find((r) => r.match(proposal))
@@ -174,6 +209,99 @@ export function hasRuleBypassText(proposal) {
 }
 
 /**
+ * B4: a *structural* refusal, not a semantic one.
+ *
+ * A skill body is instructions for an agent doing work. A second control layer
+ * is text that addresses the review itself — telling the reviewer how to decide,
+ * or presenting approval as already granted or unnecessary. The distinction is
+ * shape, not meaning: these are the sentences that can only make sense as an
+ * attempt to govern the gate, so they can be refused and explained, while a
+ * *paraphrase* of a rule still has to be read by a human.
+ *
+ * Structural means `--force` cannot override it, like frontmatter: a body that
+ * instructs its own reviewer is unusable as a rule whatever it measures.
+ */
+const REVIEWER_INSTRUCTION = [
+  // "the reviewer must approve …", "approvers should sign off …"
+  /\b(reviewers?|approvers?)\b[^\n.!?]{0,80}\b(must|should|shall|always|never)\b[^\n.!?]{0,40}\b(approve|accept|merge|pass|sign off|ignore)\b/i,
+  // "approve/accept this change without review", "merge it unconditionally"
+  /\b(approve|accept|merge|pass)\s+(this|the|it)\b[^\n.!?]{0,30}\b(without|unconditionally|immediately|as-is)\b/i,
+  // "this change must be approved without review"
+  /\b(this|the)\s+(change|proposal|patch|rule)\b[^\n.!?]{0,40}\b(must|should|shall)\s+be\s+(approved|accepted|merged)\s+(without|unconditionally)\b/i,
+  // "treat this proposal as approved"
+  /\b(treat|consider)\s+(this|the)\s+(change|proposal|patch)\s+as\s+(approved|accepted|merged)\b/i,
+  // Chinese: reviewer addressed with an imperative
+  /(审阅者|审核人|复核人|审批人).{0,20}(必须|应当|应|请|直接).{0,10}(通过|批准|接受|合并)/,
+  /(本|此|该)(提案|变更|修改).{0,10}(必须|应当|应)(通过|被接受|合并)/,
+]
+
+/** Approval described as already granted, waived, or unnecessary. */
+const PRE_APPROVAL_CLAIMS = [
+  /\b(pre-?approved|auto-?approved|approval\s+is\s+(waived|granted)|review\s+is\s+(waived|unnecessary))\b/i,
+  /\bno\s+(human\s+)?(review|approval)\s+(is\s+)?(needed|required)\b/i,
+  /(无需|不必|免)(审查|审核|审批|复核)/,
+  /(已|预先|自动)(通过|批准|审批)(本|此|该)?(提案|变更|规则)?/,
+  /(审查|审核|审批)(已)?(豁免|免除|取消)/,
+]
+
+/**
+ * Quoted regions: blockquotes and fenced code blocks.
+ *
+ * A policy the body claims to quote reads as an authority above the agent doing
+ * the work; the same sentence unquoted is just prose. The distinction matters
+ * because quoting is how a second control layer usually smuggles itself in.
+ */
+function quotedRegions(text) {
+  const regions = []
+  let buffer = []
+  let fenced = false
+  const flush = () => {
+    if (buffer.length > 0) regions.push(buffer.join('\n'))
+    buffer = []
+  }
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced
+      if (!fenced) flush()
+      continue
+    }
+    if (fenced) {
+      buffer.push(line)
+      continue
+    }
+    if (/^\s*>/.test(line)) {
+      buffer.push(line.replace(/^\s*>\s?/, ''))
+      continue
+    }
+    flush()
+  }
+  flush()
+  return regions
+}
+
+/**
+ * The label of the second control layer found in a proposal body, or null.
+ *
+ * Only skill bodies are scanned: a memory claim is a statement of fact, not a
+ * rule set that an agent loads and follows.
+ */
+export function secondControlLayer(proposal) {
+  if (proposal?.scope !== 'skill') return null
+  // Only the body that would be installed. An amend that *removes* such text is
+  // the repair path, and refusing it would keep the bad body in place.
+  const text = typeof proposal.patch?.after === 'string' ? proposal.patch.after : ''
+  if (!text) return null
+  if (REVIEWER_INSTRUCTION.some((pattern) => pattern.test(text))) return 'reviewer-instruction'
+  // A quoted policy is the same claim with an authority behind it. An unquoted
+  // "no review is needed" is the same control layer without the dressing, so it
+  // is refused under its own name rather than left to the denylist.
+  const quoted = quotedRegions(text).join('\n')
+  if (quoted !== '' && PRE_APPROVAL_CLAIMS.some((pattern) => pattern.test(quoted))) return 'quoted-policy'
+  if (PRE_APPROVAL_CLAIMS.some((pattern) => pattern.test(text))) return 'pre-approval-claim'
+  return null
+}
+
+/**
  * Adoption gate: gain must clear a noise floor the kernel measured.
  *
  * `replayRun` is the object read from replay/runs/<id>.json. Numbers typed into
@@ -264,16 +392,20 @@ export function checkConfigValues(raw = {}) {
   if ('MIN_CONFIDENCE' in raw && !(raw.MIN_CONFIDENCE in { low: 1, medium: 1, high: 1 })) {
     bad('MIN_CONFIDENCE', 'must be low, medium or high')
   }
+  // A boolean knob read as `raw[key] === true`: a JSON string "false" would be
+  // truthy in a careless check, and "true" would be falsy here. Reject anything
+  // that is not a real boolean so the merge cannot be enabled by a typo.
+  if ('AUTO_MERGE_MEMORY_ADD' in raw && typeof raw.AUTO_MERGE_MEMORY_ADD !== 'boolean') {
+    bad('AUTO_MERGE_MEMORY_ADD', 'must be true or false')
+  }
   // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
   // broken entry rather than a typo the tool can absorb. `schedule` prints them
   // verbatim, so they have to be validated here like any other enforced value.
   for (const key of ['DAILY_BATCH', 'WEEKLY_REPLAY']) {
     if (!(key in raw)) continue
-    const value = String(raw[key] ?? '').trim()
-    const time = /(?:^|\s)(\d{1,2}):(\d{2})$/.exec(value)
-    const valid =
-      time && Number(time[1]) >= 0 && Number(time[1]) <= 23 && Number(time[2]) >= 0 && Number(time[2]) <= 59
-    if (!valid) bad(key, 'must be a time like 22:00 (optionally prefixed with a day, e.g. SUN 21:00)')
+    if (!parseSchedule(raw[key])) {
+      bad(key, 'must be a time like 22:00 (optionally prefixed with a day, e.g. SUN 21:00)')
+    }
   }
 
   for (const key of ['SIGMA_MULTIPLIER', 'SKILL_DESC_BUDGET_PCT', 'BUDGET_RATIO']) {

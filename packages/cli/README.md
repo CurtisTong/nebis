@@ -56,7 +56,8 @@ gc                      plan history retention (dry run); --write to prune
 usage [kind] <name>     record that a skill/memory/proposal was read
 audit                   report merged items past the T+7 window without usage
 audit --rollback        roll back stale merged items explicitly
-schedule                print the external daily/weekly scheduler plan
+schedule                print the external daily/weekly/audit scheduler plan
+schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)
 proposal list           pending, merged, rejected and rolled-back proposals
 proposal show <id>      full proposal for review
@@ -69,7 +70,8 @@ versions <skill> --show <hash>     print a stored version's body without applyin
 
 Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <
 `<repo>/.nebis/config.json`; `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
-`MAX_PROPOSALS_PER_BATCH` and `MAX_SKILLS` are enforced.
+`MAX_PROPOSALS_PER_BATCH`, `MAX_SKILLS` and `AUTO_MERGE_MEMORY_ADD` (false by
+default) are enforced. `schedule --emit` prints a unit and never installs one.
 
 `--force` overrides the risk classification and the replay gate. It does **not**
 override:
@@ -79,8 +81,10 @@ override:
 - `rule-tampering` — matched on the proposal's *target path* (`risk-rules.md`,
   `config.json`, `defaults.json`, `risk.mjs`, `cordis.patch.yml`), not on skill
   text, so a skill that documents `config.json` is not editing it;
-- a structural refusal — a body over 256 KiB or with unusable frontmatter, which is
-  what `export` would refuse to hand the agent anyway.
+- a structural refusal — a body over 256 KiB, with unusable frontmatter, or one
+  that carries a `second-control-layer` (instructions addressed to its own
+  reviewer, a pre-approval claim, or a quoted policy that pre-approves the change);
+  these are format/shape rules, not judgement calls, so `--force` does not apply.
 
 The merged proposal records `forced: true` and the `risk:`/`gate:` reasons it
 overrode. `nebis --help` lists every command and option.

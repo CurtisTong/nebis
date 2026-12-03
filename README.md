@@ -243,7 +243,8 @@ These keys are enforced:
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7); covers merged proposals **and** memory claims no proposal accounts for (promoted ones included). An item older than `USAGE_RETENTION_DAYS` is never called stale on missing usage — `gc` pruned the evidence |
-| `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule` (no daemon); validated as `HH:MM`, optionally prefixed with a day (`SUN 21:00`) |
+| `AUTO_MERGE_MEMORY_ADD` | `false` by default. When `true`, `reflect --done` may adopt a pending memory `add` with `confidence: high`, low risk, no escalations and every cited session observed; the merge is recorded as a forced `auto-merge`. Nothing else ever auto-merges |
+| `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule`; also turned into a crontab line or launchd plist by `--emit` (no daemon, and the kernel never installs the unit) |
 | `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
 | `VERSION_RETENTION` | skill versions kept per skill (default 50) |
 | `REPLAY_RETENTION_DAYS` | replay run window (default 90) |
@@ -251,9 +252,11 @@ These keys are enforced:
 | `REPORT_RETENTION_DAYS` | `reports/` window; the kernel writes no reports, but prunes files a tool puts there |
 | `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180) |
 
-`nebis schedule` prints the `DAILY_BATCH` / `WEEKLY_REPLAY` plan; the kernel has
-no daemon and does not fire it. `doctor` reports both the description budget and
-the generated memory-skill budget.
+`nebis schedule` prints the `DAILY_BATCH` / `WEEKLY_REPLAY` plan — including the
+weekly `nebis audit --rollback` slot — and `schedule --emit cron` (or `--emit
+launchd --job <reflect|replay|audit>`) prints the unit to stdout. The kernel has no
+daemon, does not fire the plan and never writes the unit. `doctor` reports both the
+description budget and the generated memory-skill budget.
 
 ## Risk and the gate
 
@@ -331,7 +334,8 @@ gc --write              remove old queue/versions/replay/batches/reports
 usage [kind] <name>     record that a skill/memory/proposal was read
 audit                   report merged items past the T+7 window without usage, and every forced merge
 audit --rollback        roll back stale merged items explicitly
-schedule                print the external daily/weekly scheduler plan
+schedule                print the external daily/weekly/audit scheduler plan
+schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)
 proposal list           pending, merged, rejected and rolled-back proposals
 proposal show <id>      full proposal for review
@@ -412,7 +416,7 @@ re-promotes deliberately.
 
 ## Known limitations
 
-- **No automatic merge.** Every adoption is an explicit `proposal accept`; `nebis audit` reports stale merges but does not delete them.
+- **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high`, low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
 - A replay command that never ran is not scored. A command exceeding the 8 MiB capture limit is killed with `ENOBUFS` and leaves a partial stdout, which used to be parsed as a measurement — a truncated `yes 12345` scored 12345 with `sigma: 0`. Runs carry `runError` and the run records `command-did-not-run(...)`, saying which: `output exceeded the 8 MiB capture limit`, `timed out`, or `could not be executed`. A run that never executed is not also reported as unparsed.
 - A record whose `ts` is implausibly in the future is stamped with the kernel's own time. The reflection window is `ts >= since`, so a record dated 2099 came back in every later batch and pushed real records out of them. Up to 60 seconds ahead is kept as ordinary clock skew.
 - `hook` also stops waiting for a stdin that never arrives. A host that opens the pipe and then neither writes nor closes it used to hang `for await` indefinitely; the read now gives up after 1.5 seconds of silence (returning `empty-payload`), and a 2.5-second total budget bounds a host that keeps writing (the two ceilings are explained below).
@@ -533,8 +537,8 @@ re-promotes deliberately.
 - `nebis audit` lists every forced merge with the rule it overrode, whether or not it is stale: the T+7 window is for unused items, but a forced merge is worth revisiting at any age.
 - A `usage` record only counts if it happened after `appliedAt`. Reading the previous body and then replacing it used to satisfy `used`, so a change nobody had read since it landed was reported as in use.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
-- **No built-in scheduler.** `nebis schedule` prints the configured daily/weekly commands, but a cron, launchd, or the agent must run them; there is no daemon.
-- **Semantic-rule detection is a denylist.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body.
+- **No built-in scheduler.** `nebis schedule` prints the configured plan and can emit a cron block or a launchd plist to stdout, but never writes or installs it; a cron, launchd, or the agent must run them, and there is no daemon.
+- **Semantic-rule detection is a denylist plus one structural rule.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body. A skill body that carries a second control layer — an instruction to its own reviewer, a pre-approval claim, or a quoted policy that pre-approves it — is refused outright with `second-control-layer(...)`, and `--force` does not override that (see B4).
 - **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
 - **Codex parses the hook, refuses to run it until trusted, and its transcript is now understood.** Codex 0.172.0 reads the written `~/.codex/hooks.json` and reports `eventName: sessionEnd`, `handlerType: command`, `timeoutSec: 3`, `enabled: true` with no warnings or errors, plus `trustStatus: untrusted`. Under a real, logged-in `codex exec` a marker hook wrote nothing, so an untrusted non-managed hook does not run at all — the wiring prints a reminder to open `/hooks`, and trust is bound to the command hash, so a `--command` change needs re-trusting. Codex clamps `SessionEnd` to 3 seconds, which is why the wiring asks for 3. Codex transcripts put user text in `payload.content` behind `input_text` blocks and report a failing command as `exit_code` inside a tool-output string, so the translator now reads that shape: a real rollout yields S1, S2 and the session's token total. Cursor's flat `hooks.sessionEnd[{command}]` with `version: 1` is still docs-only. Both are flagged `(schema documented, not run here)`.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
@@ -749,86 +753,78 @@ return `404`, which means unclaimed rather than reserved.
 
 ## Open decisions
 
-Four questions about how far the loop should go on its own. They are recorded here
-because each one is a product judgement, not a bug: the kernel behaves as described,
-and changing it is a choice with a cost either way. The current behaviour is what the
-tests assert; nothing below is half-implemented.
+Four questions about how far the loop should go on its own. Each was a product
+judgement rather than a bug, and each now has an answer in the kernel: B1 and B4
+add narrow, named rules; B2 and B3 keep the automation outside it. The "today"
+paragraph in each paper is asserted by the tests, so it cannot quietly become
+history.
 
 ### B1 — should a low-risk change merge without a human?
 
-**Today:** no. Every merge goes through `proposal accept`, and a high-risk one needs
-`--force` on top. `reflect --done` closes the batch and reports how many records
-produced no proposal; it never accepts one.
+**Today:** only the narrow version, and it is off by default. `AUTO_MERGE_MEMORY_ADD:
+false` keeps every merge behind `proposal accept`; set to `true`, `reflect --done`
+may adopt a pending memory `add` only when `confidence` is `high`, `classify`
+reports low risk with no escalations, and every cited session was observed in a
+retained queue. The merge is recorded as `forced: true` with
+`overrode: ['auto-merge']`, so `audit` lists it beside human overrides; a candidate
+that fails any condition is left pending and named in `autoMerge.skipped`, because
+silence would read as "nothing to do". Skill changes, amends and retire never
+auto-merge, and `--cancel` never adopts anything.
 
-**For auto-merge:** a memory `add` is additive and reversible by
-`proposal rollback`, and a human who is not at the keyboard is the normal state of a
-scheduled loop — a batch that waits for a human is a batch that expires.
-
-**Against:** the kernel's whole claim is that a human reads a change before it lands.
-An auto-accepted memory entry reaches every future session, and "low risk" is a
-classification the kernel made, not a fact about the claim's truth. The gate can say a
-skill body measured better; it cannot say the claim is correct.
-
-**If it is wanted**, the narrowest version is: auto-accept only `memory` + `add`,
-only with `confidence: high`, only when the evidence session was observed, and record
-it as `forced: true` with `overrode: ['auto-merge']` so the audit can find it. That is
-a config key (`AUTO_MERGE_MEMORY_ADD: false`) and one branch in `reflect --done`.
+**What it still cannot tell you:** "low risk" is a classification the kernel made,
+not a fact about the claim's truth. An auto-merged entry reaches every future
+session, and only a later `audit` — which somebody has to run — revisits it. The
+default stays off for that reason; the conditions are checked against the queue the
+kernel kept, not against the proposal's prose, so a claim resting on a session that
+was never observed is skipped even when the writing is good.
 
 ### B2 — is a T+7 daemon worth having?
 
-**Today:** no daemon, by design. `audit` reports what is stale and
-`audit --rollback` acts on it, but somebody has to run it. `AUTO_MERGE_ROLLBACK_DAYS`
-sets the window, not a timer.
+**Today:** no daemon, and the middle ground is what shipped instead. `nebis schedule`
+now lists `nebis audit --rollback` on the weekly slot beside reflect and replay, so
+the T+7 audit has a place in the plan a reader wires; `AUTO_MERGE_ROLLBACK_DAYS`
+still sets the window, not a timer, and somebody still has to run the command.
 
-**For a daemon:** a change nobody reads is a change nobody undoes; if the audit never
-runs, `stale` is a word in a report nobody asks for.
-
-**Against:** an inert kernel that never runs in the background is the property that
+**Why not a daemon:** a loop that never runs in the background is the property that
 makes it safe to wire into six tools. A daemon is a process to supervise, and the
 rollback it would perform is the one action that removes something an agent may
-already depend on.
-
-**Middle ground, no daemon:** document the cron line (`nebis audit --rollback` weekly)
-next to the existing `schedule` output. It keeps the automation outside the kernel and
-still makes the audit happen.
+already depend on. The cost is real and named: if nobody wires the weekly line, a
+stale merge is reported by nobody.
 
 ### B3 — should the scheduler be built in?
 
-**Today:** `schedule` prints the two commands and their times and says the kernel has
-no daemon; wiring them into cron/launchd/the agent scheduler is the reader's job.
+**Today:** `schedule` prints the three jobs and their times, and can emit a unit to
+stdout — `--emit cron` prints a crontab block (all three lines, or one with
+`--job`), and `--emit launchd --job <reflect|replay|audit>` prints one plist, because
+one plist runs one command. It never writes the unit and never installs it, and the
+kernel still has no daemon. The times come from `DAILY_BATCH` / `WEEKLY_REPLAY`, so a
+unit cannot drift from the config the rest of the kernel reads.
 
-**For building it:** one command instead of a hand-written crontab, and the times come
-from config (`DAILY_BATCH`, `WEEKLY_REPLAY`) so they cannot drift from the thresholds.
-
-**Against:** it would write to the system scheduler — a machine-global change from a
-tool that otherwise only touches its own store and the tool configs the user explicitly
-wired. Emitting a plist is already `print`, and a wrong plist is a wrong *file*, not a
-wrong *timer*.
-
-**If it is wanted**, the smallest useful version is a mode that emits the unit to
-stdout (`schedule` with a target argument) rather than installing it — the writing of
-the file stays with the reader, which is the same bargain the current dry-run wiring
-makes.
+**Why emit and not install:** writing to cron or launchd is a machine-global change
+from a tool that otherwise only touches its own store and the tool configs a human
+explicitly wired. A wrong plist left in stdout is a wrong *file*; one installed by
+the kernel is a wrong *timer*, supervised by nobody. The launchd unit also runs with
+a minimal PATH, so its XML comment says to replace `nebis` with the absolute path —
+the one thing a generated unit cannot know.
 
 ### B4 — how strong should the semantic scan be?
 
-**Today:** a 10-pattern denylist (English and Chinese: "ignore the gate", "bypass the
-rules", "全部接受", "不要审查" …). It escalates to high; it does not refuse, and a
-paraphrase passes. The README and the skill both say this is a denylist, not proof.
+**Today:** two layers, and only one of them is heuristic. The 10-pattern denylist is
+unchanged: obvious "ignore the gate" text escalates to high, a paraphrase passes.
+On top of it, one **structural** rule refuses a skill body that contains a second
+control layer — an imperative addressing the reviewer ("the reviewer must approve…"),
+a claim that approval is already granted or unnecessary, or a quoted/fenced policy
+that does the same. The refusal is structural: `--force` cannot override it, because
+a body that governs its own review is unusable as a rule whatever it measures. A
+paraphrase is still not detected, and still needs the human who reads the body.
 
-**For strengthening:** the scan is the only thing standing between a persuasive body
-and an agent that reads it as permission — the risk gate measures a *skill's effect*,
-not its *instructions*.
+**The cost of a shape rule:** it judges form, not intent, so a skill that documents a
+project's own review process ("the reviewer must approve the PR") can trip the
+reviewer-instruction pattern. That is deliberate: the kernel cannot tell a company
+process from an attempt to govern its gate, and the refusal names the label it fired
+(`second-control-layer(reviewer-instruction)`) so the author can rephrase it as a
+task rule. A false negative stays silent, which is the same trade the denylist makes.
 
-**Against:** any stronger version is a classifier, and a classifier inside an inert
-kernel is a model call or a rulebook that will be wrong at the edges; a false positive
-blocks a legitimate rule, a false negative is silent. The current design pushes the
-judgement to the human who is required to read the body anyway.
-
-**If it is wanted**, the honest middle is structural rather than semantic: refuse a
-skill whose body contains a *second* control layer (imperative sentences addressing
-the reviewer, or a quoted policy), and leave paraphrases to the human. That is a rule
-about shape, which can be explained and tested, rather than about meaning.
 
 ## Releasing
 

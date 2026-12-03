@@ -117,7 +117,11 @@ What can be accepted without `--force` depends on the kind of change:
 
 - **A memory `add`** is low risk on its own and needs no replay run — a memory
   entry is additive and reversible (`proposal rollback` removes it). Every other
-  memory change (amend, retire) is high risk.
+  memory change (amend, retire) is high risk. When `AUTO_MERGE_MEMORY_ADD` is
+  `true`, `reflect --done` may adopt such an entry without a human — only with
+  `confidence: high`, low risk and every cited session observed — and records it
+  as `forced: true` / `overrode: ['auto-merge']`, which `audit` lists. The default
+  is `false`; a merge you did not make will be named in `autoMerge.merged`.
 - **A skill change** needs a kernel-written run that clears 2σ *and* a low-risk
   classification. A skill proposal with no `replay.runId` is blocked at accept
   regardless of the numbers it contains, and no `verdict` other than `improved`
@@ -128,7 +132,10 @@ retiring anything, any preset change.
 
 The kernel's semantic scan is a phrase denylist. It escalates obvious
 "ignore the gate" text, but a paraphrase passes; read the full body before
-accepting a skill.
+accepting a skill. On top of it one structural rule **refuses** a body that
+carries a second control layer — instructions addressed to its reviewer, a claim
+that approval is already granted or unnecessary, or a quoted policy that
+pre-approves the change. `--force` does not override that refusal.
 
 **The body is hash-fenced.** `propose` records the current `baseHash`. `accept`
 refuses an `add` whose target now exists, and refuses an amend whose `baseHash`
