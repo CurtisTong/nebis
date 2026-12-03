@@ -145,6 +145,11 @@ function nodeModulesRoots(cwd, kernelRoot) {
   }
   if (kernelRoot) roots.add(path.join(path.dirname(kernelRoot), 'node_modules'))
   roots.add(path.join(kernelRoot ?? '', 'node_modules'))
+  // A DSH adapter is installed into the app's profile, never into a project or
+  // the kernel: `$DSH_PROFILE_DIR/node_modules` is where `@nebis/dsh` lives once
+  // the plugin is installed. Without this root, `doctor` reported the adapter as
+  // "not installed" while the running profile was executing it.
+  if (process.env.DSH_PROFILE_DIR) roots.add(path.join(process.env.DSH_PROFILE_DIR, 'node_modules'))
   return [...roots]
 }
 
@@ -207,8 +212,12 @@ export const KNOWN_EXTERNAL = [
     tier: 'T1',
     mechanism: 'plugin',
     packageName: '@nebis/dsh',
-    resume: 'Cordis plugin on agent/turn-stopping, or schedule_create for a timed batch',
-    notes: ['no hooks.json surface — a plugin is required'],
+    resume: 'Cordis plugin on session/event (turn/end), or schedule_create for a timed batch',
+    notes: [
+      'no hooks.json surface — a plugin is required',
+      'measured on DSH 0.2.2-rc.5: agent/turn-stopping carries { turn, signal } only; session/event carries session.header.id and the surface events',
+      'a tool/result failure is data.error; a record is written once per turn/end',
+    ],
   },
   {
     id: 'opencode',

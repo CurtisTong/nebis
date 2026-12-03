@@ -1,32 +1,78 @@
 import { spawn } from 'node:child_process'
+import os from 'node:os'
 
 /**
  * nebis adapter for DeepSeek Harness.
  *
- * The plugin's only job is to summarise a finished turn into the normalized
- * record shape and hand it to the kernel on stdin. It does not read the
- * session log itself: DSH stores it as zstd JSONL and the format is not a
- * public contract, so parsing it here would silently rot.
+ * DSH has no hooks file; the only surface is a Cordis plugin. The plugin's job
+ * is to summarise a finished turn into the normalized record shape and hand it
+ * to the kernel on stdin. It does not read DSH's session log (zstd JSONL, not a
+ * public contract); it listens to the public session event stream.
  *
- * Everything that needs judgement happens later, in a fresh session.
+ * Measured on DSH 0.2.2-rc.5:
+ *
+ *   - `agent/turn-stopping` is dispatched with `{ turn: <number>, signal }` —
+ *     no session id and no events. The first version of this adapter assumed a
+ *     turn object there, so a real install recorded every turn as session
+ *     "unknown" with no signals; the shape is not close enough to guess from.
+ *   - `session/event` carries `(session, event)`; `session.header.id` is the
+ *     session id the kernel wants.
+ *   - Surface events: `tool/result` (a `data.error` means the tool failed),
+ *     `user/message` (content blocks), and `turn/end`, which closes the turn.
+ *
+ * So a record is written once per `turn/end`, from the events accumulated since
+ * the previous one. Everything that needs judgement happens later, in a fresh
+ * session; this file only measures.
  */
 
 export const name = 'nebis-dsh'
 
-export const inject = ['agents']
+// One turn's event list is bounded: a long agent turn can emit thousands of
+// stream chunks, and a plugin that grows without limit is a plugin that leaks in
+// a process it does not own.
+const MAX_EVENTS = 400
+const MAX_SESSIONS = 50
 
 const PLAYWRIGHT_LIKE_ERROR = /\b(ENOENT|EACCES|command not found|exit(?:ed)? (?:with )?(?:code )?[1-9]\d*)\b/
 
-/** Collapse a finished turn into the signals the kernel understands. */
+/** The session id the kernel records: `session.header.id` on DSH 0.2.2-rc.5. */
+function sessionIdOf(session) {
+  const id = session?.header?.id ?? session?.id
+  return typeof id === 'string' && id !== '' ? id : null
+}
+
+/** User-visible text of a message whose content is blocks. */
+function messageText(message) {
+  if (typeof message === 'string') return message
+  if (typeof message?.text === 'string') return message.text
+  const content = message?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((block) => (typeof block === 'string' ? block : typeof block?.text === 'string' ? block.text : ''))
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Collapse one finished turn's events into the signals the kernel understands. */
 export function summarizeTurn(turn, config = {}) {
-  const events = turn?.events ?? turn?.steps ?? []
+  // `events` is the real shape; a bare array is accepted so a captured stream
+  // can be replayed into the summariser without wrapping it.
+  const events = Array.isArray(turn?.events) ? turn.events : Array.isArray(turn) ? turn : Array.isArray(turn?.steps) ? turn.steps : []
   const signals = []
   let toolErrors = 0
   let userCorrections = 0
 
   for (const event of events) {
-    if (event?.type === 'tool/result' && (event.error || event.exitCode > 0)) toolErrors += 1
-    if (event?.type === 'user/message' && looksLikeCorrection(event.text)) userCorrections += 1
+    const type = event?.type
+    const data = event?.data ?? event
+    if (type === 'tool/result') {
+      // A tool failure is `data.error`, not a non-zero exit in the message: DSH
+      // reports the error object beside the result message.
+      if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) toolErrors += 1
+    } else if (type === 'user/message') {
+      if (looksLikeCorrection(messageText(data))) userCorrections += 1
+    }
   }
 
   if (toolErrors > 0) signals.push({ type: 'S1', name: 'tool_error', count: toolErrors })
@@ -34,7 +80,7 @@ export function summarizeTurn(turn, config = {}) {
 
   return {
     tool: config.tool ?? 'deepseek-harness',
-    session: String(turn?.sessionId ?? turn?.session ?? 'unknown'),
+    session: String(turn?.sessionId ?? 'unknown'),
     outcome: toolErrors > 0 ? 'partial' : 'success',
     signals,
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
@@ -65,6 +111,10 @@ function emit(record, command, commandArgs = []) {
   return new Promise((resolve) => {
     const child = spawn(command, [...commandArgs, 'record', '--tool', record.tool, '--json'], {
       stdio: ['pipe', 'ignore', 'pipe'],
+      // Pin the store to the user scope. Without this the kernel resolves the
+      // scope from whatever directory the app happened to be started in, so the
+      // same install could record into a project store or into nothing.
+      cwd: os.homedir(),
     })
     child.stdin.end(JSON.stringify(record))
     // Never block a turn on the adapter failing: a broken hook must degrade to
@@ -84,16 +134,29 @@ function emit(record, command, commandArgs = []) {
 export function apply(ctx, config = {}) {
   const command = config.command ?? 'nebis'
   const commandArgs = Array.isArray(config.commandArgs) ? config.commandArgs.map(String) : []
+  // Per session, the events since the last `turn/end`. Insertion order is LRU
+  // order: re-inserting on write keeps the oldest session at the front.
+  const sessions = new Map()
 
-  ctx.on('agent/turn-stopping', async (payload) => {
-    try {
-      const record = summarizeTurn(payload, config)
-      if (record.signals.length === 0 && !config.alwaysRecord) return
-      await emit(record, command, commandArgs)
-    } catch {
-      // swallowed on purpose: see emit()
-    }
+  ctx.on('session/event', (session, event) => {
+    const sessionId = sessionIdOf(session)
+    if (sessionId === null || !event || typeof event.type !== 'string') return
+    const state = sessions.get(sessionId) ?? { sessionId, events: [] }
+    sessions.delete(sessionId)
+    sessions.set(sessionId, state)
+    while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
+    state.events.push(event)
+    if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS)
+    if (event.type !== 'turn/end') return
+
+    const events = state.events.slice()
+    state.events = []
+    const record = summarizeTurn({ sessionId, events }, config)
+    if (record.signals.length === 0 && !config.alwaysRecord) return
+    void emit(record, command, commandArgs)
   })
+
+  return () => sessions.clear()
 }
 
 export { PLAYWRIGHT_LIKE_ERROR }

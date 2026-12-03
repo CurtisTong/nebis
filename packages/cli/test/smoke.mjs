@@ -48,6 +48,11 @@ const sandboxHome = path.join(sandbox, 'home')
 fs.mkdirSync(sandboxHome, { recursive: true })
 process.env.HOME = sandboxHome
 process.env.USERPROFILE = sandboxHome
+// Same reason as HOME, for adapter discovery: a suite run from inside a DSH
+// session inherits its profile, and `doctor` would suddenly find the developer's
+// real `@nebis/dsh` and change every availability count. Checks that care set it
+// explicitly.
+delete process.env.DSH_PROFILE_DIR
 
 let passed = 0
 let failed = 0
@@ -8924,7 +8929,7 @@ check('the verification section matches what the adapters claim', () => {
     if (!byId[id]) throw new Error(`${id} is not listed`)
   }
   // `cursor` is documented-but-not-run here, and the section has to say so.
-  if (!/Cursor and DeepSeek Harness: nothing to diff against/.test(section)) {
+  if (!/Cursor: nothing to diff against/.test(section) || !/DeepSeek Harness: a real turn/.test(section)) {
     throw new Error('the unrun adapters are not named in the verification section')
   }
   if (!/schema documented,\n?\s*not run here|schema documented, not run here/.test(section)) {
@@ -10505,6 +10510,30 @@ check('an installed adapter package is discovered from node_modules', () => {
     throw new Error('plugin directory was not inspected as a directory')
   }
   if (dsh.status !== 'configured') throw new Error(`dsh status=${dsh.status}`)
+})
+
+check('a DSH profile-installed adapter is discovered without a project node_modules', () => {
+  const profile = path.join(sandbox, 'dsh-profile')
+  const nm = path.join(profile, 'node_modules', '@nebis')
+  fs.mkdirSync(nm, { recursive: true })
+  fs.symlinkSync(path.join(REPO, 'packages', 'dsh'), path.join(nm, 'dsh'))
+  const empty = path.join(sandbox, 'dshprofile-empty')
+  fs.mkdirSync(empty, { recursive: true })
+  const env = { ...process.env, DSH_PROFILE_DIR: profile }
+  const dsh = JSON.parse(run(['adapters', '--json'], { cwd: empty, env }).stdout).find(
+    (row) => row.id === 'deepseek-harness',
+  )
+  if (!dsh) throw new Error('the dsh adapter is not listed')
+  if (dsh.source !== 'external') throw new Error(`source=${dsh.source}`)
+  // `adapters --json` renames the row: `packageVersion` in doctor, `version` here.
+  if (dsh.version !== '0.1.0') throw new Error(`version=${dsh.version}`)
+  // The row used to say `plugin-not-installed` while the running profile was
+  // executing the plugin; availability and the pkg version have to agree.
+  const text = run(['doctor'], { cwd: empty, env }).stdout
+  if (!/DeepSeek Harness\s+T1\s+external\s+0\.1\.0/.test(text)) {
+    throw new Error(`the profile install is not shown in the row:\n${text}`)
+  }
+  if (!/adapters: 5\/6 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
 })
 
 check('third-party adapter manifests are listed', () => {

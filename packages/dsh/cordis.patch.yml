@@ -1,19 +1,19 @@
 # DeepSeek Harness has no hooks.json surface. The only way to observe the end
 # of a turn from outside the agent is a Cordis plugin.
 #
-# Measured facts this depends on:
-#   - durable events include turn/end, assistant/message, tool/result
-#   - agent/turn-stopping is the natural end-of-turn checkpoint
-#   - DSH's bash runs a clean shell: do not assume `nebis` is on PATH
+# Measured on DSH 0.2.2-rc.5: `agent/turn-stopping` carries only
+# `{ turn: <number>, signal }`; the adapter records from `session/event`, where
+# `turn/end` closes a turn and the surface events carry the data.
 #
-# STATUS: starter. Validate event names against the installed Harness
-# (`cordis_inspect_query` for Event modes) before trusting it.
+# Adapted to this machine: `nebis` must resolve from the app's PATH (it usually
+# does not — DSH's shell is a clean one). If it does not, set an absolute
+# `command` and `commandArgs`, e.g.
+#   command: /absolute/path/to/node
+#   commandArgs: [/absolute/path/to/nebis.mjs]
 - insert:
     - id: nebis-dsh
-      name: nebis-dsh
+      name: '@nebis/dsh'
       config:
-        # Executable that runs the kernel. If node is not on the app's PATH,
-        # use command: /absolute/path/to/node and commandArgs: [/abs/nebis.mjs].
         command: nebis
         commandArgs: []
         # Adapter id reported in the record.

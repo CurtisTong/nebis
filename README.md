@@ -205,7 +205,7 @@ The six tools cannot do the same thing, and the tiers say so.
 | Cursor | **T0** | full hooks; `followup_message` (loop limit 5). Config schema unverified: no Cursor install was available to diff against |
 | ZCode | **T0\*** | no `SessionEnd`, per-turn only |
 | opencode | **T1** | no end-of-turn hook; plugin on `session.idle` |
-| DeepSeek Harness | **T1** | no hooks file; Cordis plugin on `agent/turn-stopping` |
+| DeepSeek Harness | **T1** | no hooks file; Cordis plugin on `session/event` (`turn/end`) |
 
 `@nebis/dsh` and `@nebis/opencode` close that gap, but the tiers stay strict: a
 plugin can lose an event; a hook cannot be lost.
@@ -539,7 +539,8 @@ re-promotes deliberately.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured plan and can emit a cron block or a launchd plist to stdout, but never writes or installs it; a cron, launchd, or the agent must run them, and there is no daemon.
 - **Semantic-rule detection is a denylist plus one structural rule.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body. A skill body that carries a second control layer — an instruction to its own reviewer, a pre-approval claim, or a quoted policy that pre-approves it — is refused outright with `second-control-layer(...)`, and `--force` does not override that (see B4).
-- **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
+- `doctor` finds a DSH adapter installed where DSH actually puts it. `$DSH_PROFILE_DIR/node_modules` is now one of the package roots it scans; before, the row said `plugin-not-installed` and the availability count said `4/6` while the running profile was executing `@nebis/dsh` — the same "the file is elsewhere, so it must be missing" mistake the opencode plugin path had.
+- **`@nebis/opencode` is verified on opencode 1.19.6, and `@nebis/dsh` on DeepSeek Harness 0.2.2-rc.5.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. A real DSH turn recorded `tool=deepseek-harness` through the plugin; the event shapes were then corrected against the installed app (see "Verifying on a real host") — the adapter no longer reads `agent/turn-stopping`, whose payload carries neither session nor events.
 - **Codex parses the hook, refuses to run it until trusted, and its transcript is now understood.** Codex 0.172.0 reads the written `~/.codex/hooks.json` and reports `eventName: sessionEnd`, `handlerType: command`, `timeoutSec: 3`, `enabled: true` with no warnings or errors, plus `trustStatus: untrusted`. Under a real, logged-in `codex exec` a marker hook wrote nothing, so an untrusted non-managed hook does not run at all — the wiring prints a reminder to open `/hooks`, and trust is bound to the command hash, so a `--command` change needs re-trusting. Codex clamps `SessionEnd` to 3 seconds, which is why the wiring asks for 3. Codex transcripts put user text in `payload.content` behind `input_text` blocks and report a failing command as `exit_code` inside a tool-output string, so the translator now reads that shape: a real rollout yields S1, S2 and the session's token total. Cursor's flat `hooks.sessionEnd[{command}]` with `version: 1` is still docs-only. Both are flagged `(schema documented, not run here)`.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
 - **Windows is unverified.** The Windows branches — shell choice (`cmd.exe`), junctions instead of symlinks, the rename retry, `CommandLineToArgvW` quoting, redirect detection — are written but have never been executed: the development machine is macOS. Treat Windows as unsupported until `npm test` passes there; the exact steps are in [Windows: written, never executed](#windows-written-never-executed).
@@ -691,6 +692,11 @@ nebis status --json | grep reflectionDue       # a record arrived if the counter
 
 Trust cannot be granted from a command line; it is a GUI action in Codex.
 
+On the development machine the user-scope entry was written with an absolute
+`--command` (`~/.codex/hooks.json`, timeout 3). It is still untrusted, so the last
+step — a real `codex exec` turn recording through it — has not happened yet; the
+file is the evidence that wiring is in place, not that the hook fires.
+
 ### Windows: written, never executed
 
 The shell (`cmd.exe /d /s /c` instead of `/bin/sh`), directory links (`junction`
@@ -709,24 +715,40 @@ A junction that fails with `EPERM`, a hook command that a `cmd.exe` prompt canno
 run, or a `rename` that loses the target are the three failures to look for; the
 first two are handled by code paths that have only ever been read, not run.
 
-### Cursor and DeepSeek Harness: nothing to diff against
+### Cursor: nothing to diff against
 
 Cursor has no install here, so its hook schema (`version: 1` plus a flat
 `hooks.sessionEnd[{command}]`) is documentation-only; `adapters --apply --tool
 cursor` is a dry run and prints the config path it would edit, which is the fastest
-way to confirm the path is right on a machine that has the tool.
+way to confirm the path is right on a machine that has the tool. Its row in the
+tier table stays marked `(schema documented, not run here)` until someone runs it;
+changing that label without running it is the one thing to avoid.
 
-DeepSeek Harness is different: the app *is* installed on the development machine,
-but it has no hooks file — the only surface is a Cordis plugin, so there is nothing
-to diff either. `nebis adapters --apply --tool deepseek-harness` says exactly that
-(`no config file — install the plugin package instead (@nebis/dsh)`), which is the
-one claim that could be checked without installing anything. The plugin itself has
-still only run against a fake kernel (`packages/cli/test/plugins.mjs`), and no
-`~/.nebis` user store exists here, so no real record has been produced.
+### DeepSeek Harness: a real turn corrected the adapter
 
-Those two rows in the tier table stay marked `(schema documented, not run here)`
-until someone runs them; changing that label without running them is the one thing
-to avoid.
+DeepSeek Harness has no hooks file — the only surface is a Cordis plugin, and
+`adapters --apply --tool deepseek-harness` says so. That plugin has now run on a
+real install (DSH 0.2.2-rc.5), and the run changed the adapter twice:
+
+- **The shipped patch row did not resolve.** `cordis.patch.yml` inserted a row
+  named `nebis-dsh`; a profile bundle resolves row names as package specifiers, so
+  `install_bundle` needs `@nebis/dsh` — the package's own name. Fixed in the
+  package.
+- **`agent/turn-stopping` is not enough to summarise a turn.** On DSH 0.2.2-rc.5
+  it is dispatched with `{ turn: <number>, signal }`: no session id, no event
+  list. The first adapter assumed a turn object there, so the first real record
+  was `session: "unknown"` with no signals. The adapter now listens on
+  `session/event` — `session.header.id` is the session, a tool failure is
+  `data.error` on `tool/result`, and `turn/end` closes the turn — and records
+  once per `turn/end`, with `cwd` pinned to `$HOME` so the record lands in the
+  user store.
+
+What a real turn produced here: a `deepseek-harness` record in `~/.nebis` from an
+actual DSH session, so the plugin route is exercised end to end. What is still
+unverified is the record's *content* on the fixed adapter: replacing a plugin
+module needs an app restart, which this session cannot do. The fake-kernel tests
+(`packages/cli/test/plugins.mjs`) now feed the measured event shapes, not invented
+ones.
 
 ### ZCode: 0.18.0 was real, 4.1.2 is not checked
 
@@ -742,6 +764,12 @@ trust machinery (`workspaceHook`, `hookDeclarationDigest`, `PreToolUse`,
 install, and the bundle never spells that path out literally — which is not proof
 it is wrong, because the app could assemble it from parts. Until a 4.x workspace is
 wired and its hook fires, treat user-scope wiring as verified against 0.18.0 only.
+
+On the development machine the project-scope hook is written into this
+repository's `.zcode/config.json` (git-excluded locally) with an absolute
+`--command`. ZCode 4.1.2 has not been opened on this workspace and the hook is not
+trusted in Settings yet, so it has not fired: writing the file proves the schema
+the adapter emits, not that 4.x runs it.
 
 ### npm: a scope and one secret
 

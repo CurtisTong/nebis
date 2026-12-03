@@ -44,6 +44,17 @@ function captureCommand() {
   return { dir, script, capture }
 }
 
+/** Poll until `read()` returns a truthy value, or fail after two seconds. */
+async function waitFor(read) {
+  const deadline = Date.now() + 2000
+  for (;;) {
+    const value = read()
+    if (value) return value
+    if (Date.now() > deadline) throw new Error('the adapter never forwarded a record')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
 process.stdout.write('\nnebis adapter summarisers\n\n')
 
 check('both adapters ignore polite "no"', () => {
@@ -56,23 +67,29 @@ check('both adapters ignore polite "no"', () => {
 })
 
 check('a clean DSH turn produces no signals', () => {
+  // Shapes measured on DSH 0.2.2-rc.5: session events carry `data`, a tool
+  // result's failure is `data.error`, and a user message is content blocks.
   const record = summarizeTurn({
     sessionId: 'dsh-clean',
-    steps: [
-      { type: 'tool/result', exitCode: 0 },
-      { type: 'user/message', text: 'thanks, looks good' },
+    events: [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: 'thanks, looks good' }] } },
+      { type: 'turn/end', data: { turn: 1 } },
     ],
   })
   if (record.signals.length !== 0) throw new Error(`signals=${record.signals.length}`)
   if (record.outcome !== 'success') throw new Error(`outcome=${record.outcome}`)
+  if (record.session !== 'dsh-clean') throw new Error(`session=${record.session}`)
 })
 
 check('a DSH tool error and correction produce S1/S2', () => {
   const record = summarizeTurn({
     sessionId: 'dsh-bad',
-    steps: [
-      { type: 'tool/result', error: '1 failing' },
-      { type: 'user/message', text: '不对，重做' },
+    events: [
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' }, error: { name: 'BashError', code: 'ENOENT' } } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: '不对，重做' }] } },
+      { type: 'turn/end', data: { turn: 1 } },
     ],
   })
   const s1 = record.signals.find((signal) => signal.type === 'S1')
@@ -174,7 +191,7 @@ await checkAsync('opencode reads the { data } wrapper from session.messages', as
   }
 })
 
-await checkAsync('DSH apply forwards a turn to the kernel command', async () => {
+await checkAsync('DSH apply records a turn on session/event turn/end', async () => {
   const { dir, script, capture } = captureCommand()
   try {
     const ctx = {
@@ -184,12 +201,39 @@ await checkAsync('DSH apply forwards a turn to the kernel command', async () => 
       },
     }
     apply(ctx, { command: script, alwaysRecord: true, tool: 'deepseek-harness' })
-    const handler = ctx.handlers['agent/turn-stopping']
-    if (!handler) throw new Error('DSH did not register agent/turn-stopping')
-    await handler({ sessionId: 'dsh-e2e', steps: [{ type: 'tool/result', exitCode: 1 }] })
-    const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    const handler = ctx.handlers['session/event']
+    if (!handler) throw new Error('DSH did not register session/event')
+    const session = { header: { id: 'dsh-e2e' } }
+    handler(session, { type: 'turn/start', data: { turn: 1 } })
+    handler(session, {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'c1' }, error: { name: 'BashError', code: 'ENOENT' } },
+    })
+    handler(session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    // `emit` is fire-and-forget: wait for the fake kernel to write its capture.
+    const record = await waitFor(() => {
+      try {
+        return JSON.parse(fs.readFileSync(capture, 'utf8'))
+      } catch {
+        return null
+      }
+    })
     if (record.tool !== 'deepseek-harness') throw new Error(`tool=${record.tool}`)
+    if (record.session !== 'dsh-e2e') throw new Error(`session=${record.session}`)
     if (!record.signals.some((signal) => signal.type === 'S1')) throw new Error('S1 missing from forwarded record')
+
+    // A second turn in the same session must not carry the first turn's events.
+    fs.rmSync(capture, { force: true })
+    handler(session, { type: 'turn/start', data: { turn: 2 } })
+    handler(session, { type: 'turn/end', data: { turn: 2 } })
+    const clean = await waitFor(() => {
+      try {
+        return JSON.parse(fs.readFileSync(capture, 'utf8'))
+      } catch {
+        return null
+      }
+    })
+    if (clean.signals.length !== 0) throw new Error(`a clean turn inherited signals: ${JSON.stringify(clean.signals)}`)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
