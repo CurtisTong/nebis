@@ -63,6 +63,15 @@ Two more sections answer the long-term question a single window cannot:
 Both are bounded by what the usage log still holds and say so: a gap there reads
 as "not retained", never as "nothing happened".
 
+The JSON is a **collection format**, not just output: `nebis analytics --schema`
+prints the schema, every node in it carries a merge rule (`sum`, `union`,
+`ratio`, `derived`, `not-aggregated`, …), and a report says which store, machine
+and kernel produced it. A collector reads several machines' reports and answers
+what one store cannot — with the four traps named: never average a rate, never
+add two machines' skill counts, recompute the decay buckets against one clock,
+and never mix windows. The contract is
+[references/analytics-format.md](packages/skill/skills/nebis/references/analytics-format.md).
+
 With `--projects a,b` it also lists claims seen in two or more of those stores
 and not yet in the user store: the candidates `nebis promote` would act on,
 computed read-only. It reads only local files, so it is the local half of the

@@ -42,6 +42,13 @@ marks the copies that are shadowed and therefore never loaded. The team level is
 read-only by design — `--scope team` is refused — so never try to edit or propose
 into it. Its contract is `references/team-provider.md`.
 
+`nebis analytics --json` measures what the loop produced, and it is a **collection
+format**: `nebis analytics --schema` prints the schema, `format`/`formatVersion`
+version it, and every field carries a merge rule for whoever collects reports from
+several machines. The four rules that matter: never average a rate, never add two
+machines' skill counts, recompute the decay buckets against one clock, never mix
+windows. The full contract is `references/analytics-format.md`.
+
 ## /nebis reflect: the only step that needs judgement
 
 **Run this in a fresh session.** The agent that did the work must not review it: self-assessment is optimistic, and one failure skews every later task.

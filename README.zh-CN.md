@@ -46,6 +46,8 @@ session ends ──▶ nebis hook ──▶ queue + counter
 
 两者的范围都受使用日志目前还保留多少限制，并且会明确说明：那里的空缺读作“未被保留”，绝不会读成“什么也没发生”。
 
+这份 JSON 是一份**采集格式**，而不只是输出：`nebis analytics --schema` 会打印 schema，其中每个节点都带有合并规则（`sum`、`union`、`ratio`、`derived`、`not-aggregated` 等），报告还会说明自己是哪个存储库、哪台机器、哪个内核产出的。收集方读取多台机器的报告，回答单个存储库回答不了的问题——并点明四个陷阱：绝不平均比率、绝不把两台机器的技能数相加、按同一个时钟重算衰减分桶、绝不混合窗口。契约见 [references/analytics-format.md](packages/skill/skills/nebis/references/analytics-format.md)。
+
 加上 `--projects a,b` 时，它还会列出在这些存储库中至少两个里出现过、且尚未进入用户存储库的主张：即 `nebis promote` 会处理的那批候选，以只读方式算出。它只读本地文件，因此它是审计所要的团队分析在本地的那一半——跨多台机器的汇总属于收集这些数字的一方，而这份 JSON 就是它将要收集的形态。每个计数都标明自己的窗口，因为文件会被清理。
 
 **采集。** 已接线的钩子（`nebis hook --tool <id>`）或插件（`nebis record`）会把一条规范化记录写入存储库：工具、会话、摘要，以及在负载或转录文本中发现的信号。每个**新会话**都会推进计数器——轮次级适配器在同一会话中的后续轮次会被排入队列但不再计数，因此 `N_TASKS` 在 Claude（每个会话一条记录）与 ZCode/DSH/opencode（每轮或每次空闲一条）上代表同等的工作量。记录还携带它的来处——`native-hook`（钩子解析所得）、`plugin`（适配器概括所得）或 `agent`（调用方断言）——仅依赖 `agent` 断言信号的证据会升级给人工处理。

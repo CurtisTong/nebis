@@ -243,6 +243,12 @@ Either way the commands are user-written: review the card before running it.
 whose `.nebis/.gitignore` is overridden by a later rule (`gitignoreIneffective`)
 is a reported fault rather than a file nobody notices.
 
+`nebis analytics --json` is a versioned collection format: `format` and
+`formatVersion` identify it, `nebis analytics --schema` prints the schema, and
+every field in it carries a merge rule for whoever collects reports from several
+machines. The contract, including the four aggregation traps, is
+`analytics-format.md`.
+
 `nebis analytics` is the read-only view of what the loop produced: records per
 tool, batch productivity, proposal outcomes and how many were forced, replay
 verdicts and executors, and the memory lifecycle. It also derives per-skill

@@ -81,6 +81,31 @@ jobs:
           nebis gc --json > /dev/null
           nebis audit --json > /dev/null
           nebis schedule --json > /dev/null
+          # The collection format ships with the kernel: a collector asks the
+          # installed program for the schema, so it has to be in the tarball.
+          nebis analytics --json | node -e '
+            let raw = ""
+            process.stdin.on("data", (chunk) => (raw += chunk))
+            process.stdin.on("end", () => {
+              const report = JSON.parse(raw)
+              if (report.format !== "nebis.analytics" || report.formatVersion !== 1) {
+                console.error("analytics is not a versioned report: " + raw.slice(0, 120)); process.exit(1)
+              }
+            })
+          '
+          nebis analytics --schema | node -e '
+            let raw = ""
+            process.stdin.on("data", (chunk) => (raw += chunk))
+            process.stdin.on("end", () => {
+              const schema = JSON.parse(raw)
+              if (schema.properties?.format?.const !== "nebis.analytics") {
+                console.error("analytics.schema.json did not ship"); process.exit(1)
+              }
+              if (!schema.properties?.decay?.["x-nebis-aggregate"]) {
+                console.error("the shipped schema has no merge rules"); process.exit(1)
+              }
+            })
+          '
       - name: the plugin source ships as a sibling package
         run: |
           set -eu

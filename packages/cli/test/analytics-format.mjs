@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+/**
+ * The analytics report is a collection format: something else reads it.
+ *
+ * That makes two things worth pinning in CI rather than in prose.
+ *
+ *   1. The payload matches the shipped schema. The schema is strict
+ *      (`additionalProperties: false`), so a field added to the report without a
+ *      schema change fails here — which is the only way a format stays honest.
+ *   2. Every node carries a merge rule. A collector cannot sum a ratio or add two
+ *      machines' skill counts; the `x-nebis-aggregate` keyword says what to do,
+ *      and a field without one would be a field every collector guesses at.
+ */
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
+const BIN = path.join(ROOT, 'bin', 'nebis.mjs')
+const SCHEMA_FILE = path.join(ROOT, 'builtin', 'analytics.schema.json')
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-analytics-'))
+
+let passed = 0
+let failed = 0
+
+function check(name, fn) {
+  try {
+    fn()
+    passed += 1
+    process.stdout.write(`  ok    ${name}\n`)
+  } catch (err) {
+    failed += 1
+    process.stdout.write(`  FAIL  ${name}\n        ${String(err.message).split('\n')[0]}\n`)
+  }
+}
+
+function run(args, { cwd = sandbox, env = process.env } = {}) {
+  return execFileSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env })
+}
+
+const schema = JSON.parse(fs.readFileSync(SCHEMA_FILE, 'utf8'))
+
+/* ---------------------------------------------------------------- validator */
+
+const TYPES = {
+  object: (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+  array: (value) => Array.isArray(value),
+  string: (value) => typeof value === 'string',
+  integer: (value) => Number.isInteger(value),
+  number: (value) => typeof value === 'number' && Number.isFinite(value),
+  boolean: (value) => typeof value === 'boolean',
+  null: (value) => value === null,
+}
+
+/**
+ * A small draft-07 subset: the keywords this schema uses, and nothing else.
+ *
+ * Deliberately not a library: the point of the check is that the format is small
+ * enough to describe, and a validator that understands every keyword would let
+ * the schema grow past what a collector can reasonably implement.
+ */
+function validate(value, node, at = '$') {
+  const problems = []
+  if (node.const !== undefined && value !== node.const) {
+    problems.push(`${at}: expected ${JSON.stringify(node.const)}, got ${JSON.stringify(value)}`)
+  }
+  if (node.enum && !node.enum.includes(value)) {
+    problems.push(`${at}: ${JSON.stringify(value)} is not one of ${JSON.stringify(node.enum)}`)
+  }
+  if (node.type !== undefined) {
+    const types = Array.isArray(node.type) ? node.type : [node.type]
+    if (!types.some((type) => TYPES[type]?.(value))) {
+      problems.push(`${at}: expected ${types.join('|')}, got ${JSON.stringify(value)}`)
+      // Type is wrong; deeper checks would only repeat it.
+      return problems
+    }
+  }
+  if (typeof value === 'string' && node.pattern && !new RegExp(node.pattern).test(value)) {
+    problems.push(`${at}: ${JSON.stringify(value)} does not match ${node.pattern}`)
+  }
+  if (typeof value === 'number') {
+    if (node.minimum !== undefined && value < node.minimum) problems.push(`${at}: ${value} < ${node.minimum}`)
+    if (node.maximum !== undefined && value > node.maximum) problems.push(`${at}: ${value} > ${node.maximum}`)
+  }
+  if (TYPES.object(value) && node.properties) {
+    const declared = Object.keys(node.properties)
+    for (const key of node.required ?? []) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) problems.push(`${at}: missing ${key}`)
+    }
+    for (const key of Object.keys(value)) {
+      if (declared.includes(key)) continue
+      if (node.additionalProperties === false) {
+        problems.push(`${at}: undocumented key ${key} — add it to analytics.schema.json`)
+        continue
+      }
+      if (TYPES.object(node.additionalProperties)) {
+        problems.push(...validate(value[key], node.additionalProperties, `${at}.${key}`))
+      }
+    }
+    for (const key of declared) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        problems.push(...validate(value[key], node.properties[key], `${at}.${key}`))
+      }
+    }
+  }
+  if (TYPES.array(value) && node.items) {
+    value.forEach((item, index) => problems.push(...validate(item, node.items, `${at}[${index}]`)))
+  }
+  return problems
+}
+
+/* ------------------------------------------------------------------ fixtures */
+
+const day = 86400000
+const iso = (daysAgo) => new Date(Date.now() - daysAgo * day).toISOString()
+
+/** A store with enough in it that every branch of the report is non-empty. */
+function populatedStore() {
+  const dir = path.join(sandbox, 'populated')
+  fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env }
+  delete env.NEBIS_TEAM_DIR
+  run(['init', '--json'], { cwd: dir, env })
+  // Two tools, one of them zcode (a T0* adapter, so `agents` has a gap to carry).
+  for (const [tool, session] of [['claude-code', 's1'], ['zcode', 's2']]) {
+    const payload = JSON.stringify({
+      tool,
+      session,
+      outcome: 'partial',
+      signals: [
+        { type: 'S1', name: 'tool_error', count: 1 },
+        { type: 'S2', name: 'user_correction', count: 1, categories: { explicit: 1 } },
+      ],
+    })
+    execFileSync(process.execPath, [BIN, 'record', '--json', '--source', 'plugin'], {
+      cwd: dir,
+      input: payload,
+      encoding: 'utf8',
+      env,
+    })
+  }
+  run(['reflect', '--json'], { cwd: dir, env })
+  const body = (name) => `---\nname: ${name}\ndescription: ${name}\n---\nbody of ${name}\n`
+  const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+  for (const [name, appliedDaysAgo, live] of [
+    ['old', 95, body('old')],
+    ['fresh', 30, body('fresh')],
+  ]) {
+    const skillDir = path.join(dir, '.nebis', 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), live)
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'proposals', 'merged', `p-20260101-${name === 'old' ? '001' : '002'}.json`),
+      JSON.stringify({
+        id: `p-20260101-${name === 'old' ? '001' : '002'}`,
+        scope: 'skill',
+        action: 'add',
+        target: name,
+        risk: 'low',
+        appliedAt: iso(appliedDaysAgo),
+        afterHash: hash12(live),
+      }),
+    )
+  }
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'usage.jsonl'),
+    [
+      { ts: iso(90), scope: 'project', kind: 'skill', name: 'old' },
+      { ts: iso(1), scope: 'project', kind: 'skill', name: 'fresh' },
+    ].map((row) => JSON.stringify(row)).join('\n') + '\n',
+  )
+  return dir
+}
+
+/* -------------------------------------------------------------------- checks */
+
+process.stdout.write(`\nnebis analytics format — ${sandbox}\n\n`)
+
+check('the schema is shipped and every node carries a merge rule', () => {
+  const RULES = new Set([
+    'identity', 'merge-children', 'sum', 'sum-by-key', 'union', 'max', 'latest',
+    'ratio', 'derived', 'not-aggregated',
+  ])
+  const missing = []
+  const unknown = []
+  const walk = (node, at) => {
+    if (node.properties) {
+      for (const [key, child] of Object.entries(node.properties)) {
+        if (child['x-nebis-aggregate'] === undefined) missing.push(`${at}.${key}`)
+        else if (!RULES.has(child['x-nebis-aggregate'])) unknown.push(`${at}.${key}=${child['x-nebis-aggregate']}`)
+        walk(child, `${at}.${key}`)
+        if (node.required && !node.required.includes(key)) missing.push(`${at}.${key} is not in required`)
+      }
+      if (node.additionalProperties !== false) missing.push(`${at} allows undocumented keys`)
+    }
+    if (node.items) walk(node.items, `${at}[]`)
+  }
+  walk(schema, '$')
+  if (missing.length > 0) throw new Error(`no merge rule: ${missing.join(', ')}`)
+  if (unknown.length > 0) throw new Error(`unknown merge rule: ${unknown.join(', ')}`)
+})
+
+check('every empty-store report matches the schema', () => {
+  const dir = path.join(sandbox, 'empty')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }))
+  const problems = validate(report, schema)
+  if (problems.length > 0) throw new Error(problems.slice(0, 4).join(' | '))
+  if (report.format !== 'nebis.analytics') throw new Error(`format=${report.format}`)
+  if (report.formatVersion !== schema.properties.formatVersion.const) {
+    throw new Error(`payload says v${report.formatVersion}, schema says v${schema.properties.formatVersion.const}`)
+  }
+})
+
+check('a populated report matches the schema, every section non-empty', () => {
+  const dir = populatedStore()
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }))
+  const problems = validate(report, schema)
+  if (problems.length > 0) throw new Error(problems.slice(0, 4).join(' | '))
+
+  // The fixture is meant to exercise the shapes, not only the empty ones.
+  for (const [label, value] of [
+    ['records.byTool', report.records.byTool],
+    ['skills.effectiveness', report.skills.effectiveness],
+    ['skills.top', report.skills.top],
+    ['agents', report.agents],
+    ['cohorts', report.cohorts],
+    ['trend', report.trend],
+    ['decay.fresh + decay.aging', [...report.decay.fresh, ...report.decay.aging]],
+  ]) {
+    if (!Array.isArray(value) || value.length === 0) throw new Error(`${label} is empty; the fixture proves nothing`)
+  }
+  // `record` keeps the categories an adapter reported; the fixture sends one
+  // explicit correction per record, twice.
+  if (report.records.corrections.explicit !== 2) {
+    throw new Error(`corrections=${JSON.stringify(report.records.corrections)}`)
+  }
+})
+
+check('the report says which store, machine and kernel produced it', () => {
+  const dir = populatedStore()
+  const env = { ...process.env, NEBIS_MACHINE_LABEL: 'build-agent-1' }
+  delete env.NEBIS_TEAM_DIR
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir, env }))
+  if (!/^[a-f0-9]{12}$/.test(report.project.id)) throw new Error(`project.id=${report.project.id}`)
+  if (report.project.label !== path.basename(dir)) throw new Error(`project.label=${report.project.label}`)
+  if (report.machine.platform !== process.platform) throw new Error(`machine=${JSON.stringify(report.machine)}`)
+  if (report.machine.label !== 'build-agent-1') throw new Error(`machine.label=${report.machine.label}`)
+  if (!/^\d+\.\d+\.\d+/.test(report.kernel.version)) throw new Error(`kernel=${JSON.stringify(report.kernel)}`)
+  if (!Number.isFinite(Date.parse(report.generatedAt))) throw new Error(`generatedAt=${report.generatedAt}`)
+  // The id follows the store, not the process: two runs in one store agree, and
+  // a second store differs.
+  const again = JSON.parse(run(['analytics', '--json'], { cwd: dir, env }))
+  if (again.project.id !== report.project.id) throw new Error('project.id changed between runs')
+  const other = path.join(sandbox, 'other-store')
+  fs.mkdirSync(other, { recursive: true })
+  run(['init', '--json'], { cwd: other, env })
+  const elsewhere = JSON.parse(run(['analytics', '--json'], { cwd: other, env }))
+  if (elsewhere.project.id === report.project.id) throw new Error('two stores share one project.id')
+})
+
+check('a user-scope report has no project label', () => {
+  const home = path.join(sandbox, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const dir = path.join(sandbox, 'outside')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--scope', 'user', '--json'], { cwd: dir, env })
+  const report = JSON.parse(run(['analytics', '--json', '--scope', 'user'], { cwd: dir, env }))
+  if (report.scope !== 'user') throw new Error(`scope=${report.scope}`)
+  if (report.project.label !== null) throw new Error(`a user store got a project label: ${report.project.label}`)
+})
+
+check('--schema prints exactly the shipped file', () => {
+  const printed = run(['analytics', '--schema'])
+  const shipped = fs.readFileSync(SCHEMA_FILE, 'utf8')
+  if (printed !== shipped) throw new Error('the printed schema is not the file that ships')
+  JSON.parse(printed)
+  // It works with no store at all: a collector asks before it has one.
+  const nowhere = path.join(sandbox, 'nowhere')
+  fs.mkdirSync(nowhere)
+  if (run(['analytics', '--schema'], { cwd: nowhere }) !== shipped) {
+    throw new Error('--schema needs a store; it must not')
+  }
+})
+
+check('a field added to the report without a schema change fails', () => {
+  // The guard has to be able to fail, or it is decoration. Simulate the mistake:
+  // take a real report, add a field, and require the validator to reject it.
+  const dir = path.join(sandbox, 'empty')
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }))
+  report.undocumented = 1
+  const problems = validate(report, schema)
+  if (!problems.some((problem) => /undocumented key undocumented/.test(problem))) {
+    throw new Error(`the validator accepted an undocumented field: ${JSON.stringify(problems.slice(0, 2))}`)
+  }
+  // And a missing required field is caught too.
+  delete report.undocumented
+  delete report.warnings
+  if (!validate(report, schema).some((problem) => /missing warnings/.test(problem))) {
+    throw new Error('the validator accepted a report with a required field missing')
+  }
+})
+
+check('the merge rules say what to do with each kind of value', () => {
+  const rule = (pointer) =>
+    pointer.split('.').reduce((node, key) => node.properties?.[key] ?? node.items?.properties?.[key] ?? node.items ?? node, schema)['x-nebis-aggregate']
+  const expectations = [
+    ['records.total', 'sum'],
+    ['proposals.acceptRate', 'ratio'],
+    ['skills.total', 'not-aggregated'],
+    ['skills.neverRead', 'union'],
+    ['scope', 'identity'],
+    ['generatedAt', 'latest'],
+    ['decay', 'derived'],
+    ['agents', 'sum-by-key'],
+  ]
+  for (const [pointer, expected] of expectations) {
+    const actual = rule(pointer)
+    if (actual !== expected) throw new Error(`${pointer} merges by ${actual}, expected ${expected}`)
+  }
+})
+
+fs.rmSync(sandbox, { recursive: true, force: true })
+process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+process.exit(failed > 0 ? 1 : 0)

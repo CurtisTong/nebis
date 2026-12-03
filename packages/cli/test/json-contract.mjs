@@ -100,12 +100,17 @@ export const JSON_CONTRACT = {
       'usage', 'unmanagedReports',
     ],
   },
+  // The envelope is part of the contract, not decoration: a collector decides
+  // whether two reports may be merged from `format`/`formatVersion`/`scope`/
+  // `days`, and `builtin/analytics.schema.json` describes the whole document.
   analytics: {
     required: [
+      'format', 'formatVersion', 'generatedAt', 'kernel', 'machine', 'project',
       'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
       'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
     ],
     allowed: [
+      'format', 'formatVersion', 'generatedAt', 'kernel', 'machine', 'project',
       'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
       'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
     ],

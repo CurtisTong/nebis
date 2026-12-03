@@ -89,6 +89,10 @@ import {
 import { appendJsonl, conflictMarker, exists, nowIso, oneLine, sha256, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
 const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// One number, checked against the shipped schema by a test: a report that
+// announces a version the schema does not describe is worse than unversioned.
+const ANALYTICS_FORMAT = 'nebis.analytics'
+const ANALYTICS_FORMAT_VERSION = 1
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
 const VERSION = KERNEL_PKG.version ?? '0.0.0'
 
@@ -162,6 +166,7 @@ Options:
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
   --days <n>              with analytics: window in days (default: USAGE_RETENTION_DAYS)
+  --schema                with analytics: print the report's JSON Schema and exit
   --projects <a,b>        with analytics: also report claims seen in two or more of these stores
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
   --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
@@ -3588,6 +3593,20 @@ function cmdUsage(flags, args, cwd) {
  * of 3 reads is three in the retained window, not three ever.
  */
 function cmdAnalytics(flags, cwd) {
+  // The report is a collection format, so the schema has to be obtainable from
+  // the program that emits it — a collector should not depend on a file in a
+  // repository at whatever revision it happens to have checked out.
+  if (flags.schema) {
+    const schemaFile = path.join(KERNEL_ROOT, 'builtin', 'analytics.schema.json')
+    let text
+    try {
+      text = fs.readFileSync(schemaFile, 'utf8')
+    } catch (err) {
+      die(`analytics schema is missing from this install (builtin/analytics.schema.json, ${err.code ?? err.message})`, 2)
+    }
+    process.stdout.write(text)
+    return
+  }
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
   const config = loadConfig(cwd)
@@ -3987,7 +4006,30 @@ function cmdAnalytics(flags, cwd) {
   // Memory: how much of what was learned still applies.
   const memory = lifecycleSummary(readMemory(scope, { cwd, home, onError: (err) => warnings.push(err) }))
 
+  // A report is meant to leave this machine, so it says what it is before it
+  // says anything else: a collector has to be able to tell a v1 report from
+  // whatever v2 becomes, and which kernel and machine produced it.
+  const storeRoot = layout(scope, { cwd }).root
+  const projectBase = scope === 'project' ? discoverProjectRoot(cwd, { home: os.homedir() }) : null
   const report = {
+    format: ANALYTICS_FORMAT,
+    formatVersion: ANALYTICS_FORMAT_VERSION,
+    generatedAt: nowIso(),
+    kernel: { version: VERSION },
+    machine: {
+      platform: process.platform,
+      arch: process.arch,
+      node: process.version,
+      // A name an operator gives this machine, so a collector's output is
+      // readable. Never a hostname: that is an asset tag, not a measurement.
+      label: oneLine(process.env.NEBIS_MACHINE_LABEL ?? '', 64) || null,
+    },
+    project: {
+      // The store, not the repository: two clones of one repo are two stores,
+      // and pretending otherwise would merge two people's counters.
+      id: sha256(storeRoot).slice(0, 12),
+      label: projectBase === null ? null : path.basename(projectBase),
+    },
     scope,
     days,
     since: sinceIso,
@@ -5211,6 +5253,7 @@ export async function main(argv = process.argv.slice(2)) {
         tool: { type: 'string' },
         source: { type: 'string' },
         days: { type: 'string' },
+        schema: { type: 'boolean', default: false },
         file: { type: 'string' },
         reason: { type: 'string' },
         command: { type: 'string' },

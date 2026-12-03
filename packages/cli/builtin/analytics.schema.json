@@ -1,0 +1,1054 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "nebis/analytics.schema.json",
+  "title": "nebis analytics report",
+  "description": "One machine's view of what the nebis loop produced. Shipped by the kernel: `nebis analytics --schema` prints this file. The `x-nebis-aggregate` keyword on every node is the merge rule a collector must apply; see references/analytics-format.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "formatVersion",
+    "generatedAt",
+    "kernel",
+    "machine",
+    "project",
+    "scope",
+    "days",
+    "since",
+    "records",
+    "batches",
+    "proposals",
+    "skills",
+    "cohorts",
+    "decay",
+    "agents",
+    "trend",
+    "promotion",
+    "replay",
+    "memory",
+    "warnings"
+  ],
+  "properties": {
+    "format": {
+      "const": "nebis.analytics",
+      "description": "Names the document. A collector that does not recognise it must refuse rather than guess.",
+      "x-nebis-aggregate": "identity"
+    },
+    "formatVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Incremented only for a breaking change; additive fields do not bump it and a reader must ignore keys it does not know.",
+      "x-nebis-aggregate": "identity"
+    },
+    "generatedAt": {
+      "type": "string",
+      "description": "When this report was produced. The `latest` rule picks the newest report when a collector merges several.",
+      "x-nebis-aggregate": "latest"
+    },
+    "kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Kernel version that produced the report. A collector groups by it so two behaviours are never averaged.",
+          "x-nebis-aggregate": "union"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "Which kernel produced this report.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "type": "string",
+          "description": "process.platform: reports from different platforms are not comparable for anything timed.",
+          "x-nebis-aggregate": "identity"
+        },
+        "arch": {
+          "type": "string",
+          "x-nebis-aggregate": "identity"
+        },
+        "node": {
+          "type": "string",
+          "description": "Node version the kernel ran on.",
+          "x-nebis-aggregate": "identity"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Operator-supplied name (NEBIS_MACHINE_LABEL). Never a hostname: a hostname is an asset tag, not a measurement.",
+          "x-nebis-aggregate": "latest"
+        }
+      },
+      "required": [
+        "platform",
+        "arch",
+        "node",
+        "label"
+      ],
+      "description": "Which machine produced this report.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{12}$",
+          "description": "sha256 of the store root, truncated. Identifies a store, not a repository: two clones of one repo are two stores.",
+          "x-nebis-aggregate": "identity"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Directory name of the project root, for a readable table. Null for a user-scope report.",
+          "x-nebis-aggregate": "latest"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "description": "Which store produced this report.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "scope": {
+      "enum": [
+        "project",
+        "user"
+      ],
+      "description": "Which store. Reports of different scopes are never merged: a user store spans repositories, a project store does not.",
+      "x-nebis-aggregate": "identity"
+    },
+    "days": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Length of the window every count in this report covers. Reports with different windows are not merged.",
+      "x-nebis-aggregate": "identity"
+    },
+    "since": {
+      "type": "string",
+      "description": "Start of that window, as an ISO timestamp.",
+      "x-nebis-aggregate": "latest"
+    },
+    "records": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum",
+          "description": "Records in the window. One record is one turn an adapter handed the kernel."
+        },
+        "learnable": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum",
+          "description": "Records carrying an S1 or S2 — the ones a reflection could learn from."
+        },
+        "signals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "S1": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "S2": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "S3": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "description": "Signal counts by grade.",
+          "x-nebis-aggregate": "merge-children"
+        },
+        "corrections": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "explicit": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "instruction": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "preference": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "negation": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "explicit",
+            "instruction",
+            "preference",
+            "negation"
+          ],
+          "description": "What the S2 corrections actually were, when the adapter classified them.",
+          "x-nebis-aggregate": "merge-children"
+        },
+        "byTool": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tool": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "records": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum"
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum"
+              },
+              "corrections": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum"
+              }
+            },
+            "required": [
+              "tool",
+              "records",
+              "failed",
+              "corrections"
+            ],
+            "description": "One row per adapter id.",
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "Merge rows with the same `tool`.",
+          "x-nebis-aggregate": "sum-by-key"
+        }
+      },
+      "required": [
+        "total",
+        "learnable",
+        "signals",
+        "corrections",
+        "byTool"
+      ],
+      "description": "What was captured.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "batches": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "productive": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "empty": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "undecided": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        }
+      },
+      "required": [
+        "closed",
+        "productive",
+        "empty",
+        "undecided"
+      ],
+      "description": "Reflection batches. `undecided` closed before the kernel recorded how much they produced.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "proposals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pending": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "merged": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "rolled_back": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "forced": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "byRisk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "low": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "high": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "low",
+            "high"
+          ],
+          "x-nebis-aggregate": "merge-children"
+        },
+        "acceptRate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "merged / (merged + rejected + rolled_back). Recompute from the summed counts; never average the rates.",
+          "x-nebis-aggregate": "ratio"
+        }
+      },
+      "required": [
+        "pending",
+        "merged",
+        "rejected",
+        "rolled_back",
+        "forced",
+        "byRisk",
+        "acceptRate"
+      ],
+      "description": "What the gate did with what reflection wrote.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "not-aggregated",
+          "description": "Skills in the store. Two machines with the same skill have one skill, so this is not a sum; use the union of skills.effectiveness[].name."
+        },
+        "read": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "not-aggregated",
+          "description": "Skills read at least once in the window. Recompute from the union of effectiveness rows with reads > 0."
+        },
+        "neverRead": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-nebis-aggregate": "not-aggregated"
+          },
+          "description": "Names with no read in the window.",
+          "x-nebis-aggregate": "union"
+        },
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "reads": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum"
+              },
+              "last": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-nebis-aggregate": "latest"
+              }
+            },
+            "required": [
+              "name",
+              "reads",
+              "last"
+            ],
+            "description": "A skill and how often it was opened.",
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "Merge rows with the same `name`.",
+          "x-nebis-aggregate": "sum-by-key"
+        },
+        "effectiveness": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "merged": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum"
+              },
+              "reads": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum",
+                "description": "Reads after the newest merge that produced this skill."
+              },
+              "lastRead": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-nebis-aggregate": "latest"
+              },
+              "stale": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "sum",
+                "description": "Merges past the T+7 window with no read after them."
+              },
+              "rolledBack": {
+                "type": "boolean",
+                "x-nebis-aggregate": "union"
+              },
+              "status": {
+                "enum": [
+                  "used",
+                  "stale",
+                  "never-read",
+                  "rolled-back"
+                ],
+                "description": "Derived from the merged counts: rolled-back if any machine rolled it back, else used if any read, else stale, else never-read.",
+                "x-nebis-aggregate": "derived"
+              }
+            },
+            "required": [
+              "name",
+              "merged",
+              "reads",
+              "lastRead",
+              "stale",
+              "rolledBack",
+              "status"
+            ],
+            "description": "One row per skill.",
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "Merge rows with the same `name`.",
+          "x-nebis-aggregate": "sum-by-key"
+        }
+      },
+      "required": [
+        "total",
+        "read",
+        "neverRead",
+        "top",
+        "effectiveness"
+      ],
+      "description": "Which skills exist and whether they earn their context.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "cohorts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}$",
+            "x-nebis-aggregate": "identity"
+          },
+          "merged": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "readAfter": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "rolledBack": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "stillLive": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "replaced": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "daysToFirstRead": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "x-nebis-aggregate": "union"
+            },
+            "x-nebis-aggregate": "union"
+          },
+          "readRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "readAfter / merged, recomputed from the summed counts.",
+            "x-nebis-aggregate": "ratio"
+          },
+          "medianDaysToFirstRead": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Median of the merged daysToFirstRead array, recomputed after the union.",
+            "x-nebis-aggregate": "derived"
+          },
+          "stuckRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "stillLive / merged, recomputed from the summed counts.",
+            "x-nebis-aggregate": "ratio"
+          }
+        },
+        "required": [
+          "month",
+          "merged",
+          "readAfter",
+          "rolledBack",
+          "stillLive",
+          "replaced",
+          "missing",
+          "daysToFirstRead",
+          "readRate",
+          "medianDaysToFirstRead",
+          "stuckRate"
+        ],
+        "description": "Skill changes adopted in one month.",
+        "x-nebis-aggregate": "merge-children"
+      },
+      "description": "Merge cohorts with the same `month`.",
+      "x-nebis-aggregate": "sum-by-key"
+    },
+    "decay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fresh": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "daysSinceRead": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "derived",
+                "description": "Recomputed against the collector's clock, not summed."
+              },
+              "status": {
+                "type": "string",
+                "x-nebis-aggregate": "derived"
+              }
+            },
+            "required": [
+              "name",
+              "daysSinceRead",
+              "status"
+            ],
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "Read within 30 days.",
+          "x-nebis-aggregate": "union"
+        },
+        "aging": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "daysSinceRead": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "derived"
+              },
+              "status": {
+                "type": "string",
+                "x-nebis-aggregate": "derived"
+              }
+            },
+            "required": [
+              "name",
+              "daysSinceRead",
+              "status"
+            ],
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "31–90 days.",
+          "x-nebis-aggregate": "union"
+        },
+        "dormant": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "daysSinceRead": {
+                "type": "integer",
+                "minimum": 0,
+                "x-nebis-aggregate": "derived"
+              },
+              "status": {
+                "type": "string",
+                "x-nebis-aggregate": "derived"
+              }
+            },
+            "required": [
+              "name",
+              "daysSinceRead",
+              "status"
+            ],
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "More than 90 days.",
+          "x-nebis-aggregate": "union"
+        },
+        "never": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "status": {
+                "type": "string",
+                "x-nebis-aggregate": "derived"
+              }
+            },
+            "required": [
+              "name",
+              "status"
+            ],
+            "x-nebis-aggregate": "merge-children"
+          },
+          "x-nebis-aggregate": "union"
+        },
+        "dormantCount": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "derived",
+          "description": "Recount of the merged dormant list."
+        }
+      },
+      "required": [
+        "fresh",
+        "aging",
+        "dormant",
+        "never",
+        "dormantCount"
+      ],
+      "description": "Buckets are relative to each machine's clock, so a collector recomputes them from skills.effectiveness[].lastRead rather than merging the lists.",
+      "x-nebis-aggregate": "derived"
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "x-nebis-aggregate": "identity"
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "corrections": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum",
+            "description": "Turns the kernel was asked to take and did not record."
+          },
+          "learnable": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "learnableRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1,
+            "description": "learnable / records, recomputed from the summed counts.",
+            "x-nebis-aggregate": "ratio"
+          },
+          "verified": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Verification levels this kernel has measured for the adapter.",
+            "x-nebis-aggregate": "max"
+          },
+          "verifiedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-nebis-aggregate": "latest"
+          }
+        },
+        "required": [
+          "tool",
+          "records",
+          "failed",
+          "corrections",
+          "dropped",
+          "learnable",
+          "learnableRate",
+          "verified",
+          "verifiedOn"
+        ],
+        "description": "One row per adapter, the quality of what it reports.",
+        "x-nebis-aggregate": "merge-children"
+      },
+      "description": "Merge rows with the same `tool`.",
+      "x-nebis-aggregate": "sum-by-key"
+    },
+    "trend": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "x-nebis-aggregate": "identity"
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "learnable": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "explicitCorrections": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "merges": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          },
+          "rollbacks": {
+            "type": "integer",
+            "minimum": 0,
+            "x-nebis-aggregate": "sum"
+          }
+        },
+        "required": [
+          "week",
+          "records",
+          "learnable",
+          "explicitCorrections",
+          "merges",
+          "rollbacks"
+        ],
+        "description": "One ISO week (Monday).",
+        "x-nebis-aggregate": "merge-children"
+      },
+      "description": "Merge rows with the same `week`.",
+      "x-nebis-aggregate": "sum-by-key"
+    },
+    "promotion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-nebis-aggregate": "not-aggregated"
+          },
+          "description": "Machine-local paths the caller named. A collector must not treat them as portable.",
+          "x-nebis-aggregate": "union"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "claim": {
+                "type": "string",
+                "x-nebis-aggregate": "identity"
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "x-nebis-aggregate": "not-aggregated"
+                },
+                "x-nebis-aggregate": "union"
+              }
+            },
+            "required": [
+              "claim",
+              "projects"
+            ],
+            "description": "A claim seen in several stores.",
+            "x-nebis-aggregate": "merge-children"
+          },
+          "description": "Merge by `claim`.",
+          "x-nebis-aggregate": "sum-by-key"
+        }
+      },
+      "required": [
+        "roots",
+        "candidates"
+      ],
+      "description": "Claims a registry could widen. Empty unless the caller passed --projects.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runs": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "verdicts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "improved": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "tie": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "regressed": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "improved",
+            "tie",
+            "regressed"
+          ],
+          "x-nebis-aggregate": "merge-children"
+        },
+        "executors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "local": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "docker": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "unrecorded": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "local",
+            "docker",
+            "unrecorded"
+          ],
+          "x-nebis-aggregate": "merge-children"
+        }
+      },
+      "required": [
+        "runs",
+        "verdicts",
+        "executors"
+      ],
+      "description": "The evidence the gate consumed.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "scheduled": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "expired": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "retired": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "rolled_back": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "superseded": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        },
+        "proposed": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum"
+        }
+      },
+      "required": [
+        "active",
+        "scheduled",
+        "expired",
+        "retired",
+        "rolled_back",
+        "superseded",
+        "proposed"
+      ],
+      "description": "Memory rows by lifecycle. A collector sums the counts; the rows themselves never leave the store.",
+      "x-nebis-aggregate": "merge-children"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "x-nebis-aggregate": "union"
+      },
+      "description": "Files that could not be read. Their rows are missing from every count, so a report with warnings is a lower bound.",
+      "x-nebis-aggregate": "union"
+    }
+  }
+}
