@@ -84,6 +84,19 @@ const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
 const VERSION = KERNEL_PKG.version ?? '0.0.0'
 
+/**
+ * The "kernel is not on PATH" pair, printed by `doctor` and carried by `--json`.
+ *
+ * One definition, because the two views drifting apart is exactly what the text/
+ * JSON agreement check exists to catch — and it did: the advice sentence was
+ * text-only, which a suite run with a clean PATH exposed while `npm test` (npm
+ * prepends `node_modules/.bin`, where the workspace bin lives) kept the branch
+ * dormant and green.
+ */
+const KERNEL_PATH_WARNING = 'nebis is not on PATH — hooks will fail silently'
+const KERNEL_PATH_ADVICE =
+  'install it globally (`npm i -g @nebis/cli`) or re-wire with --command "<absolute path>"'
+
 const HELP = `nebis ${VERSION}: a self-iterating loop for AI coding agents
 
 Usage: nebis <command> [options]
@@ -1384,7 +1397,9 @@ function cmdDoctor(flags, cwd) {
     // Not on PATH means every wired hook fails silently: the loop records
     // nothing, ever. That is a bigger problem than a missing plugin, and it used
     // to be a line under the header while the verdict counted only plugins.
-    kernelNotOnPath: kernelOnPath ? [] : [{ path: null, warning: 'nebis is not on PATH — hooks will fail silently' }],
+    kernelNotOnPath: kernelOnPath
+      ? []
+      : [{ path: null, warning: KERNEL_PATH_WARNING, advice: KERNEL_PATH_ADVICE }],
     pluginNotInstalled: pluginMissing.map((r) => r.id),
     configuredNeverTriggered: neverTriggered.map((r) => r.id),
     pendingInOtherScopes: pendingElsewhere,
@@ -1450,7 +1465,7 @@ function cmdDoctor(flags, cwd) {
       ? []
       : [
           'WARNING — the nebis binary is not on PATH, so every wired hook fails silently:',
-          '  install it globally (`npm i -g @nebis/cli`) or re-wire with --command "<absolute path>"',
+          `  ${KERNEL_PATH_ADVICE}`,
           '',
         ]),
     ...(pluginMissing.length > 0
@@ -1601,7 +1616,8 @@ function cmdDoctor(flags, cwd) {
         onPath: kernelOnPath,
         // Hooks invoke `nebis record`; if that does not resolve, the loop is
         // dead and every adapter reports configured-never-triggered forever.
-        pathWarning: kernelOnPath ? null : 'nebis is not on PATH — hooks will fail silently',
+        pathWarning: kernelOnPath ? null : KERNEL_PATH_WARNING,
+        pathAdvice: kernelOnPath ? null : KERNEL_PATH_ADVICE,
       },
       adapters: rows,
       budget,

@@ -4567,7 +4567,14 @@ check('every warning the text shows is also in the JSON', () => {
   const repo = path.join(sandbox, 'viewsrepo')
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(repo, { recursive: true })
-  const env = { ...process.env, HOME: home }
+  // A pinned PATH, on purpose. With the inherited one this check's input depended
+  // on how the suite was started: `npm test` prepends `node_modules/.bin` (where
+  // the workspace `nebis` bin lives), so `doctor` saw the kernel on PATH and the
+  // "not on PATH" warning never rendered; a direct `node test/smoke.mjs` rendered
+  // it and failed, because the advice was text-only. A check about what the two
+  // views say must not silently change what it is looking at with the caller's
+  // shell — and the branch it skipped is the one this guard exists for.
+  const env = { ...process.env, HOME: home, PATH: '/usr/bin:/bin' }
   run(['init', '--json'], { cwd: repo, env })
   run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
 
