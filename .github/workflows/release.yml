@@ -38,7 +38,7 @@ jobs:
         run: |
           set -eu
           tag="${GITHUB_REF_NAME#v}"
-          for pkg in cli nebis skill dsh opencode; do
+          for pkg in cli nebis skill dsh opencode registry; do
             version=$(node -p "require('./packages/$pkg/package.json').version")
             if [ "$version" != "$tag" ]; then
               echo "packages/$pkg is $version but the tag is $tag" >&2
@@ -59,7 +59,7 @@ jobs:
           else
             extra="--provenance"
           fi
-          for pkg in cli nebis skill dsh opencode; do
+          for pkg in cli nebis skill dsh opencode registry; do
             echo "::group::packages/$pkg"
             ( cd "packages/$pkg" && npm publish --access public --tag latest $extra )
             echo "::endgroup::"

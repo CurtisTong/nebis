@@ -49,6 +49,20 @@ sit in their lifecycle. Three sections answer the questions a total cannot:
 - **trend** — the same counts per week, because "is this getting better" is a
   different question from "what is the total".
 
+Two more sections answer the long-term question a single window cannot:
+
+- **cohorts** — merged skill changes grouped by the month they were adopted, with
+  how many were read *after* their merge (and the median days to that first read),
+  how many are still the live body, how many were replaced, and how many were
+  rolled back. A cohort that was read and is still live settled; one that was
+  mostly replaced did not, and no total can show that.
+- **decay** — days since each skill was last read, bucketed `≤30d` / `31–90d` /
+  `>90d` / never. A rule nobody has opened in a quarter is either solved or dead,
+  and either way it still costs context.
+
+Both are bounded by what the usage log still holds and say so: a gap there reads
+as "not retained", never as "nothing happened".
+
 With `--projects a,b` it also lists claims seen in two or more of those stores
 and not yet in the user store: the candidates `nebis promote` would act on,
 computed read-only. It reads only local files, so it is the local half of the
@@ -295,6 +309,10 @@ A provider also controls what it has published: the manifest's `skills` map mark
 a skill `deprecated` (still loads, `doctor` says so) or `revoked` (not loaded at
 all, and `export --write` removes the link it made earlier). Unknown statuses make
 the source unusable rather than being guessed at.
+
+The repository runs the whole round trip in CI — two fixture stores, a
+`nebis-registry publish`, then the kernel reading the result — because the pair a
+team actually installs is the registry and the kernel, not either alone.
 
 `@nebis/registry` is a reference implementation of the producing end: it reads
 several project stores, publishes a skill only when two or more arrived at the

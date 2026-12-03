@@ -4177,6 +4177,87 @@ check('a team source can withdraw and deprecate its own skills', () => {
   if (unknown.team.usable) throw new Error('a manifest with an unknown status was called usable')
 })
 
+check('long-term: cohorts say whether what we adopted kept working', () => {
+  const dir = path.join(sandbox, 'cohort')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const day = 86400000
+  const iso = (daysAgo) => new Date(Date.now() - daysAgo * day).toISOString()
+  const skill = (name, body) => {
+    const skillDir = path.join(dir, '.nebis', 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body)
+  }
+  const body = (name) => `---\nname: ${name}\ndescription: ${name}\n---\nbody of ${name}\n`
+  const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+  const merged = (id, target, daysAgo, afterHash) =>
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'proposals', 'merged', `${id}.json`),
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'add',
+        target,
+        risk: 'low',
+        appliedAt: iso(daysAgo),
+        ...(afterHash ? { afterHash } : {}),
+      }),
+    )
+
+  // Two months of merges, so a cohort boundary exists. `old` is still the live
+  // body and was read long ago; `fresh` is live and read yesterday; `replaced`
+  // was overwritten after the merge, so it never settled.
+  skill('old', body('old'))
+  skill('fresh', body('fresh'))
+  skill('replaced', body('replaced v2'))
+  merged('p-20260801-001', 'old', 95, hash12(body('old')))
+  merged('p-20261001-002', 'fresh', 40, hash12(body('fresh')))
+  merged('p-20261001-003', 'replaced', 40, hash12(body('replaced v1')))
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'usage.jsonl'),
+    [
+      { ts: iso(90), scope: 'project', kind: 'skill', name: 'old' },
+      { ts: iso(1), scope: 'project', kind: 'skill', name: 'fresh' },
+    ].map((row) => JSON.stringify(row)).join('\n') + '\n',
+  )
+
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  if (!Array.isArray(report.cohorts) || report.cohorts.length !== 2) {
+    throw new Error(`cohorts=${JSON.stringify(report.cohorts)}`)
+  }
+  const [first, second] = report.cohorts
+  if (!/^\d{4}-\d{2}$/.test(first.month) || first.month >= second.month) {
+    throw new Error(`months are not ordered: ${first.month}, ${second.month}`)
+  }
+  if (first.merged !== 1 || second.merged !== 2) throw new Error(`counts=${first.merged},${second.merged}`)
+  // The read has to be *after* the merge to count: `old` was read 90 days ago and
+  // merged 95 days ago, so it counts, with a 5-day gap.
+  if (first.readRate !== 1 || first.medianDaysToFirstRead !== 5) {
+    throw new Error(`first cohort=${JSON.stringify(first)}`)
+  }
+  // `replaced` was never read and its body moved on; only `fresh` is still live.
+  if (second.stillLive !== 1 || second.replaced !== 1) {
+    throw new Error(`second cohort=${JSON.stringify(second)}`)
+  }
+  if (second.readRate !== 0.5) throw new Error(`second readRate=${second.readRate}`)
+  if (second.stuckRate !== 0.5) throw new Error(`stuckRate=${second.stuckRate}`)
+
+  // Decay: how long since each skill was last read.
+  const byName = Object.fromEntries(
+    [...report.decay.fresh, ...report.decay.aging, ...report.decay.dormant, ...report.decay.never].map((entry) => [
+      entry.name,
+      entry,
+    ]),
+  )
+  if (!byName.fresh || byName.fresh.daysSinceRead > 1) throw new Error(`fresh=${JSON.stringify(byName.fresh)}`)
+  if (!byName.old || byName.old.daysSinceRead < 89) throw new Error(`old=${JSON.stringify(byName.old)}`)
+  if (!byName.replaced) throw new Error('a never-read skill is missing from decay')
+  const text = run(['analytics'], { cwd: dir }).stdout
+  if (!/cohorts \(by month of merge/.test(text)) throw new Error('the cohort section is missing')
+  if (!/decay \(time since a skill was last read\)/.test(text)) throw new Error('the decay section is missing')
+  if (!/still live 1  replaced 1/.test(text)) throw new Error(`the cohort line is not readable: ${text}`)
+})
+
 check('a team skill obeys its own tier, not the exporter\'s default', () => {
   const dir = path.join(sandbox, 'teamtier')
   const teamDir = path.join(sandbox, 'team-tier-src')

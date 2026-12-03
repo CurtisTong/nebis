@@ -103,11 +103,11 @@ export const JSON_CONTRACT = {
   analytics: {
     required: [
       'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
-      'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
+      'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
     ],
     allowed: [
       'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
-      'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
+      'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
     ],
   },
   audit: {

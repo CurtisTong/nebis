@@ -3691,8 +3691,14 @@ function cmdAnalytics(flags, cwd) {
   // opened it; the other columns say whether it survived.
   const auditWindowDays =
     Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
+  // Reads are used two ways, and conflating them was a trap: "how many skills
+  // were read in the window" is a windowed question, but "when was this last
+  // read" and "was it read after its merge" are not — a read from last year is
+  // still the last read. `usage` stays windowed for the counts that say so;
+  // everything about a skill's life uses every row the log still holds.
+  const usageAll = usageRows.filter((row) => typeof row?.ts === 'string')
   const usageBySkill = new Map()
-  for (const row of usage) {
+  for (const row of usageAll) {
     if (row?.kind !== 'skill') continue
     const list = usageBySkill.get(String(row.name ?? '')) ?? []
     list.push(row)
@@ -3758,6 +3764,99 @@ function cmdAnalytics(flags, cwd) {
             : 'never-read',
     }))
     .sort((a, b) => b.reads - a.reads || a.name.localeCompare(b.name))
+
+  // Long-term: did what we adopted keep working? A single window cannot say
+  // that, because the question is about changes over months — a skill merged in
+  // March and read for a week is a different outcome from one still being read,
+  // and a merge that was replaced three weeks later never settled.
+  //
+  // Everything here is bounded by the retention of the files it reads: usage is
+  // pruned by `USAGE_RETENTION_DAYS`, proposals by `BATCH_RETENTION_DAYS` only
+  // when they are settled files, and the queue by `QUEUE_RETENTION_DAYS`. The
+  // window is stated so a gap reads as "not retained" rather than "nothing
+  // happened".
+  const now = Date.now()
+  const dayMs = 86400000
+  const cohorts = (() => {
+    const buckets = new Map()
+    for (const proposal of mergedSkills) {
+      const appliedMs = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
+      if (!Number.isFinite(appliedMs)) continue
+      // The month of the merge, not of the read: a cohort is a set of changes
+      // adopted together, and the question is what became of them.
+      const month = new Date(appliedMs).toISOString().slice(0, 7)
+      const bucket =
+        buckets.get(month) ??
+        { month, merged: 0, readAfter: 0, rolledBack: 0, stillLive: 0, replaced: 0, missing: 0, daysToFirstRead: [] }
+      bucket.merged += 1
+      const liveState = mergedLiveState(scope, proposal, { cwd, memory: new Map() })
+      if (liveState === 'live') bucket.stillLive += 1
+      else if (liveState === 'replaced') bucket.replaced += 1
+      else if (liveState === 'missing') bucket.missing += 1
+      if (rolledBackTargets.has(proposal.target)) bucket.rolledBack += 1
+      const reads = usageBySkill.get(proposal.target) ?? []
+      // A read only counts as a response to *this* merge when it is not older.
+      const after = reads
+        .map((row) => Date.parse(row.ts))
+        .filter((when) => Number.isFinite(when) && when >= appliedMs)
+        .sort((a, b) => a - b)
+      if (after.length > 0) {
+        bucket.readAfter += 1
+        bucket.daysToFirstRead.push(Number(((after[0] - appliedMs) / dayMs).toFixed(2)))
+      }
+      buckets.set(month, bucket)
+    }
+    return [...buckets.values()]
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .map((bucket) => {
+        const sorted = bucket.daysToFirstRead.slice().sort((a, b) => a - b)
+        const median =
+          sorted.length === 0
+            ? null
+            : sorted.length % 2 === 1
+              ? sorted[(sorted.length - 1) / 2]
+              : Number(((sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2).toFixed(2))
+        return {
+          ...bucket,
+          readRate: Number((bucket.readAfter / bucket.merged).toFixed(3)),
+          medianDaysToFirstRead: median,
+          // "Stuck" is the honest summary of a cohort: still the live body and
+          // never replaced. A high read rate on changes that were all replaced
+          // is not success.
+          stuckRate: Number((bucket.stillLive / bucket.merged).toFixed(3)),
+        }
+      })
+  })()
+
+  // Decay: how long since a skill was last opened. A rule that nobody has read
+  // in a quarter is either solved or dead, and either way it is costing context.
+  const decay = (() => {
+    const fresh = []
+    const aging = []
+    const dormant = []
+    const never = []
+    for (const entry of skills.effectiveness) {
+      const last = entry.lastRead ? Date.parse(entry.lastRead) : NaN
+      if (!Number.isFinite(last)) {
+        never.push({ name: entry.name, status: entry.status })
+        continue
+      }
+      const days = Math.floor((now - last) / dayMs)
+      const row = { name: entry.name, daysSinceRead: days, status: entry.status }
+      if (days <= 30) fresh.push(row)
+      else if (days <= 90) aging.push(row)
+      else dormant.push(row)
+    }
+    const sortByDays = (a, b) => a.daysSinceRead - b.daysSinceRead
+    return {
+      fresh: fresh.sort(sortByDays),
+      aging: aging.sort(sortByDays),
+      dormant: dormant.sort(sortByDays).reverse(),
+      never,
+      // The number a reader acts on: how much of the loaded rule set is cold.
+      dormantCount: dormant.length,
+    }
+  })()
 
   // Agents: which tool's data the loop can trust. The verification levels come
   // from the adapter matrix; the rates come from what the queue actually holds.
@@ -3902,6 +4001,8 @@ function cmdAnalytics(flags, cwd) {
     batches,
     proposals,
     skills,
+    cohorts,
+    decay,
     agents,
     trend,
     promotion,
@@ -3944,6 +4045,29 @@ function cmdAnalytics(flags, cwd) {
             (entry) =>
               `  ${entry.name.padEnd(22)} ${entry.status.padEnd(10)} merged ${entry.merged}  read ${entry.reads}${entry.lastRead ? `  last ${String(entry.lastRead).slice(0, 10)}` : ''}`,
           )),
+    ...(cohorts.length > 0
+      ? [
+          '',
+          `cohorts (by month of merge — did what we adopted keep working? reads are bounded by what the usage log still holds):`,
+          ...cohorts.map(
+            (cohort) =>
+              `  ${cohort.month}  merged ${String(cohort.merged).padStart(2)}  read ${`${Math.round(cohort.readRate * 100)}%`.padStart(4)}` +
+              `${cohort.medianDaysToFirstRead === null ? '' : `  first read ${cohort.medianDaysToFirstRead}d`}` +
+              `  still live ${cohort.stillLive}${cohort.replaced > 0 ? `  replaced ${cohort.replaced}` : ''}` +
+              `${cohort.rolledBack > 0 ? `  rolled back ${cohort.rolledBack}` : ''}`,
+          ),
+        ]
+      : []),
+    ...(decay.fresh.length + decay.aging.length + decay.dormant.length + decay.never.length > 0
+      ? [
+          '',
+          `decay (time since a skill was last read):`,
+          `  fresh ≤30d ${decay.fresh.length}   aging 31-90d ${decay.aging.length}   dormant >90d ${decay.dormantCount}   never read ${decay.never.length}`,
+          ...(decay.dormant.length > 0
+            ? [`  dormant: ${decay.dormant.slice(0, 6).map((item) => `${item.name} (${item.daysSinceRead}d)`).join(', ')}`]
+            : []),
+        ]
+      : []),
     ...(trend.length > 0
       ? [
           '',

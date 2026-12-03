@@ -247,9 +247,13 @@ is a reported fault rather than a file nobody notices.
 tool, batch productivity, proposal outcomes and how many were forced, replay
 verdicts and executors, and the memory lifecycle. It also derives per-skill
 effectiveness (merged, read after the merge, rolled back, stale under T+7), per
-agent quality (learnable rate, dropped turns, verification level) and a weekly
-trend; `--projects a,b` adds the claims `nebis promote` would consider. It never
-writes and never decides anything.
+agent quality (learnable rate, dropped turns, verification level), a weekly
+trend, and the two long-term views — **cohorts** (merged changes by month: how
+many were read after their merge, how many are still the live body, how many
+were replaced or rolled back) and **decay** (days since each skill was last
+read). `--projects a,b` adds the claims `nebis promote` would consider. It never
+writes and never decides anything, and every section states the retention that
+bounds it.
 
 `nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
 with no recorded `nebis usage`, plus items a human marked harmful. Review the

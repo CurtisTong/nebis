@@ -38,7 +38,7 @@ jobs:
       - name: pack
         run: |
           set -eu
-          for pkg in cli skill opencode dsh; do
+          for pkg in cli skill opencode dsh registry; do
             ( cd "packages/$pkg" && npm pack --json > "pack-$pkg.json" )
           done
       - name: install into a scratch project
@@ -49,7 +49,8 @@ jobs:
           npm init -y >/dev/null
           npm install --no-audit --no-fund \
             "$GITHUB_WORKSPACE"/packages/cli/*.tgz \
-            "$GITHUB_WORKSPACE"/packages/opencode/*.tgz
+            "$GITHUB_WORKSPACE"/packages/opencode/*.tgz \
+            "$GITHUB_WORKSPACE"/packages/registry/*.tgz
           printf '#!/bin/sh\nexec node %s/node_modules/@nebis/cli/bin/nebis.mjs "$@"\n' \
             /tmp/nebis-pack > /tmp/nebis-pack/bin/nebis
           chmod +x /tmp/nebis-pack/bin/nebis
@@ -95,4 +96,81 @@ jobs:
             if (!fs.existsSync(".opencode/plugin/nebis.js")) {
               console.error("plugin file missing"); process.exit(1)
             }
+          '
+
+  registry:
+    # The registry is a second program with its own contract: it reads stores by
+    # their documented format and writes a directory the kernel must be able to
+    # read. This job proves the round trip with the packaged build, because that
+    # is the pair a team actually installs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: its own suite
+        run: node packages/registry/test/registry.mjs
+      - name: two stores to one team directory, then the kernel reads it
+        run: |
+          set -eu
+          root="$RUNNER_TEMP/registry"
+          mkdir -p "$root"
+          for store in api web; do
+            mkdir -p "$root/$store/.nebis/skills/shared" "$root/$store/.nebis/skills/only-$store"
+            printf -- '---\nname: shared\ndescription: shared rule\ntier: domain\n---\nbody\n' \
+              > "$root/$store/.nebis/skills/shared/SKILL.md"
+            printf -- '---\nname: only-%s\ndescription: only here\n---\nbody\n' "$store" \
+              > "$root/$store/.nebis/skills/only-$store/SKILL.md"
+          done
+
+          node packages/registry/bin/nebis-registry.mjs plan \
+            --from "$root/api,$root/web" --out "$root/team" --id ci --name "CI Team" --json > plan.json
+          node -e '
+            const plan = require("./plan.json")
+            const names = plan.publish.map((item) => item.name)
+            if (names.join(",") !== "shared") {
+              console.error("expected only the skill two stores agree on, got " + names.join(","))
+              process.exit(1)
+            }
+            if (!plan.skipped.some((item) => item.name === "only-api")) {
+              console.error("a single-store skill was not named as skipped")
+              process.exit(1)
+            }
+          '
+
+          node packages/registry/bin/nebis-registry.mjs publish \
+            --from "$root/api,$root/web" --out "$root/team" --id ci --name "CI Team" --write > /dev/null
+          test -f "$root/team/nebis-team.json"
+          test -f "$root/team/skills/shared/SKILL.md"
+
+          mkdir -p "$root/proj" && cd "$root/proj"
+          export NEBIS_TEAM_DIR="$root/team"
+          nebis(){ node "$GITHUB_WORKSPACE/packages/cli/bin/nebis.mjs" "$@"; }
+          nebis init --json > /dev/null
+          nebis skills --json | node -e '
+            let raw = ""
+            process.stdin.on("data", (chunk) => (raw += chunk))
+            process.stdin.on("end", () => {
+              const team = JSON.parse(raw).find((row) => row.scope === "team")
+              if (!team || team.skills.join(",") !== "shared") {
+                console.error("the kernel does not see the published skill: " + raw)
+                process.exit(1)
+              }
+              if (team.tiers.shared !== "domain") {
+                console.error("the tier from the body was not read")
+                process.exit(1)
+              }
+            })
+          '
+          nebis doctor --json | node -e '
+            let raw = ""
+            process.stdin.on("data", (chunk) => (raw += chunk))
+            process.stdin.on("end", () => {
+              const report = JSON.parse(raw)
+              if (!report.team.usable || report.defects.teamKnowledge.length !== 0) {
+                console.error("the kernel rejected the published directory: " + JSON.stringify(report.team))
+                process.exit(1)
+              }
+            })
           '
