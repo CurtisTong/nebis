@@ -97,6 +97,10 @@ export const JSON_CONTRACT = {
       'usage', 'unmanagedReports',
     ],
   },
+  analytics: {
+    required: ['scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills', 'replay', 'memory', 'warnings'],
+    allowed: ['scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills', 'replay', 'memory', 'warnings'],
+  },
   audit: {
     required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
     allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],

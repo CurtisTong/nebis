@@ -59,6 +59,7 @@ gc                      plan history retention (dry run); --write to prune
 usage [kind] <name>     record that a skill/memory/proposal was read
 audit                   report merged items past the T+7 window without usage
 audit --rollback        roll back stale merged items explicitly
+analytics               what the loop produced: records, batches, proposals, skill reads, replay
 schedule                print the external daily/weekly/audit scheduler plan
 schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)

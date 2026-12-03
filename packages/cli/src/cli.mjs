@@ -133,6 +133,7 @@ Usage: nebis <command> [options]
   schedule --emit cron    print a crontab block to stdout (never installs it)
   usage [skill|memory|proposal] <name>  record that a merged item was read
   audit                   report merged items older than the T+7 window without usage
+  analytics               what the loop produced: records, batches, proposals, skill reads, replay
   promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
   proposal list           pending, merged, rejected and rolled-back proposals
   proposal show <id>      show one proposal for review
@@ -159,6 +160,7 @@ Options:
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
+  --days <n>              with analytics: window in days (default: USAGE_RETENTION_DAYS)
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
   --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
   --done                  with reflect: close the open batch as consumed
@@ -3476,6 +3478,166 @@ function cmdUsage(flags, args, cwd) {
   }
 }
 
+/**
+ * What the loop has actually produced, from the store's own records.
+ *
+ * Everything here is local: the queue, the usage log, the ledger, the proposal
+ * buckets and the replay runs. That is the honest scope of a tool with no
+ * daemon and no server — "team analytics" beyond this belongs to whatever
+ * aggregates several machines, and this command is the shape such a thing would
+ * collect.
+ *
+ * Every number states its window, because the files it reads are pruned: a count
+ * of 3 reads is three in the retained window, not three ever.
+ */
+function cmdAnalytics(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  const config = loadConfig(cwd)
+  const configuredWindow = Number(config.USAGE_RETENTION_DAYS) > 0 ? Number(config.USAGE_RETENTION_DAYS) : 180
+  const days = Number(flags.days) > 0 ? Math.min(3650, Math.floor(Number(flags.days))) : configuredWindow
+  const sinceMs = Date.now() - days * 86400000
+  const sinceIso = new Date(sinceMs).toISOString()
+  const inWindow = (value) => {
+    const when = typeof value === 'string' ? Date.parse(value) : NaN
+    return Number.isFinite(when) && when >= sinceMs
+  }
+  const warnings = []
+
+  // Records: who is actually reporting, and what they report.
+  const queue = readQueueSince(scope, sinceMs, { cwd, onError: (err) => warnings.push(err) })
+  const byTool = new Map()
+  const signals = { S1: 0, S2: 0, S3: 0 }
+  let learnableRecords = 0
+  for (const record of queue) {
+    const tool = typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown'
+    const entry = byTool.get(tool) ?? { tool, records: 0, failed: 0, corrections: 0 }
+    entry.records += 1
+    let learnable = false
+    for (const signal of record?.signals ?? []) {
+      if (signal?.type in signals) signals[signal.type] += 1
+      if (signal?.type === 'S1' || signal?.type === 'S2') learnable = true
+    }
+    if (record?.outcome === 'failed' || record?.outcome === 'partial') entry.failed += 1
+    for (const signal of record?.signals ?? []) {
+      if (signal?.type === 'S2') entry.corrections += 1
+    }
+    if (learnable) learnableRecords += 1
+    byTool.set(tool, entry)
+  }
+
+  // Batches: closed and what came out of them.
+  const batchDir = layout(scope, { cwd, home }).batches
+  const batches = { closed: 0, productive: 0, empty: 0, undecided: 0 }
+  if (fs.existsSync(batchDir)) {
+    for (const name of fs.readdirSync(batchDir).filter((file) => file.endsWith('.json'))) {
+      try {
+        const batch = JSON.parse(fs.readFileSync(path.join(batchDir, name), 'utf8'))
+        if (batch?.closeReason !== 'done') continue
+        batches.closed += 1
+        if (typeof batch.produced !== 'number') batches.undecided += 1
+        else if (batch.produced === 0) batches.empty += 1
+        else batches.productive += 1
+      } catch {
+        /* `doctor` reports unreadable batches; a count is not the place */
+      }
+    }
+  }
+
+  // Proposals: what the gate did with what reflection wrote.
+  const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
+  const proposals = { pending: 0, merged: 0, rejected: 0, rolled_back: 0, forced: 0, byRisk: { low: 0, high: 0 } }
+  for (const bucket of buckets) {
+    const rows = listProposals(scope, bucket, { cwd, onError: (err) => warnings.push(err) })
+    proposals[bucket] = rows.length
+    for (const proposal of rows) {
+      if (proposal?.forced === true) proposals.forced += 1
+      const risk = proposal?.risk === 'high' ? 'high' : 'low'
+      proposals.byRisk[risk] += 1
+    }
+  }
+  const decided = proposals.merged + proposals.rejected + proposals.rolled_back
+  proposals.acceptRate = decided === 0 ? null : Number((proposals.merged / decided).toFixed(3))
+
+  // Skills: which ones the agent actually opened, and which it never did.
+  const usageRows = readUsage(scope, { cwd, home, onError: (err) => warnings.push(err) })
+  const usage = usageRows.filter((row) => inWindow(row?.ts))
+  const reads = new Map()
+  for (const row of usage) {
+    if (row?.kind !== 'skill') continue
+    const name = String(row.name ?? '')
+    const entry = reads.get(name) ?? { name, reads: 0, last: null }
+    entry.reads += 1
+    if (!entry.last || String(row.ts) > entry.last) entry.last = row.ts
+    reads.set(name, entry)
+  }
+  const known = listSkills(scope, { cwd })
+  const skillReads = [...reads.values()].sort((a, b) => b.reads - a.reads || a.name.localeCompare(b.name))
+  const skills = {
+    total: known.length,
+    read: skillReads.filter((entry) => known.includes(entry.name)).length,
+    neverRead: known.filter((name) => !reads.has(name)).sort(),
+    top: skillReads.slice(0, 5),
+  }
+
+  // Replay: the evidence the gate consumed.
+  const runs = listReplayRuns(scope, { cwd, onError: (err) => warnings.push(err) })
+  const verdicts = { improved: 0, tie: 0, regressed: 0 }
+  const executors = { local: 0, docker: 0, unrecorded: 0 }
+  for (const run of runs) {
+    if (run?.verdict in verdicts) verdicts[run.verdict] += 1
+    const type = run?.executor?.type
+    if (type === 'docker') executors.docker += 1
+    else if (type === 'local') executors.local += 1
+    else executors.unrecorded += 1
+  }
+
+  // Memory: how much of what was learned still applies.
+  const memory = lifecycleSummary(readMemory(scope, { cwd, home, onError: (err) => warnings.push(err) }))
+
+  const report = {
+    scope,
+    days,
+    since: sinceIso,
+    records: {
+      total: queue.length,
+      learnable: learnableRecords,
+      signals,
+      byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
+    },
+    batches,
+    proposals,
+    skills,
+    replay: { runs: runs.length, verdicts, executors },
+    memory,
+    warnings: warnings.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted`),
+  }
+
+  const lines = [
+    `analytics (${scope} scope, last ${days}d)`,
+    '',
+    `records: ${report.records.total} (${report.records.learnable} learnable)`,
+    ...report.records.byTool.map(
+      (entry) => `  ${entry.tool.padEnd(18)} ${String(entry.records).padStart(4)}  failed ${entry.failed}  corrections ${entry.corrections}`,
+    ),
+    '',
+    `batches: ${batches.closed} closed — ${batches.productive} productive, ${batches.empty} empty${batches.undecided > 0 ? `, ${batches.undecided} without a verdict` : ''}`,
+    `proposals: ${proposals.merged} merged, ${proposals.rejected} rejected, ${proposals.rolled_back} rolled back, ${proposals.pending} pending` +
+      `${proposals.forced > 0 ? ` (${proposals.forced} forced)` : ''}` +
+      `${proposals.acceptRate === null ? '' : ` — accepted ${(proposals.acceptRate * 100).toFixed(1)}%`}`,
+    `skills: ${skills.read}/${skills.total} read in the window` +
+      (skills.top.length > 0 ? ` — most: ${skills.top.map((entry) => `${entry.name} (${entry.reads})`).join(', ')}` : ''),
+    ...(skills.neverRead.length > 0 ? [`  never read: ${skills.neverRead.join(', ')}`] : []),
+    `replay: ${report.replay.runs} run(s) — ${verdicts.improved} improved, ${verdicts.tie} tie, ${verdicts.regressed} regressed` +
+      ` — ${executors.docker} sandboxed, ${executors.local} host${executors.unrecorded > 0 ? `, ${executors.unrecorded} unrecorded` : ''}`,
+    `memory: ${memory.active} active, ${memory.scheduled} scheduled, ${memory.expired} expired, ${memory.retired + memory.rolled_back + memory.superseded} history`,
+    '',
+    `window: counts cover the last ${days}d of retained files; pruned records are not included`,
+    ...(report.warnings.length > 0 ? ['', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((item) => `  ${item}`)] : []),
+  ]
+  out(report, flags.json, lines.join('\n'))
+}
+
 function cmdAudit(flags, cwd) {
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
@@ -4576,6 +4738,7 @@ export async function main(argv = process.argv.slice(2)) {
         scope: { type: 'string' },
         tool: { type: 'string' },
         source: { type: 'string' },
+        days: { type: 'string' },
         file: { type: 'string' },
         reason: { type: 'string' },
         command: { type: 'string' },
@@ -4661,6 +4824,8 @@ async function dispatch(command, flags, args, cwd) {
       return cmdUsage(flags, args, cwd)
     case 'audit':
       return cmdAudit(flags, cwd)
+    case 'analytics':
+      return cmdAnalytics(flags, cwd)
     case 'promote':
       return cmdPromote(flags, cwd)
     case 'propose':

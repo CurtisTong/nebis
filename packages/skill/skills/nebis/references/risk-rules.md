@@ -214,6 +214,11 @@ Either way the commands are user-written: review the card before running it.
 
 ## Rollback audit (within 7 days of a merge)
 
+`nebis analytics` is the read-only view of what the loop produced: records per
+tool, batch productivity, proposal outcomes and how many were forced, skill reads
+against skills never read, replay verdicts and executors, and the memory
+lifecycle. It never writes and never decides anything.
+
 `nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
 with no recorded `nebis usage`, plus items a human marked harmful. Review the
 report, then run `nebis audit --rollback` for the stale set or

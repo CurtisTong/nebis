@@ -3838,6 +3838,89 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
 })
 
+check('analytics reports what the loop actually produced', () => {
+  const dir = path.join(sandbox, 'analytics')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // One failure from a hook-parsed transcript and one from a plugin: the report
+  // groups by tool, so it has to see both.
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 'an-1',
+      outcome: 'partial',
+      signals: [{ type: 'S1', name: 'build-failed' }],
+    }),
+  })
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({
+      tool: 'zcode',
+      session: 'an-2',
+      outcome: 'partial',
+      signals: [{ type: 'S2', name: 'user_correction' }],
+    }),
+  })
+  run(['reflect', '--json'], { cwd: dir })
+  // A merged memory claim and a rejected proposal, so the rates are not trivial.
+  const claim = (id, extra = {}) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session: 'an-1', step: 1, signal: 'S1' }],
+        ...extra,
+      }),
+    )
+    return file
+  }
+  run(['propose', '--file', claim('p-20261203-870')], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261203-870'], { cwd: dir })
+  run(['propose', '--file', claim('p-20261203-871', { confidence: 'low' })], { cwd: dir })
+  run(['proposal', 'reject', 'p-20261203-871', '--reason', 'not a pattern'], { cwd: dir })
+  run(['reflect', '--done'], { cwd: dir })
+  run(['usage', 'proposal', 'p-20261203-870'], { cwd: dir })
+
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  if (report.scope !== 'project' || !(report.days > 0)) throw new Error(`scope/days=${report.scope}/${report.days}`)
+  if (report.records.total !== 2) throw new Error(`records=${report.records.total}`)
+  if (report.records.learnable !== 2) throw new Error(`learnable=${report.records.learnable}`)
+  if (report.records.signals.S1 !== 1 || report.records.signals.S2 !== 1) {
+    throw new Error(`signals=${JSON.stringify(report.records.signals)}`)
+  }
+  const tools = Object.fromEntries(report.records.byTool.map((entry) => [entry.tool, entry]))
+  if (tools['claude-code']?.records !== 1 || tools.zcode?.corrections !== 1) {
+    throw new Error(`byTool=${JSON.stringify(report.records.byTool)}`)
+  }
+  if (report.proposals.merged !== 1 || report.proposals.rejected !== 1) {
+    throw new Error(`proposals=${JSON.stringify(report.proposals)}`)
+  }
+  if (report.proposals.acceptRate !== 0.5) throw new Error(`acceptRate=${report.proposals.acceptRate}`)
+  if (report.batches.closed !== 1 || report.batches.productive !== 1) {
+    throw new Error(`batches=${JSON.stringify(report.batches)}`)
+  }
+  if (report.memory.active !== 1) throw new Error(`memory=${JSON.stringify(report.memory)}`)
+
+  const text = run(['analytics'], { cwd: dir }).stdout
+  if (!/records: 2 \(2 learnable\)/.test(text)) throw new Error(`text: ${text}`)
+  if (!/batches: 1 closed — 1 productive/.test(text)) throw new Error('the batch line is missing')
+  if (!/accepted 50\.0%/.test(text)) throw new Error('the accept rate is not in the text view')
+  if (!/window: counts cover the last \d+d/.test(text)) throw new Error('the window is not stated')
+
+  // A store with a torn file still reports; the warning is in both views.
+  fs.writeFileSync(path.join(dir, '.nebis', 'usage.jsonl'), '{broken\n')
+  const withBroken = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  if (withBroken.warnings.length === 0) throw new Error('an unreadable usage log was silent')
+  if (withBroken.skills.read !== 0) throw new Error('reads were counted from an unreadable log')
+})
+
 check('a team source can withdraw and deprecate its own skills', () => {
   const dir = path.join(sandbox, 'teamgov')
   const teamDir = path.join(sandbox, 'team-gov-src')
@@ -7829,6 +7912,7 @@ check('every --json shape matches the documented contract', () => {
     'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
     gc: () => run(['gc', '--json'], { cwd: dir }),
     audit: () => run(['audit', '--json'], { cwd: dir }),
+    analytics: () => run(['analytics', '--json'], { cwd: dir }),
     usage: () => run(['usage', '--json'], { cwd: dir }),
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
