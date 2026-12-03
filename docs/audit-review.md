@@ -327,6 +327,16 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 
 至此审计的 **P0-01 ~ P0-03、P1-04 ~ P1-09 全部落地**并有测试覆盖。
 
+### 第八批（P2 收口）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| P2-10 记忆生命周期 | ✅ 第五批 | `validFrom`/`validUntil`/`tags` + 派生的 `active/scheduled/expired/…`；置信度由证据算出而非自填 |
+| P2-11 分层加载 | ✅ 第六批 | `tier: core\|domain\|case` + 生成的 `nebis-index`；core 直连，其余按需 |
+| P2-12 团队级效果分析 | ✅ 第八批（本地部分） | `analytics` 新增：**技能效度**（合并/合并后被读/回滚/T+7 陈旧）、**Agent 质量**（可学习率、丢弃轮次、验证等级）、**周趋势**、`--projects` 的**晋升候选**。跨机器聚合按设计归外部 Registry；本命令的 JSON 就是它要采集的结构 |
+
+P0/P1/P2 的全部条目至此有实现与测试；剩余为环境限制（真实容器）与按设计外置的部分（组织级 Registry、审批发布链路）。
+
 仍然开放（非代码任务或环境限制）：真实容器执行验证（本机无镜像且 registry 不可达，README 已如实标注为"written and unit-tested, not proven against a daemon"）；组织级知识层与发布审批（按设计由外部 Registry 实现，内核只保留接口与状态语义）；Windows 实机验证；P2 剩余项（组织级 Registry、Skill 效果长期分析）。
 
 ---
