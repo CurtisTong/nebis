@@ -1,5 +1,7 @@
 # nebis
 
+[English](README.md) | **简体中文**
+
 `npx nebis` 入口。
 
 `npx nebis` 解析的是一个字面名为 `nebis` 的包；内核位于 `@nebis/cli`。本包的存在只是

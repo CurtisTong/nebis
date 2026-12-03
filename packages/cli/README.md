@@ -1,5 +1,7 @@
 # @nebis/cli
 
+**English** | [简体中文](README.zh-CN.md)
+
 The nebis kernel. It moves files and enforces rules; it makes no model calls,
 opens no sockets and holds no credential.
 

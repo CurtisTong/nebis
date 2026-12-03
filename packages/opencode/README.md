@@ -1,5 +1,7 @@
 # @nebis/opencode
 
+**English** | [简体中文](README.zh-CN.md)
+
 opencode adapter for nebis.
 
 opencode exposes no end-of-turn hook. The nearest thing is the `session.idle`

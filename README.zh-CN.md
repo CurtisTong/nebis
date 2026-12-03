@@ -1,0 +1,702 @@
+# nebis
+
+[English](README.md) | **简体中文**
+
+> 本文件是 [README.md](README.md) 的简体中文译本；如中英文有出入，以英文版为准。
+
+把反复出现的智能体失败转化为记忆与技能修改，并拒绝采纳无法度量的改动。
+
+通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness。
+
+```bash
+npx nebis init && npx nebis doctor
+```
+
+## 工作原理
+
+```
+session ends ──▶ nebis hook ──▶ queue + counter
+                                     │ counter reaches N_TASKS (5)
+                                     ▼
+                          durable batch (batch.json)
+                                     │
+                          nebis reflect   (a new session)
+                                     │
+                                     ▼
+                          proposals/pending/*.json
+                                     │ low risk, and delta > 2 SE
+                                     ▼
+                          nebis proposal accept <id>
+                                     │
+                          nebis export --write  → tool skill dirs + nebis-memory
+                                     │
+                          nebis reflect --done
+```
+
+**度量。** `nebis analytics` 报告这一循环在某个窗口内实际产出了什么——按工具分列的记录、其中有多少带可学习的信号、批次数以及其中有多少以空批次收尾、被接受与被拒绝的提案数（以及有多少需要 `--force`）、回放的判定结果以及其中有多少在沙箱中运行、记忆主张在其生命周期中处于什么位置。有三个小节回答一个总量回答不了的问题：
+
+- **技能有效性**——按技能列出：有多少次合并产生了它、合并*之后*它被读过多少次、它是否被回滚、以及它是否在 T+7 窗口下变得陈旧。一个没人读、也没人回滚的技能，正是预算要约束的隐性成本。
+- **智能体**——按工具列出：记录数、其中有多少可学习、被丢弃的轮次，以及该适配器的验证级别，于是“哪个智能体的数据可信”成了一个数字，而不是一种看法。
+- **趋势**——同样的计数按周分列，因为“它是否在变好”与“总量是多少”是两个不同的问题。
+
+加上 `--projects a,b` 时，它还会列出在这些存储库中至少两个里出现过、且尚未进入用户存储库的主张：即 `nebis promote` 会处理的那批候选，以只读方式算出。它只读本地文件，因此它是审计所要的团队分析在本地的那一半——跨多台机器的汇总属于收集这些数字的一方，而这份 JSON 就是它将要收集的形态。每个计数都标明自己的窗口，因为文件会被清理。
+
+**采集。** 已接线的钩子（`nebis hook --tool <id>`）或插件（`nebis record`）会把一条规范化记录写入存储库：工具、会话、摘要，以及在负载或转录文本中发现的信号。每个**新会话**都会推进计数器——轮次级适配器在同一会话中的后续轮次会被排入队列但不再计数，因此 `N_TASKS` 在 Claude（每个会话一条记录）与 ZCode/DSH/opencode（每轮或每次空闲一条）上代表同等的工作量。记录还携带它的来处——`native-hook`（钩子解析所得）、`plugin`（适配器概括所得）或 `agent`（调用方断言）——仅依赖 `agent` 断言信号的证据会升级给人工处理。
+
+**反思。** 当不同会话数达到 `N_TASKS`（默认 5）时，内核开启一个持久批次并停止计数。新会话运行 `nebis reflect`，只读取该批次，最多写出三个提案文件。关闭是显式的（`nebis reflect --done`），因此漏掉一次提醒也不会丢失这个窗口。
+
+**闸门。** 提案只有带证据才会被存储：证据是一次机械性失败（`S1`）或一次用户纠正（`S2`），并指向真实的会话与步骤。技能提案还必须引用由 `nebis replay run` 写出的一次运行，且该运行必须指明它所度量的正文：其 `candidateHash` 必须等于 `sha256(patch.after)`。采纳需要该运行度量出的增益——对 `exit` 卡片是通过次数整体上的干净变化，对 `number` 卡片是 `candidate - baseline > 2 standard errors`。写进提案里的数字会被忽略。
+
+内核不发起任何模型调用。它负责采集、分类、把关与记录；`nebis` 技能告诉智能体如何在一个全新的会话中完成思考。状态存放在普通文件里：项目用 `.nebis/`，用户用 `~/.nebis/`。
+
+## 内核保证什么
+
+- 无网络、无模型调用、无守护进程、无凭据。`grep -rE "fetch|http" packages/cli/src` 的结果为空。
+- 只用普通文件。没有数据库，也没有任何需要在后台运行的东西。
+- 预设变更绝不会由内核施加。
+- 没有 `postinstall`。接线是一条命令，你在读明白它做什么之后自己运行。
+- 接线与导出在给出 `--write` 之前都是试运行。
+- `--write` 会在它修改的每个文件旁边留下带时间戳的 `.bak`。
+- 卸载只移除带有 nebis 标记的条目。
+
+## 哪些内容不可信
+
+内核从自身之外读到的一切都不可信，而每一类的处理方式都不同，因为风险不同。表格背后的规则是：*按这个值能造成什么来判断，而不是按它从哪里来。*
+
+| 输入 | 视作 | 理由 |
+|---|---|---|
+| 钩子负载或 stdin 上的 `record` | 先做形状校验，再解析信号 | 宿主交来的是其转录文本里恰好含有的内容；工具结果可以是任意文本 |
+| 一个 `transcript_path` | 最多读取 32 MiB，且只读尾部 | 路径来自负载，而文件有多大由宿主决定 |
+| 信号名、`refs`、`tool`、`outcome` | 折叠为一行，在 `normalize` 处限定长度（64/200 字符） | 记录是一行摘要，其中的换行没有意义 |
+| 记录的 `source` | 由内核自身的路径设定：`nebis hook` 写入 `native-hook`，而 `record` 只能传入 `plugin` 或 `agent` | 这个标签说明内核距原始字节有多远；如果调用方能自称 `native-hook`，这种区分就形同虚设 |
+| 一条主张、一个 `evidence[]` 条目 | 提案的主张由 schema 限制在 300 字符以内，其 `evidence[]` 限制在 20 条（session ≤ 128）；被引用的会话会与队列核对；渲染时该行会被折叠，超过 500 字符的记忆行会被截断并显出可见的 `…` | 队列是内核自己对所发生之事的记录，因此被引用的会话可以核对；文本本身仍然是智能体的 |
+| `.nebis/` 下的文件名 | 在内核写入处校验（提案 id、技能名、12 位十六进制版本号）；对来自外部的文件**打印时折叠** | 工具或人手动都可能把任何东西丢进这些目录 |
+| `err.message`、错误中的路径 | 在两个输出 `nebis: ` 的写入点折叠为一行 | 91 处拒绝点会回显参数或路径 |
+| 命令行上的值（id、hash、scope、`--command`） | 使用前校验；输出时折叠 | id 就是文件名，因此要加围栏；`--command` 按原样接受，但其程序会被检查 |
+| `memory.jsonl` 或技能正文中的任何内容 | 数据，绝不是指令 | 生成的技能在自己的文本里就写明了这一点：主张属于项目上下文，与代码冲突的主张应当被核实，而不是被遵循 |
+
+有两点后果值得直说：
+
+- **JSON 不会被折叠。** `--json` 报告真实的路径、真实的主张、真实的错误文本——脚本必须能够打开错误所指的文件。折叠针对的是面向行的渲染器可以声明什么，而每一条断言折叠行的检查，同时也断言 JSON 保留了原样。
+- **折叠不是转义。** 主张不是 shell 命令，也永远不会被求值；这里的关切更窄——一次*列表输出*不会打印出内核并未决定的行。在这里把一个值当作不可信，并不会让它执行起来是安全的，也并非为此。
+
+内核运行人类所写内容的地方恰好只有一处：`nebis replay run <task>` 会启动 `replay/tasks/` 中某张任务卡里的 `baseline.cmd` / `candidate.cmd`。这条路径不做净化，因为它不是数据——它就是度量本身，内核在运行前会说明这一点（`replay executes user-defined commands`），并要求先审阅该任务卡。没有任何钩子负载、主张或文件名会到达这条路径：任务卡是人放进存储库的文件，只有 `replay run` 会读取它。
+
+## 消费
+
+存储库在导出之前是惰性的。`nebis export --write` 会把存储库中的每个技能符号链接到已检测到的工具的技能目录中，外加通用的 `.agents/skills`，并把合并后的记忆渲染为一个生成的 `nebis-memory` 技能。它会像任何手写的技能一样被发现。
+
+除非给出 `--write`，否则导出是试运行。已存在的真实目录视为冲突，绝不会被覆盖。`nebis export --uninstall --write` 只移除它自己拥有的符号链接。这一步让学到的技能或记忆可供下一次普通会话使用，而它之所以需要显式执行，是因为它会写到存储库之外。
+
+## 包
+
+各个插件分别发布，因此某个滞后的插件不会拖住内核的发布。
+
+| 包 | 说明 |
+|---|---|
+| `nebis` | 元包，使 `npx nebis` 能够解析；并固定一个兼容的内核版本 |
+| `@nebis/cli` | 内核，18 条命令，零依赖 |
+| `@nebis/skill` | `nebis` 技能，通过 Agent Skills 生态分发 |
+| `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
+| `@nebis/opencode` | opencode 插件 |
+
+五个包在 1.0 之前共用一个版本。插件独立安装，且从不导入内核；它们只会启动 `nebis` 命令。
+
+## 安装
+
+```bash
+# project scope: state travels with the repo and is shared with the team
+npx nebis init
+
+# user scope: state follows you across repos
+npx nebis init --scope user
+
+# plugins, for tools with no hooks surface
+npm i -D @nebis/dsh @nebis/opencode
+```
+
+接下来接线钩子。先做一次试运行：
+
+```bash
+npx nebis adapters --apply           # show what would change
+npx nebis adapters --apply --write   # write it, leaving a .bak beside each file
+npx nebis adapters --uninstall       # take it back out
+```
+
+钩子会在你的 shell 之外自行运行 `nebis hook …`，因此它写入的命令必须能在那个环境里被解析。用 `npx` 时则不行：`npx` 只把它所启动的那一个进程要用的二进制放进 PATH，所以 `adapters --apply` 会以 `` `nebis` is not on PATH, so this hook would never fire `` 拒绝（退出码 5，且不写入任何内容）。有两条路可走：
+
+```bash
+npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
+# or keep npx and pin the command:
+npx nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
+```
+
+`--command` 会被逐字采用，因此含空格的路径需要加引号（接线在构建默认值时会替你处理这一点）。这种拒绝是有意为之：无法启动的钩子比没有钩子更糟，因为下游的一切都会报告这个仓库处于空闲状态。
+
+`--apply` 默认写入**用户**作用域。钩子是个人的工具偏好，若默认落到项目作用域，就会改动一份要被提交、供团队其他人使用的配置。要给仓库接线，请传 `--scope project`。
+
+当 `nebis` 不在 `PATH` 上时，接线会**拒绝**执行：命令找不到的钩子永远不会触发，而安装这样一个钩子，恰恰会制造出本工具专门要捕获的那种静默失败。请全局安装它，或用 `--command` 传入显式路径。
+
+```bash
+npx nebis adapters   # capability tier and package version per adapter
+npx nebis doctor     # what is actually wired on this machine
+```
+
+`--apply` 是增量且幂等的：已有的 nebis 条目保持不动，同一文件中无关的键会被保留，而无效 JSON 的配置会被拒绝，而不是被重写。
+
+## Doctor 状态
+
+`doctor` 会把看起来相似的状态区分开：
+
+| 状态 | 含义 |
+|---|---|
+| `absent` | 未配置钩子 |
+| `present-but-unconfigured` | 工具已安装，但钩子未配置 |
+| `plugin-not-installed` | 适配器包本可以安装，却未安装 |
+| `plugin-installed-unconfigured` | 适配器已存在，插件未注册 |
+| `configured-never-triggered` | 钩子已声明，但产生的记录数为零，这属于缺陷 |
+
+Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩子则失败时放行。两者看起来都已安装却什么都不做，这正是最后一种状态被报告为缺陷、而非成功的原因。
+
+## 能力层级
+
+这六个工具做不到同样的事，层级正说明了这一点。
+
+| 工具 | 层级 | 原因 |
+|---|---|---|
+| Claude Code | **T0** | 完整的钩子；`Stop` 退出码 2 可以继续 |
+| Codex CLI | **T0** | 完整的钩子；`decision:"block"` 可以继续 |
+| Cursor | **T0** | 完整的钩子；`followup_message`（循环上限 5）。配置 schema 未经核实：当时没有可用来比对的 Cursor 安装 |
+| ZCode | **T0\*** | 没有 `SessionEnd`，仅按轮次 |
+| opencode | **T1** | 没有轮次结束钩子；插件挂在 `session.idle` 上 |
+| DeepSeek Harness | **T1** | 没有钩子文件；Cordis 插件挂在 `session/event`（`turn/end`）上 |
+
+`@nebis/dsh` 与 `@nebis/opencode` 弥合了这一差距，但层级标准依然严格：插件可能丢失事件；钩子则不可能丢失。
+
+### 实际验证了什么
+
+层级只说明工具*能*做什么，并不说明本内核是否见过它真的做到。四个相互独立的级别，每一级都蕴含前一级；一个点表示“未验证”——绝不是“已损坏”：
+
+| 工具 | schema | 运行时 | 事件 | 端到端 | 检查于 |
+|---|:--:|:--:|:--:|:--:|---|
+| Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332——真实的 `claude -p` SessionEnd，原生转录文本 |
+| Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0——`hooks/list` 能解析该条目与 rollout 结构；此处从未执行过一次*受信任*的运行 |
+| Cursor | · | · | · | · | 无——当时没有可用的安装；schema 依照厂商文档 |
+| ZCode | ✓ | ✓ | · | · | 0.18.0——记录到了真实的 `Stop` 负载；其转录文本只携带最后一条助手消息，因此任何工具结果都无法抵达内核 |
+| opencode | ✓ | ✓ | ✓ | ✓ | 1.19.6——`session.messages` 结构、`metadata.exit`，一次真实运行记录了 S1/S2 |
+| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5——插件在 `session/event` 上记录了一次真实轮次 |
+
+- **schema**：该工具解析了本内核写入的配置。
+- **运行时**：该工具真的运行了接线的钩子，或加载了插件。
+- **事件**：负载/转录文本携带了内核读取的字段，且取值正确。
+- **端到端**：一次真实宿主会话产生的记录抵达了存储库的反思窗口。
+
+`nebis adapters` 会按适配器打印这四个级别，`doctor` 则在自己的表格中重复它们，并为任何*在用*但未完全验证的适配器点明缺口——Cursor 缺失属于可用性问题，而不是对循环发出的警告。什么都不声明的第三方适配器会显示为 `····`，因为仅有层级只是一个内核尚未核实的承诺。
+
+## 知识层级
+
+Nebis 自身实现了两个知识层级，并为团队保留第三个层级供其自行拥有。一个层级就是一个形状相同的目录：`skills/<name>/SKILL.md`。
+
+| 层级 | 根目录 | 写入方 | 用途 |
+|---|---|---|---|
+| project | `<repo>/.nebis` | 内核 | 任何适用于本仓库的内容；提交并通过 git 共享 |
+| team | `TEAM_DIR`（配置）或 `NEBIS_TEAM_DIR` | 在**内核之外**，此处只读 | 团队已发布的技能；批准与发布是提供方的事 |
+| personal | `~/.nebis`（`user` 作用域） | 内核 | 任何跨仓库适用于你的内容 |
+| builtin | 随包发布 | 包本身 | 默认值 |
+
+读取顺序是 project、team、personal、builtin：项目定义的名称会遮蔽团队副本，团队副本又遮蔽个人副本，而 `nebis skills` 会把落败者打印为 shadowed，而不是列出一个没有任何东西会加载的文件。`nebis export --write` 会为每个名称的胜出副本建立链接，配置了来源时也包括团队技能，因此一次导出就能让智能体拿到整条阶梯。
+
+提供方也控制自己已发布的内容：清单的 `skills` 映射会把某技能标记为 `deprecated`（仍会加载，`doctor` 会说明这一点）或 `revoked`（完全不加载，且 `export --write` 会移除它先前建立的链接）。遇到未知状态时，来源会被判定为不可用，而不是被猜测着处理。
+
+`nebis status` 与 `nebis doctor --json` 都把该层级作为 `team` 字段输出——是否已配置、是否可用、提供哪些技能——这样脚本无须从空的缺陷列表去推断它不存在。
+
+团队层级是一个**接口，不是一项功能**。内核不在那里发布、批准、管理版本或设定过期；它读取的是一个由注册中心（或 git 检出，或共享盘）已经发布的目录，并且从不写入。约定就是一份清单，加上存储库自身的技能形状：
+
+```text
+<team dir>/
+  nebis-team.json          {"schema": 1, "id": "platform", "name": "Platform Team", "version": "2026.12"}
+  skills/<name>/SKILL.md
+```
+
+每个写命令都会拒绝 `--scope team`——没有存储库可供写入提案、计数器或记忆行——而 `doctor` 会报告配置的来源是否可用（`team: …`），或者指出它哪里不对。更多细节，包括技能会接受的校验以及未来的注册中心必须提供什么，见：[references/team-provider.md](packages/skill/skills/nebis/references/team-provider.md)。
+
+项目根目录是从工作目录向上发现的：最近的 `.nebis` 存储库或 `.git` 根，且不会越过用户主目录。`~/.nebis` 是用户存储库，永不作为项目标记，因此从子目录运行的钩子会落在该仓库的存储库，而不是新建一个。
+
+### 配置
+
+`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`。以下配置键会被强制执行：
+
+| 键 | 作用 |
+|---|---|
+| `N_TASKS` | 窗口内打开一个持久反思批次的独立会话数 |
+| `MIN_CONFIDENCE` | 低于该值时，提案会被升级为高风险 |
+| `SIGMA_MULTIPLIER` | 回放闸门阈值（`candidate - baseline > k·σ`，σ 由两个样本合并估计） |
+| `MAX_PROPOSALS_PER_BATCH` | `propose` 时的待处理提案上限 |
+| `MAX_SKILLS` | 超过该值会使新增技能成为高风险；统计的是智能体实际能看到的技能（跨 project/user/builtin 去重后的名称，最具体者优先） |
+| `CONTEXT_TOKENS` | 用于计算预算百分比的标称上下文（默认 200000） |
+| `SKILL_DESC_BUDGET_PCT` | 描述预算，按每个技能的 frontmatter 计量；超出即升级为高风险 |
+| `BUDGET_RATIO` | 生成的记忆技能预算；`doctor` 会报告该比例，以及该预算到底能否达到 |
+| `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` 的陈旧判定窗口（默认 7）；覆盖已合并提案**以及**没有任何提案负责的记忆主张（含已提升的）。早于 `USAGE_RETENTION_DAYS` 的条目不会因为缺少使用记录而被判为陈旧——证据已被 `gc` 清理 |
+| `AUTO_MERGE_MEMORY_ADD` | 默认 `false`。为 `true` 时，`reflect --done` 可以采纳一条待处理的记忆 `add`，条件是 `confidence: high`、低风险、无升级，且每个被引用的会话都已被观测到；该合并记为一次强制的 `auto-merge`。除此之外没有任何东西会自动合并 |
+| `DAILY_BATCH` / `WEEKLY_REPLAY` | `nebis schedule` 打印的时间；`--emit` 还会把它转成 crontab 行或 launchd plist（没有守护进程，内核从不安装该单元） |
+| `QUEUE_RETENTION_DAYS` | `nebis gc` 的队列窗口（默认 90） |
+| `VERSION_RETENTION` | 每个技能保留的版本数（默认 50） |
+| `REPLAY_RETENTION_DAYS` | 回放运行窗口（默认 90） |
+| `BATCH_RETENTION_DAYS` | 已关闭批次的窗口 |
+| `REPORT_RETENTION_DAYS` | `reports/` 窗口；内核不写报告，但会清理工具放在那里的文件 |
+| `USAGE_RETENTION_DAYS` | `nebis usage` 日志窗口（默认 180） |
+
+`nebis schedule` 会打印 `DAILY_BATCH` / `WEEKLY_REPLAY` 计划——其中包括每周的 `nebis audit --rollback` 时段——而 `schedule --emit cron`（或 `--emit launchd --job <reflect|replay|audit>`）会把该单元打印到 stdout。内核没有守护进程，不会触发该计划，也从不写入该单元。`doctor` 会同时报告描述预算与生成的记忆技能预算。
+
+## 风险与闸门
+
+| 变更 | 风险 | 处理方式 |
+|---|---|---|
+| 新增一条记忆条目 | 低 | 无需 `--force` 即被接受；`proposal rollback` 会标记那条已合并的条目 |
+| 新增一个技能 | 低 | 需要一次测量了该正文并通过闸门的回放运行（`exit` 卡片看 pass 计数，`number` 卡片看 2 SE） |
+| 修改记忆或技能 | 高 | 人工复核后加 `--force` |
+| 目标现已存在的 `add` | 高 | 在 `propose` 时改写为 `amend` |
+| `baseHash` 已不再匹配的 amend | 禁止 | 拒绝；针对当前正文重新提案 |
+| 缺少 `memoryId` 或匹配 `baseHash` 的记忆修改/退役 | 禁止 | 拒绝；回滚会恢复先前的条目 |
+| 退役任何内容 | 高 | 人工复核后加 `--force` |
+| 重新添加一条已被退役或已回滚的主张 | 高 | `revives-<status>-claim`；下一轮反思无法撤销退役 |
+| 添加一条已逐字合并的主张 | 高 | `duplicate-claim`；生成的技能会把它列两次 |
+| 任何预设变更 | 高 | `propose` 会拒绝（内核从不应用预设，而一个永远无法合并的待处理条目会占住一个槽位）；手写的预设会在 `accept` 时被移入 `rejected`，且不需要 `--force` |
+| 风险规则、阈值或预算 | 禁止 | `rule-tampering`；在 `propose` 时拒绝 |
+| 以 `--force` 越过某条规则 | 高 | 允许，且合并记录会保留 `forced: true`，以及它实际越过的确切 `risk:`/`gate:` 理由。它永远不会越过哈希围栏或 rule-tampering |
+
+技能正文受哈希围栏保护。`propose` 记录当前的 `baseHash`；`accept` 会拒绝针对已有技能的 `add`，以及基准已变动的 `amend`，因此人工编辑不会被悄悄覆盖。`proposal rollback <id>` 恢复先前的正文，`versions <skill> --restore <hash>` 可恢复任一已存储的版本。
+
+记忆的修改与退役属于高风险，必须指明 `memoryId`；内核会记录记忆的 `baseHash`，并拒绝陈旧的哈希。回滚会恢复被取代或已退役的条目，并把替代条目标记为 `rolled_back`；请重新运行 `nebis export --write` 以刷新 `nebis-memory`。
+
+### 失败时的 `--json`
+
+加上 `--json` 时，失败也会在 **stdout** 上产生一份文档，而不只是 stderr 上的一行——一个要求了机器可读输出的脚本，不应该为了弄清哪里出错而去解析给人看的文字：
+
+    $ nebis usage skill nope --json   # exit 2
+    {"error": "no skill nope", "code": 2}
+
+给人看的那一行仍留在 stderr 上，退出码不变，因此只读 stderr 或只读状态的程序不受影响。不带 `--json` 时，stdout 保持为空。每一次拒绝（`die`）和两条崩溃路径（`reportCrash`，包括 `NEBIS_DEBUG=1`）都经由同一个写出器，所以无论哪里失败，形状都一致；成功负载永远不会多出一个 `error` 键。
+
+成功时的形状是 `packages/cli/test/json-contract.mjs` 里写定的契约：每个命令都会列出它总会输出的键（`required`）以及它可能输出的每一个键（`allowed`）。冒烟测试套件对每个命令各跑一个探针，针对一个每样东西都各放一份的存储库，并在键被移除时失败，*也*在出现未记录的新键时失败——增加一个字段意味着要修改契约，而这正是追问它是否该进入公开形状的时刻。重命名一个键，就是下游脚本在无人察觉时坏掉的方式；这个测试就是察觉的那一个。
+
+## 命令
+
+```
+init                      为某个作用域创建存储库（默认：project）
+hook --tool <id>          从 stdin 读取原生工具的钩子负载，转换后入队
+record                    从 stdin 读取规范化记录，入队，判定是否触发
+reflect                   显示持久反思批次（到期则创建一个）
+reflect --done            关闭已打开的批次，视为已消费
+reflect --cancel          丢弃已打开的批次
+replay                    列出回放任务与已记录的运行
+replay run <task>         执行基线（baseline）与候选（candidate），记录一次运行
+replay show <run>         显示某次已记录的运行
+status                    已解析的作用域、配置、计数器、反思批次
+doctor                    各适配器的激活状态与缺陷
+adapters                  能力层级与包版本
+adapters --apply          规划钩子接线（试运行）；加 --write 才应用
+adapters --uninstall      再次移除钩子条目
+export                    规划技能与记忆导出（试运行）
+export --write            为技能建立符号链接，并生成 nebis-memory
+export --uninstall        再次移除已导出的符号链接
+promote --projects <a,b>  把在 ≥2 个项目存储库中出现过的主张提升到用户作用域
+gc                        规划历史保留（试运行）
+gc --write                移除旧的队列/版本/回放/批次/报告
+usage [kind] <name>       记录某个技能/记忆/提案被读取过
+audit                     报告超过 T+7 窗口仍无使用记录的已合并项，以及每一次强制合并
+audit --rollback          显式回滚陈旧的已合并项
+schedule                  打印外部的每日/每周/审计调度计划
+schedule --emit cron      把一段 crontab 打印到 stdout（--emit launchd --job <id> 打印 plist）
+propose --file <json>     提交提案（需要证据）
+proposal list             待处理、已合并、已拒绝与已回滚的提案
+proposal show <id>        供审阅的完整提案
+proposal accept|reject|rollback
+skills                    列出各作用域的技能
+versions <skill>          列出已存储的版本
+versions <skill> --restore <hash>  恢复某个已存储的版本
+```
+
+`nebis --help` 列出所有标志。
+
+退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。
+
+## 提升
+
+`nebis promote --projects <rootA>,<rootB> --write` 会把在至少两个项目存储库中出现的完全一致的主张提升到用户存储库。默认是试运行；内核用 `shouldPromote()` 统计去重后的项目根，而不询问模型。已经存在于用户作用域的主张会被跳过。
+
+归档到项目存储库的记录会标上该项目的标签，而不是负载所声称该轮次运行的位置。两者可能不一致（钩子接线时用了不同的工作目录），而一个位于 `repo` 存储库内却声称 `project: other` 的队列文件自相矛盾。`cwd` 仍记录真实位置，而在**用户**存储库中，负载里的项目会作为来源证明保留下来，因为该存储库聚合了所有仓库。
+
+项目根在计数前会先规范化，因此用两种写法（`/tmp/x` 与 `/private/tmp/x`，或一条 `..` 路径）到达的同一个存储库仍是一个项目——“在两个项目中出现”的规则无法由单个存储库满足。
+
+人类回滚（或退役）过的主张会保持该状态：`promote` 会跳过它并报告 `already-rolled_back-in-user-scope`。若非如此，下一次 promote 运行就会把 `audit --rollback` 刚刚移除的东西原样复活。`--force` 则是有意重新提升。
+
+## 可靠性
+
+- `record`、`reflect`、`propose`、`promote --write`、`export --write`、`versions --restore` 以及 `proposal accept/reject/rollback` 都会获取按存储库划分的锁，因此并发会话既不会丢失计数器自增、超出待处理上限，也不会把同一份提案应用两次。`audit --rollback` 会报告失败的条目，并继续处理其余各项。
+- JSON 与 `SKILL.md` 的写入会先落到临时文件再重命名；崩溃之后留下的要么是旧文件、要么是新文件，而不会是截断的文件。
+- `.nebis/skills` 里用符号链接接入的技能目录会像真实目录一样被列出并导出，而这正是 `readSkill` 原本就假定的行为。
+- `versions` 只列出 12 位十六进制的哈希，因为只有这种哈希 `--restore` 才接受；过去一个混进来的 `nothex.md` 会显示成一个永远无法恢复的版本。
+- `versions` 对从更宽作用域继承来的技能也会明确说明：它指出持有该技能的作用域，以及能找到它的那个参数。
+- 从更宽作用域继承来的技能也会被明确指出：在项目里对用户作用域技能执行 `amend` 时，会提示你用 `--scope user` 重新执行；而一个会遮蔽它的 `add` 会升级为 `shadows-<scope>-skill`，而不是悄悄覆盖它。
+- 证据被限制在可校验的范围内：`session` 最多 128 个字符（记录不会存更长的值，所以更长的 id 指认不了任何一条记录），`step` 从 0 到 100000，且最多 20 条。若不设上限，这份列表就成了看起来详尽、实际没多说任何东西的手段。
+- 证据条目按 `session`+`step`+`signal` 唯一：同一次观察不能列两遍来显得更有支撑。重复项会在 `propose` 阶段被拒绝，并给出原本那条的序号。
+- `confidence` 只能是 `low`、`medium` 或 `high`。未知词过去会被排成 `undefined`，于是 `confidence: "very-high"` 绕过了 `MIN_CONFIDENCE` 升级；现在 `classify` 也把未知词当作最低档，所以手写的提案同样绕不过去。
+- `--force` 只覆盖风险和回放闸门。技能正文自提案以来发生变化、记忆主张发生变化，以及目标触及规则的改动，仍然会被拒绝 —— 哈希围栏正是让人工编辑变得安全的东西，因此一个参数不能跳过它。
+- 一个提案 id 只能存在于一个桶里。中断的桶迁移可能留下重复项，因此 `propose` 和 `proposal accept` 会拒绝已经定论的 id —— 重放一次 accept 无法把改动应用两次。
+- 计数器（`tokens.in/out`、`files_written`）取非负安全整数或零：负数或 1e308 这样的值会被丢弃，而不是累加进一个读起来毫无意义的总数。
+- 提案在写入时会记录 `ts`（schema 一直写着这个字段，却没有任何地方给它赋值），并且 `proposal show` 会打印 `created`/`applied`。两个从来只装着空值的字段被删掉了：`replay.cases`（恒为 1，暗示存在一个实际并不存在的多用例运行器）和账本里的 `scopeOfChange`（抄自一个无人赋值的 `changeScope`）。
+- 超过 128 个字符的会话 id 会被缩短，而不是被改名：`slice(0, 128)` 会把两个共享前缀的 id —— 带命名空间的 id 正是这个样子 —— 变成同一个会话，而证据是绑定在会话 id 上的。截断保留前 119 个字符，再加上整个值的 8 字符摘要。
+- `project` 由内核从 `cwd` 推导。负载或提案里若写了另一个仓库会被忽略，因此 `memory.jsonl` 无法声称某条主张来自它从未运行过的地方。
+- `hook --tool` 和 `record --tool` 只接受已知的适配器 id；写错会以退出码 2 结束，而不是归档一条既匹配不到适配器、也匹配不到 `doctor` 行的记录。
+- 超过 32 MiB 的转录文本只从尾部读取，记录会以 `unknown` 而不是 `success` 归档：干净的尾部说明不了它从未读过的头部。
+- 同一处纠正按其文本只计一次。Claude 会在 `api-request-blob` 条目里重发提示历史，所以同一句“不对，重做”会在一份转录文本里出现多次。
+- 纠正必须跟在一次智能体动作之后。会话的第一条消息是需求本身，而“别动共享 DTO，只改当前模块”这类话一度被判成用户在纠正尚未发生的工作 —— 于是在之后每次反思都要读的数据里留下一个虚假的 S2。Claude 和通用转录文本的读取器，以及两个插件的摘要器，现在都要求该消息之前存在一个助手轮次或一条工具结果；DSH 插件则要求会话已经完成过一个轮次，因为它的事件切片从轮次边界开始。若一个会话除首条消息之外用户再没说过别的，就不会产生 S2，这是保守的方向：漏掉一次纠正只损失一次观察，而捏造一次纠正会给循环喂进一条没人要求过的规则。
+- 既没有用户轮次也没有工具输出的转录文本同样记为 `unknown`。ZCode 的 `transcript_path` 里只有助手的最后一条消息，因此一个 ZCode 会话会计入 `N_TASKS`，却永远无法产生 S1/S2 —— 钩子没有可读的失败数据。
+- `gc` 会说明哪个目录读不了、哪个文件删不掉。此前一刀切的 `catch { return [] }` 让读不了的目录、不存在的目录和空目录变得一模一样：一次被权限挡住的运行会报告 `versions: 0`，看起来与一次无内容可清理的运行完全相同。
+- 意外失败会打印一行，包含原因和 `set NEBIS_DEBUG=1 to see the stack trace`；默认绝不倾倒调用栈。`NEBIS_DEBUG=1` 可以把它恢复出来。
+- 如果存储库无法写入（只读、磁盘已满），`proposal accept` 会带着原因以退出码 2 结束，并说明提案仍处于待处理状态 —— 什么都没有应用，所以修好存储库后重试是安全的。同样的失败过去会打印一段 Node 调用栈。
+- 无法解析的 `config.json` 会被跳过，以免一个笔误搞垮整个 CLI，但并不静默：每个阈值都回退到默认值，`status`/`doctor` 会指出该文件（`status.configErrors`、`doctor.defects.unparsableConfig`）。
+- 损坏的 `replay/tasks/*.json` 或 `replay/runs/*.json` 会被跳过并点名，而不会让 `replay` 失败；可读的条目仍然能列出、也仍然能运行。
+- 损坏的 `counter.json` 会在 `record` 时自愈，而对 `status`/`reflect` 依然是致命错误。计数器是派生状态 —— 队列才是实际发生之事的记录，而 `bumpCounter` 会整体重写该文件 —— 所以拿它堵住循环的前门是笔错误的取舍；`record` 从 0 重新开始，并说明这一点（`the reflection counter restarted at 0`）。`status` 和 `reflect` 仍会大声拒绝，因为在那里把损坏的计数器读作零会悄无声息地跳过一次反思。
+- 含不可读行的 `memory.jsonl` 会导致两种不同的处理：`status`/`audit`/`proposal list`/`doctor` 继续工作并报告该文件，但 `export --write` **拒绝**从它生成 `nebis-memory`。`doctor` 过去报告得太晚 —— 它会崩在正需要它诊断的那个文件上（现在是 `defects.unreadableMemory`，预算按能解析的部分计算），而 `usage memory <id>` 在无法读文件核对时会声称该 id 不存在；现在它以 `3` 拒绝并说明原因。一个静默省略某条主张而生成的技能，比完全不刷新更糟 —— 智能体会继续遵循一套有洞的规则。
+- 损坏的 `batch.json` 不会让一次入库失败：那时记录已经入队，失败只会招来一次重试，把同一条记录排两次队。它会被报告出来，按“没有打开的批次”处理，并在下次打开批次时自愈（文件会被整体重写）。
+- 损坏的 `ledger.jsonl` 会让 `gc` 停止清理版本和回放运行，因为账本是回滚目标的兜底来源 —— 账本读不了，就无法证明任何东西可以安全删除。
+- 损坏的 `usage.jsonl` 不会把 `audit`、`usage` 和 `gc` 一起废掉。可读的行会被使用，文件会被点名，而 `audit` 不再把任何东西判为陈旧 —— 日志读不了时，“未被使用”是无法证明的。`gc` 会跳过使用记录的保留清理，而不是用恰好能解析出来的行重写日志。
+- 损坏的 `counter.json` / `batch.json` 会被当作错误报告。损坏的**提案文件**则不同：过去一个损坏的文件就能让 `proposal list`、`proposal show` 和 `doctor` 彻底失效。现在它会被跳过并点名（JSON 里是 `unreadable`，文本里是一行 `WARNING`），可读的提案仍然能列出，并且在任何提案不可读时 `gc` 会拒绝清理版本或回放运行 —— 一份损坏的合并记录可能是唯一知道某次回滚需要哪个版本的东西。它绝不会被静默当作空存储库处理。
+- 钩子条目按命令形态识别，包括 `--command 'node /abs/nebis.mjs record'`；重复应用是幂等的，卸载时会移除它。
+- 接线会写入解析后的绝对命令路径（含空格时加引号），且 `resolveOnPath` 在 Windows 上遵循 `PATHEXT`。
+- `doctor` 会标记那些引用的回放运行已不存在的待处理提案（`pendingMissingReplay`）。否则唯一的症状是 accept 时的 `replay-run-missing`，而它并没有说明文件被删除了。
+- `proposal list` 和 `doctor` 都不会假装其他作用域是空的：当前作用域之外的待处理积压在两者中都会被计入，因为从项目内部看，一个卡在 `user` 里的循环和一个闲置的循环看起来一模一样。
+- `doctor` 和 `adapters --apply` 看的是同一批路径：`adapters` 安装的 opencode 插件文件（`.opencode/plugin/nebis.js`）也正是 `doctor` 检查的对象，所以不会出现一个刚写完、另一个却称其缺失的情况。在结论中，产出的记录压过文件缺失：适配器确实运行过的证据胜过关于配置的推断。
+- `doctor` 会检查插件清单文件与目录；第三方的 `nebis-adapter.json` 包会与六个内置项并列列出。它还会报告描述 token 预算、生成的记忆技能预算，以及一个已打开的反思批次等待了多久 —— 批次不会自行过期。
+- ZCode 的接线使用已验证的 `hooks.events.Stop` 形态，并保留显式写出的 `hooks.enabled:false`；卸载会移除空的外层包裹。
+- `status` 会把适配器实际报告过的 token 用量（`tokens.in` / `tokens.out`）累加起来，并说明这个总数是有界的：`tokens: 3000 in / 1500 out since 2026-12-02 — totals cover the retained queue window only; pruned records are not included`。`gc` 按 `QUEUE_RETENTION_DAYS` 清理队列，所以一次清理后总和会从 6000 掉到 3000，而没有任何说明 —— 当成累计总量来读，那就是在说谎。JSON 里带有 `from`、`windowDays` 和同样的 `note`，而且这行文字在文本视图中确实存在（该字段过去只出现在 JSON 里）。opencode 会按消息报告用量，Codex 的转录文本带有累计总量，Claude 的 `cost-state` 带有按模型的总量；其余适配器一律记录为零，而零的意思是“未报告”，不是“免费”。
+- `status` 会分别统计活跃主张（`memory`）和历史（`memoryRows`）；已回滚的行不再看起来像一条你还拥有的主张。
+- `export --write` 会校验每条新链接都能解析，并在技能于规划与写入之间消失时把它移除，因此与“记忆被清空”的竞态不会留下指向虚无的链接。
+- `export --write` 会基于**真实的**父目录计算相对链接，因此共享的工具目录（`.agents/skills -> /shared`）能得到一条可解析的链接。此前链接是相对字面路径计算的，指向了虚无，而 `planExport` 随后又把自己写的链接称作冲突，`--uninstall` 也拒绝移除它。
+- `export --write` 会清理存储库技能已消失的链接（清空记忆会移除 `nebis-memory`），并且绝不碰指向存储库之外的链接。
+- `adapters --apply` 会把 opencode 插件作为一个文件安装（`.opencode/plugin/nebis.js` 或 `~/.config/opencode/plugin/nebis.js`），并把解析后的内核路径固化进去。重复应用是幂等的，`--uninstall` 只移除带有 `nebis-plugin` 标记的文件，该路径上手写的文件则原样保留。
+- Claude Code 2.1.332 曾用一个真实的 `claude -p` 项目 `SessionEnd` 钩子跑通：钩子以真实会话 id 记录下 `tool=claude-code`，随后 `adapters --uninstall` 将其移除。伪造钩子的端到端测试仍留在冒烟测试套件中。
+- Codex 自带的 `codex app-server` 的 `hooks/list` 方法，是不消耗模型轮次就能确认接线的最省事办法：它返回解析后的事件、handler 类型、超时、来源和信任状态。它没有提供授予信任的方式 —— 那条路要走交互式的 `/hooks` 流程。
+- `@nebis/opencode` 曾在 opencode 1.19.6 上跑过。促成了代码修改的真实发现：`Plugin` 是异步的，`session.messages` 接受 `{ path: { id } }` 并返回 `{ data: [{ info, parts }] }`，而非零的 bash 退出是 `status: "completed"` 加 `metadata.exit`，不是 `"error"`。
+
+## 已知局限
+
+- **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，每一次采纳都是显式的 `proposal accept`；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high`、低风险、无升级且每个被引用的会话都被观察到过的记忆 `add` —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
+- 从未运行过的回放命令不计分。超过 8 MiB 捕获上限的命令会被以 `ENOBUFS` 杀掉，留下不完整的 stdout，而过去这会按一次测量来解析 —— 被截断的 `yes 12345` 会得 12345 分且 `sigma: 0`。运行现在带有 `runError`，运行记录里写 `command-did-not-run(...)`，并说明是哪种：`output exceeded the 8 MiB capture limit`、`timed out` 或 `could not be executed`。从未执行过的运行也不会额外被报成解析失败。
+- `ts` 离谱地落在未来的记录会被盖上内核自己的时间。反思窗口是 `ts >= since`，所以一条标着 2099 年的记录会出现在之后每个批次里，把真实记录挤出去。最多超前 60 秒仍按普通时钟漂移保留。
+- `hook` 也不再等待永远不会到来的 stdin。一个打开管道后既不写也不关的宿主过去会让 `for await` 无限挂起；现在读取在静默 1.5 秒后放弃（返回 `empty-payload`），另有 2.5 秒的总预算约束持续写入的宿主（这两个上限的解释见下文）。
+- 锁的策略看归属，而不只看时间：已死持有者的锁会立刻被打破；活着的持有者只有在 30 秒之后才会被推翻。仅按时间抢占会让两个写入者同时运行 —— 只要合法的持有者耗时超过等待窗口 —— 而等待降到 2s 之后这很容易触发。
+- `record` 最多等锁 2 秒，`hook` 最多 0.7 秒。每个持有者只做几次文件操作，所以 2 秒已很宽裕；等待钩子的宿主等不起三十秒，那会把一次并发写入变成一次卡住的轮次。
+- 锁测试的挂钟上限是一道防线，不是速度承诺：钩子只尝试一次然后跳过（完全不等待），`record` 最多等 2 秒，而测试给钩子 2 秒余量，好让“睡眠后又走回那条路径”立刻失败，同时又不至于让一台负载高的机器挂在一条关于逻辑的检查上。
+- `hook` 对不可用的作用域也是跳过而不是拒绝：在主目录里触发 `--scope project`（或 `--scope` 拼错）会返回 `{queued: false, reason}` 并以退出码 0 结束，因为 `record` 用的那种 `die()` 会阻塞主机的轮次。`record` 仍然大声拒绝。
+- `--command` 是逐字的覆盖值，所以一个裸路径会用无子命令的方式运行内核：它打印帮助、什么都不记录，而钩子看起来却是接好的。PATH 探测的错误现在会说明该传什么（`"<path> hook --tool claude-code"`），而不是只说“一个显式路径”；试运行时若拿到的覆盖值里既没有 `hook` 也没有 `record`，两种视图里都会带一条 `note`。
+- `reflect --done` 会记录该批次是否产出了任何东西（`produced`），`doctor` 会报告以零产出关闭的批次（`defects.emptyBatches`），并区分两种真正要紧的情形：**结尾处**连续一串空批次（`defects.emptyStreak`）说明循环还在运行却什么都没产出，属于 `WARNING`；空批次之后出现一个有产出的批次则记为 `note`，因为循环恢复了。`gc` 在删除批次文件之前会把结论写进账本（`batch:pruned`）—— 每个批次一次，且 `doctor` 会按 id 归并，所以持续失败的删除不会让计数翻倍，保留策略也就不至于抹掉“循环一直闲着”的证据 —— 否则安静了一个季度之后第一次 `gc` 就会报一切正常。一个关闭时没有提案的批次是整个循环的静默失败 —— 观察被读了，却什么都没出来 —— 而过去没人注意到，因为关闭的批次无论有没有产出看起来都一样。
+- `replay` 的任务数与运行数会承认自己读不了的部分（`replay tasks (1, 1 unreadable)`），被隐藏的文件会归到它所属的那一节 —— 与提案桶遵循同一条规则。
+- `proposal list` 的桶计数会承认读不了的部分：`rejected (0, 1 unreadable)`，而不是目录里明明躺着一个文件却显示 `rejected (0)`。`unreadable` 条目会带上自己的 `bucket`，所以计数是能归因的，而不只是靠底部一条笼统的警告来解释。
+- 同一个取值参数给两次会被拒绝（`--tool was given twice (agents, codex); pass it once`）。`parseArgs` 过去会静默保留最后一个值，于是传了两个工具的脚本只拿到其中一个，也没有任何提示说另一个被丢弃 —— 与 `--tool` 搭配 `--all` 的老问题一样，而那种情况本来就已经被拒绝。
+- `adapters --uninstall` 报告的来源证明与接线时相同。`planUnwiring` 丢掉了 `verified`/`documented`，于是 `formatPlan` 落到 `(unverified schema)` —— 告诉操作者，移除一个 Claude Code 钩子所依据的 schema 未经验证，而同一个适配器的接线却是已验证的。现在两条路径都带上适配器策略中的事实。
+- 即使运行时把目录链接报成普通目录，它也会被识别为重定向。`isSymbolicLink()` 对 Windows 的 junction 并不可靠，而把一个 junction 称作“外来目录”会让 `export` 拒绝自己写的链接、让 `--uninstall` 把它留下。真实路径与字面路径不同的目录按重定向处理；真正的外来目录仍然会被尊重，也仍然不会被移除。
+- 钩子命令会针对将要运行它的 shell 加引号。旧的判断是 `/\s"'"/`，于是含 `$` 或反引号的路径不会被加引号 —— `/opt/q$d/bin/nebis` 变成 `/opt/q/bin/nebis`，而反引号会被当作命令替换执行。POSIX 上现在用单引号（内嵌引号用 `'\''` 转义）；Windows 上使用 `CommandLineToArgvW` 的双引号规则。`MARK_RE` 接受两种引号风格，否则 nebis 认不出自己刚写入的条目，`adapters --apply` 对带引号的路径也永远不会是幂等的。
+- `export` 在 Windows 上使用 **junction**，在其他平台上使用相对符号链接。Windows 上的目录符号链接需要开发者模式或提权，那会让 `export` 在那边不可用；junction 两者都不需要，但需要绝对目标，两条分支的差别正在于此。链接创建被拒绝时现在会说明该怎么做，而不是把 `EPERM` 直接抛出来。
+- 原子写入现在会重试重命名，而不是先删除目标。Windows 拒绝替换另一个进程（杀毒软件、编辑器）打开着的文件，而旧的回退做法是先删目标再重命名 —— 如果第二次重命名失败，原有内容就没了。现在重命名会重试五次，在新文件落地之前保留旧文件，放弃时删除自己的临时文件。这个修复先落到 `writeTextAtomic`，把 `writeJsonAtomic`（计数器、批次、提案、回放运行）留在破坏性路径上，而 `writeJsonl` 则完全没有处理；现在一个 `renameIntoPlace` 支撑这三者，并且有一条冒烟检查注入 `EPERM` 来验证重试和拒绝两者。
+- `replay` 的判定跟着卡片走，而不是对所有东西用一条规则。`exit` 卡片按通过次数判定 —— 0/3 → 3/3 是 `improved`，3/3 → 2/3 是 `regressed` —— 因为二元结果没有可度量的方差，而旧的“sigma 0 即平局”规则让每张 exit 卡片都无法通过闸门。`number` 卡片保有一个噪声下限：其增益必须超过 `SIGMA_MULTIPLIER` 个标准误（见下文）。运行会记录 `passes`、`se`、`ci` 和 `candidateHash`，而报告的 `delta` 仍是 `candidate - baseline`。
+- `N_TASKS` 数的是会话，不是记录。会话结束钩子每个会话写一条记录，轮次钩子每轮写一条，而 opencode 的 `session.idle` 对同一个会话可能触发多次，所以“五条记录”在 Claude 上意味着五个会话，在 ZCode 上意味着五个轮次。现在窗口内去重后的会话 id 才是计量单位：对已计入的会话再来一条记录时，它照样入队（批次需要每一行），但答复 `same-session(<id>)` 且不推进计数器。一个把许多轮次都报在同一个会话 id 下的服务，凑满一个批次会更慢，而这正是正确的方向 —— 那些是一段对话，不是五个任务。
+- 记录会说明是哪一层观察到的。`nebis hook` 写 `native-hook`（内核解析了负载或转录文本），DSH 和 opencode 插件传 `plugin`（某个适配器对会话做了摘要），其余一律默认为 `agent`。若证据引用的会话对该信号的唯一观察是 `agent` 断言的，就会升级为高风险（`evidence-agent-asserted`），因此模型无法靠断言自己犯了错来满足闸门。`nebis record --source native-hook` 会被拒绝：内核唯一能背书的标签只由钩子路径写入。这是一个标签，不是身份认证 —— 传 `--source plugin` 的调用方仍然会被相信 —— 但它把自我评分路径的成本从零提高到一次故意的声称。该字段出现之前写入的记录是 `unknown`，不触发任何东西。
+- 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
+- `doctor` 检查的是 git 是否*真的*会忽略机器本地状态，而不只是规则写没写下来：后面某条反向规则（`!queue/`）、仓库级的 `.gitignore`，或在规则存在之前就被强制加入的文件，都会让计数器和只追加队列处于可提交状态 —— 两个人的存储库在每次合并时开始互相冲突，正是这样来的。判定由 `git check-ignore` 做出，路径会被点名，而位于 git 工作树之外的存储库则保持静默。
+- 回放运行会记录它发生在哪台机器上（`environment`：node、平台、架构、执行器以及 `PATH` 的一个哈希）和 `environmentHash`。这样来自不同工具链的两次运行会被看出是不同的，而不是被平均到一起。
+- 纠正会被分类，而不只是计数。`S2` 信号带有 `categories` —— 分别统计 `explicit`（“不对，重做”，“that's not what I asked”）、`instruction`（“改成…”）、`preference`（“以后都用…”）和 `negation`（“no”）—— 由读到该消息的那个适配器完成分类。若一条主张的 `S2` 证据只是弱证据，会升级 `evidence-correction-weak` 并需要人工介入，因为关键词启发式过去能证明的只是“用户说了点什么”，而一条长期偏好并不等于用户否定了智能体的工作。不做分类的适配器会让该字段缺失，这不会被视为它们的过失。`analytics` 会报告这四类。
+- `nebis analytics` 会在每个数字上标明其窗口，因为它读的文件会被清理。它报告每个工具的记录数（含失败与纠正）、关闭的批次及其中空批次的数量、被接受/拒绝/回滚的提案及接受率和强制合并数、被读过的技能与从未被读过的技能、回放判定及其中在容器里运行的数量，以及记忆的生命周期。不可读的文件会被点名，其行被排除在外而不是计为零 —— 与 `usage` 和 `audit` 遵循的规则相同。
+- 技能可以自行决定是否按需加载。技能正文 frontmatter 里的 `tier: domain`（或 `case`）意味着它**不会**被链接进工具的技能目录 —— 它的描述不出现在任何轮次的上下文里 —— 而是列在一个生成的 `nebis-index` 技能中，一行一条并给出要读取的路径。`core` 是默认值，也是旧行为，所以在正文显式开启之前一切不变。`nebis skills` 会显示层级，`export` 会规划它，而 `--uninstall` 仍会移除层级变更之前遗留的链接。这就是审计要求的 L1/L2/L3 划分，用技能本来就有的格式表达，而不是另造一份清单。
+- 记忆主张有生命周期，只有仍然有效的那部分才会到达智能体。两个可选日期 —— `validFrom`、`validUntil`（某一天，以及它适用的最后一天）—— 加上 `tags` 会随行一起存储；`status` 会报告有多少条处于 `active`、`scheduled`、`expired`、`retired` 等等，`nebis-memory` 只渲染活跃的那些，`doctor` 会把过期的主张点名为该退役或修正的东西。在此之前，一条与某次迁移绑定的规则会永远有效，因为主张唯一拥有的状态就是 `status`。`audit` 会立即把过期主张判为陈旧，而 `audit --rollback` 会将其退役。
+- 晋升会把生命周期一并带上去。在两个仓库里都出现过的记忆主张，只有仍然活跃时才会晋升，并取各来源中**最晚**的 `validFrom` 和**最早**的 `validUntil` —— 一条在两个项目里都出现过的过期规则仍然是过期的，而有期限的规则不该一下子在所有地方变成永久。
+- 置信度是算出来的，不是声称的。提案的 `confidence` 决定走哪条复核路径（`MIN_CONFIDENCE`）；`audit` 显示的数字由主张引用的东西推导：观察（最多算四条）、其中是否有机械信号（`S1`）而非人的纠正，以及该主张是否在两个及以上仓库里被独立看到过。这里没有“模型觉得很确定”这一项 —— 而这一项正是本项目要消灭的。
+- 回放命令运行在白名单环境里，而不是 `process.env`。任务卡可能是任何人写的（候选命令还可能由智能体拼出来），继承环境就等于把操作者导出的每一个 token、密钥和密码都交给它。默认集合是 shell、locale 以及常见的工具链变量（`JAVA_HOME`、`M2_HOME`、`GOROOT`、`CARGO_HOME`、…）；看起来像凭据的名字即使本来会被允许，也会被丢弃。卡片可以有意放宽：`env_allow: ["NAME"]` 从调用方复制一个变量，`env: {"NAME": "value"}` 设置一个变量。运行只记录传入的变量名，从不记录值，所以记录可以提交。
+- 回放卡片可以在容器里运行，而不是在宿主机上。`executor: {type: "docker", image: "…"}`（或在配置里用 `REPLAY_EXECUTOR`/`REPLAY_IMAGE` 作用于所有卡片）会让两个变体都通过 `docker run` 运行：把项目挂载到相同的绝对路径，默认禁用网络，以调用方的 uid 运行，容器的 `HOME`/`TMPDIR` 指向 `/tmp` —— 宿主机的主目录不会被挂载，所以一个写不了缓存的构建会因与本次改动无关的原因而失败。环境仍按白名单传递，且只按*名称*（`-e NAME`），因此进程表里不会出现任何值。从未启动的容器记为 `docker-failed(125)`，并带上 docker 自己的最后一行 stderr，而不是一次零测量。`REPLAY_REQUIRE_ISOLATION: true` 会让存储库在 propose 和 accept 时拒绝宿主机测量的运行（`replay-not-isolated`）。
+  用一个放在 `PATH` 上的替身 `docker` 验证过，它记录自己的 argv 然后运行命令：argv 契约、环境传递、退出码映射和 cwd 都在一台没有镜像可跑的机器上做了断言。**这里没有真正执行过容器** —— 这台机器没有本地镜像，也连不上镜像仓库 —— 所以容器路径只能算写好了并做过单元测试，而不是对着守护进程验证过。
+- `number` 卡片的增益按差值标准误衡量，而不是合并的 σ。`se = sqrt(σ_b²/n_b + σ_c²/n_c)` 把每个方差除以各自的样本量，所以同分布下十次运行和三次运行不会共用一个阈值 —— 而旧的 `2σ` 规则正是那样。运行还会记录区间 `delta ± 2 SE`，两个变体现在**交错**运行（基线、候选、基线……），这样一台在两段之间变得更忙的机器会把漂移摊到两边而不是只落在一边。少于五次运行还会记录 `few-samples(n/5)`：三次运行只用两个自由度估计方差 —— 够做判断，但不够让人放心到忘记。`se` 出现之前写下的运行仍然通过旧的合并 σ 检查，所以旧证据不会被悄然重判。
+- 回放运行会固定产生它的那张卡片。`taskHash` 是规范化卡片的哈希，记在运行里；`propose` 会把它与磁盘上现在的卡片比对，改动过的卡片会升级（`replay-task-changed`）并在 accept 时被拒绝。编辑卡片是正当操作 —— 它只是意味着旧数字属于已经不存在的命令。被删除的卡片不算改动：运行就是它留存下来的记录。
+- 回放运行是关于某份正文的证据，而不是关于“某个候选”。`candidate.artifact` 指明候选命令所测试的正文存放在哪个文件；内核会在运行任何东西之前对它做哈希并记录 `candidateHash`。`propose` 计算 `sha256(patch.after)`，闸门会拒绝不匹配的运行（`replay-candidate-mismatch`）以及没有指定任何正文的运行（`replay-candidate-unbound`），两者都可以用 `--force` 覆盖，且都会被记录下来。没有它任务卡仍然可用 —— 只是运行无法承载技能提案。
+- `replay run` 使用平台上真实存在的 shell：POSIX 上是 `/bin/sh`，Windows 上是 `cmd.exe /d /s /c`。路径过去是写死的，所以回放在 Windows 上根本启动不了命令。为 POSIX shell 写的任务正文（管道、`head -c`）在那边仍需改写。
+- 用户作用域记忆主张上的来源标签使用 `path.basename`，而不是按 `/` 切分，因此位于 `C:\repos\app` 的仓库会被打上 `[app]`，而不是整条路径。
+- 冒烟检查失败时，运行会把失败项连同其名称和第一个 harness 栈帧重述一遍，并写出 `smoke-failures.json`（已被 git 忽略）。靠一行摘要去追一个间歇性失败只能靠猜：这里就发生过一次，而唯一的记录是 `202 passed, 1 failed`，失败测试的名字早已滚出屏幕。
+- 有一条冒烟测试断言两轮 bug 背后共同的不变式：对十条命令而言，文本视图打印的每一条 `WARNING`/`note`/`skipped`/`!` 消息，其关键字词都必须出现在 `--json` 输出的某处。它在引入时就又找出了三个案例 —— `doctor` 拼出 `project/binary not valid UTF-8` 而 JSON 里只有 `{problem: "not-utf8"}`，`usage` 说“计数可能不完整”却没有对应字段，以及 `promote` 只在文本里加上 `(use --force to promote again)`。现在这三处都在负载里带上那句话，并由它拼出文本。验证办法是从导出投影里删掉 `note` —— 守卫会以 `"shadowed by the project copy…" is in the text but not in --json` 失败，这样第三个同类问题会被抓住而不是打补丁。
+- 钩子对 stdin 的读取有两个上限，而第二个此前缺失。`idleMs` 约束静默；每到一个字节它就重置，于是一个细水长流的宿主 —— 或者一个因为卡死而一点点吐字节的宿主 —— 能把钩子**无限期**挂住：实测每 900 ms 一个字节时撑到了 55 秒，而同样的形态上一轮刚从锁路径里移除。现在读取还有一个总预算（`maxMs`，2.5 秒 —— 低于 Codex 对 `SessionEnd` 的 3 秒上限，那个时限还要覆盖进程启动和存储库写入），每个分块都会检查，所以持续写入的宿主无法一直占着轮次。两个上限都是靠把它们去掉来验证的：没有总预算时，一个细流主机把钩子挂了 62 秒；两个都没有时，一个静默主机把它挂了 52 秒。诚实地说：这些是定时器，被节流的进程可能睡过头 —— 预算消除的是*逻辑上*的无界性，而正常情况不付出任何代价，因为主机会立刻关闭 stdin。
+- 锁超时是一个**截止时间**，不是定时器。重试退避用的是 `Atomics.wait`，而在被节流的进程上（macOS App Nap、负载很高的机器）实测一次 10 ms 的等待在 **47 秒**后才返回 —— 循环只在睡完之后才检查预算，于是一次睡过头就把 700 ms 的预算超了 4700 倍。现在等待之前会先查预算，等待时长也被剩余预算封顶；睡过头的等待会报告 `gave up after 47000ms (budget 700ms — the wait overslept…)`，而不是声称自己等了 700 ms。**钩子路径完全不等待**（`timeoutMs: 0`，尝试一次然后跳过）：钩子运行在宿主机的轮次之内，所以等待定时器可能卡住那个本该对它无感的轮次。被丢弃的轮次会被记录（`hook:dropped`）并由 `doctor` 报告，这就让这笔取舍可见了。
+- 一次拒绝就是一行 `nebis:`，不管它回显的是什么值。91 处 `die` 调用点会插入负载值、参数或文件名，其中一处里的换行会造出第二条看起来彼此独立的错误（`nebis: … stored as "no` / `nebis: forged error line"`）。在发出该前缀的两个写入器里做了折叠（`die`；唯一一个有意多行的拒绝是帮助输出，由 `dieBlock` 负责）；`reportCrash` 和调试用的 `hook skipped` 行也各自折叠。有一条检查断言没有其他模块写 `nebis: ` 前缀，因此新增的拒绝路径无法仅凭存在就绕过这条规则。
+- **文件名**同样无法伪造一行，这是同一类问题从另一个方向来。`.nebis/` 下的路径会经由 `WARNING — …` 块和计划行进入文本：一个名为 `p-…\nWARNING — merged changes whose result no longer exists:\n  fake.json` 的不可读提案，会给 `doctor` 和 `proposal list` 添上一个标题；一个外来版本文件会给 `versions` 添上一个；一条悬空链接会给 `export` 添上一行计划。现在每个文本视图（`doctor`、`proposal list`、`versions`、`gc` 的注释、`export` 与 `adapters` 的计划行）在渲染时都会折叠路径和错误消息，而 JSON 保留真实路径 —— 脚本必须能够打开错误所指的那个文件。
+- `export` 的失效链接清扫比较的是真实路径。它过去比较字面路径，而在 macOS 上 `/tmp/x` 与 `/private/tmp/x` 是同一个目录，于是用另一种写法写下的链接不被认作自己的，清扫恰好跳过了它存在意义所在的那类链接。
+- 自由文本无法在列表中伪造一行。`proposal list` 是人工闸门的索引，`reflect` 的批次列表则是做反思的智能体要读的东西，两者都会内联智能体写的文本 —— 主张、信号名、工具字段、证据会话 id。其中任何一处出现换行，都会造出第二条读起来像内核输出的条目：
+
+      pending (1)
+        p-…            low   memory/add  memory.jsonl  innocent claim
+      merged (1)                                        <- injected by a claim
+        p-20270101-999 low   memory/add  pwned.jsonl   fake
+
+  来自负载的字段（信号名、refs、tool）在 `normalize` 时折叠；作者写的文本（主张、证据会话）以及由它构造的升级标签，在渲染时由一个 `oneLine()` 辅助函数折叠，它放在一个零依赖的叶子模块（`text.mjs`）里，因为 `risk.mjs` 和 `validate.mjs` 是刻意不导入任何东西的。JSON 视图保留原始文本 —— 这个修复关乎面向行的渲染器可以声称什么，而不是改写已经存下的内容。
+- 跨进程的不变式由一条检查固定住：十二个并发 `usage` 追加留下十二行可解析的记录，六个并发 `reflect` 运行共用一个批次并把尝试次数记成 1–6，十个并发 `propose` 调用在上限为三时恰好落盘三个、其余以 `limit reached` 拒绝，而对不同提案的并发 accept 每次都会留下一条 id 各不相同的已合并行。值得说明这条检查证明了什么、没证明什么：手动去掉锁它仍然通过，因为单次简短的 `appendFileSync` 在进程之间是原子的。它固定的是锁之所以存在的结果，并且能抓住现实中会发生的回归 —— 一条路径从“追加一行”改成“读取、添加、写回”，后者两个进程就可能丢行。
+- 在链接竞态中落败的导出不是错误。`planExport`/`applyExport` 在存储库锁之外运行 —— 它们写进工具的目录，那不在存储库锁的覆盖范围内 —— 所以两个导出可能都看到链接不存在，然后都去创建它。落败者过去会报 `target appeared during export`，为一个正是它想要的链接报错；当出现的条目指向同一个来源时，现在记为 `unchanged`（`another export created this link first`），只有指向不同的条目才算冲突。重新导出改动过的正文会让链接留在原处（同一个 inode），所以智能体从不会看到技能消失。
+- `.bak` 备份是唯一的，`--uninstall` 会把自己做的那份也带走。名字过去是 `<file>.nebis-<ms>.bak`，所以同一毫秒内的两次重写（或者两个拿到同一个 `now` 的 `applyPlan` 调用）会要求同一个路径，第二个会静默替换掉第一个 —— 一张能被覆盖的安全网不算安全网；现在名字带有随机后缀，文件以 `wx` 创建，存不下备份的写入会被拒绝而不是照常执行。`--uninstall` 会移除存放 nebis 时期快照的备份，并保留那份“第一次写入之前”的文件。它*不*做的事是：当配置里根本没有 `hooks` 键时，把该文件逐字节还原 —— 空的 `hooks: {}` 会留下，因为要还原出精确的原始内容就得恢复最旧的备份，那同时也会丢掉用户在接线之后所做的任何改动；而用户本来就有 `hooks` 对象则原样回来。
+- `adapters --apply --command <cmd>` 现在会**重指向**本内核已经接好的条目。四个 JSON 策略都在“我们的条目已经在这里了”上短路，于是带不同命令的第二次运行报 `unchanged` 并把新命令丢掉 —— 而 Codex 的提醒却让你在 `--command` 变更*之后*重新授予信任，而那次变更你根本执行不了。只有显式覆盖才会重指向：没有覆盖时，人工手改过的命令永远不会被重写，条目的同级字段（`timeout`、`enabled`、手工加上的键）也会保留。
+- `adapters --apply --command <cmd>` 在它指定的程序不存在时会给出警告。默认命令是经过校验的 —— 解析不出来时，接线会拒绝 —— 但覆盖值按原样接受，从来没人检查，所以 `` --command "/nope/nebis hook …" `` 会被一声不吭地写下去，而把带空格的路径不加引号传进去这个常见错误同样如此：shell 每个轮次都去跑 `/nope` 然后停下，悄无声息。这条注释会点名该程序并重申引号规则。两个问题同时存在时两者都会被报告（`note` 只是一个字段，第二个过去会覆盖第一个），而裸程序（`npx`、`env`、shell 内建命令）是刻意不标记的，因为不在磁盘上也可以有效。
+- `gc` 会点名那些它永远不会清理的 `reports/` 条目。它的保留窗口只覆盖该目录直接包含的文件，而 `counts.reports` 只统计文件，使得放在子目录里的报告集合看起来受管理，实际却没有任何东西会碰它。这些目录会被列出（`unmanagedReports`），并说明窗口的作用范围；当没有这类目录时，该注释消失。
+- `status` 与定时执行的 `nebis reflect` 对“该不该反思”给出答案。它们有意按不同规则作答 —— `record` 在计数器达到 `N_TASKS` 时打开批次，而每日的 `nebis reflect` 只要窗口里有一条可学习的记录就打开一个批次，所以平静的一天也仍然反思 —— 但 `status` 过去只报第一种，对于一个下次运行定时命令就会打开批次的存储库却说 `reflection: none due`。现在它会说 `none due yet — 1 learnable record(s) in the window, so the next scheduled \`nebis reflect\` will open a batch`（JSON 里是 `reflectWouldOpen`、`learnableInWindow`），而窗口内没有可学习内容的仍保持朴素的 `none due`。
+- `promote` 会说明某条主张为何没被晋升。只有一个项目持有的主张过去被静默丢弃，于是一个存有主张的存储库会打印 `nothing to promote.` —— 和空存储库一模一样的字眼。现在它是一次点名的跳过（`seen-in-1-project(s), needs 2`），与已有的 `already-rolled_back-in-user-scope` 并列，而晋升流程（两个项目 → 用户存储库 → 打上来源标签的 `nebis-memory`）本身也是一条检查。
+- 从未运行过的回放命令会按那个来诊断。命令不存在的任务卡经由 shell 以 `127` 退出 —— shell 本身启动了，所以这不是 spawn 错误 —— 而运行过去报的是 ``score-unparsed: the last non-empty stdout line was not a number``，把读者引向自己的解析逻辑，而真正缺的是那个可执行文件。`replay run` 现在会说 `the shell could not find the command (exit 127)`，`passesGate` 会拒绝任何带有 `command-did-not-run` 警告的运行（`replay-command-did-not-run`）：在零值上算出的判定不算测量，而对一次半途而废的运行加 `--force` 过去会记下 `replay-tie`，对缺失的样本只字不提。
+- 现在有三条端到端流程是检查，而不是手工仪式：文档记载的首次使用（init → wire → record → reflect → replay → propose → accept → export → usage → audit → gc，且 `PATH` 上有一个真实的 `nebis`，所以写下的钩子命令必须能解析），一次完全没有项目存储库的用户作用域运行，以及一个二次使用的存储库，其中一次修正、一次回滚和再一次修正之后必须保持一致。首次使用的检查断言接线不需要 `--command` 垫片、之后没有任何东西被标记，以及十步确实都跑了；把回放 id 从它的提案里删掉，它就会以 `a run-backed add classified high` 失败。
+- `doctor` 会报告已经无法应用的待处理提案（`defects.blockedPending`）：它的技能 `add` 目标现在已存在，所以 `accept` 会按 add-over-existing 拒绝它。两个智能体基于重叠证据做反思时经常产生这种提案 —— 第一个被接受，第二个被搁浅 —— 而复核者只能靠实际尝试才发现。把整条首次使用流程在一个全新的 `HOME` 里端到端跑一遍，正是让它浮出水面的原因：init → wire → record → reflect → replay → propose → accept → export → usage → audit → gc 全部通过，而那一对重复目标成了唯一一件处于不可用状态的事。
+- `npx` 安装路径过去走不完。钩子会自己运行 `nebis hook …`，在启动它的那个 shell 之外，而 `npx` 只把它启动的那个进程用到的二进制放进 PATH —— 于是 `npx nebis adapters --apply --write` 以 `` `nebis` is not on PATH `` 拒绝，什么都没写。安装一节现在说明了这一点，并给出两条出路（`npm i -g @nebis/cli`，或 `--command "npx -y @nebis/cli hook --tool …"`），也说明了这个拒绝为何是刻意为之：启动不了的钩子比没有钩子更糟，因为下游的每个面都会因此报告一个闲置的仓库。
+- `packages/cli/README.md` 落后了：它的命令表里没有 `versions --show`，也完全没有描述 `--force`。现在两者都在，并且按代码实际执行的方式写明了 `--force` 的边界 —— 不跳过哈希围栏、不跳过 `rule-tampering`（按目标路径匹配，所以一个*记录* `config.json` 的技能并不算在编辑它）、不跳过结构性拒绝 —— 每一条都有检查。
+- `SKILL.md` 曾说“只有带内核写出的、通过 2σ 的回放运行的低风险项，才能在不用 `--force` 的情况下被接受”，这对记忆 `add` 来说是错的：记忆是可增、可逆的，所以低风险的记忆 add 根本不需要回放运行。这一段现在按改动类型分开表述，而两种说法都是检查：记忆 add 判为低风险并在不用 `--force` 时被接受；没有运行记录的技能改动则被拦下。另有一道守卫从解析器推导出命令与参数列表，若 `SKILL.md` 或 `README.md` 提到一个不存在的名字就会失败。
+- `references/risk-rules.md` 里写了内核实际发出的标签，也写了一条它从未有过的规则。`evidence-not-observed(…)` 和 `evidence-signal-unobserved(…)` —— 两者都会打印在 `proposal list` 的方括号里 —— 却没有文档，而“目标技能在最近三个会话中被使用过（触及热技能）”描述的是一次 `classify` 并不执行的升级：分类时不读任何近期使用记录。闸门的拒绝标签（`below-noise-floor`、`run-weakened`、…）也一并列了名。现在有一条检查从 `risk.mjs` 中提取每个标签并要求文档中存在，同时拒绝那两句错误表述 —— 该检查的第一版漏掉了模板字面量形式，在一个名字被删掉时仍然通过。
+- `scope` 有两层含义，现在两层都说清楚了。在提案上它是改动的**类别**（`skill`/`memory`/`preset`）；在 `status`、`skills`、`export`、`gc` 和 `audit` 里它是**存储库**（`project`/`user`）。用 `scope === 'user'` 过滤提案的脚本匹配不到任何东西，而这个内核自己的代码也曾有这个 bug。`propose`、`proposal list` 和 `proposal show` 现在还会报告 `storeScope`，各行的旧含义保持不变，schema 也记录了这层区别。
+- 三个窗口有两个名字。`windowDays` 在 `usage` 里指**使用日志保留**，在 `audit` 里指**审计窗口**（`AUTO_MERGE_ROLLBACK_DAYS`），于是一个同时读两者的脚本在一个键下拿到两个不同的量；`status` 的 `tokens.windowDays` 是第三个，指队列保留。现在两者都是 `retentionDays`（`usage.retentionDays`、`status.scopes[].tokens.retentionDays`），`audit` 为自己的窗口保留 `windowDays` 并另加 `usageRetentionDays`，而 status 的注释会写出具体规模（`totals cover the last 90d of the queue`）而不只是概念。
+- `doctor` 的“不在 PATH 上”建议也进了 `--json`（`kernel.pathAdvice`、`defects.kernelNotOnPath[].advice`）。它过去只在文本里，而比较两种视图的那条检查看不见它：测试套件继承了调用方的 PATH，于是 `npm test` —— 它会前置 `node_modules/.bin`，也就是工作区 `nebis` bin 所在处 —— 有内核在 PATH 上，从不渲染那条警告；而直接跑 `node test/smoke.mjs` 会渲染它并失败。该检查现在固定 PATH（`/usr/bin:/bin`），于是 CI 会走到这条分支而不是跳过它，测试套件的结果也不再取决于它是怎么启动的。
+- `doctor` 以一句结论开头 —— `problems: 5 — unusable skill 2, unparsable config 1, unreadable proposal 1, kernel not on PATH 1`，或 `problems: none`。一个已知适配器如果它的包没装在这台机器上，那是**可用性，不是故障**，所以它单独占一行（`adapters: 4/6 available (deepseek-harness, opencode not installed)`）且不计入总数：把它算进去会让每次全新安装都读出 `problems: 2`，一个恒定的偏移，教读者去忽略那个正是为了被注意而存在的数字。一个组内条目自带 `count` 的按求和而不是按条数计：`pendingInOtherScopes` 每个作用域一条，所以用户存储库里等着三个提案读作 3，而不是读作“1”。这些警告排在两张表和一页适配器注释的下面，所以回答“有没有哪里不对？”需要滚动。同样的计数在 `--json` 里作为 `problems` 存在，且由同一个对象构造，所以两种视图不会漂移。
+- `export` 会提示它链接的那份副本何时不会被加载（`! shadowed by the project copy while inside this repository`），或何时会胜出（`! shadows the user-scope copy of the same name`）—— 链接一个没人读的技能，是同一个陷阱从写入侧的呈现。
+- `nebis skills` 会说明同名被遮蔽时运行的是哪一份：`project demo (shadows user)` / `user demo (shadowed by project — this copy is not loaded)`。同一个名字可以存在于多个作用域，而只有最具体的那份会被加载，所以一份朴素的列表会诱使你去编辑一个永远不会运行的文件。`--json` 以 `notes` 携带同样的事实。
+- `proposal list` 会显示一个待处理提案为何高风险（`[evidence-not-observed(ghost)]`），而不只是 `high`。常规原因（`replay-missing`）和严重原因在列表里看起来一样，复核者只好逐份打开文件才能区分。
+- 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
+- 没有会话 id 的负载会得到一个唯一的 id（`anon-<base36>-<random>`），而不是共用的 `unknown`。证据按 `session`+`step`+`signal` 去重，所以两个都被记成 `unknown` 的无关轮次会塌缩成一次观察 —— 两个轮次会被算成提案的一条证据。
+- `DAILY_BATCH` / `WEEKLY_REPLAY` 会被校验：`schedule` 会把它们逐字打印到 crontab 或 launchd plist 里，在那里 `25:99` 是一条坏条目，而不是可以消化掉的笔误。不可用的值会回退到 `22:00` / `SUN 21:00`，并由 `status` 和 `doctor` 报告。
+- `VERSION_RETENTION` 现在真的能清理了。每次技能写入都会追加一行账本，带上此前正文的哈希，而把**每一行**账本的 `before` 都固定住，就等于固定了所有写过的版本 —— 于是在任何用过的存储库里，保留策略永远删不掉一个文件，和当初把 `after` 固定住让它变成废旋钮一模一样。现在只有当还有东西可能回滚到某个 `before` 时才固定它：某个 `proposal:<id>` 写入且其提案仍处于已合并或待处理，或一次 `restore:` 写入。技能写入的账本行还带有 `event: "skill:write"`；它们曾是读者唯一无法识别的事件。
+- `memory.jsonl` 按设计只追加，`gc` 从不清理它：`rollbackMemoryProposal` 会从同一个文件里恢复 `superseded` 和 `retired` 行，所以删除历史会让回滚悄无声息地无法撤销一次修正。因此 `status` 展示的是增长 —— `memory=1 +2 history` —— 而不是一个让只追加日志看起来像定长集合的活跃条数。
+- 当传入的项目存储库里有不可读行时，`promote` 会（以 `3`）拒绝，并点名该文件。“两个项目里都见过”是一个结论；仅凭恰好能解析的那个文件下这个结论，等于凭空造出第二次观察。
+- `usage` 会说明它的计数覆盖哪个窗口：`counts cover the last 180d; older records are pruned by gc`，而空日志读作 `no usage recorded in the retained window (30d)`，而不是“没有使用记录”。`gc` 会清理这份日志，所以在那个专门负责报告使用记录的命令里说一句干巴巴的“没有记录”，与审计行犯的是同一个把被清理的证据当作没有证据的错误。
+- `doctor` 不会依据被清理的证据就说某个适配器“从未触发”。`recorded` 数的是队列记录，而 `gc` 按 `QUEUE_RETENTION_DAYS` 清理队列，所以一个几个月前触发过的适配器看起来与一个从未触发过的完全相同 —— 而 `problems` 总数还把它算进去了。现在该行带一条注释（`no records in the retained queue window (30d); it may have fired before the window`），警告读作“已配置，但队列中没有它触发过的记录”，摘要分组则是 `adapter with no records in the window`。
+- 失败的 rollback 会说明原因。我自己早先的改动把任何出现在 `merged/` 里的提案都当成“已定论”，于是一次找不到所存版本的回滚会报 `already merged; nothing to roll back` 并以 `4` 退出 —— 调用方被告知无事可做，而真正的原因是版本缺失。`merged` 是回滚*之前*的正常状态，所以它不再被算作已定论。
+- `audit` 不会把被清理的证据误当成没有证据。`gc` 按 `USAGE_RETENTION_DAYS` 丢弃使用记录，而 `appliedAt` 早于该时间范围的行再也无法证明自己被读过 —— 它于是被报成 `used=false` 和 `STALE`，而 `--rollback` 会退役一条确实有人读过的规则。这类行现在标记为 `usageTruncated`，永远不会被判为陈旧，这与不可读的使用日志已经得到的克制相同，只是按行施加。
+- `audit` 覆盖没有已合并提案对应的记忆主张 —— 被晋升的主张和直接写进存储库的条目。它们会记录 `usage memory <id>`，却没有任何东西去读，于是一条已经到达机器上每个智能体的规则反而豁免于那个专门清理未读规则的审计。`--rollback` 会退役这样一条主张（`retireMemory`，保留其哈希围栏），而不是去回滚一个并不存在的提案；文本视图会在 id 旁边显示主张本身，因为对复核者来说光有 id 说明不了什么。
+- 由一个谓词决定什么算技能目录（`skillDirNames`，包含跟随符号链接的规则）；`listSkills` 和 `orphanSkillDirs` 过去是可能各走各的两份拷贝。同样，`gc` 的两条固定规则经由一个 `liveProposals(scope)` 读取活跃提案，而不是各自遍历 merged 加 pending。
+- 损坏的队列文件不再让循环停摆。`readQueueSince` 过去遇到任何格式错误的已终止行就抛错，而 `record`/`reflect` 会读整个队列 —— 于是旧日子里的一行坏数据就让 `record` 在前门失败，`status`/`doctor` 也随之失败。现在该文件被跳过并点名（`record` 报告 `… its rows are not counted here`），与 `usage.jsonl` 和 `batch.json` 早已得到的处理相同。
+- `nebis --help` 会列出调度器接受的每一条命令，以及 `parseArgs` 接受的每一个选项（`--force`、`--reason`、`--rollback` 和 `--file` 过去全都不在，而各种消息还一直让人用 `--force`）。`propose` —— 提交每一份提案的命令，也就是循环的中段 —— 竟然缺在人们唯一会去找它的地方。现在有测试解析调度器的各个分支，并要求每一个都出现在帮助输出里。
+- id 带有随机后缀，而不只是一个时间戳。`appendMemory` 过去铸造 `m-<base36 time>`，而 `promote --write` 会在一个锁内循环追加多条主张 —— 八条被晋升的主张全都拿到了同一个 id。每条命令都会把 id 解析成一条主张然后对整个集合采取动作，所以一次修正就会把八条全部取代。`amendMemory` 曾有自己的一份生成器拷贝，让修正过的主张继续碰撞，现在一个共用的 `newMemoryId()` 消除了这个问题。批次 id 和运行 id 也是同样只有时间的形状：被复用的批次 id 会在 `doctor` 对已清理判定的去重中合并两个批次，而运行 id 之后还要由 `replay show` 解析。
+- `doctor` 会把不在 PATH 上的内核（`defects.kernelNotOnPath`）计入它的结论。`nebis` 不在 PATH 上意味着每个接好的钩子都会静默失败 —— 循环什么都记录不下来，永远如此 —— 然而结论过去只统计缺失的插件，于是一个什么都干不成的配置读出来是 `problems: 2`，说的却是些根本没安装的工具。页眉早就说了这一点，而人们真正会读的那行结论却没有。
+- 冒烟测试套件会为每个子进程隔离 `HOME`。`run` 会继承 `process.env`，所以一条执行**用户作用域写入**却没有传自己 `env` 的检查，会写到开发者真实的 `~/.claude/settings.json` —— 本项目期间就发生过，还得从该工具自己的 `.bak` 恢复。现在默认值指向沙箱内部，并有检查断言它留在那里，且一次不带 `env` 的钩子写入会落在其中。
+- `adapters --uninstall` 会说明它移除了多少条目（`- 2 nebis entries removed`，JSON 里是 `removed`）。拆卸会重写配置而不是添加命令，所以计划行没有命令可打印，就显示了 `+ undefined` —— 操作者对该改动的唯一描述就是“undefined”这个词。手工编辑过、但仍然运行 `nebis hook` 的条目算作我们自己的，会被移除；命令已不再匹配的条目则报告为 `no nebis hook entry found … (if the command was edited by hand, remove that entry yourself)`。
+- `export --uninstall` 会移除存储库技能已消失的链接。悬空链接的清扫过去只在导出时运行，于是 uninstall —— 那个职责就是“移除 nebis 放在那里的东西”的命令 —— 报 `nothing to change` 并留下一条指向虚无的链接。只有解析结果落在本存储库内的链接会被处理，所以用户在智能体技能目录里自己的符号链接得以保留。
+- `nebis-memory` 会说明它略去了什么。超过 `MAX_CLAIM_CHARS` 的主张过去会在词中间被切断，没有任何标记 —— 而尾部可能正是规则真正管用的那一半（`ALWAYS run the build with … before committing`），于是智能体会把一条被截断的规则读成完整的；现在它以 `…` 结尾，前言会解释这个标记。同样，渲染器只保留最新的 `MAX_MEMORY_ENTRIES` 条，所以一个列出 120 条中 100 条的文件过去说 `100 merged entries` —— 现在描述读作 `100 of 120 merged entries`，正文则说明还有多少更早的条目在存储库里但不在文件中。
+- `nebis-memory` 的标签过去分不清两个同名的仓库：来源按 `path.basename` 去重，于是从 `/work/a/app` 和 `/home/b/app` 晋升来的主张会渲染成 `[cross-project: app]` —— 单数，而这条主张在两个仓库里都见过，恰好与标签存在的意义相反。现在来源按路径去重，重名则显示为路径的最后两段（`[cross-project: a/app, b/app]`）。同一个根被列两次算一个来源，不是两个。
+- `audit` 对**记忆**合并也施加同样的三种状态。一条被后来的修正取代的主张过去会被报成 `STALE`，而 `--rollback` 会报错 `no merged memory entry carries this proposal id` —— 回滚的恰恰是取代它的那个改动，而那次修正正是 T+7 审计所要求的。对于被取代/已退役的主张，`liveState` 是 `replaced`；行不存在时是 `missing`；两种情况 `used` 都是 `null`、`stale` 都是 false。
+- `doctor` 会报告结果已不存在的已合并改动（`defects.vanishedMerges`）—— 正文消失的技能，或行消失的记忆主张；记忆主张没有版本历史，所以无法像技能正文那样恢复：存储库里记录着一项对某个并不存在的技能的有效改动。给出的建议围绕真正可恢复的东西来写 —— 合并后的正文从未被保留（`writeSkill` 版本化的是它*替换*掉的正文），所以 `versions --restore` 找回的是合并前的正文。当那份正文还在时，`proposal rollback` 会带着确切的命令拒绝；当它是一次前面什么都没有的 `add` 时，则说 `its pre-merge body is not stored`。
+- `audit` 会报告正文后来被替换的已合并技能改动为 `superseded`（文本：`SUPERSEDED(the merged body was replaced; use=unknown)`），（`liveState`：`replaced` 或 `missing`），`used: null` 而不是布尔值。读过替换后的正文说明不了这次合并的任何事，所以“used: true”是关于另一份制品的无根据断言 —— 而 `stale` 会退役一个已经没什么可回滚的改动。`audit --rollback` 会跳过这些行；显式的 `proposal rollback` 早已以 `skill changed since merge` 拒绝。
+- 回放运行会记录**它测量的是哪份正文**（`targetHash`）。没有它，一次运行只能证明某个*目标*变好了，而证明不了某份*正文*变好了：针对一个版本做的运行可能承载一份把技能改写成别的东西的提案，而 2σ 闸门却通过了在另一份制品上的测量。现在不匹配会升级 `replay-stale`，太旧而无法带上哈希的运行会升级 `replay-unverified`，两者都需要 `--force` —— 而它会记录这次覆盖。`null` 是一个真实的值：为一个尚不存在的技能做 `add`，确实没有测量任何正文。
+- `2` 与 `3` 之间的界线在于*坏值来自哪里*：畸形的命令行值是一次坏的调用（`2`），文件里的畸形值则由某条规则拒绝（`3`）。`versions --restore zzzz` 过去给 `3`，而同一个哈希走 `--show zzzz` 却给 `2`；`usage skill ../../x` 会走到崩溃路径（`1`），而 `usage memory ../../x` 给 `2`。现在格式在参数侧就校验，因此 `3` 那一档只会看到不可用的内容。`promote --projects /nope/a,/nope/b` 过去也把两个不存在的路径算进“至少两个根”，跳过两者并以退出码 0 规划一次空的晋升；现在点名一个没有 `.nebis` 的根会按名字被拒绝。
+- 伪造的 `--scope` 在每条命令里都是退出码 `2`，包括那四条从不解析作用域的命令（`doctor`、`skills`、`adapters`、`schedule` —— 它们过去会像类型正确一样照常运行）。在解析之后统一校验一次；`hook` 仍是例外，原因与它从不以非零码退出相同。`adapters --tool <unknown>` 也是退出码 `2`：列出时过去忽略该参数、打印全部六行，而 `adapters --apply --tool <unknown>` 对同一个值却拒绝。
+- `proposal show/accept/reject/rollback` 会指出持有该 id 的作用域（`no proposal p-… in project scope; it is pending in user — re-run with --scope user`）。一次查找服务这四个命令，所以提示不会在它们之间走样，而一个到处都不存在的 id 仍然只得到朴素的消息。
+- `usage` 会指出它找不到的条目所在的作用域（`no skill uonly in project scope; it is in user — re-run with --scope user`），与 `versions` 早已做到的一致。一句干巴巴的“没有这个技能”会让读者去找一个缺失的条目，而不是一个缺失的参数。
+- 每个提案桶都会记录它何时被决定：`appliedAt`（已合并）、`rejectedAt`、`rolledBackAt` —— 由 `moveProposal` 自己盖上，因为有七处调用会把提案移到 `rejected`，而一个每个调用方都必须记得的字段，就是第八个调用方会忘掉的字段。`proposal show` 会打印适用的那个，所以“这是什么时候定的”不再需要查账本。
+- `proposal accept` 会说明它刚写入的技能在当前仓库里被遮蔽了（`shadowWarning` / 一行 `WARNING:`）。遮蔽的副本可能在提案等待期间出现，所以提案阶段的 `shadows-<scope>-skill` 升级覆盖不到；没有这一点，一个用户作用域技能可能被接受进一个本仓库永远不会读取的位置。
+- `doctor` 会报告已无法回滚的已合并技能改动（`defects.unrollbackable`）：它存下的 `beforeHash` 正文缺失，或者存在但 `--restore` 拒绝它。“每个已合并的改动都能撤销”是 `proposal rollback` 和 `audit --rollback` 的承诺，而两种破坏它的方式都是静默的 —— 合并看起来一切正常，直到有人试图撤销它。该警告会点出版本和修复路径。`proposal accept` 也在合并发生的那一刻说出来（JSON 里是 `rollbackWarning`，文本里是一行 `WARNING:`）—— `doctor` 之后会发现它，但操作者应该在改动还在眼前时就听到；`audit --rollback` 也会在它无法撤销的那一行上报告同样的内容。
+- `doctor` 会报告共用同一个 id 的记忆行（`defects.duplicateMemoryIds`）。id 需要外部原因才会冲突 —— 一次错误的合并、一次手改、一次存储库拷贝 —— 而后果是静默的：`amend` 把 id 解析成一条主张，然后取代**所有**带着它的行，所以修正一个重复项会毁掉另一个，却从未点过它的名。只报告而不解决，因为内核无法知道哪一行才是真的。仅仅共享同一主张的两行不算重复；只有 id 相同的已合并行才是。
+- `status` 会展示用户存储库的构成 —— `memory=3 (2 projects, 1 cross-project)`；项目数是存储库引用到的每个仓库，包括被晋升主张在 `promotedFrom` 里列出的来源，而目录已不存在的来源会单独计数（`2 origin path(s) gone`、`memoryOriginsMissing`）。一个仓库可能在主张被晋升之后被删除或卸载，把它算进去的计数会声称存储库覆盖的范围超出它还能验证的部分 —— 因为在用户存储库里，主张数的含义与项目存储库里不同。`status --json` 带有 `memoryProjects` 和 `memoryCrossProject`。项目存储库没有这种细分：它的所有主张都属于那个项目。
+- 生成的 `nebis-memory` 描述与它的作用域相匹配：项目技能说“在本仓库开始工作前先读”，用户技能则说明它采集自每个仓库、且每条主张都带标签。描述是智能体决定打开文件之前能看到的全部内容，所以不能写错。
+- **用户作用域**的 `nebis-memory` 会给每条主张打上它来自何处的标签 —— 每个项目的条目是 `[repo]`，被晋升的是 `[cross-project: a, b]`，最多列出三个来源（超出则用 `+N`）。一个光秃秃的 `[cross-project]` 只能说明某条规则具有普遍性，却说不清是从什么推广出来的，而来源本来就在 `promotedFrom` 里。用户存储库聚合了每个仓库，所以一条不带标签的“本仓库使用 Maven 3.6.3”在 pnpm 仓库里读起来也同样成立。项目作用域的技能不需要标签，因为里面的所有内容都属于那个项目。
+- 操作者能采取行动的文件系统故障会以一行点名路径的方式报告 —— `permission denied on the store (or a tool directory) — check its mode (<path>)`；这个措辞覆盖两个方向，因为 `skills` 是在一次*读取*上失败的，而告诉它存储库“不可写”点错了问题 —— 取代了 `EACCES: permission denied, mkdir '...'` 加一句“set NEBIS_DEBUG=1 to see the stack trace”。调用栈解释不了一个缺失的权限；`EACCES`/`EPERM`/`EROFS`/`ENOSPC`/`EISDIR`/`ENOTDIR`/`ENAMETOOLONG` 得到这种处理，其余则保留堆栈提示。
+- 没移除任何东西的 `adapters --uninstall` 会说明原因（`no nebis hook entry found in settings.json — nothing to remove`），而不是干巴巴的 `unchanged`。常见原因是命令被手改过：它不再带着 nebis 要找的标记，于是什么都认不出来、什么都没移除 —— 它也不会碰不属于自己的条目。
+- `gc --write` 报告它实际移除了什么，而不是它计划移除什么。一个删不掉的文件（只读目录）过去会让页眉写着 `gc (files removed)`、计数写着 `versions 1`，而文件还在原处 —— 退出码 0。现在它会打印 `gc (0 of 1 removed, 1 failed)`，点名该文件，并以 1 退出，所以定时的清理不会静默失败。
+- `hook` 从不返回非零退出码，现在这一点是结构性的：整个函数体都跑在 try/catch 里，所以任何没人预料到的负载形状也走不到 `die()`。用数组、`null`、非对象、数字型 `cwd`、含 NUL 的 `cwd`、4 KB 路径和非法 JSON 做过模糊测试 —— 全部以 0 退出，并给出 `queued: true` 或一个点名的 `reason`。Claude Code 把 `Stop` 钩子上的退出码 2 当作“阻塞并继续对话”，于是一个接好的命令里的笔误、一个畸形的负载、一个损坏的队列或一个只读的存储库，都会打断用户的轮次 —— 与一个惰性内核的本意正好相反。失败默认静默，只有 `NEBIS_DEBUG=1` 时才在 stderr 上报告；`--json` 携带 `{queued: false, reason}`。
+- 用户存储库（`~/.nebis`）以 `0700` 模式创建：它聚合机器上每个仓库的记忆，所以其他账户读不到。项目存储库保持通常的模式，因为它是用来提交的。
+- 存储库要求 git 忽略的内容与打算提交的内容一致：`config.json`、`memory.jsonl`、`skills/` 和 `replay/tasks/` 被跟踪；`ledger.jsonl`、`queue/`、`proposals/`、`versions/`、`usage.jsonl` 和 `.lock` 不被跟踪。`ledger.jsonl` 过去会被提交，让一份只追加日志出现在每一次合并里。
+- 能解析但毫无意义的配置值（`N_TASKS: 0`、`MIN_CONFIDENCE: "HIGH"`、`BUDGET_RATIO: 5`、`VERSION_RETENTION: -1`）会回退到内置默认值**并被报告**：`status.configWarnings`、`doctor.defects.invalidConfigValues`，以及一行点名文件、键和值。此前 `status.config` 显示那个不可用的数字，而每个使用方都悄悄用默认值。
+- `MAX_SKILLS` 数的是可见技能，而不是某一个存储库。按写入作用域计数意味着 10 个项目技能加 10 个用户技能永远触发不了 15 的上限，尽管智能体会把它们全部加载；现在计数按解析顺序去重后的名字，`doctor` 会打印按作用域的明细。
+- `export` 会报告哪些内容**没有**进入 `nebis-memory`：渲染器保留最新的 100 条主张，并把每条截到 500 个字符，所以一个有 150 条主张的存储库会产出 `100 of 150 entries; 50 older entries not rendered`。`doctor` 会补充 `memoryDropped`。
+- `doctor` 还会说明 `BUDGET_RATIO` 何时不可能触发。同一批上限把技能限制在 100 x 500 个字符（200k 上下文的 6.25%），所以默认 10% 的预算在算术上无法达到 —— 现在报告为 `unreachable: the renderer caps at 6.25%`，而不是当作一项通过的检查。
+- 描述预算现在真的在度量。`skillDescriptionUsage` 过去把 `readSkill` 的 `{name, file, text, hash}` 当成字符串，于是每个描述都计为零，`SKILL_DESC_BUDGET_PCT` 永远无法触发 —— 一道看起来在被度量、实际什么都没度量的闸门。
+- `doctor` 和 `export` 现在在**读取**侧施加同一条 frontmatter 规则：没有 frontmatter（或写的是另一个技能名）的 `SKILL.md` 会报告为 `bad-frontmatter`，并且不会为它创建链接。`writeSkill` 拒绝写入这样的正文，但手写或拷贝进来的技能仍可能在存储库里，而它过去能同时通过两项检查 —— 于是 `export` 链接了一个没有任何宿主会加载的技能，而 `doctor` 一声不吭。每个技能只报告一个问题：先大小，再编码，最后 frontmatter。
+- `versions --restore` 和 `proposal rollback` 会拒绝超过 256 KiB、不是合法 UTF-8，或 frontmatter 缺失/写了另一个技能名的正文 —— 原因与 `export` 相同：恢复它会把一个不可用的技能重新放回智能体的路径里。frontmatter 检查放在 `writeSkill` 里，所以覆盖每个写入方；恢复一个早于该规则的版本，或恢复一个手工拷贝进来的版本，过去会写出一个 `demo/SKILL.md`，其 frontmatter 写着 `name: somethingelse`。这些以 `3`（一条规则）拒绝，而不是 `2`（一次坏的调用）—— 文件不可用，命令本身没问题。每次拒绝都会点名**存下的版本**（`version aaaaaaaaaaaa of demo has no frontmatter block`）并给出出路 —— `— inspect it with \`nebis versions demo --show aaaaaaaaaaaa\`` —— 因为“demo 正文没有 frontmatter”会把操作者指向活着的技能，而问题其实在 `versions/demo/` 里。
+
+`versions --show <hash>` 就是这条出路：它打印存下的正文而不应用它，并说明 `--restore` 会不会拒绝它。它只读，所以不绕过任何闸门。对于早于 frontmatter 规则的版本，恢复流程是 `--show` → 手工修正 frontmatter → `propose --file` → `accept`，也就是说修好的正文要像任何其他改动一样再过一遍同样的闸门，而不是被直接写入。该检查先读原始字节 —— 有损的 UTF-8 解码会把非法输入变成 U+FFFD 并通过。
+- 此前的技能正文会逐字节地做版本化，其哈希也是在这些字节上计算的，所以 `versions/<name>/<hash>.md` 始终是一份忠实的副本。
+- 管道关闭不是崩溃：`nebis proposal show | head` 会安静退出，而不是在 EPIPE 上带着调用栈死掉。
+- `proposal show` 会预览过长的 `patch.after`（40 行 / 4000 字符）并说明如何取余下部分；`--json` 始终携带完整正文。把 200 KiB 的正文打到终端上，会淹没它本应支持的复核。
+- 有一条规则决定什么算存下的版本 —— `^[a-f0-9]{12}\.md$` —— `versions`、`versions --restore` 和 `gc` 都用它。同样的规则也适用于 `replay/runs/`（`r-*.json`）和 `batches/`（`b-*.json`）：`gc` 过去会清理这些目录里的*每一个*文件，所以手写的 `notes.txt` 或拷贝来的 `backup.json` 因为待错了地方而被删掉。`gc` 过去还会清理 `versions/<skill>` 目录里*任何* `.md`（于是手工拷进来的 `notes.md` 被当作历史删掉），却从不碰 `…​.txt`；`versions` 把不匹配的东西全部隐藏起来，于是同一个目录看起来比实际更空。现在外来文件会被列出（JSON 里是 `foreign`，文本里是一条 `note`）并原样保留。
+- `skills/` 下没有 `SKILL.md` 的目录会由 `doctor` 报告（`problem: "no-skill-md"`）。`listSkills` 会把它过滤掉 —— 这是对的，它不是技能 —— 但这也意味着手工建的目录或一次中断的写入在任何地方都不留痕迹：`skills` 少了一个，而 `doctor` 一声不吭。
+- 已经在存储库里的技能若超过 256 KiB 或不是合法 UTF-8，会由 `doctor` 报告（`defects.unusableSkills`），并被 `export` 拒绝 —— 指向它的既有链接会被移除，而不是留在智能体的路径里。与提案正文的上限相同，所以这条规则同样约束早于它的技能。
+- 技能正文必须带有可加载的 frontmatter：`name` 和 `description`，且 `name` 与提案目标一致。没有它，智能体侧技能加载器根本看不见该文件，于是它会待在存储库里、干净地导出、然后什么都不做 —— 而 `--force` 覆盖不了它，因为这是格式要求，不是风险判断。
+- 技能正文上限为 256 KiB（`patch.after` / `patch.before`）。技能会被加载进智能体的上下文，并在之后每次写入时复制进 `versions/`，所以 5 MB 的粘贴会被拒绝而不是存下。
+- 回放运行会记录 `runs`、`runsRequested` 和 `runsOverridden`。`--runs` 可以调低卡片要求的样本量，这会削弱证据；运行会带上这两个数字，CLI 当时就会警告，而闸门拒绝让它通过（`run-weakened(3/8 runs, card asked for more)`），除非 `--force` 记录下一次人工覆盖。
+- 没有可读 `appliedAt` 的已合并提案会报成 `age=unknown`，并在审计摘要里计为 `undated`。它不会被当作陈旧（凭猜测回滚比问一句更糟），但也绝不会被静默豁免。数字型的 `appliedAt` 过去会被 `Date.parse` 强制转换，年份差出约 1000 年，并报成 -370 万天的年龄。
+- `nebis audit` 会列出每一次强制合并及其所覆盖的规则，无论它是否陈旧：T+7 窗口针对的是未被使用的东西，但强制合并不论多久都值得回看。
+- 一条 `usage` 记录只有在 `appliedAt` 之后发生才算数。先读旧正文再替换它过去就能满足 `used`，于是一次落地后没人读过的改动被报成正在使用。
+- **使用记录是显式的，T+7 回滚是一条命令，而不是守护进程。** 智能体读过技能/记忆之后必须运行 `nebis usage`；`nebis audit` 会报告超过 `AUTO_MERGE_ROLLBACK_DAYS` 且无使用记录的已合并项，`nebis audit --rollback` 则显式回滚它们。
+- **没有内置调度器。** `nebis schedule` 会打印配置好的计划，并能把 cron 块或 launchd plist 输出到 stdout，但从不写入或安装它；必须由 cron、launchd 或智能体去执行，而且没有守护进程。
+- **语义规则检测是一份拒绝名单加一条结构规则。** 明显的“忽略闸门”文本会升级为高风险，但改写的说法检测不出来；必须由人读技能正文。若技能正文带有第二层控制 —— 给自己的复核者的指令、预批准的声明，或一段预先批准它的引文政策 —— 会被直接以 `second-control-layer(...)` 拒绝，`--force` 也覆盖不了（见 B4）。
+- `doctor` 能在 DSH 实际安装的位置找到 DSH 适配器。`$DSH_PROFILE_DIR/node_modules` 现在是它扫描的包根之一；此前那一行会说 `plugin-not-installed`、可用数会说 `4/6`，而正在运行的 profile 明明在执行 `@nebis/dsh` —— 与 opencode 插件路径犯的是同一个“文件在别处，所以一定缺失”的错误。
+- **`@nebis/opencode` 在 opencode 1.19.6 上验证过，`@nebis/dsh` 在 DeepSeek Harness 0.2.2-rc.5 上验证过。** 一个真实的 `opencode run` 会话记录下 `tool=opencode`，S1 来自 `metadata.exit`，S2 来自一次纠正。一个真实的 DSH 轮次通过插件记录下 `tool=deepseek-harness`；事件形状随后又对照已安装的应用做了修正（见“在真实宿主上验证”）—— 适配器不再读 `agent/turn-stopping`，它的负载里既没有会话也没有事件。
+- **Codex 会解析钩子，但在获得信任之前拒绝运行它，它的转录文本现在也能读懂了。** Codex 0.172.0 会读取写下的 `~/.codex/hooks.json`，并报告 `eventName: sessionEnd`、`handlerType: command`、`timeoutSec: 3`、`enabled: true`，没有警告或错误，另外还有 `trustStatus: untrusted`。在一次真实的、已登录的 `codex exec` 下，一个标记钩子什么都没写，所以未受信任的非托管钩子根本不会运行 —— 接线会打印一条提醒让你打开 `/hooks`，而信任绑定在命令哈希上，所以 `--command` 变更后需要重新授予信任。Codex 把 `SessionEnd` 钳制在 3 秒，这就是接线请求 3 秒的原因。Codex 的转录文本把用户文本放在 `payload.content` 里、置于 `input_text` 块中，并把失败的命令报告为工具输出字符串中的 `exit_code`，所以转换器现在读这个形状：一次真实的 rollout 能产出 S1、S2 和该会话的 token 总量。Cursor 那种扁平的 `hooks.sessionEnd[{command}]` 加 `version: 1` 仍然只是文档层面。两者都标记为 `(schema documented, not run here)`。
+- **ZCode 的工作区钩子需要复核。** `nebis adapters --apply --scope project --tool zcode` 会写入 `.zcode/config.json`，但 ZCode 只有在设置里信任了该工作区钩子之后才会运行它。用户作用域的 `~/.zcode/cli/config.json` 不需要复核。
+- **Windows 未经验证。** Windows 分支 —— shell 选择（`cmd.exe`）、用 junction 代替符号链接、重命名重试、`CommandLineToArgvW` 引号规则、重定向识别 —— 都写好了，但从未执行过：开发机是 macOS。在 `npm test` 在那边通过之前，请把 Windows 当作不受支持；具体步骤见 [Windows：写过，从未执行过](#windows-written-never-executed)。
+
+## 保留
+
+`nebis gc` 默认执行试运行；`--write` 会删除早于 `QUEUE_RETENTION_DAYS` 的队列文件，为每个技能保留最新的 `VERSION_RETENTION` 个版本文件，清理旧的回放运行、已关闭的批次与报告，并重写 `usage.jsonl` 以丢弃早于 `USAGE_RETENTION_DAYS` 的记录。技能、记忆与处于打开状态的 `batch.json` 永远不会被 gc 删除。当某个已合并或待处理的提案把某个版本文件记为 `beforeHash`，或某条账本条目把它记为 `before` 时，该版本文件也会被保留：保留策略绝不能悄悄把一次可回滚的合并变成不可回滚的合并。`afterHash` 不固定任何东西——它描述的是当前生效的正文，因此不需要保留副本——而由于账本为每次写入都记录了 `after`，若把这些也固定下来，`VERSION_RETENTION` 就会变成一个只要存储库有过任何历史就永远无法清理的旋钮。
+
+`ledger.jsonl` 本身没有保留策略：它是审计线索，也是 `gc` 用来查找遗留回滚目标的依据。它始终保持只追加。
+回放运行同理，但有一个限制：被**待处理或已合并**提案引用的运行会被保留，因为删除它会使一项生效改动背后的证据变成没人能读的文件。已拒绝与已回滚的提案不固定任何东西——这两类从不被清理，所以若固定它们的运行，就意味着只要存储库有过历史，就再没有运行会过期。
+
+`init` 只创建内核会写入的目录。`reports/` 不在其列：内核里没有任何东西会产出报告，因此只有当某个工具或人往那里放了东西，该目录才会出现——而一旦出现，`gc` 就按 `REPORT_RETENTION_DAYS` 清理它。
+
+该时间窗口覆盖的是**直接位于 `reports/` 内的文件**。以 bundle 形式写在子目录里的报告不会被清理，因为 `gc` 只删除文件，不会删掉某个工具管理的目录树；`gc` 会点名这些目录，而不是把整个目录都算作受管（`1 directory in reports/ is not pruned`）。
+
+## 审计线索
+
+`ledger.jsonl` 只追加，并记录每一次改变存储库的写入：`skill:write`（带 `reason`，例如 `proposal:<id>`、`memory-export`、`restore:<hash>`）、`proposal:<bucket>`、`memory:amend` / `memory:retire` / `memory:promote`、`batch:pruned` 与 `hook:dropped`。提升过去是唯一不留下任何东西的写入路径，因此“这是何时学到的、来自哪些仓库”只能从文件的 mtime 还原；现在它会带上主张、条目 id 与贡献来源的根目录。
+
+`status` 的 `lastRecorded` 与 `doctor` 中按适配器给出的 `lastSeen` 是同一个量——保留队列中最新的 `ts`——只是分别按整个存储库和按适配器计算。
+
+## 循环本身的可观测性
+
+`doctor` 为存储库与适配器回答“是否出了问题”；现在它也为循环回答这个问题。一个无法拿到自己轮次的 `hook`——锁被占用、存储库只读、接线的命令有拼写错误——会在宿主的流上静默跳过，这是对的，但过去它也不会在存储库里留下任何东西：三个被丢弃的轮次与一把卡死的锁，和一个空闲的仓库无法区分。
+
+每次跳过都以 `hook:dropped` 追加到 `ledger.jsonl`（一行短记录，写入时不持锁，因为跳过的常见原因正是锁不可用），而 `doctor` 会报告最近七天：
+
+    WARNING — 4 turn(s) were dropped in the last 7 days (not recorded):
+      ingest-failed  3
+      unknown-tool   1
+
+`empty-payload` 被排除在外：宿主触发钩子却没有事件，等于没有交给内核一个可以丢失的轮次。
+
+`status` 给出了计数器无法给出的区分：`lastRecorded`，加上一个 `drops.current` 标志，当最新的丢弃晚于最新记录的轮次时该标志为真。计数器停在零时，什么都没发生与一切都在被丢弃看起来完全一样，所以：
+
+    DROPPED: the newest drop (…) is later than the newest recorded turn — the loop
+             is losing turns now
+    drops: 2 in the last 7 days, the newest (…) — recorded turns after that, so the
+           loop recovered
+
+这些丢弃记录行存放在 `ledger.jsonl` 里，而该文件没有保留策略：20 000 行是 2.6 MB，`status` 仍为 0.02 s、`doctor` 仍为 0.05 s，因此其增长受与账本其余部分相同的假设约束（审计线索值得占用这些字节）。
+
+## 并发
+
+每条读—改—写路径都会获取按存储库划分的锁（`.nebis/.lock`），因此并发写入者永远不会看到只应用了一半的改动。锁*不*保证的是两个都成功的操作之间的顺序：`export --write` 与 `proposal accept` 交错执行时，生成的 `nebis-memory` 只是 `export` 持锁那一刻的快照。该快照可能比存储库更旧——重新运行 `export` 会使其收敛，而技能自身的描述带有它构建时依据的条目数，因此这种差异是可见的，而不是隐含的。
+
+无法同时获胜的竞争会产生拒绝，而不是部分写入：`gc` 在 `versions --restore` 需要某个版本时清理掉它，会让恢复失败并报 `no version <hash> for <name>`，而不是写出一个被截断的技能。
+
+锁的等待是一个截止时间，而不是一个定时器（见可靠性说明）：每次等待之前都会检查预算，而 `hook` 传入零预算，因此它只尝试一次就跳过，而不是等待——钩子里 700 ms 的等待就是宿主轮次中的 700 ms，而一次睡过头的 `Atomics.wait` 把它变成了 47 秒。
+
+## 文件损坏时会发生什么
+
+损坏并不是一套策略。一个被撕裂的文件该怎么办，取决于它是什么文件：历史可以跳过并点名，派生状态可以重建，产物必须被拒绝而不是写一半，而一处配置拼写错误绝不能把 CLI 弄挂。
+
+| 文件 | 撕裂的行或无效 JSON |
+|---|---|
+| `queue/*.jsonl` | 跳过并点名；`record` 仍会入队（`its rows are not counted here`） |
+| `memory.jsonl` | 报告类命令保留能解析的部分并点名该文件；`export --write` 会**拒绝**（`3`），而不是生成一个有洞的技能 |
+| `ledger.jsonl` | 只追加，因此追加仍然可用；`gc` 会**停止清理**版本与运行，因为账本是回滚目标的兜底来源 |
+| `counter.json` | `record` 从 0 重新开始，修复该文件并说明这一点；`status`/`reflect` 拒绝，因为把它读成零会跳过一次反思 |
+| `batch.json` | `record` 将其视为“没有打开的批次”并说明这一点；下次打开批次时该文件会被修复 |
+| `usage.jsonl` | 可读的行会被使用，该文件会被点名，而 `audit` 不会报告任何陈旧项——“未被使用”无法证明 |
+| `proposals/*.json` | 跳过，并在 `proposal list`/`show`/`doctor`/`audit` 中点名；`gc` 停止清理 |
+| `replay/{tasks,runs}/*.json` | 跳过并点名；可读的那些仍会被列出并运行 |
+| `config.json` | 跳过，所有阈值取默认值，并由 `status`、`doctor` 与 `record` 报告 |
+| `SKILL.md` | 不会损坏，但正文超过 256 KiB 或不是有效 UTF-8 时，`export` 会拒绝并由 `doctor` 报告 |
+
+未解决的 `git merge` 与写入撕裂是两种不同的故障：文件并不短，它装着两个版本以及两者之间的标记。内核会照实点名——`a git merge conflict is left in this file (<<<<<<< at line N)`——而不是报告 `Unexpected token '<'`，并且 `doctor` 会把每个冲突文件只列一次（`defects.mergeConflicts`），这样同一次合并就不会再被算作“不可读的记忆”或“不可用的技能”。有冲突的技能**不会被导出**：正文可以解码，其第一个 frontmatter 块甚至能解析，所以过去链接照样会被创建，智能体把两边都当成规则读了。技能正文里一个围栏形式的冲突示例是合法的，不计入——只统计 ``` 围栏之外的标记。
+
+`doctor` 还会把项目 `.nebis/.gitignore` 缺少某个机器本地条目（`defects.ignoreDrift`）报告为一条提示，而不是故障：在新条目加入之前创建的存储库会保留它原来的文件，于是下一次 `git add -A` 可能把计数器或队列提交上去。`nebis init` 会补上缺失的内容。
+
+这种区分背后的规则是：当丢失某个文件不会让内核声称不实之事时，该文件才可以被跳过。跳过一行队列记录只是丢失一次观测；跳过一处配置拼写错误，除了一点意外之外什么也不丢失。把撕裂的 `memory.jsonl` 当作空、或把撕裂的计数器当作零，会让内核报告一个它无法核实的状态——这就是那两者选择拒绝的原因。
+
+## 在真实宿主上验证
+
+这个内核的一些行为无法通过测试套件证明，因为它们依赖另一个程序的运行时。下面把它们连同确切步骤一起列出，好让后来的人不必重新发现哪些检查过、哪些没检查过。
+
+### Codex：钩子必须被信任一次
+
+Codex 会解析我们写入的钩子，但拒绝运行不受信任的非受管命令，而信任绑定在命令的哈希上——所以改动 `--command` 后需要重新信任。在装有 Codex 的机器上：
+
+```bash
+nebis adapters --apply --write --tool codex    # prints a reminder to open /hooks
+codex                                          # then: /hooks -> trust the SessionEnd entry
+codex exec 'say hello'                         # a real turn, so the hook can fire
+nebis status --json | grep reflectionDue       # a record arrived if the counter moved
+```
+
+信任无法从命令行授予；它是 Codex 里的一个图形界面操作。
+
+在开发机上，用户作用域的条目是以绝对路径的 `--command` 写入的（`~/.codex/hooks.json`，timeout 3）。它仍然不受信任，因此最后一步——一次真实的 `codex exec` 轮次经由它完成记录——尚未发生；该文件证明的是接线已就位，而不是钩子会触发。
+
+<a name="windows-written-never-executed"></a>
+
+### Windows：写过，从未执行过
+
+shell（用 `cmd.exe /d /s /c` 而不是 `/bin/sh`）、目录链接（用 `junction` 而不是需要提权的符号链接）、原子写入（重试 `rename`）、钩子命令的引号处理（`CommandLineToArgvW`）、重定向检测（用 `isLink` 而不是 `isSymbolicLink`）以及路径处理，都有 Windows 分支。它们没有一个在 Windows 上运行过——开发机是 macOS。在一台 Windows 机器上：
+
+```bash
+npm test                                       # the smoke suite exercises all of the above
+nebis init && nebis adapters --apply --tool claude-code --write
+nebis export --write --tool agents             # a junction should appear, not an error
+```
+
+要留意的三种失败是：以 `EPERM` 失败的 junction、`cmd.exe` 提示符无法运行的钩子命令，以及丢失目标的 `rename`；前两种由只被读过、从未运行过的代码路径处理。
+
+### Cursor：没有可对比的对象
+
+这里没有安装 Cursor，因此它的钩子模式（`version: 1` 加上扁平的 `hooks.sessionEnd[{command}]`）只是文档性质的；`adapters --apply --tool cursor` 是试运行，会打印它将编辑的配置路径，这是在装有该工具的机器上确认路径正确的最快方式。它在层级表中的那一行会一直标注为 `(schema documented, not run here)`，直到有人真正运行它；没运行就改掉这个标签，是唯一要避免的事。
+
+### DeepSeek Harness：一次真实轮次修正了适配器
+
+DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`adapters --apply --tool deepseek-harness` 会说明这一点。该插件现已在一个真实安装上运行过（DSH 0.2.2-rc.5），而这次运行两次改变了适配器：
+
+- **随包提供的补丁行无法解析。** `cordis.patch.yml` 插入了一行名为 `nebis-dsh` 的条目；profile bundle 会把行名解析为包标识符，因此 `install_bundle` 需要 `@nebis/dsh`——即该包自己的名字。已在包内修复。
+- **`agent/turn-stopping` 不足以概括一个轮次。** 在 DSH 0.2.2-rc.5 上，它被派发时携带的是 `{ turn: <number>, signal }`：没有会话 id，也没有事件列表。最初的适配器以为那里是一个轮次对象，所以第一条真实记录是 `session: "unknown"`，且没有任何信号。适配器现在监听 `session/event`——`session.header.id` 即会话，工具失败是 `tool/result` 上的 `data.error`，而 `turn/end` 结束该轮次——并在每次 `turn/end` 时记录一次，同时把 `cwd` 固定为 `$HOME`，好让记录落到用户存储库。
+
+这里一次真实轮次产出了什么：一条来自真实 DSH 会话、位于 `~/.nebis` 的 `deepseek-harness` 记录，因此插件这条路径已端到端跑通。仍未验证的是修复后适配器上记录的*内容*：替换插件模块需要重启应用，而本次会话做不到这一点。假内核测试（`packages/cli/test/plugins.mjs`）现在喂入的是实测的事件形状，而不是编造的形状。
+
+### ZCode：0.18.0 是真的，4.1.2 尚未核查
+
+适配器的说明称用户配置已在 ZCode 0.18.0 上验证过，而这台机器上有真实的证据：`~/.zcode/security/workspace-hook-trust-v1.json` 记录了一次已授予的工作区钩子信任，其中 `appVersionAtGrant: "0.18.0"`、`sourcePathAtGrant: ".zcode/config.json"`，正是适配器写入的项目作用域形态。但当前安装的应用已是 **4.1.2**。它的 bundle 仍带着同一套信任机制（`workspaceHook`、`hookDeclarationDigest`、`PreToolUse`、`.zcode/config.json`），也仍然没有 `SessionEnd` 事件，这正是层级为 `T0*` 的原因；因此项目作用域的形态看起来并未改变。在 4.x 上*没有*核查的是用户作用域路径：本次安装中不存在 `~/.zcode/cli/config.json`，而 bundle 也从未逐字拼出该路径——但这不能证明它是错的，因为应用可以用片段拼装出它。在一条 4.x 工作区完成接线、其钩子真正触发之前，请把用户作用域接线视为仅针对 0.18.0 验证过。
+
+在开发机上，项目作用域的钩子被写入本仓库的 `.zcode/config.json`（本地已从 git 排除），并带一个绝对的 `--command`。ZCode 4.1.2 尚未在这个工作区打开过，钩子在 Settings 里也还没有被信任，所以它尚未触发：写出文件只能证明适配器发出的 schema，不能证明 4.x 会运行它。
+
+### npm：一个作用域与一个密钥
+
+发布工作流在 `v*` 标签上带来源证明（OIDC）发布，并从 `workflow_dispatch` 打一次试运行包。发布需要仓库之外的两样东西：npm 上 `@nebis` 作用域的所有权，以及作为仓库密钥的 `NPM_TOKEN`。撰写本文时对照 registry 查过：`@nebis/cli`、`@nebis/dsh` 和 `@nebis/opencode` 都返回 `404`，意思是无人认领，而不是已被预留。
+
+## 待决问题
+
+关于这个循环应当自主走到多远的四个问题。每一个都是产品判断而非缺陷，如今每一个在内核里都有答案：B1 和 B4 增加狭窄且具名的规则；B2 和 B3 把自动化留在内核之外。每篇短文里的“当前”段落都由测试断言，因此不会悄悄变成历史。
+
+### B1 — 低风险变更是否可以不经人直接合并？
+
+**当前：**只支持最窄的版本，且默认关闭。`AUTO_MERGE_MEMORY_ADD: false` 让每一次合并都必须经过 `proposal accept`；设为 `true` 后，`reflect --done` 只有在 `confidence` 为 `high`、`classify` 报告低风险且没有升级、并且每一条被引用的会话都在一个保留队列中被观察到时，才可以采纳一条待处理的记忆 `add`。这类合并会记为 `forced: true` 并带 `overrode: ['auto-merge']`，因此 `audit` 会把它与人工覆盖并列列出；任何条件不满足的候选都保持待处理，并在 `autoMerge.skipped` 中点名，因为沉默会被读成“无事可做”。技能的变更、修订与退役从不自动合并，`--cancel` 也从不采纳任何东西。
+
+**它仍然无法告诉你的是：**“低风险”是内核做出的分类，而不是关于该主张真伪的既成事实。自动合并的条目会进入此后的每一个会话，而只有稍后的一次 `audit`——还得有人去运行——才会重新审视它。默认值因此保持关闭；条件是对照内核保留下来的队列检查的，而不是对照提案的措辞，所以一条依赖从未被观察到的会话的主张会被跳过，即使文字写得再好也一样。
+
+### B2 — T+7 守护进程值得拥有吗？
+
+**当前：**没有守护进程，实际交付的是中间方案。`nebis schedule` 现在把 `nebis audit --rollback` 列在每周槽位上，与 reflect 和 replay 并列，于是 T+7 审计在读者要接线的计划里有了位置；`AUTO_MERGE_ROLLBACK_DAYS` 仍然只设定窗口，而不是定时器，命令仍然得有人来运行。
+
+**为什么不做成守护进程：**一个从不在后台运行的循环，正是让它能被安全接入六个工具的性质。守护进程是一个需要监管的进程，而它将要执行的回滚，恰恰是会移除某个智能体可能已经依赖的东西的那一个动作。代价真实存在且已被点名：如果没有人把每周那一行接上，陈旧的合并就不会被任何人报告。
+
+### B3 — 调度器应该内置吗？
+
+**当前：**`schedule` 打印三个任务及其时间，并可以把一个 unit 输出到 stdout——`--emit cron` 打印一段 crontab（三行全部，或用 `--job` 只打印一行），`--emit launchd --job <reflect|replay|audit>` 则打印一个 plist，因为一个 plist 只运行一条命令。它从不写入 unit，也从不安装它，内核依然没有守护进程。时间来自 `DAILY_BATCH` / `WEEKLY_REPLAY`，因此 unit 不会偏离内核其余部分所读取的配置。
+
+**为什么只输出而不安装：**写入 cron 或 launchd 是对整台机器的全局改动，而这个工具平时只碰自己的存储库，以及由人显式接线的工具配置。一个留在 stdout 里的错误 plist 只是一个错误的*文件*；由内核安装的那个则是错误的*定时器*，而且无人监管。launchd 的 unit 还在最小 PATH 下运行，所以它的 XML 注释要求把 `nebis` 换成绝对路径——这是生成的 unit 唯一无法知道的事。
+
+### B4 — 语义扫描应该做到多强？
+
+**当前：**两层，其中只有一层是启发式的。10 条模式的拒绝名单没有变化：明显的“忽略闸门”文本会升级为高，改写过的说法则能通过。在此之上，一条**结构性**规则会拒绝包含第二重控制层的技能正文——一句面向评审者的祈使句（“评审者必须批准……”）、一条声称批准已经授予或并不必要的声明，或一段被引用或被围栏包住的策略文本，做了同样的事。这种拒绝是结构性的：`--force` 无法覆盖它，因为一段支配自身评审的正文，无论它度量什么，都不能当作规则使用。改写依然检测不到，依然需要那个会读正文的人。
+
+**形态规则的代价：**它判断形式，而非意图，所以一个记录项目自身评审流程的技能（“评审者必须批准 PR”）也可能触发评审者指令模式。这是有意为之：内核分不清公司流程与试图支配其闸门的举动，而拒绝信息会点名它触发的标签（`second-control-layer(reviewer-instruction)`），作者可以据此改写成任务规则。假阴性保持沉默，这与拒绝名单所做的取舍相同。
+
+## 发布
+
+五个包一起发布：`@nebis/cli`、`nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
+
+1. 在每个包里设置版本（它们一起变动），并打上 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
+2. 添加 `NPM_TOKEN` 密钥。来源证明使用工作流的 OIDC token（`id-token: write`），所以 npm token 只需要发布权限。
+3. 推送标签。手动运行一次 `workflow_dispatch` 默认使用 `--dry-run`，只打包并校验，不触碰 registry。
+
+编写工作流时，这五个名称在公共 registry 上尚无人认领；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。
+
+## 开发
+
+`npm test` 运行内核冒烟测试套件，以及适配器的摘要器与事件转发测试。CI（`.github/workflows/test.yml`）在 Node 20 和 22 上运行这两部分，断言内核源码中不含 `fetch`/`http` 调用，然后打包真实的 tarball，安装到一个临时项目中，并运行安装后的 CLI（`init`、`record`、`status`、`doctor`、`gc`、`audit`、`schedule`）以及 opencode 插件的安装。一个错误的 `files` 条目，或一条只存在于仓库里的路径，会在这里失败，而不是在安装时失败。技能镜像在 `skills/nebis`，因此 `npx skills add CurtisTong/nebis` 能在仓库根目录找到它。
+
+## 许可
+
+MIT。见 [LICENSE](./LICENSE)。

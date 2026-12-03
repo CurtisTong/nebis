@@ -1,5 +1,7 @@
 # @nebis/skill
 
+**English** | [简体中文](README.zh-CN.md)
+
 The `nebis` skill, packaged for the Agent Skills ecosystem
 ([agentskills.io](https://agentskills.io/specification)).
 

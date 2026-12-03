@@ -1,5 +1,7 @@
 # @nebis/dsh
 
+**English** | [简体中文](README.zh-CN.md)
+
 DeepSeek Harness adapter for nebis.
 
 DSH has no `hooks.json` surface, so the only way to observe the end of a turn

@@ -1,5 +1,7 @@
 # @nebis/cli
 
+[English](README.md) | **简体中文**
+
 nebis 内核。它搬运文件并执行规则；不发起模型调用，不打开套接字，也不持有凭据。
 
 ```bash

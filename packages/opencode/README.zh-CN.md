@@ -1,5 +1,7 @@
 # @nebis/opencode
 
+[English](README.md) | **简体中文**
+
 nebis 的 opencode 适配器。
 
 opencode 不提供轮次结束钩子。最接近的是 `session.idle` 事件，因此本适配器监听它，

@@ -1,5 +1,7 @@
 # @nebis/dsh
 
+[English](README.md) | **简体中文**
+
 nebis 的 DeepSeek Harness 适配器。
 
 DSH 没有 `hooks.json` 这类接口，因此从智能体外部观察轮次结束的唯一方式，就是一个

@@ -1,5 +1,7 @@
 # nebis
 
+**English** | [简体中文](README.zh-CN.md)
+
 `npx nebis` entry point.
 
 `npx nebis` resolves a package literally named `nebis`; the kernel lives in
