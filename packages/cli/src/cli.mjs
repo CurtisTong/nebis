@@ -23,7 +23,7 @@ import {
   teamDanglingLinks,
 } from './export.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
-import { activeMemory, confidenceOf, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
+import { activeMemory, confidenceOf, dayOf, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { RiskError, checkConfigValues, classify, parseSchedule, passesGate, touchesProtected } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
@@ -3131,7 +3131,11 @@ function cmdPromote(flags, cwd) {
       )
     }
     for (const entry of rows) {
-      if (!entry || entry.status !== 'merged' || typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
+      // Only what still applies is evidence for a wider rule. An expired claim
+      // seen in two repositories is still an expired claim; promoting it would
+      // carry the rule into every repository and leave its expiry behind.
+      if (!entry || entry.status !== 'merged' || lifecycleOf(entry) !== 'active') continue
+      if (typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
       const claim = entry.claim.trim()
       if (!groups.has(claim)) groups.set(claim, { claim, kind: entry.kind ?? 'fact', entries: [] })
       groups.get(claim).entries.push({ ...entry, project: root })
@@ -3178,11 +3182,24 @@ function cmdPromote(flags, cwd) {
       })
       continue
     }
+    // A promoted rule inherits the strictest bounds of its sources: the latest
+    // start and the earliest end. Losing an expiry on the way up would make a
+    // time-boxed project rule permanent everywhere at once.
+    const bounds = (field, pick) => {
+      const values = group.entries.map((entry) => dayOf(entry[field])).filter(Boolean)
+      return values.length === 0 ? undefined : pick(values)
+    }
+    const earliest = (values) => values.slice().sort()[0]
+    const latest = (values) => values.slice().sort().slice(-1)[0]
+    const tags = [...new Set(group.entries.flatMap((entry) => (Array.isArray(entry.tags) ? entry.tags : [])))]
     promotions.push({
       claim: group.claim,
       kind: group.kind,
       projects: [...new Set(group.entries.map((entry) => entry.project))],
       evidence: group.entries.flatMap((entry) => entry.evidence ?? []).slice(0, 10),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(bounds('validFrom', latest) === undefined ? {} : { validFrom: bounds('validFrom', latest) }),
+      ...(bounds('validUntil', earliest) === undefined ? {} : { validUntil: bounds('validUntil', earliest) }),
     })
   }
 
@@ -3210,6 +3227,9 @@ function cmdPromote(flags, cwd) {
               status: 'merged',
               project: null,
               promotedFrom: promotion.projects,
+              ...(promotion.tags === undefined ? {} : { tags: promotion.tags }),
+              ...(promotion.validFrom === undefined ? {} : { validFrom: promotion.validFrom }),
+              ...(promotion.validUntil === undefined ? {} : { validUntil: promotion.validUntil }),
             },
             { cwd, home },
           )

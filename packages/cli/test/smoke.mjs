@@ -4040,6 +4040,63 @@ check('memory lifecycle fields are validated, and only memory accepts them', () 
   if (!/belong to a memory claim/.test(skillRefused.stderr)) throw new Error(`skill date said: ${skillRefused.stderr}`)
 })
 
+check('promotion carries a lifecycle, and leaves an expired claim behind', () => {
+  const home = path.join(sandbox, 'lifecyclepromote-home')
+  const a = path.join(sandbox, 'lifecyclepromote-a')
+  const b = path.join(sandbox, 'lifecyclepromote-b')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  const today = new Date().toISOString().slice(0, 10)
+  const past = '2020-01-01'
+  const future = '2999-01-01'
+  for (const root of [a, b]) {
+    fs.mkdirSync(root, { recursive: true })
+    run(['init', '--json'], { cwd: root, env })
+  }
+  const write = (root, rows) =>
+    fs.writeFileSync(path.join(root, '.nebis', 'memory.jsonl'), rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  write(a, [
+    { id: 'a-1', status: 'merged', claim: 'bounded rule', kind: 'fact', tags: ['java'], evidence: [], validFrom: '2026-01-01', validUntil: future },
+    { id: 'a-2', status: 'merged', claim: 'expired rule', kind: 'fact', evidence: [], validUntil: past },
+  ])
+  write(b, [
+    { id: 'b-1', status: 'merged', claim: 'bounded rule', kind: 'fact', tags: ['maven'], evidence: [], validFrom: '2026-06-01', validUntil: future },
+    { id: 'b-2', status: 'merged', claim: 'expired rule', kind: 'fact', evidence: [], validUntil: past },
+  ])
+
+  const planned = JSON.parse(
+    run(['promote', '--projects', `${a},${b}`, '--json'], { cwd: a, env }).stdout,
+  )
+  const promoted = planned.promotions.find((item) => item.claim === 'bounded rule')
+  if (!promoted) throw new Error(`promotions=${JSON.stringify(planned.promotions)}`)
+  // The later start and the earlier end: a rule is no safer than its narrowest
+  // source, and promotion must not widen it.
+  if (promoted.validFrom !== '2026-06-01') throw new Error(`validFrom=${promoted.validFrom}`)
+  if (promoted.validUntil !== future) throw new Error(`validUntil=${promoted.validUntil}`)
+  if (promoted.tags.join(',') !== 'java,maven') throw new Error(`tags=${JSON.stringify(promoted.tags)}`)
+  // An expired claim seen in two repositories is still expired.
+  if (planned.promotions.some((item) => item.claim === 'expired rule')) {
+    throw new Error('an expired claim was promoted')
+  }
+  if (!planned.skipped.some((item) => item.claim === 'expired rule' || /expired/.test(item.reason ?? ''))) {
+    // It is not a skip either: it was never a candidate. Both are acceptable, but
+    // it must not be silently promoted *and* must not be reported as a healthy
+    // "seen in one project" either.
+    if (planned.promotions.length !== 1) throw new Error(`unexpected promotions: ${JSON.stringify(planned.promotions)}`)
+  }
+
+  run(['promote', '--projects', `${a},${b}`, '--write'], { cwd: a, env })
+  const userRows = fs
+    .readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const written = userRows.find((row) => row.claim === 'bounded rule')
+  if (!written) throw new Error('the promotion was not written')
+  if (lifecycleOf(written, today) !== 'active') throw new Error(`promoted lifecycle=${lifecycleOf(written, today)}`)
+  if (written.validUntil !== future) throw new Error(`written validUntil=${written.validUntil}`)
+})
+
 check('confidence is computed from evidence, not asserted', () => {
   const one = confidenceOf({ evidence: [{ session: 'a', step: 1, signal: 'S2' }] })
   const two = confidenceOf({ evidence: [{ session: 'a', step: 1, signal: 'S2' }, { session: 'b', step: 2, signal: 'S2' }] })
