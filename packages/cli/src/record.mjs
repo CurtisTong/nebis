@@ -139,9 +139,11 @@ export function isLearnable(record) {
  * Decide whether this record should wake the reflection step.
  * Returns a decision, never performs the work: the kernel stays inert.
  *
- * Every task counts toward N, including one that showed no failure. But a
- * batch is only worth reflecting on if something in the window failed:
- * reflecting on a clean run invents lessons that were never there.
+ * Every task counts toward N, including one that showed no failure. A task is
+ * one session: the caller decides that (a turn-level adapter's second turn does
+ * not count again), because `decideTrigger` only sees the counter. But a batch is
+ * only worth reflecting on if something in the window failed: reflecting on a
+ * clean run invents lessons that were never there.
  */
 export function decideTrigger(record, counter, options = {}) {
   const n = options.n ?? 5

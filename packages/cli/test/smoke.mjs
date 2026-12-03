@@ -234,7 +234,9 @@ await checkAsync('concurrent records do not lose counter updates', async () => {
   run(['init', '--json'], { cwd: dir })
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ N_TASKS: 100 }))
   const jobs = []
-  for (let i = 0; i < 20; i += 1) jobs.push(runAsync(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([]) }))
+  for (let i = 0; i < 20; i += 1) {
+    jobs.push(runAsync(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([], { session: `job-${i}` }) }))
+  }
   await Promise.all(jobs)
 
   const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
@@ -404,14 +406,14 @@ check('project config overrides builtin defaults', () => {
   const first = JSON.parse(
     run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
-      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: 'cfg-1' }),
     }).stdout,
   )
   if (first.reflect) throw new Error('N_TASKS=2 fired on the first task')
   const second = JSON.parse(
     run(['record', '--json', '--source', 'plugin'], {
       cwd: dir,
-      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: 'cfg-2' }),
     }).stdout,
   )
   if (!second.reflect) throw new Error('N_TASKS=2 did not fire on the second task')
@@ -743,7 +745,9 @@ check('a JSON write retries the replace instead of deleting the old file', () =>
 check('five learnable records trigger reflection at N=5', () => {
   let fired = false
   for (let i = 0; i < 4; i += 1) {
-    const r = run(['record', '--json', '--source', 'plugin'], { input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
+    const r = run(['record', '--json', '--source', 'plugin'], {
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: `learn-${i}` }),
+    })
     const out = JSON.parse(r.stdout)
     if (out.reflect) {
       fired = true
@@ -751,6 +755,33 @@ check('five learnable records trigger reflection at N=5', () => {
     }
   }
   if (!fired) throw new Error('never fired')
+})
+
+check('a second record for one session is not a second task', () => {
+  const dir = path.join(sandbox, 'sessioncount')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ N_TASKS: 2 }))
+  const record = (session) =>
+    JSON.parse(
+      run(['record', '--json', '--source', 'plugin'], {
+        cwd: dir,
+        input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session }),
+      }).stdout,
+    )
+
+  const first = record('turn-session')
+  if (first.counter !== 1) throw new Error(`first counter=${first.counter}`)
+  // A turn-level adapter writes several records for one session; the second is
+  // the same task, so it must not move the counter toward a batch.
+  const second = record('turn-session')
+  if (second.reflect) throw new Error('a second turn in one session opened a batch')
+  if (!String(second.reason).startsWith('same-session')) throw new Error(`reason=${second.reason}`)
+  if (second.counter !== 1) throw new Error(`duplicate counter=${second.counter}`)
+
+  const third = record('other-session')
+  if (!third.reflect) throw new Error('the second distinct session did not trigger N=2')
+  if (third.reason !== 'n-tasks(2)') throw new Error(`reason=${third.reason}`)
 })
 
 check('the trigger leaves a durable reflection batch', () => {
@@ -923,7 +954,7 @@ check('an open batch suppresses a second trigger without losing records', () => 
     const result = JSON.parse(
       run(['record', '--json', '--source', 'plugin'], {
         cwd: lab,
-        input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+        input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: `lab-${i}` }),
       }).stdout,
     )
     if (result.reflect) batchId = result.batch
@@ -932,7 +963,7 @@ check('an open batch suppresses a second trigger without losing records', () => 
   const sixth = JSON.parse(
     run(['record', '--json', '--source', 'plugin'], {
       cwd: lab,
-      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: 'lab-5' }),
     }).stdout,
   )
   if (!String(sixth.reason).startsWith('batch-open')) throw new Error(`reason=${sixth.reason}`)
@@ -968,7 +999,11 @@ check('the reflection window crosses midnight', () => {
 
   let fired = null
   for (let i = 0; i < 5; i += 1) {
-    const result = JSON.parse(run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([]) }).stdout)
+    // Distinct sessions: the feature under test is the time window, and five
+    // records for one session are one task under the new counting rule.
+    const result = JSON.parse(
+      run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([], { session: `mid-${i}` }) }).stdout,
+    )
     if (result.reflect) fired = result
   }
   if (!fired) throw new Error('the old S1 was lost: the clean window reset instead of opening a batch')
@@ -980,15 +1015,23 @@ check('the reflection window crosses midnight', () => {
 })
 
 check('a clean window resets without firing', () => {
+  // Its own store: the assertion is that *five* clean sessions reset the
+  // counter, and a shared window with sessions already in it would reset early
+  // and leave the last record counting again.
+  const dir = path.join(sandbox, 'cleanwindow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
   let last = null
   for (let i = 0; i < 5; i += 1) {
-    last = JSON.parse(run(['record', '--json', '--source', 'plugin'], { input: rec([]) }).stdout)
+    last = JSON.parse(
+      run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([], { session: `clean-${i}` }) }).stdout,
+    )
     if (last.reflect) throw new Error('fired on a clean window')
   }
   // `record` reports the counter it just wrote; after a reset that is 0, not
   // the pre-reset total, or the JSON describes a file state that is gone.
   if (last.counter !== 0) throw new Error(`record reported counter ${last.counter} after a reset`)
-  const status = JSON.parse(run(['status', '--json']).stdout)
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
   if (status.counter.n !== 0) throw new Error('counter should have reset on a clean window')
 })
 
@@ -3044,8 +3087,12 @@ check('a torn batch file does not fail an ingest that already queued the row', (
   if (lines !== 1) throw new Error(`queued ${lines} rows for one record`)
 
   // Opening a batch rewrites the file whole, so the damage is self-healing.
+  // Distinct sessions: four records for the one already counted are one task.
   for (let i = 0; i < 4; i += 1) {
-    run(['record', '--json', '--source', 'plugin'], { cwd: dir, input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]) })
+    run(['record', '--json', '--source', 'plugin'], {
+      cwd: dir,
+      input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }], { session: `torn-${i}` }),
+    })
   }
   const batch = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'batch.json'), 'utf8'))
   if (typeof batch.id !== 'string') throw new Error('the batch file did not heal')

@@ -33,13 +33,16 @@ session ends ──▶ nebis hook ──▶ queue + counter
 
 **Capture.** A wired hook (`nebis hook --tool <id>`) or a plugin (`nebis record`)
 writes a normalized record into the store: tool, session, summary, and the signals
-found in the payload or transcript. Each record advances a counter. A record also
+found in the payload or transcript. Each **new session** advances a counter —
+a turn-level adapter's later turns in the same session are queued but do not
+count again, so `N_TASKS` means the same amount of work on Claude (one record per
+session) and on ZCode/DSH/opencode (one per turn or idle). A record also
 carries where it came from — `native-hook` (the hook parsed it), `plugin` (an
 adapter summarised it) or `agent` (a caller asserted it) — and evidence that rests
 only on `agent`-asserted signals is escalated for a human.
 
-**Reflect.** At `N_TASKS` (default 5) the kernel opens a durable batch and stops
-counting. A new session runs `nebis reflect`, reads only that batch, and writes at
+**Reflect.** At `N_TASKS` distinct sessions (default 5) the kernel opens a durable
+batch and stops counting. A new session runs `nebis reflect`, reads only that batch, and writes at
 most three proposal files. Closing it is explicit (`nebis reflect --done`), so a
 missed reminder cannot lose the window.
 
@@ -240,7 +243,7 @@ These keys are enforced:
 
 | Key | Effect |
 |---|---|
-| `N_TASKS` | queue count that opens a durable reflection batch |
+| `N_TASKS` | distinct sessions in the window that open a durable reflection batch |
 | `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
 | `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`, σ pooled from both samples) |
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
@@ -442,6 +445,7 @@ re-promotes deliberately.
 - `export` uses a **junction** on Windows and a relative symlink elsewhere. A directory symlink on Windows needs Developer Mode or elevation, which would leave `export` unusable there; a junction needs neither but needs an absolute target, so the two branches differ in exactly that. A refused link creation now says what to do instead of surfacing `EPERM`.
 - An atomic write retries the rename instead of deleting the destination first. Windows refuses to replace a file another process has open (antivirus, an editor), and the old fallback removed the destination and then renamed — if that second rename failed, the previous content was gone. It now retries the rename five times, keeps the old file until the new one lands, and removes its temp file when it gives up. The fix reached `writeTextAtomic` first and left `writeJsonAtomic` (counter, batch, proposals, replay runs) on the destructive path, while `writeJsonl` had no handling at all; one `renameIntoPlace` now backs all three, and a smoke check injects `EPERM` to prove both the retry and the refusal.
 - `replay`'s verdict follows the card, not one rule for everything. An `exit` card is judged on pass counts — 0/3 → 3/3 is `improved`, 3/3 → 2/3 is `regressed` — because a binary result has no variance to measure and the old "sigma 0 is a tie" rule made every exit card unable to pass the gate. A `number` card keeps the 2σ floor. The run records `passes` and `candidateHash`, and `candidate - baseline` is still the reported `delta`.
+- `N_TASKS` counts sessions, not records. A session-end hook writes one record per session, a turn hook writes one per turn, and opencode's `session.idle` can fire several times for one session, so "five records" meant five sessions on Claude and five turns on ZCode. The window's distinct session ids are the unit now: a second record for a session already counted is queued (the batch needs every row) and answered `same-session(<id>)` without moving the counter. A service that reports many turns under one session id will take longer to reach a batch, which is the correct direction — those are one conversation, not five tasks.
 - A record says which layer observed it. `nebis hook` writes `native-hook` (the kernel parsed the payload or transcript), the DSH and opencode plugins pass `plugin` (an adapter summarised the session), and everything else defaults to `agent`. Evidence citing a session whose only observation of that signal is `agent`-asserted escalates to high risk (`evidence-agent-asserted`), so the model cannot satisfy the gate by asserting a failure at itself. `nebis record --source native-hook` is refused: the one label the kernel can stand behind is written only by the hook path. This is a label, not authentication — a caller that passes `--source plugin` is still believed — but it raises the cost of the self-grading path from zero to a deliberate claim. Records written before the field are `unknown` and trigger nothing.
 - A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
 - A replay run is evidence about a body, not about "a candidate". `candidate.artifact` names the file holding the body the candidate command tests; the kernel hashes it before anything runs and records `candidateHash`. `propose` computes `sha256(patch.after)` and the gate refuses a mismatch (`replay-candidate-mismatch`) or a run that named no artifact (`replay-candidate-unbound`), both overridable by `--force` and both recorded. The task card still works without one — the run just cannot carry a skill proposal.

@@ -641,13 +641,11 @@ function projectLabel(scope, record, cwd) {
 
 function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   return withStoreLock(scope, () => {
-  appendQueue(scope, record, { cwd })
   // A torn counter is derived state, not history: the queue already holds the
   // record. `bumpCounter` rewrites the file whole, so reading it tolerantly here
   // both keeps the front door open and heals it.
   const counterProblems = []
   const before = readCounter(scope, { cwd, onError: (err) => counterProblems.push(err) })
-  const counter = bumpCounter(scope, { cwd })
 
   // The window is a time range across day files, not today's filename, so a
   // failure at 23:50 is not lost when the date rolls over.
@@ -656,10 +654,22 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
   // A torn queue file is skipped rather than fatal: `record` is the loop's front
   // door, and one bad line in an old day must not stop new turns being recorded.
   const queueProblems = []
-  const windowRecords = readQueueSince(scope, since, {
+  const priorWindow = readQueueSince(scope, since, {
     cwd,
     onError: (err) => queueProblems.push(err),
   })
+  // One task is one session, whatever granularity the adapter reports at. A
+  // session-end hook writes one record per session while a turn hook writes one
+  // per turn, and opencode's `session.idle` can fire several times for the same
+  // session: counting records made N_TASKS five sessions on Claude and five
+  // turns on ZCode, so the same threshold meant different amounts of work.
+  const isNewSession = !priorWindow.some(
+    (row) => typeof row?.session === 'string' && row.session === record.session,
+  )
+
+  appendQueue(scope, record, { cwd })
+  const counter = isNewSession ? bumpCounter(scope, { cwd }) : before
+  const windowRecords = isNewSession ? [...priorWindow, record] : priorWindow
   const hasLearnableInWindow = windowRecords.some(isLearnable)
   const config = loadConfig(cwd)
   const configuredN = Number(config.N_TASKS)
@@ -673,7 +683,16 @@ function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
     // Do not open a second batch while one is waiting for a fresh session.
     decision = { reflect: false, reason: `batch-open(${openBatch.id})`, counter: counter.n }
   } else {
-    decision = decideTrigger(record, before, { n, hasLearnableInWindow })
+    decision = isNewSession
+      ? decideTrigger(record, before, { n, hasLearnableInWindow })
+      : {
+          // A second record for a session already counted is not a second task.
+          // It is still queued (the window needs every row) and still updates
+          // nothing else.
+          reflect: false,
+          reason: `same-session(${oneLine(record.session)})`,
+          counter: before.n ?? 0,
+        }
     if (decision.reflect) {
       // Write the batch before resetting the counter: a crash leaves either
       // "batch + old counter" (retryable) or the batch; never a lost window.

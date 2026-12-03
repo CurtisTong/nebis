@@ -12,7 +12,7 @@ The kernel (`nebis` CLI) is **inert**: no network, no model calls, no daemon. It
 
 ```
 session ends ──▶ nebis hook ──▶ queue + counter
-                                        │ counter ≥ N_TASKS
+                                        │ distinct sessions ≥ N_TASKS
                                         ▼
                             batch.json (durable, one open batch)
                                         │
