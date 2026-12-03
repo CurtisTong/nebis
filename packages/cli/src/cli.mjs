@@ -1138,8 +1138,18 @@ function cmdStatus(flags, cwd) {
         // superseded and retired entries from this same file — so the file
         // grows with every amend. Say so rather than showing only the live
         // count, which makes an append-only log look like a fixed-size set.
-        const history = s.memoryRows - s.memory
+        // An expired or not-yet-valid claim is neither live nor history: it is
+        // still merged, so folding it into "history" would say it was replaced.
+        const live = s.memoryLifecycle
+        const history = s.memoryRows - live.active - live.expired - live.scheduled
         const historyNote = history > 0 ? ` +${history} history` : ''
+        const lifeNote = [
+          live.expired > 0 ? `${live.expired} expired` : '',
+          live.scheduled > 0 ? `${live.scheduled} scheduled` : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+        const lifeSuffix = lifeNote ? ` (${lifeNote})` : ''
         const missingNote =
           s.memoryOriginsMissing > 0 ? `, ${s.memoryOriginsMissing} origin path(s) gone` : ''
         // Only the user store spans repositories, so only it needs the
@@ -1148,7 +1158,7 @@ function cmdStatus(flags, cwd) {
           s.scope === 'user' && s.memory > 0
             ? ` (${s.memoryProjects} project${s.memoryProjects === 1 ? '' : 's'}${s.memoryCrossProject > 0 ? `, ${s.memoryCrossProject} cross-project` : ''}${missingNote})`
             : ''
-        return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${historyNote}${origin}`
+        return `${s.exists ? '*' : ' '} ${s.scope.padEnd(8)} ${s.root}  skills=${s.skills} memory=${s.memory}${lifeSuffix}${historyNote}${origin}`
       }),
       ...(team.configured
         ? [
