@@ -287,7 +287,15 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | `.gitignore` 漂移 | 旧 store 缺少 `replay/candidates/` 时 `doctor` 给出 note（`defects.ignoreDrift`，不计入 problems），`nebis init` 补齐 | 删除条目后 note 出现、problems 不增加；init 后消失 |
 | `doctor` 不再被损坏的 batch 击倒 | `readBatch` 带 `onError`；冲突归 `mergeConflicts`，其他损坏记 `unreadableBatch`（计入 problems），文本说 `reflection: unknown` | 损坏/冲突的 `batch.json` 下 doctor 退出 0，两种视图一致 |
 
-仍然开放：P0-03 沙箱执行（产品/部署决策）；P1-07 的治理部分（组织/项目/团队/个人四级知识、中央 Registry、审批与发布状态）；P2-10/11/12（长期演进）。
+### 第四批（已落地，P1-07 的知识层级）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 知识层级 | project > team > personal > builtin；项目级和个人级由内核写入，team 为外部只读目录 | `nebis skills` 列出四级并标注 shadowed；export 按优先级链接 |
+| 团队外接接口 | 目录契约：`nebis-team.json`（schema/id/name/version/…）+ `skills/<name>/SKILL.md`；`TEAM_DIR` 配置或 `NEBIS_TEAM_DIR` 覆盖；只读，`--scope team` 全命令拒绝 | manifest 缺失/schema 不符/坏 skill 分别报 `defects.teamKnowledge`；一次完整 export 后源目录不变 |
+| 消费路径 | `export --write` 链接 team 技能（项目同名优先，项目 plan 带 `shadows the team copy` 注记）；`--uninstall` 可移除 | 幂等；链接指向 team 源；uninstall 后链接消失 |
+
+仍然开放：P0-03 沙箱执行（产品/部署决策）；P1-07 的发布治理（审批/发布状态/版本/吊销，按约定由外部 Registry 负责，内核不实现）；P2-10/11/12（长期演进）。
 
 ---
 
