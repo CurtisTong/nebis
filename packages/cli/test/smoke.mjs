@@ -3809,6 +3809,46 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
 })
 
+check('a withdrawn team skill is reported and pruned', () => {
+  const dir = path.join(sandbox, 'teamwithdraw')
+  const teamDir = path.join(sandbox, 'team-withdraw-src')
+  const skillDir = path.join(teamDir, 'skills', 'gone')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(teamDir, 'nebis-team.json'), JSON.stringify({ schema: 1, id: 't', name: 'T' }))
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: gone\ndescription: x\n---\nbody\n')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const env = { ...process.env, NEBIS_TEAM_DIR: teamDir }
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir, env })
+  const link = path.join(dir, '.agents', 'skills', 'gone')
+  if (!fs.existsSync(link)) throw new Error('the team skill was not linked')
+
+  // The source withdraws it; the link stays, pointing at nothing.
+  fs.rmSync(skillDir, { recursive: true, force: true })
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (report.defects.danglingTeamLinks.length !== 1) {
+    throw new Error(`dangling=${JSON.stringify(report.defects.danglingTeamLinks)}`)
+  }
+  if (!report.defects.danglingTeamLinks[0].dest.endsWith(path.join('.agents', 'skills', 'gone'))) {
+    throw new Error(`dest=${report.defects.danglingTeamLinks[0].dest}`)
+  }
+  const group = report.problems.groups.find((entry) => entry.key === 'danglingTeamLinks')
+  if (!group || group.count !== 1) throw new Error(`summary=${JSON.stringify(report.problems.groups)}`)
+  const text = run(['doctor'], { cwd: dir, env }).stdout
+  if (!/team links that point at a skill the source no longer publishes/.test(text)) {
+    throw new Error('doctor does not say the link is dead')
+  }
+
+  // Export prunes it and says why; the next doctor is clean.
+  const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
+  const removal = out.plans.find((plan) => plan.skill === 'gone')
+  if (!removal || removal.action !== 'remove') throw new Error(`plan=${JSON.stringify(removal)}`)
+  if (!/team source no longer has this skill/.test(removal.note ?? '')) throw new Error(`note=${removal.note}`)
+  if (fs.existsSync(link) || fs.lstatSync(link, { throwIfNoEntry: false })) throw new Error('the dead link survived')
+  const healed = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (healed.defects.danglingTeamLinks.length !== 0) throw new Error('doctor still reports the pruned link')
+})
+
 check('a hook never fails the host turn, whatever is wrong with the store', () => {
   const dir = path.join(sandbox, 'hookquiet')
   fs.mkdirSync(dir)

@@ -196,14 +196,14 @@ function planOne({ target, root, skill, source, dest, uninstall }) {
 }
 
 /**
- * Links whose target vanished from the store.
+ * Links whose target vanished from a source the kernel manages.
  *
- * Regenerating `nebis-memory` removes the store skill when memory is empty, but
- * the link in the tool directory stayed: skill discovery then sees a broken
- * entry that resolves to nothing. Only links that point inside this scope's
- * store are pruned; anything else is someone else's.
+ * `owned` lists the skill roots this export is allowed to prune, each with the
+ * sentence explaining a dead link from it: the store's own `skills/`, and the
+ * team source's when one is configured. A link into anything else is someone
+ * else's and is left alone.
  */
-function danglingLinks(storeSkills, root, { uninstall = false } = {}) {
+function danglingLinks(owned, root) {
   const found = []
   let entries
   try {
@@ -226,26 +226,34 @@ function danglingLinks(storeSkills, root, { uninstall = false } = {}) {
     // `realpathSync` fails on the missing target itself, so the parent (which does
     // exist, it is the store's `skills/` or a subdirectory of it) is resolved and
     // the last segment appended.
-    const realStore = realOrSelf(storeSkills)
-    const realResolved = realOrSelf(path.dirname(resolved))
-    const inside =
-      realResolved === realStore ||
-      realResolved.startsWith(`${realStore}${path.sep}`) ||
-      path.join(realResolved, path.basename(resolved)) === realStore
-    if (!inside) continue
-    if (fs.existsSync(resolved)) continue
-    found.push({
-      skill: entry.name,
-      dest,
-      source: resolved,
-      // On uninstall the link belongs to the set being removed; on export it is
-      // a leftover the previous export left behind.
-      reason: uninstall
-        ? 'the store skill is gone, so this link points at nothing'
-        : 'the store skill is gone, so this link points at nothing',
+    const owner = owned.find(({ root: skillsRoot }) => {
+      const realSkills = realOrSelf(skillsRoot)
+      const realResolved = realOrSelf(path.dirname(resolved))
+      return (
+        realResolved === realSkills ||
+        realResolved.startsWith(`${realSkills}${path.sep}`) ||
+        path.join(realResolved, path.basename(resolved)) === realSkills
+      )
     })
+    if (!owner) continue
+    if (fs.existsSync(resolved)) continue
+    found.push({ skill: entry.name, dest, source: resolved, reason: owner.reason })
   }
   return found
+}
+
+/**
+ * Dead links into the team source, for `doctor` and for the export sweep.
+ *
+ * A team skill can be withdrawn between two exports. The link then points at
+ * nothing, and because the name no longer appears in the source, `planExport`
+ * would never plan it — so the sweep is the only thing that can clean it up.
+ */
+export function teamDanglingLinks(teamRoot, targetSkillsRoot) {
+  return danglingLinks(
+    [{ root: path.join(teamRoot, 'skills'), reason: 'the team source no longer has this skill, so this link points at nothing' }],
+    targetSkillsRoot,
+  )
 }
 
 const MAX_SKILL_BYTES = 256 * 1024
@@ -311,7 +319,7 @@ function shadowNote(scope, skill, { cwd, home }) {
 export function planExport(
   scope,
   targets,
-  { cwd = process.cwd(), home = os.homedir(), uninstall = false, teamSkills = [] } = {},
+  { cwd = process.cwd(), home = os.homedir(), uninstall = false, teamSkills = [], teamRoot = null } = {},
 ) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   const ownNames = listSkills(scope, { cwd, home })
@@ -326,6 +334,13 @@ export function planExport(
       .map((skill) => ({ skill: skill.name, source: skill.dir, level: 'team' })),
   ]
   const teamNames = new Set(teamSkills.map((skill) => skill.name))
+  const prunable = [{ root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' }]
+  if (teamRoot) {
+    prunable.push({
+      root: path.join(teamRoot, 'skills'),
+      reason: 'the team source no longer has this skill, so this link points at nothing',
+    })
+  }
   const plans = []
   for (const target of targets) {
     const root = targetRoot(target, { scope, cwd, home })
@@ -387,9 +402,9 @@ export function planExport(
       // "remove what nebis put there" — reported "nothing to change" while leaving
       // a link whose store skill had been deleted.
       //
-      // Only links that resolve inside *this* store are touched, so a user's own
-      // symlink in the agent's skill directory is never removed.
-      for (const link of danglingLinks(storeSkills, root, { uninstall })) {
+      // Only links that resolve inside a root this export manages are touched,
+      // so a user's own symlink in the agent's skill directory is never removed.
+      for (const link of danglingLinks(prunable, root)) {
         const existing = plans.find((plan) => plan.dest === link.dest)
         if (existing) continue
         plans.push({
@@ -399,7 +414,11 @@ export function planExport(
           source: link.source,
           dest: link.dest,
           action: 'remove',
-          reason: 'the store skill is gone, so this link points at nothing',
+          reason: link.reason,
+          // The removal is silent otherwise: `formatExportPlan` prints only the
+          // source for a `remove`, so a link that disappeared because its team
+          // skill was withdrawn would look like an ordinary unexport.
+          note: link.reason,
         })
       }
     }
@@ -524,7 +543,7 @@ export function formatExportPlan(plan) {
   ).padEnd(22)} ${oneLine(plan.dest)}`
   const note = plan.note ? `\n  ! ${oneLine(plan.note)}` : ''
   if (plan.action === 'create') return `${head}\n  + ${oneLine(plan.source)}${note}`
-  if (plan.action === 'remove') return `${head}\n  - ${oneLine(plan.source)}`
+  if (plan.action === 'remove') return `${head}\n  - ${oneLine(plan.source)}${note}`
   if (plan.action === 'unchanged') return `${head}${note}`
   return `${head}\n  ${oneLine(plan.reason ?? plan.action)}`
 }

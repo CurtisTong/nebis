@@ -100,9 +100,11 @@ No command writes into the team directory: `--scope team` is refused by every
 write command, and `nebis export` only creates links that point *at* it. The
 kernel's own test asserts that a full export leaves the source unchanged.
 
-If a team skill disappears from the source, its link is left to the provider to
-clean up — `nebis export --uninstall` removes links for the skills the plan still
-sees, but the kernel does not guess about a directory it does not own.
+If a team skill disappears from the source between two exports, the link points
+at nothing. `doctor` reports it (`team links that point at a skill the source no
+longer publishes`) and `nebis export --write` prunes it, because the link
+resolves inside the configured source root. The kernel still does not guess about
+links that point anywhere else — those are yours or another tool's.
 
 ## Publishing, safely
 

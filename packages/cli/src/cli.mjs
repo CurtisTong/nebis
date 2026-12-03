@@ -20,6 +20,7 @@ import {
   planExport,
   selectTargets,
   targetRoot,
+  teamDanglingLinks,
 } from './export.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
 import { RiskError, checkConfigValues, classify, parseSchedule, passesGate, touchesProtected } from './risk.mjs'
@@ -403,6 +404,7 @@ const PROBLEM_GROUPS = [
   ['unreadableProposals', 'unreadable proposal'],
   ['mergeConflicts', 'file with a merge conflict'],
   ['teamKnowledge', 'team knowledge problem'],
+  ['danglingTeamLinks', 'team link that points at nothing'],
   ['unreadableBatch', 'unreadable batch file'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
@@ -1238,6 +1240,26 @@ function cmdDoctor(flags, cwd) {
   // not in each command) is what lets `doctor` answer "is the team knowledge
   // actually there" without a daemon.
   const team = loadTeam({ cwd, config })
+  // A withdrawn team skill leaves a link pointing at nothing, and because the
+  // name no longer appears in the source, no plan would mention it. `export`
+  // prunes these; `doctor` is where the operator learns they exist.
+  const danglingTeam = (() => {
+    if (!team.configured || !team.usable) return []
+    const home = os.homedir()
+    const roots = new Set()
+    for (const target of selectTargets({ all: true }, { cwd, home })) {
+      try {
+        roots.add(targetRoot(target, { scope: 'project', cwd, home }))
+      } catch {
+        /* a target with no project root is not an export destination here */
+      }
+    }
+    const found = []
+    for (const root of roots) {
+      for (const link of teamDanglingLinks(team.root, root)) found.push(link)
+    }
+    return found
+  })()
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
   const queueByTool = {}
   const lastSeenByTool = {}
@@ -1542,6 +1564,7 @@ function cmdDoctor(flags, cwd) {
     unreadableProposals,
     mergeConflicts,
     teamKnowledge: team.problems,
+    danglingTeamLinks: danglingTeam,
     ignoreDrift: ignoreDriftEntries,
     unreadableBatch,
     unparsableConfig: brokenConfig,
@@ -1630,6 +1653,15 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(ignoreDriftEntries.length > 0
       ? [`note — ${ignoreDriftEntries[0].note}`, '']
+      : []),
+    ...(danglingTeam.length > 0
+      ? [
+          // The heading carries the fix: an indented advice line is compared
+          // word by word against --json, and this is guidance, not data.
+          'WARNING — team links that point at a skill the source no longer publishes (run `nebis export --write` to prune them):',
+          ...danglingTeam.map((item) => `  ${oneLine(item.skill)}  ${oneLine(item.dest)}`),
+          '',
+        ]
       : []),
     ...(team.problems.length > 0
       ? [
@@ -3768,6 +3800,7 @@ function cmdExport(flags, cwd) {
     home,
     uninstall: flags.uninstall,
     teamSkills: team.skills,
+    teamRoot: team.root ?? null,
   }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
