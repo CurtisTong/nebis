@@ -401,6 +401,7 @@ const PROBLEM_GROUPS = [
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
   ['mergeConflicts', 'file with a merge conflict'],
+  ['unreadableBatch', 'unreadable batch file'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],
@@ -1332,7 +1333,15 @@ function cmdDoctor(flags, cwd) {
     memoryRendered: Math.min(mergedMemory, MAX_MEMORY_ENTRIES),
     memoryDropped: Math.max(0, mergedMemory - MAX_MEMORY_ENTRIES),
   }
-  const batch = readBatch(activeScope, { cwd })
+  // A corrupt `batch.json` used to take `doctor` down — the command people run
+  // when something is wrong. The reflection state is then unknown, not absent;
+  // say that instead (a conflict is reported by its own group below).
+  const batchProblems = []
+  const batch = readBatch(activeScope, {
+    cwd,
+    onError: (err) => batchProblems.push({ file: err.file, message: err.message }),
+  })
+  const unreadableBatch = batchProblems.filter((item) => !conflictedFiles.has(item.file))
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
   const brokenConfig = configErrors(cwd).filter((item) => !conflictedFiles.has(item.file))
@@ -1522,6 +1531,7 @@ function cmdDoctor(flags, cwd) {
     unreadableProposals,
     mergeConflicts,
     ignoreDrift: ignoreDriftEntries,
+    unreadableBatch,
     unparsableConfig: brokenConfig,
     invalidConfigValues: badConfigValues,
     emptyBatches,
@@ -1576,7 +1586,9 @@ function cmdDoctor(flags, cwd) {
     '',
     batch
       ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s), open ${batchAge(batch)?.label ?? '?'}, attempt ${batch.attempts ?? 0}); run \`nebis reflect\``
-      : 'reflection: none due',
+      : batchProblems.length > 0
+        ? 'reflection: unknown — batch.json could not be read'
+        : 'reflection: none due',
     '',
     ...(kernelOnPath
       ? []
@@ -1597,6 +1609,13 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(ignoreDriftEntries.length > 0
       ? [`note — ${ignoreDriftEntries[0].note}`, '']
+      : []),
+    ...(unreadableBatch.length > 0
+      ? [
+          'WARNING — batch.json could not be read, so whether a reflection is open is unknown:',
+          ...unreadableBatch.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`),
+          '',
+        ]
       : []),
     ...(pluginMissing.length > 0
       ? [

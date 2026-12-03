@@ -3666,6 +3666,34 @@ check('a merge conflict is reported as one problem, once, and never exported', (
   if (fs.existsSync(path.join(dir, '.agents', 'skills', 'conflicted'))) {
     throw new Error('a conflicted skill was linked anyway')
   }
+
+  // A conflicted batch used to take `doctor` down entirely; it must survive and
+  // say the reflection state is unknown rather than "none due".
+  fs.writeFileSync(path.join(dir, '.nebis', 'batch.json'), '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> origin/main\n')
+  const withBatch = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!withBatch.defects.mergeConflicts.some((item) => item.file.endsWith('batch.json'))) {
+    throw new Error('the conflicted batch is not in mergeConflicts')
+  }
+  if (withBatch.defects.unreadableBatch.length !== 0) throw new Error('one merge counted as two problems')
+  const batchText = run(['doctor'], { cwd: dir }).stdout
+  if (!/reflection: unknown — batch\.json could not be read/.test(batchText)) {
+    throw new Error('doctor claimed a reflection state it could not read')
+  }
+})
+
+check('a corrupt batch does not take doctor down', () => {
+  const dir = path.join(sandbox, 'corruptbatch')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'batch.json'), '{broken')
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (report.defects.unreadableBatch.length !== 1) {
+    throw new Error(`unreadableBatch=${JSON.stringify(report.defects.unreadableBatch)}`)
+  }
+  const group = report.problems.groups.find((entry) => entry.key === 'unreadableBatch')
+  if (!group || group.count !== 1) throw new Error(`summary=${JSON.stringify(report.problems.groups)}`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/batch\.json could not be read/.test(text)) throw new Error('the text view does not say why')
 })
 
 check('doctor notices a .gitignore that predates a machine-local entry', () => {
@@ -5238,6 +5266,14 @@ check('every warning the text shows is also in the JSON', () => {
     JSON.stringify({ id: 'm-user', status: 'retired', claim: 'Shared retired claim.', kind: 'fact' }) + '\n',
   )
   checked += assertAgree('promote', ['promote', '--projects', `${promoteA},${promoteB}`], promoteA)
+
+  // A corrupt batch: `doctor` used to die on it, and the warning that replaced
+  // the crash has to be in both views.
+  const corruptStore = path.join(sandbox, 'viewscorrupt')
+  fs.mkdirSync(corruptStore)
+  run(['init', '--json'], { cwd: corruptStore, env })
+  fs.writeFileSync(path.join(corruptStore, '.nebis', 'batch.json'), '{broken')
+  checked += assertAgree('doctor (corrupt batch)', ['doctor'], corruptStore)
 
   // A vacuous guard is worse than none: require most commands to contribute.
   if (checked < 8) throw new Error(`only ${checked} message(s) were compared; the assertion is weak`)
