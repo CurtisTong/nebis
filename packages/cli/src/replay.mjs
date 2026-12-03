@@ -350,6 +350,34 @@ export function exitVerdict(baselinePasses, candidatePasses, runs) {
   return 'tie'
 }
 
+/**
+ * Standard error of the difference of two means (Welch).
+ *
+ * The 2σ rule compared the difference against a *pooled standard deviation*,
+ * which has no term for how many samples produced it: three runs and ten runs
+ * were judged by the same threshold, so more evidence did not make the same gain
+ * more convincing. The standard error divides each variance by its own sample
+ * size, which is the quantity a difference of means actually has.
+ *
+ * `0` means "cannot be estimated" (fewer than two samples on a side), not
+ * "exactly zero": the caller treats both as "no measured noise".
+ */
+export function standardError(baselineSigma, candidateSigma, baselineN, candidateN) {
+  const b = Number(baselineSigma) || 0
+  const c = Number(candidateSigma) || 0
+  const nb = Number(baselineN) || 0
+  const nc = Number(candidateN) || 0
+  if (!(nb >= 2) || !(nc >= 2)) return 0
+  return Math.sqrt((b * b) / nb + (c * c) / nc)
+}
+
+/** The interval `multiplier` standard errors either side of the difference. */
+export function intervalOf(delta, se, multiplier = 2) {
+  const spread = Math.abs(Number(multiplier) || 0) * (Number(se) || 0)
+  const middle = Number(delta) || 0
+  return { low: middle - spread, high: middle + spread }
+}
+
 function scoreOf(task, result) {
   // A command that never really ran cannot be scored. Without this, an
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
@@ -507,10 +535,18 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     return { ...command, ...scoreOf(task, command) }
   }
 
+  // Interleaved, not "all baseline then all candidate": a machine that gets
+  // busier or a cache that warms between the two blocks shows up as a difference
+  // between the variants. Running them in turn gives any drift to both sides.
   const baselineResults = []
   const candidateResults = []
-  for (let i = 0; i < totalRuns; i += 1) baselineResults.push(runOne(baselineCmd, baselineCwd))
-  for (let i = 0; i < totalRuns; i += 1) candidateResults.push(runOne(candidateCmd, candidateCwd))
+  const order = []
+  for (let i = 0; i < totalRuns; i += 1) {
+    baselineResults.push(runOne(baselineCmd, baselineCwd))
+    order.push('baseline')
+    candidateResults.push(runOne(candidateCmd, candidateCwd))
+    order.push('candidate')
+  }
 
   // A `number` task whose command never prints a parseable last line scores 0
   // on every run: sigma 0, verdict tie, forever. Say so instead of leaving the
@@ -558,6 +594,14 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       )
     }
   }
+  // Three runs estimate a standard deviation from two degrees of freedom. That
+  // is enough for the gate to make a call, and not enough to forget it: say so
+  // in the run rather than only in the documentation.
+  if (task.score.type === 'number' && totalRuns < 5) {
+    warnings.push(
+      `few-samples(${totalRuns}/5): a standard error from ${totalRuns} runs is a rough estimate; more runs narrow it`,
+    )
+  }
   if (parseErrors > 0) {
     warnings.push(
       task.score.type === 'number'
@@ -570,15 +614,20 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const candidateStats = stats(candidateResults.map((entry) => entry.score))
   const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
   const delta = candidateStats.mean - baselineStats.mean
+  // What the difference is measured against for a `number` card: its own
+  // standard error, which grows smaller with more samples. `sigma` stays in the
+  // record for a reader comparing runs and for runs written before this.
+  const se = standardError(baselineStats.sigma, candidateStats.sigma, baselineStats.n, candidateStats.n)
+  const ci = intervalOf(delta, se)
   // A pass/fail card is judged on its counts, not on a variance it cannot have:
   // the same rule that calls 0/3 → 3/3 a tie is the one that made every exit
-  // task unable to pass the gate. `number` cards keep the noise-floor rule.
+  // task unable to pass the gate. `number` cards use the standard error.
   const baselinePasses = baselineResults.filter((entry) => entry.score === 1).length
   const candidatePasses = candidateResults.filter((entry) => entry.score === 1).length
   const verdict =
     task.score.type === 'exit'
       ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
-      : verdictOf(delta, sigma)
+      : verdictOf(delta, se)
 
   return {
     runs: totalRuns,
@@ -635,6 +684,13 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       ),
     },
     sigma,
+    // The threshold a `number` card is actually judged against, and the interval
+    // it implies. Both are recorded so a reader does not have to re-derive them.
+    se,
+    ci,
+    // Which variant ran in which position: interleaving is the reason a drift in
+    // the machine shows up in both sides rather than in one.
+    runOrder: order,
     warnings,
     parseErrors,
     sigmaBaseline: baselineStats.sigma,

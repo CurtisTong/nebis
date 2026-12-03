@@ -420,6 +420,13 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     }
   }
   const sigma = Number(replayRun.sigma ?? 0)
+  // What the difference is compared against. A run written by this kernel records
+  // its standard error, which accounts for the sample size; a run from before
+  // that field only has the pooled sigma, and is judged the old way rather than
+  // being called a fresh measurement.
+  const se = Number(replayRun.se)
+  const spread = Number.isFinite(se) && se > 0 ? se : sigma
+  const spreadLabel = Number.isFinite(se) && se > 0 ? 'se' : 'sigma'
   const delta = Number.isFinite(replayRun.delta)
     ? replayRun.delta
     : Number(replayRun.candidate?.mean ?? 0) - Number(replayRun.baseline?.mean ?? 0)
@@ -427,11 +434,11 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   // three passes are 100% with zero variance — and demanding one is what blocked
   // every binary task, including the 0/3 -> 3/3 sweep the gate exists to admit.
   if (replayRun.score !== 'exit') {
-    if (!(sigma > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
-    if (!(delta > cfg.SIGMA_MULTIPLIER * sigma)) {
+    if (!(spread > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
+    if (!(delta > cfg.SIGMA_MULTIPLIER * spread)) {
       return {
         pass: false,
-        reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}sigma=${(cfg.SIGMA_MULTIPLIER * sigma).toFixed(4)})`,
+        reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}${spreadLabel}=${(cfg.SIGMA_MULTIPLIER * spread).toFixed(4)})`,
       }
     }
   }

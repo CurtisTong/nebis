@@ -141,7 +141,7 @@ nobody named are not evidence about this patch.
 `score.type` decides what a gain means. `number` (the default) needs a measured
 noise floor: a deterministic `number` task is a `tie`, not a gain. `exit` is a
 pass/fail card and is judged on pass counts — a clean sweep against a baseline
-that was not clean is `improved`, which is the one result a 2σ rule can never
+that was not clean is `improved`, which is the one result a variance rule can never
 express. A `number` command that exits non-zero is not scored at all; set
 `score.allow_nonzero_exit: true` only when the metric survives the failure.
 
@@ -169,7 +169,7 @@ What can be accepted without `--force` depends on the kind of change:
   is `false`; a merge you did not make will be named in `autoMerge.merged`.
 - **A skill change** needs a kernel-written run that clears the gate *and* a
   low-risk classification. The gate is the card's: an `exit` card passes on a
-  clean pass-count sweep, a `number` card on `candidate - baseline > 2σ`. The run
+  clean pass-count sweep, a `number` card on `candidate - baseline > 2 SE`. The run
   must also name the body it measured (`candidate.artifact` hashed as
   `candidateHash`) and that hash must equal `sha256(patch.after)`. A skill
   proposal with no `replay.runId` is blocked at accept regardless of the numbers

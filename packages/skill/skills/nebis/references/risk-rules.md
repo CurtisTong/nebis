@@ -140,10 +140,19 @@ A gain means different things by card:
 
 Accept a `number` run only when it has:
 
-- at least 3 executions per variant,
-- a measured baseline σ > 0,
-- `candidate.mean - baseline.mean > SIGMA_MULTIPLIER (2.0) × σ`,
+- at least 3 executions per variant, interleaved (baseline, candidate, baseline, …)
+  so a machine that drifts between blocks shows up on both sides;
+- a measured σ > 0 — no variation means no floor to compare against;
+- `candidate.mean - baseline.mean > SIGMA_MULTIPLIER (2.0) × SE`, where
+  `SE = sqrt(σ_b²/n_b + σ_c²/n_c)` is the standard error of the difference, so
+  more runs make the same gain more convincing;
 - a `target` equal to the proposal's target.
+
+The run records `se` and the interval `delta ± 2 SE` (`ci`) beside `sigma`. A
+`number` card with fewer than five runs also records `few-samples(n/5)`: three
+runs estimate a variance from two degrees of freedom, which is enough to decide
+and not enough to forget. A run written before `se` existed is judged by the old
+pooled-σ threshold rather than being treated as a fresh measurement.
 
 A gain smaller than the noise floor is not a gain. It is the same run twice. σ is
 pooled from both samples — measuring only the baseline let a wild candidate pass
@@ -178,7 +187,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for
 - `replay-noise-floor-not-measured(sigma=0)`: a `number` card's baseline never
   varied, so there is no floor to compare against
-- `below-noise-floor(delta=…, 2sigma=…)`: a `number` card's gain does not clear 2σ
+- `below-noise-floor(delta=…, 2se=…)`: a `number` card's gain does not clear `SIGMA_MULTIPLIER` standard errors
 
 Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious

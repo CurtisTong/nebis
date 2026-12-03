@@ -25,7 +25,7 @@ import { planExport as planExportForRace, applyExport as applyExportForRace } fr
 import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
 import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
-import { exitVerdict, stats, verdictOf } from '../src/replay.mjs'
+import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../src/replay.mjs'
 import { confidenceOf, lifecycleOf, lifecycleSummary } from '../src/lifecycle.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
@@ -548,6 +548,17 @@ check('config enforces the gate and skill budget', () => {
   if (mismatched.pass || !/replay-candidate-mismatch/.test(mismatched.reason)) {
     throw new Error(`a mismatched run passed: ${JSON.stringify(mismatched)}`)
   }
+  // A run that records a standard error is judged against it, not against sigma.
+  // Same delta and sigma, twice the samples: the difference is still the same,
+  // but the uncertainty about it is smaller, and that is what the gate should
+  // read.
+  const threeRuns = passesGate(bound, {}, { ...runGate, se: 0.2, delta: 0.5 })
+  const tenRuns = passesGate(bound, {}, { ...runGate, se: 0.05, delta: 0.5 })
+  if (!threeRuns.pass) throw new Error(`a 2.5se gain did not pass: ${threeRuns.reason}`)
+  if (!tenRuns.pass) throw new Error(`a 10se gain did not pass: ${tenRuns.reason}`)
+  const weak = passesGate(bound, {}, { ...runGate, se: 0.3, delta: 0.5 })
+  if (weak.pass) throw new Error('a gain inside the interval passed')
+  if (!/2se=0\.6000/.test(weak.reason)) throw new Error(`the reason names sigma instead of se: ${weak.reason}`)
   // An exit card is judged on pass counts; it has no sigma to measure, and the
   // sigma floor used to block every binary task.
   const binary = passesGate(
@@ -684,6 +695,26 @@ check('the replay verdict uses the measured baseline sigma', () => {
   if (verdictOf(0.01, measured.sigma) !== 'tie') throw new Error('small gain was called improved')
   if (verdictOf(0.4, measured.sigma) !== 'improved') throw new Error('large gain was not improved')
   if (verdictOf(0.4, 0) !== 'tie') throw new Error('zero sigma was treated as a measured gain')
+})
+
+check('the difference is measured against its standard error', () => {
+  // Same pooled sigma, more samples on each side: the standard error of the
+  // difference shrinks with n, which is the whole reason it is the right
+  // quantity. The old 2σ rule gave three runs and ten runs the same threshold.
+  const three = standardError(0.3, 0.3, 3, 3)
+  const ten = standardError(0.3, 0.3, 10, 10)
+  if (!(three > ten)) throw new Error(`se(3)=${three} se(10)=${ten}`)
+  if (Math.abs(three - Math.sqrt(0.09 / 3 + 0.09 / 3)) > 1e-12) throw new Error(`se(3)=${three}`)
+  // One side is the change under test: its variance belongs in the estimate too.
+  if (!(standardError(0, 0.4, 3, 3) > 0)) throw new Error('a noisy candidate produced no error')
+  // Fewer than two samples cannot estimate a variance, and `0` says so rather
+  // than pretending to a perfect measurement.
+  if (standardError(0.3, 0.3, 1, 1) !== 0) throw new Error('one sample produced a standard error')
+
+  const interval = intervalOf(0.4, 0.1, 2)
+  if (Math.abs(interval.low - 0.2) > 1e-12 || Math.abs(interval.high - 0.6) > 1e-12) {
+    throw new Error(`interval=${JSON.stringify(interval)}`)
+  }
 })
 
 check('an exit task is judged on pass counts, not on a variance it cannot have', () => {
