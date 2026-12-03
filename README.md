@@ -538,7 +538,7 @@ re-promotes deliberately.
 - **`@nebis/opencode` is verified on opencode 1.19.6; `@nebis/dsh` is not.** A real `opencode run` session recorded `tool=opencode` with S1 from `metadata.exit` and S2 from a correction. DSH has only fake-kernel tests.
 - **Codex parses the hook, refuses to run it until trusted, and its transcript is now understood.** Codex 0.172.0 reads the written `~/.codex/hooks.json` and reports `eventName: sessionEnd`, `handlerType: command`, `timeoutSec: 3`, `enabled: true` with no warnings or errors, plus `trustStatus: untrusted`. Under a real, logged-in `codex exec` a marker hook wrote nothing, so an untrusted non-managed hook does not run at all — the wiring prints a reminder to open `/hooks`, and trust is bound to the command hash, so a `--command` change needs re-trusting. Codex clamps `SessionEnd` to 3 seconds, which is why the wiring asks for 3. Codex transcripts put user text in `payload.content` behind `input_text` blocks and report a failing command as `exit_code` inside a tool-output string, so the translator now reads that shape: a real rollout yields S1, S2 and the session's token total. Cursor's flat `hooks.sessionEnd[{command}]` with `version: 1` is still docs-only. Both are flagged `(schema documented, not run here)`.
 - **ZCode workspace hooks require review.** `nebis adapters --apply --scope project --tool zcode` writes `.zcode/config.json`, but ZCode only runs it after the workspace hook is trusted in Settings. User-scope `~/.zcode/cli/config.json` needs no review.
-- **No Windows support.**
+- **Windows is unverified.** The Windows branches — shell choice (`cmd.exe`), junctions instead of symlinks, the rename retry, `CommandLineToArgvW` quoting, redirect detection — are written but have never been executed: the development machine is macOS. Treat Windows as unsupported until `npm test` passes there; the exact steps are in [Windows: written, never executed](#windows-written-never-executed).
 
 ## Retention
 
@@ -687,7 +687,7 @@ nebis status --json | grep reflectionDue       # a record arrived if the counter
 
 Trust cannot be granted from a command line; it is a GUI action in Codex.
 
-### Windows: fixed, never executed
+### Windows: written, never executed
 
 The shell (`cmd.exe /d /s /c` instead of `/bin/sh`), directory links (`junction`
 instead of a symlink, which needs elevation), atomic writes (`rename` retried), hook
