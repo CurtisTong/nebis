@@ -13362,6 +13362,60 @@ check('no package declares a peer dependency on the kernel', () => {
   }
 })
 
+check('the docs count the packages that actually exist, in both languages', () => {
+  // `@nebis/registry` was added to the workspace, the release workflow and the
+  // package table — and the Releasing section still said "Five packages", in
+  // both languages. A reader following it would tag a release and then find out
+  // from CI. The count is derived here, not written down twice.
+  const workspace = fs
+    .readdirSync(path.join(REPO, 'packages'))
+    .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
+  const names = workspace.map((name) => JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8')).name)
+  if (workspace.length < 6) throw new Error(`parsed ${workspace.length} packages; the check would be weak`)
+
+  const words = { 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight' }
+  const zhWords = { 5: '五', 6: '六', 7: '七', 8: '八' }
+  for (const [label, file, expected, word] of [
+    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, `All ${workspace.length === 5 ? 'five' : 'six'} share`],
+    ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, `${zhWords[workspace.length]}个包在 1.0`],
+  ]) {
+    const text = fs.readFileSync(file, 'utf8')
+    // Every count claim in the file has to agree with the workspace.
+    const counts = [...text.matchAll(/(Five|Six|Seven|五|六|七)个?\s*packages?|(五|六|七)个包/g)].map((m) => m[0])
+    for (const claim of counts) {
+      const number = /Five|五/.test(claim) ? 5 : /Six|六/.test(claim) ? 6 : /Seven|七/.test(claim) ? 7 : null
+      if (number !== workspace.length) {
+        throw new Error(`${label} says "${claim}" but the workspace has ${workspace.length} packages`)
+      }
+    }
+    if (!text.includes(expected)) throw new Error(`${label} never states ${expected}`)
+    if (!text.includes(word)) throw new Error(`${label} does not say how many packages share a version`)
+    // The Releasing section is where someone acts on the count: every package
+    // has to be named there, or a release silently leaves one out.
+    const start = text.search(/^## (Releasing|发布)/m)
+    if (start < 0) throw new Error(`${label} has no Releasing section`)
+    const rest = text.slice(start)
+    const next = rest.slice(4).search(/^## /m)
+    const section = next < 0 ? rest : rest.slice(0, next + 4)
+    for (const name of names) {
+      const bare = name.replace('@nebis/', '')
+      if (!section.includes(name) && !(name === 'nebis' && /`nebis`/.test(section))) {
+        throw new Error(`${label}: the Releasing section does not name ${name} (${bare})`)
+      }
+    }
+  }
+
+  // And the workflow lists exactly the workspace, so the two cannot drift.
+  const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8')
+  const listed = new Set([...workflow.matchAll(/for pkg in ([a-z ]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/)))
+  for (const dir of workspace) {
+    if (!listed.has(dir)) throw new Error(`release.yml does not publish packages/${dir}`)
+  }
+  for (const dir of listed) {
+    if (!workspace.includes(dir)) throw new Error(`release.yml names packages/${dir}, which does not exist`)
+  }
+})
+
 check('every publishable package carries the metadata provenance needs', () => {
   for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry']) {
     const dir = path.join(REPO, 'packages', n)

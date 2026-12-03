@@ -16,7 +16,7 @@ npx nebis init && npx nebis doctor
 
 ```
 session ends ──▶ nebis hook ──▶ queue + counter
-                                     │ counter reaches N_TASKS (5)
+                                     │ distinct sessions ≥ N_TASKS (5)
                                      ▼
                           durable batch (batch.json)
                                      │
@@ -1019,10 +1019,10 @@ task rule. A false negative stays silent, which is the same trade the denylist m
 
 ## Releasing
 
-Five packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,
-`@nebis/dsh`, `@nebis/opencode`. All of them carry `publishConfig.provenance`,
-so they must be published by CI, not from a laptop — npm refuses to attest a
-publish that has no CI identity.
+Six packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,
+`@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`. All of them carry
+`publishConfig.provenance`, so they must be published by CI, not from a laptop —
+npm refuses to attest a publish that has no CI identity.
 
 1. Set the version in every package (they move together) and tag `vX.Y.Z`.
    `.github/workflows/release.yml` fails if the tag and any package version
@@ -1032,9 +1032,11 @@ publish that has no CI identity.
 3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which
    packs and verifies without touching the registry.
 
-The five names were unclaimed on the public registry when the workflow was
-written; the `@nebis` scope has to be owned by the publishing account, which is
-a one-time manual step on npmjs.com.
+The names were unclaimed on the public registry when the workflow was written
+(`@nebis/registry` was added later and checked the same way); the `@nebis` scope
+has to be owned by the publishing account, which is a one-time manual step on
+npmjs.com. The tag check covers every package, so a release cannot ship five of
+six at one version.
 
 ## Development
 

@@ -16,7 +16,7 @@ npx nebis init && npx nebis doctor
 
 ```
 session ends ──▶ nebis hook ──▶ queue + counter
-                                     │ counter reaches N_TASKS (5)
+                                     │ distinct sessions ≥ N_TASKS (5)
                                      ▼
                           durable batch (batch.json)
                                      │
@@ -700,13 +700,13 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 ## 发布
 
-五个包一起发布：`@nebis/cli`、`nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
+六个包一起发布：`@nebis/cli`、`nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
 
 1. 在每个包里设置版本（它们一起变动），并打上 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
 2. 添加 `NPM_TOKEN` 密钥。来源证明使用工作流的 OIDC token（`id-token: write`），所以 npm token 只需要发布权限。
 3. 推送标签。手动运行一次 `workflow_dispatch` 默认使用 `--dry-run`，只打包并校验，不触碰 registry。
 
-编写工作流时，这五个名称在公共 registry 上尚无人认领；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。
+编写工作流时，这些名称在公共 registry 上尚无人认领（`@nebis/registry` 是后来加入的，按同样方式校验）；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。标签校验覆盖每个包，所以一次发布不可能让六个包里有五个版本一致、一个不一致。
 
 ## 开发
 
