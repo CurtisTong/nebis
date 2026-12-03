@@ -316,7 +316,18 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | P2-11 分层加载 | frontmatter `tier: domain\|case`（缺省 core）；非 core 不建链接、改为生成 `nebis-index` 一行一条+路径；`skills` 显示层级；uninstall 仍清理旧链接 | core 链接、domain/case 进索引、改回 core 后恢复链接、手写 index 不被覆盖 |
 | P2-12 效度分析 | `nebis analytics [--days N]`：按工具记录/失败/纠正、批次产出、提案通过率与强制数、技能读取、replay 判决与执行器、记忆生命周期；每项标注窗口 | 端到端数字断言；损坏 usage 日志降级并告警；JSON 契约固定 |
 
-仍然开放：真实容器验证（需可用镜像与 registry）；多人 Git 合并治理（当前仅检测与拒绝导出）；P1-04 完整纠错状态机（现为"动作在前"规则 + 关键词）；Windows 实机验证。
+### 第七批（P0 / P1 收口）
+
+| 项 | 收口内容 | 验证 |
+|---|---|---|
+| P0-02 统计 | `standardError`（Welch：`sqrt(σb²/nb + σc²/nc)`）取代合并 σ 作门槛；两变体**交错执行**（baseline/candidate 轮流）；run 记录 `se`、`ci = delta ± 2SE`、`runOrder`；<5 次运行记 `few-samples(n/5)`；旧 run 无 `se` 仍走旧 σ 判定 | 单测 SE 随 n 缩小、区间计算；门禁改用 se 并在拒绝信息里写明 `2se=`；端到端 run 输出 se/ci/order |
+| P0-01 指纹 | run 记录 `environment`（node/platform/arch/executor + PATH 哈希）与 `environmentHash`，跨机器/工具链的两次运行不再被当成可比 | 断言 platform、哈希长度、与 executor 一致 |
+| P1-04 纠错分类 | `correctionCategory`：explicit / instruction / preference / negation；S2 信号带 `categories` 计数；四类采集器（Claude、通用 transcript、DSH、opencode）统一分类；`classify` 对仅有弱纠正的证据升级 `evidence-correction-weak`；analytics 汇总四类 | 8 条语料分类断言；preference-only 提案升级、explicit 不升级；插件输出 categories |
+| P1-07 git 生效性 | `doctor` 用 `git check-ignore` 验证机器本地条目**真的**被忽略；后置 `!queue/`、仓库级 .gitignore、force-add 都能被发现（`gitignoreIneffective`，计入 problems）；非 git 环境静默 | 非 git 无报告；正确规则无报告；加 `!queue/` 后精确报出两个路径并可修复 |
+
+至此审计的 **P0-01 ~ P0-03、P1-04 ~ P1-09 全部落地**并有测试覆盖。
+
+仍然开放（非代码任务或环境限制）：真实容器执行验证（本机无镜像且 registry 不可达，README 已如实标注为"written and unit-tested, not proven against a daemon"）；组织级知识层与发布审批（按设计由外部 Registry 实现，内核只保留接口与状态语义）；Windows 实机验证；P2 剩余项（组织级 Registry、Skill 效果长期分析）。
 
 ---
 
