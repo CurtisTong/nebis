@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-// `oneLine` lives in a leaf module so `risk.mjs` and `validate.mjs` — which
-// import nothing — can use the same helper.
-export { oneLine } from './text.mjs'
+// `oneLine` and `conflictMarker` live in a leaf module so `risk.mjs` and
+// `validate.mjs` — which import nothing — can use the same helpers.
+import { conflictMarker, oneLine } from './text.mjs'
+
+export { conflictMarker, oneLine }
 
 export function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true })
@@ -32,7 +34,14 @@ export function readJson(p, fallback = null) {
   try {
     return JSON.parse(text)
   } catch (err) {
-    throw new Error(`corrupt JSON in ${p}: ${err.message}`)
+    // A merge conflict is a corrupt file too, but "Unexpected token '<'" sends
+    // the reader to their JSON when the cause is an unresolved merge.
+    const conflict = conflictMarker(text)
+    throw new Error(
+      conflict
+        ? `corrupt JSON in ${p}: a git merge conflict is left in this file (<<<<<<< at line ${conflict}); resolve it and re-run`
+        : `corrupt JSON in ${p}: ${err.message}`,
+    )
   }
 }
 
@@ -267,6 +276,14 @@ export function readJsonl(p) {
     try {
       records.push(JSON.parse(line))
     } catch (err) {
+      // A conflict defeats the torn-tail rule: the file was written whole by a
+      // merge, not cut short by a kill -9, and every line after it fails too.
+      const conflict = conflictMarker(text)
+      if (conflict) {
+        throw new Error(
+          `corrupt JSONL in ${p}: a git merge conflict is left in this file (<<<<<<< at line ${conflict}); resolve it and re-run`,
+        )
+      }
       // A kill -9 during append can tear only the final, unterminated line.
       if (index === lines.length - 1 && !endsWithNewline) continue
       throw new Error(`corrupt JSONL in ${p} at line ${index + 1}: ${err.message}`)

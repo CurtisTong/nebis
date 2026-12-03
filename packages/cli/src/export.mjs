@@ -5,7 +5,7 @@ import path from 'node:path'
 import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.mjs'
 import { today } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { oneLine } from './text.mjs'
+import { conflictMarker, oneLine } from './text.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -272,6 +272,11 @@ function unusableSkill(file) {
   } catch {
     return 'the body is not valid UTF-8'
   }
+  // An unresolved merge leaves two bodies with a marker between them. The file
+  // decodes, and the frontmatter check below may pass on the first copy, so the
+  // link used to be created and the agent read both sides as rules.
+  const conflict = conflictMarker(text, { skipFenced: true })
+  if (conflict) return `a git merge conflict is left in the body (<<<<<<< at line ${conflict})`
   // A body with no usable frontmatter is as unloadable as one that is not UTF-8.
   // `writeSkill` refuses to write such a body, but a hand-written or copied skill
   // can still be here — and this function used to pass it, so `export` linked a

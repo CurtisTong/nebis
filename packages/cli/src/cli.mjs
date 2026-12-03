@@ -34,6 +34,7 @@ import {
   assertVersionHash,
 } from './validate.mjs'
 import {
+  MACHINE_LOCAL_ENTRIES,
   acquireStoreLock,
   amendMemory,
   appendMemory,
@@ -78,7 +79,7 @@ import {
   writeReplayRun,
   writeSkill,
 } from './store.mjs'
-import { appendJsonl, exists, nowIso, oneLine, sha256, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
+import { appendJsonl, conflictMarker, exists, nowIso, oneLine, sha256, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
 const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -335,16 +336,20 @@ function skillFileIssues(cwd) {
         issues.push({ ...entry, problem: 'oversized', detail: `${bytes.length} bytes (limit ${MAX_SKILL_BYTES})` })
         continue
       }
-      let text = true
+      let decoded = null
       try {
-        new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       } catch {
-        text = false
+        decoded = null
       }
-      if (!text) {
+      if (decoded === null) {
         issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
         continue
       }
+      // A conflict is one problem with a file and a line number, reported by
+      // `defects.mergeConflicts`; listing the same merge here as an unusable
+      // skill too would count one file twice and hide which is the cause.
+      if (conflictMarker(decoded, { skipFenced: true }) > 0) continue
 
       // A SKILL.md that loads as text but has no usable frontmatter is just as
       // unusable to the agent as one that is not UTF-8 — and it used to pass here
@@ -353,7 +358,7 @@ function skillFileIssues(cwd) {
       // read-side check for a file that got in another way (hand-written, copied,
       // or written before the rule existed).
       try {
-        assertSkillFrontmatter(bytes.toString('utf8'), { expectedName: name, label: `${name} SKILL.md` })
+        assertSkillFrontmatter(decoded, { expectedName: name, label: `${name} SKILL.md` })
       } catch (err) {
         // Only a validation refusal is a content problem. A `ReferenceError` here
         // once got recorded as `bad-frontmatter` for every skill in the store,
@@ -395,6 +400,7 @@ const PROBLEM_GROUPS = [
   ['unparsableConfig', 'unparsable config'],
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
+  ['mergeConflicts', 'file with a merge conflict'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],
@@ -440,6 +446,65 @@ function duplicateMemoryIds(cwd) {
     }
   }
   return found
+}
+
+/**
+ * Store files with an unresolved git merge in them.
+ *
+ * A conflict is not corruption the kernel can repair: two people changed the
+ * same line, and only a human knows which side is right. What the kernel can do
+ * is refuse to pretend it read the file, and name the conflict before the reader
+ * meets `Unexpected token '<'` in five different commands. Machine-local files
+ * (queue, proposals, runs) are skipped: they are gitignored, so a conflict there
+ * means a hand edit, and the unreadable-file warnings already carry the message.
+ */
+function mergeConflictFiles(cwd) {
+  const found = []
+  const inspect = (scope, file, options) => {
+    let text
+    try {
+      text = fs.readFileSync(file, 'utf8')
+    } catch {
+      return
+    }
+    const line = conflictMarker(text, options)
+    if (line > 0) found.push({ scope, file, line })
+  }
+  for (const scope of ['project', 'user']) {
+    const paths = layout(scope, { cwd })
+    for (const file of [paths.config, paths.memory, paths.counter, paths.batch]) inspect(scope, file)
+    // A skill body is the one place a marker can hide inside a fenced example of
+    // a conflict, so fences are skipped there and only there.
+    for (const name of listSkills(scope, { cwd })) {
+      inspect(scope, path.join(skillDir(scope, name, { cwd }), 'SKILL.md'), { skipFenced: true })
+    }
+    if (exists(paths.replayTasks)) {
+      for (const name of fs.readdirSync(paths.replayTasks)) {
+        if (name.endsWith('.json')) inspect(scope, path.join(paths.replayTasks, name))
+      }
+    }
+  }
+  return found.sort((a, b) => a.file.localeCompare(b.file))
+}
+
+/**
+ * Machine-local entries a project store's .gitignore does not carry.
+ *
+ * `init` adds them, and this is the check that says a store created by an older
+ * version still needs it. A missing entry is not fatal on its own; it becomes a
+ * committed counter or queue the first time someone runs `git add -A`.
+ */
+function ignoreDrift(cwd) {
+  const file = path.join(layout('project', { cwd }).root, '.gitignore')
+  let text = ''
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    // A store whose file is gone predates the rule or had it removed; both are
+    // drift, and reporting every entry is the honest answer.
+  }
+  const lines = new Set(text.split('\n').map((line) => line.trim()))
+  return { file, missing: MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry)) }
 }
 
 function countUnreadableMemory(scope, cwd) {
@@ -1229,11 +1294,20 @@ function cmdDoctor(flags, cwd) {
   // `doctor` is the command people run when something is wrong, so a torn
   // memory.jsonl must be one of the things it reports — not the thing that stops
   // it. The budget is computed from what parses and says so.
+  const mergeConflicts = mergeConflictFiles(cwd)
+  const conflictedFiles = new Set(mergeConflicts.map((item) => item.file))
   const unreadableMemory = []
   const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) =>
     readMemory(scope, {
       cwd,
-      onError: (err) => unreadableMemory.push({ scope, file: err.file, message: err.message }),
+      onError: (err) => {
+        // One file, one diagnosis: the conflict group names the cause and the
+        // line, so counting the same file as "unreadable" too would report one
+        // problem twice and teach the reader to skip both.
+        if (!conflictedFiles.has(err.file)) {
+          unreadableMemory.push({ scope, file: err.file, message: err.message })
+        }
+      },
     }).filter((entry) => entry && entry.status === 'merged'),
   )
   const memoryTokens = Math.ceil(memorySkillText(memoryEntries, today(), activeScope).length / 4)
@@ -1261,7 +1335,7 @@ function cmdDoctor(flags, cwd) {
   const batch = readBatch(activeScope, { cwd })
   const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
   const unreadableProposals = []
-  const brokenConfig = configErrors(cwd)
+  const brokenConfig = configErrors(cwd).filter((item) => !conflictedFiles.has(item.file))
   // Turns the kernel was asked to take and did not. Silent drops made a wedged
   // lock indistinguishable from an idle store.
   const drops = droppedTurns(activeScope, { cwd })
@@ -1334,6 +1408,17 @@ function cmdDoctor(flags, cwd) {
   }
   const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
+  const drift = ignoreDrift(cwd)
+  const ignoreDriftEntries =
+    drift.missing.length > 0
+      ? [
+          {
+            file: drift.file,
+            missing: drift.missing,
+            note: `${drift.file} is missing machine-local entries: ${drift.missing.join(', ')} — run \`nebis init\` to add them`,
+          },
+        ]
+      : []
   const duplicateIds = duplicateMemoryIds(cwd)
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
@@ -1435,6 +1520,8 @@ function cmdDoctor(flags, cwd) {
     pendingInOtherScopes: pendingElsewhere,
     pendingMissingReplay: danglingReplay,
     unreadableProposals,
+    mergeConflicts,
+    ignoreDrift: ignoreDriftEntries,
     unparsableConfig: brokenConfig,
     invalidConfigValues: badConfigValues,
     emptyBatches,
@@ -1498,6 +1585,19 @@ function cmdDoctor(flags, cwd) {
           `  ${KERNEL_PATH_ADVICE}`,
           '',
         ]),
+    ...(mergeConflicts.length > 0
+      ? [
+          // The heading carries the advice: an indented sentence below it is
+          // compared word by word against --json, and this is guidance rather
+          // than data. Ending it with `:` is what marks it as a heading.
+          'WARNING — a git merge conflict is left in the store; resolve the files by hand (the kernel reads neither side, and a conflicted skill is not exported):',
+          ...mergeConflicts.map((item) => `  ${oneLine(item.file)}  <<<<<<< at line ${item.line}`),
+          '',
+        ]
+      : []),
+    ...(ignoreDriftEntries.length > 0
+      ? [`note — ${ignoreDriftEntries[0].note}`, '']
+      : []),
     ...(pluginMissing.length > 0
       ? [
           'missing adapter packages:',

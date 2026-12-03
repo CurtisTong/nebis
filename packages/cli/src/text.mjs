@@ -33,3 +33,35 @@ export function oneLine(value, max = 0) {
     .trim()
   return max > 0 && text.length > max ? text.slice(0, max) : text
 }
+
+/**
+ * The line a git merge conflict starts on, or 0.
+ *
+ * A conflict is a pair — `<<<<<<<` opens it and `>>>>>>>` closes it — and both
+ * are required, in order. `=======` alone is not a marker here: it is also how
+ * Markdown underlines a heading, and a skill that documents merging would have
+ * one. Requiring the unambiguous pair costs nothing and removes that false
+ * positive.
+ *
+ * `skipFenced` is for skill bodies, where a fenced example of a conflict is a
+ * legitimate thing to write. JSON and JSONL have no such shape.
+ */
+export function conflictMarker(text, { skipFenced = false } = {}) {
+  const lines = String(text ?? '').split('\n')
+  let fenced = false
+  let start = 0
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (skipFenced && /^\s*```/.test(line)) {
+      fenced = !fenced
+      continue
+    }
+    if (fenced) continue
+    if (start === 0) {
+      if (/^<{7}(\s|$)/.test(line)) start = i + 1
+      continue
+    }
+    if (/^>{7}(\s|$)/.test(line)) return start
+  }
+  return 0
+}

@@ -3596,6 +3596,105 @@ check('the store ignore list matches what is meant to be committed', () => {
   if (merged.filter((line) => line.trim() === 'queue/').length !== 1) throw new Error('an existing rule was duplicated')
 })
 
+check('a merge conflict is reported as one problem, once, and never exported', () => {
+  const dir = path.join(sandbox, 'conflicted')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+
+  // A conflict in a committed file and in a skill body — the two shapes a
+  // `git merge` leaves behind.
+  const memoryFile = path.join(dir, '.nebis', 'memory.jsonl')
+  fs.writeFileSync(
+    memoryFile,
+    '{"id":"m-1","status":"merged","claim":"one"}\n' +
+      '<<<<<<< HEAD\n{"id":"m-2","status":"merged","claim":"two"}\n' +
+      '=======\n{"id":"m-3","status":"merged","claim":"three"}\n>>>>>>> origin/main\n',
+  )
+  const conflictedSkill = path.join(dir, '.nebis', 'skills', 'conflicted', 'SKILL.md')
+  fs.mkdirSync(path.dirname(conflictedSkill), { recursive: true })
+  fs.writeFileSync(
+    conflictedSkill,
+    '---\nname: conflicted\ndescription: x\n---\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> origin/main\n',
+  )
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const files = report.defects.mergeConflicts.map((item) => item.file)
+  if (!files.some((file) => file.endsWith('memory.jsonl'))) throw new Error(`conflicts=${JSON.stringify(files)}`)
+  if (!files.some((file) => file.endsWith(path.join('conflicted', 'SKILL.md')))) {
+    throw new Error('the skill conflict was not reported')
+  }
+  // The conflict starts where `<<<<<<<` does: line 2 of the memory file, line 5
+  // of the skill (after its four frontmatter lines).
+  const lineOf = (suffix) => report.defects.mergeConflicts.find((item) => item.file.endsWith(suffix))?.line
+  if (lineOf('memory.jsonl') !== 2) throw new Error(`memory conflict line=${lineOf('memory.jsonl')}`)
+  if (lineOf(path.join('conflicted', 'SKILL.md')) !== 5) {
+    throw new Error(`skill conflict line=${lineOf(path.join('conflicted', 'SKILL.md'))}`)
+  }
+  // One file, one diagnosis: the unreadable-memory warning and the unusable-skill
+  // list must not count the same merge a second time.
+  if (report.defects.unreadableMemory.some((item) => item.file === memoryFile)) {
+    throw new Error('the conflicted memory file was also counted as unreadable')
+  }
+  if (report.defects.unusableSkills.some((item) => item.name === 'conflicted')) {
+    throw new Error('the conflicted skill was also counted as unusable')
+  }
+  const group = report.problems.groups.find((entry) => entry.key === 'mergeConflicts')
+  if (!group || group.count !== 2) throw new Error(`the summary says ${JSON.stringify(group)}`)
+
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/git merge conflict is left in the store/.test(text)) throw new Error('doctor does not name the conflict')
+  if (!/memory\.jsonl  <<<<<<< at line 2/.test(text)) throw new Error(`text: ${text}`)
+
+  // The task reader names the cause instead of a JSON parse error.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-conflict.json'),
+    '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> origin/main\n',
+  )
+  const listed = run(['replay', '--json'], { cwd: dir })
+  if (!/git merge conflict/.test(listed.stdout)) throw new Error('replay hid the conflict')
+  if (!/at line 1/.test(listed.stdout)) throw new Error('replay did not give the line')
+
+  // The generated memory skill refuses too, which is why memory is cleared
+  // first: this step is about the skill body, not about `nebis-memory`.
+  fs.writeFileSync(memoryFile, '')
+  const refused = JSON.parse(
+    run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, expectExit: 5 }).stdout,
+  )
+  const plan = refused.plans.find((entry) => entry.skill === 'conflicted')
+  if (!plan || plan.action !== 'error') throw new Error(`plan=${JSON.stringify(plan)}`)
+  if (!/git merge conflict is left in the body/.test(plan.reason)) throw new Error(`reason=${plan.reason}`)
+  if (fs.existsSync(path.join(dir, '.agents', 'skills', 'conflicted'))) {
+    throw new Error('a conflicted skill was linked anyway')
+  }
+})
+
+check('doctor notices a .gitignore that predates a machine-local entry', () => {
+  const dir = path.join(sandbox, 'ignoredrift')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const ignore = path.join(dir, '.nebis', '.gitignore')
+  const before = fs.readFileSync(ignore, 'utf8')
+  fs.writeFileSync(ignore, before.replace('replay/candidates/\n', ''))
+
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (report.defects.ignoreDrift.length !== 1) throw new Error(`drift=${JSON.stringify(report.defects.ignoreDrift)}`)
+  if (!report.defects.ignoreDrift[0].missing.includes('replay/candidates/')) {
+    throw new Error(`missing=${JSON.stringify(report.defects.ignoreDrift[0].missing)}`)
+  }
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/missing machine-local entries/.test(text)) throw new Error('the drift is not in the text view')
+  // A note, not a fault: the summary has no group for it, so the count a reader
+  // acts on does not grow for a file that only needs `nebis init`.
+  if (report.problems.groups.some((group) => group.key === 'ignoreDrift')) {
+    throw new Error('drift was counted as a fault')
+  }
+
+  // `init` is the fix, and it is idempotent.
+  run(['init', '--json'], { cwd: dir })
+  const healed = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (healed.defects.ignoreDrift.length !== 0) throw new Error('init did not add the entry')
+})
+
 check('a hook never fails the host turn, whatever is wrong with the store', () => {
   const dir = path.join(sandbox, 'hookquiet')
   fs.mkdirSync(dir)
@@ -5075,6 +5174,21 @@ check('every warning the text shows is also in the JSON', () => {
   // A torn replay task makes `replay` warn; a bad config value makes `status`.
   fs.mkdirSync(path.join(repo, '.nebis', 'replay', 'tasks'), { recursive: true })
   fs.writeFileSync(path.join(repo, '.nebis', 'replay', 'tasks', 'rt-torn.json'), '{broken\n')
+  // A merge conflict and a .gitignore that predates the latest machine-local
+  // entry: the two team-shaped problems `doctor` reports, so the comparison
+  // below covers their text as well.
+  const conflictedDir = path.join(repo, '.nebis', 'skills', 'conflicted')
+  fs.mkdirSync(conflictedDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(conflictedDir, 'SKILL.md'),
+    '---\nname: conflicted\ndescription: two sides\n---\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> origin/main\n',
+  )
+  fs.writeFileSync(
+    path.join(repo, '.nebis', 'replay', 'tasks', 'rt-conflict.json'),
+    '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> origin/main\n',
+  )
+  const ignoreFile = path.join(repo, '.nebis', '.gitignore')
+  fs.writeFileSync(ignoreFile, fs.readFileSync(ignoreFile, 'utf8').replace('replay/candidates/\n', ''))
   const configFile = path.join(repo, '.nebis', 'config.json')
   const config = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {}
   fs.writeFileSync(configFile, JSON.stringify({ ...config, DAILY_BATCH: '25:99' }))

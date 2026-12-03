@@ -680,6 +680,21 @@ down.
 | `config.json` | skipped, every threshold at its default, and reported by `status`, `doctor` and `record` |
 | `SKILL.md` | not corrupt-able, but a body over 256 KiB or not valid UTF-8 is refused by `export` and reported by `doctor` |
 
+An unresolved `git merge` is a different failure from a torn write: the file is not
+short, it holds two versions and the marker between them. The kernel names it as
+that — `a git merge conflict is left in this file (<<<<<<< at line N)` — instead of
+reporting `Unexpected token '<'`, and `doctor` lists every conflicted file once
+(`defects.mergeConflicts`) so the same merge is not counted again as "unreadable
+memory" or "unusable skill". A conflicted skill is **not exported**: the body
+decodes and its first frontmatter block can even parse, so the link used to be
+created and the agent read both sides as rules. A fenced example of a conflict in a
+skill body is legitimate and is not counted — only markers outside ``` fences are.
+
+`doctor` also reports a project `.nebis/.gitignore` missing a machine-local entry
+(`defects.ignoreDrift`) as a note, not a fault: a store created before a new entry
+was added keeps its file, so the next `git add -A` can commit the counter or the
+queue. `nebis init` adds what is missing.
+
 The rule behind the split: a file may be skipped when losing it cannot make the
 kernel claim something untrue. Skipping a queue row loses an observation;
 skipping a config typo loses nothing but surprises. Treating a torn

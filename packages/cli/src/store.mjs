@@ -82,6 +82,11 @@ usage.jsonl
 .lock
 `
 
+/** The entries of that file, for callers that have to compare a store's list. */
+export const MACHINE_LOCAL_ENTRIES = MACHINE_LOCAL_IGNORE.split('\n')
+  .map((line) => line.trim())
+  .filter((line) => line !== '' && !line.startsWith('#'))
+
 /**
  * Write the machine-local ignore rules, or add the ones a store is missing.
  *
@@ -106,9 +111,7 @@ function ensureMachineIgnore(root) {
     return
   }
   const lines = new Set(current.split('\n').map((line) => line.trim()))
-  const missing = MACHINE_LOCAL_IGNORE.split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('#') && !lines.has(line))
+  const missing = MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry))
   if (missing.length === 0) return
   writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`)
 }
