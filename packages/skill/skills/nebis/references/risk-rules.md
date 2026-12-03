@@ -244,9 +244,12 @@ whose `.nebis/.gitignore` is overridden by a later rule (`gitignoreIneffective`)
 is a reported fault rather than a file nobody notices.
 
 `nebis analytics` is the read-only view of what the loop produced: records per
-tool, batch productivity, proposal outcomes and how many were forced, skill reads
-against skills never read, replay verdicts and executors, and the memory
-lifecycle. It never writes and never decides anything.
+tool, batch productivity, proposal outcomes and how many were forced, replay
+verdicts and executors, and the memory lifecycle. It also derives per-skill
+effectiveness (merged, read after the merge, rolled back, stale under T+7), per
+agent quality (learnable rate, dropped turns, verification level) and a weekly
+trend; `--projects a,b` adds the claims `nebis promote` would consider. It never
+writes and never decides anything.
 
 `nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
 with no recorded `nebis usage`, plus items a human marked harmful. Review the

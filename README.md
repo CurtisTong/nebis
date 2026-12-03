@@ -1,5 +1,7 @@
 # nebis
 
+**English** | [简体中文](README.zh-CN.md)
+
 Turns repeated agent failures into memory and skill edits, and refuses to adopt a
 change it cannot measure.
 
@@ -34,12 +36,25 @@ session ends ──▶ nebis hook ──▶ queue + counter
 **Measure.** `nebis analytics` reports what the loop actually produced over a
 window — records per tool, how many carried a learnable signal, batches and how
 many closed empty, proposals accepted against rejected (and how many needed
-`--force`), which skills were read and which never were, replay verdicts and how
-many ran sandboxed, and where memory claims sit in their lifecycle. It reads only
-this store's files, so it is the local half of the team analytics the audit asked
-for: aggregating several machines belongs to whatever collects these numbers,
-and this is the shape it would collect. Every count states its window, because
-the files are pruned.
+`--force`), replay verdicts and how many ran sandboxed, and where memory claims
+sit in their lifecycle. Three sections answer the questions a total cannot:
+
+- **skill effectiveness** — per skill, how many merges produced it, how often it
+  was read *after* the merge, whether it was rolled back, and whether it went
+  stale under the T+7 window. A skill nobody reads and nobody rolls back is the
+  quiet cost the budget exists to bound.
+- **agents** — per tool, records, how many of them were learnable, dropped turns,
+  and the adapter's verification level, so "which agent's data can be trusted" is
+  a number rather than an opinion.
+- **trend** — the same counts per week, because "is this getting better" is a
+  different question from "what is the total".
+
+With `--projects a,b` it also lists claims seen in two or more of those stores
+and not yet in the user store: the candidates `nebis promote` would act on,
+computed read-only. It reads only local files, so it is the local half of the
+team analytics the audit asked for — aggregating several machines belongs to
+whatever collects these numbers, and this JSON is the shape it would collect.
+Every count states its window, because the files are pruned.
 
 **Capture.** A wired hook (`nebis hook --tool <id>`) or a plugin (`nebis record`)
 writes a normalized record into the store: tool, session, summary, and the signals

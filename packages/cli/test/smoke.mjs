@@ -4046,6 +4046,63 @@ check('analytics reports what the loop actually produced', () => {
   if (!/accepted 50\.0%/.test(text)) throw new Error('the accept rate is not in the text view')
   if (!/window: counts cover the last \d+d/.test(text)) throw new Error('the window is not stated')
 
+  // Effectiveness: a merged skill that was read is `used`; one merged long ago
+  // and never read is `stale`; a rollback marks its target.
+  const skillDir = path.join(dir, '.nebis', 'skills', 'tip')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: tip\ndescription: x\n---\nbody\n')
+  const writeMerged = (id, target, appliedDaysAgo) =>
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'proposals', 'merged', `${id}.json`),
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'add',
+        target,
+        risk: 'low',
+        appliedAt: new Date(Date.now() - appliedDaysAgo * 86400000).toISOString(),
+        afterHash: 'aaaaaaaaaaaa',
+      }),
+    )
+  writeMerged('p-20261203-872', 'tip', 10)
+  writeMerged('p-20261203-873', 'ignored', 10)
+  fs.appendFileSync(
+    path.join(dir, '.nebis', 'usage.jsonl'),
+    JSON.stringify({ ts: new Date().toISOString(), scope: 'project', kind: 'skill', name: 'tip' }) + '\n',
+  )
+  const effective = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  const bySkill = Object.fromEntries(effective.skills.effectiveness.map((entry) => [entry.name, entry]))
+  if (bySkill.tip?.status !== 'used' || bySkill.tip.reads !== 1) {
+    throw new Error(`tip=${JSON.stringify(bySkill.tip)}`)
+  }
+  if (bySkill.ignored?.status !== 'stale') throw new Error(`ignored=${JSON.stringify(bySkill.ignored)}`)
+  if (!effective.agents.some((entry) => entry.verified > 0)) throw new Error('no agent carries a verification level')
+  if (effective.trend.length === 0) throw new Error('no weekly trend')
+  // The buckets are weeks, so the records and the merges of one run can land in
+  // different ones (the merges here are dated ten days back on purpose).
+  if (!effective.trend.some((bucket) => bucket.records >= 2)) throw new Error(`trend=${JSON.stringify(effective.trend)}`)
+  if (effective.trend.reduce((sum, bucket) => sum + bucket.merges, 0) < 3) {
+    throw new Error(`trend merges=${JSON.stringify(effective.trend)}`)
+  }
+
+  // Promotion candidates need named roots, and only a claim in two of them counts.
+  const a = path.join(sandbox, 'analytics-promote-a')
+  const b = path.join(sandbox, 'analytics-promote-b')
+  for (const root of [a, b]) {
+    fs.mkdirSync(root, { recursive: true })
+    run(['init', '--json'], { cwd: root })
+    fs.writeFileSync(
+      path.join(root, '.nebis', 'memory.jsonl'),
+      `${JSON.stringify({ id: `m-${path.basename(root)}`, status: 'merged', claim: 'shared rule', kind: 'fact', evidence: [] })}\n`,
+    )
+  }
+  const promoted = JSON.parse(run(['analytics', '--projects', `${a},${b}`, '--json'], { cwd: a }).stdout)
+  if (!promoted.promotion.candidates.some((item) => item.claim === 'shared rule')) {
+    throw new Error(`promotion=${JSON.stringify(promoted.promotion)}`)
+  }
+  const promotionText = run(['analytics', '--projects', `${a},${b}`], { cwd: a }).stdout
+  if (!/promotion candidates \(seen in 2\+/.test(promotionText)) throw new Error('the promotion section is missing')
+
   // A store with a torn file still reports; the warning is in both views.
   fs.writeFileSync(path.join(dir, '.nebis', 'usage.jsonl'), '{broken\n')
   const withBroken = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)

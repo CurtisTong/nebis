@@ -5,7 +5,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
-import { allAdapters, getAdapter, inspectAll, verificationBadge } from './adapters.mjs'
+import { VERIFICATION, allAdapters, getAdapter, inspectAll, verificationBadge } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { translateHook } from './hook.mjs'
 import { ReplayError, replayTaskHash, resolveExecutor, runReplay, validateReplayTask } from './replay.mjs'
@@ -162,6 +162,7 @@ Options:
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
   --days <n>              with analytics: window in days (default: USAGE_RETENTION_DAYS)
+  --projects <a,b>        with analytics: also report claims seen in two or more of these stores
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
   --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
   --done                  with reflect: close the open batch as consumed
@@ -3649,8 +3650,10 @@ function cmdAnalytics(flags, cwd) {
   // Proposals: what the gate did with what reflection wrote.
   const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
   const proposals = { pending: 0, merged: 0, rejected: 0, rolled_back: 0, forced: 0, byRisk: { low: 0, high: 0 } }
+  const proposalRows = {}
   for (const bucket of buckets) {
     const rows = listProposals(scope, bucket, { cwd, onError: (err) => warnings.push(err) })
+    proposalRows[bucket] = rows
     proposals[bucket] = rows.length
     for (const proposal of rows) {
       if (proposal?.forced === true) proposals.forced += 1
@@ -3682,6 +3685,194 @@ function cmdAnalytics(flags, cwd) {
     top: skillReads.slice(0, 5),
   }
 
+  // Skill effectiveness: a merge is a claim that this body helps, and the store
+  // can test that claim against what happened afterwards — was it read, was it
+  // rolled back, did it go stale under the T+7 audit. `reads` alone says who
+  // opened it; the other columns say whether it survived.
+  const auditWindowDays =
+    Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
+  const usageBySkill = new Map()
+  for (const row of usage) {
+    if (row?.kind !== 'skill') continue
+    const list = usageBySkill.get(String(row.name ?? '')) ?? []
+    list.push(row)
+    usageBySkill.set(String(row.name ?? ''), list)
+  }
+  const rolledBackTargets = new Set(
+    proposalRows.rolled_back.filter((p) => p?.scope === 'skill' && typeof p.target === 'string').map((p) => p.target),
+  )
+  const mergedSkills = proposalRows.merged.filter((p) => p?.scope === 'skill' && typeof p.target === 'string')
+  const effectiveness = new Map()
+  for (const proposal of mergedSkills) {
+    const target = proposal.target
+    const entry = effectiveness.get(target) ?? {
+      name: target,
+      merged: 0,
+      reads: 0,
+      lastRead: null,
+      stale: 0,
+      rolledBack: rolledBackTargets.has(target),
+    }
+    entry.merged += 1
+    const applied = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
+    const after = (usageBySkill.get(target) ?? []).filter((row) => {
+      const when = Date.parse(row.ts)
+      if (!Number.isFinite(when)) return false
+      // A read before the merge says nothing about the body this merge wrote.
+      return !Number.isFinite(applied) || when >= applied
+    })
+    entry.reads += after.length
+    for (const row of after) {
+      if (!entry.lastRead || String(row.ts) > entry.lastRead) entry.lastRead = row.ts
+    }
+    if (Number.isFinite(applied) && after.length === 0) {
+      const ageDays = (Date.now() - applied) / 86400000
+      if (ageDays >= auditWindowDays) entry.stale += 1
+    }
+    effectiveness.set(target, entry)
+  }
+  // A skill that exists but was never merged (a hand-written one) still matters:
+  // it is loaded, and nothing says whether it earns its context.
+  for (const name of known) {
+    if (effectiveness.has(name)) continue
+    const after = usageBySkill.get(name) ?? []
+    effectiveness.set(name, {
+      name,
+      merged: 0,
+      reads: after.length,
+      lastRead: after.length > 0 ? after.map((row) => String(row.ts)).sort().slice(-1)[0] : null,
+      stale: 0,
+      rolledBack: false,
+    })
+  }
+  skills.effectiveness = [...effectiveness.values()]
+    .map((entry) => ({
+      ...entry,
+      // One word a reader can act on; the counts stay beside it.
+      status: entry.rolledBack
+        ? 'rolled-back'
+        : entry.reads > 0
+          ? 'used'
+          : entry.stale > 0
+            ? 'stale'
+            : 'never-read',
+    }))
+    .sort((a, b) => b.reads - a.reads || a.name.localeCompare(b.name))
+
+  // Agents: which tool's data the loop can trust. The verification levels come
+  // from the adapter matrix; the rates come from what the queue actually holds.
+  const droppedByTool = new Map()
+  for (const drop of droppedTurns(scope, { cwd })) {
+    const tool = typeof drop?.tool === 'string' && drop.tool !== '' ? drop.tool : 'unknown'
+    droppedByTool.set(tool, (droppedByTool.get(tool) ?? 0) + 1)
+  }
+  const agents = [...byTool.values()]
+    .map((entry) => {
+      const measured = VERIFICATION[entry.tool]
+      const levels = measured?.levels ?? null
+      const verified = levels ? ['schema', 'runtime', 'events', 'e2e'].filter((level) => levels[level]).length : 0
+      const toolDrops = droppedByTool.get(entry.tool) ?? 0
+      return {
+        tool: entry.tool,
+        records: entry.records,
+        failed: entry.failed,
+        corrections: entry.corrections,
+        dropped: toolDrops,
+        verified,
+        verifiedOn: measured?.verifiedOn ?? null,
+      }
+    })
+    .map((entry) => {
+      // Learnable per tool needs the per-tool pass over the queue; do it here so
+      // the rates are comparable across tools rather than store-wide.
+      const rows = queue.filter((record) => (typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown') === entry.tool)
+      const learnable = rows.filter((record) => (record?.signals ?? []).some((signal) => signal?.type === 'S1' || signal?.type === 'S2')).length
+      return {
+        ...entry,
+        learnable,
+        learnableRate: rows.length === 0 ? null : Number((learnable / rows.length).toFixed(3)),
+      }
+    })
+    .sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool))
+
+  // Trend: the same numbers per week, because "is this getting better" is a
+  // different question from "what is the total".
+  const weekOf = (value) => {
+    const when = typeof value === 'string' ? Date.parse(value) : NaN
+    if (!Number.isFinite(when)) return null
+    const date = new Date(when)
+    const day = date.getUTCDay() || 7
+    date.setUTCDate(date.getUTCDate() - (day - 1))
+    return date.toISOString().slice(0, 10)
+  }
+  const trendMap = new Map()
+  const bucketFor = (week) => {
+    if (!week) return null
+    if (!trendMap.has(week)) {
+      trendMap.set(week, { week, records: 0, learnable: 0, explicitCorrections: 0, merges: 0, rollbacks: 0 })
+    }
+    return trendMap.get(week)
+  }
+  for (const record of queue) {
+    const bucket = bucketFor(weekOf(record?.ts))
+    if (!bucket) continue
+    bucket.records += 1
+    let learnable = false
+    for (const signal of record?.signals ?? []) {
+      if (signal?.type === 'S1' || signal?.type === 'S2') learnable = true
+      if (signal?.type === 'S2') bucket.explicitCorrections += Number(signal?.categories?.explicit) || 0
+    }
+    if (learnable) bucket.learnable += 1
+  }
+  for (const proposal of proposalRows.merged) {
+    const bucket = bucketFor(weekOf(proposal?.appliedAt))
+    if (bucket) bucket.merges += 1
+  }
+  for (const proposal of proposalRows.rolled_back) {
+    const bucket = bucketFor(weekOf(proposal?.rollbackAt ?? proposal?.appliedAt))
+    if (bucket) bucket.rollbacks += 1
+  }
+  const trend = [...trendMap.values()].sort((a, b) => a.week.localeCompare(b.week)).slice(-12)
+
+  // Promotion: the claims a registry would want, when the caller names the
+  // project stores to compare. Without roots there is nothing to compare, and a
+  // guess would be the "seen in one project" mistake `promote` already refuses.
+  const promotion = (() => {
+    const named = typeof flags.projects === 'string'
+      ? flags.projects.split(',').map((value) => value.trim()).filter(Boolean).map((value) => path.resolve(cwd, value))
+      : []
+    if (named.length === 0) return { roots: [], candidates: [] }
+    const groups = new Map()
+    const userClaims = new Set(
+      readMemory('user', { cwd, home, onError: (err) => warnings.push(err) })
+        .filter((entry) => entry?.status === 'merged')
+        .map((entry) => String(entry.claim ?? '').trim()),
+    )
+    for (const root of named) {
+      const file = path.join(root, '.nebis', 'memory.jsonl')
+      let rows
+      try {
+        rows = readJsonl(file)
+      } catch (err) {
+        warnings.push({ file, message: err.message })
+        continue
+      }
+      for (const entry of rows) {
+        if (!entry || entry.status !== 'merged' || lifecycleOf(entry) !== 'active') continue
+        const claim = String(entry.claim ?? '').trim()
+        if (!claim) continue
+        const group = groups.get(claim) ?? { claim, projects: [] }
+        group.projects.push(root)
+        groups.set(claim, group)
+      }
+    }
+    const candidates = [...groups.values()]
+      .filter((group) => shouldPromote(group.projects.map((project) => ({ project })), 2))
+      .filter((group) => !userClaims.has(group.claim))
+      .map((group) => ({ claim: group.claim, projects: [...new Set(group.projects)] }))
+    return { roots: named, candidates }
+  })()
+
   // Replay: the evidence the gate consumed.
   const runs = listReplayRuns(scope, { cwd, onError: (err) => warnings.push(err) })
   const verdicts = { improved: 0, tie: 0, regressed: 0 }
@@ -3711,6 +3902,9 @@ function cmdAnalytics(flags, cwd) {
     batches,
     proposals,
     skills,
+    agents,
+    trend,
+    promotion,
     replay: { runs: runs.length, verdicts, executors },
     memory,
     warnings: warnings.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted`),
@@ -3734,6 +3928,40 @@ function cmdAnalytics(flags, cwd) {
     `skills: ${skills.read}/${skills.total} read in the window` +
       (skills.top.length > 0 ? ` — most: ${skills.top.map((entry) => `${entry.name} (${entry.reads})`).join(', ')}` : ''),
     ...(skills.neverRead.length > 0 ? [`  never read: ${skills.neverRead.join(', ')}`] : []),
+    `agents (records / learnable / verified):`,
+    ...agents.map(
+      (entry) =>
+        `  ${entry.tool.padEnd(18)} ${String(entry.records).padStart(4)}  ${`${Math.round((entry.learnableRate ?? 0) * 100)}%`.padStart(4)}  ${entry.verified}/4` +
+        `${entry.dropped > 0 ? `  dropped ${entry.dropped}` : ''}`,
+    ),
+    '',
+    `skill effectiveness:`,
+    ...(skills.effectiveness.length === 0
+      ? ['  (no skills)']
+      : skills.effectiveness
+          .slice(0, 10)
+          .map(
+            (entry) =>
+              `  ${entry.name.padEnd(22)} ${entry.status.padEnd(10)} merged ${entry.merged}  read ${entry.reads}${entry.lastRead ? `  last ${String(entry.lastRead).slice(0, 10)}` : ''}`,
+          )),
+    ...(trend.length > 0
+      ? [
+          '',
+          'trend (weekly):',
+          ...trend.map(
+            (bucket) =>
+              `  ${bucket.week}  records ${String(bucket.records).padStart(3)}  learnable ${String(bucket.learnable).padStart(3)}  merges ${bucket.merges}  rollbacks ${bucket.rollbacks}`,
+          ),
+        ]
+      : []),
+    ...(promotion.candidates.length > 0
+      ? [
+          '',
+          `promotion candidates (seen in 2+ of ${promotion.roots.length} project stores):`,
+          ...promotion.candidates.slice(0, 10).map((item) => `  ${item.claim.slice(0, 70)}  (${item.projects.length} projects)`),
+        ]
+      : []),
+    '',
     `replay: ${report.replay.runs} run(s) — ${verdicts.improved} improved, ${verdicts.tie} tie, ${verdicts.regressed} regressed` +
       ` — ${executors.docker} sandboxed, ${executors.local} host${executors.unrecorded > 0 ? `, ${executors.unrecorded} unrecorded` : ''}`,
     `memory: ${memory.active} active, ${memory.scheduled} scheduled, ${memory.expired} expired, ${memory.retired + memory.rolled_back + memory.superseded} history`,

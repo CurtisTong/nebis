@@ -101,8 +101,14 @@ export const JSON_CONTRACT = {
     ],
   },
   analytics: {
-    required: ['scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills', 'replay', 'memory', 'warnings'],
-    allowed: ['scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills', 'replay', 'memory', 'warnings'],
+    required: [
+      'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
+      'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
+    ],
+    allowed: [
+      'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
+      'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
+    ],
   },
   audit: {
     required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
