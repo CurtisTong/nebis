@@ -10992,10 +10992,29 @@ check('writing leaves a backup beside the original', () => {
   if (fs.readFileSync(out.plans[0].backup, 'utf8') !== prior) throw new Error('backup content wrong')
 })
 
-check('the skill is published at the repo root for npx skills', () => {
-  if (!fs.existsSync(path.join(REPO, 'skills', 'nebis', 'SKILL.md'))) {
-    throw new Error('root skills/nebis/SKILL.md missing')
+check('the skill at the repo root is the packaged skill, byte for byte', () => {
+  // `npx skills add CurtisTong/nebis` reads `skills/nebis` at the root, while the
+  // npm package ships `packages/skill/skills/nebis`; two hand-maintained copies of
+  // the same instructions drift, and nothing reads both. Existence was already
+  // checked here — that is exactly how a stale copy survives.
+  const root = path.join(REPO, 'skills', 'nebis')
+  const packed = path.join(REPO, 'packages', 'skill', 'skills', 'nebis')
+  const list = (dir, prefix = '') =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const rel = path.join(prefix, entry.name)
+      return entry.isDirectory() ? list(path.join(dir, entry.name), rel) : [rel]
+    })
+  const a = list(root).sort()
+  const b = list(packed).sort()
+  if (a.join('\n') !== b.join('\n')) {
+    throw new Error(`the two copies hold different files: ${a.join(', ')} vs ${b.join(', ')}`)
   }
+  for (const rel of a) {
+    if (!fs.readFileSync(path.join(root, rel)).equals(fs.readFileSync(path.join(packed, rel)))) {
+      throw new Error(`${rel} differs between skills/nebis and packages/skill/skills/nebis`)
+    }
+  }
+  if (!a.includes('SKILL.md')) throw new Error('root skills/nebis/SKILL.md missing')
 })
 
 check('every package in the workspace shares one version', () => {
