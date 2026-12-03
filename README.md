@@ -68,8 +68,9 @@ prints the schema, every node in it carries a merge rule (`sum`, `union`,
 `ratio`, `derived`, `not-aggregated`, …), and a report says which store, machine
 and kernel produced it. A collector reads several machines' reports and answers
 what one store cannot — with the four traps named: never average a rate, never
-add two machines' skill counts, recompute the decay buckets against one clock,
-and never mix windows. The contract is
+add two machines' skill counts (`skills.names[]` is the set to union; the counts
+beside it are per machine), recompute the decay buckets against one clock, and
+never mix windows. The contract is
 [references/analytics-format.md](packages/skill/skills/nebis/references/analytics-format.md).
 
 With `--projects a,b` it also lists claims seen in two or more of those stores

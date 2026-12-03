@@ -33,6 +33,18 @@ schema change fails CI: the format cannot drift silently in either direction.
 | `scope` | `project` or `user` |
 | `days`, `since` | the window every count covers |
 
+A collector's worked example, because this is the field most likely to be
+misread:
+
+```text
+machine A: skills.names = [build, lint, test]        total 3  read 2
+machine B: skills.names = [build, lint, release]     total 3  read 1
+
+wrong:    total 6, read 3          (build and lint counted twice)
+right:    names union = [build, lint, release, test] → total 4
+          readNames union = [build, lint]            → read 2
+```
+
 `project.id` identifies a **store, not a repository**. Two clones of one
 repository are two stores with two ids, and that is deliberate: their counters,
 their queues and their merges are separate, and merging them would double-count.
@@ -70,8 +82,13 @@ every collector would guess at, which is why CI requires them.
    first, divide once. Averaging two machines' rates weights a machine with one
    merge the same as one with fifty.
 2. **Counts that are not counts of work.** `skills.total` and `skills.read` are
-   `not-aggregated`: the same skill on ten machines is one skill. Merge
-   `skills.effectiveness[]` by `name` instead.
+   `not-aggregated`: the same skill on ten machines is one skill, and ten is not
+   the answer. The set is `skills.names[]` (rule `union`): union it and take the
+   length. `skills.readNames[]` and `skills.neverRead[]` are the same idea for
+   "used" and "never used", and after a union they are still a partition —
+   `read` is `readNames.length`, and a name in neither list was never read
+   anywhere but also never counted, which cannot happen for a valid report. Never
+   reconstruct the set from the counts: the counts are what breaks.
 3. **Clocks.** `decay` buckets (`≤30d`, `31–90d`, `>90d`) are relative to each
    machine's clock and its last run. Recompute them from the merged
    `skills.effectiveness[].lastRead`; merging the lists mixes machines that ran

@@ -380,17 +380,33 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every skill in this store, sorted. `total` is its length; a collector unions this and counts, which is the only way to get a true cross-machine total — adding `total` values counts one skill ten times.",
+          "x-nebis-aggregate": "union"
+        },
         "total": {
           "type": "integer",
           "minimum": 0,
           "x-nebis-aggregate": "not-aggregated",
-          "description": "Skills in the store. Two machines with the same skill have one skill, so this is not a sum; use the union of skills.effectiveness[].name."
+          "description": "names.length. Per machine: do not sum it, use the union of `names`."
         },
         "read": {
           "type": "integer",
           "minimum": 0,
           "x-nebis-aggregate": "not-aggregated",
-          "description": "Skills read at least once in the window. Recompute from the union of effectiveness rows with reads > 0."
+          "description": "How many skills were read at least once in the window. Per machine: recompute from `readNames` or from effectiveness rows with reads > 0."
+        },
+        "readNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names read at least once in the window. Union this to get the true cross-machine count of skills that were used.",
+          "x-nebis-aggregate": "union"
         },
         "neverRead": {
           "type": "array",
@@ -398,7 +414,7 @@
             "type": "string",
             "x-nebis-aggregate": "not-aggregated"
           },
-          "description": "Names with no read in the window.",
+          "description": "Names with no read in the window. Union for the cross-machine set; note that a skill read on one machine is no longer never-read globally.",
           "x-nebis-aggregate": "union"
         },
         "top": {
@@ -501,8 +517,10 @@
         }
       },
       "required": [
+        "names",
         "total",
         "read",
+        "readNames",
         "neverRead",
         "top",
         "effectiveness"

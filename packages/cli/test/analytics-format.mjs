@@ -239,6 +239,31 @@ check('a populated report matches the schema, every section non-empty', () => {
   if (report.records.corrections.explicit !== 2) {
     throw new Error(`corrections=${JSON.stringify(report.records.corrections)}`)
   }
+  // The set a collector unions has to be complete and consistent with the counts
+  // beside it, or the "not-aggregated" rule is unusable: `total` must be
+  // `names.length`, and every name must have an effectiveness row.
+  if (!Array.isArray(report.skills.names) || report.skills.names.length === 0) {
+    throw new Error('skills.names is empty; the fixture has skills')
+  }
+  if (report.skills.total !== report.skills.names.length) {
+    throw new Error(`total=${report.skills.total} but names=${report.skills.names.length}`)
+  }
+  const effectivenessNames = new Set(report.skills.effectiveness.map((entry) => entry.name))
+  for (const name of report.skills.names) {
+    if (!effectivenessNames.has(name)) throw new Error(`${name} has no effectiveness row`)
+  }
+  // `readNames` and `neverRead` partition the set: a skill is one or the other.
+  const read = new Set(report.skills.readNames)
+  const never = new Set(report.skills.neverRead)
+  for (const name of report.skills.names) {
+    if (read.has(name) === never.has(name)) {
+      throw new Error(`${name} is in ${read.has(name) ? 'both' : 'neither'} readNames and neverRead`)
+    }
+  }
+  if (report.skills.read !== read.size) throw new Error(`read=${report.skills.read} but readNames=${read.size}`)
+  if (report.skills.names.join() !== [...report.skills.names].sort().join()) {
+    throw new Error('skills.names is not sorted; a diff between two reports would be noise')
+  }
 })
 
 check('the report says which store, machine and kernel produced it', () => {
@@ -313,6 +338,8 @@ check('the merge rules say what to do with each kind of value', () => {
     ['records.total', 'sum'],
     ['proposals.acceptRate', 'ratio'],
     ['skills.total', 'not-aggregated'],
+    ['skills.names', 'union'],
+    ['skills.readNames', 'union'],
     ['skills.neverRead', 'union'],
     ['scope', 'identity'],
     ['generatedAt', 'latest'],

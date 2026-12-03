@@ -3698,8 +3698,18 @@ function cmdAnalytics(flags, cwd) {
   const known = listSkills(scope, { cwd })
   const skillReads = [...reads.values()].sort((a, b) => b.reads - a.reads || a.name.localeCompare(b.name))
   const skills = {
+    // `total` and `read` are per machine and cannot be summed: the same skill on
+    // ten machines is one skill. They are reported because a single machine's
+    // reader wants them, and they are *derived* from `names` below so a collector
+    // has one authoritative list to union instead of inferring the set from a
+    // count. `known` is the full set — a skill with no reads and no merge is
+    // still a skill that costs context.
+    names: known.slice().sort(),
     total: known.length,
     read: skillReads.filter((entry) => known.includes(entry.name)).length,
+    // Names read at least once in the window, so `read` is also exact after a
+    // union rather than a number a collector has to reconstruct.
+    readNames: skillReads.filter((entry) => known.includes(entry.name)).map((entry) => entry.name).sort(),
     neverRead: known.filter((name) => !reads.has(name)).sort(),
     top: skillReads.slice(0, 5),
   }
