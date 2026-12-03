@@ -237,6 +237,11 @@ prints the loser as shadowed rather than listing a file nothing will load.
 `nebis export --write` links the winning copy of each name, including team skills
 when a source is configured, so one export gives the agent the whole ladder.
 
+A provider also controls what it has published: the manifest's `skills` map marks
+a skill `deprecated` (still loads, `doctor` says so) or `revoked` (not loaded at
+all, and `export --write` removes the link it made earlier). Unknown statuses make
+the source unusable rather than being guessed at.
+
 `nebis status` and `nebis doctor --json` both carry the level as a `team` field —
 configured or not, usable or not, which skills it offers — so a script does not
 have to infer its absence from an empty defect list.

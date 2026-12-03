@@ -1115,6 +1115,8 @@ function cmdStatus(flags, cwd) {
       name: team.manifest?.name ?? null,
       version: team.manifest?.version ?? null,
       skills: team.skills.length,
+      revoked: (team.revoked ?? []).length,
+      deprecated: (team.deprecated ?? []).length,
       problems: team.problems.length,
     },
     counter,
@@ -1754,6 +1756,20 @@ function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
+    ...((team.revoked ?? []).length > 0
+      ? [
+          'note — the team source has withdrawn skill(s); links to them will be pruned by `nebis export --write`:',
+          ...team.revoked.map((item) => `  ${oneLine(item.name)}${item.reason ? `  (${oneLine(item.reason)})` : ''}`),
+          '',
+        ]
+      : []),
+    ...((team.deprecated ?? []).length > 0
+      ? [
+          'note — the team source marks skill(s) deprecated; they still load:',
+          ...team.deprecated.map((item) => `  ${oneLine(item.name)}${item.reason ? `  (${oneLine(item.reason)})` : ''}`),
+          '',
+        ]
+      : []),
     ...(team.problems.length > 0
       ? [
           'WARNING — the team knowledge source needs attention:',
@@ -1937,6 +1953,8 @@ function cmdDoctor(flags, cwd) {
         name: team.manifest?.name ?? null,
         version: team.manifest?.version ?? null,
         skills: team.skills.map((skill) => skill.name),
+        revoked: team.revoked ?? [],
+        deprecated: team.deprecated ?? [],
         problems: team.problems,
       },
     },
@@ -4011,7 +4029,7 @@ function cmdExport(flags, cwd) {
   const team =
     scope === 'project'
       ? loadTeam({ cwd: base, home, config: loadConfig(base) })
-      : { configured: false, skills: [] }
+      : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
   const results = planExport(scope, targets, {
     cwd: base,
     home,
@@ -4019,6 +4037,7 @@ function cmdExport(flags, cwd) {
     teamSkills: team.skills,
     teamRoot: team.root ?? null,
     tiers,
+    revokedSkills: (team.revoked ?? []).map((item) => item.name),
   }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')

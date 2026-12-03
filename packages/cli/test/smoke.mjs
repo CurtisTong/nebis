@@ -3838,6 +3838,73 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
 })
 
+check('a team source can withdraw and deprecate its own skills', () => {
+  const dir = path.join(sandbox, 'teamgov')
+  const teamDir = path.join(sandbox, 'team-gov-src')
+  const mk = (name, description) => {
+    const skillDir = path.join(teamDir, 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nbody\n`)
+  }
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  mk('keep', 'the current rule')
+  mk('legacy', 'the older rule')
+  mk('old', 'a withdrawn rule')
+  const manifest = (skills) =>
+    fs.writeFileSync(
+      path.join(teamDir, 'nebis-team.json'),
+      JSON.stringify({ schema: 1, id: 'platform', name: 'Platform Team', version: '2026.12', skills }),
+    )
+  manifest({
+    old: { status: 'revoked', reason: 'replaced by keep' },
+    legacy: { status: 'deprecated', reason: 'use keep' },
+  })
+  const env = { ...process.env, NEBIS_TEAM_DIR: teamDir }
+
+  // A revoked skill is not knowledge any more: it is not offered at all.
+  const listed = JSON.parse(run(['skills', '--json'], { cwd: dir, env }).stdout).find((row) => row.scope === 'team')
+  if (listed.skills.join(',') !== 'keep,legacy') throw new Error(`team skills=${listed.skills}`)
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (report.team.revoked.map((item) => item.name).join(',') !== 'old') {
+    throw new Error(`revoked=${JSON.stringify(report.team.revoked)}`)
+  }
+  if (report.team.deprecated.map((item) => item.name).join(',') !== 'legacy') {
+    throw new Error(`deprecated=${JSON.stringify(report.team.deprecated)}`)
+  }
+  const text = run(['doctor'], { cwd: dir, env }).stdout
+  if (!/withdrawn skill\(s\)/.test(text)) throw new Error('doctor does not name the withdrawal')
+  if (!/marks skill\(s\) deprecated/.test(text)) throw new Error('doctor does not name the deprecation')
+  if (report.problems.groups.some((group) => group.key === 'teamKnowledge')) {
+    throw new Error('a provider decision was counted as a fault')
+  }
+
+  // A link made while the skill was published is removed once it is withdrawn.
+  manifest({ legacy: { status: 'deprecated', reason: 'use keep' } })
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir, env })
+  if (!fs.existsSync(path.join(dir, '.agents', 'skills', 'old'))) throw new Error('the published skill was not linked')
+  manifest({
+    old: { status: 'revoked', reason: 'replaced by keep' },
+    legacy: { status: 'deprecated', reason: 'use keep' },
+  })
+  const pruned = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
+  const removal = pruned.plans.find((plan) => plan.skill === 'old')
+  if (!removal || removal.action !== 'remove') throw new Error(`plan=${JSON.stringify(removal)}`)
+  if (!/revoked this skill/.test(removal.note ?? '')) throw new Error(`note=${removal.note}`)
+  if (fs.existsSync(path.join(dir, '.agents', 'skills', 'old'))) throw new Error('a revoked skill stayed linked')
+  if (!fs.existsSync(path.join(dir, '.agents', 'skills', 'legacy'))) {
+    throw new Error('a deprecated skill was removed instead of being kept')
+  }
+
+  // A status the kernel does not know is a manifest problem, not a silent keep.
+  manifest({ keep: { status: 'retired' } })
+  const unknown = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (!unknown.defects.teamKnowledge.some((item) => item.kind === 'manifest-status')) {
+    throw new Error(`unknown status=${JSON.stringify(unknown.defects.teamKnowledge)}`)
+  }
+  if (unknown.team.usable) throw new Error('a manifest with an unknown status was called usable')
+})
+
 check('a skill can say it should load on demand, and the index is the only cost', () => {
   const dir = path.join(sandbox, 'tiers')
   fs.mkdirSync(dir)

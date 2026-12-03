@@ -59,6 +59,7 @@ before.
 | `publishedAt` | no | ISO timestamp; informational |
 | `provider` | no | where the directory comes from, for a human reading `doctor` |
 | `description` | no | one line, informational |
+| `skills` | no | per-skill governance: `{ "<name>": { "status": "published" \| "deprecated" \| "revoked", "reason": "…", "since": "…" } }` |
 
 Unknown fields are ignored, so a provider can add its own without breaking older
 kernels. A directory without the manifest is **not** a team source — otherwise
@@ -78,6 +79,26 @@ outside this machine:
 A skill that fails is skipped and named by `doctor`; it does not invalidate the
 rest of the source. A bad **manifest** does: the kernel cannot tell what the
 directory is, so it reads no skills from it.
+
+## Withdrawal and deprecation
+
+The `skills` map is how a provider changes its mind about a skill it published:
+
+| Status | The kernel |
+|---|---|
+| `published` (default) | loads it, exports it |
+| `deprecated` | still loads it; `doctor` names it and the reason, and export keeps the link |
+| `revoked` | does not load it at all; `export --write` removes a link made while it was published, and `doctor` lists it under "withdrawn" |
+
+A revoked skill that is still on disk is not loaded, because "the team withdrew
+this rule" has to mean the agent stops seeing it. A skill name in the map that
+does not exist is ignored; a status the kernel does not recognise is a manifest
+problem and makes the source unusable — guessing would either keep a withdrawn
+rule or drop a published one.
+
+That is the whole governance surface. Approval trails, release channels,
+per-project assignment, expiry and usage analytics belong to the registry that
+produces the directory, and this map is how its decisions reach the kernel.
 
 ## Precedence
 

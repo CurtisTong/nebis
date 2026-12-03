@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { conflictMarker } from './text.mjs'
+import { conflictMarker, oneLine } from './text.mjs'
 import { sha256 } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter, assertSkillName } from './validate.mjs'
 
@@ -28,6 +28,8 @@ import { ValidationError, assertSkillFrontmatter, assertSkillName } from './vali
  */
 
 export const TEAM_MANIFEST = 'nebis-team.json'
+/** What a provider may say about one of its skills. */
+const SKILL_STATUS = new Set(['published', 'deprecated', 'revoked'])
 export const TEAM_SCHEMA = 1
 
 /** Same ceiling as a store skill body: a team cannot ship what a store refuses. */
@@ -106,6 +108,36 @@ function readManifest(root) {
       problems.push(problem('manifest-field', file, `the team manifest needs a non-empty "${key}"`))
     }
   }
+  // Per-skill governance. This is the only place the kernel honours a provider's
+  // decision: `revoked` means "do not load this any more", `deprecated` means
+  // "still valid, but there is a better one". Anything wider (approval trails,
+  // release channels, per-project assignment) stays in the registry that
+  // produces the directory.
+  const governed = {}
+  if (parsed.skills !== undefined) {
+    if (!parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)) {
+      problems.push(problem('manifest-field', file, 'the team manifest "skills" must be an object'))
+    } else {
+      for (const [name, value] of Object.entries(parsed.skills)) {
+        const status = value && typeof value === 'object' ? value.status ?? 'published' : value
+        if (!SKILL_STATUS.has(status)) {
+          problems.push(
+            problem(
+              'manifest-status',
+              file,
+              `skills.${oneLine(name)} has status ${JSON.stringify(status)}; expected published, deprecated or revoked`,
+            ),
+          )
+          continue
+        }
+        governed[name] = {
+          status,
+          reason: value && typeof value === 'object' && typeof value.reason === 'string' ? oneLine(value.reason, 200) : null,
+          since: value && typeof value === 'object' && typeof value.since === 'string' ? value.since : null,
+        }
+      }
+    }
+  }
   if (problems.length > 0) return { file, manifest: null, problems }
   return {
     file,
@@ -117,6 +149,7 @@ function readManifest(root) {
       publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
       provider: typeof parsed.provider === 'string' ? parsed.provider : null,
       description: typeof parsed.description === 'string' ? parsed.description : null,
+      governed,
     },
     problems,
   }
@@ -130,7 +163,7 @@ function readManifest(root) {
  * frontmatter, and no unresolved merge. A bad skill is skipped and named; it
  * does not take the rest of the source down.
  */
-function readTeamSkills(root, problems) {
+function readTeamSkills(root, problems, governed = {}) {
   const dir = path.join(root, 'skills')
   if (!isDirectory(dir)) return []
   const skills = []
@@ -190,7 +223,21 @@ function readTeamSkills(root, problems) {
       )
       continue
     }
-    skills.push({ name, file, dir: skillDir, text, hash: sha256(text), bytes: bytes.length })
+    const state = governed[name] ?? { status: 'published', reason: null, since: null }
+    // A revoked skill is not knowledge any more. Loading it would keep a rule
+    // the team has withdrawn in front of every agent, which is the failure the
+    // status exists to prevent.
+    if (state.status === 'revoked') continue
+    skills.push({
+      name,
+      file,
+      dir: skillDir,
+      text,
+      hash: sha256(text),
+      bytes: bytes.length,
+      status: state.status,
+      reason: state.reason,
+    })
   }
   return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -206,7 +253,7 @@ function readTeamSkills(root, problems) {
 export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
-    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [] }
+    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], deprecated: [] }
   }
   if (!isDirectory(root)) {
     return {
@@ -216,13 +263,33 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
       manifest: null,
       skills: [],
       problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
+      revoked: [],
+      deprecated: [],
     }
   }
   const { manifest, problems: manifestProblems } = readManifest(root)
   if (manifest === null) {
-    return { configured: true, usable: false, root, manifest: null, skills: [], problems: manifestProblems }
+    return {
+      configured: true,
+      usable: false,
+      root,
+      manifest: null,
+      skills: [],
+      problems: manifestProblems,
+      revoked: [],
+      deprecated: [],
+    }
   }
   const problems = [...manifestProblems]
-  const skills = readTeamSkills(root, problems)
-  return { configured: true, usable: true, root, manifest, skills, problems }
+  const governed = manifest.governed ?? {}
+  const skills = readTeamSkills(root, problems, governed)
+  // Names the provider withdrew. They are not loaded, and `export` prunes a link
+  // that was created while they were still published.
+  const revoked = Object.entries(governed)
+    .filter(([, state]) => state.status === 'revoked')
+    .map(([name, state]) => ({ name, reason: state.reason, since: state.since }))
+  const deprecated = skills
+    .filter((skill) => skill.status === 'deprecated')
+    .map((skill) => ({ name: skill.name, reason: skill.reason }))
+  return { configured: true, usable: true, root, manifest, skills, problems, revoked, deprecated }
 }

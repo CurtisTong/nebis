@@ -353,7 +353,15 @@ function shadowNote(scope, skill, { cwd, home }) {
 export function planExport(
   scope,
   targets,
-  { cwd = process.cwd(), home = os.homedir(), uninstall = false, teamSkills = [], teamRoot = null, tiers = {} } = {},
+  {
+    cwd = process.cwd(),
+    home = os.homedir(),
+    uninstall = false,
+    teamSkills = [],
+    teamRoot = null,
+    tiers = {},
+    revokedSkills = [],
+  } = {},
 ) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   // A `domain` or `case` skill is not linked: its description would otherwise be
@@ -381,9 +389,34 @@ export function planExport(
       reason: 'the team source no longer has this skill, so this link points at nothing',
     })
   }
+  // Skills the provider withdrew. A link created while the skill was published
+  // still resolves — the file is on disk — so the dangling sweep cannot see it;
+  // it has to be removed by name.
+  const revoked = new Set(Array.isArray(revokedSkills) ? revokedSkills : [])
   const plans = []
   for (const target of targets) {
     const root = targetRoot(target, { scope, cwd, home })
+    if (!uninstall) {
+      for (const skill of revoked) {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (!current) continue
+        if (!isLink(dest, current)) continue
+        const link = fs.readlinkSync(dest)
+        if (!sameTarget(linkTarget(dest, link), path.join(teamRoot ?? '', 'skills', skill))) continue
+        plans.push({
+          target: target.id,
+          label: target.label,
+          skill,
+          source: path.join(teamRoot ?? '', 'skills', skill),
+          dest,
+          action: 'remove',
+          level: 'team',
+          reason: 'the team source revoked this skill, so this link points at knowledge that is no longer published',
+          note: 'the team source revoked this skill',
+        })
+      }
+    }
     for (const entry of entries) {
       const { skill, source } = entry
       const problem = uninstall ? null : unusableSkill(path.join(source, 'SKILL.md'))
