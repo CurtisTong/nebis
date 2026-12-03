@@ -1521,10 +1521,6 @@ check('a real Codex transcript yields its signals and its token total', () => {
   const lines = [
     {
       type: 'response_item',
-      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '不对，重做' }] },
-    },
-    {
-      type: 'response_item',
       payload: {
         type: 'custom_tool_call',
         status: 'completed',
@@ -1546,6 +1542,10 @@ check('a real Codex transcript yields its signals and its token total', () => {
     {
       type: 'event_msg',
       payload: { type: 'CommandExecution', status: 'failed', exit_code: 7, command: ['sh', '-c', 'exit 7'] },
+    },
+    {
+      type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '不对，重做' }] },
     },
     {
       type: 'event_msg',
@@ -1613,6 +1613,10 @@ check('one correction is counted once even when the request blob repeats it', ()
   // `api-request-blob` entries, so the same user text appears several times.
   const prompt = '不对，重做'
   const lines = [
+    {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] },
+    },
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
     { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
     { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: prompt }] } },
@@ -11340,6 +11344,40 @@ check('a native Claude transcript is translated into S1/S2', () => {
   if (!s1 || s1.name !== 'tool_error') throw new Error('S1/tool_error missing')
   if (!s2 || s2.name !== 'user_correction') throw new Error('S2/user_correction missing')
   if (record.artifacts.files_written !== 1) throw new Error(`files_written=${record.artifacts.files_written}`)
+})
+
+check('a correction only counts after the agent has acted', () => {
+  const dir = path.join(sandbox, 'correctionorder')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const user = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
+  const assistant = {
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] },
+  }
+  const transcript = (name, lines) => {
+    const file = path.join(dir, `${name}.jsonl`)
+    fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+    return file
+  }
+  const summaryFor = (session, file) =>
+    JSON.parse(
+      run(['hook', '--tool', 'claude-code', '--json'], {
+        cwd: dir,
+        input: JSON.stringify({ session_id: session, transcript_path: file, cwd: dir }),
+      }).stdout,
+    ).summary
+
+  // The opening message is the request, even when it reads like a correction.
+  const first = transcript('first', [user('不对，重做，只改当前模块')])
+  if (summaryFor('c-first', first).includes('S2')) {
+    throw new Error('the opening message was counted as a correction')
+  }
+  // After the agent acted, the same words are feedback.
+  const later = transcript('later', [user('run the tests'), assistant, user('不对，重做')])
+  if (!summaryFor('c-later', later).includes('S2')) {
+    throw new Error('a correction after an agent action was missed')
+  }
 })
 
 check('each tool gets the hook in its own nesting shape', () => {

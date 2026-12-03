@@ -62,16 +62,21 @@ export function summarizeTurn(turn, config = {}) {
   const signals = []
   let toolErrors = 0
   let userCorrections = 0
+  // The slice starts at the last turn/end, so the first user message of a turn
+  // has no action in front of it unless an earlier turn already ran. That is
+  // the request; a message that follows a tool result is feedback on the work.
+  let sawAgentAction = Number(turn?.priorTurns) > 0
 
   for (const event of events) {
     const type = event?.type
     const data = event?.data ?? event
     if (type === 'tool/result') {
+      sawAgentAction = true
       // A tool failure is `data.error`, not a non-zero exit in the message: DSH
       // reports the error object beside the result message.
       if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) toolErrors += 1
     } else if (type === 'user/message') {
-      if (looksLikeCorrection(messageText(data))) userCorrections += 1
+      if (sawAgentAction && looksLikeCorrection(messageText(data))) userCorrections += 1
     }
   }
 
@@ -151,7 +156,10 @@ export function apply(ctx, config = {}) {
 
     const events = state.events.slice()
     state.events = []
-    const record = summarizeTurn({ sessionId, events }, config)
+    // Turns already finished in this session: a user message that opens the
+    // next turn follows one, so it can be feedback rather than a request.
+    const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0 }, config)
+    state.turns = (state.turns ?? 0) + 1
     if (record.signals.length === 0 && !config.alwaysRecord) return
     void emit(record, command, commandArgs)
   })

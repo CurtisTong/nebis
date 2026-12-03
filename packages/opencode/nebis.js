@@ -58,6 +58,10 @@ export function summarize(messages, sessionId, command) {
   let corrections = 0
   let tokensIn = 0
   let tokensOut = 0
+  // Messages arrive in order. A user message before anything the agent did is
+  // the request that starts the session, not a correction of work that has not
+  // happened — the same rule the Claude transcript reader applies.
+  let sawAgentAction = false
 
   for (const message of messages ?? []) {
     // opencode reports usage per assistant message; summing it is the only way
@@ -73,9 +77,15 @@ export function summarize(messages, sessionId, command) {
       : Array.isArray(message?.info?.parts)
         ? message.info.parts
         : []
+    if (role === 'assistant') sawAgentAction = true
     for (const part of parts) {
-      if (part?.type === 'tool' && isToolFailure(part.state)) toolErrors += 1
-      if (part?.type === 'text' && role === 'user' && looksLikeCorrection(part.text)) corrections += 1
+      if (part?.type === 'tool') {
+        sawAgentAction = true
+        if (isToolFailure(part.state)) toolErrors += 1
+      }
+      if (part?.type === 'text' && role === 'user' && sawAgentAction && looksLikeCorrection(part.text)) {
+        corrections += 1
+      }
     }
   }
 

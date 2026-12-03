@@ -101,6 +101,39 @@ check('a DSH tool error and correction produce S1/S2', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('the opening message is a request, not a correction', () => {
+  const dshOnly = summarizeTurn({
+    sessionId: 'dsh-first',
+    events: [{ type: 'user/message', data: { content: [{ type: 'text', text: '不对，重做' }] } }],
+  })
+  if (dshOnly.signals.some((signal) => signal.type === 'S2')) {
+    throw new Error('a DSH opening message was counted as a correction')
+  }
+  const dshLater = summarizeTurn({
+    sessionId: 'dsh-later',
+    priorTurns: 1,
+    events: [{ type: 'user/message', data: { content: [{ type: 'text', text: '不对，重做' }] } }],
+  })
+  if (!dshLater.signals.some((signal) => signal.type === 'S2')) {
+    throw new Error('a DSH message after a finished turn was missed')
+  }
+  const ocFirst = summarize([{ role: 'user', parts: [{ type: 'text', text: '不是这样' }] }], 'oc-first')
+  if (ocFirst.signals.some((signal) => signal.type === 'S2')) {
+    throw new Error('an opencode opening message was counted as a correction')
+  }
+  const ocLater = summarize(
+    [
+      { role: 'user', parts: [{ type: 'text', text: 'run the tests' }] },
+      { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
+      { role: 'user', parts: [{ type: 'text', text: '不是这样' }] },
+    ],
+    'oc-later',
+  )
+  if (!ocLater.signals.some((signal) => signal.type === 'S2')) {
+    throw new Error('an opencode message after an action was missed')
+  }
+})
+
 check('a clean opencode session produces no signals', () => {
   const record = summarize([{ role: 'assistant', parts: [{ type: 'text', text: 'done' }] }], 'oc-clean')
   if (record.signals.length !== 0) throw new Error(`signals=${record.signals.length}`)
@@ -254,6 +287,8 @@ await checkAsync('opencode plugin forwards session.idle to the kernel command', 
       client: {
         session: {
           messages: async () => [
+            { role: 'user', parts: [{ type: 'text', text: 'run the tests' }] },
+            { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
             { role: 'user', parts: [{ type: 'text', text: '不对，重做' }] },
           ],
         },

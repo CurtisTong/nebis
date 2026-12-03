@@ -219,6 +219,10 @@ function claudeAccumulator(entries) {
     tokens: { in: 0, out: 0 },
   }
   const seenCorrections = new Set()
+  // A user message is feedback only if something the agent did came before it.
+  // The opening message of a session is the request: "don't touch the shared
+  // DTO" used to be filed as the user correcting work that had not happened yet.
+  let sawAgentAction = false
 
   entries.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object') return
@@ -257,6 +261,10 @@ function claudeAccumulator(entries) {
       }
     }
 
+    if (entry.type === 'assistant' || entry.message?.role === 'assistant' || hadToolResult) {
+      sawAgentAction = true
+    }
+
     // Some versions put the result on the entry as toolUseResult, not on the
     // content block. Count it only when no block already reported an error, so
     // one failed tool call is one signal.
@@ -275,6 +283,8 @@ function claudeAccumulator(entries) {
     }
 
     if ((entry.type === 'user' || entry.message?.role === 'user') && !hadToolResult) {
+      // Nothing has run yet: this is the request that starts the session.
+      if (!sawAgentAction) return
       for (const text of textBlocks(entry)) {
         if (!looksLikeCorrection(text)) continue
         const key = normalizeCorrection(text)
@@ -317,10 +327,14 @@ function genericAccumulator(root) {
   const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
   const seenCorrections = new Set()
   let index = 0
+  let sawAgentAction = false
   const seenUsers = new WeakSet()
 
   walkGeneric(root, (node) => {
     index += 1
+    if (node.role === 'assistant' || node.type === 'assistant' || TOOL_OUTPUT_TYPES.has(node.type)) {
+      sawAgentAction = true
+    }
     if (DUPLICATE_EVENT_ITEM_TYPES.has(node.type)) return
     // Codex's token_count carries the running session total, so the last one
     // wins: summing every event would multiply the cost.
@@ -349,6 +363,9 @@ function genericAccumulator(root) {
     if (isUser) {
       if (seenUsers.has(node)) return
       seenUsers.add(node)
+      // Same rule as Claude's reader: a message before anything the agent did
+      // is the request, not a correction.
+      if (!sawAgentAction) return
       for (const text of textBlocks(node)) {
         if (!looksLikeCorrection(text)) continue
         const key = normalizeCorrection(text)
