@@ -304,6 +304,7 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | P2-10 记忆生命周期 | 记忆提案可带 `tags`/`validFrom`/`validUntil`；`lifecycle.mjs` 派生 `active/scheduled/expired/retired/rolled_back/superseded`；只有 active 进入 `nebis-memory`；`status`/`doctor` 报计数与到期项；`audit` 立即判 expired 为 stale 并可回滚 | 三条不同生命周期的 claim 端到端；amend 继承未重申的字段；skill 提案带日期被拒 |
 | P2-10 置信度派生 | `confidenceOf` 由观测数、是否有机械失败（S1）、是否跨仓库复现（`promotedFrom≥2`）计算，上限 0.95；提案里的 `confidence` 只用于路由，不进这个数 | 单元断言：观测多更高、S1 高于 S2、跨仓库更高、自填字段不影响 |
 | 观测补齐 | `status` / `doctor --json` 顶层 `team` 字段（configured/usable/root/name/skills/problems） | 配置时两个命令都报；未配置时 `configured:false` 且文本无该行 |
+| 生命周期贯穿 | `promote` 只把 active claim 纳入候选，晋升继承**最晚** `validFrom`、**最早** `validUntil` 与 tags 并集；`status` 不再把过期 claim 算作 history | 双仓库晋升端到端：过期不晋升、边界收紧、写入后可读 |
 
 仍然开放：P0-03 的隔离执行后端（容器 / CI runner，需产品决策）；P1-07 的发布治理（审批/发布状态/版本/吊销，按约定由外部 Registry 负责，内核不实现）；P2-11（Skill 分层加载）、P2-12（团队效度分析）。
 
