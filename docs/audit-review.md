@@ -352,7 +352,16 @@ P0/P1/P2 的全部条目至此有实现与测试；剩余为环境限制（真�
 
 同时修掉一个由此暴露的真实缺陷：团队技能的 `tier` 之前被忽略，`domain` 级团队技能仍被链接（见 `7e91fbc`）。
 
-仍未做：审批工作流（按设计交给 CI/仓库评审）、跨机器使用量聚合（`analytics --json` 是它要采集的结构）、真实容器验证、Windows。
+### 第十批（长期效度 + CI 闭环）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 长期效度 · 同期群 | `analytics` 新增 `cohorts`：已合并技能变更按采纳月份分组，给出合并后被读比例、首次被读天数中位数、仍生效/被替换/被回滚数量、`readRate` 与 `stuckRate` | 构造跨两个月、含"被替换"与"仍生效"的 fixture，逐项断言 |
+| 长期效度 · 衰减 | `decay`：按距上次被读天数分桶 `≤30d`/`31–90d`/`>90d`/从未，并给出冷规则数量 | 同上 fixture 断言分桶 |
+| 修一个真 bug | 原先所有读取统计都被 `--days` 窗口过滤，导致"上次被读是什么时候"和"合并后是否被读"对窗口外的真实读取答"没有" | 技能生命周期问题改用全部 usage 行；说"在窗口内"的计数仍用窗口 |
+| Registry CI | 新 job：两个夹具 store → `plan` 断言决策 → `publish` → 内核读取（`skills` 列出且 tier 正确、`doctor` 判定可用）；packaged job 打包 registry；release 校验其版本 | 本地按 CI 脚本完整跑通 |
+
+仍未做：审批工作流（按设计交给 CI/仓库评审）、跨机器使用量聚合（`analytics --json` 是它要采集的结构）、真实容器验证、Windows（按指示不处理）。
 
 仍然开放（非代码任务或环境限制）：真实容器执行验证（本机无镜像且 registry 不可达，README 已如实标注为"written and unit-tested, not proven against a daemon"）；组织级知识层与发布审批（按设计由外部 Registry 实现，内核只保留接口与状态语义）；Windows 实机验证；P2 剩余项（组织级 Registry、Skill 效果长期分析）。
 
