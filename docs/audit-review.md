@@ -306,7 +306,17 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | 观测补齐 | `status` / `doctor --json` 顶层 `team` 字段（configured/usable/root/name/skills/problems） | 配置时两个命令都报；未配置时 `configured:false` 且文本无该行 |
 | 生命周期贯穿 | `promote` 只把 active claim 纳入候选，晋升继承**最晚** `validFrom`、**最早** `validUntil` 与 tags 并集；`status` 不再把过期 claim 算作 history | 双仓库晋升端到端：过期不晋升、边界收紧、写入后可读 |
 
-仍然开放：P0-03 的隔离执行后端（容器 / CI runner，需产品决策）；P1-07 的发布治理（审批/发布状态/版本/吊销，按约定由外部 Registry 负责，内核不实现）；P2-11（Skill 分层加载）、P2-12（团队效度分析）。
+### 第六批（已落地，P0-03 隔离 / P1-07 治理 / P1-09 / P2-11 / P2-12）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| P0-03 隔离执行后端 | 卡片 `executor:{type:"docker",image}` 或全局 `REPLAY_EXECUTOR`/`REPLAY_IMAGE`；`docker run` 挂载同一绝对路径、默认断网、按调用者 uid、容器内 HOME/TMPDIR 指向 /tmp；环境按名传入；`docker-failed(125)` 带 stderr；`REPLAY_REQUIRE_ISOLATION` 双向拒绝宿主机测量 | 用占位 `docker` 验证 argv、环境、cwd、125 映射、缺镜像退出 2；**未跑真实容器**（本机无镜像且 registry 不可达），README 如实标注 |
+| P1-07 发布治理 | 团队 manifest `skills` 状态表：published / deprecated / revoked；撤销的 skill 不加载，export 按名移除旧链接，doctor 列为 withdrawn；未知状态使源不可用 | 撤销+弃用端到端；撤销后链接被清理；未知状态被拒 |
+| P1-09 适配器验证等级 | `VERIFICATION` 单一表：schema / runtime / events / e2e 四级；`adapters` 输出四字符徽标与图例，`doctor` 表格同步并对"在用但未完全验证"的适配器点出缺口 | 六个适配器均为 4 个布尔；false 必须有 gap 说明；claude 4/4、codex 3/4、zcode 2/4、cursor 0/4 |
+| P2-11 分层加载 | frontmatter `tier: domain\|case`（缺省 core）；非 core 不建链接、改为生成 `nebis-index` 一行一条+路径；`skills` 显示层级；uninstall 仍清理旧链接 | core 链接、domain/case 进索引、改回 core 后恢复链接、手写 index 不被覆盖 |
+| P2-12 效度分析 | `nebis analytics [--days N]`：按工具记录/失败/纠正、批次产出、提案通过率与强制数、技能读取、replay 判决与执行器、记忆生命周期；每项标注窗口 | 端到端数字断言；损坏 usage 日志降级并告警；JSON 契约固定 |
+
+仍然开放：真实容器验证（需可用镜像与 registry）；多人 Git 合并治理（当前仅检测与拒绝导出）；P1-04 完整纠错状态机（现为"动作在前"规则 + 关键词）；Windows 实机验证。
 
 ---
 
