@@ -361,7 +361,19 @@ P0/P1/P2 的全部条目至此有实现与测试；剩余为环境限制（真�
 | 修一个真 bug | 原先所有读取统计都被 `--days` 窗口过滤，导致"上次被读是什么时候"和"合并后是否被读"对窗口外的真实读取答"没有" | 技能生命周期问题改用全部 usage 行；说"在窗口内"的计数仍用窗口 |
 | Registry CI | 新 job：两个夹具 store → `plan` 断言决策 → `publish` → 内核读取（`skills` 列出且 tier 正确、`doctor` 判定可用）；packaged job 打包 registry；release 校验其版本 | 本地按 CI 脚本完整跑通 |
 
-仍未做：审批工作流（按设计交给 CI/仓库评审）、跨机器使用量聚合（`analytics --json` 是它要采集的结构）、真实容器验证、Windows（按指示不处理）。
+### 第十一批（analytics 采集格式规范化）
+
+跨机器汇总不再只是"那份 JSON 大概长这样"：
+
+| 项 | 实现 |
+|---|---|
+| 版本化信封 | 报告以 `format: "nebis.analytics"` + `formatVersion: 1` 开头，随后 `generatedAt`、`kernel.version`、`machine`（platform/arch/node/操作者标签，**不含主机名**）、`project`（`id` 为 store 根路径哈希，`label` 为目录名）。版本只在破坏性变更时递增；读取方必须忽略不认识的键 |
+| 每个字段的合并规则 | `builtin/analytics.schema.json`（`additionalProperties: false`）为每个节点标注 `x-nebis-aggregate`：`sum` / `sum-by-key` / `union` / `max` / `latest` / `ratio` / `derived` / `not-aggregated` / `identity` / `merge-children` |
+| 四个陷阱 | 比率不可平均（先加计数再除一次）；`skills.total` 不可相加（十台机器同一技能仍是一个）；衰减分桶要按同一时钟重算；不同 `days` 的报告不可合并 |
+| 程序自取 | `nebis analytics --schema` 打印 tarball 内的 schema，收集方不依赖仓库版本；packaged CI 断言 schema 与报告信封确实随包发布 |
+| 防漂移 | 新增 8 条 check：空/满两种真实报告都通过校验、每个节点必须有合并规则、`--schema` 输出必须等于随包文件、以及**故意注入未声明字段时校验必须失败** |
+
+仍未做：审批工作流（按设计交给 CI/仓库评审）、真实容器验证、Windows（按指示不处理）。`analytics --json` 现在就是跨机器聚合的正式契约，收集方实现不再需要猜。
 
 仍然开放（非代码任务或环境限制）：真实容器执行验证（本机无镜像且 registry 不可达，README 已如实标注为"written and unit-tested, not proven against a daemon"）；组织级知识层与发布审批（按设计由外部 Registry 实现，内核只保留接口与状态语义）；Windows 实机验证；P2 剩余项（组织级 Registry、Skill 效果长期分析）。
 
