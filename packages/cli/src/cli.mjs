@@ -4489,19 +4489,41 @@ function cmdExport(flags, cwd) {
     return counts
   })()
 
+  // Team knowledge is consumed where the project is: the project store wins a
+  // name clash, so the team copy of a name the repo already defines is skipped
+  // rather than linked and never loaded. A user-scope export is the developer's
+  // own view and leaves the team source alone. Loaded before the tiers so a team
+  // skill's own `tier` can decide whether it is linked or listed.
+  const team =
+    scope === 'project'
+      ? loadTeam({ cwd: base, home, config: loadConfig(base) })
+      : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
+
   // Which skills load every turn and which wait for a matching task. The tier
-  // lives in the body's frontmatter, so it travels with the skill.
+  // lives in the body's frontmatter, so it travels with the skill — including a
+  // team skill, whose provider decides how much context it may cost.
   const tiers = {}
   for (const name of listSkills(scope, { cwd: base, home })) {
     const skill = readSkill(scope, name, { cwd: base, home })
     if (skill) tiers[name] = tierOf(skill.text)
+  }
+  for (const skill of team.skills ?? []) {
+    if (tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
   }
 
   let index
   if (flags.uninstall) {
     index = { name: INDEX_SKILL, entries: 0, retained: true }
   } else {
-    index = generateIndexSkill(scope, { cwd: base, home, tiers, dryRun: !flags.write })
+    // A team skill the project does not shadow can be on demand too.
+    const ownNames = new Set(listSkills(scope, { cwd: base, home }))
+    index = generateIndexSkill(scope, {
+      cwd: base,
+      home,
+      tiers,
+      teamSkills: (team.skills ?? []).filter((skill) => !ownNames.has(skill.name)),
+      dryRun: !flags.write,
+    })
     if (index.error) die(index.error, 3)
   }
 
@@ -4518,14 +4540,6 @@ function cmdExport(flags, cwd) {
     memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0, lifecycle: memoryLifecycle }
   }
 
-  // Team knowledge is consumed where the project is: the project store wins a
-  // name clash, so the team copy of a name the repo already defines is skipped
-  // rather than linked and never loaded. A user-scope export is the developer's
-  // own view and leaves the team source alone.
-  const team =
-    scope === 'project'
-      ? loadTeam({ cwd: base, home, config: loadConfig(base) })
-      : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
   const results = planExport(scope, targets, {
     cwd: base,
     home,

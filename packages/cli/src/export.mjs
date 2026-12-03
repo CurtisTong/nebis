@@ -379,6 +379,10 @@ export function planExport(
     ...ownNames.map((name) => ({ skill: name, source: path.join(storeSkills, name), level: scope })),
     ...teamSkills
       .filter((skill) => !owned.has(skill.name))
+      // A team skill obeys the same loading rule: `domain` and `case` wait for a
+      // matching task instead of costing a description on every turn. The tier
+      // comes with the body, so a provider controls it.
+      .filter((skill) => uninstall || tierOf(skill.text) === 'core')
       .map((skill) => ({ skill: skill.name, source: skill.dir, level: 'team' })),
   ]
   const teamNames = new Set(teamSkills.map((skill) => skill.name))
@@ -758,9 +762,8 @@ ${items.join('\n')}
 export function indexSkillText(entries, scope = 'project') {
   const items = entries.map((entry) => {
     const where =
-      scope === 'user'
-        ? `~/.nebis/skills/${entry.name}/SKILL.md`
-        : `.nebis/skills/${entry.name}/SKILL.md`
+      entry.where ??
+      (scope === 'user' ? `~/.nebis/skills/${entry.name}/SKILL.md` : `.nebis/skills/${entry.name}/SKILL.md`)
     return `- \`${entry.name}\` (${entry.tier}) — ${entry.description} → \`${where}\``
   })
   const noun = items.length === 1 ? 'skill' : 'skills'
@@ -794,7 +797,10 @@ ${items.join('\n')}
  * `nebis-index`, removes the generated one when nothing is on demand, and keeps
  * the body a pure function of the store so re-running is a no-op.
  */
-export function generateIndexSkill(scope, { cwd = process.cwd(), home = os.homedir(), tiers = {}, dryRun = false } = {}) {
+export function generateIndexSkill(
+  scope,
+  { cwd = process.cwd(), home = os.homedir(), tiers = {}, teamSkills = [], dryRun = false } = {},
+) {
   const existing = readSkill(scope, INDEX_SKILL, { cwd, home })
   if (existing && !existing.text.includes(INDEX_MARKER)) {
     return {
@@ -822,6 +828,20 @@ export function generateIndexSkill(scope, { cwd = process.cwd(), home = os.homed
     }
     entries.push({ name, tier, description: descriptionOf(skill.text) || '(no description)' })
   }
+  // Team skills with a tier are listed beside the store's own. The path says
+  // `$NEBIS_TEAM_DIR` rather than an absolute one: this file is committed, and a
+  // path from one machine would be wrong on the next.
+  for (const skill of teamSkills) {
+    const tier = tierOf(skill.text)
+    if (tier === 'core') continue
+    entries.push({
+      name: skill.name,
+      tier,
+      description: descriptionOf(skill.text) || '(no description)',
+      where: `$NEBIS_TEAM_DIR/skills/${skill.name}/SKILL.md`,
+    })
+  }
+
   if (entries.length === 0) {
     if (dryRun) return { written: false, entries: 0, wouldWrite: false, problems, names: [] }
     if (existing) {

@@ -4177,6 +4177,47 @@ check('a team source can withdraw and deprecate its own skills', () => {
   if (unknown.team.usable) throw new Error('a manifest with an unknown status was called usable')
 })
 
+check('a team skill obeys its own tier, not the exporter\'s default', () => {
+  const dir = path.join(sandbox, 'teamtier')
+  const teamDir = path.join(sandbox, 'team-tier-src')
+  const mk = (name, extra) => {
+    const skillDir = path.join(teamDir, 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${name} from the team\n${extra}---\nbody\n`,
+    )
+  }
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  mk('always', '')
+  mk('on-demand', 'tier: domain\n')
+  fs.writeFileSync(path.join(teamDir, 'nebis-team.json'), JSON.stringify({ schema: 1, id: 't', name: 'T' }))
+  const env = { ...process.env, NEBIS_TEAM_DIR: teamDir }
+
+  const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
+  const linked = out.plans.filter((plan) => plan.action === 'create').map((plan) => plan.skill).sort()
+  if (linked.join(',') !== 'always,nebis-index') throw new Error(`linked=${linked.join(',')}`)
+  if (fs.existsSync(path.join(dir, '.agents', 'skills', 'on-demand'))) {
+    throw new Error('a team skill marked domain was linked anyway')
+  }
+  // It is listed instead, with a path that survives being committed.
+  const index = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-index', 'SKILL.md'), 'utf8')
+  // The entry is `` `name` (tier) — description → path ``; the backticks are the
+  // renderer's, so the assertion matches the line rather than a substring.
+  if (!/- `on-demand` \(domain\) —/.test(index)) throw new Error(`the index does not list it: ${index}`)
+  if (!/\$NEBIS_TEAM_DIR\/skills\/on-demand\/SKILL\.md/.test(index)) {
+    throw new Error('the index does not give a portable path')
+  }
+  if (index.includes(teamDir)) throw new Error('the index baked in a machine-specific path')
+
+  // The listing says which tier a team skill is, like it does for store skills.
+  const listed = JSON.parse(run(['skills', '--json'], { cwd: dir, env }).stdout).find((row) => row.scope === 'team')
+  if (listed.tiers['on-demand'] !== 'domain' || listed.tiers.always !== 'core') {
+    throw new Error(`tiers=${JSON.stringify(listed.tiers)}`)
+  }
+})
+
 check('a skill can say it should load on demand, and the index is the only cost', () => {
   const dir = path.join(sandbox, 'tiers')
   fs.mkdirSync(dir)
