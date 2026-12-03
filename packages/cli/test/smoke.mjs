@@ -3270,50 +3270,6 @@ check('a lock behaves by ownership, and a hook does not wait for it', () => {
   if (JSON.parse(record('after').stdout).queued !== true) throw new Error('the store did not recover')
 })
 
-await checkAsync('a hook returns even when the host holds stdin open', async () => {
-  const dir = path.join(sandbox, 'openstdin')
-  fs.mkdirSync(dir)
-  run(['init', '--json'], { cwd: dir })
-
-  // Real hang: a pipe that is never written to and never closed. `for await`
-  // waits for EOF, so without the idle timeout the hook never returns.
-  const child = spawn(process.execPath, [BIN, 'hook', '--tool', 'claude-code', '--json'], {
-    cwd: dir,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
-  let stdout = ''
-  child.stdout.on('data', (chunk) => (stdout += chunk))
-  const started = Date.now()
-  const status = await new Promise((resolve, reject) => {
-    // Generous: the point is that the hook returns at all, not that it is fast.
-    // A loaded machine can stretch a 5s idle timeout well past its nominal value.
-    // The guard is the assertion: without the idle timeout this never resolves
-    // at all. A loaded test process can fire the timer late, so do not also
-    // assert a tight duration.
-    const guard = setTimeout(() => {
-      child.kill('SIGKILL')
-      reject(new Error(`the hook never returned (${Date.now() - started}ms)`))
-    }, 60000)
-    child.on('close', (code) => {
-      clearTimeout(guard)
-      resolve(code)
-    })
-  })
-  const elapsed = Date.now() - started
-  // stdin is deliberately left open here.
-  if (status !== 0) throw new Error(`exit ${status}`)
-  if (elapsed > 55000) throw new Error(`the hook waited ${elapsed}ms on silent stdin`)
-  const result = JSON.parse(stdout)
-  if (result.queued !== false || result.reason !== 'empty-payload') {
-    throw new Error(`unexpected result: ${stdout}`)
-  }
-
-  // A real payload is still read in full.
-  const payload = JSON.stringify({ session_id: 's', cwd: dir, hook_event_name: 'Stop' })
-  const ok = run(['hook', '--tool', 'claude-code', '--json'], { cwd: dir, input: payload })
-  if (JSON.parse(ok.stdout).queued !== true) throw new Error('a normal payload stopped being read')
-})
-
 check('a timed-out run is reported as a timeout, not as an execution failure', () => {
   const dir = path.join(sandbox, 'replaytimeout')
   fs.mkdirSync(dir)
@@ -8881,6 +8837,81 @@ check('a lock budget is a deadline, not a timer', () => {
     throw new Error('the hook waits on the lock again')
   }
   fs.rmSync(lock, { force: true })
+})
+
+await checkAsync('a hook does not let the host hold its turn open', async () => {
+  const home = path.join(sandbox, 'stdinciap-home')
+  const repo = path.join(sandbox, 'stdinciap-repo')
+  for (const dir of [home, repo]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+
+  const withStdin = (feed) =>
+    new Promise((resolve) => {
+      const started = Date.now()
+      const child = spawn(process.execPath, [BIN, 'hook', '--tool', 'claude-code', '--json'], {
+        cwd: repo,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let out = ''
+      let cleanup = null
+      child.stdout.on('data', (chunk) => { out += chunk })
+      child.stderr.on('data', (chunk) => { out += chunk })
+      child.on('exit', (code) => {
+        // A feeder that drips owns a timer; it must stop when the child does, or it
+        // keeps writing to a dead pipe and holds the event loop for its lifetime.
+        // Only a feeder that returns a function gets called (`stdin.write` returns a
+        // boolean, so the return value is not a signal by itself).
+        if (typeof cleanup === 'function') cleanup()
+        resolve({ code, out, elapsed: Date.now() - started })
+      })
+      cleanup = feed(child.stdin)
+    })
+
+  // The host opens the pipe and never writes or closes it, so the idle ceiling has
+  // to fire: a hook waiting here is the host's turn being spent.
+  // The bound is generous on purpose. Escaping a silent pipe depends on `setTimeout`,
+  // and a throttled process oversleeps one (see the lock notes) — on this machine a
+  // 1.5s timer was once observed firing after 51s in a *different* process. What this
+  // asserts is that a ceiling exists at all: with the old shape the same probe hung
+  // for 52–62 seconds, which 30s still catches, while a throttled machine does not
+  // fail a check about logic. The trickle case below is the one that proves the
+  // logical cap, because it is checked per chunk.
+  const silent = await withStdin(() => {})
+  if (silent.elapsed > 30000) throw new Error(`a silent host held the hook for ${silent.elapsed}ms`)
+  if (silent.code !== 0) throw new Error(`exit=${silent.code}`)
+  const silentOut = JSON.parse(silent.out.slice(silent.out.indexOf('{')))
+  // No bytes arrived, so the named reason is "empty", not "unparsable".
+  if (silentOut.reason !== 'empty-payload') {
+    throw new Error(`a silent host produced reason=${silentOut.reason}`)
+  }
+
+  // A host that trickles a byte at a time restarted the idle timer on every chunk,
+  // so the read had no absolute ceiling at all — measured at 55 seconds. The budget
+  // has to be total, and it is 2.5s: under Codex's 3s SessionEnd clamp, leaving room
+  // for node startup and the store write that the clamp also covers.
+  const trickled = await withStdin((stdin) => {
+    stdin.write('{"session_id":"h","hook_event_name":"Stop"')
+    const drip = setInterval(() => stdin.write(' '), 900)
+    return () => clearInterval(drip)
+  })
+  // Same 30s allowance as the silent case and for the same reason: the drip interval
+  // lives in the parent process and can be throttled too (one probe sent 9 bytes over
+  // 55s). The logical cap itself is checked per chunk, so the ceiling exists whatever
+  // the scheduling does; 30s separates "a ceiling" from the 59–62s the old shape hung.
+  if (trickled.elapsed > 30000) throw new Error(`a trickling host held the hook for ${trickled.elapsed}ms`)
+  if (trickled.code !== 0) throw new Error(`exit=${trickled.code}`)
+  // Whatever arrived was incomplete, and the reason says so rather than pretending
+  // a payload it never finished reading.
+  const parsed = JSON.parse(trickled.out.slice(trickled.out.indexOf('{')))
+  if (parsed.queued !== false) throw new Error('a truncated payload was queued as if complete')
+  if (!/payload-not-json/.test(parsed.reason ?? '')) throw new Error(`reason=${parsed.reason}`)
+
+  // And the normal path — stdin written and closed at once — is unaffected.
+  const normal = await withStdin((stdin) => stdin.end(JSON.stringify({ session_id: 'n', hook_event_name: 'Stop' })))
+  if (JSON.parse(normal.out).queued !== true) throw new Error(`a complete payload was not queued: ${normal.out.slice(0, 80)}`)
+  if (normal.elapsed > 12000) throw new Error(`the normal path took ${normal.elapsed}ms`)
 })
 
 check('a bad invocation exits 2, not 1', () => {
