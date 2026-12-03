@@ -1,0 +1,42 @@
+{
+  "name": "@nebis/registry",
+  "version": "0.1.0",
+  "description": "Reference team knowledge registry for nebis: collect across stores, decide what is fit to publish, write the directory a team source is.",
+  "type": "module",
+  "bin": {
+    "nebis-registry": "./bin/nebis-registry.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
+  "keywords": [
+    "nebis",
+    "agent-skills",
+    "registry",
+    "team-knowledge",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "deepseek-harness"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors"
+}

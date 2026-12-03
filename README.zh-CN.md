@@ -95,12 +95,13 @@ session ends ──▶ nebis hook ──▶ queue + counter
 | 包 | 说明 |
 |---|---|
 | `nebis` | 元包，使 `npx nebis` 能够解析；并固定一个兼容的内核版本 |
-| `@nebis/cli` | 内核，18 条命令，零依赖 |
+| `@nebis/cli` | 内核，19 条命令，零依赖 |
 | `@nebis/skill` | `nebis` 技能，通过 Agent Skills 生态分发 |
 | `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
 | `@nebis/opencode` | opencode 插件 |
+| `@nebis/registry` | 团队知识注册表参考实现：跨 store 收集并发布团队源目录 |
 
-五个包在 1.0 之前共用一个版本。插件独立安装，且从不导入内核；它们只会启动 `nebis` 命令。
+六个包在 1.0 之前共用一个版本。插件独立安装，且从不导入内核；它们只会启动 `nebis` 命令。
 
 ## 安装
 
@@ -207,6 +208,8 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 读取顺序是 project、team、personal、builtin：项目定义的名称会遮蔽团队副本，团队副本又遮蔽个人副本，而 `nebis skills` 会把落败者打印为 shadowed，而不是列出一个没有任何东西会加载的文件。`nebis export --write` 会为每个名称的胜出副本建立链接，配置了来源时也包括团队技能，因此一次导出就能让智能体拿到整条阶梯。
 
 提供方也控制自己已发布的内容：清单的 `skills` 映射会把某技能标记为 `deprecated`（仍会加载，`doctor` 会说明这一点）或 `revoked`（完全不加载，且 `export --write` 会移除它先前建立的链接）。遇到未知状态时，来源会被判定为不可用，而不是被猜测着处理。
+
+`@nebis/registry` 是生产端的参考实现：它读取多个项目 store，只有两个以上独立得到同一 body 时才发布该技能，遇到分歧报告为冲突而不是替人挑边，并把人工的 `deprecated`/`revoked` 决定带到下一次发布。
 
 `nebis status` 与 `nebis doctor --json` 都把该层级作为 `team` 字段输出——是否已配置、是否可用、提供哪些技能——这样脚本无须从空的缺陷列表去推断它不存在。
 

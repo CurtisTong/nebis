@@ -13224,7 +13224,7 @@ check('the repo-root skill resolves to the packaged skill', () => {
 })
 
 check('every package in the workspace shares one version', () => {
-  const pkgs = ['cli', 'skill', 'dsh', 'opencode', 'nebis'].map((n) =>
+  const pkgs = ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry'].map((n) =>
     JSON.parse(fs.readFileSync(path.join(REPO, 'packages', n, 'package.json'), 'utf8')),
   )
   const versions = new Set(pkgs.map((p) => p.version))
@@ -13241,7 +13241,7 @@ check('no package declares a peer dependency on the kernel', () => {
 })
 
 check('every publishable package carries the metadata provenance needs', () => {
-  for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis']) {
+  for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry']) {
     const dir = path.join(REPO, 'packages', n)
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
     if (!pkg.repository?.url) throw new Error(`${n}: missing repository.url (required for provenance)`)

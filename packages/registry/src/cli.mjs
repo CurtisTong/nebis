@@ -1,0 +1,316 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { buildManifest, planPublish, previousGovernance } from './plan.mjs'
+import { applyPlan } from './publish.mjs'
+import { RegistryError, readStore, storeRoot } from './store.mjs'
+
+/**
+ * `nebis-registry` — the reference implementation of the team knowledge
+ * registry the kernel reserves a level for.
+ *
+ * It does the three things the kernel deliberately does not: collect across
+ * machines, decide what is fit to publish, and write the directory a member's
+ * `TEAM_DIR` points at. It never talks to the network and never calls a model,
+ * so it can run in CI next to the stores.
+ */
+
+const HELP = `nebis-registry ${version()}: publish a team knowledge directory from nebis stores
+
+Usage: nebis-registry <command> [options]
+
+  plan                    show what would be published, and why the rest is not
+  publish                 write the team directory (dry run unless --write)
+  status                  show what the directory currently publishes
+
+Options:
+  --from <dirs>           comma-separated store roots (or repositories holding .nebis)
+  --out <dir>             the team directory to write
+  --id <id>               stable id for this team source (kept from an existing manifest)
+  --name <name>           human name (kept from an existing manifest)
+  --version <v>           version string to stamp; default: the max hash prefix
+  --min-stores <n>        how many stores must carry the same body (default 2)
+  --allow <names>         publish these even from one store (comma-separated)
+  --deny <names>          never publish these (comma-separated)
+  --write                 actually write (default is a dry run)
+  --json                  machine-readable output
+  --help                  this text
+  --version               print the version
+`
+
+function version() {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return '0.0.0'
+  }
+}
+
+function die(message, code = 2) {
+  process.stderr.write(`nebis-registry: ${String(message).replace(/\s+/g, ' ').trim()}\n`)
+  process.exit(code)
+}
+
+function parse(argv) {
+  const options = { write: false, json: false, help: false, version: false }
+  const positional = []
+  const take = (index, flag) => {
+    const value = argv[index + 1]
+    if (value === undefined || value.startsWith('--')) die(`${flag} needs a value`)
+    return value
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--write') options.write = true
+    else if (arg === '--json') options.json = true
+    else if (arg === '--help' || arg === '-h') options.help = true
+    else if (arg === '--version' || arg === '-v') options.version = true
+    else if (arg === '--from') {
+      options.from = take(i, '--from')
+      i += 1
+    } else if (arg === '--out') {
+      options.out = take(i, '--out')
+      i += 1
+    } else if (arg === '--id') {
+      options.id = take(i, '--id')
+      i += 1
+    } else if (arg === '--name') {
+      options.name = take(i, '--name')
+      i += 1
+    } else if (arg === '--version-string') {
+      options.versionString = take(i, '--version-string')
+      i += 1
+    } else if (arg === '--min-stores') {
+      options.minStores = Number(take(i, '--min-stores'))
+      i += 1
+    } else if (arg === '--allow') {
+      options.allow = take(i, '--allow')
+      i += 1
+    } else if (arg === '--deny') {
+      options.deny = take(i, '--deny')
+      i += 1
+    } else if (arg.startsWith('--')) die(`unknown flag: ${arg}`)
+    else positional.push(arg)
+  }
+  return { options, positional }
+}
+
+const names = (value) =>
+  typeof value === 'string' ? value.split(',').map((item) => item.trim()).filter(Boolean) : []
+
+function collect(options, cwd) {
+  const given = names(options.from)
+  if (given.length === 0) die('--from is required: one or more store roots, comma-separated')
+  const roots = []
+  const problems = []
+  for (const value of given) {
+    const root = storeRoot(value, { cwd })
+    if (root === null) {
+      // A root that is not a store is a typo, not an input to skip: publishing on
+      // partial evidence is exactly the "seen in two stores" claim being faked.
+      problems.push({ value, detail: 'no skills/ or memory.jsonl — not a nebis store' })
+      continue
+    }
+    roots.push(root)
+  }
+  if (problems.length > 0) {
+    die(
+      `not a nebis store: ${problems.map((item) => `${item.value} (${item.detail})`).join('; ')}`,
+    )
+  }
+  // Canonicalise before de-duplicating: /tmp/x and /private/tmp/x are one
+  // directory on macOS, and counting them as two satisfied the rule with one
+  // store — the same mistake `promote` had to fix.
+  const unique = []
+  const seen = new Set()
+  for (const root of roots) {
+    let real
+    try {
+      real = fs.realpathSync(root)
+    } catch {
+      real = root
+    }
+    if (seen.has(real)) continue
+    seen.add(real)
+    unique.push(real)
+  }
+  return unique.map((root) => readStore(root))
+}
+
+function main(argv = process.argv.slice(2)) {
+  const { options, positional } = parse(argv)
+  if (options.help) {
+    process.stdout.write(HELP)
+    return
+  }
+  if (options.version) {
+    process.stdout.write(`${version()}\n`)
+    return
+  }
+  const command = positional[0] ?? 'plan'
+  const cwd = process.cwd()
+
+  if (command === 'plan' || command === 'publish') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required: the team directory to write')
+    const previous = previousGovernance(outDir)
+    if (options.id === undefined && !previous?.id) die('--id is required for a new team directory')
+    if (options.name === undefined && !previous?.name) die('--name is required for a new team directory')
+
+    const stores = collect(options, cwd)
+    const minStores =
+      Number.isInteger(options.minStores) && options.minStores > 0
+        ? options.minStores
+        : 2
+    const plan = planPublish({
+      stores,
+      previous,
+      allow: names(options.allow),
+      deny: names(options.deny),
+      minStores,
+    })
+
+    // The version is derived from what is published unless the operator names
+    // one: the same set of bodies then keeps the same version, which is what
+    // makes a republish a no-op instead of a diff.
+    const digest = plan.publish.map((item) => `${item.name}@${item.hash}`).join(',')
+    const derived = digest === '' ? 'empty' : simpleHash(digest)
+    const identity = {
+      plan,
+      previous,
+      id: options.id ?? previous.id,
+      name: options.name ?? previous.name,
+      version: options.versionString ?? derived,
+      description: previous?.description ?? null,
+    }
+
+    // `publishedAt` is stamped only when the content actually changes, so a
+    // scheduled republish of the same stores writes nothing. The candidate is
+    // built with the previous timestamp first; if that already differs, the
+    // change is real and gets now.
+    const withPreviousStamp = buildManifest({
+      ...identity,
+      publishedAt: previous?.publishedAt ?? null,
+    })
+    const write = command === 'publish' && options.write
+    const dry = applyPlan(plan, withPreviousStamp, { outDir, write: false })
+    const manifest =
+      dry.changed.length === 0
+        ? withPreviousStamp
+        : buildManifest({ ...identity, publishedAt: new Date().toISOString() })
+    const applied = applyPlan(plan, manifest, { outDir, write })
+    report({ command, options, plan, manifest, applied, outDir })
+    if (plan.conflicts.length > 0) process.exit(5)
+    if (!write) return
+    return
+  }
+
+  if (command === 'status') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required')
+    const previous = previousGovernance(outDir)
+    if (previous === null) die(`no ${'nebis-team.json'} in ${outDir}`)
+    const skillsDir = path.join(outDir, 'skills')
+    const present = fs.existsSync(skillsDir)
+      ? fs.readdirSync(skillsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
+      : []
+    const text = [
+      `team: ${previous.name ?? '(unnamed)'}${previous.version ? ` ${previous.version}` : ''}`,
+      `id: ${previous.id ?? '(none)'}`,
+      `skills on disk: ${present.length ? present.join(', ') : '(none)'}`,
+      ...Object.entries(previous.skills ?? {})
+        .filter(([, state]) => state?.status && state.status !== 'published')
+        .map(([skill, state]) => `  ${skill}: ${state.status}${state.reason ? ` — ${state.reason}` : ''}`),
+    ].join('\n')
+    if (options.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ...previous, present, outDir }, null, 2)}\n`,
+      )
+    } else {
+      process.stdout.write(`${text}\n`)
+    }
+    return
+  }
+
+  die(`unknown command: ${command} (expected plan, publish or status)`)
+}
+
+function simpleHash(text) {
+  // Not a security hash: a short, stable label for "this exact set of bodies".
+  let hash = 0
+  for (let i = 0; i < text.length; i += 1) {
+    hash = (hash * 31 + text.charCodeAt(i)) >>> 0
+  }
+  return hash.toString(36).padStart(7, '0').slice(0, 7)
+}
+
+function report({ command, options, plan, manifest, applied, outDir }) {
+  const verb = command === 'plan' ? 'plan' : options.write ? 'publish (files written)' : 'publish plan (dry run — add --write to apply)'
+  const lines = [
+    `${verb}`,
+    `out: ${outDir}`,
+    `stores: ${plan.stores.length}`,
+    '',
+    `publish (${plan.publish.length}):`,
+    ...(plan.publish.length === 0
+      ? ['  (none)']
+      : plan.publish.map(
+          (item) => `  ${item.name.padEnd(24)} ${item.hash}  from ${item.evidence} store(s)`,
+        )),
+    ...(plan.skipped.length > 0
+      ? ['', `skipped (${plan.skipped.length}):`, ...plan.skipped.map((item) => `  ${item.name.padEnd(24)} ${item.reason}`)]
+      : []),
+    ...(plan.conflicts.length > 0
+      ? [
+          '',
+          `conflicts (${plan.conflicts.length}) — the stores disagree; a human has to pick:`,
+          ...plan.conflicts.flatMap((item) => [
+            `  ${item.name}`,
+            ...item.groups.map((group) => `    ${group.hash}  ${group.stores.join(', ')}`),
+          ]),
+        ]
+      : []),
+    ...(plan.claims.length > 0
+      ? [
+          '',
+          `promotion candidates (${plan.claims.length}) — claims in 2+ stores, not published here:`,
+          ...plan.claims.slice(0, 10).map((item) => `  ${item.claim.slice(0, 68)}  (${item.stores.length})`),
+        ]
+      : []),
+    ...(plan.problems.length > 0
+      ? [
+          '',
+          `WARNING — ${plan.problems.length} unreadable or unusable item(s):`,
+          ...plan.problems.map((item) => `  ${item.root}  ${item.name}: ${item.detail}`),
+        ]
+      : []),
+    '',
+    `changes: ${applied.changed.length === 0 ? 'none' : `${applied.changed.length} file(s)`}`,
+    ...applied.changed.map((item) => `  ${item.action.padEnd(9)} ${item.kind}  ${item.name}`),
+  ]
+  if (options.json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          command,
+          dryRun: !(command === 'publish' && options.write),
+          out: outDir,
+          publish: plan.publish,
+          skipped: plan.skipped,
+          conflicts: plan.conflicts,
+          claims: plan.claims,
+          problems: plan.problems,
+          stores: plan.stores,
+          manifest,
+          changes: applied.changed.map((item) => ({ action: item.action, kind: item.kind, name: item.name, file: item.file })),
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    return
+  }
+  process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+export { main, planPublish, readStore, storeRoot, RegistryError }

@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+/**
+ * The registry, end to end, against real directories.
+ *
+ * No network and no fixtures on disk beyond what the test writes itself: the
+ * whole point of this package is that it reads the documented store format, so
+ * the test builds that format by hand rather than through the kernel.
+ */
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { planPublish, previousGovernance } from '../src/plan.mjs'
+import { readStore, storeRoot } from '../src/store.mjs'
+
+const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis-registry.mjs')
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-registry-'))
+
+let passed = 0
+let failed = 0
+
+function check(name, fn) {
+  try {
+    fn()
+    passed += 1
+    process.stdout.write(`  ok    ${name}\n`)
+  } catch (err) {
+    failed += 1
+    process.stdout.write(`  FAIL  ${name}\n        ${String(err.message).split('\n')[0]}\n`)
+  }
+}
+
+function run(args, { cwd = sandbox, expectExit = 0 } = {}) {
+  let stdout = ''
+  let stderr = ''
+  let code = 0
+  try {
+    stdout = execFileSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (err) {
+    code = err.status ?? 1
+    stdout = err.stdout ?? ''
+    stderr = err.stderr ?? ''
+  }
+  if (code !== expectExit) {
+    throw new Error(`expected exit ${expectExit}, got ${code}: ${stderr.trim()}`)
+  }
+  return { code, stdout, stderr }
+}
+
+function runJson(args, opts = {}) {
+  return JSON.parse(run([...args, '--json'], opts).stdout)
+}
+
+/** A store root holding the given skills, written by hand. */
+function makeStore(name, skills, memory = []) {
+  const root = path.join(sandbox, name)
+  fs.mkdirSync(path.join(root, '.nebis', 'skills'), { recursive: true })
+  for (const [skill, body] of Object.entries(skills)) {
+    const dir = path.join(root, '.nebis', 'skills', skill)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), body ?? skillBody(skill, `${skill} description`))
+  }
+  fs.writeFileSync(
+    path.join(root, '.nebis', 'memory.jsonl'),
+    memory.map((entry) => JSON.stringify(entry)).join('\n') + (memory.length > 0 ? '\n' : ''),
+  )
+  return root
+}
+
+const skillBody = (name, description, extra = '') =>
+  `---\nname: ${name}\ndescription: ${description}\n${extra}---\nbody of ${name}\n`
+
+process.stdout.write(`\nnebis registry — ${sandbox}\n\n`)
+
+check('a store root resolves from a checkout or from the store itself', () => {
+  const repo = makeStore('resolve', { demo: undefined })
+  const fromRepo = storeRoot(repo, { cwd: sandbox })
+  const fromStore = storeRoot(path.join(repo, '.nebis'), { cwd: sandbox })
+  if (fromRepo !== path.join(repo, '.nebis')) throw new Error(`from repo: ${fromRepo}`)
+  if (fromStore !== path.join(repo, '.nebis')) throw new Error(`from store: ${fromStore}`)
+  if (storeRoot(path.join(sandbox, 'nowhere'), { cwd: sandbox }) !== null) {
+    throw new Error('a directory that is not a store resolved anyway')
+  }
+})
+
+check('reading a store keeps what is usable and names what is not', () => {
+  const root = path.join(sandbox, 'reading', '.nebis')
+  fs.mkdirSync(path.join(root, 'skills', 'good'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'skills', 'good', 'SKILL.md'), skillBody('good', 'fine'))
+  // A body whose frontmatter names a different skill: a host would not load it.
+  fs.mkdirSync(path.join(root, 'skills', 'mismatch'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'skills', 'mismatch', 'SKILL.md'), skillBody('other', 'x'))
+  // A merge conflict outside a fence.
+  fs.mkdirSync(path.join(root, 'skills', 'conflicted'), { recursive: true })
+  fs.writeFileSync(
+    path.join(root, 'skills', 'conflicted', 'SKILL.md'),
+    `---\nname: conflicted\ndescription: x\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> origin/main\n`,
+  )
+  // The same marker inside a fence is documentation, not a conflict.
+  fs.mkdirSync(path.join(root, 'skills', 'documented'), { recursive: true })
+  fs.writeFileSync(
+    path.join(root, 'skills', 'documented', 'SKILL.md'),
+    '---\nname: documented\ndescription: x\n---\n```\n<<<<<<< HEAD\n```\n',
+  )
+  fs.writeFileSync(
+    path.join(root, 'memory.jsonl'),
+    [
+      { id: 'm1', status: 'merged', claim: 'active claim' },
+      { id: 'm2', status: 'merged', claim: 'expired claim', validUntil: '2020-01-01' },
+      { id: 'm3', status: 'merged', claim: 'future claim', validFrom: '2999-01-01' },
+      { id: 'm4', status: 'retired', claim: 'retired claim' },
+      { id: 'm5', status: 'merged', claim: 'torn row' },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join('\n') + '\n{bad json\n',
+  )
+
+  const store = readStore(root)
+  const names = [...store.skills.keys()].sort()
+  if (names.join(',') !== 'documented,good') throw new Error(`skills=${names.join(',')}`)
+  if (store.memory.map((entry) => entry.claim).join(',') !== 'active claim,torn row') {
+    throw new Error(`memory=${JSON.stringify(store.memory.map((entry) => entry.claim))}`)
+  }
+  const kinds = store.problems.map((problem) => `${problem.kind}:${problem.name}`).sort()
+  if (!kinds.includes('unusable-skill:mismatch')) throw new Error(`problems=${JSON.stringify(kinds)}`)
+  if (!kinds.includes('unusable-skill:conflicted')) throw new Error(`problems=${JSON.stringify(kinds)}`)
+  if (!kinds.includes('unreadable-memory-row:memory.jsonl')) throw new Error(`problems=${JSON.stringify(kinds)}`)
+})
+
+check('a body in two stores is published, one in a single store is not', () => {
+  const a = makeStore('plan-a', { shared: undefined, lonely: undefined })
+  const b = makeStore('plan-b', { shared: undefined })
+  const plan = planPublish({ stores: [readStore(path.join(a, '.nebis')), readStore(path.join(b, '.nebis'))] })
+  if (plan.publish.map((item) => item.name).join(',') !== 'shared') {
+    throw new Error(`published=${JSON.stringify(plan.publish.map((item) => item.name))}`)
+  }
+  if (plan.publish[0].evidence !== 2) throw new Error(`evidence=${plan.publish[0].evidence}`)
+  const skipped = plan.skipped.find((item) => item.name === 'lonely')
+  if (!skipped || !/seen-in-1-store/.test(skipped.reason)) throw new Error(`skipped=${JSON.stringify(plan.skipped)}`)
+})
+
+check('two stores that disagree are a conflict, not a coin flip', () => {
+  const a = makeStore('conflict-a', { rule: skillBody('rule', 'version one') })
+  const b = makeStore('conflict-b', { rule: skillBody('rule', 'version two') })
+  const plan = planPublish({ stores: [readStore(path.join(a, '.nebis')), readStore(path.join(b, '.nebis'))] })
+  if (plan.publish.length !== 0) throw new Error('a conflicting skill was published anyway')
+  if (plan.conflicts.length !== 1) throw new Error(`conflicts=${JSON.stringify(plan.conflicts)}`)
+  if (plan.conflicts[0].groups.length !== 2) throw new Error('both sides were not named')
+  for (const group of plan.conflicts[0].groups) {
+    if (group.stores.length !== 1) throw new Error(`group stores=${JSON.stringify(group)}`)
+  }
+
+  const out = path.join(sandbox, 'conflict-out')
+  const result = run(['plan', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T'], { expectExit: 5 })
+  if (!/conflicts \(1\)/.test(result.stdout)) throw new Error('the plan did not report the conflict')
+  if (fs.existsSync(out)) throw new Error('a dry run created the output directory')
+})
+
+check('an operator can allow one store and deny a name', () => {
+  const a = makeStore('allow-a', { lonely: undefined, unwanted: undefined })
+  const b = makeStore('allow-b', { lonely: undefined, unwanted: undefined })
+  const stores = [readStore(path.join(a, '.nebis')), readStore(path.join(b, '.nebis'))]
+  const allowed = planPublish({ stores, allow: ['lonely'], deny: ['unwanted'] })
+  if (!allowed.publish.some((item) => item.name === 'lonely')) throw new Error('--allow had no effect')
+  if (allowed.publish.some((item) => item.name === 'unwanted')) throw new Error('--deny had no effect')
+  const denied = allowed.skipped.find((item) => item.name === 'unwanted')
+  if (denied.reason !== 'denied-by-operator') throw new Error(`reason=${denied.reason}`)
+})
+
+check('publishing writes the directory the kernel reads, and is idempotent', () => {
+  const a = makeStore('pub-a', { shared: undefined })
+  const b = makeStore('pub-b', { shared: undefined })
+  const out = path.join(sandbox, 'pub-team')
+  const first = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--id', 'platform', '--name', 'Platform Team', '--write'])
+  if (first.changes.length === 0) throw new Error('nothing was written')
+
+  const manifestFile = path.join(out, 'nebis-team.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  if (manifest.schema !== 1 || manifest.id !== 'platform' || manifest.name !== 'Platform Team') {
+    throw new Error(`manifest=${JSON.stringify(manifest)}`)
+  }
+  if (manifest.skills.shared?.status !== 'published') throw new Error(`skills=${JSON.stringify(manifest.skills)}`)
+  if (manifest.provenance.shared.evidence !== 2) throw new Error('provenance lost the evidence count')
+  if (!fs.existsSync(path.join(out, 'skills', 'shared', 'SKILL.md'))) throw new Error('the body was not written')
+
+  // The body is written before the manifest, so a reader never sees a manifest
+  // naming a skill whose file is not there yet.
+  const order = first.changes.map((change) => change.kind)
+  if (order.indexOf('skill') > order.indexOf('manifest')) {
+    throw new Error(`changes are in the wrong order: ${JSON.stringify(order)}`)
+  }
+
+  const second = run(['publish', '--from', `${a},${b}`, '--out', out, '--write'])
+  if (!/changes: none/.test(second.stdout)) throw new Error(`a second publish changed something: ${second.stdout}`)
+  const again = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  if (again.publishedAt !== manifest.publishedAt) throw new Error('publishedAt moved on an unchanged publish')
+  if (again.version !== manifest.version) throw new Error('version moved on an unchanged publish')
+})
+
+check('a revoked skill stays revoked across a republish', () => {
+  const a = makeStore('revoke-a', { policy: undefined })
+  const b = makeStore('revoke-b', { policy: undefined })
+  const out = path.join(sandbox, 'revoke-team')
+  run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--write'])
+  if (!fs.existsSync(path.join(out, 'skills', 'policy', 'SKILL.md'))) throw new Error('the skill was not published first')
+
+  // A human revokes it in the manifest, the way a provider would.
+  const manifestFile = path.join(out, 'nebis-team.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  manifest.skills.policy = { status: 'revoked', reason: 'the rule was wrong' }
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2))
+
+  const republished = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--write'])
+  const after = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  if (after.skills.policy?.status !== 'revoked') throw new Error('the revocation was undone by a republish')
+  if (after.skills.policy.reason !== 'the rule was wrong') throw new Error('the reason was lost')
+  if (!republished.skipped.some((item) => item.reason === 'revoked-in-previous-manifest')) {
+    throw new Error(`skipped=${JSON.stringify(republished.skipped)}`)
+  }
+  // The body is gone from the directory: a revoked skill must not be served.
+  if (fs.existsSync(path.join(out, 'skills', 'policy'))) throw new Error('a revoked body is still on disk')
+
+  // And it can be brought back, deliberately.
+  const allowed = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--allow', 'policy', '--write'])
+  if (!allowed.publish.some((item) => item.name === 'policy')) throw new Error('--allow did not restore it')
+  if (!fs.existsSync(path.join(out, 'skills', 'policy', 'SKILL.md'))) throw new Error('the body was not restored')
+})
+
+check('a skill that leaves every store leaves the directory', () => {
+  const a = makeStore('remove-a', { keep: undefined, gone: undefined })
+  const b = makeStore('remove-b', { keep: undefined, gone: undefined })
+  const out = path.join(sandbox, 'remove-team')
+  run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--write'])
+  if (!fs.existsSync(path.join(out, 'skills', 'gone'))) throw new Error('the fixture was not published')
+
+  fs.rmSync(path.join(a, '.nebis', 'skills', 'gone'), { recursive: true })
+  fs.rmSync(path.join(b, '.nebis', 'skills', 'gone'), { recursive: true })
+  const result = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--write'])
+  if (fs.existsSync(path.join(out, 'skills', 'gone'))) throw new Error('a withdrawn skill is still published')
+  if (!result.changes.some((change) => change.action === 'remove' && change.name === 'gone')) {
+    throw new Error(`changes=${JSON.stringify(result.changes)}`)
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (manifest.skills.gone) throw new Error('the manifest still lists a skill that is gone')
+})
+
+check('claims seen in two stores are reported, never published', () => {
+  const a = makeStore('claims-a', {}, [{ id: 'a1', status: 'merged', claim: 'build with -am' }])
+  const b = makeStore('claims-b', {}, [{ id: 'b1', status: 'merged', claim: 'build with -am' }])
+  const plan = planPublish({ stores: [readStore(path.join(a, '.nebis')), readStore(path.join(b, '.nebis'))] })
+  if (plan.claims.length !== 1 || plan.claims[0].claim !== 'build with -am') {
+    throw new Error(`claims=${JSON.stringify(plan.claims)}`)
+  }
+  if (plan.claims[0].stores.length !== 2) throw new Error('the candidate did not name both stores')
+  if (plan.publish.length !== 0) throw new Error('a memory claim was published as a skill')
+
+  const out = path.join(sandbox, 'claims-team')
+  const reported = runJson(['plan', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T'])
+  if (reported.claims.length !== 1) throw new Error('the plan did not report the candidate')
+})
+
+check('two paths to one store count as one store', () => {
+  const a = makeStore('dedupe-a', { solo: undefined })
+  const alias = path.join(sandbox, 'dedupe-link')
+  try {
+    fs.symlinkSync(a, alias)
+  } catch {
+    // A filesystem without symlinks skips the check rather than failing it.
+    return
+  }
+  const plan = planPublish({ stores: [readStore(path.join(a, '.nebis')), readStore(path.join(alias, '.nebis'))] })
+  if (plan.publish.length !== 0) throw new Error('one store reached by two paths was counted as two')
+  if (!/seen-in-1-store/.test(plan.skipped[0].reason)) throw new Error(`reason=${plan.skipped[0].reason}`)
+})
+
+check('a root that is not a store is refused, not skipped', () => {
+  const bad = path.join(sandbox, 'not-a-store')
+  fs.mkdirSync(bad, { recursive: true })
+  const result = run(['plan', '--from', `${bad}`, '--out', path.join(sandbox, 'nope'), '--id', 't', '--name', 'T'], {
+    expectExit: 2,
+  })
+  if (!/not a nebis store/.test(result.stderr)) throw new Error(`stderr=${result.stderr}`)
+})
+
+check('status reports what the directory publishes', () => {
+  const a = makeStore('status-a', { one: undefined })
+  const b = makeStore('status-b', { one: undefined })
+  const out = path.join(sandbox, 'status-team')
+  run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 'platform', '--name', 'Platform Team', '--write'])
+  const manifestFile = path.join(out, 'nebis-team.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  manifest.skills.one = { status: 'deprecated', reason: 'use two' }
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2))
+
+  const text = run(['status', '--out', out]).stdout
+  if (!/Platform Team/.test(text)) throw new Error('the name is missing')
+  if (!/one: deprecated — use two/.test(text)) throw new Error(`text=${text}`)
+  const json = JSON.parse(run(['status', '--out', out, '--json']).stdout)
+  if (json.present.join(',') !== 'one') throw new Error(`present=${JSON.stringify(json.present)}`)
+  // The kernel reads the same file; the governance kept here is what it sees.
+  const kept = previousGovernance(out)
+  if (kept.skills.one.status !== 'deprecated') throw new Error('status lost the governance map')
+})
+
+check('--json is a document, and a dry run touches nothing', () => {
+  const a = makeStore('json-a', { doc: undefined })
+  const b = makeStore('json-b', { doc: undefined })
+  const out = path.join(sandbox, 'json-team')
+  const dry = runJson(['plan', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T'])
+  for (const key of ['command', 'dryRun', 'out', 'publish', 'skipped', 'conflicts', 'claims', 'problems', 'stores', 'manifest', 'changes']) {
+    if (!(key in dry)) throw new Error(`missing ${key}`)
+  }
+  if (dry.dryRun !== true) throw new Error('a plan reported itself as a write')
+  if (fs.existsSync(out)) throw new Error('a dry run created the output directory')
+
+  const written = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--write'])
+  if (written.dryRun !== false) throw new Error('a write reported itself as a dry run')
+})
+
+check('the kernel reads what this package publishes', () => {
+  // The whole point of the format: a registry that produces something the kernel
+  // cannot load is a very elaborate no-op. The kernel is not a dependency of this
+  // package, so the check skips on a machine where the monorepo is not checked
+  // out next to it.
+  const kernel = path.resolve(fileURLToPath(new URL('..', import.meta.url)), '..', 'cli', 'bin', 'nebis.mjs')
+  if (!fs.existsSync(kernel)) return
+
+  const a = makeStore('kernel-a', { published: undefined })
+  const b = makeStore('kernel-b', { published: undefined })
+  const out = path.join(sandbox, 'kernel-team')
+  run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 'platform', '--name', 'Platform Team', '--write'])
+
+  const project = path.join(sandbox, 'kernel-project')
+  fs.mkdirSync(project, { recursive: true })
+  const nebis = (args, env) =>
+    JSON.parse(
+      execFileSync(process.execPath, [kernel, ...args, '--json'], {
+        cwd: project,
+        encoding: 'utf8',
+        env: { ...process.env, NEBIS_TEAM_DIR: out, ...env },
+      }),
+    )
+  nebis(['init'])
+  const listed = nebis(['skills']).find((row) => row.scope === 'team')
+  if (!listed || listed.skills.join(',') !== 'published') {
+    throw new Error(`the kernel does not see the published skill: ${JSON.stringify(listed)}`)
+  }
+  const report = nebis(['doctor'])
+  if (!report.team?.usable || report.team.name !== 'Platform Team') {
+    throw new Error(`the kernel does not accept the directory: ${JSON.stringify(report.team)}`)
+  }
+  if (report.defects.teamKnowledge.length !== 0) {
+    throw new Error(`the kernel found problems in it: ${JSON.stringify(report.defects.teamKnowledge)}`)
+  }
+})
+
+fs.rmSync(sandbox, { recursive: true, force: true })
+process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+process.exit(failed > 0 ? 1 : 0)

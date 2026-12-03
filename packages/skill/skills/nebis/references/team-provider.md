@@ -127,6 +127,15 @@ longer publishes`) and `nebis export --write` prunes it, because the link
 resolves inside the configured source root. The kernel still does not guess about
 links that point anywhere else — those are yours or another tool's.
 
+## A reference implementation
+
+`@nebis/registry` does exactly this: `plan` and `publish` read several project
+stores, publish a skill only when two or more arrived at the same body, report
+disagreements as conflicts instead of picking one, carry a human's `deprecated`
+and `revoked` decisions across republishes, and write the manifest last. It is a
+starting point, not the only shape — anything that produces the directory below
+is a valid provider.
+
 ## Publishing, safely
 
 The kernel reads the directory while people work. A provider that replaces files

@@ -149,12 +149,13 @@ The plugins ship separately, so a lagging plugin cannot hold back a kernel relea
 | Package | What it is |
 |---|---|
 | `nebis` | metapackage so `npx nebis` resolves; pins a compatible kernel |
-| `@nebis/cli` | the kernel, 18 commands, zero dependencies |
+| `@nebis/cli` | the kernel, 19 commands, zero dependencies |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |
+| `@nebis/registry` | reference team knowledge registry: collects across stores, publishes the directory a team source is |
 
-All five share one version until 1.0. Plugins are installed independently and never
+All six share one version until 1.0. Plugins are installed independently and never
 import the kernel; they only spawn the `nebis` command.
 
 ## Install
@@ -294,6 +295,11 @@ A provider also controls what it has published: the manifest's `skills` map mark
 a skill `deprecated` (still loads, `doctor` says so) or `revoked` (not loaded at
 all, and `export --write` removes the link it made earlier). Unknown statuses make
 the source unusable rather than being guessed at.
+
+`@nebis/registry` is a reference implementation of the producing end: it reads
+several project stores, publishes a skill only when two or more arrived at the
+same body, reports disagreement as a conflict rather than picking a side, and
+carries a human's `deprecated`/`revoked` decisions across republishes.
 
 `nebis status` and `nebis doctor --json` both carry the level as a `team` field —
 configured or not, usable or not, which skills it offers — so a script does not
