@@ -278,7 +278,15 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | P1-04 纠正误判 | 四个采集器统一规则：用户消息之前必须发生过 agent 动作。Claude/通用 transcript 看 assistant 或 tool_result；opencode 看 assistant/tool part；DSH 用 `priorTurns`（事件切片从 turn 边界开始） | 首条消息 "不对，重做" 不再计 S2；动作之后同样的消息计入 |
 | P1-06 计数单位 | `N_TASKS` 改为窗口内**不同 session** 数；同 session 的后续记录仍入队但返回 `same-session(<id>)` 且不推进计数 | 单 session 五次 turn = 1 个任务；五个 session 触发；同一 session 不触发 |
 
-仍然开放：P0-03 沙箱执行（产品/部署决策）、P1-07 多人协作治理、P2-10/11/12（长期演进）。
+### 第三批（已落地，P1-07 的检测部分）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 合并冲突识别 | `conflictMarker()`：`<<<<<<<` 与 `>>>>>>>` 成对出现才算；`=======` 不算（Markdown 标题下划线）。`readJson`/`readJsonl` 报 `a git merge conflict is left in this file (<<<<<<< at line N)`；`doctor.defects.mergeConflicts` 扫 config/memory/counter/batch/skills/replay tasks，每个文件只报一次 | 冲突文件不再报 `Unexpected token '<'`；同一文件不会同时算作"unreadable memory"或"unusable skill" |
+| 冲突 skill 不导出 | `unusableSkill()` 与 `skillFileIssues()` 共用规则：围栏代码块之外的标记才算；导出计划变 `error` 且不建链接 | `export --write` 退出 5，计划里写明 `<<<<<<< at line N`；围栏内的冲突示例不误报 |
+| `.gitignore` 漂移 | 旧 store 缺少 `replay/candidates/` 时 `doctor` 给出 note（`defects.ignoreDrift`，不计入 problems），`nebis init` 补齐 | 删除条目后 note 出现、problems 不增加；init 后消失 |
+
+仍然开放：P0-03 沙箱执行（产品/部署决策）；P1-07 的治理部分（组织/项目/团队/个人四级知识、中央 Registry、审批与发布状态）；P2-10/11/12（长期演进）。
 
 ---
 
