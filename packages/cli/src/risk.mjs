@@ -150,6 +150,11 @@ export function classify(proposal, config = {}, usage = {}) {
     if (proposal.replay) {
       if (proposal.replay.stale === true) escalate.push('replay-stale')
       else if (proposal.replay.verifiable === false) escalate.push('replay-unverified')
+      // The run also has to name the body it tested. A number about an unnamed
+      // candidate can be attached to any patch, which is the same hole
+      // `replay-stale` closes from the other side.
+      if (proposal.replay.candidateVerified === false) escalate.push('replay-candidate-mismatch')
+      else if (proposal.replay.candidateVerified !== true) escalate.push('replay-candidate-unbound')
     }
   }
   // Evidence is free text written by the model. The kernel keeps the observations
@@ -306,9 +311,18 @@ export function secondControlLayer(proposal) {
  *
  * `replayRun` is the object read from replay/runs/<id>.json. Numbers typed into
  * the proposal are deliberately ignored: before this argument existed, any
- * agent could write sigma=0 and "improve" by 1e-7. A run without three
- * executions, without a positive measured sigma, or without a matching target
- * cannot pass.
+ * agent could write sigma=0 and "improve" by 1e-7.
+ *
+ * A skill change passes only when the run has three executions, names the body
+ * it measured as the one this proposal installs (`candidateVerified`), targets
+ * the same skill, and shows a gain. What a gain *means* depends on the card: an
+ * `exit` card is judged on pass counts, which have no variance to measure, so
+ * the sigma floor applies to `number` cards only.
+ *
+ * `candidateVerified` is derived, not read from the proposal file: `hydrateReplay`
+ * recomputes it from the run and `patch.after` before this is called. A caller
+ * that passes a proposal straight from disk gets `replay-candidate-unbound`,
+ * which is the safe default.
  */
 export function passesGate(proposal, config = {}, replayRun = null) {
   const cfg = { ...DEFAULTS, ...config }
@@ -326,8 +340,28 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   const deadSamples = (Array.isArray(replayRun.warnings) ? replayRun.warnings : [])
     .find((warning) => typeof warning === 'string' && warning.startsWith('command-did-not-run('))
   if (deadSamples) return { pass: false, reason: `replay-command-did-not-run(${deadSamples})` }
+  // A failing command prints a number too, and `echo 99; exit 1` used to look
+  // like a measurement. The run names it (`command-failed`), so the gate can
+  // refuse it by name instead of trusting the verdict computed from it.
+  const failedSamples = (Array.isArray(replayRun.warnings) ? replayRun.warnings : [])
+    .find((warning) => typeof warning === 'string' && warning.startsWith('command-failed('))
+  if (failedSamples) return { pass: false, reason: `replay-command-failed(${failedSamples})` }
   if (proposal.scope === 'skill' && (!replayRun.target || replayRun.target !== proposal.target)) {
     return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${proposal.target})` }
+  }
+  // The run has to name the body it measured: a number about an unnamed
+  // candidate can be attached to any patch. `candidateVerified` is recomputed by
+  // `hydrateReplay` from the run file and this proposal's own `patch.after`, so a
+  // value written by hand into the proposal never reaches here.
+  if (proposal.scope === 'skill') {
+    const verified = proposal.replay?.candidateVerified
+    if (verified === false) {
+      return {
+        pass: false,
+        reason: `replay-candidate-mismatch(run=${proposal.replay?.candidateHash ?? 'none'}, proposal=${proposal.replay?.candidateExpected ?? 'none'})`,
+      }
+    }
+    if (verified !== true) return { pass: false, reason: 'replay-candidate-unbound' }
   }
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)
@@ -342,14 +376,19 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     }
   }
   const sigma = Number(replayRun.sigma ?? 0)
-  if (!(sigma > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
   const delta = Number.isFinite(replayRun.delta)
     ? replayRun.delta
     : Number(replayRun.candidate?.mean ?? 0) - Number(replayRun.baseline?.mean ?? 0)
-  if (!(delta > cfg.SIGMA_MULTIPLIER * sigma)) {
-    return {
-      pass: false,
-      reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}sigma=${(cfg.SIGMA_MULTIPLIER * sigma).toFixed(4)})`,
+  // An exit card's verdict is its pass counts. It has no noise floor to measure —
+  // three passes are 100% with zero variance — and demanding one is what blocked
+  // every binary task, including the 0/3 -> 3/3 sweep the gate exists to admit.
+  if (replayRun.score !== 'exit') {
+    if (!(sigma > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
+    if (!(delta > cfg.SIGMA_MULTIPLIER * sigma)) {
+      return {
+        pass: false,
+        reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}sigma=${(cfg.SIGMA_MULTIPLIER * sigma).toFixed(4)})`,
+      }
     }
   }
   return { pass: true, delta, sigma, runId: replayRun.id ?? null }

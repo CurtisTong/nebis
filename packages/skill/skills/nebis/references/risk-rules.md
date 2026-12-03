@@ -46,6 +46,11 @@ escalation from a serious one without opening the file.
   and a proposal amending that skill is compared against the live body.
 - `replay-unverified`: the run has no `targetHash` (written before the field), so
   the comparison cannot be made at all
+- `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
+  is not that body. The numbers are about a different change.
+- `replay-candidate-unbound`: the run named no candidate body at all (no
+  `candidate.artifact` in the card, or a run written before the field), so
+  nothing ties its numbers to the patch. `--force` still lets a human decide.
 - `evidence-not-observed(<sessions>)`: the evidence cites a session the queue never
   saw. The kernel keeps the observations, so invented evidence is detectable.
 - `evidence-signal-unobserved(<session:signal>)`: the session exists but never
@@ -90,9 +95,21 @@ typed into the proposal.
 
 The run must also have measured *this* body: `replay.targetHash` matches the body
 the proposal amends (or both are absent, for an `add` of a skill that does not
-exist yet).
+exist yet), and `replay.candidateHash` matches `sha256(patch.after)`. The
+candidate hash comes from `candidate.artifact` in the task card, read before the
+commands run; a card that names no artifact still produces a usable run, but that
+run cannot carry a skill proposal — there is nothing to compare the patch to.
 
-Accept only when the run has:
+A gain means different things by card:
+
+- `score.type: "exit"` — a pass/fail card. The verdict is the pass counts: a
+  candidate that passes every run against a baseline that did not is `improved`,
+  the mirror is `regressed`, anything else is a `tie`. There is no variance to
+  measure, so the σ floor does not apply.
+- `score.type: "number"` (the default) — a measured number. A gain must clear the
+  noise floor.
+
+Accept a `number` run only when it has:
 
 - at least 3 executions per variant,
 - a measured baseline σ > 0,
@@ -101,8 +118,15 @@ Accept only when the run has:
 
 A gain smaller than the noise floor is not a gain. It is the same run twice. σ is
 pooled from both samples — measuring only the baseline let a wild candidate pass
-on its mean — and a task where both sides are deterministic is a `tie`: a
-deterministic task cannot prove a change either way.
+on its mean — and a `number` task where both sides are deterministic is a `tie`:
+it cannot measure noise, so it cannot prove an improvement. An `exit` task is
+judged on pass counts for the same reason, from the other side: a clean sweep is
+a real result even though its σ is 0.
+
+A `number` command that exits non-zero is not scored at all: `echo 99; exit 1`
+used to be a measurement of 99, so a command that never succeeded could clear the
+gate. The card opts in with `score.allow_nonzero_exit: true` when the metric is
+the point.
 
 A blocked proposal exits `3` with the reason named, and `--force` records which
 one it overrode (`gate:replay-not-improved(tie)`):
@@ -111,13 +135,19 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-command-did-not-run(...)`: the run itself says some samples never
   executed (`command-did-not-run`). A verdict computed over zeros is not a
   measurement of the change, whatever it says
+- `replay-command-failed(...)`: a `number` command exited non-zero, so the number
+  it printed is not a measurement (`command-failed`)
 - `replay-target-mismatch(run=…, proposal=…)`: the run measured a different skill
+- `replay-candidate-unbound`: the run did not hash a candidate body, so its
+  numbers are about an unnamed candidate rather than this patch
+- `replay-candidate-mismatch(run=…, proposal=…)`: the run measured a different
+  body than `patch.after`
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant
 - `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for
-- `replay-noise-floor-not-measured(sigma=0)`: the baseline never varied, so there
-  is no floor to compare against
-- `below-noise-floor(delta=…, 2sigma=…)`: the gain does not clear 2σ
+- `replay-noise-floor-not-measured(sigma=0)`: a `number` card's baseline never
+  varied, so there is no floor to compare against
+- `below-noise-floor(delta=…, 2sigma=…)`: a `number` card's gain does not clear 2σ
 
 Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious

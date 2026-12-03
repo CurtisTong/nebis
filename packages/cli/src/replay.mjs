@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 
+import { sha256Bytes } from './util.mjs'
 import { assertSkillName } from './validate.mjs'
 
 /**
@@ -39,11 +41,24 @@ export function validateReplayTask(task, id) {
   if (task.candidate != null && (typeof task.candidate !== 'object' || typeof task.candidate.cmd !== 'string' || task.candidate.cmd.trim() === '')) {
     throw new ReplayError('candidate.cmd must be a non-empty string')
   }
+  // The file holding the body the candidate command is meant to test. Optional
+  // here because a run is also useful on its own, but the gate refuses a skill
+  // proposal whose run did not name one: a number about "a candidate" is not
+  // evidence about *this* candidate.
+  if (
+    task.candidate?.artifact !== undefined &&
+    (typeof task.candidate.artifact !== 'string' || task.candidate.artifact.trim() === '')
+  ) {
+    throw new ReplayError('candidate.artifact must be a non-empty string')
+  }
   if (task.runs !== undefined && (!Number.isInteger(task.runs) || task.runs < 3 || task.runs > 10)) {
     throw new ReplayError('task.runs must be an integer from 3 to 10')
   }
   if (task.score !== undefined && (typeof task.score !== 'object' || task.score === null || Array.isArray(task.score))) {
     throw new ReplayError('task.score must be an object')
+  }
+  if (task.score?.allow_nonzero_exit !== undefined && typeof task.score.allow_nonzero_exit !== 'boolean') {
+    throw new ReplayError('score.allow_nonzero_exit must be true or false')
   }
   for (const [label, value] of [
     ['cwd', task.cwd],
@@ -100,6 +115,24 @@ export function verdictOf(delta, sigma, multiplier = 2) {
   return 'tie'
 }
 
+/**
+ * Verdict for a pass/fail task.
+ *
+ * A 2σ rule cannot judge a binary task: three passes are 100% with no variance,
+ * so a clean sweep measured sigma 0 and was recorded as a `tie` — the one result
+ * that proves the change worked (0/3 → 3/3 was a tie). Pass counts are exact, so
+ * the rule is too: the candidate sweeping every run against a baseline that did
+ * not is an improvement; the mirror is a regression; anything in between stays a
+ * tie, because with three runs 1/3 → 2/3 is not evidence either way.
+ */
+export function exitVerdict(baselinePasses, candidatePasses, runs) {
+  const total = Number.isInteger(runs) && runs > 0 ? runs : 0
+  if (total === 0) return 'tie'
+  if (candidatePasses === total && baselinePasses !== total) return 'improved'
+  if (baselinePasses === total && candidatePasses !== total) return 'regressed'
+  return 'tie'
+}
+
 function scoreOf(task, result) {
   // A command that never really ran cannot be scored. Without this, an
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
@@ -116,6 +149,22 @@ function scoreOf(task, result) {
     return { score: 0, parseError: true, runError: 'command-not-runnable(126)' }
   }
   if (task.score.type === 'number') {
+    // A number printed by a command that failed is not a measurement of the
+    // change. `echo 99; exit 1` used to score 99 on every run, so a candidate
+    // that never succeeded could clear the gate — the exit status is part of
+    // the measurement, not an implementation detail of the card. A card whose
+    // metric genuinely survives a non-zero exit (a test run that prints a
+    // coverage number and fails) opts in with `score.allow_nonzero_exit`.
+    if (result.exit !== 0 && task.score.allow_nonzero_exit !== true) {
+      return {
+        score: 0,
+        parseError: true,
+        runError:
+          result.exit === null
+            ? `terminated-by-signal(${result.signal ?? 'unknown'})`
+            : `non-zero-exit(${result.exit})`,
+      }
+    }
     const line = String(result.stdout ?? '')
       .split('\n')
       .filter((entry) => entry.trim() !== '')
@@ -186,6 +235,23 @@ export function runReplay(task, { cwd, runs }) {
   const baselineCmd = task.baseline.cmd
   const candidateCmd = task.candidate?.cmd ?? baselineCmd
 
+  // The body the candidate command is meant to test, resolved against the
+  // project root (the same base as the card's `cwd` fields, so `.nebis/replay/
+  // candidates/<target>.md` means what it looks like). Hashed before anything
+  // runs: the artifact is the *input* under test, and a command that rewrites it
+  // during the replay must not get to decide what the evidence points at.
+  const artifact = task.candidate?.artifact ? path.resolve(base, task.candidate.artifact) : null
+  let candidateHash = null
+  if (artifact !== null) {
+    let bytes
+    try {
+      bytes = fs.readFileSync(artifact)
+    } catch (err) {
+      throw new ReplayError(`candidate artifact could not be read: ${artifact} (${err.code ?? err.message})`)
+    }
+    candidateHash = sha256Bytes(bytes).slice(0, 12)
+  }
+
   const runOne = (cmd, runCwd) => {
     const command = runCommand(cmd, { cwd: runCwd, timeoutMs })
     return { ...command, ...scoreOf(task, command) }
@@ -207,19 +273,40 @@ export function runReplay(task, { cwd, runs }) {
     candidateResults.filter((entry) => entry.parseError && !entry.runError).length
   const warnings = []
   if (failedRuns.length > 0) {
-    const codes = [...new Set(failedRuns.map((entry) => entry.runError))]
-    const reasons = codes.map((code) => {
+    // A failing command is not a command that never ran. Both are unusable as
+    // measurements, but the reader has to fix different things: a missing binary
+    // versus a command that exits non-zero and prints a number anyway. The gate
+    // reads the prefix, so the two get their own warning and their own reason.
+    const describe = (code) => {
       if (code === 'ENOBUFS') return 'output exceeded the 8 MiB capture limit'
       if (code === 'ETIMEDOUT') return 'timed out'
       // Exit 127 through a shell is "no such command", not a kernel failure: say
       // which so the reader fixes the task card rather than the harness.
       if (code === 'command-not-found(127)') return 'the shell could not find the command (exit 127)'
       if (code === 'command-not-runnable(126)') return 'the command is not executable (exit 126)'
+      if (code.startsWith('non-zero-exit(')) {
+        return `the command exited ${code.slice('non-zero-exit('.length, -1)}, and a number printed by a failing run is not a measurement`
+      }
+      if (code.startsWith('terminated-by-signal(')) {
+        return `the command was killed by ${code.slice('terminated-by-signal('.length, -1)}`
+      }
       return `could not be executed (${code})`
-    })
-    warnings.push(
-      `command-did-not-run(${failedRuns.length}/${totalRuns * 2} runs): ${reasons.join('; ')}`,
-    )
+    }
+    const countOf = (codes) => failedRuns.filter((entry) => codes.includes(entry.runError)).length
+    const dead = [...new Set(failedRuns.map((entry) => entry.runError))]
+      .filter((code) => !/^(non-zero-exit|terminated-by-signal)\(/.test(code))
+    const failed = [...new Set(failedRuns.map((entry) => entry.runError))]
+      .filter((code) => /^(non-zero-exit|terminated-by-signal)\(/.test(code))
+    if (dead.length > 0) {
+      warnings.push(
+        `command-did-not-run(${countOf(dead)}/${totalRuns * 2} runs): ${dead.map(describe).join('; ')}`,
+      )
+    }
+    if (failed.length > 0) {
+      warnings.push(
+        `command-failed(${countOf(failed)}/${totalRuns * 2} runs): ${failed.map(describe).join('; ')}`,
+      )
+    }
   }
   if (parseErrors > 0) {
     warnings.push(
@@ -233,13 +320,27 @@ export function runReplay(task, { cwd, runs }) {
   const candidateStats = stats(candidateResults.map((entry) => entry.score))
   const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
   const delta = candidateStats.mean - baselineStats.mean
-  const verdict = verdictOf(delta, sigma)
+  // A pass/fail card is judged on its counts, not on a variance it cannot have:
+  // the same rule that calls 0/3 → 3/3 a tie is the one that made every exit
+  // task unable to pass the gate. `number` cards keep the noise-floor rule.
+  const baselinePasses = baselineResults.filter((entry) => entry.score === 1).length
+  const candidatePasses = candidateResults.filter((entry) => entry.score === 1).length
+  const verdict =
+    task.score.type === 'exit'
+      ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
+      : verdictOf(delta, sigma)
 
   return {
     runs: totalRuns,
     score: task.score.type,
     target: task.target,
     cwd: taskCwd,
+    // The body the candidate command was pointed at, hashed before the runs.
+    // `null` says the card named no artifact, which is a fact the gate reads.
+    candidateHash,
+    // Only an exit card has passes; `mean` is the pass rate for those, and the
+    // counts are what the verdict was actually made of.
+    ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
     baseline: {
       cmd: baselineCmd,
       cwd: baselineCwd,

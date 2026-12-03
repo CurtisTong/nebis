@@ -22,10 +22,10 @@ import {
   planExport,
 } from '../src/export.mjs'
 import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
-import { acquireFileLock } from '../src/util.mjs'
+import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
 import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
-import { stats, verdictOf } from '../src/replay.mjs'
+import { exitVerdict, stats, verdictOf } from '../src/replay.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 const REPO = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
@@ -161,6 +161,11 @@ function runAnyAsync(args, { input = null, cwd = work, env = process.env } = {})
 }
 
 let verifiedRun = null
+
+/** The body `rt-maven` measures and the first accepted skill installs. */
+const MAVEN_BODY =
+  '---\nname: maven-jdk8\ndescription: Maven/JDK setup for this repo.\n---\nUse Maven 3.6.3 with JDK 8.\n'
+const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
 const rec = (signals, extra = {}) =>
   JSON.stringify({
@@ -518,18 +523,42 @@ check('schedule plans the audit slot and emits a unit without installing it', ()
 })
 
 check('config enforces the gate and skill budget', () => {
-  const runGate = { id: 'r-x', target: 's', runs: 3, sigma: 0.02, delta: 0.4, verdict: 'improved' }
-  if (!passesGate({ scope: 'skill', action: 'add', target: 's' }, {}, runGate).pass) {
+  const runGate = { id: 'r-x', target: 's', runs: 3, sigma: 0.02, delta: 0.4, verdict: 'improved', score: 'number' }
+  const bound = { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: true } }
+  if (!passesGate(bound, {}, runGate).pass) {
     throw new Error('default gate rejected a valid run')
   }
-  if (passesGate({ scope: 'skill', action: 'add', target: 's' }, { SIGMA_MULTIPLIER: 100 }, runGate).pass) {
+  if (passesGate(bound, { SIGMA_MULTIPLIER: 100 }, runGate).pass) {
     throw new Error('SIGMA_MULTIPLIER was ignored')
   }
+  // A run that cannot name the body it measured is not evidence about this
+  // patch, however good its numbers are.
+  const unbound = passesGate({ scope: 'skill', action: 'add', target: 's' }, {}, runGate)
+  if (unbound.pass || !/replay-candidate-unbound/.test(unbound.reason)) {
+    throw new Error(`an unbound run passed: ${JSON.stringify(unbound)}`)
+  }
+  const mismatched = passesGate(
+    { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: false, candidateHash: 'a', candidateExpected: 'b' } },
+    {},
+    runGate,
+  )
+  if (mismatched.pass || !/replay-candidate-mismatch/.test(mismatched.reason)) {
+    throw new Error(`a mismatched run passed: ${JSON.stringify(mismatched)}`)
+  }
+  // An exit card is judged on pass counts; it has no sigma to measure, and the
+  // sigma floor used to block every binary task.
+  const binary = passesGate(
+    { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: true } },
+    {},
+    { id: 'r-e', target: 's', runs: 3, sigma: 0, delta: 1, verdict: 'improved', score: 'exit', passes: { baseline: 0, candidate: 3 } },
+  )
+  if (!binary.pass) throw new Error(`a clean binary sweep was blocked: ${binary.reason}`)
   if (validateBudget({ skills: 16 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS was ignored')
   if (!validateBudget({ skills: 15 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS boundary is wrong')
   const noisy = {
     id: 'r-w',
     target: 's',
+    score: 'number',
     runs: 3,
     runsRequested: 8,
     runsOverridden: true,
@@ -537,14 +566,10 @@ check('config enforces the gate and skill budget', () => {
     delta: 5,
     verdict: 'improved',
   }
-  const weakened = passesGate({ scope: 'skill', action: 'add', target: 's' }, { SIGMA_MULTIPLIER: 2 }, noisy)
+  const weakened = passesGate(bound, { SIGMA_MULTIPLIER: 2 }, noisy)
   if (weakened.pass) throw new Error('a weakened run passed the gate')
   if (!/run-weakened\(3\/8/.test(weakened.reason)) throw new Error(`reason=${weakened.reason}`)
-  const full = passesGate(
-    { scope: 'skill', action: 'add', target: 's' },
-    { SIGMA_MULTIPLIER: 2 },
-    { ...noisy, runs: 8, runsOverridden: false },
-  )
+  const full = passesGate(bound, { SIGMA_MULTIPLIER: 2 }, { ...noisy, runs: 8, runsOverridden: false })
   if (!full.pass) throw new Error(`a full-strength run was blocked: ${full.reason}`)
 
   if (validateBudget({ skills: 1, descPct: 2 }, { SKILL_DESC_BUDGET_PCT: 1 }).ok) {
@@ -590,6 +615,63 @@ check('the replay verdict uses the measured baseline sigma', () => {
   if (verdictOf(0.01, measured.sigma) !== 'tie') throw new Error('small gain was called improved')
   if (verdictOf(0.4, measured.sigma) !== 'improved') throw new Error('large gain was not improved')
   if (verdictOf(0.4, 0) !== 'tie') throw new Error('zero sigma was treated as a measured gain')
+})
+
+check('an exit task is judged on pass counts, not on a variance it cannot have', () => {
+  // 2σ cannot judge a binary task: three passes are 100% with sigma 0, and the
+  // rule that read "sigma 0" as a tie made every exit card unable to pass.
+  if (exitVerdict(0, 3, 3) !== 'improved') throw new Error('0/3 -> 3/3 was not improved')
+  if (exitVerdict(2, 3, 3) !== 'improved') throw new Error('2/3 -> 3/3 was not improved')
+  if (exitVerdict(3, 3, 3) !== 'tie') throw new Error('3/3 -> 3/3 was called a gain')
+  if (exitVerdict(3, 2, 3) !== 'regressed') throw new Error('3/3 -> 2/3 was not a regression')
+  if (exitVerdict(1, 2, 3) !== 'tie') throw new Error('1/3 -> 2/3 is not evidence either way')
+  if (exitVerdict(0, 3, 0) !== 'tie') throw new Error('zero runs should be a tie')
+})
+
+check('a JSON write retries the replace instead of deleting the old file', () => {
+  const dir = path.join(sandbox, 'atomic')
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'state.json')
+  writeJsonAtomic(file, { v: 1 })
+
+  const original = fs.renameSync
+  let attempts = 0
+  fs.renameSync = (from, to) => {
+    attempts += 1
+    if (attempts <= 2) {
+      const err = new Error('the file is open in another process')
+      err.code = 'EPERM'
+      throw err
+    }
+    return original(from, to)
+  }
+  try {
+    writeJsonAtomic(file, { v: 2 })
+  } finally {
+    fs.renameSync = original
+  }
+  if (attempts < 3) throw new Error(`rename was not retried (${attempts} attempts)`)
+  if (JSON.parse(fs.readFileSync(file, 'utf8')).v !== 2) throw new Error('the new value did not land')
+  if (fs.readdirSync(dir).some((name) => name.includes('.tmp-'))) throw new Error('a temp file was left behind')
+
+  // The old implementation unlinked the destination before the second rename, so
+  // a replace that keeps failing destroyed the previous state. It must survive.
+  fs.renameSync = () => {
+    const err = new Error('the file is open in another process')
+    err.code = 'EPERM'
+    throw err
+  }
+  let threw = false
+  try {
+    writeJsonAtomic(file, { v: 3 })
+  } catch {
+    threw = true
+  } finally {
+    fs.renameSync = original
+  }
+  if (!threw) throw new Error('a refused replace was reported as success')
+  if (JSON.parse(fs.readFileSync(file, 'utf8')).v !== 2) throw new Error('the old file was deleted before the new one landed')
+  if (fs.readdirSync(dir).some((name) => name.includes('.tmp-'))) throw new Error('a failed write left a temp file behind')
 })
 
 check('five learnable records trigger reflection at N=5', () => {
@@ -1899,6 +1981,9 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
   run(['init', '--json'], { cwd: dir })
   const base = `n=$(cat ${counter}/b 2>/dev/null || echo 0); echo $n; echo $((n+1)) > ${counter}/b`
   const cand = `m=$(cat ${counter}/c 2>/dev/null || echo 100); echo $m; echo $((m+1)) > ${counter}/c`
+  const body = '---\nname: weakonly\ndescription: x\n---\nb\n'
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'weakonly.md'), body)
   fs.writeFileSync(
     path.join(dir, '.nebis', 'replay', 'tasks', 'rt-w.json'),
     JSON.stringify({
@@ -1907,7 +1992,7 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
       score: { type: 'number' },
       runs: 8,
       baseline: { cmd: base },
-      candidate: { cmd: cand },
+      candidate: { cmd: cand, artifact: '.nebis/replay/candidates/weakonly.md' },
     }),
   )
 
@@ -1927,7 +2012,7 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
       confidence: 'high',
       claim: 'weakened evidence',
       evidence: [{ session: 's', step: 1, signal: 'S1' }],
-      patch: { after: '---\nname: weakonly\ndescription: x\n---\nb\n' },
+      patch: { after: body },
       replay: { runId: runOut.id },
     }),
   )
@@ -3367,7 +3452,7 @@ check('the store ignore list matches what is meant to be committed', () => {
 
   // Machine-local: the append-only log conflicts on every merge and is not part
   // of the product, so committing it would fight the repo.
-  for (const entry of ['ledger.jsonl', 'queue/', 'proposals/', 'versions/', 'usage.jsonl', '.lock']) {
+  for (const entry of ['ledger.jsonl', 'queue/', 'proposals/', 'versions/', 'usage.jsonl', '.lock', 'replay/candidates/']) {
     if (!ignore.split('\n').includes(entry)) throw new Error(`${entry} is not ignored`)
   }
   // Allow-listed: the product and the team config.
@@ -3380,6 +3465,18 @@ check('the store ignore list matches what is meant to be committed', () => {
   if (ignore.split('\n').includes('adapters/')) {
     throw new Error('the ignore list still mentions the removed adapters/ directory')
   }
+
+  // A store from an older version keeps its file; init adds what is missing and
+  // leaves the operator's own rules alone.
+  const old = path.join(sandbox, 'ignoremerge')
+  fs.mkdirSync(old)
+  run(['init', '--json'], { cwd: old })
+  fs.writeFileSync(path.join(old, '.nebis', '.gitignore'), 'my-own-rule\nqueue/\n')
+  run(['init', '--json'], { cwd: old })
+  const merged = fs.readFileSync(path.join(old, '.nebis', '.gitignore'), 'utf8').split('\n')
+  if (!merged.includes('my-own-rule')) throw new Error('an operator rule was dropped by init')
+  if (!merged.includes('replay/candidates/')) throw new Error('a missing machine-local rule was not added')
+  if (merged.filter((line) => line.trim() === 'queue/').length !== 1) throw new Error('an existing rule was duplicated')
 })
 
 check('a hook never fails the host turn, whatever is wrong with the store', () => {
@@ -8048,6 +8145,10 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
 
   // A skill add needs a measured run, so the flow goes through replay.
   fs.mkdirSync(path.join(repo, '.nebis', 'replay', 'tasks'), { recursive: true })
+  // The candidate artifact is the body under test. The run hashes it, and the
+  // proposal may only cite it while its own `patch.after` still hashes the same.
+  const tipBody = '---\nname: build-tip\ndescription: Maven and JDK notes\n---\nUse Maven 3.6.3 with JDK 8.\n'
+  fs.writeFileSync(path.join(repo, 'tip-candidate.md'), tipBody)
   fs.writeFileSync(
     path.join(repo, '.nebis', 'replay', 'tasks', 'rt-first.json'),
     JSON.stringify({
@@ -8061,6 +8162,7 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
       },
       candidate: {
         cmd: "n=$(cat .w 2>/dev/null || echo 0); n=$((n+1)); echo $n > .w; case $n in 1) echo 0.90;; 2) echo 0.92;; *) echo 0.88;; esac",
+        artifact: 'tip-candidate.md',
       },
     }),
   )
@@ -8079,7 +8181,7 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
       claim: 'Use Maven 3.6.3 with JDK 8.',
       evidence: [{ session: 'first-use-1', step: 1, signal: 'S1' }],
       replay: { runId: replayed.id },
-      patch: { after: '---\nname: build-tip\ndescription: Maven and JDK notes\n---\nUse Maven 3.6.3 with JDK 8.\n' },
+      patch: { after: tipBody },
     }),
   )
   const proposed = JSON.parse(step('propose', ['propose', '--file', proposal, '--json']).stdout)
@@ -9366,6 +9468,11 @@ check('a low-risk memory proposal is accepted', () => {
 check('a replay task produces a kernel-written run with a measured noise floor', () => {
   const replayCase = path.join(work, 'replay-case')
   fs.mkdirSync(replayCase)
+  // The card names the body it means to test; the run hashes it before executing
+  // anything, so a proposal can only cite numbers about that body. Paths resolve
+  // against the project root, which is where `.nebis/` lives.
+  fs.mkdirSync(path.join(work, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(work, '.nebis', 'replay', 'candidates', 'maven-jdk8.md'), MAVEN_BODY)
   const task = {
     id: 'rt-maven',
     target: 'maven-jdk8',
@@ -9375,7 +9482,7 @@ check('a replay task produces a kernel-written run with a measured noise floor',
     baseline: {
       cmd: "n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac",
     },
-    candidate: { cmd: 'echo 0.90' },
+    candidate: { cmd: 'echo 0.90', artifact: '.nebis/replay/candidates/maven-jdk8.md' },
   }
   fs.writeFileSync(
     path.join(work, '.nebis', 'replay', 'tasks', 'rt-maven.json'),
@@ -9388,6 +9495,10 @@ check('a replay task produces a kernel-written run with a measured noise floor',
   if (!(replayRun.sigma > 0)) throw new Error(`sigma=${replayRun.sigma}`)
   if (!(replayRun.delta > 2 * replayRun.sigma)) {
     throw new Error(`delta=${replayRun.delta} sigma=${replayRun.sigma}`)
+  }
+  // The hash is taken from the artifact, and it has to be the hash of the body.
+  if (replayRun.candidateHash !== hash12(MAVEN_BODY)) {
+    throw new Error(`candidateHash=${replayRun.candidateHash}, want ${hash12(MAVEN_BODY)}`)
   }
   if (!fs.existsSync(path.join(work, '.nebis', 'replay', 'runs', `${replayRun.id}.json`))) {
     throw new Error('run file missing')
@@ -9402,6 +9513,188 @@ check('a recorded run is listed and can be shown', () => {
   const shown = JSON.parse(run(['replay', 'show', verifiedRun.id, '--json'], { cwd: work }).stdout)
   if (shown.id !== verifiedRun.id) throw new Error('show returned another run')
   if (shown.verdict !== 'improved') throw new Error(`shown verdict=${shown.verdict}`)
+})
+
+check('an exit card records pass counts and a clean sweep passes the gate', () => {
+  const dir = path.join(sandbox, 'exitreplay')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = '---\nname: fix-build\ndescription: build first\n---\nRun the build before editing.\n'
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'fix-build.md'), body)
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-exit.json'),
+    JSON.stringify({
+      id: 'rt-exit',
+      target: 'fix-build',
+      runs: 3,
+      score: { type: 'exit', expect: 0 },
+      baseline: { cmd: 'exit 1' },
+      candidate: { cmd: 'exit 0', artifact: '.nebis/replay/candidates/fix-build.md' },
+    }),
+  )
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-exit', '--json'], { cwd: dir }).stdout)
+  if (recorded.verdict !== 'improved') throw new Error(`verdict=${recorded.verdict} (the old rule said tie)`)
+  if (recorded.sigma !== 0) throw new Error(`sigma=${recorded.sigma}`)
+  if (recorded.passes?.baseline !== 0 || recorded.passes?.candidate !== 3) {
+    throw new Error(`passes=${JSON.stringify(recorded.passes)}`)
+  }
+  if (recorded.candidateHash !== hash12(body)) throw new Error(`candidateHash=${recorded.candidateHash}`)
+
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'exit-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261226-300',
+      scope: 'skill',
+      action: 'add',
+      target: 'fix-build',
+      confidence: 'high',
+      claim: 'The build passes after the fix.',
+      evidence: [{ session: 'exit-s', step: 1, signal: 'S1' }],
+      replay: { runId: recorded.id },
+      patch: { after: body },
+    }),
+  )
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} ${JSON.stringify(proposed.escalate)}`)
+  run(['proposal', 'accept', 'p-20261226-300'], { cwd: dir })
+  if (!fs.existsSync(path.join(dir, '.nebis', 'skills', 'fix-build', 'SKILL.md'))) throw new Error('skill not written')
+})
+
+check('a run cannot carry a body it did not measure', () => {
+  const dir = path.join(sandbox, 'artifactmismatch')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const measured = '---\nname: measured\ndescription: x\n---\nmeasured body\n'
+  const proposedBody = '---\nname: measured\ndescription: x\n---\nanother body\n'
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'measured.md'), measured)
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-mm.json'),
+    JSON.stringify({
+      id: 'rt-mm',
+      target: 'measured',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      // Noise on the candidate, so the verdict really is "improved" and the
+      // binding check is the thing that refuses the proposal.
+      candidate: { cmd: 'echo $((9 + $$ % 3))', artifact: '.nebis/replay/candidates/measured.md' },
+    }),
+  )
+  const mismatchRun = JSON.parse(run(['replay', 'run', 'rt-mm', '--json'], { cwd: dir }).stdout)
+  if (mismatchRun.verdict !== 'improved') throw new Error(`fixture verdict=${mismatchRun.verdict}`)
+  run(['record', '--json'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'mm-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261226-301',
+      scope: 'skill',
+      action: 'add',
+      target: 'measured',
+      confidence: 'high',
+      claim: 'Measured, but not this body.',
+      evidence: [{ session: 'mm-s', step: 1, signal: 'S1' }],
+      replay: { runId: mismatchRun.id },
+      patch: { after: proposedBody },
+    }),
+  )
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'high') throw new Error(`risk=${proposed.risk} (a different body was called low risk)`)
+  if (!(proposed.escalate ?? []).some((reason) => reason === 'replay-candidate-mismatch')) {
+    throw new Error(`escalate=${JSON.stringify(proposed.escalate)}`)
+  }
+  const refused = run(['proposal', 'accept', 'p-20261226-301'], { cwd: dir, expectExit: 3 })
+  if (!/replay-candidate-mismatch/.test(refused.stderr)) throw new Error(`accept said: ${refused.stderr}`)
+
+  // And a card that names no artifact cannot carry a skill proposal at all.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-unbound.json'),
+    JSON.stringify({
+      id: 'rt-unbound',
+      target: 'measured',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'echo 9' },
+    }),
+  )
+  const unbound = JSON.parse(run(['replay', 'run', 'rt-unbound', '--json'], { cwd: dir }).stdout)
+  fs.writeFileSync(file, JSON.stringify({
+    id: 'p-20261226-302',
+    scope: 'skill',
+    action: 'add',
+    target: 'measured',
+    confidence: 'high',
+    claim: 'Unbound.',
+    evidence: [{ session: 'mm-s', step: 1, signal: 'S1' }],
+    replay: { runId: unbound.id },
+    patch: { after: measured },
+  }))
+  const unboundProposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (!(unboundProposed.escalate ?? []).includes('replay-candidate-unbound')) {
+    throw new Error(`a run without an artifact was not escalated: ${JSON.stringify(unboundProposed.escalate)}`)
+  }
+
+  // A card that names an artifact the kernel cannot read is a bad invocation,
+  // not a run that failed: exit 2, and the message names the path.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-noartifact.json'),
+    JSON.stringify({
+      id: 'rt-noartifact',
+      target: 'measured',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'echo 9', artifact: 'missing-candidate.md' },
+    }),
+  )
+  const missing = run(['replay', 'run', 'rt-noartifact'], { cwd: dir, expectExit: 2 })
+  if (!/candidate artifact could not be read: .*missing-candidate\.md/.test(missing.stderr)) {
+    throw new Error(`missing artifact said: ${missing.stderr}`)
+  }
+})
+
+check('a number printed by a failing command is not a measurement', () => {
+  const dir = path.join(sandbox, 'failingnumber')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const task = (id, extra) =>
+    fs.writeFileSync(
+      path.join(dir, '.nebis', 'replay', 'tasks', `${id}.json`),
+      JSON.stringify({
+        id,
+        target: 'metric',
+        runs: 3,
+        score: { type: 'number', ...extra },
+        baseline: { cmd: 'echo 2' },
+        candidate: { cmd: 'echo $((100 + $$ % 5)); exit 1' },
+      }),
+    )
+  task('rt-fail', {})
+  const refused = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  if (!refused.warnings.some((warning) => /command-failed\(3\/6 runs\)/.test(warning))) {
+    throw new Error(`warnings=${JSON.stringify(refused.warnings)}`)
+  }
+  if (!refused.candidate.results.every((entry) => entry.runError === 'non-zero-exit(1)')) {
+    throw new Error(`runErrors=${JSON.stringify(refused.candidate.results.map((entry) => entry.runError))}`)
+  }
+  if (refused.verdict === 'improved') throw new Error('a failing command was called an improvement')
+
+  // The card can say the metric survives a non-zero exit; then the number counts.
+  task('rt-allow', { allow_nonzero_exit: true })
+  const allowed = JSON.parse(run(['replay', 'run', 'rt-allow', '--json'], { cwd: dir }).stdout)
+  if (allowed.verdict !== 'improved') throw new Error(`opt-in verdict=${allowed.verdict}`)
+  if (!(allowed.candidate.mean > 100)) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
 })
 
 check('a number task that never prints a number is flagged, not silently tied', () => {
@@ -9539,7 +9832,7 @@ check('the same proposal is accepted once it clears 2 sigma', () => {
       claim: 'Always build with Maven 3.6.3.',
       evidence: [{ session: 'smoke', step: 15, signal: 'S1' }],
       replay: { runId: verifiedRun.id },
-      patch: { after: '---\nname: maven-jdk8\ndescription: Maven/JDK setup for this repo.\n---\nUse Maven 3.6.3 with JDK 8.\n' },
+      patch: { after: MAVEN_BODY },
     }),
   )
   run(['propose', '--file', file])

@@ -41,6 +41,41 @@ export function writeJson(p, value) {
 }
 
 /**
+ * Move a temp file onto its destination.
+ *
+ * POSIX rename replaces atomically. Windows refuses to replace a file another
+ * process has open (antivirus, an editor), and the old code deleted the
+ * destination first — which loses the previous copy if the rename then fails.
+ * Retry instead: the reader closes, the rename goes through, and the old file is
+ * never removed before the new one is in place. Every writer uses this, because
+ * the fix landed in `writeTextAtomic` only while `writeJsonAtomic` kept the
+ * delete-then-rename path and `writeJsonl` had no handling at all.
+ */
+function renameIntoPlace(tmp, p) {
+  try {
+    fs.renameSync(tmp, p)
+    return
+  } catch (err) {
+    if (err.code !== 'EEXIST' && err.code !== 'EPERM') {
+      cleanup(tmp)
+      throw err
+    }
+  }
+  let last = null
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    sleepMs(20)
+    try {
+      fs.renameSync(tmp, p)
+      return
+    } catch (retryErr) {
+      last = retryErr
+    }
+  }
+  cleanup(tmp)
+  throw last
+}
+
+/**
  * tmp + rename for state that must survive a kill -9.
  *
  * The counter and the reflection batch decide whether work is lost. A direct
@@ -51,22 +86,7 @@ export function writeJsonAtomic(p, value) {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
-  try {
-    fs.renameSync(tmp, p)
-  } catch (err) {
-    // Windows cannot rename over an existing file; the unlink window is small
-    // and Windows is not a supported target for v1, but do not corrupt state.
-    if (err.code === 'EEXIST' || err.code === 'EPERM') {
-      try {
-        fs.unlinkSync(p)
-      } catch {
-        /* already gone */
-      }
-      fs.renameSync(tmp, p)
-    } else {
-      throw err
-    }
-  }
+  renameIntoPlace(tmp, p)
   return p
 }
 
@@ -80,33 +100,7 @@ export function writeTextAtomic(p, text) {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, text, 'utf8')
-  try {
-    fs.renameSync(tmp, p)
-  } catch (err) {
-    if (err.code !== 'EEXIST' && err.code !== 'EPERM') {
-      cleanup(tmp)
-      throw err
-    }
-    // Windows refuses to replace a file another process has open (antivirus,
-    // an editor), and used to be handled by deleting the destination first —
-    // which loses the old copy if the rename then fails. Retry instead: the
-    // reader closes, the rename goes through, and the previous file is never
-    // removed before the new one is in place.
-    let last = err
-    for (let attempt = 0; attempt < 5 && last; attempt += 1) {
-      sleepMs(20)
-      try {
-        fs.renameSync(tmp, p)
-        last = null
-      } catch (retryErr) {
-        last = retryErr
-      }
-    }
-    if (last) {
-      cleanup(tmp)
-      throw last
-    }
-  }
+  renameIntoPlace(tmp, p)
   return p
 }
 
@@ -257,7 +251,7 @@ export function writeJsonl(p, values) {
   const text = values.map((value) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, text, 'utf8')
-  fs.renameSync(tmp, p)
+  renameIntoPlace(tmp, p)
   return p
 }
 

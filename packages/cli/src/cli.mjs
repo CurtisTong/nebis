@@ -78,7 +78,7 @@ import {
   writeReplayRun,
   writeSkill,
 } from './store.mjs'
-import { appendJsonl, exists, nowIso, oneLine, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
+import { appendJsonl, exists, nowIso, oneLine, sha256, today, readJson, readJsonl, resolveOnPath } from './util.mjs'
 
 const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -2366,6 +2366,19 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
   const recordsHash = Object.prototype.hasOwnProperty.call(run, 'targetHash')
   const stale = proposal.scope !== 'skill' || !recordsHash ? null : run.targetHash !== currentHash
 
+  // What the candidate command was pointed at, and what accept is about to
+  // write. A run that cannot name its candidate body measured "a candidate",
+  // which is not the change under review — `candidateVerified` is `null` then,
+  // and the gate refuses it the same way it refuses a stale body. A run written
+  // before the field and a card that named no artifact are the same case here:
+  // neither can vouch for a body.
+  const candidateHash = typeof run.candidateHash === 'string' ? run.candidateHash : null
+  const bodyAfter =
+    proposal.scope === 'skill' && typeof proposal.patch?.after === 'string' ? proposal.patch.after : null
+  const candidateExpected = bodyAfter === null ? null : sha256(bodyAfter).slice(0, 12)
+  const candidateVerified =
+    candidateHash === null || candidateExpected === null ? null : candidateHash === candidateExpected
+
   proposal.replay = {
     runId,
     // No `cases` key: the runner executes one baseline/candidate pair, and a
@@ -2383,7 +2396,15 @@ function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     // is the comparison, and `verifiable` says whether the run recorded enough to
     // make one at all.
     ...(proposal.scope === 'skill'
-      ? { targetHash: recordsHash ? run.targetHash : null, verifiable: recordsHash, stale: stale === true }
+      ? {
+          targetHash: recordsHash ? run.targetHash : null,
+          verifiable: recordsHash,
+          stale: stale === true,
+          candidateHash,
+          candidateBound: candidateHash !== null,
+          candidateVerified,
+          ...(candidateExpected === null ? {} : { candidateExpected }),
+        }
       : {}),
   }
   return run
@@ -3947,6 +3968,10 @@ function cmdReplay(flags, args, cwd) {
     try {
       result = runReplay(normalized, { cwd, runs })
     } catch (err) {
+      // A card the runner rejects (its artifact is missing, its score type is
+      // unusable) is a bad invocation: the operator has to fix the card, and a
+      // script needs to tell that apart from a command that ran and failed.
+      if (err instanceof ReplayError) die(err.message, 2)
       die(`replay failed: ${err.message}`, 1)
     }
 

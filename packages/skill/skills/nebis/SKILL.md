@@ -88,7 +88,7 @@ at `replay/tasks/<id>.json`:
   "runs": 3,
   "score": { "type": "number" },
   "baseline": { "cmd": "./measure.sh baseline" },
-  "candidate": { "cmd": "./measure.sh candidate" }
+  "candidate": { "cmd": "./measure.sh candidate", "artifact": ".nebis/replay/candidates/maven-jdk8.md" }
 }
 ```
 
@@ -98,10 +98,20 @@ at `replay/tasks/<id>.json`:
   before running it.
 - Put the returned id in the proposal: `"replay": { "runId": "r-..." }`.
 
+`candidate.artifact` is the file holding the body the candidate command tests.
+The kernel hashes it **before** running anything, and the gate refuses a proposal
+whose `patch.after` does not hash to the same value: numbers about a candidate
+nobody named are not evidence about this patch.
+
+`score.type` decides what a gain means. `number` (the default) needs a measured
+noise floor: a deterministic `number` task is a `tie`, not a gain. `exit` is a
+pass/fail card and is judged on pass counts — a clean sweep against a baseline
+that was not clean is `improved`, which is the one result a 2σ rule can never
+express. A `number` command that exits non-zero is not scored at all; set
+`score.allow_nonzero_exit: true` only when the metric survives the failure.
+
 Do not type `baseline`, `candidate` or `sigma` into a proposal. The kernel
-ignores them and reads the run file. A deterministic task whose baseline σ is 0
-is a `tie`, not a gain: a task that cannot measure noise cannot prove an
-improvement.
+ignores them and reads the run file.
 
 ## /nebis review: the human gate
 
@@ -122,10 +132,13 @@ What can be accepted without `--force` depends on the kind of change:
   `confidence: high`, low risk and every cited session observed — and records it
   as `forced: true` / `overrode: ['auto-merge']`, which `audit` lists. The default
   is `false`; a merge you did not make will be named in `autoMerge.merged`.
-- **A skill change** needs a kernel-written run that clears 2σ *and* a low-risk
-  classification. A skill proposal with no `replay.runId` is blocked at accept
-  regardless of the numbers it contains, and no `verdict` other than `improved`
-  clears the gate.
+- **A skill change** needs a kernel-written run that clears the gate *and* a
+  low-risk classification. The gate is the card's: an `exit` card passes on a
+  clean pass-count sweep, a `number` card on `candidate - baseline > 2σ`. The run
+  must also name the body it measured (`candidate.artifact` hashed as
+  `candidateHash`) and that hash must equal `sha256(patch.after)`. A skill
+  proposal with no `replay.runId` is blocked at accept regardless of the numbers
+  it contains, and no `verdict` other than `improved` clears the gate.
 
 High risk in every case: amending existing memory, changing an existing skill,
 retiring anything, any preset change.

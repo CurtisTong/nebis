@@ -77,11 +77,14 @@ export const JSON_CONTRACT = {
   },
   replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable'] },
   'replay run': {
-    required: ['id', 'task', 'target', 'verdict', 'score', 'sigma', 'baseline', 'candidate', 'runs', 'started', 'finished'],
+    required: [
+      'id', 'task', 'target', 'verdict', 'score', 'sigma', 'candidateHash',
+      'baseline', 'candidate', 'runs', 'started', 'finished',
+    ],
     allowed: [
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
-      'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash',
+      'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
     ],
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,

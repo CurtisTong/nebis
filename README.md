@@ -42,9 +42,11 @@ missed reminder cannot lose the window.
 
 **Gate.** A proposal is stored only with evidence: a mechanical failure (`S1`) or a
 user correction (`S2`), pointing at a real session and step. A skill proposal must
-also cite a run written by `nebis replay run`, and adoption requires
-`candidate - baseline > 2σ`, where σ is measured by that run. Numbers typed into a
-proposal are ignored.
+also cite a run written by `nebis replay run`, and that run must name the body it
+measured: its `candidateHash` has to equal `sha256(patch.after)`. Adoption needs a
+gain measured by that run — a clean pass-count sweep for an `exit` card, or
+`candidate - baseline > 2σ` for a `number` card. Numbers typed into a proposal are
+ignored.
 
 The kernel makes no model call. It captures, classifies, gates and records; the
 `nebis` skill tells the agent how to do the thinking, in a fresh session. State
@@ -263,7 +265,7 @@ description budget and the generated memory-skill budget.
 | Change | Risk | Handling |
 |---|---|---|
 | add a memory entry | low | accepted without `--force`; `proposal rollback` marks the merged entry |
-| add a skill | low | requires a replay run that clears 2σ |
+| add a skill | low | requires a replay run that measured this body and clears the gate (pass counts for an `exit` card, 2σ for a `number` card) |
 | amend memory or skill | high | `--force` after human review |
 | an `add` whose target now exists | high | rewritten to `amend` at `propose` time |
 | an amend whose `baseHash` no longer matches | forbidden | rejected; re-propose against the current body |
@@ -433,7 +435,10 @@ re-promotes deliberately.
 - A directory link is recognised as a redirect even when the runtime reports it as a plain directory. `isSymbolicLink()` is not reliable for Windows junctions, and calling one a "foreign directory" made `export` refuse its own link and `--uninstall` leave it behind. A directory whose real path differs from its lexical path is treated as a redirect; a genuinely foreign directory is still respected, and still not removed.
 - A hook command is quoted for the shell that will run it. The old test was `/\s"'"/`, so a path containing `$` or a backtick was left unquoted — `/opt/q$d/bin/nebis` became `/opt/q/bin/nebis`, and a backtick was executed as a command substitution. POSIX now single-quotes (with the `'\''` escape for an embedded quote); Windows uses `CommandLineToArgvW` double-quote rules. `MARK_RE` accepts both quote styles, without which nebis could not recognise the entries it had just written and `adapters --apply` was never idempotent for a quoted path.
 - `export` uses a **junction** on Windows and a relative symlink elsewhere. A directory symlink on Windows needs Developer Mode or elevation, which would leave `export` unusable there; a junction needs neither but needs an absolute target, so the two branches differ in exactly that. A refused link creation now says what to do instead of surfacing `EPERM`.
-- An atomic write retries the rename instead of deleting the destination first. Windows refuses to replace a file another process has open (antivirus, an editor), and the old fallback removed the destination and then renamed — if that second rename failed, the previous content was gone. It now retries the rename five times, keeps the old file until the new one lands, and removes its temp file when it gives up.
+- An atomic write retries the rename instead of deleting the destination first. Windows refuses to replace a file another process has open (antivirus, an editor), and the old fallback removed the destination and then renamed — if that second rename failed, the previous content was gone. It now retries the rename five times, keeps the old file until the new one lands, and removes its temp file when it gives up. The fix reached `writeTextAtomic` first and left `writeJsonAtomic` (counter, batch, proposals, replay runs) on the destructive path, while `writeJsonl` had no handling at all; one `renameIntoPlace` now backs all three, and a smoke check injects `EPERM` to prove both the retry and the refusal.
+- `replay`'s verdict follows the card, not one rule for everything. An `exit` card is judged on pass counts — 0/3 → 3/3 is `improved`, 3/3 → 2/3 is `regressed` — because a binary result has no variance to measure and the old "sigma 0 is a tie" rule made every exit card unable to pass the gate. A `number` card keeps the 2σ floor. The run records `passes` and `candidateHash`, and `candidate - baseline` is still the reported `delta`.
+- A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
+- A replay run is evidence about a body, not about "a candidate". `candidate.artifact` names the file holding the body the candidate command tests; the kernel hashes it before anything runs and records `candidateHash`. `propose` computes `sha256(patch.after)` and the gate refuses a mismatch (`replay-candidate-mismatch`) or a run that named no artifact (`replay-candidate-unbound`), both overridable by `--force` and both recorded. The task card still works without one — the run just cannot carry a skill proposal.
 - `replay run` uses a shell that exists on the platform: `/bin/sh` on POSIX, `cmd.exe /d /s /c` on Windows. The path was hard-coded, so replay could not start a command on Windows at all. Task bodies written for a POSIX shell (pipes, `head -c`) still need adapting there.
 - The origin tag on a user-scope memory claim uses `path.basename`, not a split on `/`, so a repository at `C:\repos\app` is tagged `[app]` rather than with its whole path.
 - When a smoke check fails, the run repeats the failures with their names and the first harness stack frame, and writes `smoke-failures.json` (gitignored). Chasing an intermittent failure from a one-line summary is guesswork: it happened once here, and the only record was `202 passed, 1 failed` with the failing test's name already scrolled past.

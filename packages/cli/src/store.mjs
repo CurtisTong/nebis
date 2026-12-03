@@ -76,14 +76,41 @@ counter.json
 ledger.jsonl
 reports/
 replay/runs/
+replay/candidates/
 versions/
 usage.jsonl
 .lock
 `
 
+/**
+ * Write the machine-local ignore rules, or add the ones a store is missing.
+ *
+ * A store created by an older version keeps its file, so a new machine-local
+ * path (candidate bodies, the latest) would have been committed. Appending only
+ * the missing lines keeps the file the user's: rewording it would discard the
+ * rules they added.
+ */
 function ensureMachineIgnore(root) {
   const file = path.join(root, '.gitignore')
-  if (!exists(file)) writeText(file, MACHINE_LOCAL_IGNORE)
+  let current = ''
+  if (exists(file)) {
+    try {
+      current = fs.readFileSync(file, 'utf8')
+    } catch {
+      // An unreadable ignore file is not something init can fix; leave it.
+      return
+    }
+  }
+  if (current === '') {
+    writeText(file, MACHINE_LOCAL_IGNORE)
+    return
+  }
+  const lines = new Set(current.split('\n').map((line) => line.trim()))
+  const missing = MACHINE_LOCAL_IGNORE.split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#') && !lines.has(line))
+  if (missing.length === 0) return
+  writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`)
 }
 
 /** Serialize read-modify-write sequences for one scope. */

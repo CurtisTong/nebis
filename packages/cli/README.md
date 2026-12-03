@@ -22,6 +22,8 @@ how to think in a fresh session.
 
 - write a proposal with no evidence (`evidence[]` is required)
 - adopt a skill change without a kernel-written replay run (`replay.runId`)
+- adopt a run whose candidate hash is not `sha256(patch.after)` (`candidateHash`)
+- score a number printed by a command that exited non-zero (`command-failed`)
 - trust a σ an agent typed into a proposal instead of measured with `nebis replay`
 - let a proposal touch the risk rules themselves (`rule-tampering`)
 - install a hook whose command is not on PATH
