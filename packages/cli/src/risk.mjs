@@ -219,6 +219,29 @@ export function classify(proposal, config = {}, usage = {}) {
         `evidence-agent-asserted(${[...new Set(assertedOnly)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
+    // A correction is not one thing. If every S2 the evidence cites was
+    // classified as something weaker than a rejection of the work — a standing
+    // preference, a new instruction, a bare "no" — the claim rests on "the user
+    // said something", which is what the keyword heuristic used to prove.
+    // Records whose adapter did not classify carry no categories and are not
+    // accused of anything.
+    const observedCategories = usage.observedCategories ?? {}
+    const weak = []
+    for (const entry of evidence) {
+      const session = entry?.session
+      if (typeof session !== 'string' || session === '' || entry?.signal !== 'S2') continue
+      if (!observed.has(session)) continue
+      const categories = observedCategories[session]?.S2
+      if (!categories || typeof categories !== 'object') continue
+      const total = Object.values(categories).reduce((sum, value) => sum + (Number(value) || 0), 0)
+      if (total === 0) continue
+      if ((Number(categories.explicit) || 0) === 0) weak.push(`${session}:S2`)
+    }
+    if (weak.length > 0) {
+      escalate.push(
+        `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
+      )
+    }
   }
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)

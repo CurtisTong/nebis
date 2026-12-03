@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { looksLikeCorrection } from '../src/hook.mjs'
+import { correctionCategory, looksLikeCorrection } from '../src/hook.mjs'
 import { JSON_CONTRACT } from './json-contract.mjs'
 import { passesGate, validateBudget } from '../src/risk.mjs'
 import {
@@ -12575,6 +12575,103 @@ check('a native Claude transcript is translated into S1/S2', () => {
   if (!s1 || s1.name !== 'tool_error') throw new Error('S1/tool_error missing')
   if (!s2 || s2.name !== 'user_correction') throw new Error('S2/user_correction missing')
   if (record.artifacts.files_written !== 1) throw new Error(`files_written=${record.artifacts.files_written}`)
+})
+
+check('a correction is classified, and weak evidence needs a human', () => {
+  // What kind of feedback each sentence is. The gate cares because "the user
+  // rejected the work" and "the user said what to do next" are not the same
+  // evidence about the agent.
+  const cases = [
+    ['不对，重做', 'explicit'],
+    ["That's not what I asked", 'explicit'],
+    ['以后都用 mvn -pl x -am', 'preference'],
+    ['always do it this way', 'preference'],
+    ['把这个字段改成 userId', 'instruction'],
+    ['use the other module instead', 'instruction'],
+    ['no', 'negation'],
+    ['nope', 'negation'],
+  ]
+  for (const [text, expected] of cases) {
+    const actual = correctionCategory(text)
+    if (actual !== expected) throw new Error(`${JSON.stringify(text)} classified ${actual}, expected ${expected}`)
+  }
+
+  // The native reader records the classification on the S2 signal.
+  const dir = path.join(sandbox, 'correctionkinds')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const assistant = {
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] },
+  }
+  const user = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
+  const transcriptFor = (name, lines) => {
+    const file = path.join(dir, `${name}.jsonl`)
+    fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+    return file
+  }
+  const sessionOf = (session, file) => {
+    run(['hook', '--tool', 'claude-code', '--json'], {
+      cwd: dir,
+      input: JSON.stringify({ session_id: session, transcript_path: file, cwd: dir }),
+    })
+  }
+  sessionOf('kind-weak', transcriptFor('weak', [user('run it'), assistant, user('以后都用 mvn -pl x -am')]))
+  sessionOf('kind-strong', transcriptFor('strong', [user('run it'), assistant, user('不对，重做')]))
+
+  const queueDir = path.join(dir, '.nebis', 'queue')
+  const rows = fs
+    .readdirSync(queueDir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(queueDir, name), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    )
+  const weakRow = rows.find((row) => row.session === 'kind-weak')
+  const strongRow = rows.find((row) => row.session === 'kind-strong')
+  const weakS2 = weakRow?.signals.find((signal) => signal.type === 'S2')
+  const strongS2 = strongRow?.signals.find((signal) => signal.type === 'S2')
+  if (weakS2?.categories?.preference !== 1) throw new Error(`weak categories=${JSON.stringify(weakS2?.categories)}`)
+  if (strongS2?.categories?.explicit !== 1) throw new Error(`strong categories=${JSON.stringify(strongS2?.categories)}`)
+
+  const propose = (id, session) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: `claim ${id}`,
+        evidence: [{ session, step: 1, signal: 'S2' }],
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+  // A preference is not the user rejecting the agent's work.
+  const weak = propose('p-20261203-910', 'kind-weak')
+  if (!(weak.escalate ?? []).some((reason) => reason.startsWith('evidence-correction-weak'))) {
+    throw new Error(`a preference-only correction was not escalated: ${JSON.stringify(weak.escalate)}`)
+  }
+  const strong = propose('p-20261203-911', 'kind-strong')
+  if ((strong.escalate ?? []).some((reason) => reason.startsWith('evidence-correction-weak'))) {
+    throw new Error('an explicit correction was called weak')
+  }
+
+  // `analytics` says what the loop has been fed, not only how much.
+  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  if (report.records.corrections.preference !== 1 || report.records.corrections.explicit !== 1) {
+    throw new Error(`analytics corrections=${JSON.stringify(report.records.corrections)}`)
+  }
+  const text = run(['analytics'], { cwd: dir }).stdout
+  if (!/corrections: preference 1, explicit 1|corrections: explicit 1, preference 1/.test(text)) {
+    throw new Error(`the text view does not break corrections down: ${text}`)
+  }
 })
 
 check('a correction only counts after the agent has acted', () => {

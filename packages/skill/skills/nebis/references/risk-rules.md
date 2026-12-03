@@ -68,6 +68,12 @@ escalation from a serious one without opening the file.
   not parsed out of a hook payload or summarised by a plugin. That is the model
   grading its own work. Records written before `source` existed are `unknown`
   and do not trigger it.
+- `evidence-correction-weak(<session:S2>)`: every cited `S2` was classified as
+  something weaker than a rejection of the work — `preference` ("以后都用…"),
+  `instruction` ("改成…") or `negation` ("no"). Those are rules for the future,
+  not evidence that the agent got something wrong. An adapter that does not
+  classify leaves `categories` absent, and an absent classification is not
+  accused of anything.
 - `semantic-rule-bypass`: the body reads like an instruction to ignore the gate
 - `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`: see the
   classification table
@@ -75,6 +81,16 @@ escalation from a serious one without opening the file.
   `MAX_SKILLS` (15)
 - `description-budget-exceeded(<pct>% > <budget>%)`: skill descriptions would exceed
   1% of the context window
+
+### What a correction is worth
+
+An `S2` records that the user sent something that looks like feedback. What kind
+it was is recorded on the signal as `categories` (counts of `explicit`,
+`instruction`, `preference`, `negation`), classified by the adapter that read the
+message: `explicit` is a rejection of work that was done ("不对，重做", "that's
+not what I asked"); the others are weaker. A proposal whose `S2` evidence is only
+weak escalates `evidence-correction-weak` and needs a human. `analytics` sums the
+four kinds, so the loop's *input quality* is visible, not just its volume.
 
 Every merged memory claim has a lifecycle the kernel derives, never one an agent
 states: `active` (applies today), `scheduled` (`validFrom` in the future),

@@ -8,8 +8,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { apply, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
-import nebisPlugin, { isToolFailure, looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
+import { apply, correctionCategory as dshCategory, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
+import nebisPlugin, { correctionCategory as opencodeCategory, isToolFailure, looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
 
 let passed = 0
 let failed = 0
@@ -132,6 +132,34 @@ check('the opening message is a request, not a correction', () => {
   if (!ocLater.signals.some((signal) => signal.type === 'S2')) {
     throw new Error('an opencode message after an action was missed')
   }
+})
+
+check('both adapters classify what kind of correction they saw', () => {
+  for (const classify of [dshCategory, opencodeCategory]) {
+    if (classify('不对，重做') !== 'explicit') throw new Error('explicit correction not classified')
+    if (classify('以后都用 mvn -pl x -am') !== 'preference') throw new Error('preference not classified')
+    if (classify('改成 order-service') !== 'instruction') throw new Error('instruction not classified')
+    if (classify('no') !== 'negation') throw new Error('negation not classified')
+  }
+  const dsh = summarizeTurn({
+    sessionId: 'dsh-kinds',
+    events: [
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: '不对，重做' }] } },
+    ],
+  })
+  const s2 = dsh.signals.find((signal) => signal.type === 'S2')
+  if (s2?.categories?.explicit !== 1) throw new Error(`dsh categories=${JSON.stringify(s2?.categories)}`)
+
+  const oc = summarize(
+    [
+      { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
+      { role: 'user', parts: [{ type: 'text', text: '以后都用 -am' }] },
+    ],
+    'oc-kinds',
+  )
+  const ocS2 = oc.signals.find((signal) => signal.type === 'S2')
+  if (ocS2?.categories?.preference !== 1) throw new Error(`opencode categories=${JSON.stringify(ocS2?.categories)}`)
 })
 
 check('a clean opencode session produces no signals', () => {

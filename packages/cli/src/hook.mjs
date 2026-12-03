@@ -72,6 +72,42 @@ export function looksLikeCorrection(text) {
 }
 
 /**
+ * Which kind of feedback a message is.
+ *
+ * "The user sent a message that matched a keyword" is one signal; the audit's
+ * point was that the *kinds* differ in what they prove. A rejection of worked-on
+ * code ("不对，重做", "that's not what I asked") is evidence the agent got
+ * something wrong. A standing preference ("以后都用 …", "always do X") is a rule
+ * for the future, not a failure. An instruction ("改成 …", "use instead") is new
+ * work, not a correction. A bare negation ("no") is the weakest of the four.
+ *
+ * The categories are recorded per signal so the gate can prefer a real
+ * correction, and so `analytics` can say what the loop has actually been fed.
+ * Only the first matching category counts for one message: counting a
+ * preference and its wording twice would inflate the evidence.
+ */
+const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
+const BARE_NEGATION = /^(no|nope|nah)\b/i
+
+export function correctionCategory(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
+  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
+  if (BARE_NEGATION.test(trimmed)) return 'negation'
+  return 'negation'
+}
+
+/** Counts per category, for one record's S2 signal. */
+function emptyCategories() {
+  return { explicit: 0, instruction: 0, preference: 0, negation: 0 }
+}
+
+/**
  * Read a transcript, or as much of its tail as is safe. Returns
  * `{ text, truncated }`: the caller must know whether it saw the whole session,
  * because a clean tail proves nothing about the head it never read.
@@ -183,7 +219,7 @@ function toolOutputExitFailure(node) {
   return false
 }
 
-function makeSignals(errors, corrections, errorRefs, correctionRefs) {
+function makeSignals(errors, corrections, errorRefs, correctionRefs, categories = null) {
   const signals = []
   if (errors > 0) {
     signals.push({ type: 'S1', name: 'tool_error', count: Math.min(errors, 99), refs: errorRefs.slice(0, 10) })
@@ -194,6 +230,9 @@ function makeSignals(errors, corrections, errorRefs, correctionRefs) {
       name: 'user_correction',
       count: Math.min(corrections, 99),
       refs: correctionRefs.slice(0, 10),
+      // Why it was counted, not only that it was: `explicit` means the user
+      // rejected work the agent had done; the others are weaker evidence.
+      ...(categories && Object.values(categories).some((n) => n > 0) ? { categories } : {}),
     })
   }
   return signals
@@ -216,6 +255,7 @@ function claudeAccumulator(entries) {
     writes: 0,
     errorRefs: [],
     correctionRefs: [],
+    correctionCategories: emptyCategories(),
     tokens: { in: 0, out: 0 },
   }
   const seenCorrections = new Set()
@@ -292,6 +332,8 @@ function claudeAccumulator(entries) {
         seenCorrections.add(key)
         acc.corrections += 1
         acc.correctionRefs.push(ref)
+        const category = correctionCategory(text)
+        if (category) acc.correctionCategories[category] += 1
       }
     }
   })
@@ -324,7 +366,15 @@ const DUPLICATE_EVENT_ITEM_TYPES = new Set([
 ])
 
 function genericAccumulator(root) {
-  const acc = { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
+  const acc = {
+    errors: 0,
+    corrections: 0,
+    writes: 0,
+    errorRefs: [],
+    correctionRefs: [],
+    correctionCategories: emptyCategories(),
+    tokens: { in: 0, out: 0 },
+  }
   const seenCorrections = new Set()
   let index = 0
   let sawAgentAction = false
@@ -373,6 +423,8 @@ function genericAccumulator(root) {
         seenCorrections.add(key)
         acc.corrections += 1
         acc.correctionRefs.push(ref)
+        const category = correctionCategory(text)
+        if (category) acc.correctionCategories[category] += 1
       }
     }
   })
@@ -435,7 +487,7 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     return {
       ...base,
       outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
-      signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
+      signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs, acc.correctionCategories),
       artifacts: { files_written: acc.writes },
       tokens: acc.tokens,
     }
@@ -446,7 +498,15 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   const acc =
     entries.length > 0
       ? claudeAccumulator(entries)
-      : { errors: 0, corrections: 0, writes: 0, errorRefs: [], correctionRefs: [], tokens: { in: 0, out: 0 } }
+      : {
+          errors: 0,
+          corrections: 0,
+          writes: 0,
+          errorRefs: [],
+          correctionRefs: [],
+          correctionCategories: emptyCategories(),
+          tokens: { in: 0, out: 0 },
+        }
 
   // If there is no transcript, at least catch an explicit error in the payload.
   if (read === null) {
@@ -463,7 +523,7 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     // A truncated read proves nothing about the part it skipped: a clean tail is
     // not a clean session, so do not claim success from it.
     outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
-    signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs),
+    signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs, acc.correctionCategories),
     artifacts: { files_written: acc.writes },
     tokens: acc.tokens,
   }

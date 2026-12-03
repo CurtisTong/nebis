@@ -62,6 +62,7 @@ export function summarizeTurn(turn, config = {}) {
   const signals = []
   let toolErrors = 0
   let userCorrections = 0
+  const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // The slice starts at the last turn/end, so the first user message of a turn
   // has no action in front of it unless an earlier turn already ran. That is
   // the request; a message that follows a tool result is feedback on the work.
@@ -76,12 +77,22 @@ export function summarizeTurn(turn, config = {}) {
       // reports the error object beside the result message.
       if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) toolErrors += 1
     } else if (type === 'user/message') {
-      if (sawAgentAction && looksLikeCorrection(messageText(data))) userCorrections += 1
+      const text = messageText(data)
+      if (sawAgentAction && looksLikeCorrection(text)) {
+        userCorrections += 1
+        const category = correctionCategory(text)
+        if (category) correctionCategories[category] += 1
+      }
     }
   }
 
   if (toolErrors > 0) signals.push({ type: 'S1', name: 'tool_error', count: toolErrors })
-  if (userCorrections > 0) signals.push({ type: 'S2', name: 'user_correction', count: userCorrections })
+  if (userCorrections > 0) {
+    const categories = Object.fromEntries(
+      Object.entries(correctionCategories).filter(([, count]) => count > 0),
+    )
+    signals.push({ type: 'S2', name: 'user_correction', count: userCorrections, ...(Object.keys(categories).length ? { categories } : {}) })
+  }
 
   return {
     tool: config.tool ?? 'deepseek-harness',
@@ -101,6 +112,24 @@ const NON_CORRECTION_PATTERNS = [
   /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
 ]
 const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
+
+// The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
+// than imported because this package ships on its own.
+const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
+const BARE_NEGATION = /^(no|nope|nah)\b/i
+
+export function correctionCategory(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
+  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
+  if (BARE_NEGATION.test(trimmed)) return 'negation'
+  return 'negation'
+}
 
 export function looksLikeCorrection(text) {
   if (typeof text !== 'string') return false

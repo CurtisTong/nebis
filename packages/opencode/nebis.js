@@ -26,6 +26,24 @@ const NON_CORRECTION_PATTERNS = [
 ]
 const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
 
+// The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
+// than imported because this package ships on its own.
+const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
+const BARE_NEGATION = /^(no|nope|nah)\b/i
+
+export function correctionCategory(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
+  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
+  if (BARE_NEGATION.test(trimmed)) return 'negation'
+  return 'negation'
+}
+
 export function looksLikeCorrection(text) {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
@@ -58,6 +76,7 @@ export function summarize(messages, sessionId, command) {
   let corrections = 0
   let tokensIn = 0
   let tokensOut = 0
+  const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // Messages arrive in order. A user message before anything the agent did is
   // the request that starts the session, not a correction of work that has not
   // happened — the same rule the Claude transcript reader applies.
@@ -85,13 +104,20 @@ export function summarize(messages, sessionId, command) {
       }
       if (part?.type === 'text' && role === 'user' && sawAgentAction && looksLikeCorrection(part.text)) {
         corrections += 1
+        const category = correctionCategory(part.text)
+        if (category) correctionCategories[category] += 1
       }
     }
   }
 
   const signals = []
   if (toolErrors > 0) signals.push({ type: 'S1', name: 'tool_error', count: toolErrors })
-  if (corrections > 0) signals.push({ type: 'S2', name: 'user_correction', count: corrections })
+  if (corrections > 0) {
+    const categories = Object.fromEntries(
+      Object.entries(correctionCategories).filter(([, count]) => count > 0),
+    )
+    signals.push({ type: 'S2', name: 'user_correction', count: corrections, ...(Object.keys(categories).length ? { categories } : {}) })
+  }
 
   return {
     tool: 'opencode',

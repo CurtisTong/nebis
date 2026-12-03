@@ -17,6 +17,16 @@ export const SIGNALS = {
 const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
 
 /**
+ * The kinds of user feedback an adapter may report on an S2 signal.
+ *
+ * `explicit` is a rejection of work that was done; the rest are weaker — a
+ * standing preference, a new instruction, a bare negation. The gate prefers the
+ * first, because "the user said the result is wrong" and "the user said what to
+ * do next" are different evidence about the agent's behaviour.
+ */
+export const CORRECTION_CATEGORIES = ['explicit', 'instruction', 'preference', 'negation']
+
+/**
  * Where a record came from, which is how much the kernel can vouch for it.
  *
  * `native-hook` is the tool's own payload or transcript, read by the kernel:
@@ -69,6 +79,16 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
       if (s?.type === 'S0') throw new RecordError('S0 signals are forbidden and must never be recorded')
       throw new RecordError(`invalid signal type: ${JSON.stringify(s?.type)}`)
     }
+    // What kind of feedback a correction was, when the adapter classified it.
+    // Unknown keys are dropped and the counts are bounded: this is data from a
+    // payload, and `analytics`/`classify` read it.
+    const categories = {}
+    if (s.categories && typeof s.categories === 'object' && !Array.isArray(s.categories)) {
+      for (const key of CORRECTION_CATEGORIES) {
+        const value = nonNegativeInt(s.categories[key])
+        if (value > 0) categories[key] = Math.min(value, 99)
+      }
+    }
     cleaned.push({
       type: s.type,
       // Payload-derived, and never meant to carry a line break: a record is a
@@ -76,6 +96,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
       name: oneLine(String(s.name ?? 'unnamed'), 64),
       count: Number.isInteger(s.count) && s.count > 0 ? s.count : 1,
       refs: Array.isArray(s.refs) ? s.refs.slice(0, 10).map((ref) => oneLine(String(ref), 200)) : [],
+      ...(Object.keys(categories).length > 0 ? { categories } : {}),
     })
   }
 

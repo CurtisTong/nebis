@@ -2829,9 +2829,15 @@ function observedSessions(scope, cwd) {
         const bySignal = seen.get(record.session) ?? new Map()
         for (const signal of record.signals ?? []) {
           if (typeof signal?.type !== 'string') continue
-          const sources = bySignal.get(signal.type) ?? new Set()
-          sources.add(source)
-          bySignal.set(signal.type, sources)
+          const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {} }
+          entry.sources.add(source)
+          // What kind of feedback each S2 was, summed across the rows that
+          // produced it: one row can carry several.
+          for (const [category, count] of Object.entries(signal.categories ?? {})) {
+            if (!Number.isFinite(count) || count <= 0) continue
+            entry.categories[category] = (entry.categories[category] ?? 0) + count
+          }
+          bySignal.set(signal.type, entry)
         }
         seen.set(record.session, bySignal)
       }
@@ -2847,12 +2853,26 @@ function observedSessions(scope, cwd) {
     observedSignals: Object.fromEntries(
       sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
     ),
+    // Per session and signal, how the feedback was classified (S2 only carries
+    // categories). A missing entry means the adapter did not classify.
+    observedCategories: Object.fromEntries(
+      sessions.map((session) => [
+        session,
+        Object.fromEntries(
+          [...(seen.get(session) ?? new Map())]
+            .filter(([, entry]) => Object.keys(entry.categories).length > 0)
+            .map(([type, entry]) => [type, entry.categories]),
+        ),
+      ]),
+    ),
     // Per session and signal, which layers produced it: `native-hook` and
     // `plugin` are adapter conclusions, `agent` is the model asserting.
     observedSources: Object.fromEntries(
       sessions.map((session) => [
         session,
-        Object.fromEntries([...(seen.get(session) ?? new Map())].map(([type, sources]) => [type, [...sources]])),
+        Object.fromEntries(
+          [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, [...entry.sources]]),
+        ),
       ]),
     ),
   }
@@ -3535,6 +3555,9 @@ function cmdAnalytics(flags, cwd) {
   const queue = readQueueSince(scope, sinceMs, { cwd, onError: (err) => warnings.push(err) })
   const byTool = new Map()
   const signals = { S1: 0, S2: 0, S3: 0 }
+  // What the S2s actually were, when the adapter classified them: the loop's
+  // input quality, not only its volume.
+  const correctionKinds = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   let learnableRecords = 0
   for (const record of queue) {
     const tool = typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown'
@@ -3544,6 +3567,9 @@ function cmdAnalytics(flags, cwd) {
     for (const signal of record?.signals ?? []) {
       if (signal?.type in signals) signals[signal.type] += 1
       if (signal?.type === 'S1' || signal?.type === 'S2') learnable = true
+      for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
+        if (kind in correctionKinds && Number.isFinite(count)) correctionKinds[kind] += count
+      }
     }
     if (record?.outcome === 'failed' || record?.outcome === 'partial') entry.failed += 1
     for (const signal of record?.signals ?? []) {
@@ -3630,6 +3656,7 @@ function cmdAnalytics(flags, cwd) {
       total: queue.length,
       learnable: learnableRecords,
       signals,
+      corrections: correctionKinds,
       byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
     },
     batches,
@@ -3643,7 +3670,10 @@ function cmdAnalytics(flags, cwd) {
   const lines = [
     `analytics (${scope} scope, last ${days}d)`,
     '',
-    `records: ${report.records.total} (${report.records.learnable} learnable)`,
+    `records: ${report.records.total} (${report.records.learnable} learnable)` +
+      (Object.values(correctionKinds).some((count) => count > 0)
+        ? ` — corrections: ${Object.entries(correctionKinds).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(', ')}`
+        : ''),
     ...report.records.byTool.map(
       (entry) => `  ${entry.tool.padEnd(18)} ${String(entry.records).padStart(4)}  failed ${entry.failed}  corrections ${entry.corrections}`,
     ),
