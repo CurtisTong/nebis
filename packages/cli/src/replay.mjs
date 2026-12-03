@@ -296,6 +296,34 @@ export function replayTaskHash(normalized) {
   return sha256Bytes(Buffer.from(canonicalJson(normalized), 'utf8')).slice(0, 12)
 }
 
+/**
+ * A fingerprint of the machine a run happened on.
+ *
+ * Numbers from two machines are only comparable if the machines agree about the
+ * toolchain, and a run that does not say what it ran on cannot be checked later.
+ * The table does not need to identify the host — it needs to let a reader notice
+ * that the baseline and the candidate (or two runs) came from different places.
+ *
+ * `PATH` is hashed rather than stored: it is the strongest signal of which
+ * toolchain was reachable, and it routinely contains a home directory.
+ */
+export function environmentDigest(env = process.env, executor = { type: 'local' }) {
+  const pathHash = sha256Bytes(Buffer.from(String(env.PATH ?? ''), 'utf8')).slice(0, 12)
+  return {
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    executor: executor.type === 'docker' ? 'docker' : 'local',
+    ...(executor.image ? { image: executor.image } : {}),
+    pathHash,
+  }
+}
+
+/** A single value to compare: the digest of the fingerprint's own fields. */
+export function environmentHash(fingerprint) {
+  return sha256Bytes(Buffer.from(canonicalJson(fingerprint), 'utf8')).slice(0, 12)
+}
+
 export function stats(scores) {
   const values = scores.filter((value) => Number.isFinite(value))
   const n = values.length
@@ -641,6 +669,10 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     // Name lists only: a value in the record would put an operator's token into
     // a file that gets committed and read by a model.
     taskHash: replayTaskHash(task),
+    // Where it ran: the toolchain fingerprint, so a run that was taken on another
+    // machine is visible as one rather than being compared with this one.
+    environment: environmentDigest(parentEnv, executor),
+    environmentHash: environmentHash(environmentDigest(parentEnv, executor)),
     env: { passed, explicit, inherited: false },
     // Which executor produced the numbers. A gate that requires isolation reads
     // this; a reader comparing two runs can tell a host measurement from a

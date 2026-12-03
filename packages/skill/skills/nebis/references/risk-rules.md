@@ -239,6 +239,10 @@ Either way the commands are user-written: review the card before running it.
 
 ## Rollback audit (within 7 days of a merge)
 
+`doctor` checks machine-local ignores with `git check-ignore`, so a project store
+whose `.nebis/.gitignore` is overridden by a later rule (`gitignoreIneffective`)
+is a reported fault rather than a file nobody notices.
+
 `nebis analytics` is the read-only view of what the loop produced: records per
 tool, batch productivity, proposal outcomes and how many were forced, skill reads
 against skills never read, replay verdicts and executors, and the memory

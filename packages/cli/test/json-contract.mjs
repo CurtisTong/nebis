@@ -88,7 +88,7 @@ export const JSON_CONTRACT = {
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
-      'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder',
+      'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder', 'environment', 'environmentHash',
     ],
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,

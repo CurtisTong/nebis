@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -409,6 +410,7 @@ const PROBLEM_GROUPS = [
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
   ['mergeConflicts', 'file with a merge conflict'],
+  ['gitignoreIneffective', 'machine-local path that git would still commit'],
   ['expiredClaims', 'expired memory claim still merged'],
   ['teamKnowledge', 'team knowledge problem'],
   ['danglingTeamLinks', 'team link that points at nothing'],
@@ -517,6 +519,39 @@ function ignoreDrift(cwd) {
   }
   const lines = new Set(text.split('\n').map((line) => line.trim()))
   return { file, missing: MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry)) }
+}
+
+/**
+ * Machine-local files a real git repository would still commit.
+ *
+ * The `.nebis/.gitignore` can be right on paper and wrong in effect: a later
+ * negation rule, a repository-level `.gitignore`, or a file that was force-added
+ * before the rule existed all leave `queue/` and `counter.json` committable. The
+ * consequence is exactly the multi-person failure the audit named — two people
+ * whose counters and append-only logs fight on every merge — so it is worth
+ * checking with git itself rather than trusting that the file exists.
+ *
+ * Silent when the store is not inside a git work tree, or when git is not
+ * available: there is nothing to be wrong about there.
+ */
+function ignoredInGit(storeRoot) {
+  const result = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    cwd: storeRoot,
+    encoding: 'utf8',
+    timeout: 2000,
+  })
+  if (result.status !== 0 || String(result.stdout ?? '').trim() !== 'true') return []
+  const leaked = []
+  for (const entry of MACHINE_LOCAL_ENTRIES) {
+    const check = spawnSync('git', ['check-ignore', '--quiet', path.join('.nebis', entry)], {
+      cwd: storeRoot,
+      encoding: 'utf8',
+      timeout: 2000,
+    })
+    // 0 = ignored, 1 = not ignored, anything else (no git, no repo) = unknown.
+    if (check.status === 1) leaked.push(entry)
+  }
+  return leaked
 }
 
 function countUnreadableMemory(scope, cwd) {
@@ -1526,6 +1561,11 @@ function cmdDoctor(flags, cwd) {
   const badConfigValues = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
   const drift = ignoreDrift(cwd)
+  const gitLeaks = (() => {
+    const root = discoverProjectRoot(cwd, { home: os.homedir() })
+    if (!exists(layout('project', { cwd: root }).root)) return []
+    return ignoredInGit(root)
+  })()
   const ignoreDriftEntries =
     drift.missing.length > 0
       ? [
@@ -1643,6 +1683,7 @@ function cmdDoctor(flags, cwd) {
     pendingMissingReplay: danglingReplay,
     unreadableProposals,
     mergeConflicts,
+    gitignoreIneffective: gitLeaks,
     expiredClaims,
     scheduledClaims,
     teamKnowledge: team.problems,
@@ -1730,6 +1771,14 @@ function cmdDoctor(flags, cwd) {
           // than data. Ending it with `:` is what marks it as a heading.
           'WARNING — a git merge conflict is left in the store; resolve the files by hand (the kernel reads neither side, and a conflicted skill is not exported):',
           ...mergeConflicts.map((item) => `  ${oneLine(item.file)}  <<<<<<< at line ${item.line}`),
+          '',
+        ]
+      : []),
+    ...(gitLeaks.length > 0
+      ? [
+          'WARNING — these machine-local paths are not ignored by git, so a commit would share a counter or an append-only log:',
+          ...gitLeaks.map((entry) => `  .nebis/${entry}`),
+          '  check for a later negation rule, a repository-level .gitignore, or a file added before the rule',
           '',
         ]
       : []),

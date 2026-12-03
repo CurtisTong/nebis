@@ -1,0 +1,20 @@
+# nebis
+
+`npx nebis` 入口。
+
+`npx nebis` 解析的是一个字面名为 `nebis` 的包；内核位于 `@nebis/cli`。本包的存在只是
+为了让这种调用方式可用，并固定一个兼容的内核版本。
+
+```bash
+npx nebis init
+npx nebis doctor
+```
+
+等价于：
+
+```bash
+npm i -g @nebis/cli
+nebis init
+```
+
+MIT。见[主 README](https://github.com/CurtisTong/nebis#readme)。

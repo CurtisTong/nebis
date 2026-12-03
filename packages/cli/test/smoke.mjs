@@ -3728,6 +3728,49 @@ check('a corrupt batch does not take doctor down', () => {
   if (!/batch\.json could not be read/.test(text)) throw new Error('the text view does not say why')
 })
 
+check('doctor checks that git would actually ignore machine-local state', () => {
+  const dir = path.join(sandbox, 'gitignoreeffective')
+  fs.mkdirSync(dir)
+  const git = (args) =>
+    spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+  // Outside a work tree there is nothing to check: no defect, no noise.
+  run(['init', '--json'], { cwd: dir })
+  const outside = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (outside.defects.gitignoreIneffective.length !== 0) {
+    throw new Error('a store outside git reported an ignore problem')
+  }
+
+  if (git(['init', '-q']).status !== 0) throw new Error('git init failed')
+  const clean = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (clean.defects.gitignoreIneffective.length !== 0) {
+    throw new Error(`a correct .nebis/.gitignore was called ineffective: ${JSON.stringify(clean.defects.gitignoreIneffective)}`)
+  }
+
+  // A later negation rule wins over the ignore list. The file still exists, so
+  // the line-based check above says nothing — only git itself knows.
+  fs.appendFileSync(path.join(dir, '.nebis', '.gitignore'), '!queue/\n!counter.json\n')
+  const leaked = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (!leaked.defects.gitignoreIneffective.includes('queue/')) {
+    throw new Error(`leaked=${JSON.stringify(leaked.defects.gitignoreIneffective)}`)
+  }
+  if (!leaked.defects.gitignoreIneffective.includes('counter.json')) {
+    throw new Error(`leaked=${JSON.stringify(leaked.defects.gitignoreIneffective)}`)
+  }
+  const group = leaked.problems.groups.find((entry) => entry.key === 'gitignoreIneffective')
+  if (!group || group.count !== 2) throw new Error(`summary=${JSON.stringify(leaked.problems.groups)}`)
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/not ignored by git/.test(text)) throw new Error('the text view does not name the leak')
+  if (!/  \.nebis\/queue\//.test(text)) throw new Error('the text view does not name the path')
+
+  // Removing the negation heals it.
+  fs.writeFileSync(
+    path.join(dir, '.nebis', '.gitignore'),
+    fs.readFileSync(path.join(dir, '.nebis', '.gitignore'), 'utf8').replace('!queue/\n!counter.json\n', ''),
+  )
+  const healed = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (healed.defects.gitignoreIneffective.length !== 0) throw new Error('the leak survived the fix')
+})
+
 check('doctor notices a .gitignore that predates a machine-local entry', () => {
   const dir = path.join(sandbox, 'ignoredrift')
   fs.mkdirSync(dir)
@@ -10527,6 +10570,17 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
     throw new Error(`passes=${JSON.stringify(recorded.passes)}`)
   }
   if (recorded.candidateHash !== hash12(body)) throw new Error(`candidateHash=${recorded.candidateHash}`)
+  // A run says what machine it ran on, so two runs from different ones are not
+  // silently compared.
+  if (recorded.environment?.platform !== process.platform) {
+    throw new Error(`environment=${JSON.stringify(recorded.environment)}`)
+  }
+  if (typeof recorded.environmentHash !== 'string' || recorded.environmentHash.length !== 12) {
+    throw new Error(`environmentHash=${recorded.environmentHash}`)
+  }
+  if (recorded.environment.executor !== recorded.executor?.type) {
+    throw new Error(`the fingerprint and the executor disagree: ${JSON.stringify(recorded.environment)}`)
+  }
 
   run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
