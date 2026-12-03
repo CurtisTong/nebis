@@ -285,6 +285,7 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | 合并冲突识别 | `conflictMarker()`：`<<<<<<<` 与 `>>>>>>>` 成对出现才算；`=======` 不算（Markdown 标题下划线）。`readJson`/`readJsonl` 报 `a git merge conflict is left in this file (<<<<<<< at line N)`；`doctor.defects.mergeConflicts` 扫 config/memory/counter/batch/skills/replay tasks，每个文件只报一次 | 冲突文件不再报 `Unexpected token '<'`；同一文件不会同时算作"unreadable memory"或"unusable skill" |
 | 冲突 skill 不导出 | `unusableSkill()` 与 `skillFileIssues()` 共用规则：围栏代码块之外的标记才算；导出计划变 `error` 且不建链接 | `export --write` 退出 5，计划里写明 `<<<<<<< at line N`；围栏内的冲突示例不误报 |
 | `.gitignore` 漂移 | 旧 store 缺少 `replay/candidates/` 时 `doctor` 给出 note（`defects.ignoreDrift`，不计入 problems），`nebis init` 补齐 | 删除条目后 note 出现、problems 不增加；init 后消失 |
+| `doctor` 不再被损坏的 batch 击倒 | `readBatch` 带 `onError`；冲突归 `mergeConflicts`，其他损坏记 `unreadableBatch`（计入 problems），文本说 `reflection: unknown` | 损坏/冲突的 `batch.json` 下 doctor 退出 0，两种视图一致 |
 
 仍然开放：P0-03 沙箱执行（产品/部署决策）；P1-07 的治理部分（组织/项目/团队/个人四级知识、中央 Registry、审批与发布状态）；P2-10/11/12（长期演进）。
 
