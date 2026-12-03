@@ -49,8 +49,11 @@ export const JSON_CONTRACT = {
   skills: { array: true, required: ['scope', 'skills', 'notes', 'tiers'], allowed: ['scope', 'skills', 'notes', 'tiers'] },
   adapters: {
     array: true,
-    required: ['id', 'label', 'tier', 'source', 'mechanism', 'version'],
-    allowed: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume'],
+    required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
+    allowed: [
+      'id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
+      'verification', 'verified', 'verifiedOn', 'gaps',
+    ],
   },
   versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },
   'versions --restore': { required: ['name', 'hash', 'skill'], allowed: ['name', 'hash', 'skill'] },

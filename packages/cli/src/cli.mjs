@@ -4,7 +4,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
-import { allAdapters, getAdapter, inspectAll } from './adapters.mjs'
+import { allAdapters, getAdapter, inspectAll, verificationBadge } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { translateHook } from './hook.mjs'
 import { ReplayError, replayTaskHash, resolveExecutor, runReplay, validateReplayTask } from './replay.mjs'
@@ -1624,6 +1624,11 @@ function cmdDoctor(flags, cwd) {
   const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
+  // An adapter that is wired but not fully verified is the one worth saying out
+  // loud: the loop depends on it, and the gap says what has not been proven.
+  const inUseUnverified = rows.filter(
+    (r) => r.verified < 4 && (r.verdict === 'live' || r.verdict === 'configured-never-triggered'),
+  )
 
   const defects = {
     // Not on PATH means every wired hook fails silently: the loop records
@@ -1688,10 +1693,10 @@ function cmdDoctor(flags, cwd) {
         : `${problemSummary.total} — ${problemSummary.groups.map((group) => `${group.label} ${group.count}`).join(', ')}`
     }`,
     '',
-    'adapter            tier  source    pkg version  status',
+    'adapter            tier  source    pkg version  s r e 2e  status',
     ...rows.map(
       (r) =>
-        `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
+        `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${verificationBadge(r.verification)}   ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
     ),
     '',
     `skills: ${budget.skills} visible (${Object.entries(budget.skillsByScope)
@@ -1746,6 +1751,15 @@ function cmdDoctor(flags, cwd) {
       ? [
           'note — memory claims whose validFrom is still in the future are not rendered yet:',
           ...scheduledClaims.map((item) => `  ${item.scope}/${item.id ?? '?'}  from ${item.validFrom ?? '?'}`),
+          '',
+        ]
+      : []),
+    ...(inUseUnverified.length > 0
+      ? [
+          'note — adapters in use whose behaviour has not been fully verified (`nebis adapters` has the levels):',
+          ...inUseUnverified.map(
+            (r) => `  ${r.label}  ${r.verified}/4${r.gaps[0] ? `  ${oneLine(r.gaps[0])}` : ''}`,
+          ),
           '',
         ]
       : []),
@@ -2066,25 +2080,38 @@ function cmdAdapters(flags, cwd) {
     die(`unknown --tool: ${flags.tool} (known: ${adapters.map((a) => a.id).join(', ')})`, 2)
   }
 
-  const rows = listed.map((a) => ({
-    id: a.id,
-    label: a.label,
-    tier: a.tier,
-    mechanism: a.mechanism,
-    source: a.source,
-    package: a.packageName,
-    version: a.packageVersion,
-    resume: a.resume,
-  }))
+  // `inspect` is what carries the verification matrix and the gaps; `allAdapters`
+  // alone knows the tier but not what has been exercised.
+  const inspected = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
+  const rows = listed.map((a) => {
+    const detail = inspected.find((row) => row.id === a.id)
+    return {
+      id: a.id,
+      label: a.label,
+      tier: a.tier,
+      mechanism: a.mechanism,
+      source: a.source,
+      package: a.packageName,
+      version: a.packageVersion,
+      resume: a.resume,
+      verification: detail?.verification ?? { schema: false, runtime: false, events: false, e2e: false },
+      verified: detail?.verified ?? 0,
+      verifiedOn: detail?.verifiedOn ?? null,
+      gaps: detail?.gaps ?? [],
+    }
+  })
   out(
     rows,
     flags.json,
     [
-      'id                  tier  mechanism  source    pkg version',
+      'id                  tier  mechanism  source    pkg version  s r e 2e',
       ...rows.map(
         (r) =>
-          `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${r.resume ?? ''}`,
+          `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}`,
       ),
+      '',
+      's=schema  r=runtime  e=events  2e=end to end — checks actually performed on this machine',
+      'a dot is "not verified", not "broken"; `nebis doctor` names what is missing',
       '',
       'run `nebis adapters --apply` to see what wiring would change',
     ].join('\n'),

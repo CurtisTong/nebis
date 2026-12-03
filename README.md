@@ -229,6 +229,34 @@ The six tools cannot do the same thing, and the tiers say so.
 `@nebis/dsh` and `@nebis/opencode` close that gap, but the tiers stay strict: a
 plugin can lose an event; a hook cannot be lost.
 
+### What has actually been verified
+
+A tier says what a tool *can* do; it says nothing about whether this kernel has
+seen it do it. Four independent levels, each implying the previous, and a dot
+means "not verified" — never "broken":
+
+| Tool | schema | runtime | events | end to end | Checked on |
+|---|:--:|:--:|:--:|:--:|---|
+| Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332 — real `claude -p` SessionEnd, native transcript |
+| Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0 — `hooks/list` parses the entry and the rollout shapes; a *trusted* run was never exercised here |
+| Cursor | · | · | · | · | nothing — no install was available; the schema follows the vendor docs |
+| ZCode | ✓ | ✓ | · | · | 0.18.0 — a real `Stop` payload recorded; its transcript carries only the last assistant message, so no tool result can reach the kernel |
+| opencode | ✓ | ✓ | ✓ | ✓ | 1.19.6 — `session.messages` shape, `metadata.exit`, a real run recorded S1/S2 |
+| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 — the plugin recorded a real turn on `session/event` |
+
+- **schema**: the tool parsed the configuration this kernel wrote.
+- **runtime**: the tool ran the wired hook, or loaded the plugin, for real.
+- **events**: the payload/transcript carried the fields the kernel reads, with the
+  right values.
+- **end to end**: a real host session produced a record that reached the store's
+  reflection window.
+
+`nebis adapters` prints the four levels per adapter, and `doctor` repeats them in
+its table and names the gap for any adapter that is *in use* but not fully
+verified — a missing Cursor is availability, not a warning about the loop. A
+third-party adapter that declares nothing is shown as `····`, because a tier
+alone is a promise the kernel has not checked.
+
 ## Knowledge levels
 
 Nebis implements two knowledge levels itself and reserves a third for a team to

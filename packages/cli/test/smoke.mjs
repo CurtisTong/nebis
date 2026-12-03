@@ -3838,6 +3838,64 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
 })
 
+check('every adapter states how far it has actually been verified', () => {
+  const rows = JSON.parse(run(['adapters', '--json', '--workdir-nope'].filter((arg) => arg !== '--workdir-nope') ? ['adapters', '--json'] : ['adapters']).stdout)
+  if (rows.length < 6) throw new Error(`adapters=${rows.length}`)
+  const levels = ['schema', 'runtime', 'events', 'e2e']
+  for (const row of rows) {
+    for (const level of levels) {
+      if (typeof row.verification?.[level] !== 'boolean') {
+        throw new Error(`${row.id}.verification.${level}=${JSON.stringify(row.verification?.[level])}`)
+      }
+    }
+    if (typeof row.verified !== 'number') throw new Error(`${row.id}.verified is not a number`)
+    // A level that is false has to say why, or "not verified" reads as "fine".
+    for (const level of levels) {
+      if (row.verification[level]) continue
+      if (!row.gaps.some((gap) => gap.toLowerCase().includes(level))) {
+        throw new Error(`${row.id}: ${level} is false and no gap names it: ${JSON.stringify(row.gaps)}`)
+      }
+    }
+  }
+  const byId = Object.fromEntries(rows.map((row) => [row.id, row]))
+
+  // The four levels must be able to disagree, or the matrix is decoration.
+  if (byId['claude-code'].verified !== 4) throw new Error(`claude-code verified=${byId['claude-code'].verified}`)
+  if (byId.cursor.verified !== 0) throw new Error(`cursor verified=${byId.cursor.verified}`)
+  if (byId.codex.verification.e2e !== false) throw new Error('codex claims an end-to-end run it never had')
+  if (!/trust/.test(byId.codex.gaps.join(' '))) throw new Error(`codex gaps=${JSON.stringify(byId.codex.gaps)}`)
+  if (byId.zcode.verification.events !== false) throw new Error('zcode claims event coverage it cannot have')
+  // The measured table wins over "not installed": a machine without the package
+  // still knows what was verified somewhere, and says on which version.
+  if (byId.opencode.verified !== 4 || !byId.opencode.verifiedOn) {
+    throw new Error(`opencode=${JSON.stringify(byId.opencode)}`)
+  }
+
+  const text = run(['adapters'], { cwd: work }).stdout
+  if (!/s r e 2e/.test(text)) throw new Error('the listing has no verification column')
+  if (!/claude-code\s+T0\s+config\s+builtin\s+\S+\s+\u2713\u2713\u2713\u2713/.test(text)) {
+    throw new Error(`the listing does not show the four levels: ${text}`)
+  }
+  if (!/a dot is "not verified", not "broken"/.test(text)) throw new Error('the legend is missing')
+
+  // `doctor` names the gap only for an adapter that is actually in use: a
+  // missing Cursor is availability, not a warning about the loop.
+  const dir = path.join(sandbox, 'verifydoctor')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.codex'))
+  const codexHooks = { hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: 'nebis hook --tool codex' }] }] } }
+  fs.writeFileSync(path.join(dir, '.codex', 'hooks.json'), JSON.stringify(codexHooks))
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  const codexRow = report.adapters.find((row) => row.id === 'codex')
+  if (codexRow.verified !== 3) throw new Error(`doctor codex verified=${codexRow.verified}`)
+  const docText = run(['doctor'], { cwd: dir }).stdout
+  if (!/adapters in use whose behaviour has not been fully verified/.test(docText)) {
+    throw new Error('doctor does not name the verification gap of an adapter in use')
+  }
+  if (/Cursor\s+0\/4/.test(docText)) throw new Error('an adapter that is not configured was reported as a gap')
+})
+
 check('analytics reports what the loop actually produced', () => {
   const dir = path.join(sandbox, 'analytics')
   fs.mkdirSync(dir)

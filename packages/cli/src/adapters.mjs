@@ -21,6 +21,20 @@ import path from 'node:path'
  *   T0 : an end-of-turn/session hook exists and can block or continue
  *   T0*: only a per-turn hook exists (no session end)
  *   T1 : no usable shell hook; needs a plugin or an external scheduler
+ *
+ * `verification` records how far each adapter has actually been checked, because
+ * a tier says what a tool *can* do and says nothing about whether this kernel has
+ * seen it do it. Four independent levels, each one implying the previous:
+ *
+ *   schema   the configuration shape was parsed by the real tool
+ *   runtime  the tool ran the wired hook (or loaded the plugin) for real
+ *   events   the payload/transcript carried the fields the kernel reads, with
+ *            the right values
+ *   e2e      a real host session produced a record that reached the store's
+ *            reflection window
+ *
+ * A `false` level carries a `gaps` sentence saying what is missing, so "not
+ * verified" is never mistaken for "verified and fine".
  */
 
 const HOOK_MARKER = 'nebis'
@@ -238,6 +252,53 @@ export const KNOWN_EXTERNAL = [
   },
 ]
 
+/**
+ * What has actually been exercised, by adapter id.
+ *
+ * One table rather than a field on each entry, because an installed package is
+ * discovered from its own `nebis-adapter.json` and never passes through the
+ * builtin/stub definitions — the same row would otherwise say 4/4 when the stub
+ * was listed and 0/4 when the package was installed. A third-party manifest may
+ * declare its own levels; this table is what the kernel itself has measured.
+ */
+export const VERIFICATION = {
+  'claude-code': {
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn: 'Claude Code 2.1.332 (real `claude -p` SessionEnd; native transcript)',
+    gaps: [],
+  },
+  codex: {
+    levels: { schema: true, runtime: true, events: true, e2e: false },
+    verifiedOn: 'codex-cli 0.172.0 (`hooks/list` parses the entry; rollout transcript shapes)',
+    gaps: [
+      'e2e: a trusted run has not been exercised end to end — before `/hooks` trust the hook writes nothing, and trust could not be granted from this machine',
+    ],
+  },
+  cursor: {
+    levels: { schema: false, runtime: false, events: false, e2e: false },
+    verifiedOn: null,
+    gaps: ['no Cursor install was available: the schema follows the vendor docs and nothing has been run'],
+  },
+  zcode: {
+    levels: { schema: true, runtime: true, events: false, e2e: false },
+    verifiedOn: 'ZCode 0.18.0 (real `zcode -p` Stop payload recorded)',
+    gaps: [
+      'events: its transcript_path holds only the last assistant message, so no tool result reaches the kernel and a ZCode session can never raise S1/S2',
+      'e2e: a record is written, but it can never carry a learnable signal',
+    ],
+  },
+  'deepseek-harness': {
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn: 'DeepSeek Harness 0.2.2-rc.5 (plugin on session/event, a real turn recorded)',
+    gaps: [],
+  },
+  opencode: {
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn: 'opencode 1.19.6 (session.messages shape, metadata.exit, a real run recorded S1/S2)',
+    gaps: [],
+  },
+}
+
 /** All adapters this installation can see: builtin, then known-external, then third-party. */
 export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
   const discovered = discoverExternal({ cwd, kernelRoot })
@@ -298,6 +359,33 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   else if (adapter.mechanism === 'plugin') status = 'plugin-installed-unconfigured'
   else status = 'absent'
 
+  // What the kernel measured wins; a third-party manifest may declare its own.
+  // Absent both, the honest answer is "nothing verified" — a tier alone reads as
+  // a promise the kernel has not checked.
+  const measured = VERIFICATION[adapter.id] ?? null
+  const declared = measured ? measured.levels : adapter.verification
+  const verification = {
+    schema: declared?.schema === true,
+    runtime: declared?.runtime === true,
+    events: declared?.events === true,
+    e2e: declared?.e2e === true,
+  }
+  const gaps = Array.isArray(measured?.gaps)
+    ? measured.gaps.slice()
+    : Array.isArray(adapter.gaps)
+      ? adapter.gaps.slice()
+      : []
+  if (!declared) {
+    gaps.push('this adapter declares no verification; nothing here has been exercised on this machine')
+  } else {
+    // A level that is false needs a reason, or "not verified" reads as "fine".
+    for (const level of ['schema', 'runtime', 'events', 'e2e']) {
+      if (!verification[level] && !gaps.some((gap) => gap.toLowerCase().includes(level))) {
+        gaps.push(`${level}: not verified`)
+      }
+    }
+  }
+
   return {
     id: adapter.id,
     label: adapter.label,
@@ -310,7 +398,20 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     files: seen,
     notes: adapter.notes ?? [],
     resume: adapter.resume ?? null,
+    verification,
+    verifiedOn: measured?.verifiedOn ?? adapter.verifiedOn ?? null,
+    gaps,
+    // How many of the four levels hold. `4/4` and `1/4` are the numbers a reader
+    // compares; the booleans are what a script branches on.
+    verified: ['schema', 'runtime', 'events', 'e2e'].filter((level) => verification[level]).length,
   }
+}
+
+/** `✓✓✓·` — the four levels in the order they imply each other. */
+export function verificationBadge(verification) {
+  return ['schema', 'runtime', 'events', 'e2e']
+    .map((level) => (verification?.[level] === true ? '\u2713' : '\u00b7'))
+    .join('')
 }
 
 export function inspectAll(opts = {}) {
