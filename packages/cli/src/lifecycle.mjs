@@ -1,0 +1,116 @@
+import { sha256Bytes } from './util.mjs'
+
+/**
+ * Memory lifecycle.
+ *
+ * A claim is not true forever. A skill body carries its own version fence — the
+ * hash and the version history — but a memory row had only `status`, so the two
+ * ways a claim dies quietly were invisible: it stopped applying (a JDK pin for a
+ * build that no longer uses that JDK) or it was never true yet (a rule adopted
+ * ahead of the migration that makes it true).
+ *
+ * Two optional dates fix that, and are the only new state:
+ *
+ *   validFrom   the claim starts applying (absent: it always did)
+ *   validUntil  the claim stops applying (absent: no known end)
+ *
+ * Everything else here is *derived* and never stored, because the audit was
+ * right about confidence: a number an agent types into its own proposal is not
+ * evidence of anything. `confidenceOf` computes it from the observations the
+ * proposal already had to cite, so it cannot be inflated without inventing
+ * evidence — which the gate already refuses.
+ */
+
+/** The date component of an ISO string, or null when it is not a usable date. */
+export function dayOf(value) {
+  if (typeof value !== 'string') return null
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value)
+  if (!match) return null
+  const day = match[1]
+  const parsed = Date.parse(`${day}T00:00:00Z`)
+  return Number.isFinite(parsed) ? day : null
+}
+
+/**
+ * Where a memory row sits in its life.
+ *
+ * `status` says what a human or the kernel did to it; the dates say whether it
+ * still applies. Both are needed: an `expired` claim is still merged (nobody
+ * retired it), and a `retired` claim is retired whatever its dates say.
+ */
+export function lifecycleOf(entry, today = null) {
+  if (!entry || typeof entry !== 'object') return 'unreadable'
+  if (entry.status === 'retired') return 'retired'
+  if (entry.status === 'rolled_back') return 'rolled_back'
+  if (entry.status === 'superseded') return 'superseded'
+  if (entry.status !== 'merged') return 'proposed'
+  const now = today ?? new Date().toISOString().slice(0, 10)
+  const from = dayOf(entry.validFrom)
+  if (from && from > now) return 'scheduled'
+  const until = dayOf(entry.validUntil)
+  // `validUntil` is the last day the claim applies, so it is expired the day
+  // after. A date that equals today is still valid — retiring at midnight of the
+  // day it was written for would make the field mean something else.
+  if (until && until < now) return 'expired'
+  return 'active'
+}
+
+/** Only these entries belong in what the agent reads. */
+export function activeMemory(entries, today = null) {
+  return (Array.isArray(entries) ? entries : []).filter((entry) => lifecycleOf(entry, today) === 'active')
+}
+
+/** Counts per lifecycle, for `status` and `doctor`. */
+export function lifecycleSummary(entries, today = null) {
+  const counts = { active: 0, scheduled: 0, expired: 0, retired: 0, rolled_back: 0, superseded: 0, proposed: 0 }
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const state = lifecycleOf(entry, today)
+    counts[state] = (counts[state] ?? 0) + 1
+  }
+  return counts
+}
+
+/**
+ * A confidence the kernel computes, not one an agent asserts.
+ *
+ * The inputs are the ones the proposal could not avoid producing: how many
+ * observations it cited, whether any of them was mechanical (S1 — a compiler or
+ * a test said so, not a person), and whether the same claim was independently
+ * seen in more than one repository (a promotion). There is no term for "the
+ * model felt sure", because that is the term the whole project exists to remove.
+ *
+ * `replay` is accepted for future use and deliberately unused: a replay measures
+ * a skill body, and a memory claim has none.
+ */
+export function confidenceOf(entry) {
+  const evidence = Array.isArray(entry?.evidence) ? entry.evidence.filter(Boolean) : []
+  const observations = evidence.length
+  const mechanical = evidence.some((item) => item.signal === 'S1')
+  const projects = Array.isArray(entry?.promotedFrom) ? entry.promotedFrom.filter(Boolean).length : 0
+  let score = 0.25 + 0.1 * Math.min(observations, 4)
+  if (mechanical) score += 0.1
+  if (projects >= 2) score += 0.1
+  // Never 1.0: a claim is context, and "certain" would tell the agent to stop
+  // checking it against the code, which the generated skill explicitly asks it
+  // not to do.
+  score = Math.min(0.95, Math.max(0.05, score))
+  return {
+    confidence: Number(score.toFixed(2)),
+    basis: { observations, mechanical, projects },
+  }
+}
+
+/**
+ * The id of the row a memory entry supersedes, if any.
+ *
+ * `amendMemory` writes `supersedes: <old id>` on the replacement, so a chain is
+ * readable in one direction. A claim that was never amended has none.
+ */
+export function supersedesOf(entry) {
+  return typeof entry?.supersedes === 'string' && entry.supersedes !== '' ? entry.supersedes : null
+}
+
+/** Total order for a lifecycle list: active first, dead last, stable inside. */
+export function lifecycleRank(state) {
+  return ['active', 'scheduled', 'expired', 'retired', 'rolled_back', 'superseded', 'proposed', 'unreadable'].indexOf(state)
+}

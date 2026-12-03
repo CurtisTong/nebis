@@ -292,13 +292,19 @@ export function readMemory(scope, opts = {}) {
 
 /** Stable 12-char hash of the fields an amend/retire is allowed to replace. */
 export function memoryHash(entry) {
-  return sha256(
-    JSON.stringify({
-      claim: entry.claim ?? '',
-      kind: entry.kind ?? 'fact',
-      evidence: entry.evidence ?? [],
-    }),
-  ).slice(0, 12)
+  // Lifecycle fields are part of what an amend fences, but only when they are
+  // set: an entry written before they existed must keep hashing to the value a
+  // pending proposal already recorded, or every in-flight amend would fail the
+  // fence for a reason the reader cannot see.
+  const payload = {
+    claim: entry.claim ?? '',
+    kind: entry.kind ?? 'fact',
+    evidence: entry.evidence ?? [],
+  };
+  for (const field of ['tags', 'validFrom', 'validUntil']) {
+    if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]
+  }
+  return sha256(JSON.stringify(payload)).slice(0, 12)
 }
 
 export function amendMemory(scope, proposal, opts = {}) {
@@ -329,6 +335,9 @@ export function amendMemory(scope, proposal, opts = {}) {
     status: 'merged',
     proposal: proposal.id,
     supersedes: target.id,
+    // A date the amend does not restate is inherited: "this is still the
+    // JDK-8 rule, reworded" must not silently make an expiring claim permanent.
+    ...inheritedLifecycle(proposal, target),
   }
   const next = entries.map((entry) =>
     entry && entry.id === target.id
@@ -368,6 +377,21 @@ export function retireMemory(scope, proposal, opts = {}) {
   writeJsonl(paths.memory, next)
   appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id })
   return { retired: true, id: target.id }
+}
+
+/**
+ * Lifecycle fields an amend keeps when it does not say otherwise.
+ *
+ * An amend that *does* set a field wins, including setting it to null
+ * (`validUntil: null` lifts an expiry). Only absent fields are inherited.
+ */
+function inheritedLifecycle(proposal, target) {
+  const out = {}
+  for (const field of ['validFrom', 'validUntil', 'tags']) {
+    if (proposal[field] !== undefined) out[field] = proposal[field]
+    else if (target[field] !== undefined) out[field] = target[field]
+  }
+  return out
 }
 
 /**

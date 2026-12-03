@@ -26,6 +26,7 @@ import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
 import { applyPlan } from '../src/wire.mjs'
 import { combinedSigma } from '../src/replay.mjs'
 import { exitVerdict, stats, verdictOf } from '../src/replay.mjs'
+import { confidenceOf, lifecycleOf, lifecycleSummary } from '../src/lifecycle.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 const REPO = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
@@ -3847,6 +3848,205 @@ check('a withdrawn team skill is reported and pruned', () => {
   if (fs.existsSync(link) || fs.lstatSync(link, { throwIfNoEntry: false })) throw new Error('the dead link survived')
   const healed = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
   if (healed.defects.danglingTeamLinks.length !== 0) throw new Error('doctor still reports the pruned link')
+})
+
+check('a memory claim has a life, and only the living part is rendered', () => {
+  const dir = path.join(sandbox, 'lifecycle')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const today = new Date().toISOString().slice(0, 10)
+  const day = (offset) => {
+    const d = new Date(`${today}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + offset)
+    return d.toISOString().slice(0, 10)
+  }
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'life-1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const propose = (id, extra) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: extra.claim,
+        evidence: extra.evidence ?? [{ session: 'life-1', step: 1, signal: 'S1' }],
+        ...extra.fields,
+      }),
+    )
+    return run(['propose', '--file', file, '--json'], { cwd: dir })
+  }
+
+  // A claim that still applies, one that expired yesterday, one that starts next week.
+  propose('p-20261203-950', { claim: 'active claim', fields: { tags: ['java', 'maven'], validFrom: day(-30) } })
+  propose('p-20261203-951', {
+    claim: 'expired claim',
+    fields: { validFrom: day(-40), validUntil: day(-1) },
+  })
+  propose('p-20261203-952', { claim: 'scheduled claim', fields: { validFrom: day(7) } })
+  for (const id of ['p-20261203-950', 'p-20261203-951', 'p-20261203-952']) {
+    run(['proposal', 'accept', id], { cwd: dir })
+  }
+
+  // The stored rows carry the dates; the amend path inherits what it does not restate.
+  const rows = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const active = rows.find((row) => row.claim === 'active claim')
+  if (active.tags.join(',') !== 'java,maven') throw new Error(`tags=${JSON.stringify(active.tags)}`)
+  if (active.validFrom !== day(-30)) throw new Error(`validFrom=${active.validFrom}`)
+  const expiredRow = rows.find((row) => row.claim === 'expired claim')
+  if (lifecycleOf(expiredRow, today) !== 'expired') throw new Error('a past validUntil is not expired')
+
+  // `status` separates what applies from what is still merged.
+  const status = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  const project = status.scopes.find((scope) => scope.scope === 'project')
+  if (project.memory !== 1) throw new Error(`active memory=${project.memory}`)
+  if (project.memoryLifecycle.expired !== 1) throw new Error(`lifecycle=${JSON.stringify(project.memoryLifecycle)}`)
+  if (project.memoryLifecycle.scheduled !== 1) throw new Error(`lifecycle=${JSON.stringify(project.memoryLifecycle)}`)
+
+  // The generated skill carries the active claim and neither of the other two.
+  const exported = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (exported.memory.entries !== 1) throw new Error(`rendered=${exported.memory.entries}`)
+  if (exported.memory.lifecycle.expired !== 1) throw new Error(`export lifecycle=${JSON.stringify(exported.memory.lifecycle)}`)
+  const skill = fs.readFileSync(path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  if (!skill.includes('active claim')) throw new Error('the active claim is missing')
+  if (skill.includes('expired claim')) throw new Error('an expired claim was rendered')
+  if (skill.includes('scheduled claim')) throw new Error('a not-yet-valid claim was rendered')
+
+  // `doctor` names the expired row; the scheduled one is a note, not a problem.
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
+  if (report.defects.expiredClaims.length !== 1) throw new Error(`expired=${JSON.stringify(report.defects.expiredClaims)}`)
+  if (report.defects.scheduledClaims.length !== 1) throw new Error('the scheduled claim is not reported')
+  if (report.problems.groups.some((group) => group.key === 'scheduledClaims')) {
+    throw new Error('a claim that has not started is counted as a fault')
+  }
+  const text = run(['doctor'], { cwd: dir }).stdout
+  if (!/memory claims past their validUntil/.test(text)) throw new Error('doctor does not name the expired claim')
+
+  // The T+7 audit does not wait seven days for a claim that expired on its own,
+  // and `--rollback` retires it.
+  const audited = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  const expiredAudit = audited.rows.find((row) => row.id === 'p-20261203-951')
+  if (!expiredAudit) throw new Error('the expired merge is not in the audit')
+  if (expiredAudit.lifecycle !== 'expired') throw new Error(`lifecycle=${expiredAudit.lifecycle}`)
+  if (!expiredAudit.stale) throw new Error('an expired claim was not reported stale')
+  if (!(expiredAudit.confidence > 0 && expiredAudit.confidence < 1)) {
+    throw new Error(`confidence=${expiredAudit.confidence}`)
+  }
+  run(['audit', '--rollback'], { cwd: dir })
+  const after = fs
+    .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .find((row) => row.claim === 'expired claim')
+  // Either undo is fine — `audit --rollback` uses the proposal path where it can
+  // (which marks the row rolled_back) and retire otherwise. What must not happen
+  // is the expired claim staying merged and therefore staying "active" to a
+  // reader that only looks at status.
+  if (after.status === 'merged') throw new Error('the expired claim is still merged')
+})
+
+check('memory lifecycle fields are validated, and only memory accepts them', () => {
+  const dir = path.join(sandbox, 'lifecyclevalid')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'val-1', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const attempt = (id, extra) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim: 'validated claim',
+        evidence: [{ session: 'val-1', step: 1, signal: 'S1' }],
+        ...extra,
+      }),
+    )
+    return run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  }
+  const cases = [
+    [{ validUntil: '31/12/2026' }, /validUntil must be a date/],
+    [{ validUntil: '2026-02-31' }, /not a real calendar date/],
+    [{ validFrom: '2026-06-01', validUntil: '2026-05-01' }, /before validFrom/],
+    [{ tags: ['ok', 'ok'] }, /duplicate/],
+    [{ tags: ['Not A Slug'] }, /invalid tag/],
+  ]
+  cases.forEach(([fields, pattern], index) => {
+    const refused = attempt(`p-20261203-9${60 + index}`, fields)
+    if (!pattern.test(refused.stderr)) throw new Error(`${Object.keys(fields)} said: ${refused.stderr}`)
+  })
+
+  // A skill body is versioned by hash; a date on it would be a second, weaker fence.
+  const file = path.join(dir, 'skilldate.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261203-970',
+      scope: 'skill',
+      action: 'add',
+      target: 'dated',
+      confidence: 'high',
+      claim: 'dated skill',
+      evidence: [{ session: 'val-1', step: 1, signal: 'S1' }],
+      validUntil: '2026-12-31',
+      patch: { after: '---\nname: dated\ndescription: x\n---\nbody\n' },
+    }),
+  )
+  const skillRefused = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+  if (!/belong to a memory claim/.test(skillRefused.stderr)) throw new Error(`skill date said: ${skillRefused.stderr}`)
+})
+
+check('confidence is computed from evidence, not asserted', () => {
+  const one = confidenceOf({ evidence: [{ session: 'a', step: 1, signal: 'S2' }] })
+  const two = confidenceOf({ evidence: [{ session: 'a', step: 1, signal: 'S2' }, { session: 'b', step: 2, signal: 'S2' }] })
+  const mechanical = confidenceOf({ evidence: [{ session: 'a', step: 1, signal: 'S1' }] })
+  const promoted = confidenceOf({
+    evidence: [{ session: 'a', step: 1, signal: 'S1' }],
+    promotedFrom: ['/repo/a', '/repo/b'],
+  })
+  if (!(one.confidence < two.confidence)) throw new Error('more observations did not raise confidence')
+  // Compared at equal observation counts: one mechanical failure outweighs one
+  // correction, and two corrections do not outweigh two mechanical failures.
+  if (!(one.confidence < mechanical.confidence)) throw new Error('a mechanical failure did not outweigh a correction')
+  const twoMechanical = confidenceOf({
+    evidence: [{ session: 'a', step: 1, signal: 'S1' }, { session: 'b', step: 2, signal: 'S1' }],
+  })
+  if (!(two.confidence < twoMechanical.confidence)) throw new Error('observation count and signal strength did not add up')
+  if (!(mechanical.confidence < promoted.confidence)) throw new Error('cross-project replication did not raise confidence')
+  if (promoted.confidence > 0.95) throw new Error(`confidence=${promoted.confidence} — never certain`)
+  const typed = confidenceOf({ evidence: [], confidence: 'high', claim: 'x' })
+  if (typed.confidence >= one.confidence) throw new Error('a self-reported field influenced the score')
+  if (typed.basis.observations !== 0) throw new Error(`basis=${JSON.stringify(typed.basis)}`)
+
+  // The summary groups a store by life, which is what `status` reports.
+  const counts = lifecycleSummary(
+    [
+      { status: 'merged' },
+      { status: 'merged', validUntil: '2020-01-01' },
+      { status: 'merged', validFrom: '2999-01-01' },
+      { status: 'retired' },
+    ],
+    '2026-12-03',
+  )
+  if (counts.active !== 1 || counts.expired !== 1 || counts.scheduled !== 1 || counts.retired !== 1) {
+    throw new Error(`counts=${JSON.stringify(counts)}`)
+  }
 })
 
 check('a hook never fails the host turn, whatever is wrong with the store', () => {

@@ -32,6 +32,13 @@ const MAX_PATCH_BYTES = 256 * 1024
 // `kind` is rendered into the generated skill as `[kind]`, so it has to be a
 // short slug rather than free text.
 const KIND = /^[a-z][a-z0-9-]{0,23}$/
+// Tags are matched against by people and by `status`, not rendered as prose, so
+// they are slugs. Eight is enough to characterise a claim and few enough that
+// the list stays a filter rather than a description.
+const TAG = /^[a-z][a-z0-9-]{0,23}$/
+const MAX_TAGS = 8
+/** A lifecycle date is a day, not a timestamp: `validUntil` means "through". */
+const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 export function assertProposalId(id) {
   if (typeof id !== 'string' || !PROPOSAL_ID.test(id)) {
@@ -141,6 +148,60 @@ export function assertSkillBody(text, label = 'skill body') {
   }
 }
 
+/**
+ * The optional lifecycle fields a memory proposal may carry.
+ *
+ * Only a memory proposal has them: a skill body is versioned by hash and rolled
+ * back by `versions`, so a date on a skill would be a second, weaker fence. A
+ * skill proposal that sets one is refused rather than ignored — a field silently
+ * dropped is a field the author believes is in effect.
+ */
+export function assertMemoryLifecycle(proposal) {
+  const fields = ['validFrom', 'validUntil', 'tags']
+  const present = fields.filter((field) => proposal[field] !== undefined)
+  if (present.length === 0) return proposal
+  if (proposal.scope !== 'memory') {
+    throw new ValidationError(
+      `${present.join(', ')} belong to a memory claim; a ${proposal.scope} proposal is versioned by hash instead`,
+    )
+  }
+  for (const field of ['validFrom', 'validUntil']) {
+    const value = proposal[field]
+    // Absent is not "unset to null": only a field the author wrote is checked,
+    // and `null` is the explicit way to say "no date".
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || !DAY.test(value)) {
+      throw new ValidationError(`${field} must be a date like 2026-12-31 (got ${JSON.stringify(value)})`)
+    }
+    // A day that parses as a pattern but not as a date (`2026-02-31`) would
+    // compare as a string and sort after `2026-03-01`.
+    const parsed = Date.parse(`${value}T00:00:00Z`)
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) {
+      throw new ValidationError(`${field} is not a real calendar date: ${value}`)
+    }
+  }
+  const from = proposal.validFrom ?? null
+  const until = proposal.validUntil ?? null
+  if (from && until && until < from) {
+    throw new ValidationError(`validUntil (${until}) is before validFrom (${from}) — the claim would never apply`)
+  }
+  if (proposal.tags !== undefined) {
+    if (!Array.isArray(proposal.tags)) throw new ValidationError('tags must be an array')
+    if (proposal.tags.length > MAX_TAGS) {
+      throw new ValidationError(`at most ${MAX_TAGS} tags are kept (got ${proposal.tags.length})`)
+    }
+    for (const tag of proposal.tags) {
+      if (typeof tag !== 'string' || !TAG.test(tag)) {
+        throw new ValidationError(`invalid tag: ${JSON.stringify(tag)} (expected a short lowercase slug)`)
+      }
+    }
+    if (new Set(proposal.tags).size !== proposal.tags.length) {
+      throw new ValidationError('tags list a duplicate; one tag is one filter')
+    }
+  }
+  return proposal
+}
+
 export function assertProposalShape(proposal) {
   if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
     throw new ValidationError('proposal must be a JSON object')
@@ -192,6 +253,7 @@ export function assertProposalShape(proposal) {
   if (proposal.claim.length > 300) {
     throw new ValidationError(`proposal claim is too long (${proposal.claim.length} > 300)`)
   }
+  assertMemoryLifecycle(proposal)
   if (!Array.isArray(proposal.evidence) || proposal.evidence.length === 0) {
     throw new ValidationError('proposal has no evidence — proposals without evidence are discarded by rule')
   }

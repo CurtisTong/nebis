@@ -23,6 +23,7 @@ import {
   teamDanglingLinks,
 } from './export.mjs'
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
+import { activeMemory, confidenceOf, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { RiskError, checkConfigValues, classify, parseSchedule, passesGate, touchesProtected } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
@@ -403,6 +404,7 @@ const PROBLEM_GROUPS = [
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
   ['mergeConflicts', 'file with a merge conflict'],
+  ['expiredClaims', 'expired memory claim still merged'],
   ['teamKnowledge', 'team knowledge problem'],
   ['danglingTeamLinks', 'team link that points at nothing'],
   ['unreadableBatch', 'unreadable batch file'],
@@ -976,7 +978,12 @@ function cmdStatus(flags, cwd) {
     // One read: the counts below all come from the same rows.
     const unreadable = []
     const rows = readMemory(scope, { cwd, onError: (err) => unreadable.push(err) })
+    // `merged` is the store's own status; `active` is what still applies. The
+    // two differ once a claim has a `validUntil`, and a reader asking "how much
+    // memory do I have" means the second.
     const merged = rows.filter((entry) => entry && entry.status === 'merged')
+    const lifecycle = lifecycleSummary(rows)
+    const active = merged.filter((entry) => lifecycleOf(entry) === 'active')
     // The user store aggregates repositories, so "3 claims" means something
     // different there than in a project store. Say how many projects they came
     // from, and how many are cross-project conclusions.
@@ -1003,8 +1010,17 @@ function cmdStatus(flags, cwd) {
       // `memory` answers "how many claims are active", which is what a reader
       // expects; superseded/rolled_back rows are history and are counted
       // separately instead of inflating the number.
-      memory: merged.length,
+      memory: active.length,
       memoryRows: rows.length,
+      // The rest of the life: kept in the store, not in the agent's context.
+      memoryLifecycle: {
+        active: lifecycle.active,
+        scheduled: lifecycle.scheduled,
+        expired: lifecycle.expired,
+        retired: lifecycle.retired,
+        rolledBack: lifecycle.rolled_back,
+        superseded: lifecycle.superseded,
+      },
       memoryUnreadable: unreadable.length,
       memoryProjects: projects.size,
       memoryOriginsMissing: missingOrigins.length,
@@ -1331,8 +1347,14 @@ function cmdDoctor(flags, cwd) {
   const mergeConflicts = mergeConflictFiles(cwd)
   const conflictedFiles = new Set(mergeConflicts.map((item) => item.file))
   const unreadableMemory = []
-  const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) =>
-    readMemory(scope, {
+  // `expiredClaims` is what a lifecycle needs and a status cannot express: the
+  // row is still merged, but the rule it states stopped applying. Nothing else
+  // notices — the export already leaves it out, so the only symptom is a claim
+  // that quietly never reaches the agent.
+  const expiredClaims = []
+  const scheduledClaims = []
+  const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) => {
+    const rows = readMemory(scope, {
       cwd,
       onError: (err) => {
         // One file, one diagnosis: the conflict group names the cause and the
@@ -1342,8 +1364,22 @@ function cmdDoctor(flags, cwd) {
           unreadableMemory.push({ scope, file: err.file, message: err.message })
         }
       },
-    }).filter((entry) => entry && entry.status === 'merged'),
-  )
+    })
+    for (const entry of rows) {
+      const state = lifecycleOf(entry)
+      if (state === 'expired') {
+        expiredClaims.push({
+          scope,
+          id: entry.id ?? null,
+          claim: oneLine(entry.claim ?? '', 120),
+          validUntil: entry.validUntil ?? null,
+        })
+      } else if (state === 'scheduled') {
+        scheduledClaims.push({ scope, id: entry.id ?? null, validFrom: entry.validFrom ?? null })
+      }
+    }
+    return activeMemory(rows)
+  })
   const memoryTokens = Math.ceil(memorySkillText(memoryEntries, today(), activeScope).length / 4)
   const memoryRatio = memoryTokens / budgetUsage.contextTokens
   const descBudgetPct = Number(config.SKILL_DESC_BUDGET_PCT) > 0 ? Number(config.SKILL_DESC_BUDGET_PCT) : 1
@@ -1563,6 +1599,8 @@ function cmdDoctor(flags, cwd) {
     pendingMissingReplay: danglingReplay,
     unreadableProposals,
     mergeConflicts,
+    expiredClaims,
+    scheduledClaims,
     teamKnowledge: team.problems,
     danglingTeamLinks: danglingTeam,
     ignoreDrift: ignoreDriftEntries,
@@ -1653,6 +1691,24 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(ignoreDriftEntries.length > 0
       ? [`note — ${ignoreDriftEntries[0].note}`, '']
+      : []),
+    ...(expiredClaims.length > 0
+      ? [
+          // The heading carries the fix on purpose: an indented sentence below
+          // it is compared word by word against --json, and this is guidance.
+          'WARNING — memory claims past their validUntil are no longer rendered into the skill; retire or amend them:',
+          ...expiredClaims.map(
+            (item) => `  ${item.scope}/${item.id ?? '?'}  until ${item.validUntil ?? '?'}  ${item.claim}`,
+          ),
+          '',
+        ]
+      : []),
+    ...(scheduledClaims.length > 0
+      ? [
+          'note — memory claims whose validFrom is still in the future are not rendered yet:',
+          ...scheduledClaims.map((item) => `  ${item.scope}/${item.id ?? '?'}  from ${item.validFrom ?? '?'}`),
+          '',
+        ]
       : []),
     ...(danglingTeam.length > 0
       ? [
@@ -2308,6 +2364,10 @@ function cmdProposal(flags, args, cwd) {
             proposal: id,
             kind: proposal.kind ?? 'fact',
             project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+            // Optional lifecycle: absent means "always applied, no known end".
+            ...(proposal.tags === undefined ? {} : { tags: proposal.tags }),
+            ...(proposal.validFrom === undefined ? {} : { validFrom: proposal.validFrom }),
+            ...(proposal.validUntil === undefined ? {} : { validUntil: proposal.validUntil }),
           },
           { cwd },
         )
@@ -3362,6 +3422,12 @@ function cmdAudit(flags, cwd) {
     // than a candidate for retirement — auditing a superseded claim as "nobody
     // read it" asks for a rollback of the very change that replaced it.
     const liveState = mergedLiveState(scope, proposal, { cwd, memory: memoryById })
+    // What a reviewer cannot get from `used`/`stale`: how strong the evidence is
+    // (computed, never typed in) and whether the claim still applies.
+    const memoryRow =
+      proposal.scope === 'memory' && typeof proposal.memoryId === 'string'
+        ? memoryById.get(proposal.memoryId) ?? null
+        : null
     const superseded = liveState !== 'live'
     const used = usage.some((record) => {
       const matches =
@@ -3400,14 +3466,21 @@ function cmdAudit(flags, cwd) {
       // Which of the two superseded states, so a reader can tell a hand edit from
       // a deletion without opening the store.
       liveState,
+      ...(memoryRow
+        ? { lifecycle: lifecycleOf(memoryRow), ...confidenceOf(memoryRow) }
+        : {}),
       stale:
+        // An expired claim is stale by its own statement, whatever its age: the
+        // window asks "has this had time to prove itself", and a rule past its
+        // `validUntil` has answered that question already.
+        (memoryRow !== null && lifecycleOf(memoryRow) === 'expired') ||
         // Explicit rather than relying on `!null`: a superseded row is history.
-        !superseded &&
-        usageProblems.length === 0 &&
-        !(!used && olderThanUsageHorizon(proposal.appliedAt)) &&
-        ageDays !== null &&
-        ageDays >= windowDays &&
-        !used,
+        (!superseded &&
+          usageProblems.length === 0 &&
+          !(!used && olderThanUsageHorizon(proposal.appliedAt)) &&
+          ageDays !== null &&
+          ageDays >= windowDays &&
+          !used),
     }
   })
   // Memory claims that no merged proposal accounts for — promoted ones, and
@@ -3436,6 +3509,8 @@ function cmdAudit(flags, cwd) {
         source: 'memory',
         scope: 'memory',
         target: entry.id,
+        lifecycle: lifecycleOf(entry),
+        ...confidenceOf(entry),
         claim: typeof entry.claim === 'string' ? entry.claim : '',
         appliedAt: entry.ts ?? null,
         ageDays,
@@ -3446,12 +3521,13 @@ function cmdAudit(flags, cwd) {
         usageUnknown: usageProblems.length > 0 || memoryProblems.length > 0,
         usageTruncated: !used && olderThanUsageHorizon(entry.ts),
         stale:
-          usageProblems.length === 0 &&
-          memoryProblems.length === 0 &&
-          !(!used && olderThanUsageHorizon(entry.ts)) &&
-          ageDays !== null &&
-          ageDays >= windowDays &&
-          !used,
+          lifecycleOf(entry) === 'expired' ||
+          (usageProblems.length === 0 &&
+            memoryProblems.length === 0 &&
+            !(!used && olderThanUsageHorizon(entry.ts)) &&
+            ageDays !== null &&
+            ageDays >= windowDays &&
+            !used),
       }
     })
   rows.push(...standalone)
@@ -3492,7 +3568,7 @@ function cmdAudit(flags, cwd) {
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
@@ -3792,17 +3868,24 @@ function cmdExport(flags, cwd) {
   // Tolerant here: the counts are for display. `generateMemorySkill` is the
   // place that refuses to write from an unreadable file, so `--write` still
   // fails loudly instead of shipping a skill with holes.
-  const merged = readMemory(scope, { cwd: base, home, onError: () => {} }).filter(
-    (entry) =>
-      entry &&
-      entry.status === 'merged' &&
-      typeof entry.claim === 'string' &&
-      entry.claim.trim() !== '',
+  const storeRows = readMemory(scope, { cwd: base, home, onError: () => {} })
+  const merged = activeMemory(storeRows).filter(
+    (entry) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
   )
+  // What the generated skill deliberately leaves out. A count that only names
+  // the included entries says nothing about a claim that expired yesterday.
+  const memoryLifecycle = (() => {
+    const counts = { active: 0, scheduled: 0, expired: 0 }
+    for (const row of storeRows) {
+      const state = lifecycleOf(row)
+      if (state in counts) counts[state] += 1
+    }
+    return counts
+  })()
 
   let memory
   if (flags.uninstall) {
-    memory = { name: MEMORY_SKILL, entries: merged.length, retained: true }
+    memory = { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
   } else if (flags.write) {
     // The generated skill is a read of memory.jsonl plus a write into skills/
     // and versions/. An accept running at the same moment would otherwise be
@@ -3810,7 +3893,7 @@ function cmdExport(flags, cwd) {
     memory = withStoreLock(scope, () => generateMemorySkill(scope, { cwd: base, home }), { cwd: base, home })
     if (memory.error) die(memory.error, 3)
   } else {
-    memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0 }
+    memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0, lifecycle: memoryLifecycle }
   }
 
   // Team knowledge is consumed where the project is: the project store wins a
@@ -3831,19 +3914,23 @@ function cmdExport(flags, cwd) {
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
   const noun = merged.length === 1 ? 'entry' : 'entries'
+  const lifecycleNote =
+    memoryLifecycle.scheduled + memoryLifecycle.expired > 0
+      ? `, ${memoryLifecycle.scheduled} not yet valid, ${memoryLifecycle.expired} expired (not rendered)`
+      : ''
   const memoryNote = flags.uninstall
-    ? `${merged.length} merged ${noun} in the store (store retained)`
+    ? `${merged.length} active ${noun} in the store (store retained)`
     : memory.error
       ? 'error'
       : memory.removed
         ? 'removed: no merged entries'
         : memory.written
-          ? `generated${memoryNoteSuffix(memory)}`
+          ? `generated${memoryNoteSuffix(memory)}${lifecycleNote}`
           : memory.unchanged
-            ? `unchanged${memoryNoteSuffix(memory)}`
+            ? `unchanged${memoryNoteSuffix(memory)}${lifecycleNote}`
             : memory.wouldWrite
-              ? 'would generate'
-              : 'no merged entries'
+              ? `would generate${lifecycleNote}`
+              : `no active ${noun}${lifecycleNote}`
 
   const verb = flags.uninstall ? 'unexport' : 'export'
   const lines = [

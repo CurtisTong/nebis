@@ -16,6 +16,8 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 | Any preset, prompt, tool or model-routing change | **high** | human review, and only with replay readings |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
 | A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
+| A memory claim with `validUntil` in the past | **stale, not refused** | `audit` reports it and `audit --rollback` retires it; it is never rendered into `nebis-memory` |
+| A lifecycle field (`tags`, `validFrom`, `validUntil`) on a non-memory proposal | **forbidden** | rejected at `propose`; a skill body is versioned by hash, so a date on it would be a second, weaker fence |
 | An `add` whose target already exists | **high** | stored as an amend; human review |
 | An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
 | Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
@@ -70,6 +72,20 @@ escalation from a serious one without opening the file.
   `MAX_SKILLS` (15)
 - `description-budget-exceeded(<pct>% > <budget>%)`: skill descriptions would exceed
   1% of the context window
+
+Every merged memory claim has a lifecycle the kernel derives, never one an agent
+states: `active` (applies today), `scheduled` (`validFrom` in the future),
+`expired` (`validUntil` passed), `retired`, `rolled_back`, `superseded`. Only
+`active` rows are rendered into the generated `nebis-memory` skill, and `status`
+reports the counts. `audit` marks an expired row stale immediately — the T+7
+window asks whether a rule has had time to prove itself, and one past its own
+`validUntil` has answered.
+
+`confidence` is computed, not authored: `0.25 + 0.1 × observations` (capped at 4),
+`+0.1` when any observation is mechanical (S1), `+0.1` when the claim was
+independently seen in two or more repositories (`promotedFrom`), capped at 0.95.
+A `confidence` field in the proposal is the reviewer's own label for routing and
+never enters that number — the kernel reads the evidence it can check.
 
 There is no "the skill was used recently, so escalate" rule: the kernel does not
 read recent usage when classifying, and this file used to claim it did. Usage is

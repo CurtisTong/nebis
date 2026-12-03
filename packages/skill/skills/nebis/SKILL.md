@@ -79,9 +79,20 @@ Proposal shape (short form; full schema in `references/proposal.schema.json`):
   "target": "memory.jsonl",
   "confidence": "medium",
   "claim": "In this repo Maven 3.9 fails to parse the root pom; use 3.6.3 with JDK 8.",
-  "evidence": [{ "session": "abc123", "step": 14, "signal": "S1", "excerpt": "ERROR: duplicate declaration" }]
+  "evidence": [{ "session": "abc123", "step": 14, "signal": "S1", "excerpt": "ERROR: duplicate declaration" }],
+  "kind": "build",
+  "tags": ["java", "maven"],
+  "validUntil": "2027-06-30"
 }
 ```
+
+A memory claim may carry a life: `tags` (up to 8 slugs), `validFrom` and
+`validUntil` (days, `YYYY-MM-DD`; `null` means no bound). Only an active claim is
+rendered into `nebis-memory`; an expired or not-yet-valid one is kept in the
+store and reported by `doctor`, never handed to the agent. Set them when the rule
+is tied to a migration, a dependency pin or a plan — a claim that outlives its
+reason is worse than no claim. They belong to memory only: a skill is versioned
+by hash, so a date on it is refused.
 
 ## /nebis replay: measure, don't type numbers
 

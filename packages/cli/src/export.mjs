@@ -6,6 +6,7 @@ import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } fr
 import { today } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { conflictMarker, oneLine } from './text.mjs'
+import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -696,17 +697,25 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
   // Named as `unreadableMemory` so the caller can fail the export: shipping a
   // generated skill that silently omits a claim is worse than shipping none.
   const memoryProblems = []
-  const entries = readMemory(scope, {
+  const allRows = readMemory(scope, {
     cwd,
     home,
     onError: (err) => memoryProblems.push(err),
-  }).filter(
-    (entry) =>
-      entry &&
-      entry.status === 'merged' &&
-      typeof entry.claim === 'string' &&
-      entry.claim.trim() !== '',
+  })
+  // Only what still applies reaches the agent. An expired claim is a rule the
+  // store has not been told about yet, and a scheduled one is a rule for later;
+  // rendering either into `nebis-memory` tells the agent to follow it now.
+  const entries = activeMemory(allRows).filter(
+    (entry) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
   )
+  const lifecycle = (() => {
+    const counts = { active: 0, scheduled: 0, expired: 0 }
+    for (const row of allRows) {
+      const state = lifecycleOf(row)
+      if (state in counts) counts[state] += 1
+    }
+    return counts
+  })()
 
   if (memoryProblems.length > 0) {
     return {
@@ -721,9 +730,9 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
   if (entries.length === 0) {
     if (existing) {
       removeSkill(scope, MEMORY_SKILL, { reason: 'memory-export-empty' }, { cwd, home })
-      return { written: false, removed: true, entries: 0 }
+      return { written: false, removed: true, entries: 0, lifecycle }
     }
-    return { written: false, entries: 0 }
+    return { written: false, entries: 0, lifecycle }
   }
 
   const text = memorySkillText(entries, null, scope)
@@ -736,8 +745,8 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
   ).length
   const counts = { entries: entries.length, rendered, dropped, truncated }
   if (existing && existing.text === text) {
-    return { written: false, unchanged: true, ...counts }
+    return { written: false, unchanged: true, ...counts, lifecycle }
   }
   writeSkill(scope, MEMORY_SKILL, text, { reason: 'memory-export' }, { cwd, home })
-  return { written: true, ...counts }
+  return { written: true, ...counts, lifecycle }
 }
