@@ -3838,6 +3838,75 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
 })
 
+check('a skill can say it should load on demand, and the index is the only cost', () => {
+  const dir = path.join(sandbox, 'tiers')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const write = (name, description, extra = '') => {
+    const skillDir = path.join(dir, '.nebis', 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${description}\n${extra}---\nbody of ${name}\n`,
+    )
+  }
+  write('core-rules', 'always on')
+  write('java-build', 'maven multi module builds', 'tier: domain\n')
+  write('outage-2024', 'history of one outage', 'tier: case\n')
+
+  const listed = JSON.parse(run(['skills', '--json'], { cwd: dir }).stdout)
+  const project = listed.find((row) => row.scope === 'project')
+  if (project.tiers['java-build'] !== 'domain' || project.tiers['outage-2024'] !== 'case') {
+    throw new Error(`tiers=${JSON.stringify(project.tiers)}`)
+  }
+  if (project.tiers['core-rules'] !== 'core') throw new Error('a body with no tier is not core')
+  const text = run(['skills'], { cwd: dir }).stdout
+  if (!/java-build  \[domain: not linked, see nebis-index\]/.test(text)) {
+    throw new Error(`skills text: ${text}`)
+  }
+
+  const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (out.index.entries !== 2) throw new Error(`index entries=${out.index.entries}`)
+  const linked = out.plans.filter((plan) => plan.action === 'create').map((plan) => plan.skill).sort()
+  if (linked.join(',') !== 'core-rules,nebis-index') throw new Error(`linked=${linked.join(',')}`)
+  const indexFile = path.join(dir, '.nebis', 'skills', 'nebis-index', 'SKILL.md')
+  const body = fs.readFileSync(indexFile, 'utf8')
+  if (!body.includes('- `java-build` (domain) — maven multi module builds')) {
+    throw new Error('the index does not list the domain skill with its description')
+  }
+  if (!body.includes('.nebis/skills/outage-2024/SKILL.md')) throw new Error('the index has no path to read')
+  if (!fs.existsSync(path.join(dir, '.agents', 'skills', 'core-rules'))) throw new Error('the core skill was not linked')
+  if (fs.existsSync(path.join(dir, '.agents', 'skills', 'java-build'))) throw new Error('a domain skill was linked')
+
+  // Re-running is a no-op: the body is a pure function of the store.
+  const again = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (again.index.written || again.index.unchanged !== true) throw new Error(`second run index=${JSON.stringify(again.index)}`)
+
+  // Promoting a skill back to core links it and drops it from the index.
+  write('java-build', 'maven multi module builds')
+  const promoted = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir }).stdout)
+  if (promoted.index.entries !== 1) throw new Error(`index entries=${promoted.index.entries}`)
+  if (!fs.existsSync(path.join(dir, '.agents', 'skills', 'java-build'))) throw new Error('the promoted skill was not linked')
+
+  // A hand-written index is not overwritten, and an empty one is removed.
+  fs.writeFileSync(indexFile, '---\nname: nebis-index\ndescription: mine\n---\nmine\n')
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir, expectExit: 3 })
+  if (fs.readFileSync(indexFile, 'utf8') !== '---\nname: nebis-index\ndescription: mine\n---\nmine\n') {
+    throw new Error('a hand-written index was overwritten')
+  }
+  // The operator resolves it by removing their file; export then regenerates.
+  fs.rmSync(indexFile)
+
+  // `--uninstall` still sees a skill whose tier changed, so a link from before
+  // the change does not survive it.
+  write('java-build', 'maven multi module builds', 'tier: domain\n')
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+  run(['export', '--uninstall', '--write', '--tool', 'agents'], { cwd: dir })
+  for (const name of ['core-rules', 'java-build', 'nebis-index']) {
+    if (fs.existsSync(path.join(dir, '.agents', 'skills', name))) throw new Error(`${name} survived --uninstall`)
+  }
+})
+
 check('a withdrawn team skill is reported and pruned', () => {
   const dir = path.join(sandbox, 'teamwithdraw')
   const teamDir = path.join(sandbox, 'team-withdraw-src')

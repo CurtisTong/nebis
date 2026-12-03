@@ -94,6 +94,17 @@ is tied to a migration, a dependency pin or a plan — a claim that outlives its
 reason is worse than no claim. They belong to memory only: a skill is versioned
 by hash, so a date on it is refused.
 
+## Loading: core, domain, case
+
+A skill body may declare `tier: domain` or `tier: case` in its frontmatter (no
+tier means `core`). Core skills are linked into the tool's skill directory and
+load every turn. Domain and case skills are not linked: they are listed in the
+generated `nebis-index`, one line each, and you open the one whose topic matches
+the task. Write a rule as `domain` when it only matters for some work (Maven,
+MyBatis), and as `case` when it is history (an incident, a migration) — then read
+it as evidence about the past, not as a current rule. `nebis skills` prints the
+tier of every skill.
+
 ## /nebis replay: measure, don't type numbers
 
 A skill proposal is adopted only with a kernel-written run. The task card lives

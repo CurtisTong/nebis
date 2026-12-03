@@ -46,7 +46,7 @@ export const JSON_CONTRACT = {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
     allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team'],
   },
-  skills: { array: true, required: ['scope', 'skills', 'notes'], allowed: ['scope', 'skills', 'notes'] },
+  skills: { array: true, required: ['scope', 'skills', 'notes', 'tiers'], allowed: ['scope', 'skills', 'notes', 'tiers'] },
   adapters: {
     array: true,
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version'],
@@ -115,8 +115,8 @@ export const JSON_CONTRACT = {
   // where one block carries every job.
   'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
-    required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
-    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall'],
+    required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
   },
   reflect: {
     required: ['due', 'records'],

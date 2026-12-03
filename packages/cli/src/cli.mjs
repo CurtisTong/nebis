@@ -10,8 +10,11 @@ import { translateHook } from './hook.mjs'
 import { ReplayError, replayTaskHash, resolveExecutor, runReplay, validateReplayTask } from './replay.mjs'
 import { applyGc, planGc } from './gc.mjs'
 import {
+  INDEX_SKILL,
   MEMORY_SKILL,
   applyExport,
+  generateIndexSkill,
+  tierOf,
   formatExportPlan,
   MAX_CLAIM_CHARS,
   MAX_MEMORY_ENTRIES,
@@ -2953,6 +2956,22 @@ function cmdSkills(flags, cwd) {
     scope,
     skills: scope === 'team' ? team.skills.map((skill) => skill.name) : listSkills(scope, { cwd }),
   }))
+  // How each skill is loaded: `core` is linked into the tool directory, `domain`
+  // and `case` wait behind the generated `nebis-index`. A human editing a skill
+  // needs to know which of the two it is.
+  for (const row of rows) {
+    row.tiers = {}
+    for (const name of row.skills) {
+      if (row.scope === 'team') {
+        // A team skill's tier is its own file's; read it from the source.
+        const skill = team.skills.find((item) => item.name === name)
+        row.tiers[name] = skill ? tierOf(skill.text) : 'core'
+        continue
+      }
+      const skill = readSkill(row.scope, name, { cwd })
+      row.tiers[name] = skill ? tierOf(skill.text) : 'core'
+    }
+  }
   // A name can exist in several scopes, and only the most specific copy is
   // loaded. Listing it twice without saying so invites editing a file that never
   // runs, which is the mistake this list exists to prevent.
@@ -2972,7 +2991,11 @@ function cmdSkills(flags, cwd) {
           : winner === row.scope
             ? `  (shadows ${owners.filter((scope) => scope !== row.scope).join(', ')})`
             : `  (shadowed by ${winner} — this copy is not loaded)`
-      lines.push(`${row.scope.padEnd(8)} ${name}${note}`)
+      // The tier is what decides whether the skill costs context on every turn,
+      // so it belongs in the listing rather than only in the file.
+      const tier = row.tiers[name]
+      const tierNote = tier === 'core' ? '' : `  [${tier}: not linked, see ${INDEX_SKILL}]`
+      lines.push(`${row.scope.padEnd(8)} ${name}${note}${tierNote}`)
       // Keep the JSON close to the text: same facts, same words.
       row.notes = row.notes ?? {}
       row.notes[name] = winner === row.scope ? { shadows: owners.filter((scope) => scope !== row.scope) } : { shadowedBy: winner }
@@ -3952,6 +3975,22 @@ function cmdExport(flags, cwd) {
     return counts
   })()
 
+  // Which skills load every turn and which wait for a matching task. The tier
+  // lives in the body's frontmatter, so it travels with the skill.
+  const tiers = {}
+  for (const name of listSkills(scope, { cwd: base, home })) {
+    const skill = readSkill(scope, name, { cwd: base, home })
+    if (skill) tiers[name] = tierOf(skill.text)
+  }
+
+  let index
+  if (flags.uninstall) {
+    index = { name: INDEX_SKILL, entries: 0, retained: true }
+  } else {
+    index = generateIndexSkill(scope, { cwd: base, home, tiers, dryRun: !flags.write })
+    if (index.error) die(index.error, 3)
+  }
+
   let memory
   if (flags.uninstall) {
     memory = { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
@@ -3979,6 +4018,7 @@ function cmdExport(flags, cwd) {
     uninstall: flags.uninstall,
     teamSkills: team.skills,
     teamRoot: team.root ?? null,
+    tiers,
   }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
@@ -4013,6 +4053,19 @@ function cmdExport(flags, cwd) {
         : `${verb} plan (dry run — add --write to apply)`,
     `scope: ${scope}`,
     `memory: ${MEMORY_SKILL} — ${memoryNote}`,
+    ...(index.entries > 0 || index.removed
+      ? [
+          `index: ${INDEX_SKILL} — ${
+            index.removed
+              ? 'removed: nothing on demand'
+              : index.written
+                ? `generated, ${index.entries} on-demand skill(s)`
+                : index.unchanged
+                  ? `unchanged, ${index.entries} on-demand skill(s)`
+                  : `would generate, ${index.entries} on-demand skill(s)`
+          }`,
+        ]
+      : []),
     ...targets.map((target) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
     '',
     ...results.map(formatExportPlan),
@@ -4033,6 +4086,7 @@ function cmdExport(flags, cwd) {
       dryRun: !flags.write,
       uninstall: Boolean(flags.uninstall),
       memory,
+      index,
       targets: targets.map((target) => ({
         id: target.id,
         label: target.label,
