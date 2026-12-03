@@ -35,6 +35,13 @@ Plugins call `nebis record` directly. A trigger is not a one-line reminder; it
 is a durable batch that survives until `nebis reflect --done`. If nobody shows
 up, the batch stays visible in `nebis status` and `nebis doctor`.
 
+Knowledge has levels: `.nebis/` for the project, `~/.nebis/` for the person, and
+an optional team source the operator points at (`TEAM_DIR`, or `NEBIS_TEAM_DIR`
+for one run). Read order is project > team > personal > builtin; `nebis skills`
+marks the copies that are shadowed and therefore never loaded. The team level is
+read-only by design — `--scope team` is refused — so never try to edit or propose
+into it. Its contract is `references/team-provider.md`.
+
 ## /nebis reflect: the only step that needs judgement
 
 **Run this in a fresh session.** The agent that did the work must not review it: self-assessment is optimistic, and one failure skews every later task.

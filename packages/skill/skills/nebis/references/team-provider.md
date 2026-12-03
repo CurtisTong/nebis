@@ -1,0 +1,118 @@
+# The team knowledge provider
+
+Nebis owns two knowledge levels — project (`.nebis/`) and personal (`~/.nebis/`).
+A wider level (a team, an organisation) is **not** built in: publishing,
+approval, release state, revocation and analytics belong to a registry, not to a
+file store that must work offline. What the kernel reserves is the boundary.
+
+This file is the contract. A team system that produces the directory described
+here gives its members skills with no change to the kernel.
+
+## What the kernel reads
+
+A team source is a directory with one manifest and the same skill shape a store
+uses:
+
+```text
+<team dir>/
+  nebis-team.json           # required; marks the directory as a team source
+  skills/
+    <name>/
+      SKILL.md              # required for each skill
+```
+
+Nothing else in the directory is read. There is no `memory.jsonl` at this level:
+claims are personal or project experience, and a team that wants to publish a
+rule should publish it as a skill.
+
+## Where it is configured
+
+| Setting | Wins | Example |
+|---|---|---|
+| `NEBIS_TEAM_DIR` (environment) | first | `/srv/nebis/team` |
+| `TEAM_DIR` (project or user `config.json`) | second | `~/team-knowledge` |
+
+`~/` is expanded; a relative path resolves against the working directory. With
+neither set, the team level does not exist and every command behaves exactly as
+before.
+
+## The manifest
+
+```json
+{
+  "schema": 1,
+  "id": "platform",
+  "name": "Platform Team",
+  "version": "2026.12",
+  "publishedAt": "2026-12-01T00:00:00Z",
+  "provider": "git+https://example.internal/team-knowledge",
+  "description": "Rules the platform team maintains."
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `schema` | yes | exactly `1`; a number the kernel does not know makes the source unusable, it does not guess |
+| `id` | yes | stable identifier, one per team source |
+| `name` | yes | what `nebis doctor` and `nebis skills` print |
+| `version` | no | the provider's version string; the kernel does not compare it |
+| `publishedAt` | no | ISO timestamp; informational |
+| `provider` | no | where the directory comes from, for a human reading `doctor` |
+| `description` | no | one line, informational |
+
+Unknown fields are ignored, so a provider can add its own without breaking older
+kernels. A directory without the manifest is **not** a team source — otherwise
+pointing `TEAM_DIR` at the wrong checkout would silently promote scratch work.
+
+## What each skill must satisfy
+
+The same rules a store skill has, because the content is read-only input from
+outside this machine:
+
+- the directory name is a valid skill name (lowercase letters, digits, hyphens,
+  max 64);
+- `SKILL.md` exists and is at most 256 KiB, valid UTF-8;
+- frontmatter parses and its `name` equals the directory name;
+- no unresolved git merge markers outside fenced code blocks.
+
+A skill that fails is skipped and named by `doctor`; it does not invalidate the
+rest of the source. A bad **manifest** does: the kernel cannot tell what the
+directory is, so it reads no skills from it.
+
+## Precedence
+
+```text
+project  >  team  >  personal  >  builtin
+```
+
+`nebis skills` lists every level and marks the shadowed copies
+(`(shadowed by project — this copy is not loaded)`). `nebis export --write`
+links one copy per name: the project's, else the team's, else the personal one.
+When the project shadows a team skill, the export plan for the project copy says
+`shadows the team copy`.
+
+The team level is consumed where the project is. `nebis export --scope user`
+is the developer's personal view and does not pull team skills.
+
+## Read-only, always
+
+No command writes into the team directory: `--scope team` is refused by every
+write command, and `nebis export` only creates links that point *at* it. The
+kernel's own test asserts that a full export leaves the source unchanged.
+
+If a team skill disappears from the source, its link is left to the provider to
+clean up — `nebis export --uninstall` removes links for the skills the plan still
+sees, but the kernel does not guess about a directory it does not own.
+
+## Publishing, safely
+
+The kernel reads the directory while people work. A provider that replaces files
+in place can be read half-written — in particular, write the **manifest last**
+when publishing a new version, or publish to a fresh directory and rename it into
+place. The kernel validates what it reads, so a torn skill is skipped and named,
+but it cannot reconstruct an intent it never saw.
+
+A provider that needs atomicity, signing, approval trails, per-project
+assignment or usage analytics should keep that state in its own system and
+publish only the resulting directory. That is the interface this level was
+reserved for.

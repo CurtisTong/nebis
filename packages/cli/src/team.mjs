@@ -1,0 +1,228 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { conflictMarker } from './text.mjs'
+import { sha256 } from './util.mjs'
+import { ValidationError, assertSkillFrontmatter, assertSkillName } from './validate.mjs'
+
+/**
+ * The external knowledge source: a directory a team already publishes.
+ *
+ * Nebis implements two knowledge levels itself — project (`.nebis/`) and
+ * personal (`~/.nebis/`). Anything wider (a team, an organisation) is *not*
+ * built in: publishing, approval and release state are a registry's job, not a
+ * file store's. What the kernel reserves is the boundary: a directory that
+ * follows this contract is read as a knowledge level, in between the two it
+ * owns, and the kernel never writes to it.
+ *
+ * The contract is a directory:
+ *
+ *   <team dir>/
+ *     nebis-team.json          <- the manifest that marks it as a source
+ *     skills/<name>/SKILL.md   <- same shape as a store's skills/
+ *
+ * The manifest is required. Without it any directory with a `skills/` folder
+ * would qualify, and "point TEAM_DIR at this random checkout" would silently
+ * promote someone's scratch work to team knowledge.
+ */
+
+export const TEAM_MANIFEST = 'nebis-team.json'
+export const TEAM_SCHEMA = 1
+
+/** Same ceiling as a store skill body: a team cannot ship what a store refuses. */
+const MAX_SKILL_BYTES = 256 * 1024
+
+/**
+ * Where the team source lives, or null when none is configured.
+ *
+ * `NEBIS_TEAM_DIR` wins over `TEAM_DIR` so a machine can point a single run at a
+ * different checkout without editing config. `~/` is expanded; a relative path
+ * resolves against the working directory, the same as every other path the
+ * kernel takes from config.
+ */
+export function teamRoot({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
+  const configured = env.NEBIS_TEAM_DIR ?? config.TEAM_DIR
+  if (typeof configured !== 'string' || configured.trim() === '') return null
+  const expanded = configured.startsWith('~/') ? path.join(home, configured.slice(2)) : configured
+  return path.resolve(cwd, expanded)
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function problem(kind, file, detail) {
+  return { kind, file, detail }
+}
+
+/** The manifest fields the kernel reads; anything else is the provider's. */
+function readManifest(root) {
+  const file = path.join(root, TEAM_MANIFEST)
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (err) {
+    return {
+      file,
+      manifest: null,
+      problems: [
+        problem(
+          err.code === 'ENOENT' ? 'manifest-missing' : 'manifest-unreadable',
+          file,
+          err.code === 'ENOENT'
+            ? `the team source has no ${TEAM_MANIFEST}; a directory without one is not a team source`
+            : `the team manifest cannot be read (${err.code ?? err.message})`,
+        ),
+      ],
+    }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    return { file, manifest: null, problems: [problem('manifest-invalid', file, `the team manifest is not valid JSON (${err.message})`)] }
+  }
+  const problems = []
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    problems.push(problem('manifest-invalid', file, 'the team manifest is not a JSON object'))
+    return { file, manifest: null, problems }
+  }
+  if (parsed.schema !== TEAM_SCHEMA) {
+    problems.push(
+      problem(
+        'manifest-schema',
+        file,
+        `the team manifest schema is ${JSON.stringify(parsed.schema)}, and this kernel reads ${TEAM_SCHEMA}`,
+      ),
+    )
+  }
+  for (const key of ['id', 'name']) {
+    if (typeof parsed[key] !== 'string' || parsed[key].trim() === '') {
+      problems.push(problem('manifest-field', file, `the team manifest needs a non-empty "${key}"`))
+    }
+  }
+  if (problems.length > 0) return { file, manifest: null, problems }
+  return {
+    file,
+    manifest: {
+      schema: parsed.schema,
+      id: parsed.id,
+      name: parsed.name,
+      version: typeof parsed.version === 'string' ? parsed.version : null,
+      publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
+      provider: typeof parsed.provider === 'string' ? parsed.provider : null,
+      description: typeof parsed.description === 'string' ? parsed.description : null,
+    },
+    problems,
+  }
+}
+
+/**
+ * Skills the source offers, validated as strictly as a store skill.
+ *
+ * A team directory is read-only input from outside this machine's stores, so it
+ * gets the same checks a hand-copied skill would: name, size, encoding,
+ * frontmatter, and no unresolved merge. A bad skill is skipped and named; it
+ * does not take the rest of the source down.
+ */
+function readTeamSkills(root, problems) {
+  const dir = path.join(root, 'skills')
+  if (!isDirectory(dir)) return []
+  const skills = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue
+    const name = entry.name
+    const skillDir = path.join(dir, name)
+    const file = path.join(skillDir, 'SKILL.md')
+    try {
+      assertSkillName(name)
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err
+      problems.push(problem('skill-name', file, `skills/${name}: ${err.message}`))
+      continue
+    }
+    let bytes
+    try {
+      bytes = fs.readFileSync(file)
+    } catch (err) {
+      problems.push(
+        problem(
+          'skill-missing',
+          file,
+          `skills/${name}: no readable SKILL.md (${err.code ?? err.message})`,
+        ),
+      )
+      continue
+    }
+    if (bytes.length > MAX_SKILL_BYTES) {
+      problems.push(
+        problem('skill-oversized', file, `skills/${name}: ${bytes.length} bytes exceeds the ${MAX_SKILL_BYTES}-byte limit`),
+      )
+      continue
+    }
+    let text
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      problems.push(problem('skill-encoding', file, `skills/${name}: the body is not valid UTF-8`))
+      continue
+    }
+    try {
+      assertSkillFrontmatter(text, { expectedName: name, label: `skills/${name}/SKILL.md` })
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err
+      problems.push(problem('skill-frontmatter', file, `skills/${name}: ${err.message}`))
+      continue
+    }
+    const conflict = conflictMarker(text, { skipFenced: true })
+    if (conflict > 0) {
+      problems.push(
+        problem(
+          'skill-conflict',
+          file,
+          `skills/${name}: a git merge conflict is left in the body (<<<<<<< at line ${conflict})`,
+        ),
+      )
+      continue
+    }
+    skills.push({ name, file, dir: skillDir, text, hash: sha256(text), bytes: bytes.length })
+  }
+  return skills.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * Load the configured source.
+ *
+ * `usable` is about the source as a whole: a missing directory or a bad
+ * manifest means the kernel does not know what it is reading, so it reads
+ * nothing. A single bad skill is a `problem` with `usable: true` — the rest of
+ * the source is still knowledge the team published.
+ */
+export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
+  const root = teamRoot({ cwd, home, env, config })
+  if (root === null) {
+    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [] }
+  }
+  if (!isDirectory(root)) {
+    return {
+      configured: true,
+      usable: false,
+      root,
+      manifest: null,
+      skills: [],
+      problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
+    }
+  }
+  const { manifest, problems: manifestProblems } = readManifest(root)
+  if (manifest === null) {
+    return { configured: true, usable: false, root, manifest: null, skills: [], problems: manifestProblems }
+  }
+  const problems = [...manifestProblems]
+  const skills = readTeamSkills(root, problems)
+  return { configured: true, usable: true, root, manifest, skills, problems }
+}

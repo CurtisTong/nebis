@@ -26,6 +26,7 @@ how to think in a fresh session.
 - score a number printed by a command that exited non-zero (`command-failed`)
 - trust a σ an agent typed into a proposal instead of measured with `nebis replay`
 - let a proposal touch the risk rules themselves (`rule-tampering`)
+- write to the team knowledge level (`--scope team`; that source is read-only)
 - install a hook whose command is not on PATH
 - write a proposal id or skill name outside the store
 - drop a reflection window when nobody shows up (it stays in `batch.json`)

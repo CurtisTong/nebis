@@ -24,6 +24,7 @@ import {
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
 import { RiskError, checkConfigValues, classify, parseSchedule, passesGate, touchesProtected } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder, shouldPromote } from './scope.mjs'
+import { loadTeam } from './team.mjs'
 import {
   ValidationError,
   assertProposalId,
@@ -401,6 +402,7 @@ const PROBLEM_GROUPS = [
   ['invalidConfigValues', 'invalid config value'],
   ['unreadableProposals', 'unreadable proposal'],
   ['mergeConflicts', 'file with a merge conflict'],
+  ['teamKnowledge', 'team knowledge problem'],
   ['unreadableBatch', 'unreadable batch file'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
@@ -629,6 +631,9 @@ function assertProjectDirectory(scope, cwd) {
 
 function resolvedScope(flags, cwd) {
   if (flags.scope) {
+    // The team level is a read-only source owned by someone else; it has no
+    // store to write a proposal, a counter or a memory row into.
+    if (flags.scope === 'team') die('the team source is read-only; nothing writes to it', 2)
     if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
     assertProjectDirectory(flags.scope, cwd)
     return flags.scope
@@ -647,6 +652,7 @@ function resolvedScope(flags, cwd) {
  */
 function hookScope(flags, cwd) {
   if (flags.scope) {
+    if (flags.scope === 'team') return { error: 'team-scope-is-read-only' }
     if (!['project', 'user'].includes(flags.scope)) return { error: 'invalid-scope' }
     if (flags.scope === 'project') {
       const home = os.homedir()
@@ -665,6 +671,7 @@ function cmdInit(flags, cwd) {
   // `init` creates a store, so it defaults to project rather than following
   // the write heuristic (which would look for an already-initialised root).
   const scope = flags.scope ?? 'project'
+  if (scope === 'team') die('the team source is read-only; nothing writes to it', 2)
   if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
   assertProjectDirectory(scope, cwd)
   const { created, root } = initScope(scope, { cwd })
@@ -1227,6 +1234,10 @@ function batchAge(batch, now = Date.now()) {
 
 function cmdDoctor(flags, cwd) {
   const config = loadConfig(cwd)
+  // The external level: configured or not, valid or not. Reading it here (and
+  // not in each command) is what lets `doctor` answer "is the team knowledge
+  // actually there" without a daemon.
+  const team = loadTeam({ cwd, config })
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
   const queueByTool = {}
   const lastSeenByTool = {}
@@ -1530,6 +1541,7 @@ function cmdDoctor(flags, cwd) {
     pendingMissingReplay: danglingReplay,
     unreadableProposals,
     mergeConflicts,
+    teamKnowledge: team.problems,
     ignoreDrift: ignoreDriftEntries,
     unreadableBatch,
     unparsableConfig: brokenConfig,
@@ -1561,6 +1573,15 @@ function cmdDoctor(flags, cwd) {
       rows.length - pluginMissing.length
     }/${rows.length} available` +
       (pluginMissing.length > 0 ? ` (${pluginMissing.map((r) => r.id).join(', ')} not installed)` : ''),
+    ...(team.configured
+      ? [
+          `team: ${
+            team.usable
+              ? `${oneLine(team.manifest.name)}${team.manifest.version ? ` ${oneLine(team.manifest.version)}` : ''} — ${team.skills.length} skill(s) from ${oneLine(team.root)}`
+              : `configured but unusable — see below (${oneLine(team.root)})`
+          }`,
+        ]
+      : []),
     `problems: ${
       problemSummary.total === 0
         ? 'none'
@@ -1609,6 +1630,13 @@ function cmdDoctor(flags, cwd) {
       : []),
     ...(ignoreDriftEntries.length > 0
       ? [`note — ${ignoreDriftEntries[0].note}`, '']
+      : []),
+    ...(team.problems.length > 0
+      ? [
+          'WARNING — the team knowledge source needs attention:',
+          ...team.problems.map((item) => `  ${oneLine(item.detail)}  (${oneLine(item.file)})`),
+          '',
+        ]
       : []),
     ...(unreadableBatch.length > 0
       ? [
@@ -2747,8 +2775,17 @@ function cmdPropose(flags, args, cwd) {
 }
 
 function cmdSkills(flags, cwd) {
-  const order = resolutionOrder({ cwd }).map(({ scope }) => scope)
-  const rows = order.map((scope) => ({ scope, skills: listSkills(scope, { cwd }) }))
+  // Knowledge precedence: project > team > personal (the user store) > builtin.
+  // The team level exists only when a source is configured, so a machine that
+  // has none lists exactly what it did before.
+  const team = loadTeam({ cwd, config: loadConfig(cwd) })
+  const order = ['project', 'team', 'user', 'builtin'].filter(
+    (scope) => scope !== 'team' || team.configured,
+  )
+  const rows = order.map((scope) => ({
+    scope,
+    skills: scope === 'team' ? team.skills.map((skill) => skill.name) : listSkills(scope, { cwd }),
+  }))
   // A name can exist in several scopes, and only the most specific copy is
   // loaded. Listing it twice without saying so invites editing a file that never
   // runs, which is the mistake this list exists to prevent.
@@ -3718,9 +3755,20 @@ function cmdExport(flags, cwd) {
     memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0 }
   }
 
-  const results = planExport(scope, targets, { cwd: base, home, uninstall: flags.uninstall }).map((plan) =>
-    applyExport(plan, { write: flags.write }),
-  )
+  // Team knowledge is consumed where the project is: the project store wins a
+  // name clash, so the team copy of a name the repo already defines is skipped
+  // rather than linked and never loaded. A user-scope export is the developer's
+  // own view and leaves the team source alone.
+  const team =
+    scope === 'project'
+      ? loadTeam({ cwd: base, home, config: loadConfig(base) })
+      : { configured: false, skills: [] }
+  const results = planExport(scope, targets, {
+    cwd: base,
+    home,
+    uninstall: flags.uninstall,
+    teamSkills: team.skills,
+  }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
   const noun = merged.length === 1 ? 'entry' : 'entries'
@@ -3778,6 +3826,9 @@ function cmdExport(flags, cwd) {
       plans: results.map((r) => ({
         target: r.target,
         skill: r.skill,
+        // Which level the linked copy came from: the project store or the
+        // external team source. A script exporting a team skill needs to know.
+        level: r.level ?? scope,
         source: r.source,
         dest: r.dest,
         action: r.action,
@@ -4260,8 +4311,11 @@ export async function main(argv = process.argv.slice(2)) {
   // never call `resolvedScope`, so the value went unchecked and the command ran as
   // if it had been typed correctly. Validated once, here, so no command can be the
   // exception; `hook` keeps its own path because it must never exit non-zero.
-  if (flags.scope !== undefined && command !== 'hook' && !['project', 'user'].includes(flags.scope)) {
-    die(`invalid --scope: ${flags.scope}`, 2)
+  if (flags.scope !== undefined && command !== 'hook') {
+    // The team level is read-only and belongs to someone else. Saying "invalid"
+    // would send the reader looking for a typo in a scope that exists by design.
+    if (flags.scope === 'team') die('the team source is read-only; nothing writes to it', 2)
+    if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
   }
   const cwd = process.cwd()
 

@@ -219,22 +219,45 @@ The six tools cannot do the same thing, and the tiers say so.
 `@nebis/dsh` and `@nebis/opencode` close that gap, but the tiers stay strict: a
 plugin can lose an event; a hook cannot be lost.
 
-## Scopes
+## Knowledge levels
 
-| Scope | Root | Use for |
-|---|---|---|
-| project | `<repo>/.nebis` | anything true of this repo; committed, team-shared |
-| user | `~/.nebis` | anything true of you across repos |
-| builtin | shipped with the package | defaults |
+Nebis implements two knowledge levels itself and reserves a third for a team to
+own. A level is a directory with the same shape: `skills/<name>/SKILL.md`.
+
+| Level | Root | Written by | Use for |
+|---|---|---|---|
+| project | `<repo>/.nebis` | the kernel | anything true of this repo; committed and shared through git |
+| team | `TEAM_DIR` (config) or `NEBIS_TEAM_DIR` | **outside** the kernel, read-only here | a team's published skills; approval and release are the provider's job |
+| personal | `~/.nebis` (the `user` scope) | the kernel | anything true of you across repos |
+| builtin | shipped with the package | the package | defaults |
+
+Read order is project, then team, then personal, then builtin: a name the project
+defines hides the team copy, which hides the personal one, and `nebis skills`
+prints the loser as shadowed rather than listing a file nothing will load.
+`nebis export --write` links the winning copy of each name, including team skills
+when a source is configured, so one export gives the agent the whole ladder.
+
+The team level is an **interface, not a feature**. The kernel does not publish,
+approve, version or expire anything there; it reads a directory a registry (or a
+git checkout, or a shared drive) already publishes, and never writes to it. The
+contract is one manifest plus the store's own skill shape:
+
+```text
+<team dir>/
+  nebis-team.json          {"schema": 1, "id": "platform", "name": "Platform Team", "version": "2026.12"}
+  skills/<name>/SKILL.md
+```
+
+`--scope team` is refused by every write command — there is no store to write a
+proposal, a counter or a memory row into — and `doctor` reports whether the
+configured source is usable (`team: …`) or names what is wrong with it. Details,
+including the validation a skill gets and what a future registry has to provide:
+[references/team-provider.md](packages/skill/skills/nebis/references/team-provider.md).
 
 The project root is discovered upward from the working directory: the nearest
 `.nebis` store or `.git` root, never above the user's home. `~/.nebis` is the user
 store and is never treated as a project marker, so a hook run from a subdirectory
 lands in the repo's store rather than a new one.
-
-Read order is project, then user, then builtin. Writes default to the project
-store; when the working directory is outside any project, they go to the user
-store.
 
 ### Config
 

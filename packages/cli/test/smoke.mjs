@@ -3723,6 +3723,92 @@ check('doctor notices a .gitignore that predates a machine-local entry', () => {
   if (healed.defects.ignoreDrift.length !== 0) throw new Error('init did not add the entry')
 })
 
+check('the team level is read-only, shadowed by the project, and exported', () => {
+  const dir = path.join(sandbox, 'teamread')
+  const teamDir = path.join(sandbox, 'team-src')
+  const writeSkill = (root, name, description) => {
+    const skillDir = path.join(root, 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${description}\n---\nbody of ${name}\n`,
+    )
+  }
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  writeSkill(path.join(dir, '.nebis'), 'shared', 'project copy')
+  fs.mkdirSync(teamDir, { recursive: true })
+  writeSkill(teamDir, 'shared', 'team copy')
+  writeSkill(teamDir, 'team-only', 'team only')
+  fs.writeFileSync(
+    path.join(teamDir, 'nebis-team.json'),
+    JSON.stringify({ schema: 1, id: 'platform', name: 'Platform Team', version: '2026.12' }),
+  )
+  const env = { ...process.env, NEBIS_TEAM_DIR: teamDir }
+
+  // Three levels in one listing, and the name collision is attributed both ways.
+  const listed = JSON.parse(run(['skills', '--json'], { cwd: dir, env }).stdout)
+  const teamRow = listed.find((row) => row.scope === 'team')
+  if (!teamRow) throw new Error('the team level is missing from `skills`')
+  if (teamRow.skills.join(',') !== 'shared,team-only') throw new Error(`team skills=${teamRow.skills}`)
+  if (teamRow.notes.shared.shadowedBy !== 'project') throw new Error(`team notes=${JSON.stringify(teamRow.notes)}`)
+  const projectRow = listed.find((row) => row.scope === 'project')
+  if (!(projectRow.notes.shared.shadows ?? []).includes('team')) {
+    throw new Error(`project notes=${JSON.stringify(projectRow.notes)}`)
+  }
+
+  // `doctor` reports the source, and a healthy one is not a problem.
+  const report = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (report.defects.teamKnowledge.length !== 0) throw new Error(`team defects=${JSON.stringify(report.defects.teamKnowledge)}`)
+  if (run(['doctor'], { cwd: dir, env }).stdout.indexOf('team: Platform Team 2026.12 — 2 skill(s)') < 0) {
+    throw new Error('doctor does not describe the team source')
+  }
+
+  // Export links the team skill from its own directory, and the project copy
+  // wins the name clash with a note saying so.
+  const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
+  const shared = out.plans.find((plan) => plan.skill === 'shared')
+  if (shared.level !== 'project') throw new Error(`shared level=${shared.level}`)
+  if (shared.note !== 'shadows the team copy') throw new Error(`shared note=${shared.note}`)
+  const only = out.plans.find((plan) => plan.skill === 'team-only')
+  if (only.level !== 'team') throw new Error(`team-only level=${only.level}`)
+  if (!path.resolve(only.source).startsWith(path.resolve(teamDir))) throw new Error(`source=${only.source}`)
+  const link = fs.readlinkSync(path.join(dir, '.agents', 'skills', 'team-only'))
+  if (!link.includes('team-src')) throw new Error(`the link points at ${link}`)
+
+  // Nothing wrote to the source.
+  const before = fs.readdirSync(path.join(teamDir, 'skills')).sort().join(',')
+  if (before !== 'shared,team-only') throw new Error(`the team source grew: ${before}`)
+  const refused = run(['init', '--scope', 'team'], { cwd: dir, env, expectExit: 2 })
+  if (!/read-only/.test(refused.stderr)) throw new Error(`--scope team said: ${refused.stderr}`)
+  const hooked = JSON.parse(
+    run(['hook', '--tool', 'claude-code', '--scope', 'team', '--json'], { cwd: dir, env, input: '{}' }).stdout,
+  )
+  if (hooked.reason !== 'team-scope-is-read-only') throw new Error(`hook said: ${JSON.stringify(hooked)}`)
+
+  // A bad manifest makes the source unusable — named, not silently empty — and
+  // a bad skill is skipped without taking the rest with it.
+  fs.writeFileSync(path.join(teamDir, 'nebis-team.json'), '{"schema": 2}')
+  const badManifest = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (!badManifest.defects.teamKnowledge.some((item) => item.kind === 'manifest-schema')) {
+    throw new Error(`bad manifest=${JSON.stringify(badManifest.defects.teamKnowledge)}`)
+  }
+  const emptyTeam = JSON.parse(run(['skills', '--json'], { cwd: dir, env }).stdout).find((row) => row.scope === 'team')
+  if (!emptyTeam || emptyTeam.skills.length !== 0) throw new Error('an unusable source still listed skills')
+
+  fs.writeFileSync(
+    path.join(teamDir, 'nebis-team.json'),
+    JSON.stringify({ schema: 1, id: 'platform', name: 'Platform Team' }),
+  )
+  fs.writeFileSync(path.join(teamDir, 'skills', 'team-only', 'SKILL.md'), 'no frontmatter\n')
+  const oneBad = JSON.parse(run(['doctor', '--json'], { cwd: dir, env }).stdout)
+  if (!oneBad.defects.teamKnowledge.some((item) => item.kind === 'skill-frontmatter')) {
+    throw new Error(`bad skill=${JSON.stringify(oneBad.defects.teamKnowledge)}`)
+  }
+  const stillListed = JSON.parse(run(['skills', '--json'], { cwd: dir, env }).stdout).find((row) => row.scope === 'team')
+  if (stillListed.skills.join(',') !== 'shared') throw new Error(`good skills lost: ${stillListed.skills}`)
+})
+
 check('a hook never fails the host turn, whatever is wrong with the store', () => {
   const dir = path.join(sandbox, 'hookquiet')
   fs.mkdirSync(dir)

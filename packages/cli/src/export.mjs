@@ -308,14 +308,29 @@ function shadowNote(scope, skill, { cwd, home }) {
   return {}
 }
 
-export function planExport(scope, targets, { cwd = process.cwd(), home = os.homedir(), uninstall = false } = {}) {
+export function planExport(
+  scope,
+  targets,
+  { cwd = process.cwd(), home = os.homedir(), uninstall = false, teamSkills = [] } = {},
+) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
-  const skills = listSkills(scope, { cwd, home })
+  const ownNames = listSkills(scope, { cwd, home })
+  // The project store owns its names; a team skill with the same name is not
+  // linked, because no host would load it. The team copy is still passed in, so
+  // the winning project plan can say it shadows one.
+  const owned = new Set(ownNames)
+  const entries = [
+    ...ownNames.map((name) => ({ skill: name, source: path.join(storeSkills, name), level: scope })),
+    ...teamSkills
+      .filter((skill) => !owned.has(skill.name))
+      .map((skill) => ({ skill: skill.name, source: skill.dir, level: 'team' })),
+  ]
+  const teamNames = new Set(teamSkills.map((skill) => skill.name))
   const plans = []
   for (const target of targets) {
     const root = targetRoot(target, { scope, cwd, home })
-    for (const skill of skills) {
-      const source = path.join(storeSkills, skill)
+    for (const entry of entries) {
+      const { skill, source } = entry
       const problem = uninstall ? null : unusableSkill(path.join(source, 'SKILL.md'))
       if (problem) {
         const dest = path.join(root, skill)
@@ -354,10 +369,16 @@ export function planExport(scope, targets, { cwd = process.cwd(), home = os.home
           dest: path.join(root, skill),
           uninstall,
         }),
+        level: entry.level,
         // Exporting a copy that the agent will not load is worth saying: the
         // same name in a more specific scope wins, which is what `nebis skills`
         // now reports. Only for a real write, and only when both copies exist.
         ...(uninstall ? {} : shadowNote(scope, skill, { cwd, home })),
+        // A project skill that shares a name with a team one hides it; say so
+        // where the winning plan is printed, not only in `nebis skills`.
+        ...(uninstall || entry.level !== 'project' || !teamNames.has(skill)
+          ? {}
+          : { note: 'shadows the team copy' }),
       })
     }
     {
