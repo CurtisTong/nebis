@@ -8978,6 +8978,10 @@ check('SKILL.md and README describe the commands that exist', () => {
   for (const [label, file] of [
     ['SKILL.md', path.join(root, 'skill', 'skills', 'nebis', 'SKILL.md')],
     ['README.md', path.join(root, '..', 'README.md')],
+    // The translation names the same commands and flags; a translation that
+    // drops a flag teaches half the readers a command that does not work.
+    ['README.zh-CN.md', path.join(root, '..', 'README.zh-CN.md')],
+    ['references/risk-rules.md', path.join(root, 'skill', 'skills', 'nebis', 'references', 'risk-rules.md')],
   ]) {
     const text = fs.readFileSync(file, 'utf8')
     const missingCommands = [...new Set([...text.matchAll(/\bnebis ([a-z][a-z-]*)/g)].map((m) => m[1]))]
@@ -8988,6 +8992,10 @@ check('SKILL.md and README describe the commands that exist', () => {
     if (missingCommands.length > 0) {
       throw new Error(`${label} names commands that do not exist: ${missingCommands.join(', ')}`)
     }
+    // The reference document quotes other programs' flags on purpose
+    // (`docker run --rm --network none`), so only the files that document this
+    // CLI's own flags are checked for them.
+    if (label === 'references/risk-rules.md') continue
     const missingFlags = [...new Set([...text.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))]
       .filter((flag) => !options.has(flag))
       // `npm publish --dry-run` is not a nebis flag.
@@ -9024,6 +9032,60 @@ check('SKILL.md and README describe the commands that exist', () => {
   const memoryRisk = JSON.parse(run(['propose', '--file', memoryProposal, '--json'], { cwd: dir }).stdout).risk
   if (memoryRisk !== 'low') throw new Error(`a memory add is ${memoryRisk}`)
   run(['proposal', 'accept', 'p-20261218-130'], { cwd: dir })
+})
+
+check('the Chinese README stays a translation of the English one', () => {
+  const enPath = path.join(REPO, 'README.md')
+  const zhPath = path.join(REPO, 'README.zh-CN.md')
+  const en = fs.readFileSync(enPath, 'utf8')
+  const zh = fs.readFileSync(zhPath, 'utf8')
+
+  // A translation drifts by being edited less, not by being edited badly: the
+  // English file gains a section and the Chinese one is simply left behind. The
+  // structure is what can be compared without speaking both languages.
+  const count = (text, pattern) => (text.match(pattern) ?? []).length
+  const structure = (text) => ({
+    h1: count(text, /^# /gm),
+    h2: count(text, /^## /gm),
+    h3: count(text, /^### /gm),
+    fences: count(text, /^```/gm),
+    tableRows: count(text, /^\|.*\|$/gm),
+    bullets: count(text, /^- /gm),
+  })
+  const enStructure = structure(en)
+  const zhStructure = structure(zh)
+  for (const key of Object.keys(enStructure)) {
+    if (enStructure[key] !== zhStructure[key]) {
+      throw new Error(
+        `README.zh-CN.md has ${zhStructure[key]} ${key} and README.md has ${enStructure[key]}; ` +
+          'a section added to one is missing from the other',
+      )
+    }
+  }
+  if (enStructure.h2 < 20) throw new Error(`only ${enStructure.h2} sections parsed; the comparison is weak`)
+
+  // Each points at the other, and the translation says which wins.
+  if (!/\[简体中文\]\(README\.zh-CN\.md\)/.test(en)) throw new Error('README.md does not link the translation')
+  if (!/\[English\]\(README\.md\)/.test(zh)) throw new Error('README.zh-CN.md does not link the original')
+  if (!/以英文版为准/.test(zh)) throw new Error('README.zh-CN.md does not say the English one wins a disagreement')
+
+  // Every package README has the same pair, so a new package cannot ship one
+  // language and look complete from either index.
+  for (const dir of fs.readdirSync(path.join(REPO, 'packages'))) {
+    const base = path.join(REPO, 'packages', dir)
+    if (!fs.existsSync(path.join(base, 'README.md'))) continue
+    if (!fs.existsSync(path.join(base, 'README.zh-CN.md'))) {
+      throw new Error(`packages/${dir}/README.zh-CN.md is missing`)
+    }
+    const english = fs.readFileSync(path.join(base, 'README.md'), 'utf8')
+    const chinese = fs.readFileSync(path.join(base, 'README.zh-CN.md'), 'utf8')
+    if (!/README\.zh-CN\.md/.test(english) || !/README\.md/.test(chinese)) {
+      throw new Error(`packages/${dir} README pair does not cross-link`)
+    }
+    // The head of the file is where the pair is declared; a shorter file that
+    // still links is fine, an empty one is not.
+    if (chinese.trim().length < 200) throw new Error(`packages/${dir}/README.zh-CN.md is nearly empty`)
+  }
 })
 
 check('the two READMEs list every command, and --force is described as it behaves', () => {
