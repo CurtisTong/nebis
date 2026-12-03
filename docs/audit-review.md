@@ -295,7 +295,17 @@ candidate exits [1, 1, 1]   scores [100,101,102]
 | 团队外接接口 | 目录契约：`nebis-team.json`（schema/id/name/version/…）+ `skills/<name>/SKILL.md`；`TEAM_DIR` 配置或 `NEBIS_TEAM_DIR` 覆盖；只读，`--scope team` 全命令拒绝 | manifest 缺失/schema 不符/坏 skill 分别报 `defects.teamKnowledge`；一次完整 export 后源目录不变 |
 | 消费路径 | `export --write` 链接 team 技能（项目同名优先，项目 plan 带 `shadows the team copy` 注记）；`--uninstall` 可移除；源里撤掉的技能由 export 清扫并在 `doctor` 报告 | 幂等；链接指向 team 源；uninstall 后链接消失；撤销 → doctor 报告 → export 清理 → doctor 干净 |
 
-仍然开放：P0-03 沙箱执行（产品/部署决策）；P1-07 的发布治理（审批/发布状态/版本/吊销，按约定由外部 Registry 负责，内核不实现）；P2-10/11/12（长期演进）。
+### 第五批（已落地，P0-03 第一阶段 / P2-10 / 观测补齐）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| P0-03 环境白名单 | `buildReplayEnv`：默认只传 shell/区域设置/常用工具链变量；凭据型名称即便在列表里也丢弃；任务卡可 `env_allow`（从父环境取）或 `env`（固定值）显式放宽；run 只记录名字不记录值 | 默认下 secret 类变量不可见、PATH 可见；opt-in 生效；run 文件不含值；两个放宽字段有校验 |
+| P0-03 任务卡固定 | run 记录归一化卡片的 `taskHash`；`propose` 比对当前卡片，`replay-task-changed` 升级并在 accept 拒绝；卡片删除不算变更 | 同卡重跑 hash 相同；改卡后 propose 升级、accept 退出 3 |
+| P2-10 记忆生命周期 | 记忆提案可带 `tags`/`validFrom`/`validUntil`；`lifecycle.mjs` 派生 `active/scheduled/expired/retired/rolled_back/superseded`；只有 active 进入 `nebis-memory`；`status`/`doctor` 报计数与到期项；`audit` 立即判 expired 为 stale 并可回滚 | 三条不同生命周期的 claim 端到端；amend 继承未重申的字段；skill 提案带日期被拒 |
+| P2-10 置信度派生 | `confidenceOf` 由观测数、是否有机械失败（S1）、是否跨仓库复现（`promotedFrom≥2`）计算，上限 0.95；提案里的 `confidence` 只用于路由，不进这个数 | 单元断言：观测多更高、S1 高于 S2、跨仓库更高、自填字段不影响 |
+| 观测补齐 | `status` / `doctor --json` 顶层 `team` 字段（configured/usable/root/name/skills/problems） | 配置时两个命令都报；未配置时 `configured:false` 且文本无该行 |
+
+仍然开放：P0-03 的隔离执行后端（容器 / CI runner，需产品决策）；P1-07 的发布治理（审批/发布状态/版本/吊销，按约定由外部 Registry 负责，内核不实现）；P2-11（Skill 分层加载）、P2-12（团队效度分析）。
 
 ---
 
