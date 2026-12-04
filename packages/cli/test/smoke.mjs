@@ -7869,6 +7869,66 @@ check('accepting over an unrestorable body says the merge cannot be undone', () 
   if (cleanApplied.rollbackWarning) throw new Error(`a rollbackable merge was warned about: ${cleanApplied.rollbackWarning}`)
 })
 
+check('a hand-placed pending proposal with an unusable body is rejected, not left pending', () => {
+  const dir = path.join(sandbox, 'acceptbadbody')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // `propose` refuses this body, so the only way it reaches pending/ is a hand
+  // edit or an older kernel. `accept` re-checks the shape, and a body the skill
+  // loader cannot read can never be applied — so it must not keep a pending slot
+  // against MAX_PROPOSALS_PER_BATCH, and nothing may be written for it.
+  const pending = path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261204-101.json')
+  fs.mkdirSync(path.dirname(pending), { recursive: true })
+  fs.writeFileSync(
+    pending,
+    JSON.stringify({
+      id: 'p-20261204-101',
+      ts: '2026-12-04T00:00:00Z',
+      scope: 'skill',
+      action: 'add',
+      target: 'demo',
+      confidence: 'high',
+      claim: 'hand-placed body with no frontmatter',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: 'just a body, no frontmatter\n' },
+      status: 'proposed',
+    }),
+  )
+  const refused = run(['proposal', 'accept', 'p-20261204-101'], { cwd: dir, expectExit: 3 })
+  if (!/rejected: patch\.after has no frontmatter block/.test(refused.stderr)) {
+    throw new Error(`unexpected refusal: ${refused.stderr}`)
+  }
+  if (fs.existsSync(pending)) throw new Error('an unusable body kept its pending slot')
+  const rejectedFile = path.join(dir, '.nebis', 'proposals', 'rejected', 'p-20261204-101.json')
+  if (!fs.existsSync(rejectedFile)) throw new Error('the proposal was not moved to rejected/')
+  const rejected = JSON.parse(fs.readFileSync(rejectedFile, 'utf8'))
+  if (!String(rejected.reason).includes('no frontmatter block')) {
+    throw new Error(`no reason recorded: ${JSON.stringify(rejected.reason)}`)
+  }
+  if (!rejected.rejectedAt) throw new Error('rejectedAt was not stamped by the move')
+  if (fs.existsSync(path.join(dir, '.nebis', 'skills', 'demo'))) {
+    throw new Error('an unusable body was written as a skill')
+  }
+  if (fs.existsSync(path.join(dir, '.nebis', 'versions', 'demo'))) {
+    throw new Error('a version was stored for a merge that never happened')
+  }
+  // The slot is free again: an ordinary proposal files without --force.
+  const good = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    good,
+    JSON.stringify({
+      id: 'p-20261204-102',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'the pending slot was freed',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', good], { cwd: dir })
+})
+
 check('accept says when the skill it wrote is shadowed in this repository', () => {
   const home = path.join(sandbox, 'acceptshadowhome')
   const repo = path.join(sandbox, 'acceptshadowrepo')

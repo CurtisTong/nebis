@@ -2494,7 +2494,15 @@ function cmdProposal(flags, args, cwd) {
         beforeHash = written.before
         afterHash = written.after
       } catch (err) {
-        if (err instanceof ValidationError) die(`${id} rejected: ${err.message}`, 3)
+        if (err instanceof ValidationError) {
+          // Defence in depth: `assertProposalShape` above already refuses an
+          // unusable body, so nothing reaches here today. It stays because
+          // `writeSkill` guards every writer, and a body that can never be
+          // applied must not keep a pending slot — the same reason the seven
+          // refusals above move the proposal to `rejected/` before they die.
+          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          die(`${id} rejected: ${err.message}`, 3)
+        }
         // A read-only or full store is a normal failure, not a bug: print the
         // cause instead of a stack trace, and say where the proposal stands.
         die(
