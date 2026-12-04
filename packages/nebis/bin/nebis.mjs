@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// `npx nebis` resolves a package literally named `nebis`. The kernel lives in
-// @nebis/cli, so this metapackage exists only to make that invocation work.
+// The bare name `nebis` is refused by npm as too similar to existing packages
+// (`redis`, `tebs`), so the metapackage lives under the scope as
+// `@nebis/nebis`. The kernel is @nebis/cli; this package only pins a compatible
+// version so `npx @nebis/nebis` works.
 import { main } from '@nebis/cli'
 
 main().catch((err) => {

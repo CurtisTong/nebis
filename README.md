@@ -9,7 +9,7 @@ Works with Claude Code, Codex CLI, Cursor, ZCode, opencode and DeepSeek Harness
 through a single neutral store.
 
 ```bash
-npx nebis init && npx nebis doctor
+npx @nebis/nebis init && npx @nebis/nebis doctor
 ```
 
 ## Contents
@@ -79,10 +79,10 @@ lives in plain files: `.nebis/` for a project, `~/.nebis/` for the user.
 
 ```bash
 # project scope: state travels with the repo and is shared with the team
-npx nebis init
+npx @nebis/nebis init
 
 # user scope: state follows you across repos
-npx nebis init --scope user
+npx @nebis/nebis init --scope user
 
 # plugins, for tools with no hooks surface
 npm i -D @nebis/dsh @nebis/opencode
@@ -91,9 +91,9 @@ npm i -D @nebis/dsh @nebis/opencode
 Then wire the hooks. Dry run first:
 
 ```bash
-npx nebis adapters --apply           # show what would change
-npx nebis adapters --apply --write   # write it, leaving a .bak beside each file
-npx nebis adapters --uninstall       # take it back out
+npx @nebis/nebis adapters --apply           # show what would change
+npx @nebis/nebis adapters --apply --write   # write it, leaving a .bak beside each file
+npx @nebis/nebis adapters --uninstall       # take it back out
 ```
 
 A hook runs `nebis hook …` on its own, outside your shell, so the command it
@@ -105,7 +105,7 @@ written). Two ways forward:
 ```bash
 npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
 # or keep npx and pin the command:
-npx nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
+npx @nebis/nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
 ```
 
 `--command` is taken verbatim, so a path with spaces needs quoting (the wiring
@@ -122,8 +122,8 @@ found never fires, and installing one would create the silent failure this tool
 exists to catch. Install it globally, or pass `--command` with an explicit path.
 
 ```bash
-npx nebis adapters   # capability tier and package version per adapter
-npx nebis doctor     # what is actually wired on this machine
+npx @nebis/nebis adapters   # capability tier and package version per adapter
+npx @nebis/nebis doctor     # what is actually wired on this machine
 ```
 
 `--apply` is additive and idempotent: an existing nebis entry is left alone,
@@ -899,7 +899,7 @@ and what the kernel does instead of crossing it.
 - `.bak` backups are unique and `--uninstall` takes its own back out. The name was `<file>.nebis-<ms>.bak`, so two rewrites in the same millisecond (or two `applyPlan` calls given one `now`) asked for the same path and the second silently replaced the first — a safety net that can be overwritten is not one; the name now carries a random suffix and the file is created `wx`, and a write that cannot save a backup is refused rather than applied. `--uninstall` removes the backups holding nebis-era snapshots and keeps the one that is the file before the first write. What it does *not* do is restore that file byte for byte when the config had no `hooks` key at all — the empty `hooks: {}` stays, because recovering the exact original would mean restoring the oldest backup, which would also discard anything the user changed after wiring; a `hooks` object the user did have comes back unchanged.
 - `adapters --apply --command <cmd>` now **repoints** an entry this kernel already wired. All four JSON strategies short-circuited on "an entry of ours is already here", so a second run with a different command reported `unchanged` and dropped the new one — while the Codex reminder tells you to re-trust *after* a `--command` change, which you could not perform. Only an explicit override repoints: without one, a command a human edited by hand is never rewritten, and the entry's sibling fields (`timeout`, `enabled`, a hand-added key) survive.
 - `adapters --apply --command <cmd>` warns when the program it names does not exist. The default command is verified — unresolvable, the wiring refuses — but an override is taken verbatim and was never checked, so `` --command "/nope/nebis hook …" `` was written without a word, and so was the easy mistake of passing a path with spaces unquoted: the shell runs `/nope` and stops, every turn, silently. The note names the program and repeats the quoting rule. Two problems at once are both reported (`note` is one field and the second used to overwrite the first), and a bare program (`npx`, `env`, a shell builtin) is deliberately not flagged, since it can be valid without being on disk.
-- The `npx` install path could not finish. A hook runs `nebis hook …` on its own, outside the shell that started it, and `npx` puts the binary on PATH only for the process it launches — so `npx nebis adapters --apply --write` refused with `` `nebis` is not on PATH `` and nothing was written. The Install section now says this and gives both ways forward (`npm i -g @nebis/cli`, or `--command "npx -y @nebis/cli hook --tool …"`), with the reason the refusal is deliberate: a hook that cannot start is worse than no hook, because every surface downstream then reports an idle repository.
+- The `npx` install path could not finish. A hook runs `nebis hook …` on its own, outside the shell that started it, and `npx` puts the binary on PATH only for the process it launches — so `npx @nebis/nebis adapters --apply --write` refused with `` `nebis` is not on PATH `` and nothing was written. The Install section now says this and gives both ways forward (`npm i -g @nebis/cli`, or `--command "npx -y @nebis/cli hook --tool …"`), with the reason the refusal is deliberate: a hook that cannot start is worse than no hook, because every surface downstream then reports an idle repository.
 - `adapters --uninstall` says how many entries it removes (`- 2 nebis entries removed`, `removed` in JSON). Unwiring rewrites a config rather than adding a command, so the plan line had no command to print and showed `+ undefined` — the operator's only description of the change was the word "undefined". A hand-edited entry that still runs `nebis hook` counts as one of ours and is removed; one whose command no longer matches is reported as `no nebis hook entry found … (if the command was edited by hand, remove that entry yourself)`.
 - `adapters --uninstall` that removes nothing says why (`no nebis hook entry found in settings.json — nothing to remove`), instead of a bare `unchanged`. The usual cause is a command edited by hand: it no longer carries the mark nebis looks for, so nothing is recognised and nothing is removed — and it will not touch an entry that is not its own.
 - `doctor` finds a DSH adapter installed where DSH actually puts it. `$DSH_PROFILE_DIR/node_modules` is now one of the package roots it scans; before, the row said `plugin-not-installed` and the availability count said `4/6` while the running profile was executing `@nebis/dsh` — the same "the file is elsewhere, so it must be missing" mistake the opencode plugin path had.
@@ -1141,7 +1141,7 @@ The plugins ship separately, so a lagging plugin cannot hold back a kernel relea
 
 | Package | What it is |
 |---|---|
-| `nebis` | metapackage so `npx nebis` resolves; pins a compatible kernel |
+| `@nebis/nebis` | metapackage so `npx @nebis/nebis` resolves; pins a compatible kernel. The bare name `nebis` is refused by npm as too similar to existing packages |
 | `@nebis/cli` | the kernel, 19 commands, zero dependencies |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
@@ -1153,10 +1153,12 @@ import the kernel; they only spawn the `nebis` command.
 
 ## Releasing
 
-Six packages publish together: `@nebis/cli`, `nebis`, `@nebis/skill`,
-`@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`. All of them carry
-`publishConfig.provenance`, so they must be published by CI, not from a laptop —
-npm refuses to attest a publish that has no CI identity.
+Six packages publish together: `@nebis/cli`, `@nebis/nebis`, `@nebis/skill`,
+`@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`. The bare name `nebis` is
+refused by npm as too similar to existing packages (`redis`, `tebs`), so the
+metapackage lives under the scope; the `nebis` command it installs is unchanged.
+All of them carry `publishConfig.provenance`, so they must be published by CI,
+not from a laptop — npm refuses to attest a publish that has no CI identity.
 
 1. Set the version in every package (they move together) and tag `vX.Y.Z`.
    `.github/workflows/release.yml` fails if the tag and any package version

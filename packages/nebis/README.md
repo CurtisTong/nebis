@@ -2,15 +2,16 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-`npx nebis` entry point.
+`npx @nebis/nebis` entry point.
 
-`npx nebis` resolves a package literally named `nebis`; the kernel lives in
+The bare name `nebis` is refused by npm as too similar to existing packages (`redis`,
+`tebs`), so this metapackage lives under the scope. The kernel lives in
 `@nebis/cli`. This package exists only to make that invocation work and to pin
 a compatible kernel version.
 
 ```bash
-npx nebis init
-npx nebis doctor
+npx @nebis/nebis init
+npx @nebis/nebis doctor
 ```
 
 Equivalent to:

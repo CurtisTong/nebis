@@ -9,7 +9,7 @@
 通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness。
 
 ```bash
-npx nebis init && npx nebis doctor
+npx @nebis/nebis init && npx @nebis/nebis doctor
 ```
 
 ## 目录
@@ -58,10 +58,10 @@ session ends ──▶ nebis hook ──▶ queue + counter
 
 ```bash
 # project scope: state travels with the repo and is shared with the team
-npx nebis init
+npx @nebis/nebis init
 
 # user scope: state follows you across repos
-npx nebis init --scope user
+npx @nebis/nebis init --scope user
 
 # plugins, for tools with no hooks surface
 npm i -D @nebis/dsh @nebis/opencode
@@ -70,9 +70,9 @@ npm i -D @nebis/dsh @nebis/opencode
 接下来接线钩子。先做一次试运行：
 
 ```bash
-npx nebis adapters --apply           # show what would change
-npx nebis adapters --apply --write   # write it, leaving a .bak beside each file
-npx nebis adapters --uninstall       # take it back out
+npx @nebis/nebis adapters --apply           # show what would change
+npx @nebis/nebis adapters --apply --write   # write it, leaving a .bak beside each file
+npx @nebis/nebis adapters --uninstall       # take it back out
 ```
 
 钩子会在你的 shell 之外自行运行 `nebis hook …`，因此它写入的命令必须能在那个环境里被解析。用 `npx` 时则不行：`npx` 只把它所启动的那一个进程要用的二进制放进 PATH，所以 `adapters --apply` 会以 `` `nebis` is not on PATH, so this hook would never fire `` 拒绝（退出码 5，且不写入任何内容）。有两条路可走：
@@ -80,7 +80,7 @@ npx nebis adapters --uninstall       # take it back out
 ```bash
 npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
 # or keep npx and pin the command:
-npx nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
+npx @nebis/nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
 ```
 
 `--command` 会被逐字采用，因此含空格的路径需要加引号（接线在构建默认值时会替你处理这一点）。这种拒绝是有意为之：无法启动的钩子比没有钩子更糟，因为下游的一切都会报告这个仓库处于空闲状态。
@@ -90,8 +90,8 @@ npx nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool clau
 当 `nebis` 不在 `PATH` 上时，接线会**拒绝**执行：命令找不到的钩子永远不会触发，而安装这样一个钩子，恰恰会制造出本工具专门要捕获的那种静默失败。请全局安装它，或用 `--command` 传入显式路径。
 
 ```bash
-npx nebis adapters   # capability tier and package version per adapter
-npx nebis doctor     # what is actually wired on this machine
+npx @nebis/nebis adapters   # capability tier and package version per adapter
+npx @nebis/nebis doctor     # what is actually wired on this machine
 ```
 
 `--apply` 是增量且幂等的：已有的 nebis 条目保持不动，同一文件中无关的键会被保留，而无效 JSON 的配置会被拒绝，而不是被重写。
@@ -654,7 +654,7 @@ versions <skill> --restore <hash>  恢复某个已存储的版本
 - `.bak` 备份是唯一的，`--uninstall` 会把自己做的那份也带走。名字过去是 `<file>.nebis-<ms>.bak`，所以同一毫秒内的两次重写（或者两个拿到同一个 `now` 的 `applyPlan` 调用）会要求同一个路径，第二个会静默替换掉第一个 —— 一张能被覆盖的安全网不算安全网；现在名字带有随机后缀，文件以 `wx` 创建，存不下备份的写入会被拒绝而不是照常执行。`--uninstall` 会移除存放 nebis 时期快照的备份，并保留那份“第一次写入之前”的文件。它*不*做的事是：当配置里根本没有 `hooks` 键时，把该文件逐字节还原 —— 空的 `hooks: {}` 会留下，因为要还原出精确的原始内容就得恢复最旧的备份，那同时也会丢掉用户在接线之后所做的任何改动；而用户本来就有 `hooks` 对象则原样回来。
 - `adapters --apply --command <cmd>` 现在会**重指向**本内核已经接好的条目。四个 JSON 策略都在“我们的条目已经在这里了”上短路，于是带不同命令的第二次运行报 `unchanged` 并把新命令丢掉 —— 而 Codex 的提醒却让你在 `--command` 变更*之后*重新授予信任，而那次变更你根本执行不了。只有显式覆盖才会重指向：没有覆盖时，人工手改过的命令永远不会被重写，条目的同级字段（`timeout`、`enabled`、手工加上的键）也会保留。
 - `adapters --apply --command <cmd>` 在它指定的程序不存在时会给出警告。默认命令是经过校验的 —— 解析不出来时，接线会拒绝 —— 但覆盖值按原样接受，从来没人检查，所以 `` --command "/nope/nebis hook …" `` 会被一声不吭地写下去，而把带空格的路径不加引号传进去这个常见错误同样如此：shell 每个轮次都去跑 `/nope` 然后停下，悄无声息。这条注释会点名该程序并重申引号规则。两个问题同时存在时两者都会被报告（`note` 只是一个字段，第二个过去会覆盖第一个），而裸程序（`npx`、`env`、shell 内建命令）是刻意不标记的，因为不在磁盘上也可以有效。
-- `npx` 安装路径过去走不完。钩子会自己运行 `nebis hook …`，在启动它的那个 shell 之外，而 `npx` 只把它启动的那个进程用到的二进制放进 PATH —— 于是 `npx nebis adapters --apply --write` 以 `` `nebis` is not on PATH `` 拒绝，什么都没写。安装一节现在说明了这一点，并给出两条出路（`npm i -g @nebis/cli`，或 `--command "npx -y @nebis/cli hook --tool …"`），也说明了这个拒绝为何是刻意为之：启动不了的钩子比没有钩子更糟，因为下游的每个面都会因此报告一个闲置的仓库。
+- `npx` 安装路径过去走不完。钩子会自己运行 `nebis hook …`，在启动它的那个 shell 之外，而 `npx` 只把它启动的那个进程用到的二进制放进 PATH —— 于是 `npx @nebis/nebis adapters --apply --write` 以 `` `nebis` is not on PATH `` 拒绝，什么都没写。安装一节现在说明了这一点，并给出两条出路（`npm i -g @nebis/cli`，或 `--command "npx -y @nebis/cli hook --tool …"`），也说明了这个拒绝为何是刻意为之：启动不了的钩子比没有钩子更糟，因为下游的每个面都会因此报告一个闲置的仓库。
 - `adapters --uninstall` 会说明它移除了多少条目（`- 2 nebis entries removed`，JSON 里是 `removed`）。拆卸会重写配置而不是添加命令，所以计划行没有命令可打印，就显示了 `+ undefined` —— 操作者对该改动的唯一描述就是“undefined”这个词。手工编辑过、但仍然运行 `nebis hook` 的条目算作我们自己的，会被移除；命令已不再匹配的条目则报告为 `no nebis hook entry found … (if the command was edited by hand, remove that entry yourself)`。
 - 没移除任何东西的 `adapters --uninstall` 会说明原因（`no nebis hook entry found in settings.json — nothing to remove`），而不是干巴巴的 `unchanged`。常见原因是命令被手改过：它不再带着 nebis 要找的标记，于是什么都认不出来、什么都没移除 —— 它也不会碰不属于自己的条目。
 - `doctor` 能在 DSH 实际安装的位置找到 DSH 适配器。`$DSH_PROFILE_DIR/node_modules` 现在是它扫描的包根之一；此前那一行会说 `plugin-not-installed`、可用数会说 `4/6`，而正在运行的 profile 明明在执行 `@nebis/dsh` —— 与 opencode 插件路径犯的是同一个“文件在别处，所以一定缺失”的错误。
@@ -798,7 +798,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 | 包 | 说明 |
 |---|---|
-| `nebis` | 元包，使 `npx nebis` 能够解析；并固定一个兼容的内核版本 |
+| `@nebis/nebis` | 元包，使 `npx @nebis/nebis` 能够解析；并固定一个兼容的内核版本。裸名 `nebis` 被 npm 以“与既有包过于相似”为由拒绝 |
 | `@nebis/cli` | 内核，19 条命令，零依赖 |
 | `@nebis/skill` | `nebis` 技能，通过 Agent Skills 生态分发 |
 | `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
@@ -809,7 +809,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 ## 发布
 
-六个包一起发布：`@nebis/cli`、`nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
+六个包一起发布：`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`。裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以元包放在 scope 下，它安装的 `nebis` 命令不变。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
 
 1. 在每个包里设置版本（它们一起变动），并打上 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
 2. 添加 `NPM_TOKEN` 密钥。来源证明使用工作流的 OIDC token（`id-token: write`），所以 npm token 只需要发布权限。
