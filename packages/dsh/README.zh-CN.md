@@ -31,7 +31,7 @@ npm i -D @nebis/dsh
 `packages/cli/test/plugins.mjs` 按实测的事件形态覆盖。
 
 **它从不阻塞轮次。** 适配器坏掉时只会退化为“没有记录”，绝不会变成“用户的轮次卡住”：
-30 秒超时，然后 SIGKILL。
+30 秒超时，然后 SIGKILL。这种沉默有代价：装错的安装（`nebis` 不在 PATH、存储库只读、`command` 写错）什么也不记录、什么也不说。设置 `NEBIS_DEBUG=1` 可以让每次失败在 stderr 上输出一行，带上子进程的退出状态与最后一行 stderr。
 
 要求 PATH 上有 `@nebis/cli`（或提供绝对路径的 `command`/`commandArgs`）。它不是依赖项；
 插件只启动命令，从不 import 内核。

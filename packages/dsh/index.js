@@ -103,13 +103,20 @@ export function summarizeTurn(turn, config = {}) {
   }
 }
 
+// Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated
+// rather than imported because this package ships on its own, so a drift here is
+// invisible to the kernel: the same user message would count as S2 evidence on
+// one host and not on another. `plugins.mjs` runs a shared corpus through all
+// three implementations and fails on any disagreement.
 const CORRECTION_PATTERNS = [
-  /不对/, /不是这样/, /重做/, /重新来/, /还是不行/, /又错了?/, /以后都/, /不要再/,
+  /不对/, /不是这样/, /不是这个/, /重做/, /重新来/, /重新做/, /还是不行/, /又错了?/,
+  /改一下/, /改成/, /以后都/, /不要再/,
   /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
   /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
 const NON_CORRECTION_PATTERNS = [
   /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
+  /\bdon'?t know\b/i,
 ]
 const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
 
@@ -151,15 +158,41 @@ function emit(record, command, commandArgs = []) {
       cwd: os.homedir(),
     })
     child.stdin.end(JSON.stringify(record))
+    // A failure here is silent by design: a broken adapter must degrade to "no
+    // record", never to a stalled turn. The cost of that silence is that a
+    // misconfigured install is invisible — `nebis` off PATH, a read-only store,
+    // a wrong `--command` — and the store simply never grows, with nothing to
+    // explain why. `NEBIS_DEBUG=1` turns each failure into one line on stderr.
+    // stderr is drained either way: an unread pipe fills at 64 KiB and blocks
+    // the child until the kill timer fires, which is the stall this path exists
+    // to avoid.
+    const debug = Boolean(process.env.NEBIS_DEBUG)
+    let stderr = ''
+    child.stderr?.on('data', (chunk) => {
+      stderr = `${stderr}${chunk}`.slice(-4096)
+    })
     // Never block a turn on the adapter failing: a broken hook must degrade to
     // "no record", never to "the user's turn hangs".
     const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer)
+      if (debug && (code !== 0 || signal)) {
+        const last = stderr.trim().split('\n').pop() ?? ''
+        process.stderr.write(`nebis adapter: ${command} record exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
+      }
       resolve()
     })
-    child.on('error', () => {
+    child.on('error', (err) => {
       clearTimeout(timer)
+      if (debug) {
+        // A broken pipe is not "could not start": the command ran and exited
+        // before reading the record, which is a different thing to fix.
+        const why =
+          err.code === 'EPIPE'
+            ? `${command} exited before reading the record`
+            : `could not run ${command}: ${err.code ?? err.message}`
+        process.stderr.write(`nebis adapter: ${why}\n`)
+      }
       resolve()
     })
   })

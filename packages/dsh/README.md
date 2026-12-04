@@ -33,7 +33,11 @@ comments in `cordis.patch.yml`. The pure summariser is covered by
 `packages/cli/test/plugins.mjs` with the measured event shapes.
 
 **It never blocks a turn.** A broken adapter degrades to "no record", never to
-"the user's turn hangs": 30 second timeout, then SIGKILL.
+"the user's turn hangs": 30 second timeout, then SIGKILL. That silence has a
+cost: a misconfigured install (`nebis` off PATH, a read-only store, a wrong
+`command`) records nothing and says nothing. Set `NEBIS_DEBUG=1` to get one
+stderr line per failure, carrying the child's exit status and its last stderr
+line.
 
 Requires `@nebis/cli` on PATH (or an absolute `command`/`commandArgs`). It is not
 a dependency; the plugin only spawns the command, it never imports the kernel.

@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { apply, correctionCategory as dshCategory, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
 import nebisPlugin, { correctionCategory as opencodeCategory, isToolFailure, looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
+import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../src/hook.mjs'
 
 let passed = 0
 let failed = 0
@@ -160,6 +161,70 @@ check('both adapters classify what kind of correction they saw', () => {
   )
   const ocS2 = oc.signals.find((signal) => signal.type === 'S2')
   if (ocS2?.categories?.preference !== 1) throw new Error(`opencode categories=${JSON.stringify(ocS2?.categories)}`)
+})
+
+check('the kernel and both adapters agree on every correction', () => {
+  // The three implementations are duplicated rather than shared, because each
+  // adapter ships as its own package. That makes drift invisible: a message the
+  // kernel counts as S2 evidence would be dropped by one adapter, so the same
+  // conversation would produce different evidence on different hosts — and S2
+  // feeds risk classification and analytics, so the divergence reaches the gate.
+  // This corpus is the pin. Add a phrase to `hook.mjs` and forget an adapter,
+  // and this fails.
+  const corpus = [
+    // Chinese corrections, including the four the adapters used to miss.
+    '不对，重做',
+    '不是这样',
+    '不是这个',
+    '重新做一遍',
+    '改一下这里',
+    '改成用 vitest',
+    '还是不行',
+    '又错了',
+    '以后都用 pnpm',
+    '不要再用 lodash',
+    // English corrections.
+    'that is wrong',
+    'redo it',
+    "that's not what I asked",
+    'use pnpm instead',
+    'no, the other file',
+    'nope',
+    "don't do that",
+    'always do X',
+    // Polite negatives and non-corrections, including the one the adapters
+    // used to miscount.
+    'no problem',
+    'no worries',
+    'not sure',
+    'no idea',
+    'not now',
+    "I don't know",
+    'looks good',
+    'thanks',
+    '继续',
+    '好的',
+  ]
+  for (const text of corpus) {
+    const kernel = kernelCorrection(text)
+    const kernelKind = kernelCategory(text)
+    for (const [label, fn, kind] of [
+      ['dsh', dshCorrection, dshCategory],
+      ['opencode', opencodeCorrection, opencodeCategory],
+    ]) {
+      if (fn(text) !== kernel) {
+        throw new Error(`${label} says looksLikeCorrection(${JSON.stringify(text)})=${fn(text)}, kernel=${kernel}`)
+      }
+      if (kind(text) !== kernelKind) {
+        throw new Error(`${label} says correctionCategory(${JSON.stringify(text)})=${kind(text)}, kernel=${kernelKind}`)
+      }
+    }
+  }
+  // A guard against the corpus testing nothing: the two ends must disagree
+  // within the corpus, or a regression that makes every heuristic return the
+  // same constant would pass.
+  if (kernelCorrection('不对，重做') !== true) throw new Error('corpus has no positive case')
+  if (kernelCorrection('looks good') !== false) throw new Error('corpus has no negative case')
 })
 
 check('a clean opencode session produces no signals', () => {
@@ -331,6 +396,52 @@ await checkAsync('opencode plugin forwards session.idle to the kernel command', 
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('a failing kernel command is silent unless NEBIS_DEBUG is set', async () => {
+  // The adapters swallow every failure so a broken install cannot stall a turn.
+  // The price is that a misconfigured install is invisible: `nebis` off PATH, a
+  // read-only store, a wrong `--command`, and the store never grows with nothing
+  // to explain why. NEBIS_DEBUG=1 has to turn that into one line.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-fail-'))
+  const script = path.join(dir, 'fail.sh')
+  fs.writeFileSync(script, '#!/bin/sh\ncat > /dev/null\necho "store is read-only" >&2\nexit 7\n', { mode: 0o755 })
+  const captured = []
+  const originalWrite = process.stderr.write.bind(process.stderr)
+  const previousDebug = process.env.NEBIS_DEBUG
+  try {
+    const ctx = { handlers: {}, on(event, handler) { this.handlers[event] = handler } }
+    const session = { header: { id: 'dsh-fail' } }
+    const fire = () => {
+      const handler = ctx.handlers['session/event']
+      handler(session, { type: 'turn/start', data: { turn: 1 } })
+      handler(session, { type: 'tool/result', data: { message: { toolCallId: 'c1' }, error: { name: 'BashError', code: 'ENOENT' } } })
+      handler(session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    }
+
+    // Silent by default: nothing reaches stderr, because a broken adapter must
+    // not interrupt the host's turn.
+    delete process.env.NEBIS_DEBUG
+    apply(ctx, { command: script, alwaysRecord: true, tool: 'deepseek-harness' })
+    process.stderr.write = (chunk) => { captured.push(String(chunk)); return true }
+    fire()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    if (captured.length !== 0) throw new Error(`a failure was reported without NEBIS_DEBUG: ${JSON.stringify(captured)}`)
+
+    // Reported with it, and the reason the child actually gave.
+    captured.length = 0
+    process.env.NEBIS_DEBUG = '1'
+    fire()
+    await waitFor(() => captured.find((line) => /nebis adapter/.test(line)) ?? null)
+    const line = captured.find((entry) => /nebis adapter/.test(entry))
+    if (!/exited 7/.test(line)) throw new Error(`the exit code is missing: ${line}`)
+    if (!/store is read-only/.test(line)) throw new Error(`the child's reason is missing: ${line}`)
+  } finally {
+    process.stderr.write = originalWrite
+    if (previousDebug === undefined) delete process.env.NEBIS_DEBUG
+    else process.env.NEBIS_DEBUG = previousDebug
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -30,7 +30,10 @@ Tier **T1**: no end-of-turn hook exists, so reflection is triggered by the
 idle event or by an external scheduler.
 
 **It never blocks a session.** A broken adapter degrades to "no record": 30
-second timeout, then SIGKILL.
+second timeout, then SIGKILL. That silence has a cost: a misconfigured install
+(`nebis` off PATH, a read-only store) records nothing and says nothing. Set
+`NEBIS_DEBUG=1` to get one stderr line per failure, carrying the child's exit
+status and its last stderr line.
 
 Requires `@nebis/cli` on PATH. It is not a dependency; the plugin only spawns
 the command, it never imports the kernel.
