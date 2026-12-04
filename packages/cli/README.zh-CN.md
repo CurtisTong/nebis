@@ -16,7 +16,8 @@ nebis doctor
 让智能体给自己的作业打分。内核负责采集、分类、把关与记录；`nebis` 技能则告诉智能体
 如何在一个全新会话里思考。
 
-`grep -rE "fetch|http" src/` 返回空。
+`grep -rE "fetch\(|node:https?>|node:net|node:tls|https?://" src/` 除了 `schedule --emit launchd`
+输出头部里的 Apple plist DTD URL 之外返回空。
 
 ## 它拒绝做的事
 

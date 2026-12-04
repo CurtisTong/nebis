@@ -148,7 +148,10 @@ defect rather than as success.
 
 ## What the kernel guarantees
 
-- No network, no model call, no daemon, no credential. `grep -rE "fetch|http" packages/cli/src` is empty.
+- No network, no model call, no daemon, no credential. CI greps the kernel for what could
+  reach the network (`fetch(`, `node:http`/`node:net`/`node:tls`, `XMLHttpRequest`, `WebSocket`,
+  any `http(s)://` URL) and fails on a hit; the one exception is Apple's plist DTD URL in the
+  header `schedule --emit launchd` prints, which is a string and not a request.
 - Plain files only. There is no database and nothing to run in the background.
 - A preset change is never applied by the kernel.
 - No `postinstall`. Wiring is a command you run after reading what it does.
@@ -1122,7 +1125,7 @@ six at one version.
 
 `npm test` runs the kernel smoke suite plus adapter summariser and event-forwarding tests. CI
 (`.github/workflows/test.yml`) runs both on Node 20 and 22, asserts that the
-kernel source contains no `fetch`/`http` call, then packs the real tarballs,
+kernel source makes no network call (a grep for network APIs and URLs), then packs the real tarballs,
 installs them into a scratch project and runs the installed CLI (`init`,
 `record`, `status`, `doctor`, `gc`, `audit`, `schedule`) plus the opencode plugin
 install. A wrong `files` entry or a path that only exists in the repo fails

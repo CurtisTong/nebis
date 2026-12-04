@@ -112,7 +112,9 @@ Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩
 
 ## 内核保证什么
 
-- 无网络、无模型调用、无守护进程、无凭据。`grep -rE "fetch|http" packages/cli/src` 的结果为空。
+- 无网络、无模型调用、无守护进程、无凭据。CI 会在内核源码里检索可能触网的东西（`fetch(`、`node:http`/`node:net`/`node:tls`、
+  `XMLHttpRequest`、`WebSocket`、任何 `http(s)://` URL），命中即失败；唯一例外是 `schedule --emit launchd`
+  输出头部里 Apple plist 的 DTD URL —— 它是一个字符串，不是一次请求。
 - 只用普通文件。没有数据库，也没有任何需要在后台运行的东西。
 - 预设变更绝不会由内核施加。
 - 没有 `postinstall`。接线是一条命令，你在读明白它做什么之后自己运行。
@@ -788,7 +790,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 ## 开发
 
-`npm test` 运行内核冒烟测试套件，以及适配器的摘要器与事件转发测试。CI（`.github/workflows/test.yml`）在 Node 20 和 22 上运行这两部分，断言内核源码中不含 `fetch`/`http` 调用，然后打包真实的 tarball，安装到一个临时项目中，并运行安装后的 CLI（`init`、`record`、`status`、`doctor`、`gc`、`audit`、`schedule`）以及 opencode 插件的安装。一个错误的 `files` 条目，或一条只存在于仓库里的路径，会在这里失败，而不是在安装时失败。技能镜像在 `skills/nebis`，因此 `npx skills add CurtisTong/nebis` 能在仓库根目录找到它。
+`npm test` 运行内核冒烟测试套件，以及适配器的摘要器与事件转发测试。CI（`.github/workflows/test.yml`）在 Node 20 和 22 上运行这两部分，断言内核源码不发起任何网络调用（检索网络 API 与 URL），然后打包真实的 tarball，安装到一个临时项目中，并运行安装后的 CLI（`init`、`record`、`status`、`doctor`、`gc`、`audit`、`schedule`）以及 opencode 插件的安装。一个错误的 `files` 条目，或一条只存在于仓库里的路径，会在这里失败，而不是在安装时失败。技能镜像在 `skills/nebis`，因此 `npx skills add CurtisTong/nebis` 能在仓库根目录找到它。
 
 ## 许可
 

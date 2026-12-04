@@ -18,7 +18,8 @@ key, an unauditable spend and an agent grading its own work. The kernel handles
 capture, classification, gating and recording; the `nebis` skill tells the agent
 how to think in a fresh session.
 
-`grep -rE "fetch|http" src/` returns nothing.
+`grep -rE "fetch\(|node:https?>|node:net|node:tls|https?://" src/` returns nothing outside
+Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 
 ## What it refuses to do
 

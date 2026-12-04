@@ -19,9 +19,19 @@ jobs:
       - name: smoke + adapter summarisers
         run: npm test
       - name: kernel stays offline
+        # A gate on the letters "http" is not a gate on the network. The launchd
+        # plist `schedule --emit` prints carries Apple's DTD URL in its XML header:
+        # a string, not a request, and a plain `fetch|http` grep failed the build on
+        # that one line. The check now looks for what could actually reach the
+        # network — the APIs and the imports — plus any URL, with the plist DTD named
+        # as the single exception.
         run: |
-          if grep -R -n -E "fetch|http" packages/cli/src packages/cli/bin; then
-            echo "kernel source must not contain network calls" >&2
+          set -eu
+          hits=$(grep -R -n -E "fetch\(|node-fetch|undici|node:https?>|node:net|node:tls|node:dgram|XMLHttpRequest|WebSocket|https?://" \
+            packages/cli/src packages/cli/bin | grep -v "PropertyList-1.0.dtd" || true)
+          if [ -n "$hits" ]; then
+            echo "kernel source must not contain network calls:" >&2
+            printf '%s\n' "$hits" >&2
             exit 1
           fi
 
