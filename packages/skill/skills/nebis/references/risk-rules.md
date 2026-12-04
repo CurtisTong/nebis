@@ -212,6 +212,29 @@ but that is a denylist heuristic, not proof; the reviewer still reads the body.
 The structural rule above is the one refusal in this area, and it is still not a
 proof of intent — it only bounds the shape.
 
+## Refusals at `accept` (not labels in `risk.mjs`)
+
+`classify` and `passesGate` live in `src/risk.mjs`; the rest of what `proposal accept`
+refuses is decided in the command. A reviewer meets these strings in the output rather
+than in the tables above, so they are named here. Every one of them moves the proposal to
+`rejected/` before it exits, except the last two.
+
+| Refusal | Exit | Why |
+|---|---|---|
+| `add-over-existing: the target now exists; re-propose it as amend` | 3 | a skill appeared while the proposal waited. `propose` rewrites an `add` over an existing target into an `amend`; `accept` refuses the shape it did not propose |
+| `amend target does not exist: <name>` | 3 | the body the amend was written against is gone |
+| `base hash is null but the target exists` | 3 | an `add` whose target now exists cannot be applied as an add |
+| `base hash <hash> was recorded but the target is missing` | 3 | the fence names a body that is no longer there |
+| `base hash mismatch: current <a> != proposal <b>; the skill changed since the proposal` | 3 | a human edit outranks the proposal; `--force` does not cross this fence |
+| `memory base hash mismatch: current <a> != proposal <b>` | 3 | the same fence for a memory `amend`/`retire`; rollback restores the superseded or retired entry |
+| `preset-changes-are-never-applied: edit the profile yourself` | 4 | the kernel never applies one, so no `--force` is needed to get rid of it |
+| `<id> is high risk (<escalate>) — needs a human` | 3 | stays **pending**: a human may still accept it with `--force` |
+| `<id> blocked by replay gate: <reason>` | 3 | stays **pending**, for the same reason |
+
+`passesGate` returns `memory-review-is-human` for a memory proposal: replay measures
+skill bodies, so a memory change is governed by the risk table (an `add` is low, an
+amend or retire is high) rather than by a noise floor.
+
 ## Auto-merge (opt-in)
 
 `AUTO_MERGE_MEMORY_ADD` is `false` by default. When an operator sets it to `true`,
