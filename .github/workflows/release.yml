@@ -59,8 +59,25 @@ jobs:
           else
             extra="--provenance"
           fi
+          # A version that is already on the registry is not a failure. npm
+          # refuses to overwrite (`E422`), and without this check a rerun — or a
+          # tag pushed after a partial manual publish — turns every already-good
+          # package red and buries the one that actually failed. Skipping keeps
+          # the run meaningful: it publishes what is missing and says what it
+          # left alone.
+          skipped=""
           for pkg in cli nebis skill dsh opencode registry; do
             echo "::group::packages/$pkg"
-            ( cd "packages/$pkg" && npm publish --access public --tag latest $extra )
+            name=$(node -p "require('./packages/$pkg/package.json').name")
+            version=$(node -p "require('./packages/$pkg/package.json').version")
+            if [ "$DRY_RUN" != "true" ] && npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published; skipping"
+              skipped="$skipped $name@$version"
+            else
+              ( cd "packages/$pkg" && npm publish --access public --tag latest $extra )
+            fi
             echo "::endgroup::"
           done
+          if [ -n "$skipped" ]; then
+            echo "already published:$skipped"
+          fi
