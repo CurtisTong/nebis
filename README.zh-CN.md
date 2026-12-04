@@ -758,7 +758,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 适配器的说明称用户配置已在 ZCode 0.18.0 上验证过，而这台机器上有真实的证据：`~/.zcode/security/workspace-hook-trust-v1.json` 记录了一次已授予的工作区钩子信任，其中 `appVersionAtGrant: "0.18.0"`、`sourcePathAtGrant: ".zcode/config.json"`，正是适配器写入的项目作用域形态。但当前安装的应用已是 **4.1.2**。它的 bundle 仍带着同一套信任机制（`workspaceHook`、`hookDeclarationDigest`、`PreToolUse`、`.zcode/config.json`），也仍然没有 `SessionEnd` 事件，这正是层级为 `T0*` 的原因；因此项目作用域的形态看起来并未改变。在 4.x 上*没有*核查的是用户作用域路径：本次安装中不存在 `~/.zcode/cli/config.json`，而 bundle 也从未逐字拼出该路径——但这不能证明它是错的，因为应用可以用片段拼装出它。在一条 4.x 工作区完成接线、其钩子真正触发之前，请把用户作用域接线视为仅针对 0.18.0 验证过。
 
-在开发机上，项目作用域的钩子被写入本仓库的 `.zcode/config.json`（本地已从 git 排除），并带一个绝对的 `--command`。ZCode 4.1.2 尚未在这个工作区打开过，钩子在 Settings 里也还没有被信任，所以它尚未触发：写出文件只能证明适配器发出的 schema，不能证明 4.x 会运行它。
+在开发机上，项目作用域的钩子被写入本仓库的 `.zcode/config.json`（已被 git 忽略：它带一个指名本机的绝对 `--command`）。ZCode 4.1.2 尚未在这个工作区打开过，钩子在 Settings 里也还没有被信任，所以它尚未触发：写出文件只能证明适配器发出的 schema，不能证明 4.x 会运行它。
 
 ### npm：一个作用域与一个密钥
 
@@ -820,6 +820,8 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 ## 开发
 
 `npm test` 运行内核冒烟测试套件，以及适配器的摘要器与事件转发测试。CI（`.github/workflows/test.yml`）在 Node 20 和 22 上运行这两部分，断言内核源码不发起任何网络调用（检索网络 API 与 URL），然后打包真实的 tarball，安装到一个临时项目中，并运行安装后的 CLI（`init`、`record`、`status`、`doctor`、`gc`、`audit`、`schedule`）以及 opencode 插件的安装。一个错误的 `files` 条目，或一条只存在于仓库里的路径，会在这里失败，而不是在安装时失败。技能镜像在 `skills/nebis`，因此 `npx skills add CurtisTong/nebis` 能在仓库根目录找到它。
+
+另有一个独立的 job 守住仓库不该携带的东西：私有 IPv4 地址、家目录路径、凭据形状的字符串、像内部主机的名字。它刻意保持通用 —— 把雇主的内部主机名写进工作流，本身就是这个 job 要防的那种泄露 —— 所以只能私下列出的名字放在 `DISCLOSURE_DENY` 仓库密钥里；密钥缺席时，这一步会说明它未被配置，而不是安静地通过。它也不相信自己的沉默：仓库里本来就有的两个占位串（`example.internal`、`/Users/someone/`）就是那只金丝雀，所以一个什么都匹配不到的模式会以"闸门坏了"失败，而不是报告仓库干净。
 
 ## 许可
 

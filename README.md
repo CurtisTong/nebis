@@ -1048,10 +1048,10 @@ it is wrong, because the app could assemble it from parts. Until a 4.x workspace
 wired and its hook fires, treat user-scope wiring as verified against 0.18.0 only.
 
 On the development machine the project-scope hook is written into this
-repository's `.zcode/config.json` (git-excluded locally) with an absolute
-`--command`. ZCode 4.1.2 has not been opened on this workspace and the hook is not
-trusted in Settings yet, so it has not fired: writing the file proves the schema
-the adapter emits, not that 4.x runs it.
+repository's `.zcode/config.json` (git-ignored: it carries an absolute
+`--command` naming this machine). ZCode 4.1.2 has not been opened on this
+workspace and the hook is not trusted in Settings yet, so it has not fired:
+writing the file proves the schema the adapter emits, not that 4.x runs it.
 
 ### npm: a scope and one secret
 
@@ -1182,6 +1182,16 @@ installs them into a scratch project and runs the installed CLI (`init`,
 install. A wrong `files` entry or a path that only exists in the repo fails
 there instead of at install time. The skill is mirrored at
 `skills/nebis` so `npx skills add CurtisTong/nebis` finds it at the repo root.
+
+A separate job guards what a public repository must not carry: a private IPv4
+address, a home directory, a credential-shaped string, an internal-looking host.
+It is generic on purpose — naming an employer's hostnames in the workflow would
+be the disclosure it exists to prevent — so a name that can only be listed
+privately goes in a `DISCLOSURE_DENY` repository secret, and the step says it is
+unconfigured rather than passing in silence when the secret is absent. It also
+refuses to trust its own silence: the two placeholders the tree carries on
+purpose (`example.internal`, `/Users/someone/`) are the canary, so a pattern that
+matches nothing fails as a broken gate.
 
 ## License
 

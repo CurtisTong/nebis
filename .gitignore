@@ -40,5 +40,9 @@ graphify-out/
 *.nebis-*.bak
 .env
 .env.*
+# `nebis adapters --apply --scope project --tool zcode` writes this, with an
+# absolute `--command` naming one machine's home directory. It was kept out by
+# `.git/info/exclude` alone, which is local and does not travel with a clone.
+.zcode/
 # written by the smoke test when something fails
 smoke-failures.json
