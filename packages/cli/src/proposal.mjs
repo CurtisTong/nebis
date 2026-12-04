@@ -1,0 +1,786 @@
+/**
+ * Filing, reviewing and rolling back a proposal: `propose`, `proposal *`.
+ *
+ * The largest command group after `doctor`, and the one that owns the hash
+ * fences, so it reads better on its own than in the middle of a dispatcher.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { replayTaskHash, validateReplayTask } from './replay.mjs'
+import { RiskError, classify, passesGate, touchesProtected } from './risk.mjs'
+import { discoverProjectRoot } from './scope.mjs'
+import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
+import { acquireStoreLock, amendMemory, appendMemory, listProposals, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { exists, oneLine, sha256, today } from './util.mjs'
+import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
+
+export function cmdProposal(flags, args, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const config = loadConfig(cwd)
+  const action = args[0] ?? 'list'
+  const id = args[1]
+
+  if (action === 'list') {
+    const broken = []
+    const read = (bucket) => listProposals(scope, bucket, { cwd, onError: (err) => broken.push(err) })
+    const pending = read('pending')
+    const merged = read('merged')
+    const rejected = read('rejected')
+    const rolledBack = read('rolled_back')
+    const elsewhere = pendingInOtherScopes(scope, cwd)
+    // `rejected (0)` while a file sits in rejected/ reads as an empty bucket. The
+    // unreadable files are named at the bottom, but the count has to admit them
+    // where it is read.
+    const heading = (bucket, count, label = bucket) => {
+      const hidden = broken.filter((err) => err.bucket === bucket).length
+      return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
+    }
+    out(
+      {
+        // `scope` on a proposal means the *kind* of change (`skill`/`memory`); the
+        // store it lives in had no name in this payload at all, so a script
+        // filtering proposals by `scope === 'user'` silently matched nothing — the
+        // exact confusion this kernel's own code hit once. `storeScope` is the
+        // unambiguous one, and every `scope` field below keeps its old meaning.
+        storeScope: scope,
+        pending,
+        merged,
+        rejected,
+        rolledBack,
+        elsewhere,
+        // `bucket` makes the count attributable: "rejected (0)" while a file sits
+        // in rejected/ is only understandable next to the bucket it could not be
+        // read from.
+        unreadable: broken.map((err) => ({
+          file: err.file,
+          bucket: err.bucket ?? null,
+          message: err.message,
+        })),
+      },
+      flags.json,
+      [
+        heading('pending', pending.length),
+        ...pending.map((p) => {
+          // `high` alone sends the reviewer into every file to find out whether
+          // this is routine (`replay-missing`) or serious (evidence citing a
+          // session nobody saw). The reason is one short field; put it here.
+          const why = Array.isArray(p.escalate) && p.escalate.length > 0 ? `  [${p.escalate.join(' ')}]` : ''
+          // `claim` is agent-written and can carry a newline; `proposal list` is the
+          // human gate's index, where a forged line reads as kernel output.
+          return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${oneLine(p.claim)}${why}`
+        }),
+        '',
+        heading('merged', merged.length),
+        ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        '',
+        heading('rejected', rejected.length),
+        ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
+        '',
+        heading('rolled_back', rolledBack.length, 'rolled back'),
+        ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        ...(elsewhere.length > 0
+          ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
+          : []),
+        ...(broken.length > 0
+          ? [
+              '',
+              `WARNING — ${broken.length} proposal file(s) could not be read and are not listed:`,
+              ...broken.map((err) => `  ${oneLine(err.file)}  (${oneLine(err.message)})`),
+            ]
+          : []),
+      ].join('\n'),
+    )
+    return
+  }
+
+  if (!id) die(`proposal ${action} requires an id`, 2)
+  try {
+    assertProposalId(id)
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
+
+  if (action === 'show') {
+    const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
+    const found = buckets
+      .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ ...proposal, bucket })))
+      .find((proposal) => proposal.id === id)
+    if (!found) die(noProposalHere(id, scope, cwd), 2)
+    const measured = measuredCommands(scope, found, { cwd })
+    out(
+      { bucket: found.bucket, storeScope: scope, proposal: found, ...(measured ? { measured } : {}) },
+      flags.json,
+      [
+        `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
+        // Each bucket now carries the time it was decided; show whichever applies,
+        // so "when" never has to be read out of the ledger by hand.
+        found.ts
+          ? [
+              `created: ${found.ts}`,
+              found.appliedAt ? `applied: ${found.appliedAt}` : null,
+              found.rejectedAt ? `rejected: ${found.rejectedAt}` : null,
+              found.rolledBackAt ? `rolled back: ${found.rolledBackAt}` : null,
+            ]
+              .filter(Boolean)
+              .join('  ')
+          : null,
+        `claim: ${oneLine(found.claim)}`,
+        `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
+        `evidence: ${(found.evidence ?? []).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
+        `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
+        measured
+          ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +
+            `${measured.task ? `  (card ${oneLine(measured.task)}, ${measured.score ?? '?'}, ${measured.runs ?? '?'} runs)` : ''}`
+          : null,
+        found.forced
+          ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
+          : null,
+        found.patch?.after ? `\n--- patch.after ---\n${previewPatch(found.patch.after)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    )
+    return
+  }
+
+  const release = acquireStoreLock(scope, { cwd })
+  try {
+  if (action === 'accept') {
+    const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
+    if (!proposal) {
+      // "Already merged" is the settled case the exit-code table reserves `4`
+      // for; an id that exists nowhere is a bad invocation (`2`). Both used to
+      // be a plain `die`, which reported `1` and told the caller nothing.
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to accept`, 4)
+      die(noProposalHere(id, scope, cwd), 2)
+    }
+    if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
+    const settled = settledCopy(scope, id, cwd)
+    if (settled) {
+      die(
+        `${id} is already ${settled.bucket}; the pending copy is a duplicate (an interrupted move). ` +
+          `Inspect ${id}.json in both directories before deleting either`,
+        4,
+      )
+    }
+
+    try {
+      assertProposalShape(proposal)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+        die(`${id} rejected: ${err.message}`, 3)
+      }
+      throw err
+    }
+
+    const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
+
+    let risk
+    try {
+      risk = classify(proposal, config)
+    } catch (err) {
+      if (err instanceof RiskError) {
+        moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+        die(`${id} rejected: ${err.message}`, 3)
+      }
+      throw err
+    }
+    let currentSkill = null
+    if (proposal.scope === 'skill') {
+      try {
+        assertProposalSkillName(proposal.target)
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          die(`${id} rejected: ${err.message}`, 3)
+        }
+        throw err
+      }
+      currentSkill = readSkill(scope, proposal.target, { cwd })
+      const reject = (reason) => {
+        moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
+        die(`${id} rejected: ${reason}`, 3)
+      }
+      if (proposal.action === 'add' && currentSkill) {
+        reject('add-over-existing: the target now exists; re-propose it as amend')
+      }
+      if (proposal.action === 'amend' && !currentSkill) {
+        reject(`amend target does not exist: ${proposal.target}`)
+      }
+      if ((proposal.baseHash === null || proposal.baseHash === undefined) && currentSkill) {
+        reject('base hash is null but the target exists')
+      }
+      if (proposal.baseHash) {
+        if (!currentSkill) reject(`base hash ${proposal.baseHash} was recorded but the target is missing`)
+        if (currentSkill.hash.slice(0, 12) !== proposal.baseHash) {
+          reject(
+            `base hash mismatch: current ${currentSkill.hash.slice(0, 12)} != proposal ${proposal.baseHash}; the skill changed since the proposal`,
+          )
+        }
+      }
+    }
+    // Preset changes are never applied, so `--force` must not be a prerequisite
+    // for getting rid of one: free the slot and say why, before the risk gate.
+    if (proposal.scope === 'preset') {
+      moveProposal(
+        scope,
+        id,
+        'pending',
+        'rejected',
+        { reason: 'preset-changes-are-never-applied: edit the profile yourself' },
+        { cwd },
+      )
+      die(`${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`, 4)
+    }
+
+    const usage = {
+      ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
+      ...observedSessions(scope, cwd),
+    }
+    if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
+    risk = classify(proposal, config, usage)
+
+    if (risk.risk === 'high' && !flags.force) {
+      die(`${id} is high risk (${risk.escalate.join(', ') || 'rule'}) — needs a human; re-run with --force after reviewing`, 3)
+    }
+    const gate = passesGate(proposal, config, replayRun)
+    if (!gate.pass && !flags.force) die(`${id} blocked by replay gate: ${gate.reason}`, 3)
+    const overrideReason = flags.force
+      ? [
+          ...(risk.risk === 'high' ? [`risk:${risk.escalate.join('+') || 'rule'}`] : []),
+          ...(gate.pass ? [] : [`gate:${gate.reason}`]),
+        ]
+      : []
+
+    let beforeHash = null
+    let afterHash = null
+    let memoryId = null
+    if (proposal.scope === 'skill') {
+      const text = proposal.patch?.after
+      if (!text) die(`${id} has no patch.after to apply`)
+      try {
+        const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+        beforeHash = written.before
+        afterHash = written.after
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          // Defence in depth: `assertProposalShape` above already refuses an
+          // unusable body, so nothing reaches here today. It stays because
+          // `writeSkill` guards every writer, and a body that can never be
+          // applied must not keep a pending slot — the same reason the seven
+          // refusals above move the proposal to `rejected/` before they die.
+          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          die(`${id} rejected: ${err.message}`, 3)
+        }
+        // A read-only or full store is a normal failure, not a bug: print the
+        // cause instead of a stack trace, and say where the proposal stands.
+        die(
+          `${id} not applied: could not write skill ${proposal.target} (${err.code ?? err.message}). ` +
+            `The proposal is still pending; fix the store and re-run.`,
+          2,
+        )
+      }
+    } else if (proposal.scope === 'memory') {
+      if (proposal.action === 'add') {
+        const entry = appendMemory(
+          scope,
+          {
+            claim: proposal.claim,
+            evidence: proposal.evidence,
+            status: 'merged',
+            proposal: id,
+            kind: proposal.kind ?? 'fact',
+            project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+            // Optional lifecycle: absent means "always applied, no known end".
+            ...(proposal.tags === undefined ? {} : { tags: proposal.tags }),
+            ...(proposal.validFrom === undefined ? {} : { validFrom: proposal.validFrom }),
+            ...(proposal.validUntil === undefined ? {} : { validUntil: proposal.validUntil }),
+          },
+          { cwd },
+        )
+        memoryId = entry.id
+      } else if (proposal.action === 'amend') {
+        const amended = amendMemory(scope, proposal, { cwd })
+        if (amended.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
+          die(`${id} rejected: ${amended.error}`, 3)
+        }
+        memoryId = amended.id
+      } else if (proposal.action === 'retire') {
+        const retired = retireMemory(scope, proposal, { cwd })
+        if (retired.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
+          die(`${id} rejected: ${retired.error}`, 3)
+        }
+        memoryId = retired.id
+      } else {
+        die(`${id}: unknown memory action: ${proposal.action}`, 3)
+      }
+    }
+
+    moveProposal(
+      scope,
+      id,
+      'pending',
+      'merged',
+      {
+        reason: 'accepted',
+        risk: risk.risk,
+        beforeHash,
+        afterHash,
+        memoryId,
+        // `--force` is a human override, not a pass. Record which rule was
+        // overridden, or a forced merge is indistinguishable afterwards from
+        // one that cleared the gate on its own evidence.
+        forced: Boolean(flags.force),
+        overrode: overrideReason,
+      },
+      { cwd },
+    )
+    // Accepting over a body that cannot be restored creates a merge that can
+    // never be undone. Nothing said so at write time, and `doctor` only found it
+    // afterwards — an operator should hear it while the change is in front of
+    // them, not in a later report.
+    const rollbackNote = (() => {
+      if (proposal.scope !== 'skill' || typeof beforeHash !== 'string') return null
+      let shown = null
+      try {
+        shown = showVersion(scope, proposal.target, beforeHash, { cwd })
+      } catch {
+        shown = null
+      }
+      if (shown === null) {
+        return `this merge unpins ${beforeHash}, which is no longer stored — it cannot be rolled back`
+      }
+      if (!shown.restorable) {
+        // The version is already named in this sentence; the problem detail
+        // starts by naming it again, so drop that prefix.
+        const detail = String(shown.problems[0] ?? 'unusable').replace(
+          new RegExp(`^version ${beforeHash} of ${proposal.target}\\s*`),
+          '',
+        )
+        return `this merge cannot be rolled back: version ${beforeHash} of ${proposal.target} is unrestorable (${detail})`
+      }
+      return null
+    })()
+    // A skill accepted into a scope that the *current* repository shadows is dead
+    // on arrival here. Propose-time recording cannot know: the shadowing copy may
+    // have appeared while the proposal waited. Same warning `export` gives, at the
+    // moment it matters.
+    const shadowNote = (() => {
+      if (proposal.scope !== 'skill') return null
+      // NOTE: `proposal.scope` is the *kind* of change (skill/memory), not the
+      // store scope, which is the outer `scope`. Mixing the two made every
+      // comparison against it meaningless.
+      //
+      // Resolution order is project -> user -> builtin, most specific first, so
+      // the first scope in that list holding the name is the copy that loads.
+      const order = ['project', 'user', 'builtin']
+      const winner = order.find((other) => readSkill(other, proposal.target, { cwd }))
+      if (!winner || winner === scope) return null
+      if (order.indexOf(winner) > order.indexOf(scope)) return null
+      return (
+        `${proposal.target} is stored in ${scope} scope, but ${winner} also has it and ` +
+        'loads first, so this copy is not read in this repository'
+      )
+    })()
+    out(
+      {
+        id,
+        applied: true,
+        risk: risk.risk,
+        ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}),
+        ...(shadowNote ? { shadowWarning: shadowNote } : {}),
+      },
+      flags.json,
+      `${id} applied (${risk.risk})` +
+        (rollbackNote ? `\nWARNING: ${rollbackNote}` : '') +
+        (shadowNote ? `\nWARNING: ${shadowNote}` : ''),
+    )
+    return
+  }
+
+  if (action === 'reject') {
+    const reason = flags.reason ?? 'manual'
+    const moved = moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
+    if (!moved) {
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to reject`, 4)
+      die(noProposalHere(id, scope, cwd), 2)
+    }
+    out({ id, rejected: true, reason }, flags.json, `${id} rejected (${reason})`)
+    return
+  }
+
+  if (action === 'rollback') {
+    const result = rollbackMergedProposal(scope, id, cwd, flags.reason ?? 'manual')
+    if (!result.ok) {
+      // Rolling back something already rolled back is settled, not a rule
+      // refusal: "no merged proposal" hid the fact that the proposal is one
+      // directory away, in `rolled_back/`. `merged` does NOT count — that is the
+      // normal state before a rollback, so treating it as settled reported a
+      // failed rollback as "nothing to do" and hid the real reason (a missing
+      // stored version).
+      const done = settledCopy(scope, id, cwd)
+      if (done && done.bucket !== 'merged') die(`${id} is already ${done.bucket}; nothing to roll back`, 4)
+      die(result.error, 3)
+    }
+    out(
+      { id, rolledBack: true, beforeHash: result.beforeHash, afterHash: result.afterHash },
+      flags.json,
+      `${id} rolled back${result.beforeHash ? ` to ${result.beforeHash}` : ''}`,
+    )
+    return
+  }
+
+  die(`unknown proposal action: ${action}`, 2)
+  } finally {
+    release()
+  }
+}
+
+export function cmdPropose(flags, args, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const config = loadConfig(cwd)
+  const text = flags.file ? fs.readFileSync(flags.file, 'utf8') : null
+  if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)', 2)
+
+  let proposal
+  try {
+    proposal = JSON.parse(text)
+  } catch (err) {
+    die(`proposal file is not valid JSON: ${err.message}`, 2)
+  }
+
+  try {
+    assertProposalShape(proposal)
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 3)
+    throw err
+  }
+
+  // The kernel refuses every preset change at accept, so filing one only
+  // creates a pending entry that can never be merged — and it occupies a slot
+  // in MAX_PROPOSALS_PER_BATCH while it waits.
+  if (proposal.scope === 'preset') {
+    die(
+      'the kernel never applies preset changes: edit the profile yourself and do not file a proposal',
+      3,
+    )
+  }
+
+  if (touchesProtected(proposal)) {
+    die('rule-tampering: proposals may not modify risk rules, thresholds or budgets', 3)
+  }
+
+  // Same rule as `record`: the kernel knows which repository it is in; a
+  // proposal does not get to name a different one.
+  delete proposal.project
+  hydrateReplay(scope, proposal, { cwd, strict: true })
+
+  let existing = null
+  if (proposal.scope === 'skill') {
+    try {
+      assertProposalSkillName(proposal.target)
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 3)
+      throw err
+    }
+    existing = readSkill(scope, proposal.target, { cwd })
+    const inherited = existing ? null : inheritedSkill(scope, proposal.target, cwd)
+    if (proposal.action === 'amend' && !existing) {
+      die(
+        inherited
+          ? `amend target is a ${inherited.scope}-scope skill, not ${scope}: re-run with --scope ${inherited.scope}`
+          : `amend target does not exist: ${proposal.target}`,
+        3,
+      )
+    }
+    if (proposal.action === 'add' && existing) proposal.action = 'amend'
+    proposal.baseHash = existing ? existing.hash.slice(0, 12) : null
+    // Shadowing is allowed — a project may legitimately override a user skill —
+    // but it must be a decision, not an accident of scope resolution.
+    proposal.shadows = inherited ? { scope: inherited.scope, hash: inherited.hash } : null
+  } else if (proposal.scope === 'memory') {
+    if (proposal.action === 'amend' || proposal.action === 'retire') {
+      if (typeof proposal.memoryId !== 'string' || proposal.memoryId === '') {
+        die(`${proposal.action} needs memoryId (the id of a merged memory entry)`, 3)
+      }
+      const target = readMemory(scope, { cwd }).find(
+        (entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged',
+      )
+      if (!target) die(`memory entry not found or not merged: ${proposal.memoryId}`, 3)
+      proposal.baseHash = memoryHash(target)
+    } else if (proposal.action === 'add') {
+      proposal.baseHash = null
+      // Retiring a claim is a human decision. Re-adding the same words used to
+      // come back as a plain low-risk add, so retirement could be undone by the
+      // next reflection pass without anyone noticing — the same hole `promote`
+      // had with rolled-back claims.
+      const words = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+      const wanted = words(proposal.claim)
+      const existing = readMemory(scope, { cwd }).filter(
+        (entry) => entry && words(entry.claim) === wanted,
+      )
+      proposal.revives = existing
+        .filter((entry) => entry.status === 'retired' || entry.status === 'rolled_back')
+        .map((entry) => ({ id: entry.id, status: entry.status }))
+      proposal.duplicates = existing
+        .filter((entry) => entry.status === 'merged')
+        .map((entry) => entry.id)
+    }
+  }
+
+  const release = acquireStoreLock(scope, { cwd })
+  try {
+  const settled = settledCopy(scope, proposal.id, cwd)
+  if (settled) {
+    die(`${proposal.id} was already ${settled.bucket}; proposal ids are not reusable`, 3)
+  }
+
+  const pending = listProposals(scope, 'pending', { cwd }).length
+  const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
+  const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3
+  if (pending >= maxProposals) {
+    die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
+  }
+
+  const usage = {
+    ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
+    ...observedSessions(scope, cwd),
+  }
+  if (proposal.scope === 'skill' && proposal.action === 'add' && !existing) usage.skills += 1
+  let risk
+  try {
+    risk = classify(proposal, config, usage)
+  } catch (err) {
+    if (err instanceof RiskError) die(err.message, 3)
+    throw err
+  }
+
+  const saved = writeProposal(scope, { ...proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
+  // `storeScope`, so the payload never leaves the reader guessing whether `scope`
+  // is the kind of change or the store. `scope` keeps its documented meaning.
+  out(
+    { ...saved, storeScope: scope },
+    flags.json,
+    `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`,
+  )
+  } finally {
+    release()
+  }
+}
+
+/** The "not here" message, with the scope that has it when there is one. */
+export function noProposalHere(id, scope, cwd) {
+  const other = proposalElsewhere(id, scope, cwd)
+  return other
+    ? `no proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
+    : `no proposal ${id} in ${scope} scope`
+}
+
+export function settledCopy(scope, id, cwd) {
+  for (const bucket of ['merged', 'rolled_back', 'rejected']) {
+    const found = listProposals(scope, bucket, { cwd }).find((proposal) => proposal?.id === id)
+    if (found) return { bucket, proposal: found }
+  }
+  return null
+}
+
+// A skill body may be up to 256 KiB. Printing all of it in a terminal buries
+// the review it is meant to support; `--json` still carries the whole thing.
+export const PATCH_PREVIEW_LINES = 40
+
+export const PATCH_PREVIEW_CHARS = 4000
+
+
+export function previewPatch(text) {
+  const lines = text.split('\n')
+  if (lines.length <= PATCH_PREVIEW_LINES && text.length <= PATCH_PREVIEW_CHARS) return text
+  const shown = lines.slice(0, PATCH_PREVIEW_LINES).join('\n').slice(0, PATCH_PREVIEW_CHARS)
+  // Count what was actually cut: the limit can bite on characters inside the
+  // first line, so subtracting the line budget would report a negative number.
+  const shownLines = shown.split('\n').length
+  const restLines = Math.max(0, lines.length - shownLines)
+  return (
+    `${shown}\n[... ${restLines} more line(s) and ` +
+    `${Math.max(0, text.length - shown.length)} character(s); use --json for the full body]`
+  )
+}
+
+export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
+  const runId = proposal?.replay?.runId
+  if (!runId) return null
+
+  let run
+  try {
+    run = readReplayRun(scope, runId, { cwd })
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      if (strict) die(err.message, 3)
+      return null
+    }
+    throw err
+  }
+  if (!run) {
+    if (strict) die(`replay run not found: ${runId}`, 3)
+    return null
+  }
+  if (proposal.scope === 'skill' && (!run.target || run.target !== proposal.target)) {
+    if (strict) die(`replay run ${runId} targets ${run.target ?? 'nothing'}, not ${proposal.target}`, 3)
+    return null
+  }
+  // The run measured a *body*, not a name. Compared against the body the
+  // proposal will change — read here rather than from `proposal.baseHash`,
+  // because `hydrateReplay` runs before that is computed.
+  //
+  // Four cases, and only the first two are usable evidence:
+  //   run has no `targetHash` key  -> written before the field, unverifiable
+  //   hash === current body        -> measured this body (or measured its absence)
+  //   hash !== current body        -> stale: the body changed after the run
+  //   null and a body exists now   -> the body appeared after the run
+  const current = proposal.scope === 'skill' ? readSkill(scope, proposal.target, { cwd }) : null
+  const currentHash = current ? current.hash.slice(0, 12) : null
+  const recordsHash = Object.prototype.hasOwnProperty.call(run, 'targetHash')
+  const stale = proposal.scope !== 'skill' || !recordsHash ? null : run.targetHash !== currentHash
+
+  // What the candidate command was pointed at, and what accept is about to
+  // write. A run that cannot name its candidate body measured "a candidate",
+  // which is not the change under review — `candidateVerified` is `null` then,
+  // and the gate refuses it the same way it refuses a stale body. A run written
+  // before the field and a card that named no artifact are the same case here:
+  // neither can vouch for a body.
+  const candidateHash = typeof run.candidateHash === 'string' ? run.candidateHash : null
+  const bodyAfter =
+    proposal.scope === 'skill' && typeof proposal.patch?.after === 'string' ? proposal.patch.after : null
+  const candidateExpected = bodyAfter === null ? null : sha256(bodyAfter).slice(0, 12)
+  const candidateVerified =
+    candidateHash === null || candidateExpected === null ? null : candidateHash === candidateExpected
+
+  // The card that produced the numbers, compared with the card on disk now. A
+  // run pins the exact commands it executed; editing the card afterwards changes
+  // what "this task" means, so the numbers describe a task that no longer exists.
+  // `null` means the run predates the field — unverifiable, not changed.
+  const taskChanged = (() => {
+    if (typeof run.taskHash !== 'string') return null
+    let currentTask = null
+    try {
+      currentTask = readReplayTask(scope, run.task, { cwd })
+    } catch {
+      currentTask = null
+    }
+    // A deleted card is not a change: the run is the surviving record of it.
+    if (currentTask === null) return null
+    try {
+      return replayTaskHash(validateReplayTask(currentTask, run.task)) !== run.taskHash
+    } catch {
+      // A card that no longer validates is changed past recognition.
+      return true
+    }
+  })()
+
+  proposal.replay = {
+    runId,
+    // No `cases` key: the runner executes one baseline/candidate pair, and a
+    // field fixed at 1 implied a multi-case feature that does not exist.
+    runs: run.runs,
+    // Carried through so the gate can tell a full-strength run from one that
+    // was executed with fewer samples than the card asked for.
+    runsRequested: run.runsRequested ?? run.runs,
+    runsOverridden: Boolean(run.runsOverridden),
+    baseline: run.baseline?.mean ?? 0,
+    candidate: run.candidate?.mean ?? 0,
+    sigma: run.sigma ?? 0,
+    verdict: run.verdict ?? 'not_run',
+    // Which card produced the numbers, and whether it still says the same thing.
+    task: typeof run.task === 'string' ? run.task : null,
+    taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
+    taskChanged: taskChanged === true,
+    // Which executor produced the numbers, so an isolation policy can be applied
+    // at `propose` (visible in the list) and again at accept.
+    executor: run.executor ?? null,
+    executorType: typeof run.executor?.type === 'string' ? run.executor.type : null,
+    // `targetHash` is what the run measured (`null` = no body existed); `stale`
+    // is the comparison, and `verifiable` says whether the run recorded enough to
+    // make one at all.
+    ...(proposal.scope === 'skill'
+      ? {
+          targetHash: recordsHash ? run.targetHash : null,
+          verifiable: recordsHash,
+          stale: stale === true,
+          candidateHash,
+          candidateBound: candidateHash !== null,
+          candidateVerified,
+          ...(candidateExpected === null ? {} : { candidateExpected }),
+        }
+      : {}),
+  }
+  return run
+}
+
+/**
+ * Replace a proposal's self-reported replay block with the kernel-written run
+ * it cites. Strict mode is for `propose` (a cited-but-missing run is a
+ * fabrication); accept mode is non-strict so a deleted run becomes a gate
+ * failure that --force can still override by a human.
+ */
+/**
+ * The commands a proposal's replay run actually executed.
+ *
+ * The gate binds a run to a body by hash: `candidateHash === sha256(patch.after)`
+ * proves which bytes were on disk when the run started, not that the commands
+ * read them. A card whose baseline is `false` and whose candidate is `true`
+ * passes an `exit` gate cleanly while measuring nothing at all, and no check the
+ * kernel can make tells that apart from a real measurement — the commands are
+ * arbitrary programs. So `proposal show` prints them: the reviewer, who can read
+ * `false` against `true`, is the control here, not the kernel.
+ *
+ * Deliberately not a heuristic. "The candidate command mentions the artifact" is
+ * neither necessary (a script reads the file without naming it) nor sufficient
+ * (a command can name a path and ignore it), so a warning built on it would be
+ * noise that reads like a guarantee.
+ */
+export function measuredCommands(scope, proposal, { cwd } = {}) {
+  const runId = proposal?.replay?.runId
+  if (typeof runId !== 'string' || runId === '') return null
+  let run
+  try {
+    run = readReplayRun(scope, runId, { cwd })
+  } catch {
+    // A run this proposal cites but the store can no longer read is already
+    // reported by the gate; `show` must not fail over a missing detail.
+    return null
+  }
+  if (!run || typeof run !== 'object') return null
+  const baseline = typeof run.baseline?.cmd === 'string' ? run.baseline.cmd : null
+  const candidate = typeof run.candidate?.cmd === 'string' ? run.candidate.cmd : null
+  if (baseline === null && candidate === null) return null
+  return {
+    task: typeof run.task === 'string' ? run.task : null,
+    score: typeof run.score === 'string' ? run.score : null,
+    runs: Number.isInteger(run.runs) ? run.runs : null,
+    baseline,
+    candidate,
+  }
+}
+
+/**
+ * The same skill name can exist in several scopes. Writes default to one scope,
+ * but reads resolve project -> user -> builtin, so a proposal can target a body
+ * it cannot see. `add` over an inherited skill silently shadows it; `amend`
+ * reports "does not exist" while `nebis skills` lists it.
+ */
+export function inheritedSkill(scope, name, cwd) {
+  for (const other of ['project', 'user', 'builtin']) {
+    if (other === scope) continue
+    const found = readSkill(other, name, { cwd })
+    if (found) return { scope: other, hash: found.hash.slice(0, 12) }
+  }
+  return null
+}

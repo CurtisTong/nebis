@@ -1,0 +1,291 @@
+/**
+ * Read-model helpers the views share.
+ *
+ * `analytics` and `audit` both have to answer "is this merged item still the one
+ * on disk?", and they must answer it the same way: a skill is compared by the
+ * hash of its live body, a memory row by whether the id it wrote is still merged.
+ * One definition, because two views disagreeing about what is live is how a
+ * rollback becomes invisible.
+ */
+
+import path from 'node:path'
+import { checkConfigValues } from './risk.mjs'
+import { resolveConfig, resolutionOrder } from './scope.mjs'
+import { listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows } from './store.mjs'
+import { readJson } from './util.mjs'
+import { out } from './cli-core.mjs'
+
+/**
+ * Pending proposals that the current scope cannot show.
+ *
+ * The store is layered and `proposal list` reads one layer, so a user-scope
+ * backlog was invisible from inside a project: the loop could sit with an
+ * unreviewed proposal and every command said zero.
+ */
+export function pendingInOtherScopes(scope, cwd) {
+  return ['project', 'user', 'builtin']
+    .filter((other) => other !== scope)
+    .map((other) => ({ scope: other, count: listProposals(other, 'pending', { cwd }).length }))
+    .filter((entry) => entry.count > 0)
+}
+
+export function configErrors(cwd) {
+  const { __sources } = resolveConfig({ cwd })
+  return (__sources ?? [])
+    .filter((source) => source.error)
+    .map((source) => ({ scope: source.scope, file: source.file, error: source.error }))
+}
+
+/**
+ * Values that parse but are out of range, per file that set them.
+ *
+ * Checked per source rather than on the merged object: a project file that
+ * overrides a good user value must be the one blamed.
+ */
+export function configValueWarnings(cwd) {
+  const warnings = []
+  for (const { scope, root } of resolutionOrder({ cwd })) {
+    const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
+    let raw
+    try {
+      raw = readJson(file, null)
+    } catch {
+      // Unparsable files are `configErrors`' business; do not report them twice.
+      continue
+    }
+    if (!raw || typeof raw !== 'object') continue
+    for (const problem of checkConfigValues(raw)) {
+      warnings.push({ scope, file, ...problem })
+    }
+  }
+  return warnings
+}
+
+export function skillDescriptionUsage(scope, cwd, config) {
+  let chars = 0
+  for (const current of ['project', 'user', 'builtin']) {
+    for (const name of listSkills(current, { cwd })) {
+      // `readSkill` returns {name, file, text, hash}; treating it as a string
+      // made every description measure as zero, so the budget never fired.
+      const text = readSkill(current, name, { cwd })?.text ?? ''
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+      const match = /^description:\s*(.*)$/m.exec(front?.[1] ?? '')
+      chars += (match?.[1] ?? '').trim().length
+    }
+  }
+  const contextTokens = Number(config.CONTEXT_TOKENS) > 0 ? Number(config.CONTEXT_TOKENS) : 200000
+  // What the agent actually loads, not what one store contains: a project skill
+  // shadows a user skill of the same name, so the count is distinct names in
+  // resolution order. Counting only the write scope let MAX_SKILLS be exceeded
+  // in aggregate — 10 project + 10 user skills never tripped a 15 limit.
+  const visible = new Set()
+  const byScope = {}
+  for (const current of ['project', 'user', 'builtin']) {
+    const names = listSkills(current, { cwd })
+    byScope[current] = names.length
+    for (const name of names) visible.add(name)
+  }
+  return {
+    skills: visible.size,
+    skillsByScope: byScope,
+    descChars: chars,
+    descPct: (chars / 4 / contextTokens) * 100,
+    contextTokens,
+  }
+}
+
+/**
+ * A proposal id may exist in exactly one bucket. `moveProposal` writes the
+ * destination before unlinking the source, so a crash in between leaves the id
+ * in two buckets; replaying `accept` on that duplicate would apply the change
+ * twice. Both entry points refuse an id that already left `pending`.
+ */
+/**
+ * Where else a proposal id lives, as the scope that has it.
+ *
+ * `proposal show/accept/reject/rollback` answered `no proposal p-…` for one filed
+ * in the other scope — the same "missing item vs missing flag" confusion `usage`
+ * and `versions` had. One lookup for all four.
+ */
+export function proposalElsewhere(id, scope, cwd) {
+  for (const other of ['project', 'user', 'builtin']) {
+    if (other === scope) continue
+    for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
+      if (listProposals(other, bucket, { cwd }).some((proposal) => proposal?.id === id)) {
+        return { scope: other, bucket }
+      }
+    }
+  }
+  return null
+}
+
+export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
+  const merged = listProposals(scope, 'merged', { cwd }).find((proposal) => proposal.id === id)
+  if (!merged) {
+    // A rollback asked about a proposal in the other scope is the same "missing
+    // flag, not missing item" case as the other three actions.
+    const other = proposalElsewhere(id, scope, cwd)
+    return {
+      ok: false,
+      error: other
+        ? `no merged proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
+        : `no merged proposal ${id}`,
+    }
+  }
+
+  let beforeHash = merged.beforeHash
+  let afterHash = merged.afterHash
+  if (merged.scope === 'skill' && (beforeHash === undefined || afterHash === undefined)) {
+    const ledger = findSkillWrite(scope, id, { cwd })
+    if (ledger) {
+      beforeHash = ledger.before
+      afterHash = ledger.after
+    }
+  }
+
+  try {
+    if (merged.scope === 'skill') {
+      const current = readSkill(scope, merged.target, { cwd })
+      if (!current) {
+        // The rollback target is the *previous* body, and that one is stored as a
+        // version. Refusing is right — a human deleted the skill and should say
+        // so — but the refusal has to carry the command that finishes the job,
+        // which is what `versions --restore` does with exactly this body.
+        const available =
+          typeof beforeHash === 'string' &&
+          skillVersions(scope, merged.target, { cwd }).some((row) => row.hash === beforeHash)
+        return {
+          ok: false,
+          error: available
+            ? `cannot roll back ${id}: skill ${merged.target} is missing; its pre-merge body is stored — ` +
+              `run \`nebis versions ${merged.target} --restore ${beforeHash}\``
+            : `cannot roll back ${id}: skill ${merged.target} is missing and its pre-merge body is not stored`,
+        }
+      }
+      if (afterHash && current.hash.slice(0, 12) !== afterHash) {
+        return {
+          ok: false,
+          error: `cannot roll back ${id}: skill changed since merge (current ${current.hash.slice(0, 12)} != ${afterHash}); use versions --restore after reviewing`,
+        }
+      }
+      if (beforeHash === undefined) {
+        return {
+          ok: false,
+          error: `cannot roll back ${id}: no prior version link; restore a version explicitly with versions --restore`,
+        }
+      }
+      if (beforeHash) {
+        const restored = restoreSkill(scope, merged.target, beforeHash, { reason: `rollback:${id}` }, { cwd })
+        if (!restored) return { ok: false, error: `cannot roll back ${id}: version ${beforeHash} not found` }
+      } else {
+        removeSkill(scope, merged.target, { reason: `rollback:${id}` }, { cwd })
+      }
+    } else if (merged.scope === 'memory') {
+      const count = rollbackMemoryProposal(scope, id, { cwd })
+      if (count === 0) {
+        return { ok: false, error: `cannot roll back ${id}: no merged memory entry carries this proposal id` }
+      }
+    }
+
+    // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
+    // time for every bucket instead of relying on each caller to remember.
+    const moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
+    if (!moved) return { ok: false, error: `cannot roll back ${id}: proposal not found in merged` }
+    return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
+  } catch (err) {
+    return { ok: false, error: `cannot roll back ${id}: ${err.message}` }
+  }
+}
+
+export function mergedLiveState(scope, proposal, { cwd, memory }) {
+  if (proposal?.scope === 'skill') {
+    if (typeof proposal.afterHash !== 'string') return 'live'
+    const live = readSkill(scope, proposal.target, { cwd })
+    if (live === null) return 'missing'
+    return live.hash.slice(0, 12) === proposal.afterHash ? 'live' : 'replaced'
+  }
+  if (proposal?.scope === 'memory') {
+    if (typeof proposal.memoryId !== 'string') return 'live'
+    const entry = memory?.get(proposal.memoryId)
+    if (!entry) return 'missing'
+    return entry.status === 'merged' ? 'live' : 'replaced'
+  }
+  return 'live'
+}
+
+/**
+ * Sessions the store has actually seen.
+ *
+ * Bounded: the queue holds at most `QUEUE_RETENTION_DAYS` of records, and a
+ * proposal only needs "was this session observed" — the set, not the rows.
+ */
+export function observedSessions(scope, cwd) {
+  // session -> signal -> the layers that produced it. A signal is not one fact:
+  // the same `S1` may have been parsed out of a transcript once and asserted by
+  // an agent another time, and the proposal cites the session, not the row.
+  const seen = new Map()
+  // Both scopes: a hook records into whichever store it was wired for, so a
+  // user-scope proposal routinely cites sessions the project queue saw. Read the
+  // raw files rather than `readQueueSince(…, 0)`, because a session observed in
+  // a row with an unreadable timestamp is still an observation.
+  for (const current of new Set([scope, 'project', 'user'])) {
+    try {
+      for (const record of readQueueRows(current, { cwd })) {
+        if (typeof record?.session !== 'string' || record.session === '') continue
+        // Records written before the field cannot be classified; `unknown` is
+        // not `agent`, so they neither vouch nor accuse.
+        const source =
+          record.source === 'agent' || record.source === 'plugin' || record.source === 'native-hook'
+            ? record.source
+            : 'unknown'
+        const bySignal = seen.get(record.session) ?? new Map()
+        for (const signal of record.signals ?? []) {
+          if (typeof signal?.type !== 'string') continue
+          const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {} }
+          entry.sources.add(source)
+          // What kind of feedback each S2 was, summed across the rows that
+          // produced it: one row can carry several.
+          for (const [category, count] of Object.entries(signal.categories ?? {})) {
+            if (!Number.isFinite(count) || count <= 0) continue
+            entry.categories[category] = (entry.categories[category] ?? 0) + count
+          }
+          bySignal.set(signal.type, entry)
+        }
+        seen.set(record.session, bySignal)
+      }
+    } catch {
+      /* an unreadable queue simply does not vouch for anything */
+    }
+  }
+  const sessions = [...seen.keys()].slice(0, 5000)
+  return {
+    observedSessions: sessions,
+    // Per session, which signals it actually produced. Bounded by the same
+    // session cap; the values are at most a couple of words.
+    observedSignals: Object.fromEntries(
+      sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
+    ),
+    // Per session and signal, how the feedback was classified (S2 only carries
+    // categories). A missing entry means the adapter did not classify.
+    observedCategories: Object.fromEntries(
+      sessions.map((session) => [
+        session,
+        Object.fromEntries(
+          [...(seen.get(session) ?? new Map())]
+            .filter(([, entry]) => Object.keys(entry.categories).length > 0)
+            .map(([type, entry]) => [type, entry.categories]),
+        ),
+      ]),
+    ),
+    // Per session and signal, which layers produced it: `native-hook` and
+    // `plugin` are adapter conclusions, `agent` is the model asserting.
+    observedSources: Object.fromEntries(
+      sessions.map((session) => [
+        session,
+        Object.fromEntries(
+          [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, [...entry.sources]]),
+        ),
+      ]),
+    ),
+  }
+}

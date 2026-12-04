@@ -1,5 +1,16 @@
 # 审计报告复核：Nebis 源码审查的 12 条改进点
 
+> **历史记录，不再维护。** 这份文件记录 2026-12-03 那次复核的推理过程与建议顺序，
+> 代码位置对应 `ccbe225` 之前的基线，此后仓库又前进了 47 个提交。它保留下来是为了
+> 留下"为什么这样改"的线索，**不是当前状态的说明**：
+>
+> - 当前能力与边界的权威说明是根 `README.md` 的
+>   [Known limitations](../README.md#known-limitations) 与
+>   [What the gate proves, and what it does not](../README.md#what-the-gate-proves-and-what-it-does-not)。
+> - 下面"八、修复状态"里标为已落地的条目，请以源码和 `npm test` 为准，不要当作承诺。
+> - 2026-12-04 的后续审查发现了这里没有覆盖的问题（空转任务卡可通过门禁、门禁读取自填
+>   confidence、三份纠正启发式漂移、适配器静默吞错），已单独修复。
+
 - 被复核对象：ChatGPT 分享会话《分析项目可用性》（`6b10cc9e-…`），第二轮"源码审查"结论，12 条 P0/P1/P2 改进点
 - 复核基线：本地 `main` @ `fd6145f`（比 GitHub `origin/main` @ `fbe708d` 领先 7 个提交；审计读的是 `origin/main`）
 - 复核方式：逐条读源码定位、跑仓内测试、对 Replay 做端到端实验

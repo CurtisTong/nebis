@@ -852,10 +852,16 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
         signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
       }),
     })
-  // The queue is what the kernel can vouch for: one session observed, one cited
-  // session that never happened.
-  record('observed')
+  // The queue is what the kernel can vouch for: four sessions observed, so a
+  // claim citing all four with a mechanical signal *earns* `high` (0.25 + 0.4 +
+  // 0.1 = 0.75). An unattended merge reads the evidence, not the author's word.
+  for (const session of ['observed', 'observed-2', 'observed-3', 'observed-4']) record(session)
   run(['reflect', '--json'], { cwd: dir })
+  const earned = ['observed', 'observed-2', 'observed-3', 'observed-4'].map((session) => ({
+    session,
+    step: 1,
+    signal: 'S1',
+  }))
   const proposeFile = (id, extra = {}) => {
     const file = path.join(sandbox, `automerge-${id}.json`)
     fs.writeFileSync(
@@ -867,7 +873,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
         target: 'memory.jsonl',
         confidence: 'high',
         claim: `claim ${id}`,
-        evidence: [{ session: 'observed', step: 1, signal: 'S1' }],
+        evidence: earned,
         ...extra,
       }),
     )
@@ -889,6 +895,53 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   if (skipped['p-20261221-002'] !== 'confidence-not-high') throw new Error(`002 skipped: ${skipped['p-20261221-002']}`)
   if (!/^evidence-not-observed\(ghost\)$/.test(skipped['p-20261221-003'] ?? '')) {
     throw new Error(`003 skipped: ${skipped['p-20261221-003']}`)
+  }
+
+  // An unattended merge must not act on a self-declared `high`. Its own store,
+  // because a batch holds at most `MAX_PROPOSALS_PER_BATCH` (3) proposals and
+  // this case needs the slot.
+  const earnedDir = path.join(sandbox, 'automerge-unearned')
+  fs.mkdirSync(earnedDir)
+  run(['init', '--json'], { cwd: earnedDir })
+  fs.writeFileSync(path.join(earnedDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
+  for (const session of ['e1', 'e2', 'e3', 'e4']) {
+    run(['record', '--json', '--source', 'plugin'], {
+      cwd: earnedDir,
+      input: JSON.stringify({
+        tool: 'claude-code',
+        session,
+        outcome: 'failed',
+        signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+      }),
+    })
+  }
+  run(['reflect', '--json'], { cwd: earnedDir })
+  // Four sessions were observed, so the citation is real and the evidence checks
+  // pass; what is missing is the width and the mechanical signal that `high`
+  // requires. One observation supports `medium` at most.
+  fs.writeFileSync(
+    path.join(sandbox, 'automerge-unearned.json'),
+    JSON.stringify({
+      id: 'p-20261221-004',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'One observation, declared high.',
+      evidence: [{ session: 'e1', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', path.join(sandbox, 'automerge-unearned.json')], { cwd: earnedDir })
+  const unearnedClosed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: earnedDir }).stdout)
+  if (unearnedClosed.autoMerge.merged.length !== 0) {
+    throw new Error(`an unearned high was merged: ${JSON.stringify(unearnedClosed.autoMerge.merged)}`)
+  }
+  const unearnedSkip = unearnedClosed.autoMerge.skipped.find((entry) => entry.id === 'p-20261221-004')
+  if (unearnedSkip?.reason !== 'confidence-not-earned(medium)') {
+    throw new Error(`unearned high skipped as: ${JSON.stringify(unearnedSkip)}`)
+  }
+  if (JSON.parse(run(['proposal', 'list', '--json'], { cwd: earnedDir }).stdout).pending.length !== 1) {
+    throw new Error('the unearned proposal did not stay pending for a human')
   }
 
   // The merge has the shape a human override takes, or `audit` cannot find it.
@@ -917,6 +970,12 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   run(['init', '--json'], { cwd: textDir })
   fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   run(['record', '--json', '--source', 'plugin'], { cwd: textDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
+  for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
+    run(['record', '--json', '--source', 'plugin'], {
+      cwd: textDir,
+      input: rec([{ type: 'S1', name: 'x', count: 1 }], { session }),
+    })
+  }
   run(['reflect', '--json'], { cwd: textDir })
   const textProposal = path.join(sandbox, 'automerge-text.json')
   fs.writeFileSync(
@@ -928,7 +987,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
       target: 'memory.jsonl',
       confidence: 'high',
       claim: 'Text view claim.',
-      evidence: [{ session: 'smoke', step: 1, signal: 'S1' }],
+      evidence: ['smoke', 'smoke-2', 'smoke-3', 'smoke-4'].map((session) => ({ session, step: 1, signal: 'S1' })),
     }),
   )
   run(['propose', '--file', textProposal], { cwd: textDir })
@@ -944,6 +1003,12 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   fs.mkdirSync(offDir)
   run(['init', '--json'], { cwd: offDir })
   run(['record', '--json', '--source', 'plugin'], { cwd: offDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
+  for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
+    run(['record', '--json', '--source', 'plugin'], {
+      cwd: offDir,
+      input: rec([{ type: 'S1', name: 'x', count: 1 }], { session }),
+    })
+  }
   run(['reflect', '--json'], { cwd: offDir })
   const offProposal = path.join(sandbox, 'automerge-off.json')
   fs.writeFileSync(
@@ -955,7 +1020,9 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
       target: 'memory.jsonl',
       confidence: 'high',
       claim: 'Off by default.',
-      evidence: [{ session: 'smoke', step: 1, signal: 'S1' }],
+      // Evidence that would earn an unattended merge, so what this asserts is the
+      // default and not an unearned declaration.
+      evidence: ['smoke', 'smoke-2', 'smoke-3', 'smoke-4'].map((session) => ({ session, step: 1, signal: 'S1' })),
     }),
   )
   run(['propose', '--file', offProposal], { cwd: offDir })
@@ -10264,7 +10331,8 @@ check('every `nebis:` line comes from the one writer that sanitises it', () => {
   // rule — so the list is asserted rather than remembered.
   const root = path.join(REPO, 'packages')
   const allowed = [
-    'packages/cli/src/cli.mjs', // die / dieBlock / reportCrash / the debug skip
+    'packages/cli/src/cli-core.mjs', // die / dieBlock / reportCrash, since the split
+    'packages/cli/src/cli.mjs', // the debug skip
     'packages/cli/bin/nebis.mjs', // the last-resort catch for an escaped throw
   ]
   const offenders = []
@@ -11320,6 +11388,83 @@ check('a run cannot carry a body it did not measure', () => {
   }
 })
 
+check('proposal show names the commands a run executed', () => {
+  // The gate binds a run to a body by hash, which proves the bytes were on disk
+  // and nothing else. A card whose baseline is `false` and whose candidate is
+  // `true` clears an `exit` gate while measuring nothing, so the commands are
+  // what a reviewer has to see. This is the disclosure, not a new refusal: the
+  // kernel cannot tell a vacuous card from a real one, and must not pretend to.
+  const dir = path.join(sandbox, 'measuredshow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = '---\nname: vacuous\ndescription: x\n---\nbody\n'
+  fs.writeFileSync(path.join(dir, 'candidate.md'), body)
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-vacuous.json'),
+    JSON.stringify({
+      id: 'rt-vacuous',
+      target: 'vacuous',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'false' },
+      candidate: { cmd: 'true', artifact: 'candidate.md' },
+    }),
+  )
+  const vacuous = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json'], { cwd: dir }).stdout)
+  if (vacuous.verdict !== 'improved') throw new Error(`fixture verdict=${vacuous.verdict}`)
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'vac-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261226-310',
+      scope: 'skill',
+      action: 'add',
+      target: 'vacuous',
+      confidence: 'high',
+      claim: 'Measured by a card that reads nothing.',
+      evidence: [{ session: 'vac-s', step: 1, signal: 'S1' }],
+      replay: { runId: vacuous.id },
+      patch: { after: body },
+    }),
+  )
+  run(['propose', '--file', file, '--json'], { cwd: dir })
+
+  const shown = run(['proposal', 'show', 'p-20261226-310'], { cwd: dir }).stdout
+  if (!/measured: baseline `false`\s+candidate `true`/.test(shown)) {
+    throw new Error(`proposal show hides the measured commands: ${shown}`)
+  }
+  const json = JSON.parse(run(['proposal', 'show', 'p-20261226-310', '--json'], { cwd: dir }).stdout)
+  if (json.measured?.baseline !== 'false' || json.measured?.candidate !== 'true') {
+    throw new Error(`--json measured=${JSON.stringify(json.measured)}`)
+  }
+  if (json.measured?.task !== 'rt-vacuous' || json.measured?.score !== 'exit') {
+    throw new Error(`--json measured lost the card: ${JSON.stringify(json.measured)}`)
+  }
+
+  // A proposal citing no run carries no `measured` key at all: the contract
+  // lists it as allowed, never required, and a null would read as "measured
+  // nothing" rather than "there was nothing to measure".
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261226-311',
+      scope: 'memory',
+      action: 'add',
+      target: 'note',
+      confidence: 'high',
+      claim: 'No run at all.',
+      evidence: [{ session: 'vac-s', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file, '--json'], { cwd: dir })
+  const plain = JSON.parse(run(['proposal', 'show', 'p-20261226-311', '--json'], { cwd: dir }).stdout)
+  if ('measured' in plain) throw new Error('a proposal with no run grew a measured key')
+})
+
 check('a number printed by a failing command is not a measurement', () => {
   const dir = path.join(sandbox, 'failingnumber')
   fs.mkdirSync(dir)
@@ -11350,7 +11495,11 @@ check('a number printed by a failing command is not a measurement', () => {
   task('rt-allow', { allow_nonzero_exit: true })
   const allowed = JSON.parse(run(['replay', 'run', 'rt-allow', '--json'], { cwd: dir }).stdout)
   if (allowed.verdict !== 'improved') throw new Error(`opt-in verdict=${allowed.verdict}`)
-  if (!(allowed.candidate.mean > 100)) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
+  // `>= 100`, not `> 100`: the command prints `100 + $$ % 5`, so a run whose
+  // three PIDs all land on a multiple of five scores exactly 100 and a `> 100`
+  // assertion failed about once in 125 suites. The verdict assertion above is
+  // what pins the behaviour; this one only pins that the number was scored.
+  if (!(allowed.candidate.mean >= 100)) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
 })
 
 check('a number task that never prints a number is flagged, not silently tied', () => {

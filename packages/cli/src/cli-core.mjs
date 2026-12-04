@@ -1,0 +1,169 @@
+/**
+ * The primitives every command shares.
+ *
+ * `cli.mjs` used to hold these next to the commands, which made it the landing
+ * point for every new feature and left it a single file where a 700-line
+ * `cmdDoctor` sat beside the dispatcher. They are here instead so the command
+ * modules can import them without importing each other: output and refusal
+ * writers, scope resolution and config. Nothing here knows what a command is.
+ */
+
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { oneLine, readJson } from './util.mjs'
+import { defaultWriteScope, discoverProjectRoot, resolveConfig } from './scope.mjs'
+
+export const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
+export const VERSION = KERNEL_PKG.version ?? '0.0.0'
+
+/**
+ * A filesystem failure the operator can act on.
+ *
+ * `EACCES: permission denied, mkdir '.../skills'` plus "set NEBIS_DEBUG=1 to see
+ * the stack trace" invites a stack trace for a cause the stack cannot explain —
+ * the directory is not writable. One line that names the path and the fix is
+ * more useful than a trace, so these codes get their own wording and no hint.
+ */
+export const FS_ADVICE = {
+  // Covers both directions: `skills` lists a directory, `export` writes one, and
+  // telling a list command the store is "not writable" names the wrong problem.
+  EACCES: 'permission denied on the store (or a tool directory) — check its mode',
+  EPERM: 'operation not permitted',
+  EROFS: 'the filesystem is read-only',
+  ENOSPC: 'no space left on device',
+  EISDIR: 'a directory is in the way',
+  ENOTDIR: 'a path component is not a directory',
+  ENAMETOOLONG: 'the path is too long',
+}
+
+/**
+ * Whether `--json` was requested. Set once, right after parsing, so `die` can
+ * honour it without 86 call sites passing the flag down.
+ *
+ * Module state rather than a parameter, so a command module cannot forget to
+ * thread it: `setJsonRequested` is called by the dispatcher before any command
+ * runs.
+ */
+let jsonRequested = false
+
+export function setJsonRequested(value) {
+  jsonRequested = Boolean(value)
+}
+
+export function jsonWasRequested() {
+  return jsonRequested
+}
+
+/**
+ * The machine-readable half of a failure, when `--json` was asked for.
+ *
+ * Both refusal paths (`die` and `reportCrash`) go through this, so a script sees
+ * one shape whatever went wrong: `{error, code}` on stdout with the exit code
+ * unchanged, and the human line still on stderr.
+ */
+export function writeJsonError(message, code) {
+  if (!jsonRequested) return
+  try {
+    process.stdout.write(JSON.stringify({ error: message, code }, null, 2) + '\n')
+  } catch {
+    /* a closed stdout must not turn a failure into a crash */
+  }
+}
+
+export function die(message, code = 1) {
+  // One line, always. 91 call sites interpolate a value that came from a payload,
+  // an argument or a file name, and a newline in one of them produced a second
+  // `nebis:` line — which reads as a second, independent error:
+  //
+  //   nebis: patch.after frontmatter names "x" but it is stored as "no
+  //   nebis: fake error line"
+  //
+  // Sanitised here rather than at each site, because the site that is forgotten is
+  // the one that matters. The one message that is multi-line on purpose is the
+  // unknown-command help dump, and it passes its own text through `die` with a
+  // marker below.
+  const line = oneLine(String(message))
+  process.stderr.write(`nebis: ${line}\n`)
+  writeJsonError(line, code)
+  process.exit(code)
+}
+
+/** A refusal whose text is meant to span lines (the help dump). */
+export function dieBlock(message, code = 2) {
+  process.stderr.write(`nebis: ${oneLine(String(message).split('\n')[0])}\n`)
+  process.stderr.write(String(message).split('\n').slice(1).join('\n') + '\n')
+  writeJsonError(String(message).split('\n')[0], code)
+  process.exit(code)
+}
+
+/**
+ * Turn an unexpected failure into one line.
+ *
+ * Filesystem errors (read-only store, full disk, missing directory) are
+ * ordinary operating conditions, and they were reaching the user as a Node
+ * stack trace from whichever call site happened to throw first. `NEBIS_DEBUG=1`
+ * keeps the trace for when the failure really is a bug.
+ */
+export function reportCrash(err) {
+  if (process.env.NEBIS_DEBUG === '1') {
+    process.stderr.write(`${err?.stack ?? String(err)}\n`)
+    // The stack is for a human; the contract "with --json a failure is a
+    // document" holds in debug mode too, or a script that sets NEBIS_DEBUG=1
+    // silently gets nothing on stdout.
+    writeJsonError(String(err?.message ?? err).replace(/^Error:\s*/, ''), 1)
+    process.exit(1)
+  }
+  // Same reason as `die`: a path or a payload value can put a newline in here, and
+  // a second unprefixed line reads as output the kernel did not produce.
+  const message = oneLine(String(err?.message ?? err).replace(/^Error:\s*/, ''))
+  const advice = err?.code ? FS_ADVICE[err.code] : null
+  if (advice) {
+    const target = err.path ? ` (${err.path})` : ''
+    const explained = oneLine(`${advice}${target}`)
+    process.stderr.write(`nebis: ${explained}\n`)
+    writeJsonError(explained, 1)
+    process.exit(1)
+  }
+  // Node already prefixes the code ("EACCES: permission denied ..."), so only
+  // add it when the message does not carry it.
+  const code = err?.code && !message.startsWith(`${err.code}:`) ? `${err.code}: ` : ''
+  process.stderr.write(`nebis: ${code}${message}\n`)
+  process.stderr.write('nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
+  writeJsonError(`${code}${message}`, 1)
+  process.exit(1)
+}
+
+export function out(value, asJson, raw) {
+  if (asJson) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
+  else process.stdout.write((raw ?? JSON.stringify(value, null, 2)) + '\n')
+}
+
+export function loadConfig(cwd) {
+  const { __sources, ...config } = resolveConfig({ cwd })
+  return config
+}
+
+export function assertProjectDirectory(scope, cwd) {
+  if (scope !== 'project') return
+  const home = os.homedir()
+  // Compare discovered roots, so /var vs /private/var (or a symlinked home)
+  // cannot smuggle the user store in as a project.
+  if (discoverProjectRoot(cwd, { home }) === discoverProjectRoot(home, { home })) {
+    die('refusing project scope in the home directory (it is the user scope); run from a project directory or use --scope user', 2)
+  }
+}
+
+export function resolvedScope(flags, cwd) {
+  if (flags.scope) {
+    // The team level is a read-only source owned by someone else; it has no
+    // store to write a proposal, a counter or a memory row into.
+    if (flags.scope === 'team') die('the team source is read-only; nothing writes to it', 2)
+    if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
+    assertProjectDirectory(flags.scope, cwd)
+    return flags.scope
+  }
+  return defaultWriteScope({ cwd })
+}

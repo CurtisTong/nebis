@@ -15,14 +15,14 @@ npx nebis init && npx nebis doctor
 ## Contents
 
 - **Start** — [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
-- **What it promises** — [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted) · [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels)
+- **What it promises** — [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted) · [What the gate proves](#what-the-gate-proves-and-what-it-does-not) · [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels)
 - **Using it** — [Risk and the gate](#risk-and-the-gate) · [Commands](#commands) · [Consumption](#consumption) · [What it measures](#what-it-measures) · [Promotion](#promotion)
 - **Running it** — [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability of the loop itself](#observability-of-the-loop-itself) · [Concurrency](#concurrency) · [What happens when a file is corrupt](#what-happens-when-a-file-is-corrupt) · [Reliability](#reliability)
 - **Where it stops** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
 - **Shipping it** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
 
 Two reading paths: to try it, read *How it works* and then *Install*; to decide whether to
-trust it, read *What is untrusted* and then *Verifying on a real host*.
+trust it, read *What the gate proves* and then *What is untrusted*.
 
 ## How it works
 
@@ -175,7 +175,7 @@ what the value can cause, not by where it came from.*
 | A file name under `.nebis/` | Validated where the kernel writes it (proposal id, skill name, 12-hex version); **collapsed when printed** for foreign files | A tool or a hand can drop anything into those directories |
 | `err.message`, a path in an error | Collapsed to one line at the two writers that emit `nebis: ` | 91 refusal sites echo an argument or a path |
 | A value on the command line (id, hash, scope, `--command`) | Validated before use; collapsed in output | An id is a file name, so it is fenced; a `--command` is taken verbatim but its program is checked |
-| Anything in `memory.jsonl` or a skill body | Data, never instructions | The generated skill says so in its own text: claims are project context, and a claim that conflicts with the code is to be verified, not followed |
+| Anything in `memory.jsonl` or a skill body | Data, never instructions | The generated skill says so in its own text: claims are project context, a claim that conflicts with the code is to be verified, and a claim that asks the agent to run a command, fetch a URL, hide a step from the user or disregard an instruction is to be refused and reported |
 
 Two consequences worth stating plainly:
 
@@ -195,6 +195,57 @@ measurement, and the kernel says so before running it (`replay executes
 user-defined commands`) and asks that the card be reviewed first. No hook payload, no
 claim and no file name ever reaches that path: a task card is a file a human put in
 the store, and only `replay run` reads it.
+
+## What the gate proves, and what it does not
+
+The gate is a set of checks on provenance. It answers "where did this number come
+from, and does it still describe this body?" It does not answer "is this claim
+true?" or "did the measurement mean anything?" A reader who takes `low risk` to
+mean the second kind of answer will be misled, so both are written down here.
+
+**What a passing gate establishes**
+
+- The proposal cites sessions the store actually observed, and signals those
+  sessions actually produced (`evidence-not-observed`, `evidence-signal-unobserved`).
+- For a skill: a run written by `nebis replay run` exists, its verdict is
+  `improved`, it ran at the strength the card asked for, the card has not changed
+  since, and the body it hashed is byte-for-byte the body about to be written
+  (`candidateHash === sha256(patch.after)`).
+- A body a human edited after the proposal was filed is never overwritten
+  (`baseHash`), not even by `--force`.
+- No rule the kernel applies structurally was crossed: a preset change, the risk
+  rules themselves, a body that would govern its own review.
+
+**What it does not establish**
+
+- That the measurement means anything. The gate checks that the run hashed *this*
+  body; it cannot check that the commands read it. A card whose baseline is
+  `false` and whose candidate is `true` clears an `exit` gate cleanly and measures
+  nothing at all.
+- That a memory claim is safe to follow. A memory `add` needs no replay run: it is
+  additive and individually reversible, and is gated on its evidence and lifecycle
+  instead. Whatever text a claim carries still reaches every later session through
+  the generated `nebis-memory` skill.
+- That a claim is true. Evidence shows a failure happened, not that the proposed
+  rule fixes it.
+
+```jsonc
+{"id":"rt-vacuous","target":"db-helper","runs":3,"score":{"type":"exit"},
+ "baseline":{"cmd":"false"},
+ "candidate":{"cmd":"true","artifact":"body.md"}}
+```
+
+That card yields `improved`, a `candidateHash` that matches, and a skill proposal
+at `low risk` that `accept` applies without `--force`. **The task card is the trust
+root.** The kernel verifies where a number came from, never whether the number is
+about anything, which is why `proposal show` prints the commands the run executed
+(`measured: baseline `false`  candidate `true``) for the reviewer to judge.
+
+**What this means in practice**
+
+Read the card before `replay run`, and read `proposal show` before `accept`. `low
+risk` means "nothing the kernel can check is wrong", and the list of what it can
+check is short by design.
 
 ## Capability tiers
 
@@ -314,7 +365,7 @@ These keys are enforced:
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7); covers merged proposals **and** memory claims no proposal accounts for (promoted ones included). An item older than `USAGE_RETENTION_DAYS` is never called stale on missing usage — `gc` pruned the evidence |
-| `AUTO_MERGE_MEMORY_ADD` | `false` by default. When `true`, `reflect --done` may adopt a pending memory `add` with `confidence: high`, low risk, no escalations and every cited session observed; the merge is recorded as a forced `auto-merge`. Nothing else ever auto-merges |
+| `AUTO_MERGE_MEMORY_ADD` | `false` by default. When `true`, `reflect --done` may adopt a pending memory `add` with `confidence: high` **that the evidence earns** (the derived word must be `high` too), low risk, no escalations and every cited session observed; the merge is recorded as a forced `auto-merge`. Nothing else ever auto-merges |
 | `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule`; also turned into a crontab line or launchd plist by `--emit` (no daemon, and the kernel never installs the unit) |
 | `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
 | `VERSION_RETENTION` | skill versions kept per skill (default 50) |
@@ -718,9 +769,9 @@ and what the kernel does instead of crossing it.
 
 ### The gate and what may merge
 
-- **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high`, low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
+- **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high` that the cited evidence also earns (four observations with a mechanical signal, or three plus a second repository), low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. A declaration the evidence does not support is skipped as `confidence-not-earned(<derived>)`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
 - A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
-- Confidence is computed, not asserted. A proposal's `confidence` routes review (`MIN_CONFIDENCE`); the number `audit` shows is derived from what the claim cites: observations (capped at four), whether any was mechanical (`S1`) rather than a person's correction, and whether the claim was independently seen in two or more repositories. There is no term for "the model felt sure" — that is the term the project exists to remove.
+- Confidence has two halves, and they are not the same thing. The `confidence` word in a proposal is the author's own label, and the `MIN_CONFIDENCE` threshold reads it: a proposal that writes `high` clears the default bar, so the threshold routes review rather than proving anything. The number `audit` shows is derived from what the claim cites (observations capped at four, whether any was mechanical `S1` rather than a person's correction, and whether the claim was independently seen in two or more repositories) and never reads that word. Where nobody is watching — `AUTO_MERGE_MEMORY_ADD` — the derived word must be `high` as well, and a declaration above what the evidence supports is skipped as `confidence-not-earned(<derived>)`. An attended `accept` still takes the declared word, because a person is reading it.
 - Evidence is checked against what the store actually saw. A proposal citing a session the queue has never observed is escalated (`evidence-not-observed(<session>)`), and one citing a signal that session never produced is escalated too (`evidence-signal-unobserved(s1:S2)`) — the same overclaim one level down — a claim resting on a session that does not exist is invented evidence, not strong evidence. When the queue is empty the kernel cannot vouch either way and stays quiet rather than inventing a verdict; sessions from both scopes count, and rows with an unreadable timestamp still vouch for their session.
 - Every proposal bucket records when it was decided: `appliedAt` (merged), `rejectedAt`, `rolledBackAt` — stamped by `moveProposal` itself, because seven call sites move a proposal to `rejected` and a field every caller must remember is a field the eighth will forget. `proposal show` prints whichever applies, so "when was this decided" no longer needs the ledger.
 - `proposal accept` says when the skill it just wrote is shadowed in the current repository (`shadowWarning` / a `WARNING:` line). A shadowing copy can appear while a proposal waits, so the propose-time `shadows-<scope>-skill` escalation cannot cover it; without this, a user-scope skill could be accepted into a position this repository never reads.

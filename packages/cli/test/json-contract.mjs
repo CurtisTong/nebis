@@ -70,9 +70,12 @@ export const JSON_CONTRACT = {
     required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
     allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
   },
+  // `measured` is the commands the cited replay run executed. The gate proves a
+  // body was present, not that the commands read it, so the commands are part of
+  // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured'],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],

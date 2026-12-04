@@ -101,6 +101,24 @@ export function confidenceOf(entry) {
 }
 
 /**
+ * The word `confidenceOf` supports, so a derived number can be compared with
+ * the word a proposal declares.
+ *
+ * The bands follow from the formula rather than from taste: `low` is an anecdote
+ * (zero or one observation, nothing mechanical), `medium` is a pattern (two or
+ * more observations, or one that was mechanical), and `high` needs the evidence
+ * to be both wide and mechanical — three observations plus a promotion, or four
+ * with a mechanical signal. A proposal may declare less than this and lose
+ * nothing; declaring more is an overclaim, which the gate escalates.
+ */
+export function confidenceWordOf(entry) {
+  const { confidence } = confidenceOf(entry)
+  if (confidence >= 0.7) return 'high'
+  if (confidence >= 0.45) return 'medium'
+  return 'low'
+}
+
+/**
  * The id of the row a memory entry supersedes, if any.
  *
  * `amendMemory` writes `supersedes: <old id>` on the replacement, so a chain is
