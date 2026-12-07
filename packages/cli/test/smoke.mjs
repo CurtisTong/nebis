@@ -13625,6 +13625,65 @@ check('the docs count the packages that actually exist, in both languages', () =
   }
 })
 
+check('the release authenticates with OIDC, not a stored token', () => {
+  // Trusted Publishing replaces the long-lived npm token: the workflow's OIDC
+  // identity is exchanged for a credential that lives for one run. Three things
+  // make that work, and each is silent when it regresses — the publish still
+  // looks like it ran, it just authenticates some other way:
+  //
+  //   1. `id-token: write`, without which GitHub mints no OIDC token.
+  //   2. No `NODE_AUTH_TOKEN` reaching npm. setup-node writes
+  //      `_authToken=${NODE_AUTH_TOKEN}` into .npmrc from `registry-url`; if that
+  //      variable holds anything at all, npm uses a token instead of asking the
+  //      registry for one.
+  //   3. A toolchain that can do OIDC at all: npm 11.5.1+, Node 22.14+. Node 22
+  //      ships npm 10, so the publish job has to be on 24 (or upgrade npm).
+  const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8')
+
+  if (!/id-token:\s*write/.test(workflow)) {
+    throw new Error('release.yml has no `id-token: write`, so no OIDC token is minted')
+  }
+  // A secret-backed token anywhere in the publish path is the thing this check
+  // exists to keep out. `secrets.NPM_TOKEN` in particular is the shape the
+  // previous version used.
+  if (/secrets\s*\.\s*NPM_TOKEN/.test(workflow) || /secrets\s*\[\s*['"]NPM_TOKEN/.test(workflow)) {
+    throw new Error('release.yml still reads secrets.NPM_TOKEN; trusted publishing needs no secret')
+  }
+  if (/^\s*NODE_AUTH_TOKEN:\s*\$\{\{/m.test(workflow)) {
+    throw new Error('release.yml still sets NODE_AUTH_TOKEN from a secret, which stops npm using OIDC')
+  }
+  // setup-node's placeholder has to be cleared inside the publish step, not just
+  // omitted from `env`.
+  if (!/unset NODE_AUTH_TOKEN/.test(workflow)) {
+    throw new Error('release.yml does not `unset NODE_AUTH_TOKEN` before publishing')
+  }
+  // The version floor, and the Node line that satisfies it.
+  if (!/11\.5\.1/.test(workflow)) throw new Error('release.yml does not state the npm 11.5.1 floor')
+  const nodeVersion = /node-version:\s*(\d+)/.exec(workflow)
+  if (!nodeVersion) throw new Error('release.yml pins no node-version')
+  const major = Number(nodeVersion[1])
+  const upgradesNpm = /npm install -g npm@/.test(workflow)
+  // Node 24 ships npm 11; Node 22 ships npm 10.
+  if (major < 24 && !upgradesNpm) {
+    throw new Error(
+      `release.yml publishes on Node ${major} without upgrading npm; that ships npm 10, which cannot do OIDC`,
+    )
+  }
+  // And the docs must not promise a secret that is no longer used.
+  for (const [label, file] of [
+    ['README.md', 'README.md'],
+    ['README.zh-CN.md', 'README.zh-CN.md'],
+  ]) {
+    const text = fs.readFileSync(path.join(REPO, file), 'utf8')
+    if (/添加\s*`?NPM_TOKEN`?\s*密钥|Add an\s+`?NPM_TOKEN`?\s+secret/.test(text)) {
+      throw new Error(`${label} still tells the reader to add an NPM_TOKEN secret`)
+    }
+    if (!/Trusted Publisher|受信任发布者/.test(text)) {
+      throw new Error(`${label} does not describe the trusted publisher setup`)
+    }
+  }
+})
+
 check('every publishable package carries the metadata provenance needs', () => {
   for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry']) {
     const dir = path.join(REPO, 'packages', n)

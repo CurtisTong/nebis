@@ -1,9 +1,23 @@
 name: release
 
-# Provenance needs OIDC: `publishConfig.provenance` is true in every package,
-# and npm refuses to attest a publish that did not come from a CI identity.
+# Publishes with npm Trusted Publishing: the registry exchanges this workflow's
+# OIDC token for a short-lived credential, so no long-lived npm token is stored.
 # A tag push is the only thing that publishes; a manual run defaults to a dry
 # run so the tarballs can be inspected without touching the registry.
+#
+# ONE-TIME SETUP, per package, on npmjs.com (six times):
+#   https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions
+#     Organization or user  CurtisTong
+#     Repository            nebis
+#     Workflow filename     release.yml
+#     Environment           (leave empty)
+# Trusted publishing can only be configured for a package that already exists,
+# which is why 0.1.0 was published by hand. Until every package has a trusted
+# publisher, the publish step fails with ENEEDAUTH and prints this checklist.
+#
+# Two version floors, both enforced below: npm CLI 11.5.1 (OIDC support) and
+# Node 22.14.0. Node 24 ships npm 11, so the job runs on 24 rather than
+# upgrading npm inside a job that setup-node already pinned.
 
 on:
   push:
@@ -27,8 +41,33 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+
+      - name: the toolchain can do OIDC
+        # Fails here rather than at the first publish, because the error npm
+        # gives for an old client is the same one it gives for a missing trusted
+        # publisher, and that sends the reader to the wrong fix.
+        run: |
+          set -eu
+          npm_version=$(npm --version)
+          node_version=$(node --version | tr -d v)
+          echo "node $node_version, npm $npm_version"
+          node -e '
+            const cmp = (a, b) => {
+              const x = a.split(".").map(Number), y = b.split(".").map(Number)
+              for (let i = 0; i < 3; i += 1) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0)
+              return 0
+            }
+            const need = (have, min, what) =>
+              cmp(have, min) < 0 ? `${what} ${min}+ is required for trusted publishing (have ${have})` : null
+            const problems = [
+              need(process.argv[1], "11.5.1", "npm"),
+              need(process.argv[2], "22.14.0", "node"),
+            ].filter(Boolean)
+            if (problems.length) { console.error(problems.join("\n")); process.exit(1) }
+            console.log("toolchain ok")
+          ' "$npm_version" "$node_version"
 
       - name: test before publishing anything
         run: npm test
@@ -46,26 +85,34 @@ jobs:
             fi
           done
 
-      # @nebis/cli first: the `nebis` package depends on it.
+      # @nebis/cli first: the `nebis` metapackage depends on it.
       - name: publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         run: |
           set -eu
+          # setup-node writes `_authToken=${NODE_AUTH_TOKEN}` into .npmrc when
+          # `registry-url` is set. If that variable holds anything — a secret, or
+          # the empty placeholder — npm uses a token instead of asking the
+          # registry for one over OIDC. Unsetting it is what makes the exchange
+          # happen; keeping `registry-url` is what keeps the registry correct.
+          unset NODE_AUTH_TOKEN || true
+          unset NPM_TOKEN || true
+
           if [ "$DRY_RUN" = "true" ]; then
             extra="--dry-run"
             echo "manual run: publishing nothing"
           else
             extra="--provenance"
           fi
+
           # A version that is already on the registry is not a failure. npm
           # refuses to overwrite (`E422`), and without this check a rerun — or a
-          # tag pushed after a partial manual publish — turns every already-good
-          # package red and buries the one that actually failed. Skipping keeps
-          # the run meaningful: it publishes what is missing and says what it
-          # left alone.
+          # tag pushed after a partial publish — turns every already-good package
+          # red and buries the one that actually failed. Skipping keeps the run
+          # meaningful: it publishes what is missing and says what it left alone.
           skipped=""
+          failed=""
           for pkg in cli nebis skill dsh opencode registry; do
             echo "::group::packages/$pkg"
             name=$(node -p "require('./packages/$pkg/package.json').name")
@@ -74,10 +121,24 @@ jobs:
               echo "$name@$version is already published; skipping"
               skipped="$skipped $name@$version"
             else
-              ( cd "packages/$pkg" && npm publish --access public --tag latest $extra )
+              if ! ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ); then
+                failed="$failed $name@$version"
+              fi
             fi
             echo "::endgroup::"
           done
           if [ -n "$skipped" ]; then
             echo "already published:$skipped"
+          fi
+          if [ -n "$failed" ]; then
+            # The common cause on a first trusted-publishing release is a package
+            # with no trusted publisher configured, and npm reports that as a
+            # plain auth failure. Name the fix instead of leaving it to be
+            # rediscovered.
+            echo "::error::publish failed for:$failed"
+            echo "If the error above was ENEEDAUTH or 404, this package likely has no" >&2
+            echo "trusted publisher yet. Configure it at" >&2
+            echo "  https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions" >&2
+            echo "  owner CurtisTong, repository nebis, workflow release.yml, environment empty" >&2
+            exit 1
           fi

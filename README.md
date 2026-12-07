@@ -1053,13 +1053,25 @@ repository's `.zcode/config.json` (git-ignored: it carries an absolute
 workspace and the hook is not trusted in Settings yet, so it has not fired:
 writing the file proves the schema the adapter emits, not that 4.x runs it.
 
-### npm: a scope and one secret
+### npm: a scope and six trusted publishers
 
-The release workflow publishes on a `v*` tag with provenance (OIDC), and packs a dry
-run from `workflow_dispatch`. Publishing needs two things outside the repo: ownership
-of the `@nebis` scope on npm, and `NPM_TOKEN` as a repository secret. Checked against
-the registry while writing this: `@nebis/cli`, `@nebis/dsh` and `@nebis/opencode`
-return `404`, which means unclaimed rather than reserved.
+The release workflow publishes on a `v*` tag with provenance, and packs a dry run
+from `workflow_dispatch`. It authenticates with **Trusted Publishing**, not a
+token: the registry exchanges the workflow's OIDC identity
+(`id-token: write`) for a credential that lives for one run. There is no
+`NPM_TOKEN` secret to create, leak or rotate.
+
+Publishing needs two things outside the repo. Ownership of the `@nebis` scope on
+npm, and a trusted publisher on each of the six packages — one-time, per package,
+at `https://www.npmjs.com/package/<name>/access` → Trusted Publisher → GitHub
+Actions: owner `CurtisTong`, repository `nebis`, workflow `release.yml`,
+environment empty. Trusted publishing can only be configured for a package that
+already exists, which is why `0.1.0` was published by hand; the packages now
+exist, so every later version can go through the workflow.
+
+Two version floors come with it, and the workflow checks both before publishing:
+npm CLI 11.5.1 (OIDC support) and Node 22.14.0. The release job runs on Node 24,
+which ships npm 11.
 
 ## Open decisions
 
@@ -1163,8 +1175,9 @@ not from a laptop — npm refuses to attest a publish that has no CI identity.
 1. Set the version in every package (they move together) and tag `vX.Y.Z`.
    `.github/workflows/release.yml` fails if the tag and any package version
    disagree.
-2. Add an `NPM_TOKEN` secret. Provenance uses the workflow's OIDC token
-   (`id-token: write`), so the npm token only needs publish rights.
+2. Configure a trusted publisher for each of the six packages (see *npm: a
+   scope and six trusted publishers*). No secret is involved: the workflow's
+   OIDC token (`id-token: write`) is the credential.
 3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which
    packs and verifies without touching the registry.
 
