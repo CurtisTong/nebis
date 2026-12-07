@@ -12624,11 +12624,18 @@ check('a DSH profile-installed adapter is discovered without a project node_modu
   if (!dsh) throw new Error('the dsh adapter is not listed')
   if (dsh.source !== 'external') throw new Error(`source=${dsh.source}`)
   // `adapters --json` renames the row: `packageVersion` in doctor, `version` here.
-  if (dsh.version !== '0.1.0') throw new Error(`version=${dsh.version}`)
+  // Read the expected version from the package rather than writing it down: a
+  // literal here turns every release into a test failure that says nothing about
+  // behaviour, and the bump gets blamed on the suite instead of on the version.
+  const dshPkgVersion = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'packages', 'dsh', 'package.json'), 'utf8'),
+  ).version
+  if (dsh.version !== dshPkgVersion) throw new Error(`version=${dsh.version}, package=${dshPkgVersion}`)
   // The row used to say `plugin-not-installed` while the running profile was
   // executing the plugin; availability and the pkg version have to agree.
   const text = run(['doctor'], { cwd: empty, env }).stdout
-  if (!/DeepSeek Harness\s+T1\s+external\s+0\.1\.0/.test(text)) {
+  const escaped = dshPkgVersion.replace(/\./g, '\\.')
+  if (!new RegExp(`DeepSeek Harness\\s+T1\\s+external\\s+${escaped}`).test(text)) {
     throw new Error(`the profile install is not shown in the row:\n${text}`)
   }
   if (!/adapters: 5\/6 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
