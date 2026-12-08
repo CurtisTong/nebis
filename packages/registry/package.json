@@ -1,6 +1,6 @@
 {
   "name": "@nebis/registry",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Reference team knowledge registry for nebis: collect across stores, decide what is fit to publish, write the directory a team source is.",
   "type": "module",
   "bin": {
