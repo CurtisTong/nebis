@@ -137,9 +137,21 @@ jobs:
               echo "$name@$version is already published; skipping"
               skipped="$skipped $name@$version"
             else
-              if ! ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ); then
+              # Captured, not streamed, so the reason survives into an
+              # annotation. Job logs need a signed-in reader; annotations are
+              # readable from the public API, which is the difference between
+              # "the release failed" and knowing why.
+              log="$(mktemp)"
+              if ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ) > "$log" 2>&1; then
+                cat "$log"
+              else
+                cat "$log"
+                code=$(grep -oE 'npm error code [A-Z0-9_]+' "$log" | head -1 | awk '{print $4}')
+                detail=$(grep -E '^npm error ' "$log" | grep -vE 'npm error (code|A complete log|$)' | head -3 | sed 's/^npm error //' | tr '\n' ' ')
+                echo "::error title=$name@$version (${code:-no-code})::${detail:-no npm error lines captured}"
                 failed="$failed $name@$version"
               fi
+              rm -f "$log"
             fi
             echo "::endgroup::"
           done
