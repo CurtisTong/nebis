@@ -122,37 +122,44 @@ jobs:
             extra="--provenance"
           fi
 
-          # A version that is already on the registry is not a failure. npm
-          # refuses to overwrite (`E422`), and without this check a rerun — or a
-          # tag pushed after a partial publish — turns every already-good package
-          # red and buries the one that actually failed. Skipping keeps the run
-          # meaningful: it publishes what is missing and says what it left alone.
+          # A version that is already on the registry is not a failure: npm
+          # refuses to overwrite, and a rerun — or a tag pushed after a partial
+          # publish — would otherwise turn every already-good package red and
+          # bury the one that actually failed.
+          #
+          # Decided by *attempting the publish and reading its answer*, not by
+          # asking `npm view` first. That pre-check is not trustworthy here: npm
+          # resolves `name@version` against the local workspace before the
+          # registry, so a package that is in the monorepo but not yet on npm can
+          # look published and get skipped. That is exactly what cost
+          # `@nebis/nebis` a release — the run went green having published five
+          # of six. Trying costs one failed request for the packages that are
+          # already there, and cannot lie about the ones that are not.
           skipped=""
           failed=""
           for pkg in cli nebis skill dsh opencode registry; do
             echo "::group::packages/$pkg"
             name=$(node -p "require('./packages/$pkg/package.json').name")
             version=$(node -p "require('./packages/$pkg/package.json').version")
-            if [ "$DRY_RUN" != "true" ] && npm view "$name@$version" version >/dev/null 2>&1; then
+            # Captured, not streamed, so the reason survives into an annotation.
+            # Job logs need a signed-in reader; annotations are readable from the
+            # public API, which is the difference between "the release failed" and
+            # knowing why.
+            log="$(mktemp)"
+            if ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ) > "$log" 2>&1; then
+              cat "$log"
+            elif grep -qiE 'cannot publish over the previously published|E422' "$log"; then
+              cat "$log"
               echo "$name@$version is already published; skipping"
               skipped="$skipped $name@$version"
             else
-              # Captured, not streamed, so the reason survives into an
-              # annotation. Job logs need a signed-in reader; annotations are
-              # readable from the public API, which is the difference between
-              # "the release failed" and knowing why.
-              log="$(mktemp)"
-              if ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ) > "$log" 2>&1; then
-                cat "$log"
-              else
-                cat "$log"
-                code=$(grep -oE 'npm error code [A-Z0-9_]+' "$log" | head -1 | awk '{print $4}')
-                detail=$(grep -E '^npm error ' "$log" | grep -vE 'npm error (code|A complete log|$)' | head -3 | sed 's/^npm error //' | tr '\n' ' ')
-                echo "::error title=$name@$version (${code:-no-code})::${detail:-no npm error lines captured}"
-                failed="$failed $name@$version"
-              fi
-              rm -f "$log"
+              cat "$log"
+              code=$(grep -oE 'npm error code [A-Z0-9_]+' "$log" | head -1 | awk '{print $4}')
+              detail=$(grep -E '^npm error ' "$log" | grep -vE 'npm error (code|A complete log|$)' | head -3 | sed 's/^npm error //' | tr '\n' ' ')
+              echo "::error title=$name@$version (${code:-no-code})::${detail:-no npm error lines captured}"
+              failed="$failed $name@$version"
             fi
+            rm -f "$log"
             echo "::endgroup::"
           done
           if [ -n "$skipped" ]; then
