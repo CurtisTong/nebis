@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 import { correctionCategory, looksLikeCorrection } from '../src/hook.mjs'
 import { JSON_CONTRACT } from './json-contract.mjs'
-import { passesGate, validateBudget } from '../src/risk.mjs'
+import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
 import {
   MAX_CLAIM_CHARS,
   MAX_MEMORY_ENTRIES,
@@ -1157,6 +1157,23 @@ check('doctor shows how long an open batch has waited', () => {
   if (report.batch.ageHours !== 77) throw new Error(`ageHours=${report.batch.ageHours}, expected 77`)
   const text = run(['doctor'], { cwd: dir }).stdout
   if (!text.includes('open 3d')) throw new Error('doctor text does not show the batch age')
+
+  // `status` is the command a person actually runs, and it did not show the age
+  // at all — a batch waiting five days read exactly like one that opened this
+  // morning, which is what a stalled loop looks like when it is healthy. Both
+  // views now name the same numbers.
+  const statusText = run(['status'], { cwd: dir }).stdout
+  if (!/open 3d/.test(statusText)) throw new Error(`status does not show the batch age:\n${statusText}`)
+  const statusJson = JSON.parse(run(['status', '--json'], { cwd: dir }).stdout)
+  if (statusJson.batch?.ageHours !== 77) {
+    throw new Error(`status --json ageHours=${statusJson.batch?.ageHours}, expected 77`)
+  }
+  // And the two views must agree on the whole line, not just the age.
+  const doctorLine = /reflection: due[^\n]*/.exec(text)?.[0]
+  const statusLine = /reflection: due[^\n]*/.exec(statusText)?.[0]
+  if (doctorLine !== statusLine) {
+    throw new Error(`status and doctor disagree:\n  doctor: ${doctorLine}\n  status: ${statusLine}`)
+  }
 })
 
 check('a duplicate pending copy cannot apply a proposal twice', () => {
@@ -3531,9 +3548,13 @@ check('export says what did not reach the memory skill, and doctor says why the 
   if (skill.includes('claim-000')) throw new Error('the cap did not actually apply')
   if (!skill.includes('claim-149')) throw new Error('the newest claim is missing')
 
+  // Set above the ceiling on purpose. 100 x 500 characters is the renderer's
+  // limit — 6.25% of a 200k context — so a configured 10% budget can never fire.
+  // The shipped default is 5%, below that ceiling, so this case pins the warning
+  // for a value a user configured past it rather than for the default.
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ BUDGET_RATIO: 0.1 }))
   const budget = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout).budget
   if (budget.memoryDropped !== 50) throw new Error(`doctor memoryDropped=${budget.memoryDropped}`)
-  // 100 x 500 characters is the renderer's ceiling: a 10% budget can never fire.
   if (budget.memoryBudgetReachable !== false) throw new Error('an unreachable budget reported as reachable')
   if (Math.abs(budget.memoryCapRatio - 0.0625) > 0.0001) throw new Error(`capRatio=${budget.memoryCapRatio}`)
   const doctorText = run(['doctor'], { cwd: dir }).stdout
@@ -12159,6 +12180,84 @@ check('export is idempotent', () => {
   }
 })
 
+check('the shipped defaults and the kernel fallbacks are the same numbers', () => {
+  // `builtin/defaults.json` is what `resolveConfig` actually reads; `DEFAULTS` in
+  // risk.mjs is the fallback for an install without that file (a checkout, a
+  // partial copy). Two copies of the same numbers drifted: a fix moved
+  // BUDGET_RATIO to 0.05 in one and left 0.1 in the other, and nothing noticed
+  // because a disagreeing fallback only shows up on the install that lacks the
+  // file. Pin them together — same shape, same values.
+  const builtin = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'packages', 'cli', 'builtin', 'defaults.json'), 'utf8'),
+  )
+  const builtinKeys = Object.keys(builtin).sort()
+  const fallbackKeys = Object.keys(DEFAULTS).sort()
+  const missing = builtinKeys.filter((key) => !fallbackKeys.includes(key))
+  const extra = fallbackKeys.filter((key) => !builtinKeys.includes(key))
+  if (missing.length || extra.length) {
+    throw new Error(
+      `key sets differ — only in defaults.json: [${missing.join(', ')}]; only in DEFAULTS: [${extra.join(', ')}]`,
+    )
+  }
+  for (const key of builtinKeys) {
+    if (JSON.stringify(builtin[key]) !== JSON.stringify(DEFAULTS[key])) {
+      throw new Error(`${key}: builtin/defaults.json has ${JSON.stringify(builtin[key])}, DEFAULTS has ${JSON.stringify(DEFAULTS[key])}`)
+    }
+  }
+
+  // And the memory budget default has to be reachable at the shipped context
+  // size, or `doctor` reports it as unreachable on every fresh install.
+  const ceiling =
+    (MAX_MEMORY_ENTRIES * MAX_CLAIM_CHARS) / 4 / DEFAULTS.CONTEXT_TOKENS
+  if (DEFAULTS.BUDGET_RATIO > ceiling) {
+    throw new Error(
+      `BUDGET_RATIO ${DEFAULTS.BUDGET_RATIO} is above the renderer ceiling ${ceiling.toFixed(4)}; it can never fire`,
+    )
+  }
+})
+
+check('a dry run reports a store change it would make', () => {
+  // A low-risk memory accept regenerates `nebis-memory` and nothing else, so the
+  // link plans are all `unchanged` and the run's only effect is a store file.
+  // Counting links alone printed "nothing to change" under a header that said
+  // "would generate" — and a reader takes the bottom line, so the memory looked
+  // like it never landed and they never ran `--write`.
+  run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work })
+  const before = JSON.parse(run(['export', '--tool', 'agents', '--json'], { cwd: work }).stdout)
+  if (!before.memory.unchanged) throw new Error('fixture is not settled before the new claim')
+
+  const file = path.join(work, 'summary-claim.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261208-001',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A claim that changes only the store file.',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: work })
+  run(['proposal', 'accept', 'p-20261208-001'], { cwd: work })
+
+  const plan = run(['export', '--tool', 'agents'], { cwd: work }).stdout
+  if (/nothing to change/.test(plan)) {
+    throw new Error(`a pending store change was reported as nothing:\n${plan}`)
+  }
+  if (!/1 store file\(s\) would change/.test(plan)) {
+    throw new Error(`the store change is not named:\n${plan}`)
+  }
+  // And the plan must settle once written, or "would change" is permanent noise.
+  run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work })
+  const settled = run(['export', '--tool', 'agents'], { cwd: work }).stdout
+  if (!/nothing to change/.test(settled)) throw new Error(`the plan never settles:\n${settled}`)
+
+  const written = JSON.parse(run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work }).stdout)
+  if (!written.memory.unchanged) throw new Error('memory is not unchanged after the settle write')
+})
+
 check('export refuses to overwrite a real skill directory', () => {
   const link = path.join(work, '.agents', 'skills', 'maven-jdk8')
   fs.unlinkSync(link)
@@ -12184,6 +12283,55 @@ check('export --uninstall removes only our links', () => {
   if (!fs.existsSync(path.join(work, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'))) {
     throw new Error('store memory skill was removed by uninstall')
   }
+})
+
+check('export names a removal as a removal', () => {
+  // The link count said "written" for a prune, and the store count would say
+  // "written" for a retire. Both are the same class of wrong: the run reports
+  // the opposite of what it did, so a reader cannot tell a regression from a fix.
+  // The previous case leaves a real directory where a link should go; it exists
+  // to prove a conflict is refused. Clear it so this case plans a clean run.
+  const blocker = path.join(work, '.agents', 'skills', 'maven-jdk8')
+  if (fs.existsSync(blocker) && !fs.lstatSync(blocker).isSymbolicLink()) {
+    fs.rmSync(blocker, { recursive: true, force: true })
+  }
+  // Re-link first: the previous case uninstalled every link, and this case is
+  // about a prune being described as one.
+  run(['export', '--tool', 'agents', '--write', '--json'], { cwd: work })
+  // Retire every merged entry: one survivor keeps `nebis-memory` alive as a
+  // modify, and the case under test is the file going away entirely.
+  const active = fs
+    .readFileSync(path.join(work, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.status === 'merged')
+  if (active.length === 0) throw new Error('fixture has no merged memory')
+  active.forEach((row, index) => {
+    const file = path.join(work, `retire-${index}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: `p-20261208-${String(20 + index).padStart(3, '0')}`,
+        scope: 'memory',
+        action: 'retire',
+        target: 'memory.jsonl',
+        memoryId: row.id,
+        confidence: 'high',
+        claim: `Retire ${index} so the store file goes away.`,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: work })
+    run(['proposal', 'accept', `p-20261208-${String(20 + index).padStart(3, '0')}`, '--force'], { cwd: work })
+  })
+  const plan = run(['export', '--tool', 'agents'], { cwd: work }).stdout
+  if (!/store file\(s\) would be removed/.test(plan)) {
+    throw new Error(`a removal is not named as one:\n${plan}`)
+  }
+  const written = run(['export', '--tool', 'agents', '--write'], { cwd: work }).stdout
+  if (!/link\(s\) removed/.test(written)) throw new Error(`link prune says written:\n${written}`)
+  if (!/store file\(s\) removed/.test(written)) throw new Error(`store prune says written:\n${written}`)
 })
 
 check('proposal list exposes rejected/rolled_back and show renders one', () => {
@@ -12639,6 +12787,51 @@ check('a DSH profile-installed adapter is discovered without a project node_modu
     throw new Error(`the profile install is not shown in the row:\n${text}`)
   }
   if (!/adapters: 5\/6 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
+})
+
+check('the profile copy of an adapter wins over one found by walking up from cwd', () => {
+  // Running `nebis` inside its own checkout used to report the workspace link as
+  // the installed adapter: `doctor` showed the version in the source tree with
+  // four ticks while the host was executing a different one from its profile.
+  // The row exists to answer "what is actually running", so the profile copy has
+  // to win — `NEBIS_ADAPTERS` stays above it for a deliberate override.
+  const plant = (root, version) => {
+    const dir = path.join(root, 'node_modules', '@nebis', 'dsh')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'nebis-adapter.json'),
+      JSON.stringify({ id: 'deepseek-harness', label: 'DeepSeek Harness', tier: 'T1', mechanism: 'plugin' }),
+    )
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@nebis/dsh', version }))
+    return dir
+  }
+  const profile = path.join(sandbox, 'precedence-profile')
+  const project = path.join(sandbox, 'precedence-project')
+  plant(profile, '7.7.7')
+  plant(project, '9.9.9')
+  const env = { ...process.env, DSH_PROFILE_DIR: profile }
+
+  const rows = JSON.parse(run(['adapters', '--json'], { cwd: project, env }).stdout)
+  const dsh = rows.find((row) => row.id === 'deepseek-harness')
+  if (!dsh) throw new Error('the dsh adapter is not listed')
+  if (dsh.version !== '7.7.7') {
+    throw new Error(`reported ${dsh.version}; the profile copy (7.7.7) is the one running`)
+  }
+
+  // The override still wins, or a developer cannot point the kernel at a
+  // checkout on purpose.
+  // `NEBIS_ADAPTERS` names node_modules directories, not package roots.
+  const overrideRoot = path.join(sandbox, 'precedence-override')
+  plant(overrideRoot, '3.3.3')
+  const overridden = JSON.parse(
+    run(['adapters', '--json'], {
+      cwd: project,
+      env: { ...env, NEBIS_ADAPTERS: path.join(overrideRoot, 'node_modules') },
+    }).stdout,
+  ).find((row) => row.id === 'deepseek-harness')
+  if (overridden.version !== '3.3.3') {
+    throw new Error(`NEBIS_ADAPTERS did not win: ${overridden.version}`)
+  }
 })
 
 check('third-party adapter manifests are listed', () => {

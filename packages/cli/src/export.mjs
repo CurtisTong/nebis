@@ -875,7 +875,7 @@ export function generateIndexSkill(
  * one). Removes the generated one when memory is empty, after snapshotting it
  * into versions/ via removeSkill().
  */
-export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.homedir() } = {}) {
+export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.homedir(), dryRun = false } = {}) {
   const existing = readSkill(scope, MEMORY_SKILL, { cwd, home })
   if (existing && !existing.text.includes(MEMORY_MARKER)) {
     return {
@@ -920,6 +920,12 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
 
   if (entries.length === 0) {
     if (existing) {
+      // A dry run must decide this the same way a write does. Guessing from
+      // "there are merged entries" reported "would generate" on every dry run,
+      // including immediately after a successful write, so the plan could
+      // never say "unchanged" — and a plan that never settles reads as one
+      // that never took effect.
+      if (dryRun) return { written: false, wouldWrite: true, wouldRemove: true, entries: 0, lifecycle }
       removeSkill(scope, MEMORY_SKILL, { reason: 'memory-export-empty' }, { cwd, home })
       return { written: false, removed: true, entries: 0, lifecycle }
     }
@@ -938,6 +944,7 @@ export function generateMemorySkill(scope, { cwd = process.cwd(), home = os.home
   if (existing && existing.text === text) {
     return { written: false, unchanged: true, ...counts, lifecycle }
   }
+  if (dryRun) return { written: false, wouldWrite: true, ...counts, lifecycle }
   writeSkill(scope, MEMORY_SKILL, text, { reason: 'memory-export' }, { cwd, home })
   return { written: true, ...counts, lifecycle }
 }

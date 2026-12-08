@@ -1424,14 +1424,19 @@ function cmdExport(flags, cwd) {
   let memory
   if (flags.uninstall) {
     memory = { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
-  } else if (flags.write) {
+  } else {
     // The generated skill is a read of memory.jsonl plus a write into skills/
     // and versions/. An accept running at the same moment would otherwise be
-    // baked in half-applied.
-    memory = withStoreLock(scope, () => generateMemorySkill(scope, { cwd: base, home }), { cwd: base, home })
+    // baked in half-applied. The dry run goes through the same path with
+    // `dryRun` set, so the plan and the write agree — a plan that decided
+    // "would generate" from a row count could never report "unchanged", even
+    // right after the write it had already made.
+    memory = withStoreLock(
+      scope,
+      () => generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write }),
+      { cwd: base, home },
+    )
     if (memory.error) die(memory.error, 3)
-  } else {
-    memory = { name: MEMORY_SKILL, entries: merged.length, wouldWrite: merged.length > 0, lifecycle: memoryLifecycle }
   }
 
   const results = planExport(scope, targets, {
@@ -1445,6 +1450,25 @@ function cmdExport(flags, cwd) {
   }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
+  // Store artefacts are changes too, and counting only the links made the
+  // summary lie in the case that matters most: an accepted memory that has no
+  // new skill to link regenerates `nebis-memory` and nothing else, so the run
+  // said "nothing to change" while its own header said "would generate". A
+  // reader takes the bottom line, concludes the memory never landed, and does
+  // not reach for `--write` — which is the whole point of a low-risk accept.
+  //
+  // Direction is tracked separately because a store file that is going away is
+  // not one that was written, and "1 store file(s) written" for a removal is
+  // the same class of wrong as the link count reporting "written" for a prune.
+  const storeWritten = (memory.written ? 1 : 0) + (index.written ? 1 : 0)
+  const storeRemoved = (memory.removed ? 1 : 0) + (index.removed ? 1 : 0)
+  const storeWouldWrite =
+    (memory.wouldWrite === true && memory.wouldRemove !== true ? 1 : 0) +
+    (index.wouldWrite === true && index.wouldRemove !== true ? 1 : 0)
+  const storeWouldRemove = (memory.wouldRemove === true ? 1 : 0) + (index.wouldRemove === true ? 1 : 0)
+  const storeChanged = storeWritten + storeRemoved + storeWouldWrite + storeWouldRemove
+  const linkCreated = changed.filter((r) => r.action === 'create').length
+  const linkRemoved = changed.filter((r) => r.action === 'remove').length
   const noun = merged.length === 1 ? 'entry' : 'entries'
   const lifecycleNote =
     memoryLifecycle.scheduled + memoryLifecycle.expired > 0
@@ -1461,7 +1485,7 @@ function cmdExport(flags, cwd) {
           : memory.unchanged
             ? `unchanged${memoryNoteSuffix(memory)}${lifecycleNote}`
             : memory.wouldWrite
-              ? `would generate${lifecycleNote}`
+              ? `${memory.wouldRemove ? 'would remove' : 'would generate'}${lifecycleNote}`
               : `no active ${noun}${lifecycleNote}`
 
   const verb = flags.uninstall ? 'unexport' : 'export'
@@ -1469,7 +1493,7 @@ function cmdExport(flags, cwd) {
     // The header must not claim a write that did not happen: with every path
     // refused the run changes nothing, and saying "files written" reads as
     // success for a command that is about to exit 5.
-    flags.write && changed.length === 0 && refused.length > 0
+    flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
       ? `${verb} (nothing written — ${refused.length} path(s) refused)`
       : flags.write
         ? `${verb} (files written)`
@@ -1493,11 +1517,24 @@ function cmdExport(flags, cwd) {
     '',
     ...results.map(formatExportPlan),
     '',
-    changed.length === 0 && refused.length === 0
+    changed.length === 0 && storeChanged === 0 && refused.length === 0
       ? 'nothing to change.'
-      : flags.write
-        ? `${changed.length} link(s) ${flags.uninstall ? 'removed' : 'written'}.`
-        : `${changed.length} link(s) would change. Re-run with --write to apply.`,
+      : `${
+          [
+            linkCreated > 0
+              ? `${linkCreated} link(s) ${flags.write ? 'written' : 'would be created'}`
+              : null,
+            linkRemoved > 0
+              ? `${linkRemoved} link(s) ${flags.write ? 'removed' : 'would be removed'}`
+              : null,
+            storeWritten > 0 ? `${storeWritten} store file(s) written` : null,
+            storeRemoved > 0 ? `${storeRemoved} store file(s) removed` : null,
+            storeWouldWrite > 0 ? `${storeWouldWrite} store file(s) would change` : null,
+            storeWouldRemove > 0 ? `${storeWouldRemove} store file(s) would be removed` : null,
+          ]
+            .filter(Boolean)
+            .join(', ')
+        }${flags.write ? '.' : '. Re-run with --write to apply.'}`,
   ]
   if (refused.length > 0) {
     lines.push('', `${refused.length} path(s) refused — existing files were not overwritten.`)

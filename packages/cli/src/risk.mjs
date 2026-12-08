@@ -22,7 +22,13 @@ export const DEFAULTS = {
   MAX_SKILLS: 15,
   CONTEXT_TOKENS: 200000,
   SKILL_DESC_BUDGET_PCT: 1,
-  BUDGET_RATIO: 0.1,
+  // 5%, not 10%. The renderer caps `nebis-memory` at MAX_MEMORY_ENTRIES x
+  // MAX_CLAIM_CHARS (100 x 500 characters), which is 6.25% of a 200k context, so
+  // a 10% default could never be reached and `doctor` printed the budget as
+  // `unreachable` on every default install — a threshold that cannot fire is
+  // worse than none. `checkConfigValues` warns when a configured value is set
+  // above that ceiling for the context it is running in.
+  BUDGET_RATIO: 0.05,
   SIGMA_MULTIPLIER: 2.0,
   QUEUE_RETENTION_DAYS: 90,
   VERSION_RETENTION: 50,
@@ -30,6 +36,14 @@ export const DEFAULTS = {
   BATCH_RETENTION_DAYS: 90,
   REPORT_RETENTION_DAYS: 90,
   USAGE_RETENTION_DAYS: 180,
+  // These three were in `builtin/defaults.json` and missing here, so an install
+  // that resolved no builtin file fell back to `undefined` for them and
+  // `classify` read `undefined === true` as false. That happened to match the
+  // shipped value, which is exactly why it survived — a fallback that agrees by
+  // accident is still a fallback that will disagree the moment a default moves.
+  REPLAY_EXECUTOR: 'local',
+  REPLAY_IMAGE: null,
+  REPLAY_REQUIRE_ISOLATION: false,
 }
 
 const RISK_TABLE = [

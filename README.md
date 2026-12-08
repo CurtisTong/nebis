@@ -59,9 +59,15 @@ adapter summarised it) or `agent` (a caller asserted it) — and evidence that r
 only on `agent`-asserted signals is escalated for a human.
 
 **Reflect.** At `N_TASKS` distinct sessions (default 5) the kernel opens a durable
-batch and stops counting. A new session runs `nebis reflect`, reads only that batch, and writes at
+batch. A new session runs `nebis reflect`, reads only that batch, and writes at
 most three proposal files. Closing it is explicit (`nebis reflect --done`), so a
 missed reminder cannot lose the window.
+
+Sessions that end while a batch is open still advance the counter and stay in the
+queue; they reach the **next** batch, which is what the window after `--done`
+picks up. That is the opposite of what this section said for a while — "opens a
+batch and stops counting" — and the difference matters: an agent that keeps
+working through a stale batch is not losing that work, it is queueing it.
 
 **Gate.** A proposal is stored only with evidence: a mechanical failure (`S1`) or a
 user correction (`S2`), pointing at a real session and step. A skill proposal must
@@ -921,7 +927,7 @@ and what the kernel does instead of crossing it.
 - `doctor` reports a merged skill change that can no longer be rolled back (`defects.unrollbackable`): its stored `beforeHash` body is missing, or is there but `--restore` refuses it. "Every merged change can be undone" is what `proposal rollback` and `audit --rollback` promise, and both ways of breaking it were silent — the merge looked normal until someone tried to undo it. The warning names the version and the repair path. `proposal accept` says it too, at the moment the merge is made (`rollbackWarning` in JSON, a `WARNING:` line in text) — `doctor` finds it afterwards, but an operator should hear it while the change is in front of them, and `audit --rollback` reports the same thing on the row it could not undo.
 - `doctor` reports memory rows sharing an id (`defects.duplicateMemoryIds`). Ids need an outside cause to clash — a bad merge, a hand edit, a copied store — and the consequence is silent: `amend` resolves the id to one claim and supersedes **every** row carrying it, so amending one duplicate destroys the other without ever naming it. Reported rather than resolved, because the kernel cannot know which row is the real one. Two rows that merely share a claim are not duplicates; only merged rows with the same id are.
 - `status` shows the user store's composition — `memory=3 (2 projects, 1 cross-project)`; the project count is every repository the store references, including the origins a promoted claim lists in `promotedFrom`, and origins whose directory no longer exists are counted separately (`2 origin path(s) gone`, `memoryOriginsMissing`). A repository can be deleted or unmounted after a claim is promoted, and a count that includes it says the store spans more than it can still verify — because a claim count means something different there than in a project store. `status --json` carries `memoryProjects` and `memoryCrossProject`. A project store gets no breakdown: all of its claims are that project's.
-- `doctor` also says when `BUDGET_RATIO` cannot fire. The same caps bound the skill at 100 x 500 characters (6.25% of a 200k context), so the default 10% budget was arithmetically unreachable — reported as `unreachable: the renderer caps at 6.25%` rather than as a passing check.
+- `doctor` also says when `BUDGET_RATIO` cannot fire. The same caps bound the skill at 100 x 500 characters, which is 6.25% of a 200k context, so the default is 5% — below the ceiling, and therefore reachable. A context large enough to push that ceiling under a configured budget is reported as `unreachable: the renderer caps at X%` rather than as a passing check, and the warning is the point: a threshold that cannot fire is worse than none.
 - A merged proposal with no readable `appliedAt` is reported as `age=unknown` and counted in the audit summary as `undated`. It is not treated as stale (rolling back on a guess is worse than asking), but it is never silently exempt either. A numeric `appliedAt` used to be coerced by `Date.parse` into a year ~1000 away and reported as an age of -3.7 million days.
 - `nebis audit` lists every forced merge with the rule it overrode, whether or not it is stale: the T+7 window is for unused items, but a forced merge is worth revisiting at any age.
 - A `usage` record only counts if it happened after `appliedAt`. Reading the previous body and then replacing it used to satisfy `used`, so a change nobody had read since it landed was reported as in use.

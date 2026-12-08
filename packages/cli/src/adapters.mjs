@@ -150,6 +150,14 @@ function nodeModulesRoots(cwd, kernelRoot) {
       if (dir.trim()) roots.add(path.resolve(dir))
     }
   }
+  // The profile root comes before anything derived from cwd, because it is the
+  // copy the host actually loads. Walking up from cwd first meant that running
+  // `nebis` inside its own checkout reported the workspace link (the version in
+  // the source tree) as the installed adapter — `doctor` said 0.1.1 with four
+  // ticks while DSH was executing 0.1.0 from the profile, which is the one
+  // question the row exists to answer. `NEBIS_ADAPTERS` stays ahead of it so a
+  // developer can still point the kernel at a checkout deliberately.
+  if (process.env.DSH_PROFILE_DIR) roots.add(path.join(process.env.DSH_PROFILE_DIR, 'node_modules'))
   let dir = path.resolve(cwd)
   for (;;) {
     roots.add(path.join(dir, 'node_modules'))
@@ -159,11 +167,6 @@ function nodeModulesRoots(cwd, kernelRoot) {
   }
   if (kernelRoot) roots.add(path.join(path.dirname(kernelRoot), 'node_modules'))
   roots.add(path.join(kernelRoot ?? '', 'node_modules'))
-  // A DSH adapter is installed into the app's profile, never into a project or
-  // the kernel: `$DSH_PROFILE_DIR/node_modules` is where `@nebis/dsh` lives once
-  // the plugin is installed. Without this root, `doctor` reported the adapter as
-  // "not installed" while the running profile was executing it.
-  if (process.env.DSH_PROFILE_DIR) roots.add(path.join(process.env.DSH_PROFILE_DIR, 'node_modules'))
   return [...roots]
 }
 

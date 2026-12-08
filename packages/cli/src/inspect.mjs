@@ -705,7 +705,7 @@ export function cmdDoctor(flags, cwd) {
       budget,
       queueByTool,
       reflectionDue: Boolean(batch),
-      batch: { ...summarizeBatch(batch), ageHours: batch ? (batchAge(batch)?.hours ?? null) : null },
+      batch: summarizeBatch(batch),
       defects,
       problems: problemSummary,
       // The external level as its own field, not only as a defect when it is
@@ -936,7 +936,11 @@ export function cmdStatus(flags, cwd) {
           ]
         : []),
       batch
-        ? `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s)); run \`nebis reflect\``
+        ? // The age belongs here as much as in `doctor`. `status` is the command a
+          // person actually runs, and without it a batch that has been waiting five
+          // days reads exactly like one that opened this morning — which is how a
+          // stalled loop looks healthy. Both views name the same number now.
+          `reflection: due — ${batch.id} (${Array.isArray(batch.records) ? batch.records.length : 0} record(s), open ${batchAge(batch)?.label ?? '?'}, attempt ${batch.attempts ?? 0}); run \`nebis reflect\``
         : // Two triggers, deliberately different: `record` opens a batch when the
           // counter reaches `N_TASKS`, and the scheduled `nebis reflect` opens one
           // whenever the window holds a learnable record — the daily job is the
@@ -1530,7 +1534,13 @@ export function batchAge(batch, now = Date.now()) {
   return { hours, days: Math.floor(hours / 24), label: hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d` }
 }
 
-/** A compact view of the open batch for status/doctor. Full records stay in batch.json. */
+/**
+ * A compact view of the open batch for status/doctor. Full records stay in batch.json.
+ *
+ * `ageHours` lives here rather than at each call site: `doctor` added it and
+ * `status --json` did not, so the two machine views of the same batch disagreed
+ * about the one number that says whether the loop is stalled.
+ */
 export function summarizeBatch(batch) {
   if (!batch) return null
   return {
@@ -1540,5 +1550,6 @@ export function summarizeBatch(batch) {
     records: Array.isArray(batch.records) ? batch.records.length : 0,
     attempts: batch.attempts ?? 0,
     lastAttempt: batch.lastAttempt ?? null,
+    ageHours: batchAge(batch)?.hours ?? null,
   }
 }
