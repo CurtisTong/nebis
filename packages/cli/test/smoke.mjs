@@ -13785,7 +13785,10 @@ check('the docs count the packages that actually exist, in both languages', () =
   const words = { 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight' }
   const zhWords = { 5: '五', 6: '六', 7: '七', 8: '八' }
   for (const [label, file, expected, word] of [
-    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, `All ${workspace.length === 5 ? 'five' : 'six'} share`],
+    // The word has to come from the same map as the count: this ternary used to
+    // spell out 5 and 6 and silently expected "All six share" for any larger
+    // workspace, which is the drift the check exists to catch — in the check.
+    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, `All ${String(words[workspace.length] ?? '').toLowerCase()} share`],
     ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, `${zhWords[workspace.length]}个包在 1.0`],
   ]) {
     const text = fs.readFileSync(file, 'utf8')

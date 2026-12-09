@@ -8,10 +8,11 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node packages/cli/test/smoke.mjs && node packages/cli/test/plugins.mjs && node packages/cli/test/analytics-format.mjs && node packages/registry/test/registry.mjs",
+    "test": "node packages/cli/test/smoke.mjs && node packages/cli/test/plugins.mjs && node packages/cli/test/analytics-format.mjs && node packages/registry/test/registry.mjs && node packages/ledger/test/merge.mjs && node packages/ledger/test/cli.mjs",
     "smoke": "node packages/cli/test/smoke.mjs",
     "doctor": "node packages/cli/bin/nebis.mjs doctor",
-    "registry": "node packages/registry/bin/nebis-registry.mjs"
+    "registry": "node packages/registry/bin/nebis-registry.mjs",
+    "ledger": "node packages/ledger/bin/nebis-ledger.mjs"
   },
   "engines": {
     "node": ">=20"

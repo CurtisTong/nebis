@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
+**English** | [简体中文](README.zh-CN.md)
+
 Turns repeated agent failures into memory and skill edits, and refuses to adopt a
 change it cannot measure.
 
@@ -1068,7 +1070,7 @@ token: the registry exchanges the workflow's OIDC identity
 `NPM_TOKEN` secret to create, leak or rotate.
 
 Publishing needs two things outside the repo. Ownership of the `@nebis` scope on
-npm, and a trusted publisher on each of the six packages — one-time, per package,
+npm, and a trusted publisher on each of the seven packages — one-time, per package,
 at `https://www.npmjs.com/package/<name>/access` → Trusted Publisher → GitHub
 Actions: owner `CurtisTong`, repository `nebis`, workflow `release.yml`,
 environment empty. Trusted publishing can only be configured for a package that
@@ -1165,14 +1167,15 @@ The plugins ship separately, so a lagging plugin cannot hold back a kernel relea
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |
 | `@nebis/registry` | reference team knowledge registry: collects across stores, publishes the directory a team source is |
+| `@nebis/ledger` | the reading end: merges `nebis analytics` reports from several machines into one offline, auditable team account |
 
-All six share one version until 1.0. Plugins are installed independently and never
+All seven share one version until 1.0. Plugins are installed independently and never
 import the kernel; they only spawn the `nebis` command.
 
 ## Releasing
 
-Six packages publish together: `@nebis/cli`, `@nebis/nebis`, `@nebis/skill`,
-`@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`. The bare name `nebis` is
+Seven packages publish together: `@nebis/cli`, `@nebis/nebis`, `@nebis/skill`,
+`@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/ledger`. The bare name `nebis` is
 refused by npm as too similar to existing packages (`redis`, `tebs`), so the
 metapackage lives under the scope; the `nebis` command it installs is unchanged.
 All of them carry `publishConfig.provenance`, so they must be published by CI,
@@ -1181,7 +1184,7 @@ not from a laptop — npm refuses to attest a publish that has no CI identity.
 1. Set the version in every package (they move together) and tag `vX.Y.Z`.
    `.github/workflows/release.yml` fails if the tag and any package version
    disagree.
-2. Configure a trusted publisher for each of the six packages (see *npm: a
+2. Configure a trusted publisher for each of the seven packages (see *npm: a
    scope and six trusted publishers*). No secret is involved: the workflow's
    OIDC token (`id-token: write`) is the credential.
 3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which

@@ -766,7 +766,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 发布工作流在 `v*` 标签上带来源证明发布，并从 `workflow_dispatch` 打一次试运行包。它用 **Trusted Publishing** 认证，而不是 token：registry 把工作流的 OIDC 身份（`id-token: write`）换成一份只存活一次的凭据。没有 `NPM_TOKEN` 密钥需要创建、泄漏或轮换。
 
-发布需要仓库之外的两样东西：npm 上 `@nebis` 作用域的所有权，以及六个包各自的受信任发布者 —— 一次性配置，每个包一次，地址是 `https://www.npmjs.com/package/<name>/access` → Trusted Publisher → GitHub Actions：owner `CurtisTong`、repository `nebis`、workflow `release.yml`、environment 留空。受信任发布者只能为**已存在**的包配置，这正是 `0.1.0` 要手工发布的原因；包现在已经存在，所以之后的每个版本都能走工作流。
+发布需要仓库之外的两样东西：npm 上 `@nebis` 作用域的所有权，以及七个包各自的受信任发布者 —— 一次性配置，每个包一次，地址是 `https://www.npmjs.com/package/<name>/access` → Trusted Publisher → GitHub Actions：owner `CurtisTong`、repository `nebis`、workflow `release.yml`、environment 留空。受信任发布者只能为**已存在**的包配置，这正是 `0.1.0` 要手工发布的原因；包现在已经存在，所以之后的每个版本都能走工作流。
 
 随之而来的是两个版本下限，工作流在发布前都会检查：npm CLI 11.5.1（OIDC 支持）与 Node 22.14.0。发布 job 跑在 Node 24 上，它自带 npm 11。
 
@@ -810,18 +810,19 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 | `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
 | `@nebis/opencode` | opencode 插件 |
 | `@nebis/registry` | 团队知识注册表参考实现：跨 store 收集并发布团队源目录 |
+| `@nebis/ledger` | 读取端：把多台机器的 `nebis analytics` 报告合并成一份离线、可审计的团队总账 |
 
-六个包在 1.0 之前共用一个版本。插件独立安装，且从不导入内核；它们只会启动 `nebis` 命令。
+七个包在 1.0 之前共用一个版本。插件独立安装，且从不导入内核；它们只会启动 `nebis` 命令。
 
 ## 发布
 
-六个包一起发布：`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`。裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以元包放在 scope 下，它安装的 `nebis` 命令不变。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
+七个包一起发布：`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/ledger`。裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以元包放在 scope 下，它安装的 `nebis` 命令不变。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
 
 1. 在每个包里设置版本（它们一起变动），并打上 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
-2. 为六个包各配置一个受信任发布者（见 *npm：一个作用域与六个受信任发布者*）。不涉及任何密钥：工作流的 OIDC token（`id-token: write`）就是凭据。
+2. 为七个包各配置一个受信任发布者（见 *npm：一个作用域与六个受信任发布者*）。不涉及任何密钥：工作流的 OIDC token（`id-token: write`）就是凭据。
 3. 推送标签。手动运行一次 `workflow_dispatch` 默认使用 `--dry-run`，只打包并校验，不触碰 registry。
 
-编写工作流时，这些名称在公共 registry 上尚无人认领（`@nebis/registry` 是后来加入的，按同样方式校验）；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。标签校验覆盖每个包，所以一次发布不可能让六个包里有五个版本一致、一个不一致。
+编写工作流时，这些名称在公共 registry 上尚无人认领（`@nebis/registry` 是后来加入的，按同样方式校验）；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。标签校验覆盖每个包，所以一次发布不可能让七个包里有六个版本一致、一个不一致。
 
 ## 开发
 
