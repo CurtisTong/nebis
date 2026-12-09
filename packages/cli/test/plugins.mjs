@@ -102,6 +102,77 @@ check('a DSH tool error and correction produce S1/S2', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
+check('both adapters name what failed, not just that something did', () => {
+  // `refs` is what a reflection reads to say "the Bash tool kept failing with
+  // ENOENT" instead of "there were three tool errors". `hook.mjs` has always
+  // filled it; both plugins shipped without it, so every S1 from DSH or opencode
+  // arrived as `refs: []` and no proposal could name the failure it was built
+  // on. A count with no reference is a number the reader cannot act on.
+  const dsh = summarizeTurn({
+    sessionId: 'dsh-refs',
+    events: [
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' }, error: { name: 'BashError', code: 'ENOENT' } } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c2' }, error: { name: 'ReadError' } } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c3' }, exitCode: 127 } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c4' }, error: { name: 'BashError', code: 'EACCES' } } },
+      { type: 'turn/end', data: { turn: 1 } },
+    ],
+  })
+  const dshS1 = dsh.signals.find((signal) => signal.type === 'S1')
+  if (!dshS1) throw new Error('no S1 from dsh')
+  if (dshS1.count !== 4) throw new Error(`dsh count=${dshS1.count}`)
+  if (!Array.isArray(dshS1.refs) || dshS1.refs.length !== 4) {
+    throw new Error(`dsh refs=${JSON.stringify(dshS1.refs)}`)
+  }
+  if (dshS1.refs[0] !== 'BashError(ENOENT)') throw new Error(`dsh ref[0]=${dshS1.refs[0]}`)
+  if (dshS1.refs[1] !== 'ReadError') throw new Error(`dsh ref[1]=${dshS1.refs[1]}`)
+  if (dshS1.refs[2] !== 'exit 127') throw new Error(`dsh ref[2]=${dshS1.refs[2]}`)
+
+  // The count and the reference list are one fact; they must not disagree.
+  if (dshS1.refs.length !== dshS1.count) {
+    throw new Error(`dsh refs ${dshS1.refs.length} vs count ${dshS1.count}`)
+  }
+
+  const oc = summarize(
+    [
+      { role: 'assistant', parts: [{ type: 'tool', tool: 'bash', state: { status: 'completed', metadata: { exit: 7 } } }] },
+      { role: 'assistant', parts: [{ type: 'tool', tool: 'read', state: { status: 'error' } }] },
+    ],
+    'oc-refs',
+  )
+  const ocS1 = oc.signals.find((signal) => signal.type === 'S1')
+  if (!ocS1) throw new Error('no S1 from opencode')
+  if (ocS1.count !== 2) throw new Error(`opencode count=${ocS1.count}`)
+  if (!Array.isArray(ocS1.refs) || ocS1.refs.length !== 2) {
+    throw new Error(`opencode refs=${JSON.stringify(ocS1.refs)}`)
+  }
+  if (ocS1.refs[0] !== 'bash(exit 7)') throw new Error(`opencode ref[0]=${ocS1.refs[0]}`)
+  if (ocS1.refs[1] !== 'read(error)') throw new Error(`opencode ref[1]=${ocS1.refs[1]}`)
+
+  // A result carrying no detail still produces one entry, so the two fields
+  // cannot disagree about how many calls failed.
+  const bare = summarizeTurn({
+    sessionId: 'dsh-bare',
+    events: [{ type: 'tool/result', data: { message: { toolCallId: 'c' }, error: {} } }, { type: 'turn/end', data: { turn: 1 } }],
+  })
+  const bareS1 = bare.signals.find((signal) => signal.type === 'S1')
+  if (bareS1?.refs?.[0] !== 'tool:error') throw new Error(`bare refs=${JSON.stringify(bareS1?.refs)}`)
+  // `refs` is capped the way the kernel caps it, so a pathological turn cannot
+  // grow the record without bound.
+  const many = summarizeTurn({
+    sessionId: 'dsh-many',
+    events: [
+      ...Array.from({ length: 15 }, (_, i) => ({
+        type: 'tool/result',
+        data: { message: { toolCallId: `c${i}` }, error: { name: 'BashError' } },
+      })),
+      { type: 'turn/end', data: { turn: 1 } },
+    ],
+  })
+  const manyS1 = many.signals.find((signal) => signal.type === 'S1')
+  if (manyS1.refs.length !== 10) throw new Error(`refs cap=${manyS1.refs.length}`)
+})
+
 check('the opening message is a request, not a correction', () => {
   const dshOnly = summarizeTurn({
     sessionId: 'dsh-first',

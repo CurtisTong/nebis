@@ -78,11 +78,33 @@ export function isToolFailure(state) {
   return typeof exit === 'number' && exit !== 0
 }
 
+/**
+ * One line naming a failed tool call, for the kernel's `refs`.
+ *
+ * `bash(exit 7)` says which tool and how it failed, which is what makes an S1
+ * usable as evidence. A part carrying neither still gets one entry, so the count
+ * and the reference list cannot disagree about how many calls failed.
+ */
+function toolErrorRef(part) {
+  const tool = typeof part?.tool === 'string' && part.tool.trim() !== '' ? part.tool : null
+  const state = part?.state
+  const exit = typeof state?.metadata?.exit === 'number' && state.metadata.exit !== 0 ? `exit ${state.metadata.exit}` : null
+  const status = state?.status === 'error' ? 'error' : null
+  const head = tool ?? 'tool'
+  const rest = [status, exit].filter(Boolean)
+  return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
+}
+
 export function summarize(messages, sessionId, command) {
   let toolErrors = 0
   let corrections = 0
   let tokensIn = 0
   let tokensOut = 0
+  // What broke, not only that something did. The kernel's `refs` is what a
+  // reflection reads to name the failing tool instead of counting anonymous
+  // errors; `hook.mjs` fills it and this adapter did not, so every opencode S1
+  // arrived as `refs: []`.
+  const errorRefs = []
   const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // Messages arrive in order. A user message before anything the agent did is
   // the request that starts the session, not a correction of work that has not
@@ -107,7 +129,10 @@ export function summarize(messages, sessionId, command) {
     for (const part of parts) {
       if (part?.type === 'tool') {
         sawAgentAction = true
-        if (isToolFailure(part.state)) toolErrors += 1
+        if (isToolFailure(part.state)) {
+          toolErrors += 1
+          errorRefs.push(toolErrorRef(part))
+        }
       }
       if (part?.type === 'text' && role === 'user' && sawAgentAction && looksLikeCorrection(part.text)) {
         corrections += 1
@@ -118,7 +143,14 @@ export function summarize(messages, sessionId, command) {
   }
 
   const signals = []
-  if (toolErrors > 0) signals.push({ type: 'S1', name: 'tool_error', count: toolErrors })
+  if (toolErrors > 0) {
+    signals.push({
+      type: 'S1',
+      name: 'tool_error',
+      count: toolErrors,
+      ...(errorRefs.length > 0 ? { refs: errorRefs.slice(0, 10) } : {}),
+    })
+  }
   if (corrections > 0) {
     const categories = Object.fromEntries(
       Object.entries(correctionCategories).filter(([, count]) => count > 0),

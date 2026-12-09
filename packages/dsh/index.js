@@ -61,6 +61,13 @@ export function summarizeTurn(turn, config = {}) {
   const events = Array.isArray(turn?.events) ? turn.events : Array.isArray(turn) ? turn : Array.isArray(turn?.steps) ? turn.steps : []
   const signals = []
   let toolErrors = 0
+  // What failed, not just that something did. DSH reports the error object
+  // beside the result message, and the kernel's `refs` field is what a
+  // reflection reads to say "the Bash tool kept failing with ENOENT" instead of
+  // "there were three tool errors". `hook.mjs` has always filled it; this
+  // adapter did not, so every DSH S1 arrived as `refs: []` and no proposal could
+  // name the failure it was built on.
+  const errorRefs = []
   let userCorrections = 0
   const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // The slice starts at the last turn/end, so the first user message of a turn
@@ -75,7 +82,10 @@ export function summarizeTurn(turn, config = {}) {
       sawAgentAction = true
       // A tool failure is `data.error`, not a non-zero exit in the message: DSH
       // reports the error object beside the result message.
-      if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) toolErrors += 1
+      if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) {
+        toolErrors += 1
+        errorRefs.push(toolErrorRef(data))
+      }
     } else if (type === 'user/message') {
       const text = messageText(data)
       if (sawAgentAction && looksLikeCorrection(text)) {
@@ -86,7 +96,14 @@ export function summarizeTurn(turn, config = {}) {
     }
   }
 
-  if (toolErrors > 0) signals.push({ type: 'S1', name: 'tool_error', count: toolErrors })
+  if (toolErrors > 0) {
+    signals.push({
+      type: 'S1',
+      name: 'tool_error',
+      count: toolErrors,
+      ...(errorRefs.length > 0 ? { refs: errorRefs.slice(0, 10) } : {}),
+    })
+  }
   if (userCorrections > 0) {
     const categories = Object.fromEntries(
       Object.entries(correctionCategories).filter(([, count]) => count > 0),
@@ -101,6 +118,26 @@ export function summarizeTurn(turn, config = {}) {
     signals,
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
   }
+}
+
+/**
+ * One line naming a failed tool call, for the kernel's `refs`.
+ *
+ * `BashError(ENOENT)` is what makes an S1 actionable: the error class says which
+ * family of thing broke and the code says why. A result that carries none of
+ * them still gets one entry, so the count and the reference list cannot disagree
+ * about how many calls failed.
+ */
+function toolErrorRef(data) {
+  const err = data?.error
+  const name = typeof err === 'string' ? err : err?.name ?? err?.type ?? null
+  const code = typeof err === 'object' ? err?.code ?? null : null
+  const exit = Number(data?.exitCode) > 0 ? `exit ${data.exitCode}` : null
+  const parts = [name, code, exit].filter((part) => typeof part === 'string' && part.trim() !== '')
+  if (parts.length === 0) return 'tool:error'
+  const head = parts[0]
+  const rest = parts.slice(1)
+  return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
 }
 
 // Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated

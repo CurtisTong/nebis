@@ -1,6 +1,6 @@
 {
   "name": "@nebis/dsh",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DeepSeek Harness adapter for nebis — emits a normalized record on turn end.",
   "type": "module",
   "main": "index.js",
