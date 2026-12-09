@@ -11,9 +11,9 @@ import path from 'node:path'
 import { apply, correctionCategory as dshCategory, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
 import nebisPlugin from '../../opencode/nebis.js'
 
-// The plugin exports exactly one function — opencode calls every function export
-// as a plugin, so exporting the detectors too stops opencode from starting at
-// all. They hang off the default export instead.
+// The plugin exports exactly one plugin object — opencode 1.x called every
+// function export as a plugin, so exporting the detectors too stopped opencode
+// from starting at all. They hang off the default export instead.
 const { correctionCategory: opencodeCategory, isToolFailure, looksLikeCorrection: opencodeCorrection, summarize } =
   nebisPlugin.detectors
 import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../src/hook.mjs'
@@ -361,35 +361,95 @@ check('opencode counts a non-zero exit, not just status=error', () => {
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
 })
 
-await checkAsync('opencode reads the { data } wrapper from session.messages', async () => {
+/**
+ * A stand-in for the opencode 2.x plugin context: `session.context()` plus an
+ * `event.subscribe()` async iterable, which is all the adapter touches.
+ */
+function v2Context({ events, context, messages, get, options = {}, location = undefined }) {
+  return {
+    options,
+    ...(location ? { location } : {}),
+    session: {
+      ...(context ? { context } : {}),
+      ...(messages ? { messages } : {}),
+      ...(get ? { get } : {}),
+    },
+    event: {
+      subscribe({ types, signal }) {
+        return (async function* () {
+          for (const event of events) {
+            if (signal?.aborted) return
+            if (Array.isArray(types) && !types.includes(event.type)) continue
+            yield event
+          }
+        })()
+      },
+    },
+  }
+}
+
+check('opencode 2.x flat messages produce the same signals', () => {
+  // Measured on opencode 2.5.0: a user message is `{ type: 'user', text }` and an
+  // assistant message is `{ type: 'assistant', content, tokens }`, with tool
+  // calls inside `content` under `name` (1.x used `tool`).
+  const record = summarize(
+    [
+      { type: 'user', text: '改一下这个测试' },
+      {
+        type: 'assistant',
+        content: [{ type: 'tool', name: 'bash', state: { status: 'completed', metadata: { exit: 2 } } }],
+        tokens: { input: 100, output: 20 },
+      },
+      { type: 'user', text: '不对，重做' },
+      { type: 'system', text: 'ignored' },
+    ],
+    'oc-flat',
+  )
+  if (record.tokens.in !== 100 || record.tokens.out !== 20) throw new Error(`tokens=${JSON.stringify(record.tokens)}`)
+  const s1 = record.signals.find((signal) => signal.type === 'S1')
+  if (!s1) throw new Error('S1 missing from flat message')
+  if (s1.refs[0] !== 'bash(exit 2)') throw new Error(`refs=${JSON.stringify(s1.refs)}`)
+  const s2 = record.signals.find((signal) => signal.type === 'S2')
+  if (!s2) throw new Error('S2 missing from flat message')
+  // The opening request and the system message are not corrections.
+  if (s2.count !== 1) throw new Error(`S2 count=${s2.count}`)
+})
+
+await checkAsync('opencode 2.x reads messages from session.context', async () => {
   const { dir, script, capture } = captureCommand()
   const previous = process.env.NEBIS_CMD
   process.env.NEBIS_CMD = script
   const calls = []
   try {
-    const plugin = await nebisPlugin({
-      project: {},
-      client: {
-        session: {
-          messages: async (input) => {
-            calls.push(input)
-            return {
-              data: [
-                {
-                  info: { role: 'assistant' },
-                  parts: [{ type: 'tool', tool: 'bash', state: { status: 'completed', metadata: { exit: 1 } } }],
-                },
-              ],
-            }
-          },
-        },
+    const ctx = v2Context({
+      events: [{ type: 'session.idle', data: { sessionID: 'ses-v2' } }],
+      context: async (input) => {
+        calls.push(input)
+        return {
+          data: [
+            {
+              type: 'assistant',
+              content: [{ type: 'tool', name: 'bash', state: { status: 'completed', metadata: { exit: 1 } } }],
+            },
+          ],
+        }
       },
     })
-    await plugin.event({ event: { type: 'session.idle', properties: { sessionID: 'ses-wrapper' } } })
-    if (calls[0]?.path?.id !== 'ses-wrapper') throw new Error(`messages called with ${JSON.stringify(calls[0])}`)
-    const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    const cleanup = await nebisPlugin.setup(ctx)
+    // `setup` starts the subscription without awaiting it, so let it reach the
+    // first idle event before asserting on the call it makes.
+    await waitFor(() => calls[0] ?? null)
+    if (calls[0]?.sessionID !== 'ses-v2') throw new Error(`context called with ${JSON.stringify(calls[0])}`)
+    const record = await waitFor(() => {
+      try {
+        return JSON.parse(fs.readFileSync(capture, 'utf8'))
+      } catch {
+        return null
+      }
+    })
     if (record.tool !== 'opencode') throw new Error(`tool=${record.tool}`)
     if (!record.signals.some((signal) => signal.type === 'S1')) throw new Error('S1 missing from wrapped record')
+    cleanup()
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous
@@ -447,29 +507,223 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
   }
 })
 
-await checkAsync('opencode plugin forwards session.idle to the kernel command', async () => {
+await checkAsync('opencode 2.x plugin forwards session.idle to the kernel command', async () => {
   const { dir, script, capture, argv: argvFile } = captureCommand()
   const previous = process.env.NEBIS_CMD
   process.env.NEBIS_CMD = script
   try {
-    const plugin = await nebisPlugin({
-      project: {},
-      client: {
-        session: {
-          messages: async () => [
-            { role: 'user', parts: [{ type: 'text', text: 'run the tests' }] },
-            { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
-            { role: 'user', parts: [{ type: 'text', text: '不对，重做' }] },
-          ],
-        },
-      },
+    const ctx = v2Context({
+      events: [{ type: 'session.idle', data: { sessionID: 'oc-e2e' } }],
+      context: async () => [
+        { type: 'user', text: 'run the tests' },
+        { type: 'assistant', content: [{ type: 'tool', name: 'bash', state: { status: 'completed' } }] },
+        { type: 'user', text: '不对，重做' },
+      ],
     })
-    await plugin.event({ event: { type: 'session.idle', properties: { sessionID: 'oc-e2e' } } })
-    const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    const cleanup = await nebisPlugin.setup(ctx)
+    const record = await waitFor(() => {
+      try {
+        return JSON.parse(fs.readFileSync(capture, 'utf8'))
+      } catch {
+        return null
+      }
+    })
     if (record.tool !== 'opencode') throw new Error(`tool=${record.tool}`)
     if (!record.signals.some((signal) => signal.type === 'S2')) throw new Error('S2 missing from forwarded record')
     const argv = fs.readFileSync(argvFile, 'utf8').split('\n')
     if (!argv.includes('--source') || !argv.includes('plugin')) throw new Error(`adapter argv=${JSON.stringify(argv)}`)
+    cleanup()
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('opencode 2.x records one turn once, from whichever end signal arrives', async () => {
+  // A headless `opencode run` emits execution.succeeded but never session.idle;
+  // a TUI emits both for the same turn. One turn is one record either way.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-turn-'))
+  const script = path.join(dir, 'count.sh')
+  const countFile = path.join(dir, 'count')
+  fs.writeFileSync(script, `#!/bin/sh\ncat > /dev/null\necho x >> ${JSON.stringify(countFile)}\n`, { mode: 0o755 })
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  const lines = () => {
+    try {
+      return fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length
+    } catch {
+      return 0
+    }
+  }
+  try {
+    const ctx = v2Context({
+      events: [
+        { type: 'session.execution.started', data: { sessionID: 'ses-turn' } },
+        { type: 'session.execution.succeeded', data: { sessionID: 'ses-turn' } },
+        { type: 'session.idle', data: { sessionID: 'ses-turn' } },
+        { type: 'session.execution.started', data: { sessionID: 'ses-turn' } },
+        { type: 'session.execution.failed', data: { sessionID: 'ses-turn' } },
+      ],
+      context: async () => [{ type: 'user', text: 'hi' }],
+    })
+    const cleanup = await nebisPlugin.setup(ctx)
+    await waitFor(() => lines() >= 2)
+    // Nothing else was in flight; a third invocation would be a duplicate.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    if (lines() !== 2) throw new Error(`records=${lines()}, expected 2 (one per turn)`)
+    cleanup()
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('opencode 2.x skips a subagent session', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-child-'))
+  const script = path.join(dir, 'count.sh')
+  const countFile = path.join(dir, 'count')
+  fs.writeFileSync(script, `#!/bin/sh\ncat > /dev/null\necho x >> ${JSON.stringify(countFile)}\n`, { mode: 0o755 })
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  try {
+    const ctx = v2Context({
+      events: [
+        { type: 'session.execution.started', data: { sessionID: 'ses-child' } },
+        { type: 'session.execution.succeeded', data: { sessionID: 'ses-child' } },
+        { type: 'session.execution.started', data: { sessionID: 'ses-parent' } },
+        { type: 'session.execution.succeeded', data: { sessionID: 'ses-parent' } },
+      ],
+      context: async () => [{ type: 'user', text: 'hi' }],
+      get: async ({ sessionID }) => (sessionID === 'ses-child' ? { id: sessionID, parentID: 'ses-parent' } : { id: sessionID }),
+    })
+    const cleanup = await nebisPlugin.setup(ctx)
+    const count = path.join(dir, 'count')
+    await waitFor(() => {
+      try {
+        return fs.readFileSync(count, 'utf8').includes('x') ? true : null
+      } catch {
+        return null
+      }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const records = fs.readFileSync(count, 'utf8').split('\n').filter(Boolean).length
+    if (records !== 1) throw new Error(`records=${records}, expected only the parent session`)
+    cleanup()
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('opencode 2.x ignores sessions that belong to another location', async () => {
+  // Every plugin instance sees the whole server event stream and the event does
+  // not carry a location, so two locations with the same plugin recorded one
+  // turn twice until ownership was read from the session itself.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-loc-'))
+  const script = path.join(dir, 'count.sh')
+  const countFile = path.join(dir, 'count')
+  const cwdFile = path.join(dir, 'cwd')
+  fs.writeFileSync(script, `#!/bin/sh\npwd > ${JSON.stringify(cwdFile)}\ncat > /dev/null\necho x >> ${JSON.stringify(countFile)}\n`, { mode: 0o755 })
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  const lines = () => {
+    try {
+      return fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length
+    } catch {
+      return 0
+    }
+  }
+  try {
+    const ctx = v2Context({
+      location: { directory: dir },
+      events: [
+        { type: 'session.execution.succeeded', data: { sessionID: 'ses-other' } },
+        { type: 'session.execution.succeeded', data: { sessionID: 'ses-mine' } },
+      ],
+      context: async () => [{ type: 'user', text: 'hi' }],
+      get: async ({ sessionID }) => ({
+        id: sessionID,
+        location: { directory: sessionID === 'ses-mine' ? `${dir}/` : '/work/theirs' },
+      }),
+    })
+    const cleanup = await nebisPlugin.setup(ctx)
+    await waitFor(() => lines() >= 1)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    if (lines() !== 1) throw new Error(`records=${lines()}, expected only the matching location`)
+    // The record must run in the session's directory, not the server's.
+    const actualCwd = fs.realpathSync(fs.readFileSync(cwdFile, 'utf8').trim())
+    if (actualCwd !== fs.realpathSync(dir)) {
+      throw new Error(`child cwd=${actualCwd}, expected ${fs.realpathSync(dir)}`)
+    }
+    cleanup()
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('a session whose directory is gone still records', async () => {
+  // Worktrees get removed while a session is still open. The record must still
+  // reach the kernel; losing it silently is the failure this adapter exists to
+  // avoid.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-gone-'))
+  const script = path.join(dir, 'count.sh')
+  const countFile = path.join(dir, 'count')
+  fs.writeFileSync(script, `#!/bin/sh\ncat > /dev/null\necho x >> ${JSON.stringify(countFile)}\n`, { mode: 0o755 })
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  const gone = path.join(dir, 'no-such-checkout')
+  try {
+    const ctx = v2Context({
+      location: { directory: gone },
+      events: [{ type: 'session.execution.succeeded', data: { sessionID: 'ses-gone' } }],
+      context: async () => [{ type: 'user', text: 'hi' }],
+      get: async ({ sessionID }) => ({ id: sessionID, location: { directory: gone } }),
+    })
+    const cleanup = await nebisPlugin.setup(ctx)
+    await waitFor(() => {
+      try {
+        return fs.readFileSync(countFile, 'utf8').includes('x') ? true : null
+      } catch {
+        return null
+      }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const records = fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length
+    if (records !== 1) throw new Error(`records=${records}, expected the fallback to run once`)
+    cleanup()
+  } finally {
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('opencode 1.x server() still records on session.idle', async () => {  const { dir, script, capture } = captureCommand()
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  try {
+    const hooks = await nebisPlugin.server({
+      client: {
+        session: {
+          messages: async () => ({
+            data: [
+              { info: { role: 'assistant' }, parts: [{ type: 'tool', tool: 'bash', state: { status: 'error' } }] },
+              { info: { role: 'user' }, parts: [{ type: 'text', text: '不是这样' }] },
+            ],
+          }),
+        },
+      },
+    })
+    await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'oc-v1' } } })
+    const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+    if (record.session !== 'oc-v1') throw new Error(`session=${record.session}`)
+    const types = record.signals.map((signal) => signal.type).sort()
+    if (types.join(',') !== 'S1,S2') throw new Error(`signals=${types.join(',')}`)
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous

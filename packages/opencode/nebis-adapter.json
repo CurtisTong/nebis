@@ -3,11 +3,11 @@
   "label": "opencode",
   "tier": "T1",
   "mechanism": "plugin",
-  "resume": "no end-of-turn hook — listens on session.idle, or use an external scheduler",
+  "resume": "no blocking end-of-turn hook — records on session execution end or session.idle, or use an external scheduler",
   "projectFiles": [".opencode/plugin/nebis.js"],
   "homeFiles": [".config/opencode/plugin/nebis.js"],
   "notes": [
-    "plugin: process-internal JS, spawns the kernel on session.idle",
+    "plugin: process-internal JS, spawns the kernel on a turn boundary",
     "no native memory — notes live in the nebis store"
   ]
 }

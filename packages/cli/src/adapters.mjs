@@ -247,10 +247,12 @@ export const KNOWN_EXTERNAL = [
     // same paths or the two commands disagree about whether it is installed.
     projectFiles: (cwd) => [path.join(cwd, '.opencode', 'plugin', 'nebis.js')],
     homeFiles: (home) => [path.join(home, '.config', 'opencode', 'plugin', 'nebis.js')],
-    resume: 'no end-of-turn hook — listens on session.idle, or use an external scheduler',
+    resume: 'no blocking end-of-turn hook — records on session execution end or session.idle, or use an external scheduler',
     notes: [
-      'plugin verified on opencode 1.19.6: session.messages({path:{id}}) → {data:[{info,parts}]}',
-      'plugin: process-internal JS, spawns the kernel on session.idle',
+      'plugin verified on opencode 2.5.0: { id, setup } + event.subscribe for session.execution.* and session.idle, session.context({sessionID}) → flat {type,text} / {type,content,tokens}',
+      'a headless `opencode run` emits execution.succeeded but never session.idle, so both ends of a turn are subscribed and deduped',
+      '1.x path kept for compatibility (server() + session.messages({path:{id}}) → {data:[{info,parts}]}), not re-measured against a 1.x host',
+      'plugin: process-internal JS, spawns the kernel on a turn boundary',
       'a failing bash call is status "completed" with metadata.exit',
     ],
   },
@@ -301,7 +303,7 @@ export const VERIFICATION = {
   },
   opencode: {
     levels: { schema: true, runtime: true, events: true, e2e: true },
-    verifiedOn: 'opencode 1.19.6 (session.messages shape, metadata.exit, a real run recorded S1/S2)',
+    verifiedOn: 'opencode 2.5.0 ({ id, setup } + event.subscribe + session.context); the 1.x server() path is kept but not re-measured',
     gaps: [],
   },
 }

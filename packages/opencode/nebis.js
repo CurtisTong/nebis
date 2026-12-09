@@ -8,10 +8,26 @@
  * Drop this file in `.opencode/plugin/nebis.js` (project scope) or
  * `~/.config/opencode/plugin/nebis.js` (user scope).
  *
- * Verified against opencode 1.19.6: `Plugin` is an async function returning
- * `Hooks`, `session.idle` carries `properties.sessionID`, and
- * `client.session.messages({ path: { id } })` returns
- * `{ data: Array<{ info, parts }> }` — not `{ role, parts }`.
+ * One default export serves both plugin APIs opencode has shipped:
+ *
+ *   opencode 2.x  default-exports `{ id, setup }`. `setup` subscribes to the
+ *                 turn boundaries — `session.execution.succeeded/failed/
+ *                 interrupted` and `session.idle` — through `event.subscribe()`
+ *                 (payload at `event.data.sessionID`), and reads messages with
+ *                 `session.context({ sessionID })`: flat records where a user
+ *                 message is `{ type: 'user', text }` and an assistant message is
+ *                 `{ type: 'assistant', content, tokens }`. A headless
+ *                 `opencode run` never emits `session.idle`, which is why the
+ *                 execution lifecycle is subscribed too.
+ *   opencode 1.x  calls `server()` and returns an `event` hook. The idle event
+ *                 payload is at `properties.sessionID`, and messages come from
+ *                 `session.messages({ path: { id } })` as `{ info, parts }`.
+ *                 This path is kept for compatibility but is not exercised
+ *                 against a 1.x host here: the object entrypoint shape is only
+ *                 verified on 2.x.
+ *
+ * Both message shapes are accepted, so a host upgrade degrades at worst to
+ * "no signal", never to a plugin that refuses to load.
  */
 
 import { spawn } from 'node:child_process'
@@ -86,7 +102,9 @@ function isToolFailure(state) {
  * and the reference list cannot disagree about how many calls failed.
  */
 function toolErrorRef(part) {
-  const tool = typeof part?.tool === 'string' && part.tool.trim() !== '' ? part.tool : null
+  // opencode 1.x names the tool `tool`; 2.x uses `name`.
+  const named = typeof part?.name === 'string' && part.name.trim() !== '' ? part.name : part?.tool
+  const tool = typeof named === 'string' && named.trim() !== '' ? named : null
   const state = part?.state
   const exit = typeof state?.metadata?.exit === 'number' && state.metadata.exit !== 0 ? `exit ${state.metadata.exit}` : null
   const status = state?.status === 'error' ? 'error' : null
@@ -95,7 +113,43 @@ function toolErrorRef(part) {
   return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
 }
 
-function summarize(messages, sessionId, command) {
+/**
+ * Flatten a session message from either plugin API to `{ role, tokens, parts }`.
+ *
+ * opencode 1.x returns `{ info: { role, tokens }, parts }`; 2.x returns flat
+ * records — `{ type: 'user', text }`, `{ type: 'assistant', content, tokens }` —
+ * where tool calls live inside `content`. Anything unrecognised keeps its type
+ * as the role and contributes no parts, so it cannot be mistaken for a user
+ * correction.
+ */
+function normalizeMessage(message) {
+  if (!message || typeof message !== 'object') return { role: undefined, tokens: undefined, parts: [] }
+  if (typeof message.type === 'string') {
+    if (message.type === 'assistant') {
+      return {
+        role: 'assistant',
+        tokens: message.tokens,
+        parts: Array.isArray(message.content) ? message.content : [],
+      }
+    }
+    if (message.type === 'user') {
+      return {
+        role: 'user',
+        tokens: message.tokens,
+        parts: typeof message.text === 'string' ? [{ type: 'text', text: message.text }] : [],
+      }
+    }
+    return { role: message.type, tokens: message.tokens, parts: [] }
+  }
+  const parts = Array.isArray(message.parts)
+    ? message.parts
+    : Array.isArray(message.info?.parts)
+      ? message.info.parts
+      : []
+  return { role: message.info?.role ?? message.role, tokens: message.info?.tokens, parts }
+}
+
+function summarize(messages, sessionId) {
   let toolErrors = 0
   let corrections = 0
   let tokensIn = 0
@@ -111,20 +165,14 @@ function summarize(messages, sessionId, command) {
   // happened — the same rule the Claude transcript reader applies.
   let sawAgentAction = false
 
-  for (const message of messages ?? []) {
+  for (const raw of messages ?? []) {
+    const { role, tokens: usage, parts } = normalizeMessage(raw)
     // opencode reports usage per assistant message; summing it is the only way
     // the kernel ever learns what a session cost.
-    const usage = message?.info?.tokens
     if (usage) {
       tokensIn += Number(usage.input) || 0
       tokensOut += Number(usage.output) || 0
     }
-    const role = message?.info?.role ?? message?.role
-    const parts = Array.isArray(message?.parts)
-      ? message.parts
-      : Array.isArray(message?.info?.parts)
-        ? message.info.parts
-        : []
     if (role === 'assistant') sawAgentAction = true
     for (const part of parts) {
       if (part?.type === 'tool') {
@@ -167,107 +215,255 @@ function summarize(messages, sessionId, command) {
   }
 }
 
-function emit(record, command, commandArgs = []) {
+function emit(record, command, commandArgs = [], cwd = undefined) {
   return new Promise((resolve) => {
-    const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--source', 'plugin', '--json'], {
-      stdio: ['pipe', 'ignore', 'pipe'],
-    })
-    child.stdin.end(JSON.stringify(record))
-    // Silent by design (a broken adapter must never stall a session), which
-    // makes a misconfigured install invisible: `nebis` off PATH, a read-only
-    // store, a wrong `--command`, and the store simply never grows with nothing
-    // to explain why. `NEBIS_DEBUG=1` turns each failure into one stderr line.
-    // stderr is piped and drained rather than ignored so the reason is available
-    // and a chatty child cannot fill an unread pipe and block.
     const debug = Boolean(process.env.NEBIS_DEBUG)
-    let stderr = ''
-    child.stderr?.on('data', (chunk) => {
-      stderr = `${stderr}${chunk}`.slice(-4096)
-    })
-    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
-    child.on('close', (code, signal) => {
-      clearTimeout(timer)
-      if (debug && (code !== 0 || signal)) {
-        const last = stderr.trim().split('\n').pop() ?? ''
-        process.stderr.write(`nebis adapter: ${command} record exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
-      }
-      resolve()
-    })
-    child.on('error', (err) => {
-      clearTimeout(timer)
-      if (debug) {
-        // A broken pipe is not "could not start": the command ran and exited
-        // before reading the record, which is a different thing to fix.
-        const why =
-          err.code === 'EPIPE'
-            ? `${command} exited before reading the record`
-            : `could not run ${command}: ${err.code ?? err.message}`
-        process.stderr.write(`nebis adapter: ${why}\n`)
-      }
-      resolve()
-    })
+
+    // A session's directory can disappear while it is open (a removed worktree,
+    // a deleted checkout). Falling back to the server's directory keeps the
+    // record; losing it silently is the one failure mode this adapter promises
+    // not to have.
+    const run = (dir, canRetry) => {
+      const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--source', 'plugin', '--json'], {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        // Run where the session lived, so the kernel's project detection does not
+        // inherit the server's working directory.
+        ...(dir ? { cwd: dir } : {}),
+      })
+      child.stdin.end(JSON.stringify(record))
+      // Silent by design (a broken adapter must never stall a session), which
+      // makes a misconfigured install invisible: `nebis` off PATH, a read-only
+      // store, a wrong `--command`, and the store simply never grows with nothing
+      // to explain why. `NEBIS_DEBUG=1` turns each failure into one stderr line.
+      // stderr is piped and drained rather than ignored so the reason is available
+      // and a chatty child cannot fill an unread pipe and block.
+      let stderr = ''
+      let retrying = false
+      child.stderr?.on('data', (chunk) => {
+        stderr = `${stderr}${chunk}`.slice(-4096)
+      })
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+      child.on('close', (code, signal) => {
+        clearTimeout(timer)
+        // A failed spawn emits `error` and then `close`; the retry owns the
+        // result, so this attempt must not resolve early.
+        if (retrying) return
+        if (debug && (code !== 0 || signal)) {
+          const last = stderr.trim().split('\n').pop() ?? ''
+          process.stderr.write(`nebis adapter: ${command} record exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
+        }
+        resolve()
+      })
+      child.on('error', (err) => {
+        clearTimeout(timer)
+        if (canRetry && dir && err.code === 'ENOENT') {
+          retrying = true
+          run(undefined, false)
+          return
+        }
+        if (debug) {
+          // A broken pipe is not "could not start": the command ran and exited
+          // before reading the record, which is a different thing to fix.
+          const why =
+            err.code === 'EPIPE'
+              ? `${command} exited before reading the record`
+              : `could not run ${command}: ${err.code ?? err.message}`
+          process.stderr.write(`nebis adapter: ${why}\n`)
+        }
+        resolve()
+      })
+    }
+
+    run(cwd, true)
   })
 }
 
-/**
- * opencode plugin entry. The exact export shape depends on the installed
- * version: this follows the documented "plugin is a function taking the
- * plugin context" convention.
- */
-async function nebisPlugin({ project, client }, options = {}) {
+/** Where to find the kernel: env beats plugin options beats a bare `nebis`. */
+function resolveCommand(options = {}) {
   const command = process.env.NEBIS_CMD ?? options.command ?? 'nebis'
   const commandArgs = process.env.NEBIS_CMD_ARGS
     ? process.env.NEBIS_CMD_ARGS.split(' ').filter(Boolean)
     : Array.isArray(options.commandArgs)
       ? options.commandArgs.map(String)
       : []
+  return { command, commandArgs }
+}
 
-  async function listMessages(sessionID) {
-    if (!sessionID || typeof client?.session?.messages !== 'function') return []
-    // opencode 1.19.x takes an options object and wraps the body in `data`.
+/** opencode 2.x: `session.context({ sessionID })` resolves to the message array. */
+async function listContextMessages(ctx, sessionID) {
+  if (!sessionID || typeof ctx?.session?.context !== 'function') return []
+  try {
+    const result = await ctx.session.context({ sessionID })
+    if (Array.isArray(result)) return result
+    if (Array.isArray(result?.data)) return result.data
+  } catch {
+    /* no messages is a no-op, not an error */
+  }
+  return []
+}
+
+/** opencode 1.x: `client.session.messages({ path: { id } })` wraps the array in `data`. */
+async function listV1Messages(client, sessionID) {
+  if (!sessionID || typeof client?.session?.messages !== 'function') return []
+  try {
+    const result = await client.session.messages({ path: { id: sessionID } })
+    if (Array.isArray(result)) return result
+    if (Array.isArray(result?.data)) return result.data
+    return []
+  } catch {
+    // Older builds accepted the bare session id.
     try {
-      const result = await client.session.messages({ path: { id: sessionID } })
+      const result = await client.session.messages(sessionID)
       if (Array.isArray(result)) return result
       if (Array.isArray(result?.data)) return result.data
-      return []
     } catch {
-      // Older builds accepted the bare session id.
-      try {
-        const result = await client.session.messages(sessionID)
-        if (Array.isArray(result)) return result
-        if (Array.isArray(result?.data)) return result.data
-      } catch {
-        /* no messages is a no-op, not an error */
-      }
-      return []
+      /* no messages is a no-op, not an error */
     }
-  }
-
-  return {
-    event: async ({ event }) => {
-      if (event?.type !== 'session.idle') return
-      try {
-        const sessionID = event.properties?.sessionID
-        const messages = await listMessages(sessionID)
-        const record = summarize(messages, sessionID, command)
-        await emit(record, command, commandArgs)
-      } catch {
-        // a broken adapter must never break the user's session
-      }
-    },
+    return []
   }
 }
 
 /**
- * The plugin file must export exactly one function.
+ * Turn boundaries in opencode 2.x.
+ *
+ * `session.idle` is the documented "nothing is running" signal, but a headless
+ * run (`opencode run`) only emits the execution lifecycle. Subscribe to both and
+ * dedupe, so a turn is recorded once whether it ended in a TUI or in a script.
+ */
+const TURN_EVENTS = [
+  'session.execution.started',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.idle',
+]
+const EXECUTION_START = 'session.execution.started'
+
+async function recordIdle({ command, commandArgs, sessionID, messages, cwd }) {
+  const record = summarize(messages, sessionID)
+  await emit(record, command, commandArgs, cwd)
+}
+
+/** Compare two absolute paths without caring about a trailing separator. */
+function sameDirectory(a, b) {
+  if (!a || !b) return true
+  const trim = (value) => String(value).replace(/\/+$/, '')
+  return trim(a) === trim(b)
+}
+
+/**
+ * A plugin instance exists per location, and every instance receives the whole
+ * server event stream, so the event alone cannot say whose turn it is. The
+ * session can: `Session.Info.location` is the directory the session lives in.
+ * Without this each instance recorded the same turn — observed as two identical
+ * records for one `opencode run`.
+ */
+async function readSession(ctx, sessionID) {
+  if (typeof ctx?.session?.get !== 'function') return null
+  try {
+    const result = await ctx.session.get({ sessionID })
+    return result?.data ?? result ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * opencode plugin entry.
+ *
+ * opencode 2.x default-exports a definition with an `id` and a `setup` function.
+ * opencode 1.x (1.18.29 and newer) accepts the same object when it also carries
+ * a `server()` function, and calls that instead. One file therefore installs on
+ * either host; the version-specific event payload and message shapes are both
+ * handled above.
+ */
+const nebisPlugin = {
+  id: 'nebis',
+
+  async setup(ctx) {
+    const { command, commandArgs } = resolveCommand(ctx?.options)
+    const controller = new AbortController()
+    // Sessions whose current turn has already produced a record. `idle` and the
+    // execution end describe the same turn, so whichever arrives second is a
+    // no-op; a new execution start clears the entry. Time-bounded so a
+    // long-running server does not accumulate one entry per session forever.
+    const recordedAt = new Map()
+    const RECORD_WINDOW_MS = 10 * 60_000
+    const prune = (now) => {
+      for (const [id, at] of recordedAt) if (now - at > RECORD_WINDOW_MS) recordedAt.delete(id)
+    }
+
+    void (async () => {
+      try {
+        const events = ctx.event.subscribe({ types: TURN_EVENTS, signal: controller.signal })
+        for await (const event of events) {
+          const sessionID = event?.data?.sessionID ?? event?.properties?.sessionID
+          if (!sessionID) continue
+          const now = Date.now()
+          prune(now)
+          if (event.type === EXECUTION_START) {
+            recordedAt.delete(sessionID)
+            continue
+          }
+          if (!TURN_EVENTS.includes(event.type)) continue
+          if (recordedAt.has(sessionID)) continue
+          recordedAt.set(sessionID, now)
+          try {
+            const session = await readSession(ctx, sessionID)
+            // A subagent session is work inside the parent turn, and a session
+            // from another location belongs to that location's plugin instance.
+            if (session?.parentID) continue
+            if (session && !sameDirectory(session.location?.directory, ctx.location?.directory)) continue
+            await recordIdle({
+              command,
+              commandArgs,
+              sessionID,
+              messages: await listContextMessages(ctx, sessionID),
+              cwd: session?.location?.directory ?? ctx.location?.directory,
+            })
+          } catch {
+            // a broken adapter must never break the user's session
+          }
+        }
+      } catch {
+        // an unsubscribable host, or the aborted stream on unload
+      }
+    })()
+
+    return () => controller.abort()
+  },
+
+  /** opencode 1.x entrypoint: its `event` hook replaces `setup` + subscribe. */
+  async server(input = {}, options = {}) {
+    const { command, commandArgs } = resolveCommand(options)
+    return {
+      event: async ({ event }) => {
+        if (event?.type !== 'session.idle') return
+        try {
+          const sessionID = event.data?.sessionID ?? event.properties?.sessionID
+          await recordIdle({
+            command,
+            commandArgs,
+            sessionID,
+            messages: await listV1Messages(input?.client, sessionID),
+            cwd: input?.directory,
+          })
+        } catch {
+          // a broken adapter must never break the user's session
+        }
+      },
+    }
+  },
+}
+
+/**
+ * The plugin file must export exactly one plugin.
  *
  * opencode 1.19.6 calls every function export of a plugin module as if it were a
  * plugin. Exporting the detectors above alongside the plugin made opencode invoke
  * `correctionCategory(pluginInput)` and then iterate its return value, which
  * failed the whole plugin load with `{} is not iterable` — opencode would not
- * start at all (no model list, no session). Verified against 1.19.6: the
- * documented `PluginModule = { id, server }` shape loads without error but is
- * never invoked, so `session.idle` never fires and nothing is recorded.
+ * start at all (no model list, no session).
  *
  * So: one default export, and the detectors hang off it for the drift test in
  * `packages/cli/test/plugins.mjs` to compare against the kernel and the dsh plugin.
