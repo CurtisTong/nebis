@@ -1,6 +1,6 @@
 {
   "name": "@nebis/cli",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "The nebis kernel: an inert, auditable gate for agent learning. Zero network, zero model calls, plain files.",
   "type": "module",
   "bin": {
