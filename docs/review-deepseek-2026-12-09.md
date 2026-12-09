@@ -70,7 +70,7 @@ README:163 已经把这件事说透：「基线为 `false`、候选为 `true` �
 
 - **盲审不可执行**：`replay/tasks/` 不在 machine-local 列表里（`store.mjs:70-84`），卡片随仓库提交，代理能读。要真盲审，只能把卡放在代理访问不到的仓库或分支里——那是流程约定，不是内核能力。
 - **内核判断卡质量会破坏信任根**：一旦内核说「这张卡有意义」，它就替人类做了它没能力做的判断（README:152 的立场）。
-- **可做的两件小事**：随包发模板卡；`proposal show` 在 `measured:` 行之后加一条**只报告**的形状提示（baseline 与 candidate 命令逐字相同、或两个变体逐次结果都相同）。
+- **可做的两件小事**：随包发模板卡；`proposal show` 在 `measured:` 行之后加一条**只报告**的形状提示（baseline 与 candidate 命令逐字相同）。另一个候选判据“两变体逐次结果完全相同”不另做：数组相同即均值相同，`delta` 必为 0，门禁已经判 `tie`，再加一条提示只是重复。
 
 ### 3.4 统计（建议 4）——一半已在，分享的数学错了
 
@@ -146,12 +146,12 @@ README:163 已经把这件事说透：「基线为 `false`、候选为 `true` �
 
 ### P2 — 任务卡模板库 + 形状提示
 
-- **动作**：随包发 2–3 张卡（`number` / `exit` / `docker`），放 `examples/` 或 skill 的 references；`proposal show` 在 `measured:` 后加一条只报告的形状提示（命令逐字相同 / 两变体逐次结果完全相同）。
+- **动作**：随包发 3 张卡（`number` / `exit` / `docker`），放在 `packages/cli/builtin/replay-tasks/` 并由 `nebis replay --examples` 打印；`proposal show` 在 `measured:` 后加一条只报告的形状提示（命令逐字相同；逐次结果相同的那类必然 `delta=0`，门禁已判 `tie`，不再重复提示）。
 - **验收**：`nebis replay` 能列出一张可直接改的示例卡。
 
 ### P3 — 效应量可选门槛
 
-- **动作**：卡片可选 `min_effect`（绝对或相对 %），默认不设；`passesGate` 给 `effect-too-small(...)`。
+- **动作**：卡片可选 `min_effect`（绝对增益，仅 `number` 卡），默认不设；`passesGate` 给 `below-min-effect(delta=…, min=…)`。
 - **理由**：是产品取舍，不是统计错误；默认不设，以免误伤真实的小改进。
 
 ---

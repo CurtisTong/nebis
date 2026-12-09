@@ -8464,6 +8464,7 @@ check('every --json shape matches the documented contract', () => {
     'proposal accept': () => run(['proposal', 'accept', 'p-20261205-400', '--force', '--json'], { cwd: dir }),
     replay: () => run(['replay', '--json'], { cwd: dir }),
     'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
+    'replay --examples': () => run(['replay', '--examples', '--json'], { cwd: dir }),
     gc: () => run(['gc', '--json'], { cwd: dir }),
     audit: () => run(['audit', '--json'], { cwd: dir }),
     analytics: () => run(['analytics', '--json'], { cwd: dir }),
@@ -14255,6 +14256,110 @@ check('replay --examples prints starter cards and writes nothing', () => {
   const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
   const written = fs.existsSync(tasks) ? fs.readdirSync(tasks) : []
   if (written.length !== 0) throw new Error(`--examples wrote into the store: ${written.join(', ')}`)
+
+  // A starter card is only useful if it is a *card*: id matches its file name,
+  // the target is a usable skill name, and the score type is one the runner
+  // knows. The kernel does not validate them until `replay run`, so a typo in a
+  // bundled card would be found by the person it was meant to help.
+  const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+  for (const entry of json.examples) {
+    const id = path.basename(entry.file, '.json')
+    if (entry.task?.id !== id) throw new Error(`${entry.file}: id is ${JSON.stringify(entry.task?.id)}, not ${id}`)
+    if (!SKILL_NAME.test(String(entry.task?.target ?? ''))) {
+      throw new Error(`${entry.file}: unusable target ${JSON.stringify(entry.task?.target)}`)
+    }
+    if (!['exit', 'number'].includes(entry.task?.score?.type)) {
+      throw new Error(`${entry.file}: unknown score type ${JSON.stringify(entry.task?.score)}`)
+    }
+    if (typeof entry.task?.baseline?.cmd !== 'string' || entry.task.baseline.cmd === '') {
+      throw new Error(`${entry.file}: no baseline command`)
+    }
+  }
+
+  // `--examples` prints cards; it does not take the subcommand of the thing it
+  // documents, and saying so is cheaper than running `replay run --examples`.
+  const misuse = run(['replay', '--examples', 'run'], { cwd: dir, expectExit: 2 })
+  if (!/takes no task id/.test(misuse.stderr)) throw new Error(`misuse message=${misuse.stderr}`)
+
+  // And the exit card actually runs: the templates are executable, not just
+  // parseable JSON. The number card needs a `node` on PATH (it has one), the
+  // container card needs a docker image, so only the portable one is executed.
+  fs.mkdirSync(tasks, { recursive: true })
+  const exitCard = json.examples.find((entry) => entry.task.score.type === 'exit')
+  fs.copyFileSync(
+    path.join(REPO, 'packages', 'cli', 'builtin', 'replay-tasks', exitCard.file),
+    path.join(tasks, exitCard.file),
+  )
+  const ran = JSON.parse(run(['replay', 'run', exitCard.task.id, '--json'], { cwd: dir }).stdout)
+  if (ran.verdict !== 'improved') throw new Error(`the exit template ran as ${ran.verdict}`)
+  if (ran.runs !== exitCard.task.runs) throw new Error(`runs=${ran.runs}`)
+})
+
+check('min_effect is refused where it cannot mean anything', () => {
+  const dir = path.join(sandbox, 'mineffectinvalid')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
+
+  // A zero threshold is not a threshold: it would silently admit everything,
+  // which is the same as not asking.
+  writeTask(dir, {
+    id: 'rt-zero',
+    target: 'zeromin',
+    min_effect: 0,
+    runs: 3,
+    score: { type: 'number' },
+    baseline: { cmd: 'echo 1' },
+    candidate: { cmd: 'echo 2' },
+  })
+  const zero = run(['replay', 'run', 'rt-zero'], { cwd: dir, expectExit: 2 })
+  if (!/min_effect must be a positive number/.test(zero.stderr)) throw new Error(`zero: ${zero.stderr}`)
+
+  // A pass/fail card has no effect size to compare against, so accepting the
+  // field would promise a check that never runs.
+  writeTask(dir, {
+    id: 'rt-exitmin',
+    target: 'exitmin',
+    min_effect: 5,
+    runs: 3,
+    score: { type: 'exit' },
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true' },
+  })
+  const exitiv = run(['replay', 'run', 'rt-exitmin'], { cwd: dir, expectExit: 2 })
+  if (!/only applies to a number card/.test(exitiv.stderr)) throw new Error(`exit card: ${exitiv.stderr}`)
+  if (!fs.existsSync(tasks)) throw new Error('the task directory vanished')
+})
+
+check('a rejection outside the window does not count as a repeat', () => {
+  const dir = path.join(sandbox, 'repeatwindow')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const fileIt = (id) => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id, scope: 'skill', action: 'add', target: 'windowed', confidence: 'high', claim: 'c',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: { after: '---\nname: windowed\ndescription: x\n---\nb\n' },
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+  const rejectedDir = path.join(dir, '.nebis', 'proposals', 'rejected')
+  for (const id of ['p-20261201-930', 'p-20261201-931', 'p-20261201-932']) {
+    fileIt(id)
+    run(['proposal', 'reject', id, '--reason', 'no'], { cwd: dir })
+    // Age the file past the audit window that `propose` counts inside.
+    const stored = JSON.parse(fs.readFileSync(path.join(rejectedDir, `${id}.json`), 'utf8'))
+    stored.rejectedAt = new Date(Date.now() - 90 * 86400000).toISOString()
+    fs.writeFileSync(path.join(rejectedDir, `${id}.json`), JSON.stringify(stored))
+  }
+  const fresh = fileIt('p-20261201-933')
+  if ((fresh.escalate ?? []).some((reason) => reason.startsWith('repeat-rejected'))) {
+    throw new Error(`a rejection from 90 days ago was counted: ${JSON.stringify(fresh.escalate)}`)
+  }
 })
 
 check('a card that asks for a smallest effect is held to it', () => {

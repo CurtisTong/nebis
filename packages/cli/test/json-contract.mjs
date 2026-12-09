@@ -81,7 +81,10 @@ export const JSON_CONTRACT = {
     required: ['id', 'applied', 'risk'],
     allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],
   },
-  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable', 'examples'] },
+  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable'] },
+  // The starter cards are a different payload from the listing: `--examples`
+  // prints the bundled cards and never touches the store.
+  'replay --examples': { required: ['examples'], allowed: ['examples'] },
   'replay run': {
     required: [
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'candidateHash',

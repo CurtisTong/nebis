@@ -281,9 +281,9 @@ once raises the chance that at least one is noise.
 
 **数据**：`proposals/rejected/`（永不清理）+ `rejectedAt`。
 
-**规则**：`propose` 时统计同 scope、同 target、近 7 天内被拒次数；≥3 → 升级 `repeat-rejected(n)`。
+**规则**：`propose` 时统计同 scope、同 target 在审计窗口（`AUTO_MERGE_ROLLBACK_DAYS`，默认 7 天）内被拒的次数；≥3 → 升级 `repeat-rejected(n)`。
 
-**边界**：跨 target 不合并（不同技能是不同的事）；被回滚的不算（回滚是「曾经通过、后来失效」，与反复被拒不同）；旧提案没有 `rejectedAt` 时按文件 mtime 兜底但只在 JSON 里标记 `age: unknown`。
+**边界**：跨 target 不合并（不同技能是不同的事）；被回滚的不算（回滚是「曾经通过、后来失效」，与反复被拒不同）。“近”与 `audit` 用同一个窗口，否则同一个词在两处含义不同；`rejectedAt` 优先、没有则用提案的 `ts`，两者都解析不出来就**不计入**——一份没有日期的旧副本无法证明它还在窗口内，猜一下要么掩盖一次重复、要么凭空造出一次。
 
 **验收**：连续三次被拒后第四次提案显示 `repeat-rejected(3)`；第四次仍可提（高风险管理，不是拒绝）。
 
@@ -296,7 +296,7 @@ once raises the chance that at least one is noise.
 **形状提示**：`proposal show` 的 `measured:` 行之后，若 `baseline.cmd === candidate.cmd`，加一行：
 
 ```
-note: baseline and candidate are the same command — this run measures nothing about the change.
+note: baseline and candidate are the same command — this run measures nothing about the change
 ```
 
 只报告这一种**可判定**的情况。不猜「命令有没有读 artifact」——那既非必要也非充分（`measuredCommands` 的注释已经把这个理由写清楚了）。
@@ -340,10 +340,25 @@ PR2 是唯一需要 review 判定的：它改变了「哪种提案算低风险�
 
 落地状态（`0.1.7` 之后）：
 
-- P0：`runBlocker` 抽取、`replayRunHistory`、`run-selected` / `run-history-unreadable`、`replay run` 的 attempt 行、8 条冒烟测试 —— 已实现。
-- P1：双语首屏层级说明、`## 采用路径` / `## Adoption paths` —— 已实现。
-- P2：批内多重比较提示（`proposal list` 的 `notes`）、`repeat-rejected(n)`、`replay --examples` 三张模板卡、同命令形状提示 —— 已实现。
-- P3：`min_effect`（卡片顶层字段，仅 `number` 卡）—— 已实现。
+- P0：`runBlocker` 抽取、`replayRunHistory`、`run-selected` / `run-history-unreadable`、`replay run` 的 attempt 行 —— 已实现。
+- P1：双语首屏层级说明、`## 采用路径` / `## Adoption paths`（含“档位由人设定，代理不能自切”）—— 已实现。
+- P2：`proposal list` 的 `notes` 批内提示、`repeat-rejected(n)`（审计窗口计数）、`replay --examples` 三张模板卡、`proposal show` 的同命令形状提示 —— 已实现。
+- P3：`min_effect`（卡片顶层字段，仅 `number` 卡；跑进 `replayRun.minEffect`，闸门给 `below-min-effect`）—— 已实现。
+
+## 10. 收尾验证（本轮补齐的护栏）
+
+P1/P2/P3 落地后，用一轮“验收对齐”把规格与实现之间的缝补上：
+
+| 项 | 补了什么 |
+|---|---|
+| JSON 契约 | `replay --examples` 原先只是复用 `replay` 的 `allowed`，形状没有任何断言；现在它是独立契约条目（`required: ['examples']`）+ 独立探针。 |
+| 模板卡 | 除“存在且没写盘”外，断言每张卡的 `id` 与文件名一致、`target` 是可用技能名、`score.type` 合法、`baseline.cmd` 非空；并把 `exit` 卡复制进存储库**真跑一次**，得到 `improved` —— 模板是可执行的卡，不是能解析的 JSON。 |
+| `--examples` 误用 | `replay --examples run` 以 `2` 退出（`--examples prints the starter cards and takes no task id`）。 |
+| `min_effect` 校验 | `0` / 负数 / 非数字 → `2` 退出；写在 `exit` 卡上 → `2` 退出（“有增益门槛”的承诺不会落空）。 |
+| `repeat-rejected` 窗口 | 三次拒绝全部改到 90 天前，第四次提案**不再**带该标签；窗口内三次仍然带。 |
+| 文档一致性 | 复核报告里的 `effect-too-small` 更正为实际标签 `below-min-effect`；README 双语各补 3 条（重复拒绝、批内提示、同命令提示），结构计数与翻译校验保持一致。 |
+
+新增冒烟检查共 11 条（`a repeated replay run…`、`a run that never ran…`、`a new candidate body…`、`unreadable run history…`、`proposal list warns…`、`a target that keeps coming back…`、`replay --examples prints…`、`min_effect is refused…`、`a rejection outside the window…`、`a card that asks for a smallest effect…`、`proposal show says a card measures…`）。
 
 ---
 

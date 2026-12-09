@@ -533,6 +533,8 @@ versions <skill> --restore <hash>  恢复某个已存储的版本
 - `proposal list` 和 `doctor` 都不会假装其他作用域是空的：当前作用域之外的待处理积压在两者中都会被计入，因为从项目内部看，一个卡在 `user` 里的循环和一个闲置的循环看起来一模一样。
 - `status` 会把适配器实际报告过的 token 用量（`tokens.in` / `tokens.out`）累加起来，并说明这个总数是有界的：`tokens: 3000 in / 1500 out since 2026-12-02 — totals cover the retained queue window only; pruned records are not included`。`gc` 按 `QUEUE_RETENTION_DAYS` 清理队列，所以一次清理后总和会从 6000 掉到 3000，而没有任何说明 —— 当成累计总量来读，那就是在说谎。JSON 里带有 `from`、`windowDays` 和同样的 `note`，而且这行文字在文本视图中确实存在（该字段过去只出现在 JSON 里）。opencode 会按消息报告用量，Codex 的转录文本带有累计总量，Claude 的 `cost-state` 带有按模型的总量；其余适配器一律记录为零，而零的意思是“未报告”，不是“免费”。
 - `status` 会分别统计活跃主张（`memory`）和历史（`memoryRows`）；已回滚的行不再看起来像一条你还拥有的主张。
+- `proposal list` 会说明你正在把多个要走闸门的提案放在一起读：每一个都是对着自己那一次运行单独判的，所以三个并不是三个独立的发现。它只给一句话而不去修正阈值，因为样本量各不相同，硬造一个族错误率只会是假精确；闸门本身没有变，`--json` 里同样的提醒在 `notes`。
+- `proposal show` 会点名一种它确实能从测量里分辨出来的卡片形状：`baseline.cmd` 与 `candidate.cmd` 是同一个字符串的卡片，关于这次改动什么都没测。它只说到这里 —— 命令有没有*读过*那个产物是卡片判断不了的（`measuredCommands`），所以不会给出更强的断言。
 
 ## 已知局限
 
@@ -547,6 +549,7 @@ versions <skill> --restore <hash>  恢复某个已存储的版本
 - 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
 - 每个提案桶都会记录它何时被决定：`appliedAt`（已合并）、`rejectedAt`、`rolledBackAt` —— 由 `moveProposal` 自己盖上，因为有七处调用会把提案移到 `rejected`，而一个每个调用方都必须记得的字段，就是第八个调用方会忘掉的字段。`proposal show` 会打印适用的那个，所以“这是什么时候定的”不再需要查账本。
 - `proposal accept` 会说明它刚写入的技能在当前仓库里被遮蔽了（`shadowWarning` / 一行 `WARNING:`）。遮蔽的副本可能在提案等待期间出现，所以提案阶段的 `shadows-<scope>-skill` 升级覆盖不到；没有这一点，一个用户作用域技能可能被接受进一个本仓库永远不会读取的位置。
+- 同一个目标反复被拒是循环，不是洞见。`propose` 会统计同一目标在审计窗口（`AUTO_MERGE_ROLLBACK_DAYS`）内被拒的次数，达到三次即升级（`repeat-rejected(n)`），于是数字在任何人重读正文之前就已经进了 `proposal list`。时间解析不出来的拒绝记录不计入：一份没有日期的旧副本既无法证明它很近，猜一下要么掩盖了一次重复、要么凭空造出一次。
 
 ### 回放
 
