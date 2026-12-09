@@ -14314,6 +14314,26 @@ check('min_effect is refused where it cannot mean anything', () => {
   })
   const zero = run(['replay', 'run', 'rt-zero'], { cwd: dir, expectExit: 2 })
   if (!/min_effect must be a positive number/.test(zero.stderr)) throw new Error(`zero: ${zero.stderr}`)
+  // The same rule for the other two ways to write a threshold that is not one:
+  // a negative gain and a string the gate would have to coerce.
+  for (const [label, value] of [['negative', -1], ['string', '"5"']]) {
+    writeTask(dir, {
+      id: `rt-${label}`,
+      target: 'zeromin',
+      runs: 3,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'echo 2' },
+    })
+    const file = path.join(tasks, `rt-${label}.json`)
+    const card = JSON.parse(fs.readFileSync(file, 'utf8'))
+    card.min_effect = value === '"5"' ? '5' : value
+    fs.writeFileSync(file, JSON.stringify(card))
+    const refused = run(['replay', 'run', `rt-${label}`], { cwd: dir, expectExit: 2 })
+    if (!/min_effect must be a positive number/.test(refused.stderr)) {
+      throw new Error(`${label}: ${refused.stderr}`)
+    }
+  }
 
   // A pass/fail card has no effect size to compare against, so accepting the
   // field would promise a check that never runs.

@@ -316,7 +316,7 @@ note: baseline and candidate are the same command — this run measures nothing 
 | PR | 内容 | 依赖 | 验收 |
 |---|---|---|---|
 | 1 | `runBlocker` 抽取（纯重构，无行为变化） | 无 | `npm test` 全绿 |
-| 2 | P0：`replayRunHistory` + `classify` 标签 + `replay run` 提示 + 8 条测试 + 双语文档 | PR1 | §1.12 的手工序列 + `npm test` |
+| 2 | P0：`replayRunHistory` + `classify` 标签 + `replay run` 提示 + 冒烟测试 + 双语文档 | PR1 | §1.12 的手工序列 + `npm test` |
 | 3 | P1 两处文档（定位首屏、采用路径） | 无 | 阅读验收，无测试 |
 | 4 | P2 多重比较提示 + 重复提案计数 | 无 | 各自 1–2 条测试 |
 | 5 | P2 模板卡与 `replay --examples` + 形状提示 | 无 | `replay --examples` 可解析；提示只在同命令时出现 |
@@ -354,7 +354,7 @@ P1/P2/P3 落地后，用一轮“验收对齐”把规格与实现之间的缝�
 | JSON 契约 | `replay --examples` 原先只是复用 `replay` 的 `allowed`，形状没有任何断言；现在它是独立契约条目（`required: ['examples']`）+ 独立探针。 |
 | 模板卡 | 除“存在且没写盘”外，断言每张卡的 `id` 与文件名一致、`target` 是可用技能名、`score.type` 合法、`baseline.cmd` 非空；并把 `exit` 卡复制进存储库**真跑一次**，得到 `improved` —— 模板是可执行的卡，不是能解析的 JSON。 |
 | `--examples` 误用 | `replay --examples run` 以 `2` 退出（`--examples prints the starter cards and takes no task id`）。 |
-| `min_effect` 校验 | `0` / 负数 / 非数字 → `2` 退出；写在 `exit` 卡上 → `2` 退出（“有增益门槛”的承诺不会落空）。 |
+| `min_effect` 校验 | `0` / 负数 / 字符串 → `2` 退出；写在 `exit` 卡上 → `2` 退出（“有增益门槛”的承诺不会落空）。 |
 | `repeat-rejected` 窗口 | 三次拒绝全部改到 90 天前，第四次提案**不再**带该标签；窗口内三次仍然带。 |
 | 文档一致性 | 复核报告里的 `effect-too-small` 更正为实际标签 `below-min-effect`；README 双语各补 3 条（重复拒绝、批内提示、同命令提示），结构计数与翻译校验保持一致。 |
 
