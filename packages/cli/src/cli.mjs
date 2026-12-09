@@ -1850,7 +1850,7 @@ function cmdReplay(flags, args, cwd) {
   // card in the store: the task card is the trust root, so a human has to copy it
   // and edit the commands rather than inherit a measurement nobody defined.
   if (flags.examples) {
-    if ((args[0] ?? 'list') !== 'list') die('--examples prints the starter cards and takes no task id', 2)
+    if (args.length > 0) die('--examples prints the starter cards and takes no command or task id', 2)
     const dir = path.join(KERNEL_ROOT, 'builtin', 'replay-tasks')
     let names = []
     try {
@@ -2014,11 +2014,13 @@ function cmdReplay(flags, args, cwd) {
 
     // Which attempt of this measurement this was. Printed here, before the
     // proposal exists, so the agent learns the rule while it can still change
-    // what it does — the same number is what `classify` escalates later.
-    const history = replayRunHistory(scope, record.id, { cwd })
+    // what it does — the same number is what `classify` escalates later. The
+    // scan is skipped for `--json`: the line is a text-view affordance, and a
+    // script that reads the payload should not pay for the whole run directory.
+    const history = flags.json ? null : replayRunHistory(scope, record.id, { cwd })
     const text = [
       `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
-      ...(history.total > 1
+      ...(history && history.total > 1
         ? [
             `selection: attempt ${history.attempt} of ${history.total} for this card and body — a repeated run is escalated (run-selected)`,
           ]

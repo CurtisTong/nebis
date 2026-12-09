@@ -573,10 +573,24 @@ export function cmdPropose(flags, args, cwd) {
   // insight. Counting it here puts the number in `proposal list` before anyone
   // re-reads the body; the window is the audit window, because "recently" has to
   // mean the same thing in both places.
+  //
+  // What counts as "the same thing" depends on the scope. `target` is the skill
+  // name for a skill proposal, so it identifies the subject. For memory it is
+  // the literal string `memory.jsonl` on every proposal, so counting by target
+  // would let three unrelated claims escalate a fourth, brand-new one — and a
+  // memory `add` is the one change that is meant to stay additive and low risk.
+  // There the claim text is the subject.
   const rejectWindowDays = Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
   const since = Date.now() - rejectWindowDays * 86400000
+  const claimWords = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+  const wantedClaim = claimWords(proposal.claim)
   const repeated = listProposals(scope, 'rejected', { cwd }).filter((entry) => {
-    if (!entry || entry.target !== proposal.target || entry.scope !== proposal.scope) return false
+    if (!entry || entry.scope !== proposal.scope) return false
+    if (proposal.scope === 'skill') {
+      if (entry.target !== proposal.target) return false
+    } else if (claimWords(entry.claim) !== wantedClaim) {
+      return false
+    }
     const at = Date.parse(entry.rejectedAt ?? entry.ts ?? '')
     return Number.isFinite(at) && at >= since
   })

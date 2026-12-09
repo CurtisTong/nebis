@@ -59,8 +59,10 @@ escalation from a serious one without opening the file.
 - `run-history-unreadable(n)`: n run files could not be read, so the kernel
   cannot show that this was the first attempt. The same rule as an unreadable
   ledger or usage log: unreadable evidence proves nothing, so a human looks.
-- `repeat-rejected(n)`: the same target has been rejected n times inside
-  `AUTO_MERGE_ROLLBACK_DAYS`. Either the proposal is the same claim coming back,
+- `repeat-rejected(n)`: the same subject has been rejected n times inside
+  `AUTO_MERGE_ROLLBACK_DAYS` — the skill name for a skill change, the claim text
+  for a memory one (every memory proposal targets `memory.jsonl`, so the target
+  identifies nothing there). Either the proposal is the same claim coming back,
   or the evidence for it never changed; read the rejected copies first.
 - `replay-not-isolated`: `REPLAY_REQUIRE_ISOLATION` is on and the run executed on
   the host. Configuring the policy in the store is what makes it binding; a

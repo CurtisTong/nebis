@@ -14278,8 +14278,10 @@ check('replay --examples prints starter cards and writes nothing', () => {
 
   // `--examples` prints cards; it does not take the subcommand of the thing it
   // documents, and saying so is cheaper than running `replay run --examples`.
-  const misuse = run(['replay', '--examples', 'run'], { cwd: dir, expectExit: 2 })
-  if (!/takes no task id/.test(misuse.stderr)) throw new Error(`misuse message=${misuse.stderr}`)
+  for (const args of [['replay', '--examples', 'run'], ['replay', '--examples', 'list']]) {
+    const misuse = run(args, { cwd: dir, expectExit: 2 })
+    if (!/takes no command or task id/.test(misuse.stderr)) throw new Error(`${args.join(' ')}: ${misuse.stderr}`)
+  }
 
   // And the exit card actually runs: the templates are executable, not just
   // parseable JSON. The number card needs a `node` on PATH (it has one), the
@@ -14349,6 +14351,54 @@ check('min_effect is refused where it cannot mean anything', () => {
   const exitiv = run(['replay', 'run', 'rt-exitmin'], { cwd: dir, expectExit: 2 })
   if (!/only applies to a number card/.test(exitiv.stderr)) throw new Error(`exit card: ${exitiv.stderr}`)
   if (!fs.existsSync(tasks)) throw new Error('the task directory vanished')
+})
+
+check('memory proposals are counted by claim, not by the shared target', () => {
+  const dir = path.join(sandbox, 'repeatmemory')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const fileIt = (id, claim) => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high', claim,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+
+  // Every memory proposal targets `memory.jsonl`, so a target-based count would
+  // treat unrelated claims as one loop and escalate a brand-new claim to high
+  // risk — the one change that is supposed to stay additive and low risk.
+  for (const [id, claim] of [
+    ['p-20261201-934', 'unrelated claim one'],
+    ['p-20261201-935', 'unrelated claim two'],
+    ['p-20261201-936', 'unrelated claim three'],
+  ]) {
+    fileIt(id, claim)
+    run(['proposal', 'reject', id, '--reason', 'no'], { cwd: dir })
+  }
+  const fresh = fileIt('p-20261201-937', 'a genuinely new claim')
+  if ((fresh.escalate ?? []).some((reason) => reason.startsWith('repeat-rejected'))) {
+    throw new Error(`another claim's rejections were counted: ${JSON.stringify(fresh.escalate)}`)
+  }
+  if (fresh.risk !== 'low') throw new Error(`an unrelated memory add became ${fresh.risk}`)
+
+  // The same claim coming back is still named: that is the loop this rule is for.
+  for (const [id, claim] of [
+    ['p-20261201-938', 'the same claim again'],
+    ['p-20261201-939', 'the same claim again'],
+    ['p-20261201-940', 'the same claim again'],
+  ]) {
+    fileIt(id, claim)
+    run(['proposal', 'reject', id, '--reason', 'no'], { cwd: dir })
+  }
+  const again = fileIt('p-20261201-941', 'the same claim again')
+  if (!(again.escalate ?? []).includes('repeat-rejected(3)')) {
+    throw new Error(`a repeated claim was not counted: ${JSON.stringify(again.escalate)}`)
+  }
 })
 
 check('a rejection outside the window does not count as a repeat', () => {

@@ -281,7 +281,7 @@ once raises the chance that at least one is noise.
 
 **数据**：`proposals/rejected/`（永不清理）+ `rejectedAt`。
 
-**规则**：`propose` 时统计同 scope、同 target 在审计窗口（`AUTO_MERGE_ROLLBACK_DAYS`，默认 7 天）内被拒的次数；≥3 → 升级 `repeat-rejected(n)`。
+**规则**：`propose` 时统计同 scope、同**主体**在审计窗口（`AUTO_MERGE_ROLLBACK_DAYS`，默认 7 天）内被拒的次数；≥3 → 升级 `repeat-rejected(n)`。主体在技能提案里是 target（技能名），在记忆提案里是主张文本——记忆提案的 `target` 恒为 `memory.jsonl`，按 target 计数会把三条无关主张算成一次重复。
 
 **边界**：跨 target 不合并（不同技能是不同的事）；被回滚的不算（回滚是「曾经通过、后来失效」，与反复被拒不同）。“近”与 `audit` 用同一个窗口，否则同一个词在两处含义不同；`rejectedAt` 优先、没有则用提案的 `ts`，两者都解析不出来就**不计入**——一份没有日期的旧副本无法证明它还在窗口内，猜一下要么掩盖一次重复、要么凭空造出一次。
 

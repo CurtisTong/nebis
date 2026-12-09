@@ -66,8 +66,10 @@ export const JSON_CONTRACT = {
       'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected',
     ],
   },
+  // `notes` is always present (an empty array when there is nothing to say), so
+  // it is part of the shape a script can rely on rather than an occasional key.
   'proposal list': {
-    required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+    required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable', 'notes'],
     allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable', 'notes'],
   },
   // `measured` is the commands the cited replay run executed. The gate proves a
