@@ -38,14 +38,16 @@ function isInside(parent, child) {
 }
 
 /**
- * The project root for a directory.
+ * The project root for a directory, or `null` when there is not one.
  *
- * A repo is not "the directory you happen to be in". Hooks run with whatever
- * cwd the tool chose, and people run commands from subdirectories. Discovery
- * walks up to the nearest `.nebis` store or `.git` root, but never above the
- * user's home: `~/.nebis` is the user scope, not a project store.
+ * "Not one" is the case that matters for anything *labelling* a record: a
+ * command run from `/tmp` has no owning repository, and falling back to the
+ * current directory made a machine-wide memory claim render as `[tmp]` — a tag
+ * that says nothing, attached to a claim that applies everywhere. Callers that
+ * need a path to put a store in use `discoverProjectRoot`; callers that need to
+ * name an origin use this and drop the null.
  */
-export function discoverProjectRoot(cwd = process.cwd(), { home = os.homedir() } = {}) {
+export function findProjectRoot(cwd = process.cwd(), { home = os.homedir() } = {}) {
   const start = realPath(cwd)
   const homeDir = realPath(home)
   const underHome = isInside(homeDir, start)
@@ -71,7 +73,23 @@ export function discoverProjectRoot(cwd = process.cwd(), { home = os.homedir() }
     if (parent === dir) break
     dir = parent
   }
-  return start
+  return null
+}
+
+/**
+ * The project root for a directory.
+ *
+ * A repo is not "the directory you happen to be in". Hooks run with whatever
+ * cwd the tool chose, and people run commands from subdirectories. Discovery
+ * walks up to the nearest `.nebis` store or `.git` root, but never above the
+ * user's home: `~/.nebis` is the user scope, not a project store.
+ *
+ * Falls back to `cwd` because a caller needs *somewhere* to put `.nebis`. Use
+ * `findProjectRoot` when the question is "which project is this", not "where
+ * does the store go".
+ */
+export function discoverProjectRoot(cwd = process.cwd(), { home = os.homedir() } = {}) {
+  return findProjectRoot(cwd, { home }) ?? realPath(cwd)
 }
 
 export function projectRoot(cwd = process.cwd(), home = os.homedir()) {

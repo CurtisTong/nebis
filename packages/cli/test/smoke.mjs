@@ -5342,6 +5342,89 @@ check('a user-scope memory skill says which project each claim came from', () =>
   }
 })
 
+check('a claim accepted outside any project is not tagged with a directory', () => {
+  // `discoverProjectRoot` falls back to the current directory because a store
+  // has to go somewhere. Using that fallback as an *origin label* attached
+  // `[tmp]` to a machine-wide claim: the tag says nothing, and it says it about
+  // a claim that applies everywhere. The label is now `null` when there is no
+  // `.nebis` or `.git` to name.
+  const home = path.join(sandbox, 'originless-home')
+  const scratch = path.join(sandbox, 'originless-scratch')
+  const repo = path.join(sandbox, 'originless-repo')
+  for (const dir of [home, scratch, repo]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--scope', 'user', '--json'], { cwd: home, env })
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true })
+
+  const accept = (id, claim, where, session) => {
+    run(['record', '--json', '--tool', 'deepseek-harness', '--source', 'plugin'], {
+      cwd: where,
+      env,
+      input: JSON.stringify({ tool: 'deepseek-harness', session, outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+    })
+    const file = path.join(sandbox, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        claim,
+        evidence: [{ session, step: 0, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: where, env })
+    run(['proposal', 'accept', id], { cwd: where, env })
+  }
+
+  // No `.nebis`, no `.git` above the scratch directory.
+  accept('p-20261209-801', 'Web tools fail on this machine.', scratch, 'originless-a')
+  // A real repository, so the claim has somewhere to say it came from.
+  accept('p-20261209-802', 'This repository pins Maven.', repo, 'originless-b')
+
+  const rows = fs
+    .readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.status === 'merged')
+  const originless = rows.find((row) => row.claim === 'Web tools fail on this machine.')
+  const located = rows.find((row) => row.claim === 'This repository pins Maven.')
+  if (!originless || !located) throw new Error(`merged rows=${JSON.stringify(rows.map((r) => r.claim))}`)
+  if (originless.project !== null) {
+    throw new Error(`a claim from outside any project recorded project=${JSON.stringify(originless.project)}`)
+  }
+  // Compare real paths: on macOS `os.tmpdir()` is `/var/...` while the kernel
+  // resolves `/private/var/...`, and the label is a resolved path on purpose.
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p)
+    } catch {
+      return p
+    }
+  }
+  if (located.project !== real(repo)) {
+    throw new Error(`a claim from a repository recorded project=${JSON.stringify(located.project)} instead of ${real(repo)}`)
+  }
+
+  run(['export', '--write', '--scope', 'user', '--tool', 'agents', '--json'], { cwd: repo, env })
+  const skill = fs.readFileSync(path.join(home, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+  const line = (claim) => skill.split('\n').find((row) => row.includes(claim)) ?? ''
+  // The repository claim is tagged; the machine-wide one carries no bracket at
+  // all, because there is no project to name.
+  if (!line('This repository pins Maven.').includes(`[${path.basename(repo)}]`)) {
+    throw new Error(`a repository claim lost its origin tag: ${line('This repository pins Maven.')}`)
+  }
+  if (/\[[^\]]*originless-scratch[^\]]*\]/.test(line('Web tools fail on this machine.'))) {
+    throw new Error(`a claim from outside any project was tagged: ${line('Web tools fail on this machine.')}`)
+  }
+  if (!/^- \[[a-z]+\] \(\d{4}-\d{2}-\d{2}\) Web tools fail on this machine\.$/.test(line('Web tools fail on this machine.'))) {
+    throw new Error(`a claim from outside any project is not rendered as a bare entry: ${line('Web tools fail on this machine.')}`)
+  }
+})
+
 check("a user-scope skill's description does not claim to be this repository", () => {
   const home = path.join(sandbox, 'descscopehome')
   const repo = path.join(sandbox, 'descscoperepo')

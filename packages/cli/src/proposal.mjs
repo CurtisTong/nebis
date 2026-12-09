@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { replayTaskHash, validateReplayTask } from './replay.mjs'
 import { RiskError, classify, passesGate, touchesProtected } from './risk.mjs'
-import { discoverProjectRoot } from './scope.mjs'
+import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
 import { acquireStoreLock, amendMemory, appendMemory, listProposals, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
@@ -296,7 +296,10 @@ export function cmdProposal(flags, args, cwd) {
             status: 'merged',
             proposal: id,
             kind: proposal.kind ?? 'fact',
-            project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+            // `null` when nothing here is a project: a claim accepted from a
+            // scratch directory applies to the machine, not to a repository, and
+            // naming the directory made it render as `[tmp]`.
+            project: proposal.project ?? findProjectRoot(cwd, { home: os.homedir() }),
             // Optional lifecycle: absent means "always applied, no known end".
             ...(proposal.tags === undefined ? {} : { tags: proposal.tags }),
             ...(proposal.validFrom === undefined ? {} : { validFrom: proposal.validFrom }),

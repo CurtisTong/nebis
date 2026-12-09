@@ -12,7 +12,7 @@ import { INDEX_SKILL, MEMORY_SKILL, applyExport, generateIndexSkill, tierOf, for
 import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
 import { activeMemory, confidenceWordOf, dayOf, lifecycleOf } from './lifecycle.mjs'
 import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
-import { defaultWriteScope, discoverProjectRoot, shouldPromote } from './scope.mjs'
+import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
 import { acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun } from './store.mjs'
@@ -219,10 +219,16 @@ function newBatchId() {
  * provenance and is kept.
  */
 function projectLabel(scope, record, cwd) {
-  if (scope !== 'project') {
-    return record.project ?? path.basename(discoverProjectRoot(record.cwd, { home: os.homedir() }))
+  // A label names the repository a record came from. A command run outside any
+  // repository — `/tmp`, a scratch directory — has none, and inventing one from
+  // the directory name attached `[tmp]` to a machine-wide claim. `null` is the
+  // honest answer and every reader already treats it as "no origin".
+  const rootOf = (where) => {
+    const root = findProjectRoot(where, { home: os.homedir() })
+    return root ? path.basename(root) : null
   }
-  return path.basename(discoverProjectRoot(cwd, { home: os.homedir() }))
+  if (scope !== 'project') return record.project ?? rootOf(record.cwd)
+  return rootOf(cwd)
 }
 
 function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
@@ -1682,7 +1688,7 @@ function autoMergeMemoryAdds(scope, batch, config, cwd) {
         status: 'merged',
         proposal: proposal.id,
         kind: proposal.kind ?? 'fact',
-        project: proposal.project ?? discoverProjectRoot(cwd, { home: os.homedir() }),
+        project: proposal.project ?? findProjectRoot(cwd, { home: os.homedir() }),
       },
       { cwd },
     )
