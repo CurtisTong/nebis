@@ -148,7 +148,12 @@ jobs:
             log="$(mktemp)"
             if ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ) > "$log" 2>&1; then
               cat "$log"
-            elif grep -qiE 'cannot publish over the previously published|E422' "$log"; then
+            # Only the two shapes npm uses for "this exact version is already
+            # there". `E422` used to be in this pattern and that is how
+            # `@nebis/skill@0.1.6` was lost: 422 covers other rejections too, so
+            # the one package that actually failed was reported as "already
+            # published" and the job went green with six of seven.
+            elif grep -qiE 'cannot publish over the previously published|EPUBLISHCONFLICT|previously published versions' "$log"; then
               cat "$log"
               echo "$name@$version is already published; skipping"
               skipped="$skipped $name@$version"
@@ -162,6 +167,38 @@ jobs:
             rm -f "$log"
             echo "::endgroup::"
           done
+          # A green job is not evidence that anything was published. Ask the
+          # registry, one version at a time, and fail if any is missing. This is
+          # the check whose absence let a release report success while skipping a
+          # package; the loop above cannot be trusted to know what it did.
+          missing=""
+          for pkg in cli nebis skill dsh opencode registry ledger; do
+            name=$(node -p "require('./packages/$pkg/package.json').name")
+            version=$(node -p "require('./packages/$pkg/package.json').version")
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: not asking the registry about $name@$version"
+              continue
+            fi
+            encoded=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$name")
+            code=000
+            for attempt in 1 2 3 4 5; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+                "https://registry.npmjs.org/$encoded/$version" || echo 000)
+              [ "$code" = "200" ] && break
+              sleep 6
+            done
+            if [ "$code" = "200" ]; then
+              echo "$name@$version is on the registry"
+            else
+              echo "::error title=$name@$version missing from the registry::GET returned $code after publishing"
+              missing="$missing $name@$version($code)"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::published, but missing from the registry:$missing"
+            exit 1
+          fi
+
           if [ -n "$skipped" ]; then
             echo "already published:$skipped"
           fi
