@@ -40,7 +40,7 @@ const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|
 const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
 const BARE_NEGATION = /^(no|nope|nah)\b/i
 
-export function correctionCategory(text) {
+function correctionCategory(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
@@ -51,7 +51,7 @@ export function correctionCategory(text) {
   return 'negation'
 }
 
-export function looksLikeCorrection(text) {
+function looksLikeCorrection(text) {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
   if (trimmed.length === 0 || trimmed.length > 2000) return false
@@ -71,7 +71,7 @@ export function looksLikeCorrection(text) {
  * the code in `state.metadata.exit`; only a thrown/denied tool is `"error"`.
  * Counting only `"error"` meant a failing bash call never produced S1.
  */
-export function isToolFailure(state) {
+function isToolFailure(state) {
   if (!state || typeof state !== 'object') return false
   if (state.status === 'error') return true
   const exit = state.metadata?.exit
@@ -95,7 +95,7 @@ function toolErrorRef(part) {
   return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
 }
 
-export function summarize(messages, sessionId, command) {
+function summarize(messages, sessionId, command) {
   let toolErrors = 0
   let corrections = 0
   let tokensIn = 0
@@ -214,7 +214,7 @@ function emit(record, command, commandArgs = []) {
  * version: this follows the documented "plugin is a function taking the
  * plugin context" convention.
  */
-export default async function nebisPlugin({ project, client }, options = {}) {
+async function nebisPlugin({ project, client }, options = {}) {
   const command = process.env.NEBIS_CMD ?? options.command ?? 'nebis'
   const commandArgs = process.env.NEBIS_CMD_ARGS
     ? process.env.NEBIS_CMD_ARGS.split(' ').filter(Boolean)
@@ -257,3 +257,21 @@ export default async function nebisPlugin({ project, client }, options = {}) {
     },
   }
 }
+
+/**
+ * The plugin file must export exactly one function.
+ *
+ * opencode 1.19.6 calls every function export of a plugin module as if it were a
+ * plugin. Exporting the detectors above alongside the plugin made opencode invoke
+ * `correctionCategory(pluginInput)` and then iterate its return value, which
+ * failed the whole plugin load with `{} is not iterable` — opencode would not
+ * start at all (no model list, no session). Verified against 1.19.6: the
+ * documented `PluginModule = { id, server }` shape loads without error but is
+ * never invoked, so `session.idle` never fires and nothing is recorded.
+ *
+ * So: one default export, and the detectors hang off it for the drift test in
+ * `packages/cli/test/plugins.mjs` to compare against the kernel and the dsh plugin.
+ */
+nebisPlugin.detectors = { correctionCategory, looksLikeCorrection, isToolFailure, summarize }
+
+export default nebisPlugin

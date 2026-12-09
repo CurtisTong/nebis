@@ -9,7 +9,13 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { apply, correctionCategory as dshCategory, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
-import nebisPlugin, { correctionCategory as opencodeCategory, isToolFailure, looksLikeCorrection as opencodeCorrection, summarize } from '../../opencode/nebis.js'
+import nebisPlugin from '../../opencode/nebis.js'
+
+// The plugin exports exactly one function — opencode calls every function export
+// as a plugin, so exporting the detectors too stops opencode from starting at
+// all. They hang off the default export instead.
+const { correctionCategory: opencodeCategory, isToolFailure, looksLikeCorrection: opencodeCorrection, summarize } =
+  nebisPlugin.detectors
 import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../src/hook.mjs'
 
 let passed = 0
