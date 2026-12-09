@@ -110,6 +110,7 @@ export const BUILTIN_ADAPTERS = [
     notes: [
       'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
       'user config verified on ZCode 0.18.0; workspace hooks require review in Settings',
+      'ZCode 4.x desktop removes the CLI and moves hooks into plugins: this config path does not run there',
       'transcript_path holds only the last assistant message: no tool results, so no S1/S2',
     ],
   },
@@ -271,11 +272,13 @@ export const VERIFICATION = {
     gaps: [],
   },
   codex: {
-    levels: { schema: true, runtime: true, events: true, e2e: false },
-    verifiedOn: 'codex-cli 0.172.0 (`hooks/list` parses the entry; rollout transcript shapes)',
-    gaps: [
-      'e2e: a trusted run has not been exercised end to end — before `/hooks` trust the hook writes nothing, and trust could not be granted from this machine',
-    ],
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn:
+      'codex-cli 0.172.0 (a `/hooks`-trusted run recorded a native-hook record end to end, no bypass flag)',
+    // First use on a machine still needs `/hooks` trust — Codex runs an untrusted
+    // hook as a no-op and says nothing. That is a setup step, not a gap in what
+    // the adapter can do, so it belongs in the notes and not here.
+    gaps: [],
   },
   cursor: {
     levels: { schema: false, runtime: false, events: false, e2e: false },
@@ -286,6 +289,7 @@ export const VERIFICATION = {
     levels: { schema: true, runtime: true, events: false, e2e: false },
     verifiedOn: 'ZCode 0.18.0 (real `zcode -p` Stop payload recorded)',
     gaps: [
+      'version: verified on the ZCode 0.18 CLI (`zcode -p`). ZCode 4.x desktop has no CLI and takes hooks from a plugin\'s `hooks/hooks.json`, not from `~/.zcode/cli/config.json` (it reads that file for `storage.dir`), so the wired entry never runs there — configure Stop in Settings → Hooks instead',
       'events: its transcript_path holds only the last assistant message, so no tool result reaches the kernel and a ZCode session can never raise S1/S2',
       'e2e: a record is written, but it can never carry a learnable signal',
     ],

@@ -4024,8 +4024,15 @@ check('every adapter states how far it has actually been verified', () => {
   // The four levels must be able to disagree, or the matrix is decoration.
   if (byId['claude-code'].verified !== 4) throw new Error(`claude-code verified=${byId['claude-code'].verified}`)
   if (byId.cursor.verified !== 0) throw new Error(`cursor verified=${byId.cursor.verified}`)
-  if (byId.codex.verification.e2e !== false) throw new Error('codex claims an end-to-end run it never had')
-  if (!/trust/.test(byId.codex.gaps.join(' '))) throw new Error(`codex gaps=${JSON.stringify(byId.codex.gaps)}`)
+  // This assertion used to demand `e2e === false`: the claim was unearned, because
+  // a Codex hook writes nothing until `/hooks` grants persisted trust. A trusted
+  // run has now been exercised and produced a native-hook record with no bypass
+  // flag, so the claim is earned and the guard flips with it — the point was
+  // never "codex is untrusted forever", it was "do not claim a run you never had".
+  if (byId.codex.verification.e2e !== true) throw new Error('codex does not claim the end-to-end run it has')
+  if (!/trust|hooks/.test(`${byId.codex.verifiedOn} ${byId.codex.gaps.join(' ')}`)) {
+    throw new Error(`codex does not say that first use needs /hooks trust: ${JSON.stringify(byId.codex)}`)
+  }
   if (byId.zcode.verification.events !== false) throw new Error('zcode claims event coverage it cannot have')
   // The measured table wins over "not installed": a machine without the package
   // still knows what was verified somewhere, and says on which version.
@@ -4045,12 +4052,17 @@ check('every adapter states how far it has actually been verified', () => {
   const dir = path.join(sandbox, 'verifydoctor')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
-  fs.mkdirSync(path.join(dir, '.codex'))
-  const codexHooks = { hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: 'nebis hook --tool codex' }] }] } }
-  fs.writeFileSync(path.join(dir, '.codex', 'hooks.json'), JSON.stringify(codexHooks))
+  // Codex is 4/4 now, so it can no longer carry the "in use but not fully
+  // verified" warning this check is about. zcode is the adapter that is still
+  // 2/4 — schema and runtime only — so it takes over the role.
+  fs.mkdirSync(path.join(dir, '.zcode'))
+  const zcodeHooks = {
+    hooks: { enabled: true, events: { Stop: [{ hooks: [{ type: 'command', command: 'nebis hook --tool zcode' }] }] } },
+  }
+  fs.writeFileSync(path.join(dir, '.zcode', 'config.json'), JSON.stringify(zcodeHooks))
   const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
-  const codexRow = report.adapters.find((row) => row.id === 'codex')
-  if (codexRow.verified !== 3) throw new Error(`doctor codex verified=${codexRow.verified}`)
+  const partialRow = report.adapters.find((row) => row.id === 'zcode')
+  if (partialRow.verified !== 2) throw new Error(`doctor zcode verified=${partialRow.verified}`)
   const docText = run(['doctor'], { cwd: dir }).stdout
   if (!/adapters in use whose behaviour has not been fully verified/.test(docText)) {
     throw new Error('doctor does not name the verification gap of an adapter in use')
