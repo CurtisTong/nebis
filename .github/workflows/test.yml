@@ -103,33 +103,97 @@ jobs:
 
   packaged:
     # The suite runs from source, where every file is present. This job packs
-    # the tarballs and runs the installed CLI, so a wrong `files` entry or a
+    # the tarballs and runs the installed programs, so a wrong `files` entry or a
     # path that only exists in the repo fails here instead of at install time.
+    #
+    # The package list is derived from the workspace, not written down. It was a
+    # literal for two packages and drifted twice: `@nebis/nebis` and
+    # `@nebis/ledger` were both added to the repository and never to this job, so
+    # neither was ever packed or installed by CI. A list that has to be
+    # remembered is a list that will be wrong.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: pack
+      - name: pack every publishable package
         run: |
           set -eu
-          for pkg in cli skill opencode dsh registry; do
-            ( cd "packages/$pkg" && npm pack --json > "pack-$pkg.json" )
+          packed=0
+          for dir in packages/*/; do
+            pkg=$(basename "$dir")
+            [ -f "$dir/package.json" ] || continue
+            # A private package is not published, so packing it proves nothing.
+            if [ "$(node -p "require('./$dir/package.json').private === true")" = "true" ]; then
+              echo "skip $pkg (private)"
+              continue
+            fi
+            ( cd "$dir" && npm pack --json > "pack-$pkg.json" )
+            echo "packed $pkg"
+            packed=$((packed + 1))
           done
-      - name: install into a scratch project
+          if [ "$packed" -eq 0 ]; then
+            echo "no publishable package found; the check would be vacuous" >&2
+            exit 1
+          fi
+          echo "packed $packed package(s)"
+      - name: install every tarball into a scratch project
         run: |
           set -eu
+          # Every tarball, not a chosen few: the metapackage depends on
+          # `@nebis/cli` by version range, and installing both from local
+          # tarballs is the only way to prove that pair resolves without the
+          # registry.
+          set -- "$GITHUB_WORKSPACE"/packages/*/*.tgz
+          if [ "$#" -eq 0 ]; then
+            echo "no tarball to install" >&2
+            exit 1
+          fi
           mkdir -p /tmp/nebis-pack/bin
           cd /tmp/nebis-pack
           npm init -y >/dev/null
-          npm install --no-audit --no-fund \
-            "$GITHUB_WORKSPACE"/packages/cli/*.tgz \
-            "$GITHUB_WORKSPACE"/packages/opencode/*.tgz \
-            "$GITHUB_WORKSPACE"/packages/registry/*.tgz
+          npm install --no-audit --no-fund "$@"
           printf '#!/bin/sh\nexec node %s/node_modules/@nebis/cli/bin/nebis.mjs "$@"\n' \
             /tmp/nebis-pack > /tmp/nebis-pack/bin/nebis
           chmod +x /tmp/nebis-pack/bin/nebis
+      - name: every bin the tarballs declare actually runs
+        run: |
+          set -eu
+          cd /tmp/nebis-pack
+          # The declared bins, read from what npm installed rather than from a
+          # list here: a package whose `bin` points at a file excluded by `files`
+          # produces a broken install, and that is what this step is for.
+          node -e '
+            const fs = require("fs")
+            const path = require("path")
+            const root = "/tmp/nebis-pack/node_modules"
+            const dirs = fs.readdirSync(path.join(root, "@nebis")).map((d) => path.join(root, "@nebis", d))
+            let checked = 0
+            for (const dir of dirs) {
+              const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))
+              const bins = typeof pkg.bin === "string" ? { [pkg.name]: pkg.bin } : pkg.bin ?? {}
+              for (const [name, rel] of Object.entries(bins)) {
+                const file = path.join(dir, rel)
+                if (!fs.existsSync(file)) {
+                  console.error(`${pkg.name}: bin ${name} points at ${rel}, which is not in the tarball`)
+                  process.exit(1)
+                }
+                checked += 1
+              }
+            }
+            // Four today (nebis, @nebis/nebis, nebis-registry, nebis-ledger). The
+            // floor exists so a rename that silently drops a bin fails here.
+            if (checked < 4) {
+              console.error(`only ${checked} bin(s) found; expected at least 4`)
+              process.exit(1)
+            }
+            console.log(`checked ${checked} bin(s)`)
+          '
+          for bin in nebis nebis-registry nebis-ledger; do
+            PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" "$bin" --version >/dev/null
+            echo "$bin --version ok"
+          done
       - name: run the installed CLI
         run: |
           set -eu
@@ -181,6 +245,37 @@ jobs:
                 console.error("the shipped schema has no merge rules"); process.exit(1)
               }
             })
+          '
+      # The ledger reads what the kernel writes. Both halves ship, so the round
+      # trip has to be exercised from the tarballs: a schema that ships without
+      # its loader, or a loader that cannot find the kernel outside a checkout,
+      # is exactly the failure this job exists to catch.
+      - name: the ledger reads a real report from the packaged kernel
+        run: |
+          set -eu
+          export PATH="/tmp/nebis-pack/bin:$PATH"
+          cd /tmp/nebis-pack/proj
+          nebis analytics --json > report.json
+          node /tmp/nebis-pack/node_modules/@nebis/ledger/bin/nebis-ledger.mjs check --from report.json
+          node /tmp/nebis-pack/node_modules/@nebis/ledger/bin/nebis-ledger.mjs merge --from report.json --out ledger.json
+          node -e '
+            const fs = require("fs")
+            const ledger = JSON.parse(fs.readFileSync("ledger.json", "utf8"))
+            if (ledger.format !== "nebis.ledger") {
+              console.error("ledger did not write its documented format: " + JSON.stringify(ledger).slice(0, 200))
+              process.exit(1)
+            }
+            // The field is `sources` — one entry per report the merge read —
+            // and `refusals` is what it could not use. A report produced by the
+            // packaged kernel must be accepted, not refused.
+            if (!Array.isArray(ledger.sources) || ledger.sources.length !== 1) {
+              console.error("ledger did not read the one report it was given: " + JSON.stringify(ledger.sources))
+              process.exit(1)
+            }
+            if (!Array.isArray(ledger.refusals) || ledger.refusals.length !== 0) {
+              console.error("ledger refused a report the kernel produced: " + JSON.stringify(ledger.refusals))
+              process.exit(1)
+            }
           '
       - name: the plugin source ships as a sibling package
         run: |

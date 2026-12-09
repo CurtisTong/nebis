@@ -13911,6 +13911,54 @@ check('the docs count the packages that actually exist, in both languages', () =
   }
 })
 
+check('CI packs and installs every publishable package, without a list to forget', () => {
+  // The packaged job named five packages in a literal for a while, and drifted
+  // twice: `@nebis/nebis` and `@nebis/ledger` were both added to the workspace
+  // and never to the job, so neither was ever packed or installed by CI. A list
+  // that has to be remembered is a list that will be wrong, so the job derives
+  // it — and this check keeps it deriving rather than trusting the comment.
+  const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')
+  const packagedStart = workflow.indexOf('  packaged:')
+  if (packagedStart < 0) throw new Error('test.yml has no packaged job')
+  const rest = workflow.slice(packagedStart + '  packaged:'.length)
+  const next = rest.search(/^  [a-z][a-z-]*:$/m)
+  const job = next < 0 ? rest : rest.slice(0, next)
+
+  // Deriving: it walks `packages/*/`.
+  if (!/for dir in packages\/\*\//.test(job)) {
+    throw new Error('the packaged job does not walk packages/*/; a literal list would drift again')
+  }
+  // And it must not ALSO carry a hand-written list of names, which is how the
+  // last two packages were missed.
+  const literals = [...job.matchAll(/for pkg in ([a-z ]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/))
+  if (literals.length > 0) {
+    throw new Error(`the packaged job still names packages literally: ${literals.join(', ')}`)
+  }
+
+  // Every publishable package must be reachable by that walk, and there has to
+  // be more than a token few or the walk proves nothing.
+  const publishable = fs
+    .readdirSync(path.join(REPO, 'packages'))
+    .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
+    .filter((name) => {
+      const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8'))
+      return pkg.private !== true
+    })
+  if (publishable.length < 7) {
+    throw new Error(`only ${publishable.length} publishable packages parsed; the walk would be weak`)
+  }
+  // The install step takes every tarball, not a chosen few — that is what proves
+  // the metapackage's `@nebis/cli` range resolves from local tarballs.
+  if (!/packages\/\*\/\*\.tgz/.test(job)) {
+    throw new Error('the packaged job does not install every tarball')
+  }
+  // The ledger reads what the kernel writes; both halves ship, so the round trip
+  // has to be exercised from the tarballs rather than from the checkout.
+  if (!/nebis-ledger/.test(job)) {
+    throw new Error('the packaged job never runs the ledger')
+  }
+})
+
 check('the release authenticates with OIDC, not a stored token', () => {
   // Trusted Publishing replaces the long-lived npm token: the workflow's OIDC
   // identity is exchanged for a credential that lives for one run. Three things
