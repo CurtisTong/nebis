@@ -77,7 +77,7 @@ jobs:
         run: |
           set -eu
           tag="${GITHUB_REF_NAME#v}"
-          for pkg in cli nebis skill dsh opencode registry; do
+          for pkg in cli nebis skill dsh opencode registry ledger; do
             version=$(node -p "require('./packages/$pkg/package.json').version")
             if [ "$version" != "$tag" ]; then
               echo "packages/$pkg is $version but the tag is $tag" >&2
@@ -137,7 +137,7 @@ jobs:
           # already there, and cannot lie about the ones that are not.
           skipped=""
           failed=""
-          for pkg in cli nebis skill dsh opencode registry; do
+          for pkg in cli nebis skill dsh opencode registry ledger; do
             echo "::group::packages/$pkg"
             name=$(node -p "require('./packages/$pkg/package.json').name")
             version=$(node -p "require('./packages/$pkg/package.json').version")

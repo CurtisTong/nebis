@@ -1,0 +1,178 @@
+# @nebis/ledger
+
+**English** | [简体中文](README.zh-CN.md)
+
+The reading end of nebis: it takes `nebis analytics --json` from several machines
+and produces one account of what the team's agents actually did.
+
+`@nebis/registry` is the producing end (which skills a team may share). This is the
+measuring end (whether the agents are getting better). Both are reference
+implementations of a level the kernel reserves and deliberately does not fill.
+
+```bash
+nebis analytics --json > machine-a.json          # on each machine
+nebis-ledger merge --from ./reports --out ledger.json
+nebis-ledger evidence --from ./reports           # only the numbers a report needs
+```
+
+## Why it exists
+
+`nebis analytics` answers questions about **one store**. Three of the questions the
+evaluation actually asks cannot be answered by one store, because they are not
+properties of a person or a machine:
+
+- is the **team** accumulating reusable capability, or is each member re-learning
+  the same things alone;
+- is a skill that one member adopted **used by anyone else**;
+- did the agent get **better over the window**, across everyone who ran it.
+
+A single store reports `1 machine, 1 person` no matter how good the loop is. That
+is a level, not an accident: capability infrastructure that cannot be read across
+members is indistinguishable from a personal note-taking habit. The
+`x-nebis-aggregate` keyword already exists in the analytics schema for exactly
+this reason — the format promises a collector. This package is that collector.
+
+## Offline by construction
+
+Reports in, one JSON file out. No socket, no model call, no daemon. The reason is
+not purity: the numbers that decide whether a team's agents are improving have to
+be recomputable by someone who does not trust the person who produced them. A file
+that a CI job archives and a reviewer re-merges is auditable; a dashboard is not.
+
+## Schema-driven, not field-driven
+
+The merger reads `x-nebis-aggregate` from the shipped
+`packages/cli/builtin/analytics.schema.json`. It does not carry a hand-copied list
+of fields. Two consequences, both deliberate:
+
+- A field added to the report without a merge rule fails the kernel's CI, so the
+  ledger never meets one. A field added **with** a mechanical rule is merged
+  correctly without a change here.
+- The nine fields that need an opinion (`ratio`, `derived`, `not-aggregated`) are
+  listed in `src/rules.mjs`, and `assertCoverage` proves the two directions agree:
+  no computed field is unimplemented, and no implementation names a field the
+  schema has dropped. `nebis-ledger rules` prints them.
+
+That assertion is the reason this code can be trusted to stay correct as the
+format grows: adding a `ratio` field to the schema without teaching the ledger is a
+failing test, not a quietly missing column.
+
+## The four traps, and what each test proves
+
+The format document names four ways a naive collector produces a bigger number and
+a lie. Each has a test that builds the two reports a naive implementation would
+get wrong.
+
+| Trap | Naive result | Ledger | Test |
+|---|---|---|---|
+| **Rates** | mean of 1.0 and 0.1 = 0.55 | 2/11 = **0.182** (divide once, from summed counts) | `trap 1` |
+| **Skill counts** | 3 + 3 = **6** skills | union of names = **4**; `read` from `readNames` | `trap 2` |
+| **Clocks** | both machines' `fresh` lists concatenated | recomputed from merged `lastRead` against the collector's clock | `trap 3` |
+| **Windows** | 30-day + 180-day summed | **refused**, with the fix in the message | `trap 4` |
+
+A fifth case is refused the same way: a project-scope report and a user-scope
+report are never merged, because the user store spans repositories and the project
+store does not.
+
+A sixth invariant is checked and not merely described: the merged body must still
+validate against the same schema. That is what caught `union` on a boolean —
+`skills.effectiveness[].rolledBack` folds to an OR ("rolled back on any machine"),
+and an implementation that returned an array produced a team account no reader
+could parse. The test builds a machine that rolled the skill back and one that did
+not, then validates the result.
+
+## A contradiction found in the format, and what this does about it
+
+`skills.neverRead` is marked `union`, and its own description admits the problem
+in passing: *"a skill read on one machine is no longer never-read globally"*.
+Union is precisely what cannot express that. Given machine A (`build` read) and
+machine B (`build` never read), a union puts `build` in **both** `readNames` and
+`neverRead`, so the two lists stop being a partition and `neverRead` overstates
+what nobody uses.
+
+The ledger computes the meaning instead — `names − readNames` — and records the
+departure in every ledger it writes:
+
+```json
+"deviations": [
+  { "pointer": "skills.neverRead", "schemaRule": "union",
+    "applied": "derived: skills.names − skills.readNames", "why": "…" }
+]
+```
+
+Applying the meaning over the letter is only defensible when the choice is
+visible, so it is a field in the output rather than a comment in this file. The
+upstream fix is to re-mark the field `derived` and say what `derived` means for
+it; until then a reviewer can see exactly what was done and disagree in public.
+
+## Refusals are first-class
+
+A report is refused, not dropped, when: it is not JSON; its `format` is not
+`nebis.analytics`; its `formatVersion` is not 1; it does not match the schema. The
+report is listed in `refusals[]` with the reason, and the account it contributed
+to is labelled a **lower bound**.
+
+- A refusal makes `merge` succeed with a warning on stderr (the other reports are
+  still real), and `check` exit 1.
+- `--strict` makes `merge` exit 1 as well, for a CI gate that must not publish a
+  partial total.
+- `evidence` marks an item `lower-bound` when `warnings[]` is non-empty, because a
+  report with unreadable files is missing rows from **every** count in it.
+
+## Commands
+
+| Command | Exit code | What it does |
+|---|---|---|
+| `merge` | 0 merged (refusals only warn) · 2 unusable · 1 with `--strict` and refusals | ledger to stdout, or `--out` |
+| `check` | 0 all valid · 1 any refused · 2 bad usage | validate without merging |
+| `evidence` | as `merge` | only the evidence block |
+| `rules` | 0 | the computed fields, proven complete against the schema |
+
+`--days` and `--scope` **select** when a mixed pile is given (the common case: a
+team has 30-day and 180-day reports lying around). They **refuse** when the
+selection is impossible, and the message says which flag to pass.
+
+`--map <file>` maps `project.id → team project key`. `project.id` is a hash of the
+store root, so two clones of one repository are two ids on purpose; a team that
+wants one project account supplies that mapping rather than having the kernel
+guess which checkouts are the same project.
+
+## Evidence block
+
+The seven measured items the 上报 asks for, each with the field it was computed
+from:
+
+| Item | Source | Honest when absent |
+|---|---|---|
+| 采集覆盖率 | `records.learnable / records.total` | target ≥40% |
+| 闭环率 | `proposals.merged ÷ (days/30)` | target ≥5/month |
+| 改动有效性 | `replay.verdicts.improved / decisive` | `not-carried` at 0 replay runs — unmeasured is not 0 |
+| 沉淀存活率 | `decay.fresh.length / skills.total` | target ≥60% |
+| 覆盖面 | machines / projects / adapters / skills | `below` until ≥3 machines and ≥2 projects |
+| 可信度 | `agents[].verified ≥ 3`, `warnings[]` | `lower-bound` if warnings |
+| 业务指标 | — | **`not-carried`**: the format deliberately carries no business data |
+
+The last two matter as much as the first five. A collector whose output cannot say
+"this was not measured" gets used to say "this is zero".
+
+## Tests
+
+```bash
+node packages/ledger/test/merge.mjs   # 24: the rules, by the failure they prevent
+node packages/ledger/test/cli.mjs     # 15: exit codes, refusals, output shape
+```
+
+Fixtures are built in the test and validated against the shipped schema before
+use, so a test cannot pass on a report the kernel would refuse to write.
+
+## Known limits
+
+- **One scope at a time.** A project account and a user account are never merged;
+  a team that runs both needs two ledgers or one `--scope`.
+- **The account is a lower bound whenever a report is refused or a warning exists.**
+  That is stated in the output rather than corrected, because correcting it would
+  mean inventing the missing rows.
+- **`skills.neverRead` deviates from the literal rule** — see above.
+- **Not in the publish set yet.** This is a workspace package; the six-package
+  release pipeline and the root README's package table have not been updated for
+  it. Doing so is a release decision, not a code one.
