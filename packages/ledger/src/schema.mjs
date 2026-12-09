@@ -12,6 +12,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 /**
  * Every value `x-nebis-aggregate` may take. A rule outside this set is one this
@@ -38,12 +39,32 @@ export const ANALYTICS_FORMAT_VERSION = 1
  * Locate `builtin/analytics.schema.json` through the installed kernel, not
  * through a relative path: the ledger may run from a checkout, from a global
  * install, or next to a store, and in only one of those is `../cli` a sibling.
+ *
+ * The workspace sibling is the fallback rather than the primary because a
+ * published ledger has no sibling. It exists because a bare checkout has no
+ * `node_modules` either — the repository has no dependencies, so CI does not
+ * install any — and resolving only through `node_modules` made `npm test` fail
+ * on a fresh clone while passing on every machine that had ever run
+ * `npm install`. A test that only passes next to an install is not a test of
+ * what CI runs.
  */
 export function loadSchema() {
   const require = createRequire(import.meta.url)
+  const resolveCli = () => {
+    try {
+      return path.dirname(require.resolve('@nebis/cli/package.json'))
+    } catch (err) {
+      // `packages/ledger/src` -> `packages/cli`. Checked for a package.json
+      // because a published tarball has no sibling, and a directory of the
+      // right name that is not the kernel would be worse than no fallback.
+      const sibling = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli')
+      if (fs.existsSync(path.join(sibling, 'package.json'))) return sibling
+      throw err
+    }
+  }
   let cliRoot
   try {
-    cliRoot = path.dirname(require.resolve('@nebis/cli/package.json'))
+    cliRoot = resolveCli()
   } catch (err) {
     throw new Error(
       `cannot locate @nebis/cli to read the analytics schema (${err.code ?? err.message}); ` +
