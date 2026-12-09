@@ -1,0 +1,9 @@
+{
+  "id": "rt-example-exit",
+  "description": "A pass/fail card: replace both commands with one that fails now and one that should pass after the change. Add candidate.artifact pointing at the body under test, or the gate refuses the run as unbound.",
+  "target": "example-skill",
+  "runs": 3,
+  "score": { "type": "exit" },
+  "baseline": { "cmd": "false" },
+  "candidate": { "cmd": "true" }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "rt-example-docker",
+  "description": "The same numeric card in a container: run it when the toolchain is not on the host or the measurement must not touch it. No network unless the card asks for it.",
+  "target": "example-skill",
+  "runs": 5,
+  "score": { "type": "number" },
+  "executor": { "type": "docker", "image": "node:22-alpine" },
+  "baseline": { "cmd": "node -e \"console.log(10)\"" },
+  "candidate": { "cmd": "node -e \"console.log(12)\"" }
+}

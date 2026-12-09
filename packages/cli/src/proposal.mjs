@@ -9,10 +9,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { replayTaskHash, validateReplayTask } from './replay.mjs'
-import { RiskError, classify, passesGate, touchesProtected } from './risk.mjs'
+import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendMemory, listProposals, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
@@ -31,6 +31,18 @@ export function cmdProposal(flags, args, cwd) {
     const rejected = read('rejected')
     const rolledBack = read('rolled_back')
     const elsewhere = pendingInOtherScopes(scope, cwd)
+    // Each proposal is judged on its own run, but a reviewer reads them together:
+    // three proposals that each cleared a one-sided test are not three independent
+    // 95% findings. Say so where the reviewer is looking, and do not try to price
+    // it exactly — the sample sizes differ and a fake "16%" is worse than a
+    // sentence.
+    const gatePending = pending.filter((entry) => entry?.scope === 'skill')
+    const notes =
+      gatePending.length > 1
+        ? [
+            `${gatePending.length} pending skill proposals were each judged on their own; judging several at once raises the chance that at least one is noise`,
+          ]
+        : []
     // `rejected (0)` while a file sits in rejected/ reads as an empty bucket. The
     // unreadable files are named at the bottom, but the count has to admit them
     // where it is read.
@@ -51,6 +63,7 @@ export function cmdProposal(flags, args, cwd) {
         rejected,
         rolledBack,
         elsewhere,
+        notes,
         // `bucket` makes the count attributable: "rejected (0)" while a file sits
         // in rejected/ is only understandable next to the bucket it could not be
         // read from.
@@ -84,6 +97,7 @@ export function cmdProposal(flags, args, cwd) {
         ...(elsewhere.length > 0
           ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
           : []),
+        ...(notes.length > 0 ? ['', ...notes.map((note) => `note: ${note}`)] : []),
         ...(broken.length > 0
           ? [
               '',
@@ -111,8 +125,22 @@ export function cmdProposal(flags, args, cwd) {
       .find((proposal) => proposal.id === id)
     if (!found) die(noProposalHere(id, scope, cwd), 2)
     const measured = measuredCommands(scope, found, { cwd })
+    // One thing the kernel *can* tell apart from a real measurement: a card whose
+    // two commands are the same string. It measures nothing about the change, and
+    // saying so is a fact about the card, not a guess about whether the commands
+    // read the artifact.
+    const notes =
+      measured && typeof measured.baseline === 'string' && measured.baseline === measured.candidate
+        ? ['baseline and candidate are the same command — this run measures nothing about the change']
+        : []
     out(
-      { bucket: found.bucket, storeScope: scope, proposal: found, ...(measured ? { measured } : {}) },
+      {
+        bucket: found.bucket,
+        storeScope: scope,
+        proposal: found,
+        ...(measured ? { measured } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+      },
       flags.json,
       [
         `${found.id}  ${found.bucket}  ${found.scope}/${found.action}  ${found.target}`,
@@ -136,6 +164,7 @@ export function cmdProposal(flags, args, cwd) {
           ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +
             `${measured.task ? `  (card ${oneLine(measured.task)}, ${measured.score ?? '?'}, ${measured.runs ?? '?'} runs)` : ''}`
           : null,
+        ...notes.map((note) => `note: ${note}`),
         found.forced
           ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
           : null,
@@ -540,6 +569,19 @@ export function cmdPropose(flags, args, cwd) {
     }
   }
 
+  // A target that keeps coming back after being rejected is a loop, not an
+  // insight. Counting it here puts the number in `proposal list` before anyone
+  // re-reads the body; the window is the audit window, because "recently" has to
+  // mean the same thing in both places.
+  const rejectWindowDays = Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
+  const since = Date.now() - rejectWindowDays * 86400000
+  const repeated = listProposals(scope, 'rejected', { cwd }).filter((entry) => {
+    if (!entry || entry.target !== proposal.target || entry.scope !== proposal.scope) return false
+    const at = Date.parse(entry.rejectedAt ?? entry.ts ?? '')
+    return Number.isFinite(at) && at >= since
+  })
+  if (repeated.length > 0) proposal.repeatRejected = repeated.length
+
   const release = acquireStoreLock(scope, { cwd })
   try {
   const settled = settledCopy(scope, proposal.id, cwd)
@@ -615,6 +657,40 @@ export function previewPatch(text) {
     `${shown}\n[... ${restLines} more line(s) and ` +
     `${Math.max(0, text.length - shown.length)} character(s); use --json for the full body]`
   )
+}
+
+/**
+ * How many usable runs of the same measurement precede the cited one.
+ *
+ * A proposal cites one run; the gate checks that the run measured this body and
+ * improved. Nothing in that asks how many runs the author had to take before one
+ * improved — and each attempt raises the chance that a null effect produces the
+ * one result the gate admits. Running the same card, candidate body and baseline
+ * body again is a *selection* once you cite the later one, so the second run of a
+ * group is escalated to a human rather than merged silently.
+ *
+ * Grouping is `taskHash + candidateHash + targetHash`: the card, the body under
+ * test, and the body it was compared against. `environmentHash` is deliberately
+ * excluded — it hashes `PATH`, so a card could reset its own attempt count by
+ * changing an environment variable. Runs whose commands never ran are not
+ * measurements and do not count: re-running after a broken invocation is not a
+ * second attempt at the same measurement.
+ */
+export function replayRunHistory(scope, citedId, { cwd } = {}) {
+  let unreadable = 0
+  const runs = listReplayRuns(scope, { cwd, onError: () => { unreadable += 1 } })
+  const cited = runs.find((entry) => entry?.id === citedId)
+  if (!cited) return { attempt: 1, total: 0, unreadable }
+  const keyOf = (entry) =>
+    [entry.taskHash, entry.candidateHash, entry.targetHash]
+      .map((value) => (typeof value === 'string' && value !== '' ? value : 'none'))
+      .join(':')
+  const group = keyOf(cited)
+  const measured = runs
+    .filter((entry) => keyOf(entry) === group && runBlocker(entry) === null)
+    .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? b.id)))
+  const index = measured.findIndex((entry) => entry.id === citedId)
+  return { attempt: index < 0 ? 1 : index + 1, total: measured.length, unreadable }
 }
 
 export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
@@ -705,6 +781,10 @@ export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     task: typeof run.task === 'string' ? run.task : null,
     taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
     taskChanged: taskChanged === true,
+    // Which attempt of this measurement this run was. Derived here, from the
+    // runs the store still holds, so `accept` sees a proposal waiting while more
+    // runs appeared; `classify` reads it and never touches the filesystem.
+    selection: replayRunHistory(scope, runId, { cwd }),
     // Which executor produced the numbers, so an isolation policy can be applied
     // at `propose` (visible in the list) and again at accept.
     executor: run.executor ?? null,

@@ -55,6 +55,7 @@ export --uninstall      再次移除已导出的符号链接
 replay                  列出回放任务与已记录的运行
 replay run <task>       执行基线/候选并记录一次运行
 replay show <run>       显示某次已记录的运行
+replay --examples       打印内置示例任务卡（只打印，不写入）
 promote --projects <a,b>  提升在 >=2 个项目存储库中出现过的主张
 gc                      规划历史保留（试运行）；加 --write 执行清理
 usage [kind] <name>     记录某个技能/记忆/提案被读取过

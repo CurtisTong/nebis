@@ -14043,6 +14043,274 @@ check('every publishable package carries the metadata provenance needs', () => {
   }
 })
 
+
+/* ------------------------------------------------ replay: selection guard */
+
+const writeSkillBody = (dir, name) => {
+  const body = `---\nname: ${name}\ndescription: x\n---\nb\n`
+  const file = path.join(dir, '.nebis', 'replay', 'candidates', `${name}.md`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, body)
+  return body
+}
+
+const writeTask = (dir, task) => {
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'tasks', `${task.id}.json`), JSON.stringify(task))
+}
+
+const skillProposal = (id, target, body, runId) => ({
+  id,
+  scope: 'skill',
+  action: 'add',
+  target,
+  confidence: 'high',
+  claim: 'c',
+  evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  patch: { after: body },
+  replay: { runId },
+})
+
+check('a repeated replay run is escalated as selected evidence', () => {
+  const dir = path.join(sandbox, 'runselected')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'selected')
+  writeTask(dir, {
+    id: 'rt-sel',
+    target: 'selected',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/selected.md' },
+  })
+
+  const first = JSON.parse(run(['replay', 'run', 'rt-sel', '--json'], { cwd: dir }).stdout)
+  // No `--json` here: the attempt line is for the agent reading the run, and a
+  // machine-readable payload keeps the shape it always had.
+  const again = run(['replay', 'run', 'rt-sel'], { cwd: dir })
+  if (!/attempt 2 of 2/.test(again.stdout)) throw new Error(`no attempt line: ${again.stdout}`)
+  const secondId = /"runId": "(r-[a-z0-9-]+)"/.exec(again.stdout)?.[1]
+  if (!secondId) throw new Error(`no run id in: ${again.stdout}`)
+
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-900', 'selected', body, secondId)))
+  const selected = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (selected.risk !== 'high') throw new Error(`risk=${selected.risk}`)
+  if (!selected.escalate.includes('run-selected(2/2)')) {
+    throw new Error(`escalate=${JSON.stringify(selected.escalate)}`)
+  }
+  if (selected.replay.selection?.attempt !== 2 || selected.replay.selection?.total !== 2) {
+    throw new Error(`selection=${JSON.stringify(selected.replay.selection)}`)
+  }
+  const list = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!/\[run-selected\(2\/2\)\]/.test(list)) throw new Error(`proposal list does not name it: ${list}`)
+
+  const refused = run(['proposal', 'accept', 'p-20261201-900'], { cwd: dir, expectExit: 3 })
+  if (!/run-selected/.test(refused.stderr)) throw new Error(`accept did not name it: ${refused.stderr}`)
+
+  // The same group's first run is not a selection and stays acceptable.
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-901', 'selected', body, first.id)))
+  const plain = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (plain.risk !== 'low') throw new Error(`risk=${plain.risk} escalate=${JSON.stringify(plain.escalate)}`)
+  if ((plain.escalate ?? []).some((reason) => reason.startsWith('run-selected'))) {
+    throw new Error(`the first run was called selected: ${JSON.stringify(plain.escalate)}`)
+  }
+})
+
+check('a run that never ran is not counted as an attempt', () => {
+  const dir = path.join(sandbox, 'runfailed')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  writeTask(dir, {
+    id: 'rt-fail',
+    target: 'failedprobe',
+    runs: 3,
+    score: { type: 'number' },
+    baseline: { cmd: 'echo 10' },
+    candidate: { cmd: 'if [ -f flag.txt ]; then echo 12; else touch flag.txt; exit 2; fi' },
+  })
+  const bad = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  if (!(bad.warnings ?? []).some((warning) => warning.startsWith('command-failed'))) {
+    throw new Error(`the broken run is not named: ${JSON.stringify(bad.warnings)}`)
+  }
+  const good = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  const body = '---\nname: failedprobe\ndescription: x\n---\nb\n'
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-902', 'failedprobe', body, good.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if ((proposed.escalate ?? []).some((reason) => reason.startsWith('run-selected'))) {
+    throw new Error(`a run that never ran was counted: ${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
+check('a new candidate body starts a new measurement group', () => {
+  const dir = path.join(sandbox, 'runregroup')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  writeSkillBody(dir, 'regroup')
+  writeTask(dir, {
+    id: 'rt-regroup',
+    target: 'regroup',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/regroup.md' },
+  })
+  run(['replay', 'run', 'rt-regroup', '--json'], { cwd: dir })
+  const secondBody = '---\nname: regroup\ndescription: x\n---\nsecond body\n'
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'regroup.md'), secondBody)
+  const second = JSON.parse(run(['replay', 'run', 'rt-regroup', '--json'], { cwd: dir }).stdout)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-903', 'regroup', secondBody, second.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  if ((proposed.escalate ?? []).some((reason) => reason.startsWith('run-selected'))) {
+    throw new Error(`a different body was counted as the same measurement: ${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
+check('unreadable run history is named instead of assumed', () => {
+  const dir = path.join(sandbox, 'rununreadable')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'unreadable')
+  writeTask(dir, {
+    id: 'rt-unreadable',
+    target: 'unreadable',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/unreadable.md' },
+  })
+  const only = JSON.parse(run(['replay', 'run', 'rt-unreadable', '--json'], { cwd: dir }).stdout)
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'runs', 'r-broken.json'), '{ not json\n')
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-904', 'unreadable', body, only.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (!(proposed.escalate ?? []).includes('run-history-unreadable(1)')) {
+    throw new Error(`escalate=${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
+check('proposal list warns when several gate proposals are read together', () => {
+  const dir = path.join(sandbox, 'batchnote')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  for (const [id, target] of [['p-20261201-905', 'batchone'], ['p-20261201-906', 'batchtwo']]) {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id, scope: 'skill', action: 'add', target, confidence: 'high', claim: 'c',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: { after: `---\nname: ${target}\ndescription: x\n---\nb\n` },
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+  const list = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!/note: 2 pending skill proposals/.test(list)) throw new Error(`no batch note: ${list}`)
+  const json = JSON.parse(run(['proposal', 'list', '--json'], { cwd: dir }).stdout)
+  if (!Array.isArray(json.notes) || json.notes.length !== 1) throw new Error(`notes=${JSON.stringify(json.notes)}`)
+})
+
+check('a target that keeps coming back is named as a repeat', () => {
+  const dir = path.join(sandbox, 'repeat')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'p.json')
+  const fileIt = (id) => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id, scope: 'skill', action: 'add', target: 'repeatme', confidence: 'high', claim: 'c',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+        patch: { after: '---\nname: repeatme\ndescription: x\n---\nb\n' },
+      }),
+    )
+    return JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  }
+  for (const id of ['p-20261201-910', 'p-20261201-911', 'p-20261201-912']) {
+    fileIt(id)
+    run(['proposal', 'reject', id, '--reason', 'not yet'], { cwd: dir })
+  }
+  const fourth = fileIt('p-20261201-913')
+  if (!(fourth.escalate ?? []).includes('repeat-rejected(3)')) {
+    throw new Error(`escalate=${JSON.stringify(fourth.escalate)}`)
+  }
+})
+
+check('replay --examples prints starter cards and writes nothing', () => {
+  const dir = path.join(sandbox, 'examples')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const text = run(['replay', '--examples'], { cwd: dir }).stdout
+  for (const name of ['rt-example-exit', 'rt-example-number', 'rt-example-docker']) {
+    if (!text.includes(name)) throw new Error(`${name} is missing from the examples: ${text}`)
+  }
+  const json = JSON.parse(run(['replay', '--examples', '--json'], { cwd: dir }).stdout)
+  if (!Array.isArray(json.examples) || json.examples.length !== 3) {
+    throw new Error(`examples=${JSON.stringify(json.examples)}`)
+  }
+  const tasks = path.join(dir, '.nebis', 'replay', 'tasks')
+  const written = fs.existsSync(tasks) ? fs.readdirSync(tasks) : []
+  if (written.length !== 0) throw new Error(`--examples wrote into the store: ${written.join(', ')}`)
+})
+
+check('a card that asks for a smallest effect is held to it', () => {
+  const dir = path.join(sandbox, 'mineffect')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'mineff')
+  writeTask(dir, {
+    id: 'rt-mineff',
+    target: 'mineff',
+    runs: 5,
+    min_effect: 5,
+    score: { type: 'number' },
+    baseline: { cmd: 'n=$(cat base 2>/dev/null || echo 0); echo $((10 + n % 2)); echo $((n+1)) > base' },
+    candidate: {
+      cmd: 'n=$(cat cand 2>/dev/null || echo 0); echo $((11 + n % 2)); echo $((n+1)) > cand',
+      artifact: '.nebis/replay/candidates/mineff.md',
+    },
+  })
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-mineff', '--json'], { cwd: dir }).stdout)
+  if (recorded.verdict !== 'improved') throw new Error(`fixture is not improved: ${recorded.verdict}`)
+  if (recorded.minEffect !== 5) throw new Error(`minEffect=${recorded.minEffect}`)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-920', 'mineff', body, recorded.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  const blocked = run(['proposal', 'accept', 'p-20261201-920'], { cwd: dir, expectExit: 3 })
+  if (!/below-min-effect/.test(blocked.stderr)) throw new Error(`accept did not name it: ${blocked.stderr}`)
+  run(['proposal', 'accept', 'p-20261201-920', '--force'], { cwd: dir })
+})
+
+check('proposal show says a card measures nothing when both commands are the same', () => {
+  const dir = path.join(sandbox, 'samecommand')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  writeTask(dir, {
+    id: 'rt-same',
+    target: 'sameprobe',
+    runs: 5,
+    score: { type: 'number' },
+    baseline: { cmd: 'echo 10' },
+    candidate: { cmd: 'echo 10' },
+  })
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-same', '--json'], { cwd: dir }).stdout)
+  const body = '---\nname: sameprobe\ndescription: x\n---\nb\n'
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-921', 'sameprobe', body, recorded.id)))
+  run(['propose', '--file', file], { cwd: dir })
+  const shown = run(['proposal', 'show', 'p-20261201-921'], { cwd: dir }).stdout
+  if (!/note: baseline and candidate are the same command/.test(shown)) {
+    throw new Error(`no shape hint: ${shown}`)
+  }
+  const json = JSON.parse(run(['proposal', 'show', 'p-20261201-921', '--json'], { cwd: dir }).stdout)
+  if (!Array.isArray(json.notes) || json.notes.length !== 1) throw new Error(`notes=${JSON.stringify(json.notes)}`)
+})
+
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
 // A failure log from a previous run would outlive the failure it describes —
 // the same "stale evidence read as current" trap this suite keeps finding.

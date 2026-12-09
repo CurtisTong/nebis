@@ -6,7 +6,8 @@
 
 把反复出现的智能体失败转化为记忆与技能修改，并拒绝采纳无法度量的改动。
 
-通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness。
+通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness
+——但层级不同：能采集什么、以及哪些在真实宿主上验证过，见[能力层级](#能力层级)。
 
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor
@@ -16,7 +17,7 @@ npx @nebis/nebis init && npx @nebis/nebis doctor
 
 - **开始** —— [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
 - **它承诺什么** —— [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信) · [闸门证明了什么](#闸门证明了什么又没有证明什么) · [能力层级](#能力层级) · [知识层级](#知识层级)
-- **日常使用** —— [风险与闸门](#风险与闸门) · [命令](#命令) · [消费](#消费) · [它度量什么](#它度量什么) · [提升](#提升)
+- **日常使用** —— [采用路径](#采用路径) · [风险与闸门](#风险与闸门) · [命令](#命令) · [消费](#消费) · [它度量什么](#它度量什么) · [提升](#提升)
 - **长期运维** —— [保留](#保留) · [审计线索](#审计线索) · [循环本身的可观测性](#循环本身的可观测性) · [并发](#并发) · [文件损坏时会发生什么](#文件损坏时会发生什么) · [可靠性](#可靠性)
 - **它到哪里为止** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
 - **发布它** —— [包](#包) · [发布](#发布) · [开发](#开发) · [许可](#许可)
@@ -55,6 +56,19 @@ session ends ──▶ nebis hook ──▶ queue + counter
 **闸门。** 提案只有带证据才会被存储：证据是一次机械性失败（`S1`）或一次用户纠正（`S2`），并指向真实的会话与步骤。技能提案还必须引用由 `nebis replay run` 写出的一次运行，且该运行必须指明它所度量的正文：其 `candidateHash` 必须等于 `sha256(patch.after)`。采纳需要该运行度量出的增益——对 `exit` 卡片是通过次数整体上的干净变化，对 `number` 卡片是 `candidate - baseline > 2 standard errors`。写进提案里的数字会被忽略。
 
 内核不发起任何模型调用。它负责采集、分类、把关与记录；`nebis` 技能告诉智能体如何在一个全新的会话中完成思考。状态存放在普通文件里：项目用 `.nebis/`，用户用 `~/.nebis/`。
+
+## 采用路径
+
+内核默认不自动采纳任何东西，所以真正的问题是团队把这条循环跑到哪一步。下面是习惯，不是配置项：
+
+| 档位 | 你跑什么 | 内核做什么 | 适合 |
+|---|---|---|---|
+| observe | `init` 与接线，让 `nebis hook` 采集；不跑 `nebis reflect` | 只入队记录，不生成提案 | 先看代理会提什么 |
+| suggest | `nebis reflect` 与 `nebis propose`；读 `proposal list`，不跑 `nebis proposal accept` | 生成提案与风险标签，不合并任何东西 | 先审一批再决定是否信任 |
+| enforce（默认） | 加上 `nebis proposal accept` 与 `nebis export --write` | 过闸门、合并、导出 | 正常使用 |
+| strict | 同 enforce，但高风险采纳只在读完正文后 `--force` 手动放行 | 不额外拒绝任何东西；每一次技能变更都有人签字 | 不信任任何自我修改的团队 |
+
+配置里唯一的自动开关是 `AUTO_MERGE_MEMORY_ADD`（默认 `false`），而提案改不动它：`config.json` 受 `rule-tampering` 拒绝保护，代理无法把自己往上一档挪。
 
 ## 安装
 
@@ -314,6 +328,7 @@ reflect --cancel          丢弃已打开的批次
 replay                    列出回放任务与已记录的运行
 replay run <task>         执行基线（baseline）与候选（candidate），记录一次运行
 replay show <run>         显示某次已记录的运行
+replay --examples         打印内置的示例任务卡（只打印，不写入）
 status                    已解析的作用域、配置、计数器、反思批次
 doctor                    各适配器的激活状态与缺陷
 adapters                  能力层级与包版本
@@ -535,6 +550,8 @@ versions <skill> --restore <hash>  恢复某个已存储的版本
 
 ### 回放
 
+- **重复运行是选择，不是测量。** `replay run` 每次写一条新运行，而闸门只读提案引用的那一条：跑到某一次出现 `improved` 再引用它，是挑结果。零效应下每多跑一次，偶然通过的概率就上升一档（3+3 样本时单次约 5.8%）。现在每条运行都记录它是「同一张卡、同一候选正文、同一基线正文」的第几次尝试，引用第一次之后的运行会升级为高风险（`run-selected(k/n)`）交给人；命令从未跑起来的运行不计入尝试（修好再跑不算第二次），读不出来的运行文件则升级（`run-history-unreadable(n)`），因为读不了就无法证明这是第一次。`--force` 仍然可以放行被选中的运行，并记录下是人放的。
+- 卡片可以要求一个最小增益：`min_effect`（数字，仅 `number` 卡）让闸门拒绝低于它的增益（`below-min-effect`）。统计显著和值不值得是两件事，只有卡片作者知道多大的改进值得它占用的上下文。不声明就不启用。
 - 从未运行过的回放命令不计分。超过 8 MiB 捕获上限的命令会被以 `ENOBUFS` 杀掉，留下不完整的 stdout，而过去这会按一次测量来解析 —— 被截断的 `yes 12345` 会得 12345 分且 `sigma: 0`。运行现在带有 `runError`，运行记录里写 `command-did-not-run(...)`，并说明是哪种：`output exceeded the 8 MiB capture limit`、`timed out` 或 `could not be executed`。从未执行过的运行也不会额外被报成解析失败。
 - `replay` 的判定跟着卡片走，而不是对所有东西用一条规则。`exit` 卡片按通过次数判定 —— 0/3 → 3/3 是 `improved`，3/3 → 2/3 是 `regressed` —— 因为二元结果没有可度量的方差，而旧的“sigma 0 即平局”规则让每张 exit 卡片都无法通过闸门。`number` 卡片保有一个噪声下限：其增益必须超过 `SIGMA_MULTIPLIER` 个标准误（见下文）。运行会记录 `passes`、`se`、`ci` 和 `candidateHash`，而报告的 `delta` 仍是 `candidate - baseline`。
 - 回放运行会记录它发生在哪台机器上（`environment`：node、平台、架构、执行器以及 `PATH` 的一个哈希）和 `environmentHash`。这样来自不同工具链的两次运行会被看出是不同的，而不是被平均到一起。

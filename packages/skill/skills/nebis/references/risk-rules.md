@@ -51,6 +51,17 @@ escalation from a serious one without opening the file.
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
 - `replay-task-changed`: the task card was edited after the run.
+- `run-selected(k/n)`: this run is the k-th usable measurement of the same card,
+  candidate body and baseline body (n in total). A proposal citing anything but
+  the first one has selected the result it likes: each extra attempt raises the
+  chance that a null effect produces the one verdict the gate admits. Pass the
+  first run's id, or have a human accept with `--force`.
+- `run-history-unreadable(n)`: n run files could not be read, so the kernel
+  cannot show that this was the first attempt. The same rule as an unreadable
+  ledger or usage log: unreadable evidence proves nothing, so a human looks.
+- `repeat-rejected(n)`: the same target has been rejected n times inside
+  `AUTO_MERGE_ROLLBACK_DAYS`. Either the proposal is the same claim coming back,
+  or the evidence for it never changed; read the rejected copies first.
 - `replay-not-isolated`: `REPLAY_REQUIRE_ISOLATION` is on and the run executed on
   the host. Configuring the policy in the store is what makes it binding; a
   single run cannot opt out. The run pins the
@@ -204,6 +215,10 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-noise-floor-not-measured(sigma=0)`: a `number` card's baseline never
   varied, so there is no floor to compare against
 - `below-noise-floor(delta=…, 2se=…)`: a `number` card's gain does not clear `SIGMA_MULTIPLIER` standard errors
+- `below-min-effect(delta=…, min=…)`: the card also asked for a smallest gain
+  worth adopting (`min_effect`) and the measured gain is under it. Significance
+  and usefulness are different questions; only a card that declares a threshold
+  is held to it.
 
 Protected paths are matched on the proposal's target path, not on arbitrary
 skill text: a skill that documents `config.json` is not editing it. Obvious

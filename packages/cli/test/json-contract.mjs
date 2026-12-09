@@ -63,25 +63,25 @@ export const JSON_CONTRACT = {
     required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
     allowed: [
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
-      'ts', 'baseHash', 'escalate', 'duplicates', 'revives',
+      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected',
     ],
   },
   'proposal list': {
     required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
-    allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable'],
+    allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable', 'notes'],
   },
   // `measured` is the commands the cited replay run executed. The gate proves a
   // body was present, not that the commands read it, so the commands are part of
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'notes'],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
     allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],
   },
-  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable'] },
+  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable', 'examples'] },
   'replay run': {
     required: [
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'candidateHash',
@@ -91,7 +91,7 @@ export const JSON_CONTRACT = {
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
-      'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder', 'environment', 'environmentHash',
+      'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
     ],
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,

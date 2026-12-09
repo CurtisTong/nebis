@@ -177,7 +177,29 @@ export function classify(proposal, config = {}, usage = {}) {
       if (cfg.REPLAY_REQUIRE_ISOLATION === true && proposal.replay.executorType !== 'docker') {
         escalate.push('replay-not-isolated')
       }
+      // Repeating a run until one lands `improved` is a selection, not a
+      // measurement: each extra attempt raises the chance that a null effect
+      // produces the one result the gate admits. `hydrateReplay` counts the runs
+      // this one belongs to; only the first of a group can pass without a human.
+      const selection = proposal.replay.selection
+      if (selection) {
+        // Unreadable run files mean "cannot prove this is the first", which is
+        // the same position the kernel takes with an unreadable ledger or usage
+        // log: name it and let a human look rather than assume.
+        if (Number(selection.unreadable) > 0) {
+          escalate.push(`run-history-unreadable(${Number(selection.unreadable)})`)
+        }
+        if (Number(selection.attempt) > 1) {
+          escalate.push(`run-selected(${Number(selection.attempt)}/${Number(selection.total)})`)
+        }
+      }
     }
+  }
+  // A target that keeps coming back after being rejected is a loop, not an
+  // insight. The count is computed by `propose` from the rejected bucket, so it
+  // is visible in `proposal list` before anyone reads the body again.
+  if (Number(proposal.repeatRejected) >= 3) {
+    escalate.push(`repeat-rejected(${Number(proposal.repeatRejected)})`)
   }
   // Evidence is free text written by the model. The kernel keeps the observations
   // in the queue, so it can ask whether the session a proposal cites was ever
@@ -375,6 +397,24 @@ export function secondControlLayer(proposal) {
 }
 
 /**
+ * The warning that makes a run unusable as a measurement, or null.
+ *
+ * Two kinds are distinguished because the reader has to fix different things: a
+ * command that never started (missing binary, timeout, truncated output) versus
+ * one that ran and failed. `passesGate` refuses by the same names, and the
+ * selection guard skips these runs when it counts attempts: a re-run after a
+ * broken invocation is not a second measurement of the same thing.
+ */
+export function runBlocker(run) {
+  const warnings = Array.isArray(run?.warnings) ? run.warnings : []
+  const dead = warnings.find((w) => typeof w === 'string' && w.startsWith('command-did-not-run('))
+  if (dead) return { label: 'replay-command-did-not-run', warning: dead }
+  const failed = warnings.find((w) => typeof w === 'string' && w.startsWith('command-failed('))
+  if (failed) return { label: 'replay-command-failed', warning: failed }
+  return null
+}
+
+/**
  * Adoption gate: gain must clear a noise floor the kernel measured.
  *
  * `replayRun` is the object read from replay/runs/<id>.json. Numbers typed into
@@ -400,20 +440,15 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     return { pass: true, reason: 'memory-review-is-human' }
   }
   if (!replayRun) return { pass: false, reason: 'replay-run-missing' }
-  // A run that says some samples never executed is not a measurement of the
-  // change, whatever its verdict came out as: the surviving samples were compared
-  // against zeros. `replay run` already names it (`command-did-not-run`); the gate
-  // ignored the warning, so `--force` over a half-executed run recorded
+  // A run whose samples never executed is not a measurement of the change: the
+  // surviving samples were compared against zeros, whatever the verdict says.
+  // `replay run` names each kind — a command that never started
+  // (`command-did-not-run`) and one that ran and failed (`command-failed`) — so
+  // the gate refuses by the same name instead of trusting a verdict computed from
+  // samples that never ran. `--force` over a half-executed run used to record
   // `replay-tie` and nothing about the missing samples.
-  const deadSamples = (Array.isArray(replayRun.warnings) ? replayRun.warnings : [])
-    .find((warning) => typeof warning === 'string' && warning.startsWith('command-did-not-run('))
-  if (deadSamples) return { pass: false, reason: `replay-command-did-not-run(${deadSamples})` }
-  // A failing command prints a number too, and `echo 99; exit 1` used to look
-  // like a measurement. The run names it (`command-failed`), so the gate can
-  // refuse it by name instead of trusting the verdict computed from it.
-  const failedSamples = (Array.isArray(replayRun.warnings) ? replayRun.warnings : [])
-    .find((warning) => typeof warning === 'string' && warning.startsWith('command-failed('))
-  if (failedSamples) return { pass: false, reason: `replay-command-failed(${failedSamples})` }
+  const blocker = runBlocker(replayRun)
+  if (blocker) return { pass: false, reason: `${blocker.label}(${blocker.warning})` }
   if (proposal.scope === 'skill' && (!replayRun.target || replayRun.target !== proposal.target)) {
     return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${proposal.target})` }
   }
@@ -477,6 +512,15 @@ export function passesGate(proposal, config = {}, replayRun = null) {
         pass: false,
         reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}${spreadLabel}=${(cfg.SIGMA_MULTIPLIER * spread).toFixed(4)})`,
       }
+    }
+    // A card may also ask for a smallest gain worth adopting. Statistical
+    // significance and usefulness are different questions: a real but tiny
+    // improvement still costs context every session it is loaded in. Off unless
+    // the card declares it, because only the author knows what "worth it" means
+    // for this measurement.
+    const minEffect = Number(replayRun.minEffect)
+    if (Number.isFinite(minEffect) && minEffect > 0 && !(delta >= minEffect)) {
+      return { pass: false, reason: `below-min-effect(delta=${delta.toFixed(4)}, min=${minEffect})` }
     }
   }
   return { pass: true, delta, sigma, runId: replayRun.id ?? null }

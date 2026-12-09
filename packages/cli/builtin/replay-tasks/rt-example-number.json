@@ -1,0 +1,9 @@
+{
+  "id": "rt-example-number",
+  "description": "A numeric card: replace both commands with one that prints a metric on its last line. The gain must clear SIGMA_MULTIPLIER standard errors, so a command with no variance is a tie, not a gain.",
+  "target": "example-skill",
+  "runs": 5,
+  "score": { "type": "number" },
+  "baseline": { "cmd": "node -e \"console.log(10)\"" },
+  "candidate": { "cmd": "node -e \"console.log(12)\"" }
+}

@@ -8,7 +8,9 @@ Turns repeated agent failures into memory and skill edits, and refuses to adopt 
 change it cannot measure.
 
 Works with Claude Code, Codex CLI, Cursor, ZCode, opencode and DeepSeek Harness
-through a single neutral store.
+through a single neutral store — but not at the same level: the six differ in
+what they can capture and in what has actually been verified on a real host. See
+[Capability tiers](#capability-tiers).
 
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor
@@ -18,7 +20,7 @@ npx @nebis/nebis init && npx @nebis/nebis doctor
 
 - **Start** — [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
 - **What it promises** — [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted) · [What the gate proves](#what-the-gate-proves-and-what-it-does-not) · [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels)
-- **Using it** — [Risk and the gate](#risk-and-the-gate) · [Commands](#commands) · [Consumption](#consumption) · [What it measures](#what-it-measures) · [Promotion](#promotion)
+- **Using it** — [Adoption paths](#adoption-paths) · [Risk and the gate](#risk-and-the-gate) · [Commands](#commands) · [Consumption](#consumption) · [What it measures](#what-it-measures) · [Promotion](#promotion)
 - **Running it** — [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability of the loop itself](#observability-of-the-loop-itself) · [Concurrency](#concurrency) · [What happens when a file is corrupt](#what-happens-when-a-file-is-corrupt) · [Reliability](#reliability)
 - **Where it stops** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
 - **Shipping it** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
@@ -82,6 +84,22 @@ ignored.
 The kernel makes no model call. It captures, classifies, gates and records; the
 `nebis` skill tells the agent how to do the thinking, in a fresh session. State
 lives in plain files: `.nebis/` for a project, `~/.nebis/` for the user.
+
+## Adoption paths
+
+Nothing is adopted automatically unless you turn that on, so the useful question
+is how far down the loop a team runs it. These are habits, not settings:
+
+| Mode | What you run | What the kernel does | Good for |
+|---|---|---|---|
+| observe | `init` and wiring; let `nebis hook` capture, and do not run `nebis reflect` | queues records, files no proposals | seeing what your agents would propose |
+| suggest | `nebis reflect` and `nebis propose`; read `proposal list`, do not run `nebis proposal accept` | generates proposals and risk labels, merges nothing | reviewing a first batch before trusting it |
+| enforce (default) | add `nebis proposal accept` and `nebis export --write` | gates, merges, exports | normal use |
+| strict | as enforce, and re-run a high-risk accept with `--force` only after reading the body | refuses nothing extra; a human signs every skill change | teams that trust no self-modification |
+
+The one switch in the config is `AUTO_MERGE_MEMORY_ADD` (default `false`), and a
+proposal cannot change it: `config.json` is protected by the `rule-tampering`
+refusal, so the agent cannot move itself up a level.
 
 ## Install
 
@@ -450,6 +468,7 @@ reflect --cancel        discard the open batch
 replay                  list replay tasks and recorded runs
 replay run <task>       execute baseline and candidate, record a run
 replay show <run>       show a recorded run
+replay --examples       print starter task cards (never writes them)
 status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
 adapters                capability tiers and package versions
@@ -798,6 +817,8 @@ and what the kernel does instead of crossing it.
 - `replay run` uses a shell that exists on the platform: `/bin/sh` on POSIX, `cmd.exe /d /s /c` on Windows. The path was hard-coded, so replay could not start a command on Windows at all. Task bodies written for a POSIX shell (pipes, `head -c`) still need adapting there.
 - A replay command that never ran is diagnosed as that. A task card whose command does not exist exits `127` through the shell — the shell itself started, so it is not a spawn error — and the run reported ``score-unparsed: the last non-empty stdout line was not a number``, sending the reader to their parsing when the binary was what was missing. `replay run` now says `the shell could not find the command (exit 127)`, and `passesGate` refuses any run carrying a `command-did-not-run` warning (`replay-command-did-not-run`): a verdict computed over zeros is not a measurement, and `--force` over a half-executed run used to record `replay-tie` with nothing about the missing samples.
 - A replay run records **which body it measured** (`targetHash`). Without it a run was evidence that a *target* improved, not that a *body* did: a run taken against one version could carry a proposal that rewrites the skill into something else, and the 2σ gate passed on a measurement of a different artifact. A mismatch now escalates `replay-stale`, a run too old to carry the hash escalates `replay-unverified`, and both need `--force` — which records the override. `null` is a real value: an `add` of a skill that does not exist yet legitimately measured no body.
+- Repeating a run is a selection, not a measurement. `replay run` mints a new run every time and the gate reads only the one a proposal cites, so taking runs until one lands `improved` chose the result instead of measuring it — each attempt raises the chance that a null effect produces the one verdict the gate admits. Each run now records which attempt of the same card, candidate body and baseline body it is, and a proposal citing anything but the first is escalated (`run-selected(k/n)`) to a human. Runs whose commands never ran are not counted (a re-run after a broken invocation is not a second attempt), and unreadable run files escalate (`run-history-unreadable(n)`) because unreadable history cannot prove this was the first try. `--force` still admits a selected run and records that a human did.
+- A card may ask for a smallest gain worth adopting: `min_effect` (a number, `number` cards only) makes the gate refuse a gain under it (`below-min-effect`). Significance and usefulness are different questions, and only the card's author knows what is worth the context it will consume. Off unless declared.
 - A replay run records `runs`, `runsRequested` and `runsOverridden`. `--runs` can lower the sample size a card asks for, which weakens the evidence; the run carries both numbers, the CLI warns at the time, and the gate refuses to pass on it (`run-weakened(3/8 runs, card asked for more)`) unless `--force` records a human override.
 
 ### Capture: hooks, records, sessions

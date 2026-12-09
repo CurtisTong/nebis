@@ -83,6 +83,17 @@ export function validateReplayTask(task, id) {
   if (!['exit', 'number'].includes(type)) {
     throw new ReplayError(`unknown score type: ${type}`)
   }
+  // A smallest gain worth adopting is a property of the *measurement*, so it
+  // lives on the card and travels into the run: a gate that read it from the
+  // proposal could be talked out of it by the agent that wrote the proposal.
+  if (task.min_effect !== undefined) {
+    if (typeof task.min_effect !== 'number' || !Number.isFinite(task.min_effect) || task.min_effect <= 0) {
+      throw new ReplayError('task.min_effect must be a positive number')
+    }
+    if (type !== 'number') {
+      throw new ReplayError('task.min_effect only applies to a number card: a pass/fail card has no effect size')
+    }
+  }
   if (task.timeout_ms !== undefined && (!Number.isInteger(task.timeout_ms) || task.timeout_ms < 1000 || task.timeout_ms > 3600000)) {
     throw new ReplayError('task.timeout_ms must be an integer from 1000 to 3600000')
   }
@@ -660,6 +671,10 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   return {
     runs: totalRuns,
     score: task.score.type,
+    // Carried into the run so the gate compares the gain against the threshold
+    // the card declared, even if the card is edited afterwards: the run is the
+    // record of the definition that produced the numbers.
+    ...(task.min_effect !== undefined ? { minEffect: task.min_effect } : {}),
     target: task.target,
     cwd: taskCwd,
     // The body the candidate command was pointed at, hashed before the runs.

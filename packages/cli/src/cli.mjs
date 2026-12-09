@@ -16,9 +16,9 @@ import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote 
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
 import { acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun } from './store.mjs'
-import { appendJsonl, exists, nowIso, oneLine, today, readJsonl } from './util.mjs'
+import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
-import { cmdProposal, cmdPropose } from './proposal.mjs'
+import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
 import { configErrors, observedSessions } from './views.mjs'
@@ -35,6 +35,7 @@ Usage: nebis <command> [options]
   reflect --cancel        discard the open batch
   propose --file <path>   file a proposal written from a reflection batch
   replay                  list replay tasks and recorded runs
+  replay --examples       print starter task cards (never writes them)
   replay run <task>       execute baseline/candidate runs and record a run
   replay show <run>       show a recorded run
   status                  show resolved scopes, config and counter
@@ -75,6 +76,7 @@ Options:
   --source <id>           with record: native-hook, plugin or agent (default: agent)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
+  --examples              with replay: print the bundled starter cards, write nothing
   --restore <hash>        with versions: restore a 12-char version hash
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
@@ -1844,6 +1846,36 @@ function countHeading(label, count, broken, kind) {
 }
 
 function cmdReplay(flags, args, cwd) {
+  // Starter cards, printed and never written. `init` deliberately does not put a
+  // card in the store: the task card is the trust root, so a human has to copy it
+  // and edit the commands rather than inherit a measurement nobody defined.
+  if (flags.examples) {
+    if ((args[0] ?? 'list') !== 'list') die('--examples prints the starter cards and takes no task id', 2)
+    const dir = path.join(KERNEL_ROOT, 'builtin', 'replay-tasks')
+    let names = []
+    try {
+      names = fs.readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
+    } catch (err) {
+      die(`replay examples are missing from this install (builtin/replay-tasks, ${err.code ?? err.message})`, 2)
+    }
+    const examples = names.map((name) => ({ file: name, task: readJson(path.join(dir, name), null) }))
+    out(
+      { examples },
+      flags.json,
+      [
+        'replay example cards (copy one into .nebis/replay/tasks/, then edit the commands)',
+        '',
+        ...examples.flatMap((entry) => [
+          `  ${entry.file}  target=${entry.task?.target ?? '?'}  score=${entry.task?.score?.type ?? '?'}  runs=${entry.task?.runs ?? 3}`,
+          `    ${entry.task?.baseline?.cmd ?? '?'}  ->  ${entry.task?.candidate?.cmd ?? '?'}`,
+        ]),
+        '',
+        '  a run executes these commands; read the card before running it.',
+      ].join('\n'),
+    )
+    return
+  }
+
   const scope = resolvedScope(flags, cwd)
   const action = args[0] ?? 'list'
 
@@ -1980,8 +2012,17 @@ function cmdReplay(flags, args, cwd) {
     }
     writeReplayRun(scope, record, { cwd })
 
+    // Which attempt of this measurement this was. Printed here, before the
+    // proposal exists, so the agent learns the rule while it can still change
+    // what it does — the same number is what `classify` escalates later.
+    const history = replayRunHistory(scope, record.id, { cwd })
     const text = [
       `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
+      ...(history.total > 1
+        ? [
+            `selection: attempt ${history.attempt} of ${history.total} for this card and body — a repeated run is escalated (run-selected)`,
+          ]
+        : []),
       ...(record.warnings?.length ? record.warnings.map((warning) => `WARNING: ${warning}`) : []),
       `baseline: mean=${Number(record.baseline.mean).toFixed(4)} scores=${record.baseline.results.map((entry) => entry.score).join(',')}`,
       `candidate: mean=${Number(record.candidate.mean).toFixed(4)} scores=${record.candidate.results.map((entry) => entry.score).join(',')}`,
@@ -2050,6 +2091,7 @@ export async function main(argv = process.argv.slice(2)) {
         cancel: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
         runs: { type: 'string' },
+        examples: { type: 'boolean', default: false },
         restore: { type: 'string' },
         show: { type: 'string' },
         projects: { type: 'string' },

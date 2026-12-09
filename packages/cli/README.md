@@ -57,6 +57,7 @@ export --uninstall      remove the exported symlinks again
 replay                  list replay tasks and recorded runs
 replay run <task>       execute baseline/candidate and record a run
 replay show <run>       show a recorded run
+replay --examples       print starter task cards (never writes them)
 promote --projects <a,b>  promote claims seen in >=2 project stores
 gc                      plan history retention (dry run); --write to prune
 usage [kind] <name>     record that a skill/memory/proposal was read

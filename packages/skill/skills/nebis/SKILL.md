@@ -128,7 +128,15 @@ at `replay/tasks/<id>.json`:
 }
 ```
 
-- `nebis replay` lists cards and recorded runs.
+- `nebis replay` lists cards and recorded runs. `nebis replay --examples` prints
+  three starter cards (a `number` card, an `exit` card and a container card);
+  copy one into `.nebis/replay/tasks/` and replace both commands.
+- Running the same card again does not strengthen the evidence. The kernel counts
+  attempts of the same card, candidate body and baseline body: a proposal citing
+  anything but the first usable run is escalated (`run-selected(k/n)`), because
+  taking runs until one improves is a selection, not a measurement. Re-run only
+  after the card or the body changed — or say why a human should accept it with
+  `--force`.
 - `nebis replay run <task>` executes the two commands three times each and writes
   `replay/runs/<id>.json`. **It executes user-defined commands**; review the card
   before running it. The command sees an allowlisted environment (`PATH`, `HOME`,
@@ -144,6 +152,11 @@ at `replay/tasks/<id>.json`:
 The kernel hashes it **before** running anything, and the gate refuses a proposal
 whose `patch.after` does not hash to the same value: numbers about a candidate
 nobody named are not evidence about this patch.
+
+A card may also set `min_effect` (a number, `number` cards only): the gate then
+refuses a gain below it (`below-min-effect`). Significance and usefulness are
+different questions, and the card's author is the one who knows what is worth the
+context the rule will consume. Off unless declared.
 
 `score.type` decides what a gain means. `number` (the default) needs a measured
 noise floor: a deterministic `number` task is a `tie`, not a gain. `exit` is a
