@@ -431,6 +431,17 @@ asks the team brain again (read-only) and says whether each page is still there:
 query to the team) or `unreachable`. A recorded publication that is gone exits
 `3`; a team that was not consulted does not, because nothing was lost.
 
+The search is not the only read. Measured on a live team brain: `query` ranks by
+meaning, so a page written seconds ago is not among the hits for its own slug —
+192 unrelated results and ours in none of them. The wrapper's `--list` mode is
+ordered by `updated_at` instead, which answers the one question a publish asks:
+did the write land. So a fresh page is accepted from the team's recent-page
+listing when its slug is there and its `updated_at` is at or after the attempt
+(two minutes of clock skew allowed), and `remote.via` records which read
+answered — `query` found the page *and* its body marker, `listing` found the
+page at this attempt and did not re-read the body. Every package in `publish
+status` says which one it was, because they are not the same evidence.
+
 `verified` is a fact about a moment, not a promise about now — a team admin can
 delete the page, a restore can bring back a `verified` that stopped being true,
 and the wrapper's team side can be queued instead of written. So `publish <id>

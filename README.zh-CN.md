@@ -278,6 +278,8 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 `publish status` 报告的是最后一次核验；`publish status --verify` 会（只读地）再问一次团队库，说明每个页面现在是否还在：`verified`、`missing`、`conflict`、`unchecked`（wrapper 没有把查询路由到团队侧）或 `unreachable`。记录为已发布但现已消失时以 `3` 退出；团队未被询问则不会，因为什么也没丢。
 
+搜索不是唯一的读法。在真实团队库上实测：`query` 按语义排序，刚写入几秒的页**不在它自己 slug 的命中里**——192 条无关结果，我们的页面一条都不在。wrapper 的 `--list` 则是按 `updated_at` 排序的最近页列表，恰好能回答发布唯一要问的那个问题：写入落地了吗。所以新页可以由「最近页列表里有这个 slug，且 `updated_at` 在本次尝试之后（容忍两分钟时钟偏差）」确认，而 `remote.via` 会记录**是哪一种读法**给出的答案：`query` 找到了页面**和**它的正文标记，`listing` 只在本次尝试后找到了这个页面、没有重读正文。`publish status` 会把两者说清楚，因为它们不是同一种证据。
+
 `verified` 是某一刻的事实，不是现在的保证——团队管理员可以删页、从备份恢复会带回来一个已经不再成立的 `verified`、wrapper 的团队侧也可能被排队而不是写入。所以 `publish <id> --write` 在采信记录里的答案之前会**再查回一次**：页面已经不在时拒绝（`needs-review(remote-drift)`，退出 `3`），而不是报成“已经发布过”，`--force` 才会把它放回去，并在任务上记下这次覆盖。下一次普通 `--write` 仍会被拒绝，这是有意的——一条能被下一条命令走过去的拒绝只是建议，不是闸门。问不到的时候（`unchecked`/`unreachable`）沿用记录里的答案：查不了不等于页面没了。
 
 本地 `publish/` 目录为每个提案保存一个任务文件，外加一份状态迁移日志。`proposalId + bodyHash + provider` 是幂等键，重试先查回再决定是否写入，正文每次都由已合并提案重新生成，所以存储库不保留团队知识的第二份副本。页面在 frontmatter 与结尾的来源行里都带有 `nebis_proposal`、`nebis_hash`、`nebis_kind`、`nebis_project`、`project` 和 `type`——团队侧的更新可能重建 frontmatter，而正文里的标记是能活下来的那一个。

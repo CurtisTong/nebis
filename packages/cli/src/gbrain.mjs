@@ -64,6 +64,18 @@ export const CAPABILITIES = {
   dryRun: false,
 }
 
+/**
+ * How far the team brain's clock may be behind this machine's.
+ *
+ * The page's `updated_at` is stamped server-side, and the floor it is compared
+ * against is a local timestamp taken just before the write. Two machines that
+ * disagree by a few seconds would otherwise turn a successful publish into
+ * "the page I just wrote is older than my attempt". Two minutes is far larger
+ * than NTP drift and far smaller than the gap between two different publishes of
+ * the same slug.
+ */
+const CLOCK_SKEW_MS = 120000
+
 const PUT_NAME = 'gbrain-put-smart'
 const QUERY_NAME = 'gbrain-query-smart'
 
@@ -104,6 +116,23 @@ export function resolveWrappers({ home = os.homedir(), env = process.env } = {})
     query: executable(query) ? query : resolveOnPath(QUERY_NAME, env),
     configured: { put, query },
   }
+}
+
+/**
+ * The `gbrain` CLI the wrapper shells out to for the *personal* brain.
+ *
+ * The two `-smart` wrappers are the team seam, but each of them also calls this
+ * binary for the personal half. When it is missing the put wrapper exits `1`
+ * with `p_rc=1 t_rc=0` — the team side is written, the personal side is not, and
+ * the exit code cannot tell a caller which. Checking for it is the only cheap
+ * way for `provider doctor` to explain that shape before a publish produces it.
+ */
+export function resolvePersonalCli({ home = os.homedir(), env = process.env } = {}) {
+  const configured = env.GBRAIN_BIN ? path.resolve(String(env.GBRAIN_BIN)) : null
+  if (configured && executable(configured)) return { found: true, path: configured, source: 'GBRAIN_BIN' }
+  const onPath = resolveOnPath('gbrain', env)
+  if (onPath) return { found: true, path: onPath, source: 'PATH' }
+  return { found: false, path: configured, source: null }
 }
 
 /**
@@ -202,6 +231,68 @@ export function detect({ home = os.homedir(), env = process.env } = {}) {
 }
 
 /* ------------------------------------------------------------- the query */
+
+/**
+ * The team brain's recent pages, through the wrapper's `--list` mode.
+ *
+ * Measured 2026-12-10 against a live team brain: `query` is semantic — even
+ * asked for an exact slug it returns a full page of unrelated hits and ranks a
+ * page that was written seconds ago out of the list. `--list` is not a search at
+ * all: it ignores the term and returns the most recently updated pages. That
+ * makes it useless for "does this exist" in general and exactly right for the
+ * one question a publish asks — "did the page I just wrote land, and when".
+ *
+ * The entries carry `slug`, `type`, `title` and `updated_at`, and no body, so
+ * this can prove *existence and time*, never content. `verify` says so in
+ * `remote.via`.
+ */
+export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 20000, term = 'recent' } = {}) {
+  const wrapper = resolveWrappers({ home, env }).query
+  if (!wrapper) {
+    return { ok: false, teamSeen: false, pages: [], detail: 'the query wrapper is not installed', durationMs: 0, stderrTail: '' }
+  }
+  const started = Date.now()
+  const result = spawnSync(wrapper, ['--list', term], {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    killSignal: 'SIGKILL',
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...env, GBS_VERBOSE: '0' },
+  })
+  const durationMs = Date.now() - started
+  if (result.error) {
+    const timedOut = result.error.code === 'ETIMEDOUT' || result.signal === 'SIGKILL'
+    return {
+      ok: false,
+      teamSeen: false,
+      pages: [],
+      durationMs,
+      detail: timedOut ? `team listing timed out after ${Math.round(timeoutMs / 1000)}s` : String(result.error.message ?? result.error),
+      stderrTail: tail(result.stderr),
+    }
+  }
+  const sections = parseQuerySections(result.stdout)
+  const team = sections.find((section) => section.source === 'team')
+  if (!team) {
+    return {
+      ok: false,
+      teamSeen: false,
+      pages: [],
+      durationMs,
+      detail: 'the wrapper printed no [team] section for --list (team routing off, or the team listing failed)',
+      stderrTail: tail(result.stderr),
+    }
+  }
+  const parsed = parseTeamHits(team.text)
+  return {
+    ok: parsed.error === null,
+    teamSeen: true,
+    pages: parsed.hits,
+    durationMs,
+    detail: parsed.error,
+    stderrTail: tail(result.stderr),
+  }
+}
 
 /**
  * Split `gbrain-query-smart` output into its two labelled sections.
@@ -363,7 +454,7 @@ const ownsProposal = (hit, proposalId) => {
  *              the team call failed) — neither presence nor absence
  *   unreachable the team was asked and the answer could not be read
  */
-export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = process.env, timeoutMs = 20000 } = {}) {
+export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = process.env, timeoutMs = 20000, writtenAfter = null } = {}) {
   const first = query({ text: proposalId, home, env, timeoutMs })
   // "No [team] section" means the wrapper did not route this to the team at all
   // (toggle off, or the team call failed and only the personal half ran). That is
@@ -432,14 +523,45 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
   if (!second.teamSeen || (second.teamSeen && !second.ok)) {
     return { state: 'unreachable', detail: second.detail, remote: null, durationMs: second.durationMs }
   }
+  // The one question the semantic engine cannot answer is the one that matters
+  // right after a write: is the page that was just posted there? Ask the listing,
+  // which is ordered by `updated_at` and therefore shows it first. Only consulted
+  // when the caller says a write just happened — without that anchor a page seen
+  // in the recent list proves nothing about this attempt.
   const taken = second.hits.find((hit) => hit?.slug === slug)
+  if (!taken && writtenAfter) {
+    const floor = Date.parse(writtenAfter)
+    const listing = listPages({ home, env, timeoutMs })
+    const page = listing.ok ? listing.pages.find((entry) => entry?.slug === slug) : null
+    const at = page ? Date.parse(page.updated_at ?? page.updatedAt ?? '') : NaN
+    // Clock skew between this machine and the team brain is real (the wrapper
+    // stamps the page server-side), and a page written *before* this attempt is
+    // the thing this guard exists to exclude, so the window is generous on the
+    // near side and hard on the far side.
+    if (page && Number.isFinite(floor) && Number.isFinite(at) && at >= floor - CLOCK_SKEW_MS) {
+      return {
+        state: 'verified',
+        detail: null,
+        durationMs: listing.durationMs,
+        remote: {
+          slug,
+          title: typeof page.title === 'string' ? page.title : null,
+          dedupedInto: false,
+          bodyHash,
+          verifiedAt: new Date().toISOString(),
+          via: 'listing',
+          updatedAt: new Date(at).toISOString(),
+        },
+      }
+    }
+  }
   if (!taken && (first.full || second.full)) {
     // The query engine returned a full page both times and ranked our page out.
     // That is not "the team does not have it" — it is "the search did not show
     // it", and writing again on that evidence is how a duplicate gets made.
     return {
       state: 'unchecked',
-      detail: 'the team query returned a full page of unrelated hits; this proposal was not among them, which does not prove it is absent',
+      detail: 'the team search returned a full page and this page was not among the hits, which does not prove it is absent',
       remote: null,
       durationMs: second.durationMs,
     }
@@ -620,6 +742,23 @@ export function doctor({ home = os.homedir(), env = process.env, probe = true, t
     add('oauth-token', 'warn', 'the cached access token is expired; the wrapper will try to refresh it', 'run gbrain-oauth-helper.py ensure-login if the refresh fails')
   } else {
     add('oauth-token', 'ok', 'a user-bound token is cached and not expired')
+  }
+
+  // The wrapper writes two places and reports one exit code. The personal half
+  // needs its own `gbrain` CLI on PATH; without it every put returns rc=1 and
+  // queues a copy in the platform's pending captures, while the team half may
+  // have been written perfectly well. Measured 2026-12-10: that is exactly what
+  // happened here, and nothing in Nebis said so.
+  const personal = resolvePersonalCli({ home, env })
+  if (personal.found) {
+    add('personal-cli', 'ok', `the personal brain CLI is at ${oneLine(personal.path)}`)
+  } else {
+    add(
+      'personal-cli',
+      'warn',
+      'no gbrain CLI on PATH (and GBRAIN_BIN unset): every publish returns rc=1 and queues a copy in the platform pending captures, though the team side may still be written',
+      'install the personal-brain CLI, or point GBRAIN_BIN at it; Nebis can still publish, but the wrapper will keep reporting a partial failure',
+    )
   }
 
   const blocking = checks.some((check) => check.status === 'fail')

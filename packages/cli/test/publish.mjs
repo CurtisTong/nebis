@@ -139,6 +139,16 @@ process.stdin.on('end', () => {
   const mode = process.env.NEBIS_FAKE_TEAM || 'write'
   if (mode === 'write') {
     fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify([{ slug, chunk_text: body, frontmatter: {} }]))
+    // The real platform also answers --list with the most recently updated
+    // pages. Keeping that index here is what lets the suite exercise the
+    // verification path that a live team brain actually supports.
+    const title = (/^title:\s*"?(.*?)"?\s*$/m.exec(body) || [])[1] || slug
+    const stamp = process.env.NEBIS_FAKE_PAGE_TIME || new Date().toISOString()
+    let index = []
+    try { index = JSON.parse(fs.readFileSync(path.join(dir, 'team-index.json'), 'utf8')) } catch {}
+    index = index.filter((row) => row.slug !== slug)
+    index.unshift({ slug, type: process.env.NEBIS_FAKE_PAGE_TYPE || 'convention', title, updated_at: stamp })
+    fs.writeFileSync(path.join(dir, 'team-index.json'), JSON.stringify(index))
   }
   process.exit(0)
 })
@@ -151,6 +161,12 @@ const path = require('path')
 const dir = process.env.NEBIS_FAKE_DIR
 process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
 if (process.env.NEBIS_FAKE_NO_TEAM === '1') process.exit(0)
+if (process.argv.slice(2).includes('--list')) {
+  let index = []
+  try { index = JSON.parse(fs.readFileSync(path.join(dir, 'team-index.json'), 'utf8')) } catch {}
+  process.stdout.write('----- [team] (rc=0, ' + index.length + ' lines) -----\\n' + JSON.stringify(index) + '\\n')
+  process.exit(process.env.NEBIS_FAKE_RC || 0)
+}
 let hits = []
 try { hits = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')) } catch {}
 if (process.env.NEBIS_FAKE_EMPTY_TEAM === '1') hits = []
@@ -387,6 +403,29 @@ check('provider doctor is green when the platform pieces are present and the tea
   if (!report.ok) throw new Error(JSON.stringify(report.checks))
   const probe = report.checks.find((entry) => entry.id === 'team-query')
   if (!probe || probe.status !== 'ok') throw new Error(`the team probe did not run: ${JSON.stringify(probe)}`)
+})
+
+check('provider doctor names the missing personal-brain CLI, which makes every publish rc=1', () => {
+  const fixtureHome = path.join(sandbox, 'nopersonal-home')
+  fs.mkdirSync(fixtureHome, { recursive: true })
+  installWrappers(fixtureHome)
+  installPlatform(fixtureHome)
+  const fake = path.join(sandbox, 'nopersonal-fake')
+  fs.mkdirSync(fake, { recursive: true })
+  // The suite narrows PATH so a real `gbrain` on the developer's machine can
+  // never be found — the same reason the fake wrappers are absolute paths.
+  const report = json(['provider', 'doctor', 'gbrain', '--no-probe'], {
+    env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake },
+  })
+  const check = report.checks.find((entry) => entry.id === 'personal-cli')
+  if (!check) throw new Error(`no personal-cli check: ${JSON.stringify(report.checks.map((c) => c.id))}`)
+  if (check.status !== 'warn') throw new Error(`status=${check.status}`)
+  // The consequence has to be in the message: rc=1 on every put, a queued copy
+  // per attempt, and the team side may still be fine. Without the last part the
+  // reader concludes publishing is broken when it is only half-reporting.
+  if (!/rc=1/.test(check.detail)) throw new Error(`detail=${check.detail}`)
+  if (!/team side may still be written/i.test(check.detail)) throw new Error(`detail=${check.detail}`)
+  if (!check.fix) throw new Error('no fix suggested')
 })
 
 check('provider doctor --no-probe reads files and never calls the team', () => {
@@ -636,6 +675,82 @@ check('automatic retries stop at the attempt budget instead of filling the platf
   if (sweep.retried.some((entry) => entry.proposalId === id)) throw new Error('an exhausted job was retried again')
   const after = jobOf(fx, id).attempts.length
   if (after !== 5) throw new Error(`attempts grew to ${after}`)
+})
+
+check('a page the search cannot find is verified by the team recent-page listing', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim the semantic search will never surface.')
+  // The live team brain ranks by meaning, not by identity: a page written
+  // seconds ago is not in the hits for its own slug (measured 2026-12-10: 192
+  // unrelated hits, ours among none of them). `--list` is ordered by updated_at,
+  // so it is the only read that can answer "did the write land".
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_EMPTY_TEAM: '1' } }, 0)
+  if (payload.state !== 'verified') throw new Error(`state=${payload.state} reason=${payload.reason}`)
+  if (payload.remote?.via !== 'listing') throw new Error(`via=${payload.remote?.via}`)
+  if (!payload.remote?.updatedAt) throw new Error('the listing time was not recorded')
+  if (jobOf(fx, id).state !== 'verified') throw new Error(`job=${jobOf(fx, id).state}`)
+  // The body was sent, so the hash is still the one this job published — but the
+  // page was not re-read, and `via` is what tells the two apart.
+  if (payload.remote.bodyHash !== jobOf(fx, id).bodyHash) throw new Error('bodyHash was not carried through')
+})
+
+check('a stale listing entry does not make a failed write look published', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim whose page was written long before this attempt.')
+  const old = new Date(Date.now() - 6 * 3600 * 1000).toISOString()
+  // The slug is in the recent list, but it was updated six hours ago: that is a
+  // different publish, and accepting it would report this attempt as done.
+  fs.writeFileSync(
+    path.join(fx.fake, 'team-index.json'),
+    JSON.stringify([{ slug: `nebis/${id}`, type: 'convention', title: 'older', updated_at: old }]),
+  )
+  // `NEBIS_FAKE_TEAM=0` is the both_optional failure shape: the wrapper exits 0
+  // without writing to the team, so the only evidence is whatever was already
+  // there — which is the point of the test.
+  const payload = jsonAt(
+    ['publish', id, '--write'],
+    { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_EMPTY_TEAM: '1', NEBIS_FAKE_TEAM: '0' } },
+    1,
+  )
+  if (payload.state === 'verified') throw new Error('a six-hour-old listing entry was read as this write')
+})
+
+check('the reason distinguishes "never asked" from "asked and not surfaced"', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim that names which side of the wrapper failed.')
+  // No [team] section at all: the wrapper never routed this to the team.
+  const first = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' } }, 1)
+  if (!/team-not-consulted/.test(String(first.reason ?? ''))) throw new Error(`reason=${first.reason}`)
+  // The team answered — a full page of other people's pages — and ours was not
+  // in it, and no listing entry backs it up. That is a different sentence,
+  // because a re-run asks the same question rather than repairing a routing
+  // problem. The write is suppressed so the put wrapper cannot add a fresh
+  // index entry of its own.
+  // A fresh store: the first call already spent this job's miss budget, and what
+  // is being compared here is the *wording*, not the escalation.
+  const fx2 = fixture()
+  const id2 = mergedMemory(fx2, 'A claim that names which side of the wrapper failed.')
+  fs.rmSync(path.join(fx2.fake, 'team-index.json'), { force: true })
+  fs.writeFileSync(
+    path.join(fx2.fake, 'team.json'),
+    JSON.stringify(
+      Array.from({ length: 10 }, (_, i) => ({
+        slug: `gotcha/unrelated-${i}`,
+        title: `Unrelated ${i}`,
+        chunk_text: `nothing to do with this proposal ${i}`,
+        frontmatter: {},
+      })),
+    ),
+  )
+  const second = jsonAt(
+    ['publish', id2, '--write'],
+    { cwd: fx2.dir, env: { ...fx2.env, NEBIS_FAKE_TEAM: '0' } },
+    1,
+  )
+  if (!/team-not-confirmed/.test(String(second.reason ?? ''))) throw new Error(`reason=${second.reason}`)
+  if (/did not route this to the team brain/.test(String(second.reason ?? ''))) {
+    throw new Error('the old wording came back')
+  }
 })
 
 check('publish status --verify reports a page that is no longer there, and exits 3', () => {

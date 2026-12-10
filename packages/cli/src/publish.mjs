@@ -530,6 +530,13 @@ function settle({ result, verified, job, slug }) {
         title: verified.remote?.title ?? null,
         bodyHash: verified.remote?.bodyHash ?? job.bodyHash,
         verifiedAt: nowIso(),
+        // Which question was answered. `query` found the page *and* its body
+        // marker through the search other members use; `listing` found it in the
+        // team's recent pages at or after this attempt, which proves the write
+        // landed but not what the body says. A reader comparing two `verified`
+        // jobs should be able to tell them apart.
+        ...(verified.remote?.via ? { via: verified.remote.via } : {}),
+        ...(verified.remote?.updatedAt ? { updatedAt: verified.remote.updatedAt } : {}),
       },
     }
   }
@@ -542,11 +549,19 @@ function settle({ result, verified, job, slug }) {
     return { state: 'retryable-failure', reason: `verify-unreachable: ${verified.detail ?? 'the team query failed'}` }
   }
   if (verified?.state === 'unchecked') {
-    // The wrapper never routed this to the team: it may have written only the
-    // personal brain. Repeating that is a configuration problem, so it counts as
-    // a miss — but the reason says what actually happened rather than "missing".
+    // The team was not reached, or it was reached and the search did not surface
+    // this page. Those are different problems and one wording used to cover both:
+    // a publish measured on 2026-12-10 wrote its page to the team brain (the
+    // wrapper logged `t_rc=0`, the page answered `get_page`) and was still
+    // reported as "the wrapper did not route this to the team brain".
+    //
+    // Neither case justifies writing again, so both stay a miss; the reason says
+    // which one happened.
     const misses = (job.verify?.misses ?? 0) + 1
-    const reason = `team-not-consulted: the wrapper did not route this to the team brain (${verified.detail ?? 'routing off or the team call failed'})`
+    const notRouted = /no \[team\] section|routing off/i.test(String(verified.detail ?? ''))
+    const reason = notRouted
+      ? `team-not-consulted: the wrapper printed no [team] section, so the team was never asked (${verified.detail ?? 'routing off or the team call failed'})`
+      : `team-not-confirmed: the team was asked and did not surface this page (${verified.detail ?? 'the search returned nothing about it'})`
     if (misses >= VERIFY_MISSES_BEFORE_REVIEW) return { state: 'needs-review', reason, misses }
     return { state: 'retryable-failure', reason, misses }
   }
@@ -804,8 +819,19 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
 
   job = saveJob(scope, { ...job, state: 'sending', reason: null }, { cwd })
   const body = renderBody({ proposal, item, policy, publishedAt: proposal.appliedAt ?? job.createdAt })
+  // Taken before the wrapper runs: the verification below may fall back to the
+  // team's recent-page listing, and it has to know which side of *this* attempt
+  // a page seen there belongs to.
+  const writeStartedAt = nowIso()
   const result = provider.publish({ body, slug: item.slug, type: policy.type, home, env })
-  const verified = provider.verify({ proposalId: item.proposalId, bodyHash: item.bodyHash, slug: item.slug, home, env })
+  const verified = provider.verify({
+    proposalId: item.proposalId,
+    bodyHash: item.bodyHash,
+    slug: item.slug,
+    home,
+    env,
+    writtenAfter: writeStartedAt,
+  })
   const settled = settle({ result, verified, job, slug: item.slug })
   job = recordAttempt(job, attemptOf(result, verified))
   let state = settled.state
@@ -869,8 +895,19 @@ function jobLines(job) {
       : job.remote?.slug
         ? [`  conflict page: ${job.remote.slug}  (not verified; a person has to look)`]
         : []),
+    // Which read confirmed it. `query` found the page and its body marker through
+    // the same search members use; `listing` found it in the team's recent pages
+    // updated at or after this attempt, which proves the write landed but not
+    // what the body now says. A reader should not have to open the job file to
+    // learn which of the two they are looking at.
     ...(job.remote?.verifiedAt
-      ? ['  note: Nebis confirms the team side by query-back; it does not infer the personal side from the wrapper exit code.']
+      ? [
+          `  note: Nebis confirms the team side by reading it back (${
+            job.remote.via === 'listing'
+              ? `the team recent-page listing showed this slug updated at ${job.remote.updatedAt ?? 'the write'} — the write landed; the page body was not re-read`
+              : 'the team search returned this page with its body marker'
+          }); it does not infer the personal side from the wrapper exit code.`,
+        ]
       : []),
     ...(job.state === 'withdrawal-pending'
       ? ['  withdrawal: the page is still readable in team search until a team admin removes it']
@@ -946,7 +983,7 @@ export function cmdProvider(flags, args, cwd) {
       '',
       report.preflight
         ? report.ok
-          ? 'publishing is possible; `nebis publish` still verifies each page by query-back'
+          ? 'publishing is possible; `nebis publish` still verifies each page by reading it back (search, or the team recent-page listing when the search cannot see a fresh page)'
           : 'pre-flight would pass, so a publish would be attempted — but the team probe failed, so it could not be verified as published'
         : 'publishing would fail pre-flight; local capture, proposals and replay are unaffected',
     ].join('\n')

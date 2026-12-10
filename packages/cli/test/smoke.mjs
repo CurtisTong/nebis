@@ -9377,6 +9377,10 @@ check('SKILL.md and README describe the commands that exist', () => {
       .filter((flag) => !options.has(flag))
       // `npm publish --dry-run` is not a nebis flag.
       .filter((flag) => flag !== 'dry-run')
+      // `gbrain-query-smart --list` is not one either: it is the platform
+      // wrapper's listing mode, and the README has to name it because which mode
+      // answered is the difference between the two kinds of `verified`.
+      .filter((flag) => flag !== 'list')
     if (missingFlags.length > 0) throw new Error(`${label} names flags that do not exist: ${missingFlags.join(', ')}`)
   }
 

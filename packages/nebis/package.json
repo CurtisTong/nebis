@@ -1,6 +1,6 @@
 {
   "name": "@nebis/nebis",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "npx entry point for nebis — a self-iterating loop for AI coding agents. Delegates to @nebis/cli.",
   "type": "module",
   "bin": {
