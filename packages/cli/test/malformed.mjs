@@ -480,7 +480,7 @@ check('a quoted whoami with a trailing comment keeps neither the quotes nor the 
       '  url: "https://team.invalid"   # internal',
       '  client_id: "cid"',
       '  client_secret: "secret"',
-      'whoami: "someone"                     # e.g. name@example.com',
+      'whoami: "someone"                   # e.g. name@example.com',
       'enabled: true',
       '',
     ].join('\n'),

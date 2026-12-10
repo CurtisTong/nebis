@@ -188,9 +188,9 @@ approved ──► queued ──► sending ──► verified ──► withdra
 
 每项应记录：命令、退出码、stdout/stderr 摘要、查回结果、以及是否改变本文的结论。
 
-**2026-12-10 真实团队库实测（本机 + 生产团队脑 team-brain.example:3001）**
+**2026-12-10 真实团队库实测（本机 + 一个生产团队脑；地址与账号不写在这里——这是公开仓库）**
 
-用户 `someone` 走完 SSO 自助接入（member 复用，device_label `member-laptop`），凭据写入
+一位成员走完平台 SSO 自助接入（member 复用），凭据写入
 `~/.gbrain/team-routing.yaml` 后：
 
 | 项 | 结果 |
@@ -199,7 +199,7 @@ approved ──► queued ──► sending ──► verified ──► withdra
 | 用户绑定 token（ensure-login / PKCE） | ✅ 写入 `oauth-token-cache.json`（带 user_id、refresh_token） |
 | `provider doctor gbrain` | ✅ 全绿（7 项 ok + withdraw warn） |
 | 真实写入 `publish p-20261210-101 --write` | ✅ `verified`：wrapper **rc=1**（个人侧缺 gbrain CLI），团队页已写入并回读确认 |
-| 远端页面 | ✅ `nebis/p-20261210-101`，`type: convention`，`author: someone`，`source_kind: mcp:put_page` |
+| 远端页面 | ✅ `nebis/p-20261210-101`，`type: convention`，`author: <SSO 显示名>`，`source_kind: mcp:put_page` |
 | **frontmatter 保留（写入路径）** | ✅ 6 个自定义键全部保留：`source/project/nebis_hash/nebis_kind/nebis_project/nebis_proposal` |
 | 二次 `--write` | ✅ 先回读命中，未重复写入 |
 | `publish status --verify` | ✅ 「still readable in the team brain」 |
@@ -219,7 +219,7 @@ wire 形状与适配器判断，但**没有**验证真实服务的三件事：�
 
 ---
 
-### 8.1 阶段 A 实测结果（2026-12-10，生产团队脑 team-brain.example:3001）
+### 8.1 阶段 A 实测结果（2026-12-10，一个生产团队脑）
 
 在 `test/` 命名空间、`--type test`、slug `test/nebis-contract-*` 下用真实 wrapper 与 MCP 只读探针做的四项实验，测完即软删除清理。
 
@@ -232,7 +232,7 @@ wire 形状与适配器判断，但**没有**验证真实服务的三件事：�
 
 **顺带确认的两条**：
 
-- `type` 由 wrapper 的 `--type` 决定并落到页面 `type` 列；`author` 取自 `X-Gbrain-User`（实测 `someone`），不是 token 里的 `user_id`。
+- `type` 由 wrapper 的 `--type` 决定并落到页面 `type` 列；`author` 取自 `X-Gbrain-User`（实测为成员 SSO 显示名），不是 token 里的 `user_id`。
 - 平台已有查询/使用遥测：`log_access`、`knowledge_quality_overview`、`knowledge_quality_rank`、`knowledge_quality_alert`、`mcp_request_log_list`。也就是说设计稿里「被检索」这一档指标**平台确实能提供**，只是 V1 的 Nebis 侧还没有消费它——这属于阶段 D，不是这次的范围。
 
 **没有测到的**：提交到语义相近的**生产页**时 dedup 是否会合并（会污染真实知识，不做）；`mandatory_dual` 下团队成功但个人失败时 wrapper 是否仍 rc=1（已在 A3 的反向组合与真实发布中间接观察到，即 2026-12-10 那次 rc=1 + 团队成功）。
