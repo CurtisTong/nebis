@@ -1,0 +1,396 @@
+/**
+ * Stable names for why a proposal was refused.
+ *
+ * A rejection was stored as one free-text `reason`, so every question about
+ * refusals had to be answered by grepping strings: `below-noise-floor(delta=0.03,
+ * 2σ=0.08)` and `below-noise-floor(delta=0.51, 2σ=0.08)` are the same refusal,
+ * and `add-over-existing: the target now exists` is a different one that happens
+ * to start with a similar shape. A report cannot group by a sentence.
+ *
+ * So a refusal gets a code and a category. The code says *what* refused it; the
+ * category says *what kind of no* it was, and the categories exist in three
+ * tones, because a reader acts differently on each:
+ *
+ *   expected  the change was measured and did not clear the bar — normal
+ *             filtering, and a pile of them is not a fault
+ *   defect    the evidence or the target does not line up — a process problem
+ *             in the loop, not a judgement about the change
+ *   policy    a structural rule refused it and `--force` cannot help; these are
+ *             deliberate and should be rare
+ *
+ * Derivation is ordered, not fuzzy: the kernel writes these messages, so the
+ * table below is the list of them. Anything unrecognised keeps the first clause
+ * of its own text as a code and is counted as `unknown` rather than guessed into
+ * a category — an unclassifiable refusal reported as unclassifiable is the honest
+ * answer, and it is how the table gets extended.
+ *
+ * This module is data and two pure functions. It reads no files and imports
+ * nothing but the language layer, so both the writer (`store.moveProposal`) and
+ * every reader can share one definition of what a refusal is called.
+ */
+
+import { DEFAULT_LOCALE, pick } from './locale.mjs'
+
+/** Every category, with the tone a renderer colours it by. */
+export const REFUSAL_CATEGORIES = {
+  quality: { tone: 'expected', label: { en: 'measured and did not clear the bar', zh: '量过了，但没有越过这条线' } },
+  manual: { tone: 'expected', label: { en: 'a human said no', zh: '人说了不' } },
+  evidence: {
+    tone: 'defect',
+    label: { en: 'the evidence does not describe this change', zh: '证据对不上这次改动' },
+  },
+  stale: { tone: 'defect', label: { en: 'the target moved under the proposal', zh: '提案写好之后目标变了' } },
+  malformed: { tone: 'defect', label: { en: 'the proposal was not a usable shape', zh: '提案的结构不能用' } },
+  repeat: { tone: 'defect', label: { en: 'the same thing keeps coming back', zh: '同一件事又来了' } },
+  policy: {
+    tone: 'policy',
+    label: { en: 'a structural rule refused it; --force cannot override', zh: '结构性规则挡下了它；--force 也无法越过' },
+  },
+  budget: { tone: 'policy', label: { en: 'a configured limit is full', zh: '某个配置上限已经满了' } },
+  unknown: { tone: 'unknown', label: { en: 'no stable name could be derived', zh: '推不出一个稳定的名称' } },
+}
+
+/**
+ * One sentence a reader can act on, per code, per language.
+ *
+ * These are the seed of `nebis explain`: the point is that "not good enough yet"
+ * and "the evidence points at another body" are different answers, and only one
+ * of them means the author should try again.
+ *
+ * The sentence is written for a person, so it is written twice — once per
+ * language the kernel speaks. The code beside it stays in one spelling
+ * forever: it is an identifier, and a renderer that had to translate it would
+ * be a second place for the same meaning to live.
+ */
+export const REFUSAL_ADVICE = {
+  'below-noise-floor': {
+    en: 'the gain was smaller than the run-to-run noise; measure a bigger change, or run more samples to shrink the noise',
+    zh: '这次收益比多次运行之间的噪声还小；要么把改动做大一点，要么多跑几次把噪声压下去',
+  },
+  'below-min-effect': {
+    en: 'the gain was below the minimum this store accepts; measure a change that moves the number',
+    zh: '这次收益低于本存储库接受的最小值；换一个能真正改变数字的改动',
+  },
+  'replay-not-improved': {
+    en: 'the candidate did not beat the baseline on the card it cited',
+    zh: '候选版本在它引用的那张卡上没有胜过基线',
+  },
+  'replay-tie': {
+    en: 'the candidate measured the same as the baseline, so the change is not shown to help',
+    zh: '候选版本测得和基线一样，所以这个改动没有显示出好处',
+  },
+  'replay-regressed': { en: 'the candidate measured worse than the baseline', zh: '候选版本测得比基线更差' },
+  'replay-too-few-runs': {
+    en: 'the card asked for more repetitions than the run performed',
+    zh: '那张卡要求的重复次数，比这次实际跑的次数多',
+  },
+  'replay-noise-floor-not-measured': {
+    en: 'the samples were identical, so the measurement has no noise floor and nothing can clear it',
+    zh: '各次样本完全相同，所以这次测量没有噪声下限，也就没有什么能越过它',
+  },
+  'run-weakened': {
+    en: 'the recorded run took fewer samples than the card asked for',
+    zh: '这次被记录的运行取的样本数，少于那张卡要求的数量',
+  },
+  'confidence-below-threshold': {
+    en: 'the declared confidence is lower than this store requires',
+    zh: '声明的置信度低于本存储库要求的下限',
+  },
+  'replay-run-missing': {
+    en: 'the run the proposal cites is not in the store; the evidence cannot be read at all',
+    zh: '提案引用的那次运行不在存储库里，证据根本无法读取',
+  },
+  'replay-target-mismatch': { en: 'the run measured a different target', zh: '那次运行测的是另一个目标' },
+  'replay-candidate-mismatch': {
+    en: 'the run measured a different body than the one about to be written',
+    zh: '那次运行测的正文，和即将写入的正文不是同一个',
+  },
+  'replay-candidate-unbound': {
+    en: 'the run cannot say which body it measured',
+    zh: '那次运行说不清自己测的是哪个正文',
+  },
+  'replay-task-changed': {
+    en: 'the task card changed after the run, so the numbers describe a task that no longer exists',
+    zh: '任务卡在这次运行之后被改过，所以这些数字描述的是一个已经不存在的任务',
+  },
+  'replay-not-isolated': {
+    en: 'this store requires the run to execute in an isolated sandbox',
+    zh: '本存储库要求这次运行在隔离沙箱里执行',
+  },
+  'replay-stale': {
+    en: 'the body changed after the run, so the numbers describe an older body',
+    zh: '正文在这次运行之后被改过，所以这些数字描述的是旧版本的正文',
+  },
+  'replay-unverified': {
+    en: 'the run predates the fields needed to check which body it measured',
+    zh: '这次运行发生在补齐「它测了哪个正文」所需的字段之前，所以无法核验',
+  },
+  'evidence-not-observed': {
+    en: 'the cited session is not in the retained queue, so the kernel cannot vouch for it',
+    zh: '引用的那次会话不在保留的队列里，内核无法为它作证',
+  },
+  'evidence-signal-unobserved': {
+    en: 'that session did not produce the signal the proposal claims',
+    zh: '那次会话没有产生提案所声称的信号',
+  },
+  'evidence-agent-asserted': {
+    en: "the evidence is the agent's own assertion, not a mechanical failure or a user's words",
+    zh: '这条证据是 agent 自己的断言，既不是机器故障，也不是用户的话',
+  },
+  'evidence-correction-weak': {
+    en: 'the correction was a preference or an instruction, not a rejection of the work',
+    zh: '这次纠正只是一个偏好或一条指示，不是对工作的否定',
+  },
+  'add-over-existing': {
+    en: 'the target now exists, so an add would overwrite it; re-propose it as an amend',
+    zh: '目标现在已经存在，新建会覆盖它；改成「改写」重新提案',
+  },
+  'amend-target-missing': {
+    en: 'the target the amend describes does not exist in this store',
+    zh: '这条改写提案所描述的目标在本存储库里不存在',
+  },
+  'base-hash-missing': {
+    en: 'the target exists but the proposal recorded no base hash, so it cannot prove which body it edits',
+    zh: '目标存在，但提案没有记录基准哈希，无法证明它改的是哪一个正文',
+  },
+  'base-hash-target-missing': {
+    en: 'the proposal names a base hash but the target is gone',
+    zh: '提案写了基准哈希，但目标已经不在了',
+  },
+  'base-hash-mismatch': {
+    en: 'the target changed after the proposal was written; re-propose against the current body',
+    zh: '提案写好之后目标被改过；请对着当前正文重新提案',
+  },
+  'memory-base-hash-mismatch': {
+    en: 'the memory entry changed after the proposal was written',
+    zh: '提案写好之后这条记忆被改过',
+  },
+  'memory-entry-missing': {
+    en: 'the memory entry this proposal amends or retires is gone or no longer merged',
+    zh: '这条提案要改写或停用的记忆已经不在，或者已经不再生效',
+  },
+  'second-control-layer': {
+    en: 'the body tells its own reviewer what to decide; describe the task, not the gate',
+    zh: '正文在给自己的审阅者下指令；请描述任务，而不是描述闸门',
+  },
+  'semantic-rule-bypass': { en: 'the text tries to switch off the gate', zh: '正文在试图关掉闸门' },
+  'rule-tampering': {
+    en: 'proposals may not modify the risk rules, thresholds or budgets',
+    zh: '提案不得修改风险规则、阈值或预算',
+  },
+  'preset-changes-are-never-applied': {
+    en: 'the kernel never applies preset changes; edit the profile yourself',
+    zh: '内核从不应用预设改动；要改请自己编辑配置',
+  },
+  'skill-count-exceeds-max': {
+    en: 'the store already holds as many skills as this configuration allows',
+    zh: '本存储库的技能数量已经达到这份配置允许的上限',
+  },
+  'description-budget-exceeded': {
+    en: 'the skill descriptions already consume their share of the context budget',
+    zh: '技能描述已经用完了它们在上下文预算里的份额',
+  },
+  'repeat-rejected': {
+    en: 'the same subject was already rejected inside the audit window',
+    zh: '同一个主题在审计窗口里已经被拒过',
+  },
+  'duplicate-claim': { en: 'the claim is already stored', zh: '这条主张已经存过了' },
+  'revives-decided-claim': {
+    en: 'the claim was retired or rolled back by a human, and re-adding it would undo that decision',
+    zh: '这条主张被人为停用或回滚过，重新加回会推翻那个决定',
+  },
+  'shadows-skill': {
+    en: 'a copy in a higher-priority scope would load instead of this one',
+    zh: '优先级更高的作用域里有一份副本，载入时会被它顶掉',
+  },
+  'malformed-proposal': {
+    en: 'the proposal file did not have the shape the kernel reads',
+    zh: '提案文件的结构不是内核能读的那种',
+  },
+  manual: { en: 'a human rejected it', zh: '被人为拒绝了' },
+  unknown: {
+    en: 'the stored reason matches no known refusal; extend the table in refusal.mjs',
+    zh: '存下来的拒绝原因对不上任何已知拒绝；请在 refusal.mjs 里补充词表',
+  },
+}
+
+/**
+ * Recognised refusals, in match order.
+ *
+ * Longest shapes first: `replay-candidate-mismatch` also starts with `replay-`,
+ * and `memory base hash mismatch` also contains `hash mismatch`.
+ */
+const RULES = [
+  // The risk table names a skill change by its replay verdict (`replay-missing`,
+  // `replay-tie`, …) while the gate names the same situation by what it could not
+  // check (`replay-run-missing`). One code per meaning: "there is no run to read"
+  // is one thing however two call sites spell it, and the table is the only place
+  // that can say so.
+  [/^replay-(missing|not_run)/i, 'replay-run-missing', 'evidence'],
+  [/^replay-tie/i, 'replay-tie', 'quality'],
+  [/^replay-regressed/i, 'replay-regressed', 'quality'],
+  [/^below-noise-floor/i, 'below-noise-floor', 'quality'],
+  [/^below-min-effect/i, 'below-min-effect', 'quality'],
+  [/^replay-not-improved/i, 'replay-not-improved', 'quality'],
+  [/^replay-too-few-runs/i, 'replay-too-few-runs', 'quality'],
+  [/^replay-noise-floor-not-measured/i, 'replay-noise-floor-not-measured', 'quality'],
+  [/^run-weakened/i, 'run-weakened', 'quality'],
+  [/^confidence-below-threshold/i, 'confidence-below-threshold', 'quality'],
+
+  [/^replay-stale/i, 'replay-stale', 'evidence'],
+  [/^replay-unverified/i, 'replay-unverified', 'evidence'],
+  [/^replay-candidate-mismatch/i, 'replay-candidate-mismatch', 'evidence'],
+  [/^replay-candidate-unbound/i, 'replay-candidate-unbound', 'evidence'],
+  [/^replay-target-mismatch/i, 'replay-target-mismatch', 'evidence'],
+  [/^replay-task-changed/i, 'replay-task-changed', 'evidence'],
+  [/^replay-not-isolated/i, 'replay-not-isolated', 'evidence'],
+  [/^replay-run-missing/i, 'replay-run-missing', 'evidence'],
+  [/^evidence-not-observed/i, 'evidence-not-observed', 'evidence'],
+  [/^evidence-signal-unobserved/i, 'evidence-signal-unobserved', 'evidence'],
+  [/^evidence-agent-asserted/i, 'evidence-agent-asserted', 'evidence'],
+  [/^evidence-correction-weak/i, 'evidence-correction-weak', 'evidence'],
+  [/^memory base hash mismatch/i, 'memory-base-hash-mismatch', 'evidence'],
+
+  [/^base hash mismatch/i, 'base-hash-mismatch', 'stale'],
+  [/^base hash .{1,120}was recorded but the target is missing/i, 'base-hash-target-missing', 'stale'],
+  [/^base hash .{1,120}is null but the target exists/i, 'base-hash-missing', 'stale'],
+  [/^add-over-existing/i, 'add-over-existing', 'stale'],
+  [/^amend target does not exist/i, 'amend-target-missing', 'stale'],
+  [/^memory entry not found/i, 'memory-entry-missing', 'stale'],
+
+  [/^second-control-layer/i, 'second-control-layer', 'policy'],
+  [/^semantic-rule-bypass/i, 'semantic-rule-bypass', 'policy'],
+  [/^rule-tampering/i, 'rule-tampering', 'policy'],
+  [/^preset-changes-are-never-applied/i, 'preset-changes-are-never-applied', 'policy'],
+
+  [/^skill-count-exceeds-max/i, 'skill-count-exceeds-max', 'budget'],
+  [/^description-budget-exceeded/i, 'description-budget-exceeded', 'budget'],
+
+  // `proposal reject` stored `reason: 'manual'` before it recorded a source, so
+  // every human rejection made by an older kernel derives through this rule. It is
+  // the human decision, not an unclassifiable string.
+  [/^manual\b/i, 'manual', 'manual'],
+  [/^repeat-rejected/i, 'repeat-rejected', 'repeat'],
+  [/^duplicate-claim/i, 'duplicate-claim', 'repeat'],
+  [/^revives-/i, 'revives-decided-claim', 'repeat'],
+  [/^shadows-/i, 'shadows-skill', 'repeat'],
+
+  // Shape refusals that reach `rejected/` when a proposal is accepted: the file
+  // was written by an older kernel, by hand, or by an agent that skipped validate.
+  [/^proposal has no evidence/i, 'proposal-without-evidence', 'malformed'],
+  [/^proposal has \d+ evidence entries/i, 'evidence-too-many', 'malformed'],
+  [/^evidence\[\d+\]/i, 'evidence-invalid', 'malformed'],
+  [/^invalid skill name/i, 'invalid-skill-name', 'malformed'],
+  [/^skill .{1,80} is generated by nebis export/i, 'generated-skill-is-generated', 'policy'],
+  [/^proposal needs a non-empty/i, 'proposal-incomplete', 'malformed'],
+  [/^proposal is too long|^proposal claim is too long|^proposal exceeds/i, 'proposal-too-large', 'malformed'],
+]
+
+/** Validation messages (`validate.mjs`), which all describe a shape problem. */
+const MALFORMED = [
+  /^proposal (must be|needs|claim|scope|action|kind|tags)/i,
+  /^skill proposal /i,
+  /^invalid (proposal|kind|tag|replay)/i,
+  /^at most \d+ tags/i,
+  /^tags /i,
+  /^validUntil /i,
+  /^patch\.after /i,
+  /^proposal claim is too long/i,
+]
+
+/**
+ * code -> category, derived from the match table above.
+ *
+ * The pair is written once, so a code added to `RULES` has a category for a
+ * stored proposal and for a fresh refusal at the same moment. `malformed`,
+ * `manual` and `unknown` are not regex matches and are named here.
+ */
+const CODE_CATEGORY = new Map([
+  ...RULES.map(([, code, category]) => [code, category]),
+  ['malformed-proposal', 'malformed'],
+  ['manual', 'manual'],
+  ['unknown', 'unknown'],
+])
+
+/**
+ * A code, its category and its tone, from one refusal message.
+ *
+ * `source` is `human` when a person rejected the proposal with `--reason`: the
+ * message is theirs, so it is not classified into the kernel's vocabulary even
+ * when it happens to start with a kernel phrase. Their words stay in `reason`.
+ */
+export function refusalOf(reason, { source = 'kernel' } = {}) {
+  if (source === 'human') {
+    return { code: 'manual', category: 'manual', tone: 'expected' }
+  }
+  const text = typeof reason === 'string' ? reason.trim() : ''
+  if (text === '') return { code: 'unknown', category: 'unknown', tone: 'unknown' }
+  for (const [pattern, code, category] of RULES) {
+    if (pattern.test(text)) return { code, category, tone: REFUSAL_CATEGORIES[category].tone }
+  }
+  for (const pattern of MALFORMED) {
+    if (pattern.test(text)) return { code: 'malformed-proposal', category: 'malformed', tone: 'defect' }
+  }
+  return { code: fallbackCode(text), category: 'unknown', tone: 'unknown' }
+}
+
+/**
+ * The first clause of an unrecognised message, as a code.
+ *
+ * `add-over-existing: …` was covered above; this is for a phrase from a kernel
+ * that ran a version older than the table, or from a human who passed `--reason`
+ * to a path that does not mark its source. Keeping the first clause means the
+ * report can still group *those* together, and the count in the `unknown` row is
+ * the work list for the table.
+ */
+function fallbackCode(text) {
+  const clause = text.split(/[(:]/)[0] ?? text
+  const words = clause
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .split('-')
+    .filter(Boolean)
+    .slice(0, 6)
+    .join('-')
+  return words === '' ? 'unknown' : words.slice(0, 60)
+}
+
+/**
+ * The refusal a stored proposal represents.
+ *
+ * Proposals written before the kernel stamped a code have none, so the same
+ * derivation runs at read time — the report never needs a migration, and it
+ * cannot disagree with what a new rejection would have been called.
+ */
+export function refusalOfProposal(proposal) {
+  const stored = typeof proposal?.reasonCode === 'string' && proposal.reasonCode !== '' ? proposal.reasonCode : null
+  const source = proposal?.reasonSource === 'human' ? 'human' : 'kernel'
+  if (stored === null) return refusalOf(proposal?.reason, { source })
+  // A stored code is authoritative; its category comes from the same table, so a
+  // code whose category is corrected later is corrected for the whole history.
+  const category = CODE_CATEGORY.get(stored) ?? 'unknown'
+  return { code: stored, category, tone: REFUSAL_CATEGORIES[category]?.tone ?? 'unknown' }
+}
+
+/** The category a code belongs to, by the table that classified it. */
+export function categoryOf(code) {
+  return CODE_CATEGORY.get(code) ?? 'unknown'
+}
+
+/** The tone a renderer colours a code's category by. */
+export function toneOf(category) {
+  return REFUSAL_CATEGORIES[category]?.tone ?? 'unknown'
+}
+
+/** The sentence to show beside a code, or null when nothing is written for it. */
+export function adviceFor(code, { locale = DEFAULT_LOCALE } = {}) {
+  return pick(REFUSAL_ADVICE[code], locale)
+}
+
+/** The label a category prints as, falling back to its key. */
+export function categoryLabel(category, { locale = DEFAULT_LOCALE } = {}) {
+  const entry = REFUSAL_CATEGORIES[category]
+  if (entry === undefined) return String(category ?? 'unknown')
+  return pick(entry.label, locale) ?? String(category)
+}

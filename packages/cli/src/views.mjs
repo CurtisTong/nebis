@@ -305,3 +305,58 @@ export function observedSessions(scope, cwd) {
     ),
   }
 }
+
+/**
+ * What a window of queued records contains, in the shape both `analytics` and
+ * `report` publish.
+ *
+ * The loop's first stage is the one number every later number is divided by, so
+ * it is defined once: `analytics` asks for a collector's view of it and `report`
+ * asks for a funnel, and the two must not disagree about how many turns were
+ * learnable. `isLearnable` is the kernel's own predicate — `S1` or `S2`, not the
+ * shape of the record — so a malformed row that happens to carry a `signals`
+ * array is still counted the same way `reflect` would count it.
+ *
+ * A record with no usable `signals` is counted in `total` and in `malformed`:
+ * it is a turn the loop received and could not read, which is not the same as a
+ * clean turn.
+ */
+export function summarizeQueue(records) {
+  const signals = { S1: 0, S2: 0, S3: 0 }
+  const corrections = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
+  const byTool = new Map()
+  let learnable = 0
+  let malformed = 0
+  for (const record of Array.isArray(records) ? records : []) {
+    const tool = typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown'
+    const entry = byTool.get(tool) ?? { tool, records: 0, failed: 0, corrections: 0 }
+    entry.records += 1
+    // An outcome is read whether or not the signals are, so a row the kernel
+    // cannot classify still counts as failed for the adapter that produced it.
+    if (record?.outcome === 'failed' || record?.outcome === 'partial') entry.failed += 1
+    if (!Array.isArray(record?.signals)) {
+      malformed += 1
+      byTool.set(tool, entry)
+      continue
+    }
+    let learnableRecord = false
+    for (const signal of record.signals) {
+      if (signal?.type in signals) signals[signal.type] += 1
+      if (signal?.type === 'S1' || signal?.type === 'S2') learnableRecord = true
+      if (signal?.type === 'S2') entry.corrections += 1
+      for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
+        if (kind in corrections && Number.isFinite(count)) corrections[kind] += count
+      }
+    }
+    if (learnableRecord) learnable += 1
+    byTool.set(tool, entry)
+  }
+  return {
+    total: Array.isArray(records) ? records.length : 0,
+    learnable,
+    malformed,
+    signals,
+    corrections,
+    byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
+  }
+}

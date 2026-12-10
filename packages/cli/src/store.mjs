@@ -30,6 +30,7 @@ import {
   ValidationError,
   assertVersionHash,
 } from './validate.mjs'
+import { refusalOf } from './refusal.mjs'
 
 /**
  * The store is plain files. No database, no daemon, no network.
@@ -68,6 +69,12 @@ export function layout(scope, opts) {
     // there. `adapters/` used to exist and was read by nothing at all.
     reports: path.join(root, 'reports'),
     versions: path.join(root, 'versions'),
+    // Daily counts that outlive the files they describe. `gc` is the only writer
+    // (it is the only thing that knows what is about to be deleted), and the
+    // report is the only reader: a funnel that covers the whole history of the
+    // store needs the parts retention removed, or every window before the
+    // retention horizon reads as "nothing happened".
+    stats: path.join(root, 'stats'),
   }
 }
 
@@ -84,6 +91,7 @@ ledger.jsonl
 reports/
 replay/runs/
 replay/candidates/
+stats/
 versions/
 publish/
 usage.jsonl
@@ -1017,9 +1025,29 @@ function decidedAt(to, extra) {
   return {}
 }
 
+/**
+ * The refusal code, stamped where the decision is made rather than at each site.
+ *
+ * Nine call sites move a proposal to `rejected/` (and a tenth is a human running
+ * `proposal reject`). A field every caller has to remember is a field the tenth
+ * caller forgets, which is the same argument `decidedAt` above is written from.
+ * Derivation lives in `refusal.mjs` so a reader of an old proposal, which has no
+ * stamp, gets the identical answer.
+ */
+function refusalStamp(to, extra) {
+  if (to !== 'rejected') return {}
+  const source = extra.reasonSource === 'human' ? 'human' : 'kernel'
+  const { code, category } = refusalOf(extra.reason, { source })
+  return {
+    ...(extra.reasonCode ? {} : { reasonCode: code }),
+    ...(extra.reasonCategory ? {} : { reasonCategory: category }),
+    ...(extra.reasonSource ? {} : { reasonSource: source }),
+  }
+}
+
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   assertProposalId(id)
-  extra = { ...decidedAt(to, extra), ...extra }
+  extra = { ...decidedAt(to, extra), ...refusalStamp(to, extra), ...extra }
   const paths = layout(scope, opts)
   const fromDir = paths[from === 'rolled_back' ? 'rolledBack' : from]
   const toDir = paths[to === 'rolled_back' ? 'rolledBack' : to]

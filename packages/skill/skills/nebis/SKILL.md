@@ -49,6 +49,20 @@ several machines. The four rules that matter: never average a rate, never add tw
 machines' skill counts, recompute the decay buckets against one clock, never mix
 windows. The full contract is `references/analytics-format.md`.
 
+`nebis report` answers the different question of *where the loop stopped*: the
+four stages as one funnel, then the refusals grouped by kind of no — `expected`
+(measured, did not clear the bar), `defect` (the evidence or the target does not
+line up), `policy` (a structural rule, which `--force` cannot carry). Its pending
+rows are judged by the same `classify`/`passesGate` pair `proposal accept` uses,
+so "would pass now" is the command's answer rather than an estimate. `nebis trace
+<proposal-id|skill|session>` follows one id: the sessions it cites and whether the
+queue still holds them, the ledger lines, what it became, and how often it was
+read. A gap means retention removed the file, and the gap names the window — never
+report a gap as "no evidence". `nebis explain <code|proposal-id>` turns one refusal
+into the sentence that says what to do about it, and answers "why is this pending
+proposal not moving" with the same two predicates `accept` uses. All three commands
+are read-only and take no lock.
+
 ## Publishing to a hosted team brain (only when asked)
 
 A team may keep its shared knowledge in a hosted service instead of a directory.

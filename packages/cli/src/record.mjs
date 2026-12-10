@@ -153,7 +153,12 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
 
 /** True when the record carries evidence strong enough to learn from. */
 export function isLearnable(record) {
-  return record.signals.some((s) => s.type === 'S1' || s.type === 'S2')
+  // `signals` is an array in every row `normalize` writes, but a row can also come
+  // from an older kernel, a hand edit, or a transcription of one. A row whose
+  // signals cannot be read is not learnable — and asking the question must not be
+  // the thing that crashes `report`, `analytics` or `reflect`.
+  if (!Array.isArray(record?.signals)) return false
+  return record.signals.some((signal) => signal?.type === 'S1' || signal?.type === 'S2')
 }
 
 /**

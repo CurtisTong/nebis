@@ -16,7 +16,8 @@ import { discoverProjectRoot, shouldPromote } from './scope.mjs'
 import { layout, listProposals, listSkills, droppedTurns, readMemory, readQueueSince, readUsage, listReplayRuns } from './store.mjs'
 import { exists, nowIso, oneLine, sha256, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { mergedLiveState } from './views.mjs'
+import { mergedLiveState, summarizeQueue } from './views.mjs'
+import { isLearnable } from './record.mjs'
 
 // One number, checked against the shipped schema by a test: a report that
 // announces a version the schema does not describe is worse than unversioned.
@@ -51,33 +52,17 @@ export function cmdAnalytics(flags, cwd) {
   }
   const warnings = []
 
-  // Records: who is actually reporting, and what they report.
+  // Records: who is actually reporting, and what they report. One definition of
+  // "what a window of records contains", shared with `report`: the funnel divides
+  // every later number by this one, so the two commands must not disagree about
+  // how many turns were learnable, nor about what the S2s actually were — the
+  // loop's input quality, not only its volume.
   const queue = readQueueSince(scope, sinceMs, { cwd, onError: (err) => warnings.push(err) })
-  const byTool = new Map()
-  const signals = { S1: 0, S2: 0, S3: 0 }
-  // What the S2s actually were, when the adapter classified them: the loop's
-  // input quality, not only its volume.
-  const correctionKinds = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
-  let learnableRecords = 0
-  for (const record of queue) {
-    const tool = typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown'
-    const entry = byTool.get(tool) ?? { tool, records: 0, failed: 0, corrections: 0 }
-    entry.records += 1
-    let learnable = false
-    for (const signal of record?.signals ?? []) {
-      if (signal?.type in signals) signals[signal.type] += 1
-      if (signal?.type === 'S1' || signal?.type === 'S2') learnable = true
-      for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
-        if (kind in correctionKinds && Number.isFinite(count)) correctionKinds[kind] += count
-      }
-    }
-    if (record?.outcome === 'failed' || record?.outcome === 'partial') entry.failed += 1
-    for (const signal of record?.signals ?? []) {
-      if (signal?.type === 'S2') entry.corrections += 1
-    }
-    if (learnable) learnableRecords += 1
-    byTool.set(tool, entry)
-  }
+  const window = summarizeQueue(queue)
+  const byTool = new Map(window.byTool.map((entry) => [entry.tool, entry]))
+  const signals = window.signals
+  const correctionKinds = window.corrections
+  const learnableRecords = window.learnable
 
   // Batches: closed and what came out of them.
   const batchDir = layout(scope, { cwd, home }).batches
@@ -345,7 +330,11 @@ export function cmdAnalytics(flags, cwd) {
       // Learnable per tool needs the per-tool pass over the queue; do it here so
       // the rates are comparable across tools rather than store-wide.
       const rows = queue.filter((record) => (typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown') === entry.tool)
-      const learnable = rows.filter((record) => (record?.signals ?? []).some((signal) => signal?.type === 'S1' || signal?.type === 'S2')).length
+      // The shared predicate, not a private copy of it: this pass crashed on a row
+      // whose `signals` was not an array while `report` called the same row
+      // `malformed`, and two views disagreeing about a row's readability is the
+      // same class of bug as disagreeing about its count.
+      const learnable = rows.filter(isLearnable).length
       return {
         ...entry,
         learnable,
@@ -377,7 +366,7 @@ export function cmdAnalytics(flags, cwd) {
     if (!bucket) continue
     bucket.records += 1
     let learnable = false
-    for (const signal of record?.signals ?? []) {
+    for (const signal of Array.isArray(record?.signals) ? record.signals : []) {
       if (signal?.type === 'S1' || signal?.type === 'S2') learnable = true
       if (signal?.type === 'S2') bucket.explicitCorrections += Number(signal?.categories?.explicit) || 0
     }

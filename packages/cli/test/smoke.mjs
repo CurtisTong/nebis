@@ -8504,6 +8504,13 @@ check('every --json shape matches the documented contract', () => {
     'proposal list': () => run(['proposal', 'list', '--json'], { cwd: dir }),
     'proposal show': () => run(['proposal', 'show', 'p-20261205-400', '--json'], { cwd: dir }),
     'proposal accept': () => run(['proposal', 'accept', 'p-20261205-400', '--force', '--json'], { cwd: dir }),
+    // The report and the trace read the store the probes above built, so the
+    // `--json` shape is checked against a real chain rather than an empty store.
+    report: () => run(['report', '--json'], { cwd: dir }),
+    trace: () => run(['trace', 'p-20261205-400', '--json'], { cwd: dir }),
+    // `manual` is a code the vocabulary always knows, so this probe does not
+    // depend on the fixture having produced any particular refusal.
+    explain: () => run(['explain', 'manual', '--json'], { cwd: dir }),
     replay: () => run(['replay', '--json'], { cwd: dir }),
     'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
     'replay --examples': () => run(['replay', '--examples', '--json'], { cwd: dir }),

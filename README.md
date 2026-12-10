@@ -607,6 +607,10 @@ gc --write              remove old queue/versions/replay/batches/reports
 usage [kind] <name>     record that a skill/memory/proposal was read
 audit                   report merged items past the T+7 window without usage, and every forced merge
 audit --rollback        roll back stale merged items explicitly
+analytics               what the loop produced: records, batches, proposals, reads
+report                  the loop as one funnel, and refusals grouped by kind of no
+trace <id|skill|session>  one chain: observation -> proposal -> merge -> reads
+explain <code|proposal>  what one refusal means, or why one proposal is not moving
 schedule                print the external daily/weekly/audit scheduler plan
 schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)
@@ -739,6 +743,20 @@ bundle in a subdirectory is not pruned, because `gc` removes files and does not
 delete a tree a tool manages; `gc` names those directories rather than counting the
 whole directory as managed (`1 directory in reports/ is not pruned`).
 
+`stats/daily.jsonl` is the other exception, and it exists because of retention
+rather than despite it. `gc` is the only code that knows what is about to be
+deleted, so before removing a queue day, a replay run, a closed batch or a report it
+appends what that file held: how many turns, how many were learnable, how many
+batches produced something. Counts only, never identities — membership is what
+retention was asked to remove, and keeping it here would undo the deletion under
+another name. It is machine-local (machine-local `.gitignore` entry `stats/`), and
+it is what makes a window older than the retention horizon describable at all: the
+run that records it is the run that would otherwise have destroyed it. A row is
+written after the file is gone, never before, so a crash between the two loses a
+count (a report that says less than happened) instead of double-counting the same
+day on the next run (a report that says more) — and the report names the difference
+when it can detect it.
+
 ## The audit trail
 
 `ledger.jsonl` is append-only and records every write that changes the store:
@@ -787,6 +805,54 @@ The drop rows sit in `ledger.jsonl`, which has no retention: 20 000 of them is
 by the same assumption as the rest of the ledger (an audit trail is worth its
 bytes).
 
+## Seeing the loop as one funnel
+
+`analytics` answers "how much". `report` answers "where did it stop": it puts the
+four stages in one place — captured, learnable, reflected, gated, consumed — because
+they live in four file families (queue, batches, proposals, usage) that share
+nothing but an id.
+
+    capture      412 turns  ·  63 learnable (15.3%)  ·  2 dropped (lock-timeout 2)
+    reflection     9 batches  ·  8 productive, 1 empty  ·  21 proposals filed
+    gate          21 filed  ·  14 merged (66.7%)  ·  forced 1  ·  5 rejected  ·  2 rolled back
+                  pending 2  ·  would pass now 1  ·  refused 1
+    consumption    6 skills  ·  4 read (66.7%)  ·  2 never read  ·  memory 3 active
+
+Three properties are load-bearing, and each one is a failure the command is written
+against:
+
+- **Every printed number is in `--json`.** The text is a rendering of the payload,
+  never a second computation: two numbers that disagree are worse than one.
+- **A pruned window is not an empty one.** Retention deletes queue days, replay runs
+  and closed batches; `coverage` says which stage of the requested window is fully
+  held, and the parts it is not are named as a lower bound instead of printed as
+  zero.
+- **A refusal is grouped by what kind of no it was.** `expected` (measured and did
+  not clear the bar — normal filtering), `defect` (the evidence or the target does
+  not line up — a process problem), and `policy` (a structural rule, which
+  `--force` cannot carry). `below-noise-floor(delta=0.03, 2σ=0.08)` and a second run
+  of the same refusal are one code, so the table can count them.
+
+Pending proposals are judged by the two predicates `proposal accept` itself uses
+(`classify` and `passesGate`), so "would pass now" is the answer the command would
+give — not an estimate. `report --json` is `nebis.report` v1 and is deliberately
+**not** mergeable: its detail is per-identity, which is exactly what the team-level
+aggregates exist to avoid.
+
+`trace <ref>` follows one id end to end. A proposal: the sessions it cites (and
+whether the queue still holds them, and whether they produced that signal), the
+ledger lines, the memory row or skill body it became, and how often it was read. A
+skill: which scope wins, the shadowed copies that are never loaded, every stored
+version with the proposal that wrote it, and its reads. A session: the turns it
+produced, the batches they opened, and the proposals that cite it. A link that
+retention removed is printed as a gap naming the window that removed it —
+a chain that silently stops reads as "no evidence", which is the opposite of what
+the store says.
+
+Both commands are read-only and take no lock: they are what a person opens while
+another person is working.
+
+
 ## Concurrency
 
 Every read-modify-write path takes a per-store lock (`.nebis/.lock`), so a
@@ -824,6 +890,7 @@ down.
 | `usage.jsonl` | readable rows are used, the file is named, and `audit` reports nothing stale — "not used" is unproven |
 | `proposals/*.json` | skipped and named in `proposal list`/`show`/`doctor`/`audit`; `gc` stops pruning |
 | `replay/{tasks,runs}/*.json` | skipped and named; the readable ones still list and run |
+| `stats/daily.jsonl` | the rows that parse are used and the file is named; `report` says the history before the retained window is unknown rather than counting it as zero |
 | `config.json` | skipped, every threshold at its default, and reported by `status`, `doctor` and `record` |
 | `SKILL.md` | not corrupt-able, but a body over 256 KiB or not valid UTF-8 is refused by `export` and reported by `doctor` |
 
@@ -1319,7 +1386,7 @@ The plugins ship separately, so a lagging plugin cannot hold back a kernel relea
 | Package | What it is |
 |---|---|
 | `@nebis/nebis` | metapackage so `npx @nebis/nebis` resolves; pins a compatible kernel. The bare name `nebis` is refused by npm as too similar to existing packages |
-| `@nebis/cli` | the kernel, 19 commands, zero dependencies |
+| `@nebis/cli` | the kernel, 21 commands, zero dependencies |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |

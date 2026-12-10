@@ -291,26 +291,10 @@ export function cmdProposal(flags, args, cwd) {
         throw err
       }
       currentSkill = readSkill(scope, proposal.target, { cwd })
-      const reject = (reason) => {
-        moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
-        die(`${id} rejected: ${reason}`, 3)
-      }
-      if (proposal.action === 'add' && currentSkill) {
-        reject('add-over-existing: the target now exists; re-propose it as amend')
-      }
-      if (proposal.action === 'amend' && !currentSkill) {
-        reject(`amend target does not exist: ${proposal.target}`)
-      }
-      if ((proposal.baseHash === null || proposal.baseHash === undefined) && currentSkill) {
-        reject('base hash is null but the target exists')
-      }
-      if (proposal.baseHash) {
-        if (!currentSkill) reject(`base hash ${proposal.baseHash} was recorded but the target is missing`)
-        if (currentSkill.hash.slice(0, 12) !== proposal.baseHash) {
-          reject(
-            `base hash mismatch: current ${currentSkill.hash.slice(0, 12)} != proposal ${proposal.baseHash}; the skill changed since the proposal`,
-          )
-        }
+      const fence = skillFence(proposal, currentSkill)
+      if (fence !== null) {
+        moveProposal(scope, id, 'pending', 'rejected', { reason: fence }, { cwd })
+        die(`${id} rejected: ${fence}`, 3)
       }
     }
     // Preset changes are never applied, so `--force` must not be a prerequisite
@@ -499,7 +483,10 @@ export function cmdProposal(flags, args, cwd) {
 
   if (action === 'reject') {
     const reason = flags.reason ?? 'manual'
-    const moved = moveProposal(scope, id, 'pending', 'rejected', { reason }, { cwd })
+    // `reasonSource: 'human'`: the sentence is the operator's, so it is not
+    // classified into the kernel's refusal vocabulary even when it happens to
+    // start with a phrase from it. Their words stay in `reason`.
+    const moved = moveProposal(scope, id, 'pending', 'rejected', { reason, reasonSource: 'human' }, { cwd })
     if (!moved) {
       const done = settledCopy(scope, id, cwd)
       if (done) die(`${id} is already ${done.bucket}; nothing to reject`, 4)
@@ -701,6 +688,45 @@ export function noProposalHere(id, scope, cwd) {
   return other
     ? `no proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
     : `no proposal ${id} in ${scope} scope`
+}
+
+/**
+ * The target-state fences an accepted skill change has to clear.
+ *
+ * These are not risk rules — `--force` cannot carry them either — because they
+ * describe a store that no longer matches the proposal: the body changed under
+ * it, the name appeared, or the target it promised to edit is gone. Applying it
+ * anyway would overwrite a human's edit or resurrect a deleted skill.
+ *
+ * One definition, because two callers now need it: `accept` refuses on it, and
+ * `report`/`explain` have to *predict* that refusal. A preview that re-derived
+ * these five checks would eventually disagree with the command it previews, which
+ * is the one thing a "would pass now" answer may not do.
+ *
+ * `currentSkill` is passed in (null when the name is free) rather than read here,
+ * so the predicate stays pure and testable.
+ */
+export function skillFence(proposal, currentSkill) {
+  if (proposal?.scope !== 'skill') return null
+  if (proposal.action === 'add' && currentSkill) {
+    return 'add-over-existing: the target now exists; re-propose it as amend'
+  }
+  if (proposal.action === 'amend' && !currentSkill) {
+    return `amend target does not exist: ${proposal.target}`
+  }
+  if ((proposal.baseHash === null || proposal.baseHash === undefined) && currentSkill) {
+    return 'base hash is null but the target exists'
+  }
+  if (proposal.baseHash) {
+    if (!currentSkill) return `base hash ${proposal.baseHash} was recorded but the target is missing`
+    if (currentSkill.hash.slice(0, 12) !== proposal.baseHash) {
+      return (
+        `base hash mismatch: current ${currentSkill.hash.slice(0, 12)} != proposal ${proposal.baseHash}; ` +
+        'the skill changed since the proposal'
+      )
+    }
+  }
+  return null
 }
 
 export function settledCopy(scope, id, cwd) {

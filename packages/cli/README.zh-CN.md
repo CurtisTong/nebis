@@ -63,6 +63,9 @@ usage [kind] <name>     记录某个技能/记忆/提案被读取过
 audit                   报告超过 T+7 窗口仍无使用记录的已合并条目
 audit --rollback        显式回滚陈旧的已合并条目
 analytics               这个循环产出了什么：记录、批次、提案、技能读取、回放
+report                  把这一循环画成一条漏斗，并把拒绝按“哪种不”分桶
+trace <id|skill|session>  一条链：观测 -> 提案 -> 合并 -> 读取
+explain <code|proposal>  一个拒绝码是什么意思，或一条提案为什么不动
 schedule                打印外部每日/每周/审计调度计划
 schedule --emit cron    把一段 crontab 打印到 stdout（--emit launchd --job <id> 打印 plist）
 propose --file <json>   提交提案（需要证据）
@@ -87,6 +90,29 @@ publish withdraw <id>   标记远端页面待移除；平台没有删除通道
 `<repo>/.nebis/config.json` 的顺序解析；`N_TASKS`、`MIN_CONFIDENCE`、`SIGMA_MULTIPLIER`、
 `MAX_PROPOSALS_PER_BATCH`、`MAX_SKILLS` 与 `AUTO_MERGE_MEMORY_ADD`（默认 false）
 都会被强制执行。`schedule --emit` 只打印一个 unit，从不安装它。
+
+## 看见这条循环
+
+`nebis analytics` 回答“多少”，`nebis report` 回答“断在哪一步”。它把循环画成一条漏斗
+——采集、可学、反思、闸门、消费——然后按**拒绝的种类**列出拒绝：`expected`（度量过，
+没过线，属正常筛选）、`defect`（证据或目标对不上，是流程问题）、`policy`（结构性规则，
+`--force` 也带不过去）。待处理提案用的是 `proposal accept` 同一组判定，因此报告说的就是
+“现在接受它会怎样”。
+
+`nebis trace <ref>` 沿着一个 id 走完全程：提案引用的会话（以及队列是否还留着它们）、
+账本行、它变成的记忆行或技能正文、以及被读过几次。被保留策略删掉的一环会作为“缺口”
+打印出来并点名那个窗口，而不是留成空阶段。
+
+`report`、`trace`、`explain` 的**句子**有语言，**码**只有一种拼写：`--locale en|zh`
+选的是拒绝旁边那句话的语言（`evidence-not-observed` 在两种语言里都还是
+`evidence-not-observed`）；不给这个参数时由环境决定——`NEBIS_LANG`，然后 `LC_ALL`、
+`LC_MESSAGES`、`LANG`，最后是英文。文档里会写明自己用的是哪种语言（`locale`），
+消费方不必猜。
+
+这两个命令都不写任何东西。`report --json` 是 `nebis.report` v1，且**刻意不可合并**：
+它的明细是身份级的，而团队层聚合正是为了不合并身份。`gc --write` 会把即将删除的内容
+记进 `stats/daily.jsonl`（纯计数、不含身份），这是“比保留期更早的窗口”仍能被描述的唯一
+办法。
 
 `--force` 会覆盖风险分类和回放闸门。它**不会**覆盖：
 

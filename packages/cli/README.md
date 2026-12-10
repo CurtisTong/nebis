@@ -66,6 +66,9 @@ usage [kind] <name>     record that a skill/memory/proposal was read
 audit                   report merged items past the T+7 window without usage
 audit --rollback        roll back stale merged items explicitly
 analytics               what the loop produced: records, batches, proposals, skill reads, replay
+report                  the loop as one funnel, and refusals grouped by the kind of no
+trace <id|skill|session>  one chain: observation -> proposal -> merge -> reads
+explain <code|proposal>  what one refusal means, or why one proposal is not moving
 schedule                print the external daily/weekly/audit scheduler plan
 schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)
@@ -90,6 +93,33 @@ Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <
 `<repo>/.nebis/config.json`; `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 `MAX_PROPOSALS_PER_BATCH`, `MAX_SKILLS` and `AUTO_MERGE_MEMORY_ADD` (false by
 default) are enforced. `schedule --emit` prints a unit and never installs one.
+
+## Seeing the loop
+
+`nebis analytics` answers "how much"; `nebis report` answers "where did it stop".
+It prints the loop as one funnel — captured, learnable, reflected, gated, consumed —
+then the refusals by *kind of no*: `expected` (measured, did not clear the bar),
+`defect` (the evidence or the target does not line up) and `policy` (a structural
+rule, which `--force` cannot carry). Pending proposals are judged by the same two
+predicates `proposal accept` uses, so the report says what would happen now.
+
+`nebis trace <ref>` follows one id end to end: the sessions a proposal cites (and
+whether the queue still holds them), the ledger lines, the memory row or skill
+body it became, and how often it was read. A link that retention removed is
+printed as a gap naming the window, never as an empty stage.
+
+`report`, `trace` and `explain` write their *sentences* in a language, and their
+*codes* in one spelling forever: `--locale en|zh` picks the language of the
+sentence beside a refusal (`evidence-not-observed` stays `evidence-not-observed`
+in both), and without the flag the environment decides — `NEBIS_LANG`, then
+`LC_ALL`, `LC_MESSAGES`, `LANG`, then English. The document says which language
+it is in (`locale`), so a consumer never has to guess.
+
+Neither command writes. `report --json` is `nebis.report` v1 and is deliberately
+**not** mergeable: its detail is per-identity, which is what the team-level
+aggregates exist to avoid. `gc --write` records what it prunes into
+`stats/daily.jsonl` (counts, no identities), which is how a window older than the
+retention horizon can still be described.
 
 `--force` overrides the risk classification and the replay gate. It does **not**
 override:

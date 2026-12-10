@@ -51,3 +51,10 @@ graphify-out/
 .zcode/
 # written by the smoke test when something fails
 smoke-failures.json
+# `.agents/skills/` holds symlinks into this machine's store (`.nebis/skills/`),
+# so they point nowhere for a clone and name a home directory for the
+# disclosure gate. The skills themselves live in `packages/skill/skills/`.
+.agents/
+# a proposal draft written next to the code it describes; the real one lives in
+# the store
+/p-*.json

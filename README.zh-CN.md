@@ -375,6 +375,10 @@ gc --write                移除旧的队列/版本/回放/批次/报告
 usage [kind] <name>       记录某个技能/记忆/提案被读取过
 audit                     报告超过 T+7 窗口仍无使用记录的已合并项，以及每一次强制合并
 audit --rollback          显式回滚陈旧的已合并项
+analytics                 这一循环产出了什么：记录、批次、提案、读取
+report                    把这一循环画成一条漏斗，并把拒绝按“哪种不”分桶
+trace <id|skill|session>  一条链：观测 -> 提案 -> 合并 -> 读取
+explain <code|proposal>  一个拒绝码是什么意思，或一条提案为什么不动
 schedule                  打印外部的每日/每周/审计调度计划
 schedule --emit cron      把一段 crontab 打印到 stdout（--emit launchd --job <id> 打印 plist）
 propose --file <json>     提交提案（需要证据）
@@ -444,6 +448,15 @@ publish withdraw <id>     标记远端页面待移除（平台没有删除通道
 
 该时间窗口覆盖的是**直接位于 `reports/` 内的文件**。以 bundle 形式写在子目录里的报告不会被清理，因为 `gc` 只删除文件，不会删掉某个工具管理的目录树；`gc` 会点名这些目录，而不是把整个目录都算作受管（`1 directory in reports/ is not pruned`）。
 
+`stats/daily.jsonl` 是另一个例外，而它之所以存在正是因为保留策略。`gc` 是唯一知道
+“什么即将被删除”的代码，因此在删掉一个队列日、一次回放运行、一个已关闭批次或一份报告
+之前，它会把那个文件里装了什么追加记下来：多少轮次、多少可学、多少批次产出了东西。
+纯计数，绝不含身份——被删掉的成员关系正是保留策略要求移除的，留在这里等于换个名字把删除
+撤销。它是机器本地的（机器本地 `.gitignore` 条目 `stats/`），也是“比保留期更早的窗口”
+还能被描述的唯一原因：写下它的那次运行，正是原本会销毁它的那次。整行写在文件消失**之后**，
+从不提前，因此两次之间崩溃会少记一天（报告比实际少），而不是在下次运行时把同一天重复
+计数（报告比实际多）——而报告在能察觉时会点明这个差别。
+
 ## 审计线索
 
 `ledger.jsonl` 只追加，并记录每一次改变存储库的写入：`skill:write`（带 `reason`，例如 `proposal:<id>`、`memory-export`、`restore:<hash>`）、`proposal:<bucket>`、`memory:amend` / `memory:retire` / `memory:promote`、`batch:pruned` 与 `hook:dropped`。提升过去是唯一不留下任何东西的写入路径，因此“这是何时学到的、来自哪些仓库”只能从文件的 mtime 还原；现在它会带上主张、条目 id 与贡献来源的根目录。
@@ -471,6 +484,44 @@ publish withdraw <id>     标记远端页面待移除（平台没有删除通道
 
 这些丢弃记录行存放在 `ledger.jsonl` 里，而该文件没有保留策略：20 000 行是 2.6 MB，`status` 仍为 0.02 s、`doctor` 仍为 0.05 s，因此其增长受与账本其余部分相同的假设约束（审计线索值得占用这些字节）。
 
+## 把循环看成一个漏斗
+
+`analytics` 回答“多少”，`report` 回答“断在哪一步”：它把四个阶段放进同一个地方
+——采集、可学、反思、闸门、消费——因为它们分别住在四个文件家族里（队列、批次、提案、
+使用记录），彼此只共享一个 id。
+
+    capture      412 turns  ·  63 learnable (15.3%)  ·  2 dropped (lock-timeout 2)
+    reflection     9 batches  ·  8 productive, 1 empty  ·  21 proposals filed
+    gate          21 filed  ·  14 merged (66.7%)  ·  forced 1  ·  5 rejected  ·  2 rolled back
+                  pending 2  ·  would pass now 1  ·  refused 1
+    consumption    6 skills  ·  4 read (66.7%)  ·  2 never read  ·  memory 3 active
+
+三条性质是承重的，每一条都对应这条命令要防住的一种失败：
+
+- **屏幕上每个数字都在 `--json` 里。** 文本是那份载荷的一种画法，绝不是第二次计算：
+  两个互相矛盾的数比一个数更糟。
+- **被清理掉的窗口不等于空窗口。** 保留策略会删掉队列日、回放运行与已关闭的批次；
+  `coverage` 说明请求的窗口里哪一段仍被完整保留，没保留的部分被点名为“下界”，而不是
+  打印成 0。
+- **拒绝按“哪种不”分桶。** `expected`（度量过、没过线，属正常筛选）、`defect`（证据或
+  目标对不上，是流程问题）、`policy`（结构性规则，`--force` 也带不过去）。
+  `below-noise-floor(delta=0.03, 2σ=0.08)` 与同一拒绝的第二次运行是同一个码，所以这张
+  表能数。
+
+待处理提案用的是 `proposal accept` 自己的两个判定（`classify` 与 `passesGate`），所以
+“现在会过”就是那条命令会给的答案，而不是估计。`report --json` 是 `nebis.report` v1，
+且**刻意不可合并**：它的明细是身份级的，而团队层聚合正是为了不合并身份。
+
+`trace <ref>` 沿着一个 id 走完全程。提案：它引用的会话（队列是否还留着它们、它们是否
+真的产生过那个信号）、账本行、它变成的记忆行或技能正文、以及被读过几次。技能：哪一层
+胜出、被遮蔽因而永不加载的副本、每个已存储版本及其写入它的提案、以及读取次数。会话：
+它产生的轮次、它们开启的批次、以及引用它的提案。被保留策略删掉的一环会作为“缺口”打印
+出来，并点名删掉它的那个窗口——一条无声中断的链读起来像“没有证据”，而那正是存储库所说
+的反面。
+
+这两个命令都只读、不取锁：它们是另一个人在写的时候，你打开来看的东西。
+
+
 ## 并发
 
 每条读—改—写路径都会获取按存储库划分的锁（`.nebis/.lock`），因此并发写入者永远不会看到只应用了一半的改动。锁*不*保证的是两个都成功的操作之间的顺序：`export --write` 与 `proposal accept` 交错执行时，生成的 `nebis-memory` 只是 `export` 持锁那一刻的快照。该快照可能比存储库更旧——重新运行 `export` 会使其收敛，而技能自身的描述带有它构建时依据的条目数，因此这种差异是可见的，而不是隐含的。
@@ -493,6 +544,7 @@ publish withdraw <id>     标记远端页面待移除（平台没有删除通道
 | `usage.jsonl` | 可读的行会被使用，该文件会被点名，而 `audit` 不会报告任何陈旧项——“未被使用”无法证明 |
 | `proposals/*.json` | 跳过，并在 `proposal list`/`show`/`doctor`/`audit` 中点名；`gc` 停止清理 |
 | `replay/{tasks,runs}/*.json` | 跳过并点名；可读的那些仍会被列出并运行 |
+| `stats/daily.jsonl` | 能解析的行照常使用，该文件会被点名；`report` 会说“保留窗口之前的历史未知”，而不是把它数成 0 |
 | `config.json` | 跳过，所有阈值取默认值，并由 `status`、`doctor` 与 `record` 报告 |
 | `SKILL.md` | 不会损坏，但正文超过 256 KiB 或不是有效 UTF-8 时，`export` 会拒绝并由 `doctor` 报告 |
 
@@ -866,7 +918,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 | 包 | 说明 |
 |---|---|
 | `@nebis/nebis` | 元包，使 `npx @nebis/nebis` 能够解析；并固定一个兼容的内核版本。裸名 `nebis` 被 npm 以“与既有包过于相似”为由拒绝 |
-| `@nebis/cli` | 内核，19 条命令，零依赖 |
+| `@nebis/cli` | 内核，21 条命令，零依赖 |
 | `@nebis/skill` | `nebis` 技能，通过 Agent Skills 生态分发 |
 | `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
 | `@nebis/opencode` | opencode 插件 |

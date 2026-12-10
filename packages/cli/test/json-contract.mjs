@@ -101,11 +101,14 @@ export const JSON_CONTRACT = {
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,
   // because gc removes files and never a tree a tool manages.
+  // `stats` is what the pruned files held: `planned` rows were worth recording,
+  // `recorded` of them were written. A gap between the two is a store whose report
+  // will under-count, so the two numbers stay separate instead of one "ok".
   gc: {
-    required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'unmanagedReports'],
+    required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'unmanagedReports', 'stats', 'usage'],
     allowed: [
       'dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings',
-      'usage', 'unmanagedReports',
+      'usage', 'unmanagedReports', 'stats',
     ],
   },
   // The envelope is part of the contract, not decoration: a collector decides
@@ -121,6 +124,47 @@ export const JSON_CONTRACT = {
       'format', 'formatVersion', 'generatedAt', 'kernel', 'machine', 'project',
       'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
       'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
+    ],
+  },
+  // The funnel: four stages, the gate's refusals, and the honesty blocks
+  // (`coverage`, `history`, `warnings`) that keep a pruned window from reading as
+  // an empty one. `mergeable: false` is part of the payload because its detail is
+  // per-identity and must never be unioned with another machine's.
+  report: {
+    required: [
+      'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
+      'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
+      'consumption', 'history', 'warnings',
+    ],
+    allowed: [
+      'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
+      'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
+      'consumption', 'history', 'warnings',
+    ],
+  },
+  // One ref, resolved to one kind. The kind-specific payload is additive, so the
+  // envelope is what a script can rely on for every ref.
+  trace: {
+    required: ['format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings'],
+    allowed: [
+      'format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings',
+      'elsewhere', 'bucket', 'proposal', 'refusal', 'refusalAgeDays', 'evidence', 'merge', 'reads',
+      'history', 'skill', 'session', 'observedIn',
+    ],
+  },
+  // One refusal, explained in one document: the code path and the proposal path
+  // share every key, so a script can read `code`/`category`/`advice` without
+  // branching on `kind`. The mode-specific payload is null on the other side.
+  explain: {
+    required: [
+      'format', 'formatVersion', 'generatedAt', 'kernel', 'kind', 'ref', 'storeScope', 'locale',
+      'code', 'category', 'tone', 'label', 'advice', 'count', 'lastAt', 'example',
+      'days', 'proposal', 'veto', 'verdict', 'error', 'gaps', 'warnings',
+    ],
+    allowed: [
+      'format', 'formatVersion', 'generatedAt', 'kernel', 'kind', 'ref', 'storeScope', 'locale',
+      'code', 'category', 'tone', 'label', 'advice', 'count', 'lastAt', 'example',
+      'days', 'proposal', 'veto', 'verdict', 'error', 'gaps', 'warnings',
     ],
   },
   audit: {

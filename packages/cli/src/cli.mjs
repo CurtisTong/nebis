@@ -19,9 +19,13 @@ import { acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, 
 import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
+import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
+import { cmdReport } from './report.mjs'
+import { cmdExplain } from './explain.mjs'
+import { cmdTrace } from './trace.mjs'
 import { configErrors, observedSessions } from './views.mjs'
 
 const HELP = `nebis ${VERSION}: a self-iterating loop for AI coding agents
@@ -55,6 +59,9 @@ Usage: nebis <command> [options]
   usage [skill|memory|proposal] <name>  record that a merged item was read
   audit                   report merged items older than the T+7 window without usage
   analytics               what the loop produced: records, batches, proposals, skill reads, replay
+  report                  the loop as one funnel, and the gate's refusals by kind (read-only)
+  trace <id|skill|session>  one causal chain: observation -> proposal -> merge -> reads
+  explain <code|proposal>  what one refusal means, or why one proposal is not moving
   promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
   proposal list           pending, merged, rejected and rolled-back proposals
   proposal show <id>      show one proposal for review
@@ -92,7 +99,10 @@ Options:
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
-  --days <n>              with analytics: window in days (default: USAGE_RETENTION_DAYS)
+  --days <n>              with analytics or report: window in days (default: USAGE_RETENTION_DAYS)
+  --locale <en|zh>        with report, trace or explain: the language the sentences are
+                          written in (default: the environment, then English)
+  --kind <proposal|skill|session>  with trace: what the ref is, when it is not obvious
   --schema                with analytics: print the report's JSON Schema and exit
   --projects <a,b>        with analytics: also report claims seen in two or more of these stores
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
@@ -1307,6 +1317,10 @@ function cmdGc(flags, cwd) {
     `scope: ${scope}`,
     ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
     `usage        ${String(result.usage.dropped).padStart(4)}`,
+    // What `gc` kept of the removed files: the only record of a window that
+    // retention just deleted. A dry run prints the count it would write.
+    `stats        ${String(result.stats?.planned ?? 0).padStart(4)}` +
+      `${flags.write ? `  (${result.stats?.recorded ?? 0} recorded)` : '  (planned rows)'}`,
     '',
     result.failed > 0
       ? `${result.failed} file(s) could not be removed; they are still in the store.`
@@ -1333,6 +1347,10 @@ function cmdGc(flags, cwd) {
       },
       plans: result.plans,
       usage: { file: result.usage.file, dropped: result.usage.dropped },
+      // `planned` counts the rows this run would write, `recorded` the ones it
+      // wrote: a difference is a store the report will under-count, and saying
+      // which is which is the whole point of keeping the count at all.
+      stats: result.stats ?? { file: null, planned: 0, recorded: 0 },
       removed: result.removed,
       // Directories in reports/ are outside the retention window; saying so is
       // better than a count that reads as "the whole directory is managed".
@@ -2091,6 +2109,8 @@ export async function main(argv = process.argv.slice(2)) {
         tool: { type: 'string' },
         source: { type: 'string' },
         days: { type: 'string' },
+        locale: { type: 'string' },
+        kind: { type: 'string' },
         schema: { type: 'boolean', default: false },
         file: { type: 'string' },
         reason: { type: 'string' },
@@ -2137,6 +2157,13 @@ export async function main(argv = process.argv.slice(2)) {
     if (flags.scope === 'team') die('the team source is read-only; nothing writes to it', 2)
     if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
   }
+  // `--locale` names the language the kernel's sentences are written in. A tag
+  // it has no words for is refused here rather than silently answered in
+  // English: a reader who asked for a language and got another one has no way
+  // to know.
+  if (flags.locale !== undefined && normalizeLocale(flags.locale) === null) {
+    die(`invalid --locale: ${flags.locale} (known: ${LOCALES.join(', ')})`, 2)
+  }
   const cwd = process.cwd()
 
   if (flags.version) return out(VERSION, flags.json, VERSION)
@@ -2182,6 +2209,12 @@ async function dispatch(command, flags, args, cwd) {
       return cmdAudit(flags, cwd)
     case 'analytics':
       return cmdAnalytics(flags, cwd)
+    case 'report':
+      return cmdReport(flags, cwd)
+    case 'trace':
+      return cmdTrace(flags, args, cwd)
+    case 'explain':
+      return cmdExplain(flags, args, cwd)
     case 'promote':
       return cmdPromote(flags, cwd)
     case 'propose':

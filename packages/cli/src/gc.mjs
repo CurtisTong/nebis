@@ -4,6 +4,7 @@ import path from 'node:path'
 import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, layout, listProposals } from './store.mjs'
 import { oneLine } from './text.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
+import { summarizeQueue } from './views.mjs'
 
 /**
  * Retention for machine-local history.
@@ -53,6 +54,102 @@ function oldEnough(file, cutoffMs) {
     return fs.statSync(file).mtimeMs < cutoffMs
   } catch {
     return false
+  }
+}
+
+/**
+ * What a file about to be deleted held, as counts that can be kept.
+ *
+ * Retention removes the queue days, replay runs and closed batches that the loop
+ * would otherwise grow without bound — and with them every question about weeks
+ * older than the window: "did the loop capture more turns in June than now" had
+ * no answer on any machine that had been running for a quarter. `gc` is the only
+ * code that knows what is leaving, so it is the only honest place to write the
+ * count down.
+ *
+ * Counts only, never identities: a day contributes how many turns it held and how
+ * many were learnable, not which sessions they were. Membership is exactly what
+ * retention was asked to remove, so keeping it here would undo the deletion under
+ * another name.
+ *
+ * A file that cannot be read produces no row. A row is a measurement; one filled
+ * with zeros for "we could not look" would be the silent-zero mistake this
+ * codebase keeps naming, in the one file that outlives its evidence.
+ */
+function queueDayRow(file, warnings) {
+  let rows
+  try {
+    rows = readJsonl(file)
+  } catch (err) {
+    warnings.push(`could not read ${oneLine(file)} to record it before pruning (${oneLine(err.message, 120)})`)
+    return null
+  }
+  const summary = summarizeQueue(rows)
+  return {
+    kind: 'queue-day',
+    date: path.basename(file, '.jsonl'),
+    records: summary.total,
+    learnable: summary.learnable,
+    ...(summary.malformed > 0 ? { malformed: summary.malformed } : {}),
+    signals: { S1: summary.signals.S1, S2: summary.signals.S2 },
+    ...(summary.byTool.length > 0
+      ? { byTool: Object.fromEntries(summary.byTool.map((entry) => [entry.tool, entry.records])) }
+      : {}),
+  }
+}
+
+function dayOfFile(file, field) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const value = typeof parsed?.[field] === 'string' ? parsed[field] : null
+    const when = value === null ? NaN : Date.parse(value)
+    if (Number.isFinite(when)) return { date: new Date(when).toISOString().slice(0, 10), parsed }
+    return { date: new Date(fs.statSync(file).mtimeMs).toISOString().slice(0, 10), parsed }
+  } catch {
+    return null
+  }
+}
+
+function batchRow(file, warnings) {
+  const seen = dayOfFile(file, 'closedAt')
+  if (seen === null) {
+    warnings.push(`could not read ${oneLine(file)} to record it before pruning`)
+    return null
+  }
+  const produced = Number.isFinite(seen.parsed?.produced) ? seen.parsed.produced : null
+  return {
+    kind: 'batch',
+    date: seen.date,
+    // One row per batch, so a reader can add them without reading the plan.
+    batches: 1,
+    // A batch with no `produced` never got a verdict; counting it as productive
+    // would report work that may never have happened.
+    ...(produced === null ? {} : { productive: produced > 0 ? 1 : 0, produced }),
+  }
+}
+
+function replayRunRow(file, warnings) {
+  const seen = dayOfFile(file, 'finished')
+  if (seen === null) {
+    warnings.push(`could not read ${oneLine(file)} to record it before pruning`)
+    return null
+  }
+  return {
+    kind: 'replay-run',
+    date: seen.date,
+    ...(typeof seen.parsed?.verdict === 'string' ? { verdict: seen.parsed.verdict } : {}),
+  }
+}
+
+function reportRow(file) {
+  // `reportRow` used to stat outside a guard: a file that vanished between the
+  // listing and the stat (another process, a spotless cleanup) took the whole
+  // `gc` down after it had already deleted files. A row is a measurement; one
+  // that cannot be taken is skipped, like every other builder here.
+  try {
+    return { kind: 'report', date: new Date(fs.statSync(file).mtimeMs).toISOString().slice(0, 10) }
+  } catch {
+    return null
   }
 }
 
@@ -257,10 +354,25 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     replayRuns.length = 0
   }
 
+  // What each file about to go held, built before anything is deleted: the dry
+  // run must show the same rows it would write, or the side effect of `--write`
+  // is the one thing an operator cannot review.
+  const statsRows = []
+  const note = (file, row) => {
+    if (row !== null) statsRows.push({ file, row })
+  }
+  for (const file of queue) note(file, queueDayRow(file, warnings))
+  for (const file of batches) note(file, batchRow(file, warnings))
+  for (const file of replayRuns) note(file, replayRunRow(file, warnings))
+  for (const file of reports) note(file, reportRow(file))
+
   return {
     scope,
     paths,
     plans: { queue, versions, replayRuns, batches, reports },
+    // The counts that survive the files they describe. `report` reads this file
+    // to say anything at all about a window older than retention.
+    stats: { file: path.join(paths.stats, 'daily.jsonl'), rows: statsRows },
     // Directories in `reports/` are left alone on purpose — deleting a tree a tool
     // manages is not this command's call — but silently leaving them meant the
     // retention window covered only part of the directory.
@@ -276,7 +388,17 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
 }
 
 export function applyGc(plan, { write = false } = {}) {
-  if (!write) return { ...plan, dryRun: true, removed: [], usageDropped: 0, warnings: plan.warnings ?? [], failed: 0 }
+  if (!write) {
+    return {
+      ...plan,
+      dryRun: true,
+      removed: [],
+      usageDropped: 0,
+      warnings: plan.warnings ?? [],
+      failed: 0,
+      stats: { file: plan.stats?.file ?? null, planned: plan.stats?.rows?.length ?? 0, recorded: 0 },
+    }
+  }
   const removed = []
   const warnings = [...(plan.warnings ?? [])]
   // Deleting a batch deletes the only record that it produced nothing, and a
@@ -333,10 +455,39 @@ export function applyGc(plan, { write = false } = {}) {
     usageDropped = plan.usage.dropped
     removed.push(plan.usage.file)
   }
+  // Record what the removed files held *after* the removal succeeds.
+  //
+  // The order is a choice between two failures: a crash here under-reports the
+  // history (a gap), while writing first and deleting second would double-count
+  // the same day on the next run if the delete failed. A report that says less
+  // than happened is recoverable by re-reading the store; one that says more is
+  // fabricated, and nothing can tell it apart from a real measurement.
+  const removedSet = new Set(removed)
+  const plannedRows = (plan.stats?.rows ?? []).filter((entry) => removedSet.has(entry.file))
+  let statsRecorded = 0
+  for (const entry of plannedRows) {
+    try {
+      appendJsonl(plan.stats.file, { ts: nowIso(), scope: plan.scope, ...entry.row })
+      statsRecorded += 1
+    } catch (err) {
+      warnings.push(
+        `could not record what ${oneLine(entry.file)} held before it was pruned (${oneLine(err.code ?? err.message)}); ` +
+          'the report will under-count this window',
+      )
+    }
+  }
   // Planned is not removed. Reporting the plan counts under a "files removed"
   // header said `versions 1` while the delete had failed.
   const failed = warnings.filter((warning) => warning.startsWith('could not remove '))
-  return { ...plan, dryRun: false, removed, usageDropped, warnings, failed: failed.length }
+  return {
+    ...plan,
+    dryRun: false,
+    removed,
+    usageDropped,
+    warnings,
+    failed: failed.length,
+    stats: { file: plan.stats?.file ?? null, planned: plan.stats?.rows?.length ?? 0, recorded: statsRecorded },
+  }
 }
 
 export function formatGc(plan) {
