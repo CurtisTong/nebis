@@ -342,6 +342,13 @@ check('the kernel and both adapters agree on every correction', () => {
     'nope',
     "don't do that",
     'always do X',
+    // Standing instructions, phrased the way people write them. The loop missed
+    // a real rule because none of the older patterns matched "以后提交前都要跑…".
+    '以后都在提交前跑 npm test',
+    '以后提交前都要跑 npm test、检查 disclosure 闸门',
+    '往后这种构建都用 Maven 3.6.3',
+    '以后别直接改 shared DTO',
+    '以后每天 9 点发日报',
     // Polite negatives and non-corrections, including the one the adapters
     // used to miscount.
     'no problem',
@@ -354,6 +361,9 @@ check('the kernel and both adapters agree on every correction', () => {
     'thanks',
     '继续',
     '好的',
+    // Deferrals are not instructions about the work.
+    '这个问题以后再说吧',
+    '以后再说这个功能',
   ]
   for (const text of corpus) {
     const kernel = kernelCorrection(text)

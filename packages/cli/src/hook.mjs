@@ -33,6 +33,14 @@ export const CORRECTION_PATTERNS = [
   /改一下/,
   /改成/,
   /以后都/,
+  // A standing instruction phrased the way people actually write it: 以后…都要 /
+  // 往后…都 / 以后别 / 以后不要. Measured: 「后提交前都要跑 npm test…」 was a
+  // real rule the loop never saw, because it matched none of the patterns above.
+  /^\s*以后(?!\s*(再说|再讲|再看|再聊))/,
+  /以后[^。\n]{0,12}都/,
+  /往后[^。\n]{0,12}都/,
+  /以后不要/,
+  /以后别/,
   /不要再/,
   /\bwrong\b/i,
   /\bredo\b/i,

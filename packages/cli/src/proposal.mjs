@@ -136,6 +136,27 @@ export function cmdProposal(flags, args, cwd) {
       .find((proposal) => proposal.id === id)
     if (!found) die(noProposalHere(id, scope, cwd), 2)
     const measured = measuredCommands(scope, found, { cwd })
+    // What actually stands behind each cited signal.
+    //
+    // The gate asks "was this session observed producing this signal", and the
+    // answer is a set of layers: the kernel parsed four corrections out of a
+    // transcript, and the model typed a fifth. Both make the signal "observed",
+    // so a reviewer who wants to know which one this claim leans on has to see
+    // the split. It is reported here and not escalated: deciding that a typed
+    // observation is weaker evidence is a judgement, and the gate does not make
+    // judgements about content.
+    const observed = observedSessions(scope, cwd)
+    const evidenceProvenance = (Array.isArray(found.evidence) ? found.evidence : []).map((entry) => {
+      const counts = observed.observedLayerCounts?.[entry?.session]?.[entry?.signal] ?? {}
+      const observedTotal = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0)
+      return {
+        session: entry?.session ?? null,
+        step: entry?.step ?? null,
+        signal: entry?.signal ?? null,
+        observed: observedTotal,
+        layers: counts,
+      }
+    })
     const notes = []
     // One thing the kernel *can* tell apart from a real measurement: a card whose
     // two commands are the same string. It measures nothing about the change, and
@@ -163,6 +184,7 @@ export function cmdProposal(flags, args, cwd) {
         storeScope: scope,
         proposal: found,
         ...(measured ? { measured } : {}),
+        ...(evidenceProvenance.length > 0 ? { evidenceProvenance } : {}),
         ...(notes.length > 0 ? { notes } : {}),
       },
       flags.json,
@@ -183,6 +205,19 @@ export function cmdProposal(flags, args, cwd) {
         `claim: ${oneLine(found.claim)}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         `evidence: ${(found.evidence ?? []).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
+        ...(evidenceProvenance.length > 0
+          ? [
+              `provenance: ${evidenceProvenance
+                .map((entry) => {
+                  if (entry.observed === 0) return `${oneLine(entry.signal)} never observed`
+                  const split = Object.entries(entry.layers)
+                    .map(([layer, n]) => `${layer} ${n}`)
+                    .join(', ')
+                  return `${oneLine(entry.signal)} seen ${entry.observed}× (${split})`
+                })
+                .join(' · ')}`,
+            ]
+          : []),
         `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
         measured
           ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +

@@ -193,6 +193,8 @@ function correctionRef(text) {
 const CORRECTION_PATTERNS = [
   /不对/, /不是这样/, /不是这个/, /重做/, /重新来/, /重新做/, /还是不行/, /又错了?/,
   /改一下/, /改成/, /以后都/, /不要再/,
+  /^\s*以后(?!\s*(再说|再讲|再看|再聊))/, /以后[^。\n]{0,12}都/,
+  /往后[^。\n]{0,12}都/, /以后不要/, /以后别/,
   /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
   /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]

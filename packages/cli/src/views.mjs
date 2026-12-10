@@ -241,8 +241,13 @@ export function observedSessions(scope, cwd) {
         const bySignal = seen.get(record.session) ?? new Map()
         for (const signal of record.signals ?? []) {
           if (typeof signal?.type !== 'string') continue
-          const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {} }
+          const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {}, counts: {} }
           entry.sources.add(source)
+          // How many observations of this signal came from each layer. The set
+          // alone cannot answer "is the one this proposal leans on an agent's own
+          // claim?" — and that question is the difference between evidence the
+          // kernel parsed and evidence a model typed.
+          entry.counts[source] = (entry.counts[source] ?? 0) + 1
           // What kind of feedback each S2 was, summed across the rows that
           // produced it: one row can carry several.
           for (const [category, count] of Object.entries(signal.categories ?? {})) {
@@ -284,6 +289,17 @@ export function observedSessions(scope, cwd) {
         session,
         Object.fromEntries(
           [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, [...entry.sources]]),
+        ),
+      ]),
+    ),
+    // Per session and signal, how many observations each layer contributed.
+    // `proposal show` reads it so a reviewer can see that a claim rests on four
+    // parsed corrections and one the model typed, rather than on "S2 observed".
+    observedLayerCounts: Object.fromEntries(
+      sessions.map((session) => [
+        session,
+        Object.fromEntries(
+          [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, { ...entry.counts }]),
         ),
       ]),
     ),

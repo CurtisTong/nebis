@@ -8281,6 +8281,48 @@ check('usage says which scope holds the item it cannot find here', () => {
   if (!/no skill nowhere/.test(absent.stderr)) throw new Error(absent.stderr)
 })
 
+check('proposal show says how many observations, and from which layer, stand behind a signal', () => {
+  const dir = path.join(sandbox, 'evidence-provenance')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  // Four parsed corrections, then one the model typed for the same session and
+  // signal. The gate treats the signal as observed either way — the point of the
+  // provenance line is that a reviewer can see the split instead of reading
+  // "S2 observed" and assuming the kernel vetted it.
+  for (let i = 0; i < 4; i += 1) {
+    run(['record', '--json', '--source', 'plugin'], {
+      cwd: dir,
+      input: JSON.stringify({ tool: 'claude-code', session: 'prov-1', outcome: 'failed', signals: [{ type: 'S2', name: 'correction', count: 1 }] }),
+    })
+  }
+  run(['record', '--json', '--source', 'agent'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'prov-1', outcome: 'failed', signals: [{ type: 'S2', name: 'correction', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-960',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A claim whose S2 evidence is four parsed corrections and one typed one.',
+      evidence: [{ session: 'prov-1', step: 0, signal: 'S2' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  const shown = run(['proposal', 'show', 'p-20261201-960'], { cwd: dir }).stdout
+  if (!/provenance: S2 seen 5× \(plugin 4, agent 1\)/.test(shown)) {
+    throw new Error(`no provenance line: ${shown}`)
+  }
+  const json = JSON.parse(run(['proposal', 'show', 'p-20261201-960', '--json'], { cwd: dir }).stdout)
+  const entry = (json.evidenceProvenance ?? [])[0]
+  if (!entry || entry.observed !== 5) throw new Error(`provenance=${JSON.stringify(json.evidenceProvenance)}`)
+  if (entry.layers?.plugin !== 4 || entry.layers?.agent !== 1) throw new Error(`layers=${JSON.stringify(entry.layers)}`)
+})
+
 check('the proposal commands name the scope that holds the id', () => {
   const home = path.join(sandbox, 'proposalscopehome')
   const repo = path.join(sandbox, 'proposalscoperepo')

@@ -77,7 +77,7 @@ export const JSON_CONTRACT = {
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'notes'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes'],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
