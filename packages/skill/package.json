@@ -1,6 +1,6 @@
 {
   "name": "@nebis/skill",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "The nebis skill for AI coding agents: reflect, review, audit. Distributed through the Agent Skills ecosystem.",
   "type": "module",
   "files": [

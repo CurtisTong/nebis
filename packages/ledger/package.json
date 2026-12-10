@@ -1,6 +1,6 @@
 {
   "name": "@nebis/ledger",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "The team capability ledger: merge `nebis analytics` reports from many machines into one account, offline and auditable.",
   "type": "module",
   "bin": {
