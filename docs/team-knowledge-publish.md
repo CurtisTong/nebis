@@ -111,6 +111,19 @@ approved ──► queued ──► sending ──► verified ──► withdra
 
 `publish status --verify` 只读地再做一次上述判断：记录为已发布而现在 `missing`/`conflict` 时退出 `3`，`unchecked`/`unreachable` 不退出非零（没有东西丢失），且**不修改** job 文件。
 
+**漂移与修复**（端到端模拟里发现并补上的一条）：`verified` 是某一刻的事实，不是现在的保证——团队管理员可以删页、从备份恢复会带回来一个已经不再成立的 `verified`、wrapper 的团队侧也可能被排队而不是写入。补这条之前，`publish <id> --write` 会在查回之前就直接短路成「已发布」，`retry` 又只处理可重试状态，于是**页面消失之后唯一的修复方式是手工删掉 job 文件**。
+
+现在 `publish <id> --write` 在采信本地 `verified` 之前先查回一次：
+
+| 查回结果 | 行为 |
+|---|---|
+| `verified` | 记为「已经可读回」，不写第二页（原有行为） |
+| `unchecked` / `unreachable` | 沿用记录里的 `verified`（问不到问题不等于页面没了——原有短路正是为此） |
+| `missing` / `conflict`，无 `--force` | 拒绝，转 `needs-review(remote-drift(<state>))`，退出 `3`，**不写**，并打印唯一出路 |
+| `missing` / `conflict`，带 `--force` | 重新写入，job 记录 `overrode: ["review:remote-drift(<state>)"]` |
+
+被这条规则停下的 job **不会**被下一次普通 `--write` 悄悄放过（否则拒绝只是多一步）：它以 `remote-drift-pending(...)` 再拒绝一次，直到人带 `--force`。这道屏障**只针对 drift**；其它 `needs-review` 原因（如 `verify-miss`）仍保留「人核对后直接重跑 `--write`」的旧出口——那可能只是索引延迟，而随后的写入+查回会给出答案。
+
 **job 文件完整性**：`verified` 只有在同时记录 `remote.slug`、`remote.bodyHash === job.bodyHash`、可解析的 `remote.verifiedAt` 时才被信任。手工改坏、半写、从备份恢复的 job 一律转 `needs-review(job-inconsistent)`，不写、不报告成功。`jobFile()` 会校验提案 id，`retry --all` 不会因为 job 文件里的路径而写到 store 外。
 
 `withdraw`：只有 `verified` / `withdrawal-pending` 任务可执行。平台无删除通道，因此状态变为 `withdrawal-pending`，输出「页面仍在团队检索中」，退出码 `3`。
@@ -155,6 +168,7 @@ approved ──► queued ──► sending ──► verified ──► withdra
 | 2 | 重跑不重复创建 | ✅ 二次 `--write` 与 `retry` 都先查回；测试断言 put 次数为 1 |
 | 3 | wrapper 只写个人时显示未发布 | ✅ `rc=0` 无 `[team]` 段 → `verify-miss`，退出 1 |
 | 4 | 服务中断不丢任务，恢复后可重试 | ✅ 任务文件先于写入落盘；`retry` 测试覆盖 |
+| 4b | 页面在团队侧消失后可修复（不必手删 job 文件） | ✅ 查回确认 `missing`/`conflict` → 拒绝并指出 `--force`；`--force` 重写并记录 `overrode` |
 | 5 | 另一成员可通过团队查询找到 | ⏳ 阶段 A：需要真实团队库与第二个成员 |
 | 6 | 私有项目与未批准提案无法发布 | ✅ 策略拒绝，测试断言 wrapper 未被调用 |
 | 7 | 用户能看到并处理所有 pending/失败/冲突/撤回待办 | ✅ `publish status` 计数与逐条原因；`needs-review` 需人工重跑 |

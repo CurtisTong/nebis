@@ -668,6 +668,57 @@ check('publish status --verify does not call a page missing when the team was no
   if (fs.readFileSync(path.join(fx.fake, 'team.json'), 'utf8') === '') throw new Error('the fixture lost its page')
 })
 
+check('a page that vanished can be put back, but only by a person', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim whose team page is deleted upstream.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  if (puts(fx).length !== 1) throw new Error(`puts=${puts(fx).length}`)
+
+  // The page is gone from the team brain. The local job still says verified,
+  // and until this check existed there was no command that could repair it:
+  // `publish --write` short-circuited on the recorded state and `retry` skips a
+  // verified job, so the only fix was deleting the job file by hand.
+  fs.rmSync(path.join(fx.fake, 'team.json'), { force: true })
+
+  const refused = run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env, expectExit: 3 })
+  if (!/does not return this page any more/.test(refused.stdout)) throw new Error(`refusal=${refused.stdout}`)
+  if (!/--force/.test(refused.stdout)) throw new Error('the refusal does not say how to repair it')
+  if (jobOf(fx, id).state !== 'needs-review') throw new Error(`state=${jobOf(fx, id).state}`)
+  // It refused before writing: a repair that writes on the way to refusing would
+  // have already done the thing it was asking permission for.
+  if (puts(fx).length !== 1) throw new Error(`the refused publish wrote anyway (${puts(fx).length} puts)`)
+
+  // A parked job stays parked: `--write` again is a person asking, not a person
+  // accepting the reason. Without this, "needs review" cost one extra command.
+  const stillParked = run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env, expectExit: 3 })
+  if (!/waiting on a person/.test(stillParked.stdout)) throw new Error(`second refusal=${stillParked.stdout}`)
+  if (puts(fx).length !== 1) throw new Error('a parked job wrote without --force')
+
+  const forced = jsonAt(['publish', id, '--write', '--force'], { cwd: fx.dir, env: fx.env }, 0)
+  if (forced.state !== 'verified') throw new Error(`state=${forced.state}`)
+  if (puts(fx).length !== 2) throw new Error(`the repair did not write (${puts(fx).length} puts)`)
+  const after = jobOf(fx, id)
+  if (!(after.overrode ?? []).some((entry) => /remote-drift\(missing\)/.test(entry))) {
+    throw new Error(`the override was not recorded: ${JSON.stringify(after.overrode)}`)
+  }
+  // The refusal's explanation described a problem that no longer exists.
+  if (after.detail) throw new Error(`a verified job still carries the drift detail: ${after.detail}`)
+})
+
+check('a verified job is re-checked, not assumed, when the team cannot be asked', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim published while the team is reachable, then offline.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+
+  // No [team] section: the question could not be asked. That is not a reason to
+  // call a published page gone — the old short-circuit protected this, and it
+  // still must.
+  const offline = { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' }
+  const again = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: offline }, 0)
+  if (again.alreadyVerified !== true) throw new Error(`alreadyVerified=${again.alreadyVerified}`)
+  if (jobOf(fx, id).state !== 'verified') throw new Error(`state=${jobOf(fx, id).state}`)
+})
+
 check('withdraw marks the local record and never claims the page is gone', () => {
   const fx = fixture()
   const id = mergedMemory(fx, 'A published claim that a team admin must remove.')

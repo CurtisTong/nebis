@@ -617,7 +617,7 @@ export function publishItem(options) {
   return locked.value
 }
 
-function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbrain, home = os.homedir(), env = process.env, auto = false }) {
+function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbrain, home = os.homedir(), env = process.env, auto = false, force = false }) {
   const existing = readJob(scope, item.proposalId, { cwd })
   // `readJson` can return an array or a string; only a plain object is a job.
   const usable = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null
@@ -702,13 +702,65 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
     return { job, item, write: false, result: null, verified: null, refused: 'body-changed-since-publish' }
   }
 
-  // Already recorded as verified with this exact body: report that, and do not
-  // let a missing token on *this* machine turn a published page into a failure.
-  if (job.state === 'verified' && job.bodyHash === item.bodyHash) {
-    return { job, item, write: false, result: null, verified: { state: 'verified', remote: job.remote ?? null }, alreadyVerified: true }
+  const gate = preflight({ home, env })
+
+  // A job recorded as verified is not a licence to skip the team brain forever.
+  // The recorded answer is a fact about a moment: a team admin can delete the
+  // page, a restore from backup can bring back a `verified` that stopped being
+  // true, and a wrapper that reported success can have had its team side queued
+  // instead of written. `publish status --verify` already names that drift and
+  // exits `3` — but until this check ran here too, the only way to repair it was
+  // to delete the job file by hand, which is not something a tool may require.
+  //
+  // So the recorded answer is re-checked before it is trusted, and only a
+  // *definitive* negative counts as drift: `unchecked`/`unreachable` mean the
+  // question could not be asked, and a machine that cannot ask must not turn a
+  // published page into a failure (that is what the old short-circuit protected).
+  // A drift refusal parks the job, and re-running `--write` must not walk past
+  // it: without this the refusal was advisory, because the very next `--write`
+  // skipped the drift check (the state was no longer `verified`) and published.
+  // Scoped to drift on purpose — for the other `needs-review` reasons, re-running
+  // `--write` is the documented escape hatch (a verify miss may just be indexing
+  // lag, and the write/verify that follows decides), so requiring `--force`
+  // there would turn a normal repair into an override.
+  const overrides = []
+  if (job.state === 'needs-review' && /^remote-drift\(/.test(String(job.reason ?? ''))) {
+    if (!force) {
+      return { job, item, write: false, result: null, verified: null, refused: `remote-drift-pending(${job.reason})` }
+    }
+    overrides.push(`review:${job.reason}`)
   }
 
-  const gate = preflight({ home, env })
+  let drifted = null
+  if (job.state === 'verified' && job.bodyHash === item.bodyHash) {
+    const now = gate.ok
+      ? provider.verify({ proposalId: item.proposalId, bodyHash: item.bodyHash, slug: item.slug, home, env })
+      : { state: 'unreachable', detail: gate.detail ?? gate.reason }
+    if (now.state === 'verified') {
+      return { job, item, write: false, result: null, verified: { state: 'verified', remote: job.remote ?? null }, alreadyVerified: true }
+    }
+    if (now.state !== 'missing' && now.state !== 'conflict') {
+      // Nothing was proven either way: keep the recorded answer and say nothing.
+      return { job, item, write: false, result: null, verified: { state: 'verified', remote: job.remote ?? null }, alreadyVerified: true }
+    }
+    if (!force) {
+      job = saveJob(
+        scope,
+        {
+          ...job,
+          state: 'needs-review',
+          reason: `remote-drift(${now.state})`,
+          detail: 'the team brain no longer returns this page for this body; the local record was true when it was written',
+        },
+        { cwd },
+      )
+      return { job, item, write: false, result: null, verified: now, refused: `remote-drift(${now.state})`, drift: now }
+    }
+    // A person said to put it back. Record that it took an override.
+    drifted = now.state
+    overrides.push(`remote-drift(${now.state})`)
+  }
+
   if (!gate.ok) {
     job = saveJob(scope, { ...job, state: 'retryable-failure', reason: gate.reason, detail: gate.detail }, { cwd })
     return { job, item, write: false, result: null, verified: null, blocked: gate }
@@ -770,6 +822,13 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
       ...job,
       state,
       reason,
+      // An override list is a record, not a status: it says a person went past a
+      // named reason, and stays with the job so `publish status` can show it.
+      ...(overrides.length > 0 ? { overrode: [...new Set([...(job.overrode ?? []), ...overrides])] } : {}),
+      // A verified job carrying the last refusal's explanation reads as a current
+      // problem. The reason it was parked is in `overrode` now, where it is a
+      // record of what happened rather than a claim about now.
+      detail: state === 'verified' ? null : job.detail ?? null,
       remote: settled.remote ?? job.remote,
       verify: { misses: settled.misses ?? (state === 'verified' ? 0 : job.verify?.misses ?? 0), lastAt: nowIso() },
     },
@@ -797,6 +856,11 @@ function jobLines(job) {
     `  hash: ${job.bodyHash}  idempotency: ${job.idempotencyKey}`,
     ...(job.reason ? [`  reason: ${oneLine(job.reason)}`] : []),
     ...(job.detail ? [`  detail: ${oneLine(job.detail)}`] : []),
+    // `publish status` is where a team asks "what did we do that needed a human".
+    // The list is short by construction (one entry per named reason).
+    ...(Array.isArray(job.overrode) && job.overrode.length > 0
+      ? [`  overrode: ${job.overrode.map((entry) => oneLine(entry)).join(', ')}`]
+      : []),
     // A remote slug without a verification time is a page we found and did not
     // accept (a conflict). Saying "verified ?" there would be the false success
     // this line exists to prevent.
@@ -1150,7 +1214,7 @@ export function cmdPublish(flags, args, cwd) {
   if (found.bucket !== 'merged') die(`${id} is ${found.bucket}; only a merged (approved) proposal can be published`, 3)
   if (item.reasons.length > 0) die(`${id} refused by the publish policy: ${item.reasons.join(' ')}`, 3)
 
-  const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy })
+  const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy, force: flags.force === true })
   if (outcome.busy) {
     die(`${id} is already being published by another Nebis process; wait for it to finish and re-run \`publish ${id}\``, 1)
   }
@@ -1172,6 +1236,20 @@ export function cmdPublish(flags, args, cwd) {
   const text = [
     ...jobLines(outcome.job).split('\n'),
     ...(outcome.result ? [`  wrapper: rc=${outcome.result.rc ?? 'none'}${outcome.result.timedOut ? ' (timed out)' : ''} in ${outcome.result.durationMs}ms`] : []),
+    ...(outcome.refused && /^(needs-review|remote-drift-pending)\(/.test(String(outcome.refused)) && !outcome.result
+      ? [
+          '',
+          `this job is waiting on a person: ${oneLine(String(outcome.refused))}`,
+          `re-run \`nebis publish ${id} --write --force\` once you have dealt with it; the job records that the reason was overridden`,
+        ]
+      : []),
+    ...(outcome.drift && !outcome.result
+      ? [
+          '',
+          `the team brain does not return this page any more (${outcome.drift.state}); the local record said verified, and a record is a fact about a moment, not a promise about now`,
+          `re-run \`nebis publish ${id} --write --force\` to put it back — that is a person deciding to overwrite, and the job records that it was an override`,
+        ]
+      : []),
     ...(outcome.blocked ? ['', `blocked before writing: ${outcome.blocked.detail}`, 'local capture, proposals and replay are unaffected'] : []),
   ].join('\n')
   out(payload, flags.json, text)

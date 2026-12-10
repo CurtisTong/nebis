@@ -431,6 +431,17 @@ asks the team brain again (read-only) and says whether each page is still there:
 query to the team) or `unreachable`. A recorded publication that is gone exits
 `3`; a team that was not consulted does not, because nothing was lost.
 
+`verified` is a fact about a moment, not a promise about now — a team admin can
+delete the page, a restore can bring back a `verified` that stopped being true,
+and the wrapper's team side can be queued instead of written. So `publish <id>
+--write` re-checks the recorded answer before trusting it: a page that is gone
+is refused (`needs-review(remote-drift)`, exit `3`) rather than reported as
+already published, and `--force` puts it back, recording the override on the
+job. Refusing again on the next plain `--write` is deliberate — a refusal that a
+second command walks past is a suggestion, not a gate. When the question cannot
+be asked (`unchecked`/`unreachable`), the recorded answer stands: not being able
+to check is not evidence that a page is gone.
+
 The local `publish/` directory holds one job per proposal plus a transition log.
 `proposalId + bodyHash + provider` is the idempotency key, a retry verifies
 before writing, and the body is regenerated from the merged proposal each time,
