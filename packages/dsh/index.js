@@ -54,6 +54,22 @@ function messageText(message) {
     .join('\n')
 }
 
+/**
+ * Text the host injected into the conversation, rather than text the human wrote.
+ *
+ * DSH delivers an already-loaded skill as a `user/message` whose body is the
+ * skill's own markdown inside `<skill_content>` / `<skill_resources>` tags. Fed
+ * to the correction heuristic, that markdown reads as the user objecting to the
+ * agent's work — measured on a real session: a `nebis-memory` skill injection
+ * became `S2 user_correction` with the whole skill body in `refs`. It is not a
+ * correction, it happens on every turn that loads a skill, and — because the
+ * record's `source` is `plugin` — the gate treats it as good evidence.
+ */
+function isInjectedBlock(text) {
+  const value = String(text ?? '').trimStart()
+  return /^<skill_(content|resources)\b/i.test(value)
+}
+
 /** Collapse one finished turn's events into the signals the kernel understands. */
 export function summarizeTurn(turn, config = {}) {
   // `events` is the real shape; a bare array is accepted so a captured stream
@@ -90,6 +106,7 @@ export function summarizeTurn(turn, config = {}) {
       }
     } else if (type === 'user/message') {
       const text = messageText(data)
+      if (isInjectedBlock(text)) continue
       if (sawAgentAction && looksLikeCorrection(text)) {
         userCorrections += 1
         const ref = correctionRef(text)
