@@ -70,6 +70,92 @@ test('--help exits 0 and names every command', () => {
   for (const command of ['merge', 'check', 'evidence', 'rules']) assert.match(stdout, new RegExp(command))
 })
 
+test('render writes one self-contained page, and it needs nothing to open', () => {
+  withReports([makeReport(), makeReport(machineB)], (directory) => {
+    const out = path.join(directory, 'page.html')
+    const { code, stderr } = run(['render', '--from', directory, '--out', out])
+    assert.equal(code, 0, stderr)
+    assert.match(stderr, /wrote .*2 report\(s\), 0 refused/)
+    const html = fs.readFileSync(out, 'utf8')
+    assert.ok(html.startsWith('<!doctype html>'), html.slice(0, 40))
+    // Nothing to load and nothing to run: a page that fetches something is blank
+    // where it is presented.
+    assert.ok(!/<script/i.test(html), 'the page carries a script')
+    assert.ok(!/https?:\/\//.test(html), 'the page points at a network location')
+    assert.ok(!/<link\b|<iframe\b/i.test(html), 'the page loads something')
+    // The numbers are the ledger's numbers, printed with the field they came from.
+    const ledger = JSON.parse(run(['merge', '--from', directory, '--json']).stdout)
+    assert.ok(html.includes(`${ledger.team.records.total}`), 'the record count is missing')
+    assert.ok(html.includes(`${ledger.sources.length} report(s)`), 'the source count is missing')
+    for (const item of ledger.evidence) assert.ok(html.includes(item.source), `the source of ${item.label} is missing`)
+    // The page can also be rendered from an archived ledger, which is what the
+    // person presenting it usually has.
+    const archived = path.join(directory, 'ledger.json')
+    fs.writeFileSync(archived, JSON.stringify(ledger))
+    const again = path.join(directory, 'page-2.html')
+    const second = run(['render', '--in', archived, '--out', again, '--json'])
+    assert.equal(second.code, 0, second.stderr)
+    const receipt = JSON.parse(second.stdout)
+    assert.equal(receipt.sources, ledger.sources.length)
+    assert.ok(receipt.written.bytes > 1000, JSON.stringify(receipt.written))
+    const archivedPage = fs.readFileSync(again, 'utf8')
+    // Two merges stamp their own `generatedAt`, so the pages are compared on
+    // everything else: the same account, printed the same way.
+    for (const line of [`${ledger.team.records.total}`, 'what was captured', 'evidence', 'what this account was built from']) {
+      assert.ok(archivedPage.includes(line), `the archived page is missing ${line}`)
+    }
+    assert.ok(archivedPage.includes(ledger.generatedAt), 'the archived page does not name the ledger it rendered')
+    assert.equal((archivedPage.match(/<h2>/g) ?? []).length, (html.match(/<h2>/g) ?? []).length, 'the two pages have different sections')
+  })
+})
+
+test('a label from another machine is text on the page, not markup', () => {
+  // The labels in a ledger come from other machines' reports. This page is the one
+  // place they are opened by somebody who was not there when they were written.
+  const markup = '<img src=x onerror=alert(1)>'
+  withReports([makeReport({ machine: { platform: 'linux', arch: 'x64', node: 'v22.0.0', label: markup } })], (directory) => {
+    const out = path.join(directory, 'page.html')
+    assert.equal(run(['render', '--from', directory, '--out', out]).code, 0)
+    const html = fs.readFileSync(out, 'utf8')
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'the label was not escaped')
+    assert.ok(!html.includes('<img'), 'the label became markup in the page')
+  })
+})
+
+test('render refuses to print a page to stdout, and refuses an input that is not a ledger', () => {
+  withReports([makeReport()], (directory) => {
+    const noOut = run(['render', '--from', directory])
+    assert.equal(noOut.code, 2)
+    assert.match(noOut.stderr, /--out/)
+
+    const reports = path.join(directory, 'not-a-ledger.json')
+    fs.writeFileSync(reports, JSON.stringify({ format: 'nebis.analytics' }))
+    const wrong = run(['render', '--in', reports, '--out', path.join(directory, 'x.html')])
+    assert.equal(wrong.code, 2)
+    assert.match(wrong.stderr, /is not a nebis\.ledger document/)
+    assert.ok(!fs.existsSync(path.join(directory, 'x.html')), 'a refused input still produced a page')
+  })
+})
+
+test('a report the collector refused is a lower bound, and the page says so', () => {
+  const broken = path.join(os.tmpdir(), 'nebis-ledger-cli-broken')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-ledger-cli-'))
+  try {
+    fs.writeFileSync(path.join(directory, 'm0.json'), JSON.stringify(makeReport(), null, 2))
+    fs.writeFileSync(path.join(directory, 'm1.json'), JSON.stringify({ format: 'nebis.analytics', formatVersion: 999 }))
+    const out = path.join(directory, 'page.html')
+    const { code, stderr } = run(['render', '--from', directory, '--out', out])
+    assert.equal(code, 0, stderr)
+    assert.match(stderr, /1 refused/)
+    const html = fs.readFileSync(out, 'utf8')
+    assert.ok(html.includes('this account is a lower bound'), 'the page does not admit the refused report')
+    assert.ok(html.includes('m1.json'), 'the refused report is not named')
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(broken, { recursive: true, force: true })
+  }
+})
+
 test('rules exits 0 and lists the computed fields', () => {
   const { code, stdout } = run(['rules'])
   assert.equal(code, 0)

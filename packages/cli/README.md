@@ -63,6 +63,7 @@ replay --examples       print starter task cards (never writes them)
 promote --projects <a,b>  promote claims seen in >=2 project stores
 gc                      plan history retention (dry run); --write to prune
 usage [kind] <name>     record that a skill/memory/proposal was read
+usage skill <name…> --any-scope  record skill reads in whichever store holds each skill
 audit                   report merged items past the T+7 window without usage
 audit --rollback        roll back stale merged items explicitly
 analytics               what the loop produced: records, batches, proposals, skill reads, replay
@@ -84,9 +85,11 @@ provider doctor [gbrain]  publish prerequisites; read-only, never installs
 publish plan            eligible work with kind, hash, slug, policy and reasons
 publish <id>            plan one approved proposal; nothing is written
 publish <id> --write    publish through the team wrapper, then verify by query
+publish all [--write]   every eligible item that is not published yet (never overrides)
 publish status [--verify]  local publish jobs; --verify re-reads the team brain
 publish retry [--all]   retry jobs whose failure was believed temporary
 publish withdraw <id>   mark a page for removal; the platform has no delete path
+pull [text…]            read the team brain: excerpts for a query, or --list for recent pages
 ```
 
 Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <
@@ -107,6 +110,13 @@ predicates `proposal accept` uses, so the report says what would happen now.
 whether the queue still holds them), the ledger lines, the memory row or skill
 body it became, and how often it was read. A link that retention removed is
 printed as a gap naming the window, never as an empty stage.
+
+`nebis report --write` renders the same payload into one self-contained HTML file
+under `reports/` and prints its path: no script, no network, no external stylesheet,
+so it opens in a meeting room that has neither the store nor a connection. `gc`
+prunes those files after `REPORT_RETENTION_DAYS` like every other artifact, and it
+is the only thing that removes them. The page is a rendering, not a second
+computation — its numbers are the payload's, and its claims are escaped text.
 
 `report`, `trace` and `explain` write their *sentences* in a language, and their
 *codes* in one spelling forever: `--locale en|zh` picks the language of the
@@ -136,5 +146,43 @@ override:
 
 The merged proposal records `forced: true` and the `risk:`/`gate:` reasons it
 overrode. `nebis --help` lists every command and option.
+
+## Reading the team brain back
+
+`nebis pull [words]` is a read-only look at the team brain, and it is read-only.
+Through the platform's query wrapper the team brain answers with **chunks** — one
+passage of a page, ranked by similarity, with no frontmatter — or, with `--list`,
+with the most recently updated pages and no body at all. There is no wrapper
+that returns a whole page, and asking for a known slug does not find it. So
+`pull` prints what the team brain actually returned, each hit with its chunk
+index and score, and says so in the output; it writes nothing to the store. A
+hit is marked when it is a page this store published (`origin`, `local`), and
+the exit status tells the four cases apart: `0` the team answered, `1` it was
+not consulted / unreachable / unreadable, `2` a bad invocation.
+
+Team knowledge does not enter the store — not memory, not a skill, not a
+proposal. That is the direction (my knowledge into the team), not a missing
+feature; a proposal would need session evidence a team page does not have.
+
+## Publishing everything that is waiting
+
+`nebis publish all` applies the same decision to every merged proposal: each one
+the policy allows that has no job yet, or a retryable one, is published under its
+own lock and verified by reading it back. `--write` is required, as it is for one
+item. It never overrides anything — a job parked for a person, a page whose body
+changed since it was published, a job file nobody can read and a policy refusal
+are listed with their reason and left alone, and `--force` is refused — and an
+item already recorded as `verified` is skipped rather than re-asked of the team.
+One failure does not stop the rest; the exit status is the worst outcome in the
+run (`0` verified, `1` retryable, `3` needs a person).
+
+## Recording reads
+
+`nebis usage skill <name> --session <id>` is what a person types when they read
+a merged skill. Adapters cannot answer a scope question the way a person can, so
+`--any-scope` records each name in whichever store holds it — the resolved scope
+first, then the other — and reports the names that are in neither (`unknown`) or
+not skill names (`invalid`) instead of refusing the whole call. The DSH adapter
+uses it to record what the host actually loaded each turn.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

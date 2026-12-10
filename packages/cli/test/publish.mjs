@@ -135,6 +135,12 @@ process.stdin.on('end', () => {
   const n = fs.readdirSync(path.join(dir, 'puts')).length + 1
   fs.writeFileSync(path.join(dir, 'puts', n + '.json'), JSON.stringify({ slug, argv, body }))
   const rc = Number(process.env.NEBIS_FAKE_RC || '0')
+  // One slug can be made to fail on its own, so a batch can be observed going
+  // on with the rest instead of stopping at the first failure.
+  if (process.env.NEBIS_FAKE_FAIL_SLUG && slug === process.env.NEBIS_FAKE_FAIL_SLUG) {
+    process.stderr.write(process.env.NEBIS_FAKE_STDERR || 'fake failure for one slug')
+    process.exit(Number(process.env.NEBIS_FAKE_FAIL_RC || '1'))
+  }
   if (rc !== 0) { process.stderr.write(process.env.NEBIS_FAKE_STDERR || 'team put_page HTTP FAIL http=000'); process.exit(rc) }
   const mode = process.env.NEBIS_FAKE_TEAM || 'write'
   if (mode === 'write') {
@@ -881,6 +887,134 @@ check('status counts every state and distinguishes verified from attempted', () 
   if (!verified.remote?.verifiedAt) throw new Error('a verified job has no verification time')
   const failed = payload.jobs.find((job) => job.proposalId === bad)
   if (failed.remote) throw new Error('a failed job carries a remote page')
+})
+
+check('publish all is a plan until --write, takes no id, and has no --force', () => {
+  const fx = fixture()
+  const first = mergedMemory(fx, 'A claim the batch will publish.')
+  const second = mergedMemory(fx, 'Another claim the batch will publish.')
+  const skill = mergedSkill(fx, 'batch-refused-skill')
+  const plan = json(['publish', 'all'], { cwd: fx.dir, env: fx.env })
+  if (plan.write !== false) throw new Error('the dry run claims it wrote')
+  if (plan.ready.map((entry) => entry.proposalId).join(',') !== [first, second].sort().join(',')) {
+    throw new Error(`ready=${JSON.stringify(plan.ready)}`)
+  }
+  if (plan.ready.some((entry) => entry.slug !== `nebis/${entry.proposalId}` || !/^[0-9a-f]{12}$/.test(entry.bodyHash))) {
+    throw new Error(`a ready item is missing its slug or hash: ${JSON.stringify(plan.ready)}`)
+  }
+  // A skill is refused by policy, so the batch leaves it alone and says why.
+  const refused = plan.skipped.find((entry) => entry.proposalId === skill)
+  if (!refused || !/skills-not-enabled/.test(refused.reason)) throw new Error(`skipped=${JSON.stringify(plan.skipped)}`)
+  if (puts(fx).length !== 0) throw new Error('the dry run wrote to the wrapper')
+  const jobDir = path.join(fx.dir, '.nebis', 'publish', 'jobs')
+  if (fs.existsSync(jobDir) && fs.readdirSync(jobDir).length > 0) throw new Error('the dry run created a job file')
+
+  // A batch that could override would turn "I reviewed this one" into "override
+  // whatever the loop finds".
+  const forced = run(['publish', 'all', '--write', '--force'], { cwd: fx.dir, env: fx.env, expectExit: 2 })
+  if (!/never overrides/.test(forced.stderr)) throw new Error(forced.stderr)
+  const withId = run(['publish', 'all', first], { cwd: fx.dir, env: fx.env, expectExit: 2 })
+  if (!/takes no proposal id/.test(withId.stderr)) throw new Error(withId.stderr)
+  if (puts(fx).length !== 0) throw new Error('a refused invocation reached the wrapper')
+})
+
+check('publish all --write publishes each ready item once, and a second run writes nothing', () => {
+  const fx = fixture()
+  const ids = [mergedMemory(fx, 'First claim for the batch.'), mergedMemory(fx, 'Second claim for the batch.'), mergedMemory(fx, 'Third claim for the batch.')]
+  const skill = mergedSkill(fx, 'batch-skipped-skill')
+  const payload = json(['publish', 'all', '--write'], { cwd: fx.dir, env: fx.env })
+  if (payload.write !== true) throw new Error('the write run does not say it wrote')
+  if (payload.results.map((entry) => entry.proposalId).join(',') !== ids.slice().sort().join(',')) {
+    throw new Error(`results=${JSON.stringify(payload.results)}`)
+  }
+  for (const entry of payload.results) {
+    if (entry.state !== 'verified' || entry.slug !== `nebis/${entry.proposalId}`) throw new Error(`result=${JSON.stringify(entry)}`)
+    if (jobOf(fx, entry.proposalId).state !== 'verified') throw new Error('the job did not persist')
+  }
+  if (puts(fx).length !== ids.length) throw new Error(`puts=${puts(fx).length}, expected ${ids.length}`)
+  if (!payload.skipped.some((entry) => entry.proposalId === skill)) throw new Error('the refused skill was not reported as skipped')
+
+  // Everything is verified now, so there is nothing to do — and nothing is
+  // re-asked of the team, which is `publish status --verify`'s job, not the
+  // batch's.
+  const again = json(['publish', 'all', '--write'], { cwd: fx.dir, env: fx.env })
+  if (again.results.length !== 0) throw new Error(`a second run published again: ${JSON.stringify(again.results)}`)
+  if (again.skipped.filter((entry) => /already-verified/.test(entry.reason)).length !== ids.length) {
+    throw new Error(`skipped=${JSON.stringify(again.skipped)}`)
+  }
+  if (puts(fx).length !== ids.length) throw new Error(`a second run wrote (${puts(fx).length} puts)`)
+})
+
+check('publish all leaves parked jobs and unreadable job files to a person', () => {
+  const fx = fixture()
+  const parked = mergedMemory(fx, 'A claim whose job is waiting on a person.')
+  const unreadable = mergedMemory(fx, 'A claim whose job file nobody can read.')
+  // A deterministic wrapper refusal parks the job; the batch must not walk past it.
+  run(['publish', parked, '--write'], {
+    cwd: fx.dir,
+    env: { ...fx.env, NEBIS_FAKE_RC: '1', NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' },
+    expectExit: 3,
+  })
+  if (jobOf(fx, parked).state !== 'needs-review') throw new Error(`fixture state=${jobOf(fx, parked).state}`)
+  fs.writeFileSync(path.join(fx.dir, '.nebis', 'publish', 'jobs', `${unreadable}.json`), '{broken')
+
+  const plan = json(['publish', 'all'], { cwd: fx.dir, env: fx.env })
+  if (plan.ready.length !== 0) throw new Error(`ready=${JSON.stringify(plan.ready)}`)
+  const parkedEntry = plan.skipped.find((entry) => entry.proposalId === parked)
+  if (parkedEntry?.state !== 'needs-review' || !/wrapper-refused/.test(parkedEntry.reason)) {
+    throw new Error(`parked=${JSON.stringify(parkedEntry)}`)
+  }
+  const unreadableEntry = plan.skipped.find((entry) => entry.proposalId === unreadable)
+  if (unreadableEntry?.state !== 'unreadable' || !/job-unreadable/.test(unreadableEntry.reason)) {
+    throw new Error(`unreadable=${JSON.stringify(unreadableEntry)}`)
+  }
+  if (!plan.unreadable.some((entry) => entry.file.endsWith(`${unreadable}.json`))) throw new Error('the unreadable job file is not named')
+
+  // Nothing attempted and something a person has to look at is not a clean sweep.
+  const payload = jsonAt(['publish', 'all', '--write'], { cwd: fx.dir, env: fx.env }, 3)
+  if (payload.results.length !== 0) throw new Error(`results=${JSON.stringify(payload.results)}`)
+  if (puts(fx).length !== 1) throw new Error(`the batch wrote (${puts(fx).length} puts)`)
+
+  // A job that claims `verified` without naming the page it was verified against
+  // is the shape `jobIntegrity` refuses; a batch that skipped it as "already
+  // published" would be trusting a record nobody can check.
+  const fx2 = fixture()
+  const forged = mergedMemory(fx2, 'A claim whose job file claims more than it can show.')
+  const jobsDir = path.join(fx2.dir, '.nebis', 'publish', 'jobs')
+  fs.mkdirSync(jobsDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(jobsDir, `${forged}.json`),
+    JSON.stringify({ schema: 1, proposalId: forged, provider: 'gbrain', state: 'verified', bodyHash: 'abcdef123456', remote: null }),
+  )
+  const inconsistent = jsonAt(['publish', 'all', '--write'], { cwd: fx2.dir, env: fx2.env }, 3)
+  if (inconsistent.results.length !== 0) throw new Error(`results=${JSON.stringify(inconsistent.results)}`)
+  const entry = inconsistent.skipped.find((row) => row.proposalId === forged)
+  if (entry?.state !== 'unreadable' || !/job-inconsistent/.test(entry.reason)) throw new Error(`forged=${JSON.stringify(entry)}`)
+  if (puts(fx2).length !== 0) throw new Error('a job that could not be trusted was published anyway')
+})
+
+check('publish all goes on after a failure and exits with the worst outcome', () => {
+  const fx = fixture()
+  const good = mergedMemory(fx, 'A claim that will land.')
+  const bad = mergedMemory(fx, 'A claim whose wrapper will refuse it.')
+  const failing = { ...fx.env, NEBIS_FAKE_FAIL_SLUG: `nebis/${bad}`, NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' }
+  // The failing item ends needs-review (3), the other verified, and the run
+  // still tried both: one bad item must not hide the rest of the queue.
+  const payload = jsonAt(['publish', 'all', '--write'], { cwd: fx.dir, env: failing }, 3)
+  if (payload.results.length !== 2) throw new Error(`results=${JSON.stringify(payload.results)}`)
+  if (payload.results.find((entry) => entry.proposalId === good)?.state !== 'verified') throw new Error(JSON.stringify(payload.results))
+  const refused = payload.results.find((entry) => entry.proposalId === bad)
+  if (refused?.state !== 'needs-review' || !/wrapper-refused/.test(String(refused.reason))) throw new Error(JSON.stringify(refused))
+  if (jobOf(fx, good).state !== 'verified') throw new Error('the good item did not persist')
+
+  // The same failure without a deterministic reason is retryable (1), and
+  // `retry --all` is what picks it up later.
+  const fx2 = fixture()
+  const ok = mergedMemory(fx2, 'A claim that lands in the second fixture.')
+  const flaky = mergedMemory(fx2, 'A claim that fails for a transient reason.')
+  const second = jsonAt(['publish', 'all', '--write'], { cwd: fx2.dir, env: { ...fx2.env, NEBIS_FAKE_FAIL_SLUG: `nebis/${flaky}` } }, 1)
+  if (second.results.find((entry) => entry.proposalId === ok)?.state !== 'verified') throw new Error(JSON.stringify(second.results))
+  if (second.results.find((entry) => entry.proposalId === flaky)?.state !== 'retryable-failure') throw new Error(JSON.stringify(second.results))
 })
 
 check('a bad publish config value is warned about, not silently interpreted', () => {

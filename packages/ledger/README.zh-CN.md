@@ -12,7 +12,12 @@ nebis 的读取端：把多台机器的 `nebis analytics --json` 收集起来，
 nebis analytics --json > machine-a.json          # 每台机器上各跑一次
 nebis-ledger merge --from ./reports --out ledger.json
 nebis-ledger evidence --from ./reports           # 只出上报需要的那几个数
+nebis-ledger render --from ./reports --out team.html   # 同一份账本，一页纸
 ```
+
+`render` 写一个自包含的 HTML 文件——无脚本、无网络、无外部样式表——给要去汇报的那个人：
+数字与 JSON 一致，每行都写清来自哪个字段；有报告被拒时，页面顶部就是「这是下界」。
+`--in ledger.json` 渲染一份早先归档的账本，而不是重新合并。
 
 ## 为什么需要它
 

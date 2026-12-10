@@ -60,6 +60,7 @@ replay --examples       打印内置示例任务卡（只打印，不写入）
 promote --projects <a,b>  提升在 >=2 个项目存储库中出现过的主张
 gc                      规划历史保留（试运行）；加 --write 执行清理
 usage [kind] <name>     记录某个技能/记忆/提案被读取过
+usage skill <name…> --any-scope  把技能读取记进持有它的那个存储库
 audit                   报告超过 T+7 窗口仍无使用记录的已合并条目
 audit --rollback        显式回滚陈旧的已合并条目
 analytics               这个循环产出了什么：记录、批次、提案、技能读取、回放
@@ -81,9 +82,11 @@ provider doctor [gbrain]  发布前置条件；只读，从不安装
 publish plan            可发布项：类型、hash、slug、策略与拒绝原因
 publish <id>            单条已批准提案的计划；不写远端
 publish <id> --write    经团队 wrapper 发布，再用查询回读核验
+publish all [--write]   所有合格且尚未发布的条目（永不覆盖）
 publish status [--verify] 本地发布任务；--verify 重新读取团队库
 publish retry [--all]   只重试被判定为暂时性失败的任务
 publish withdraw <id>   标记远端页面待移除；平台没有删除通道
+pull [text…]            读团队大脑：按词检索摘录，或用 --list 看最近更新的页面
 ```
 
 配置按 `builtin/defaults.json` < `~/.nebis/config.json` <
@@ -109,7 +112,12 @@ publish withdraw <id>   标记远端页面待移除；平台没有删除通道
 `LC_MESSAGES`、`LANG`，最后是英文。文档里会写明自己用的是哪种语言（`locale`），
 消费方不必猜。
 
-这两个命令都不写任何东西。`report --json` 是 `nebis.report` v1，且**刻意不可合并**：
+`nebis report --write` 把同一份 payload 渲染成一个自包含的 HTML 文件，写进 `reports/`
+并打印路径：没有脚本、没有外链、没有请求，所以在既没有这个存储库也没有网络的会议室里
+也能打开。`gc` 会像清理其他工件一样按 `REPORT_RETENTION_DAYS` 清掉它们，而它是唯一会删
+这些文件的东西。那一页是渲染，不是第二次计算——数字来自 payload，主张是转义后的文本。
+
+另外两个命令不写任何东西。`report --json` 是 `nebis.report` v1，且**刻意不可合并**：
 它的明细是身份级的，而团队层聚合正是为了不合并身份。`gc --write` 会把即将删除的内容
 记进 `stats/daily.jsonl`（纯计数、不含身份），这是“比保留期更早的窗口”仍能被描述的唯一
 办法。
@@ -126,5 +134,32 @@ publish withdraw <id>   标记远端页面待移除；平台没有删除通道
 
 已合并的提案会记录 `forced: true`，以及它覆盖掉的 `risk:`/`gate:` 理由。`nebis --help`
 列出每一条命令和选项。
+
+## 只读查看团队大脑
+
+`nebis pull [词…]` 是对团队大脑的一次只读查看。经平台的查询 wrapper，团队大脑回答的是
+**分块**——某一页里的一段，按相似度排序、不带 frontmatter；加 `--list` 则是最近更新的页面
+清单，完全没有正文。没有哪个 wrapper 返回整页，拿精确 slug 去查也查不到。所以 `pull` 打印
+团队大脑真实返回的东西，每条命中带着它的分块序号和得分，并在输出里把这条边界写明；它不往
+存储库里写任何东西。命中若是本存储库发布过的页，会标出 `origin` 与 `local`；退出码把四种
+情况分开：`0` 团队答了，`1` 没问到 / 不可达 / 答复读不出来，`2` 调用错误。
+
+团队的知识不进入存储库——不进记忆、技能，也不进提案。这是方向（我的知识进团队），不是缺口；
+提案需要会话证据，而团队页没有。
+
+## 一次发布所有在等的内容
+
+`nebis publish all` 把同一个决定用到每一条已合并提案上：策略允许、尚无任务或任务可重试的，
+各自持有自己的锁发布，再回读核验。和单条一样需要 `--write`。它永不覆盖任何东西——停着等人的
+任务、发布后正文变过的页、读不了的任务文件、策略拒绝，都只列出理由而不动，`--force` 会被
+拒绝——已记为 `verified` 的条目直接跳过，不再问团队。一条失败不挡后面的；退出码取本次最差的
+结果（`0` 已核验，`1` 可重试，`3` 有人要看）。
+
+## 记录读取
+
+人读完一条已合并的技能时，敲的是 `nebis usage skill <name> --session <id>`。适配器没法像人
+一样补一个 `--scope`，所以 `--any-scope` 会把每个名字记进持有它的那个存储库——先看解析出的
+作用域，再看另一个——并把两个存储库里都没有的名字（`unknown`）和不是技能名的名字
+（`invalid`）报出来，而不是整条调用都拒绝。DSH 适配器用它记录宿主每一回合实际加载了什么。
 
 MIT。见[主 README](https://github.com/CurtisTong/nebis#readme)。

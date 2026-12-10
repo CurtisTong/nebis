@@ -20,7 +20,7 @@ import { activeMemory, confidenceOf, lifecycleOf, lifecycleSummary } from './lif
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, writeSkill } from './store.mjs'
+import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
@@ -1522,34 +1522,3 @@ export function ignoredInGit(storeRoot) {
   return leaked
 }
 
-/**
- * How long the open batch has waited. A batch is only closed by
- * `nebis reflect --done`, so an open one never expires on its own: showing the
- * age is what turns "due" into "stuck since Tuesday".
- */
-export function batchAge(batch, now = Date.now()) {
-  const created = Date.parse(batch?.created ?? '')
-  if (!Number.isFinite(created)) return null
-  const hours = Math.max(0, Math.floor((now - created) / 3600000))
-  return { hours, days: Math.floor(hours / 24), label: hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d` }
-}
-
-/**
- * A compact view of the open batch for status/doctor. Full records stay in batch.json.
- *
- * `ageHours` lives here rather than at each call site: `doctor` added it and
- * `status --json` did not, so the two machine views of the same batch disagreed
- * about the one number that says whether the loop is stalled.
- */
-export function summarizeBatch(batch) {
-  if (!batch) return null
-  return {
-    id: batch.id ?? null,
-    created: batch.created ?? null,
-    reason: batch.reason ?? null,
-    records: Array.isArray(batch.records) ? batch.records.length : 0,
-    attempts: batch.attempts ?? 0,
-    lastAttempt: batch.lastAttempt ?? null,
-    ageHours: batchAge(batch)?.hours ?? null,
-  }
-}

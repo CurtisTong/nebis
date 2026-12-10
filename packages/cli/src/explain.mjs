@@ -47,8 +47,8 @@ export function knownCode(value) {
  * Why a pending proposal is not moving, in one document.
  *
  * The two refusals that hold a merge back are the risk table and the replay gate,
- * and `vetoOfProposal` is the same function `proposal accept` and `report` use —
- * so this answer cannot be a third opinion.
+ * and `vetoOfProposal` asks `judgeProposal` — the function `proposal accept` itself
+ * calls — so this answer cannot be a third opinion.
  */
 export function explainProposal(scope, id, { cwd, home, config, trace, locale = DEFAULT_LOCALE }) {
   const isPending = trace?.found === true && trace.bucket === 'pending'
@@ -218,8 +218,12 @@ export function cmdExplain(flags, args, cwd) {
           ? 'the replay gate'
           : payload.veto.type === 'target'
             ? 'the store itself (the target moved under the proposal)'
-            : 'the risk table'
-      lines.push(`  would be refused by ${where}`)
+            : payload.veto.type === 'rule'
+              ? 'a structural rule'
+              : 'the risk table'
+      // What `accept` does with it is the kernel's own answer, not a guess from
+      // the type: a settling refusal frees the pending slot.
+      lines.push(`  would be refused by ${where}${payload.veto.settles === true ? ' — accept would move it to rejected/' : ''}`)
       lines.push(`  code      ${payload.veto.code}  (${payload.veto.category} · ${payload.veto.tone})`)
       if (payload.veto.detail) lines.push(`  detail    ${payload.veto.detail}`)
       if (payload.advice) lines.push(`  advice    ${payload.advice}`)

@@ -179,3 +179,9 @@ $ printf '{oops' > .nebis/batches/b-1.json && nebis report
 1. **`report` 与 `accept` 的一致性应该被结构性地保证，而不是靠注释。** 本次抽了 `skillFence` 与 `vetoOfProposal`，但 `accept` 仍有自己的一段顺序（形状→垫→分类→围栏→预算→闸门）。下一步可以把「判定一个待处理提案会怎样」抽成 `accept` 与预览共用的**唯一**入口，让 `report`/`explain` 连顺序都不可能写错。
 2. **`json-contract.mjs` 只比顶层键集合**，本次的 warning 类型错误与 `byCode` 缺字段都是从这个缝里过去的。建议给 `report`/`trace`/`explain` 的嵌套加一个「类型探针」：`warnings: string[]`、`byCode[].tone`、`veto.type ∈ {...}`。
 3. **面板还没有真人看过。** 注册、数据、契约、生命周期都已验证，但「页面长什么样」需要重启 DSH 后由人在浏览器里确认（左侧栏入口、中文切换、点开一条待处理提案的链）。这是 M2 唯一剩下的未验证项。
+
+> **2026-12-10 进展**：第 1 条已落地——`proposal.mjs` 的 `judgeProposal` 是判定顺序的唯一入口，
+> `accept`、`report`、`explain` 都调它；`gate.pending.rows[].veto.settles` 写明 `accept` 会
+> 移走还是留下这条提案，面板按这个字段决定给不给「合并」。`report.mjs` 里再出现
+> `classify(` / `passesGate(` / `skillFence(` 之类的调用，`report` 测试会红。
+> 第 2 条也已落地：`json-contract.mjs` 的 `probes` 给 `report`/`trace`/`explain` 的嵌套加上类型（86 + 19 + 18 条），由 smoke 的契约检查与 `report` 测试各跑一遍。第 3 条仍是未验证项，验收清单写在 `nebis-panel-redesign.zh-CN.md` 第十一节。

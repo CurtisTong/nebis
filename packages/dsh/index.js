@@ -36,6 +36,13 @@ export const name = 'nebis-dsh'
 // a process it does not own.
 const MAX_EVENTS = 400
 const MAX_SESSIONS = 50
+// Consumption tracking has its own bounds. A turn that reads twenty skills is
+// already unusual (the kernel keeps twenty `skills_used` names per record), and
+// a call table that never shrinks is a leak in a process this plugin does not own.
+const MAX_READS = 20
+const MAX_SKILL_CALLS = 50
+/** The kernel's skill-name shape (`SKILL_NAME` in `packages/cli/src/validate.mjs`). */
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 const PLAYWRIGHT_LIKE_ERROR = /\b(ENOENT|EACCES|command not found|exit(?:ed)? (?:with )?(?:code )?[1-9]\d*)\b/
 
@@ -72,6 +79,110 @@ function messageText(message) {
 function isInjectedBlock(text) {
   const value = String(text ?? '').trimStart()
   return /^<skill_(content|resources)\b/i.test(value)
+}
+
+/**
+ * The skill names a host loads, kept apart from the event window.
+ *
+ * A read is the consumption half of the loop: `nebis usage` is what `audit`,
+ * `analytics`, `report` and `trace` read to say whether a merged skill was ever
+ * opened. Until this existed the only writer was a person typing the command,
+ * so "never read" described the recorder, not the skill.
+ *
+ * Two shapes mean a skill was read, both measured on DSH 0.2.2-rc.5:
+ *
+ *   - the model called the `skill` tool and it succeeded: a `tool/call` with
+ *     `name: 'skill'` and `arguments: '{"name":"…"}'`, then a `tool/result`
+ *     whose `message.toolCallId` is that call and which carries no error. The
+ *     name in the result's `<skill_content name="…">` is what was loaded, so
+ *     it wins over the name that was asked for.
+ *   - the user invoked the skill directly: a `user/message` whose
+ *     `source.kind` is `skill-invocation`, which names the skill in `source.name`.
+ *
+ * Three things are deliberately *not* reads: the skill catalog (a
+ * `user/message` with `source.kind: 'skill-catalog'` — it lists what could be
+ * loaded), a `skill` call that failed (the tool refuses before loading), and a
+ * name that is not a skill name at all.
+ *
+ * This tracks calls and reads itself instead of deriving them from the turn's
+ * event list, because that list is capped at `MAX_EVENTS`: in a long turn the
+ * oldest events are dropped, and a skill read at the start of one would be lost
+ * with them.
+ */
+export function createSkillReads() {
+  const calls = new Map()
+  const reads = new Set()
+  const add = (name) => {
+    // The kernel's own skill-name shape. Anything else cannot name a skill in a
+    // store, and passing it on would only make the kernel refuse the whole call.
+    if (typeof name !== 'string' || !SKILL_NAME.test(name)) return
+    if (reads.size >= MAX_READS && !reads.has(name)) return
+    reads.add(name)
+  }
+  return {
+    observe(event) {
+      const type = event?.type
+      const data = event?.data ?? event
+      if (type === 'user/message') {
+        if (data?.source?.kind === 'skill-invocation') add(data.source.name)
+        return
+      }
+      if (type === 'tool/call') {
+        if (data?.name !== 'skill' || typeof data.callId !== 'string') return
+        if (calls.size >= MAX_SKILL_CALLS) calls.delete(calls.keys().next().value)
+        calls.set(data.callId, skillNameFromArguments(data.arguments))
+        return
+      }
+      if (type !== 'tool/result') return
+      const callId = data?.message?.toolCallId
+      const asked = typeof callId === 'string' && calls.has(callId) ? calls.get(callId) : undefined
+      if (typeof callId === 'string') calls.delete(callId)
+      // A failed call loaded nothing. The host refuses before reading the body
+      // (unknown name, not model-invocable), so counting it would record a read
+      // of a skill nobody saw.
+      if (data?.error || data?.message?.isError === true) return
+      const loaded = skillNameFromResult(data)
+      // Without a call to match, the canonical block is the only evidence that
+      // the host rendered a skill; with one, a success is a load whatever the
+      // result looks like.
+      if (loaded !== null) add(loaded)
+      else if (asked !== undefined) add(asked)
+    },
+    /** The names read since the last drain, in order, and forget everything. */
+    drain() {
+      const names = [...reads]
+      reads.clear()
+      calls.clear()
+      return names
+    },
+  }
+}
+
+/** The `name` a `skill` tool call asked for, or null. */
+function skillNameFromArguments(args) {
+  let parsed = args
+  if (typeof args === 'string') {
+    try {
+      parsed = JSON.parse(args)
+    } catch {
+      return null
+    }
+  }
+  return parsed && typeof parsed === 'object' && typeof parsed.name === 'string' ? parsed.name : null
+}
+
+/** The name on a result's `<skill_content name="…">` block, or null. */
+function skillNameFromResult(data) {
+  const content = data?.message?.content
+  if (!Array.isArray(content)) return null
+  for (const block of content) {
+    const text = typeof block === 'string' ? block : typeof block?.text === 'string' ? block.text : ''
+    const match = /^\s*<skill_content\s+name="([^"]*)"/.exec(text)
+    // The host escapes the attribute; a name that needed escaping is not a skill
+    // name, so it falls through to the name the call asked for.
+    if (match && SKILL_NAME.test(match[1])) return match[1]
+  }
+  return null
 }
 
 /** Collapse one finished turn's events into the signals the kernel understands. */
@@ -236,24 +347,28 @@ export function looksLikeCorrection(text) {
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
-function emit(record, command, commandArgs = []) {
+/**
+ * Run one kernel command, and never let it stall or fail the turn.
+ *
+ * A failure here is silent by design: a broken adapter must degrade to "no
+ * record", never to a stalled turn. The cost of that silence is that a
+ * misconfigured install is invisible — `nebis` off PATH, a read-only store, a
+ * wrong `--command` — and the store simply never grows, with nothing to explain
+ * why. `NEBIS_DEBUG=1` turns each failure into one line on stderr.
+ *
+ * stderr is drained either way: an unread pipe fills at 64 KiB and blocks the
+ * child until the kill timer fires, which is the stall this path exists to avoid.
+ */
+function spawnQuiet(command, args, { cwd, input = null, label }) {
   return new Promise((resolve) => {
-    const child = spawn(command, [...commandArgs, 'record', '--tool', record.tool, '--source', 'plugin', '--json'], {
-      stdio: ['pipe', 'ignore', 'pipe'],
-      // Pin the store to the user scope. Without this the kernel resolves the
-      // scope from whatever directory the app happened to be started in, so the
-      // same install could record into a project store or into nothing.
-      cwd: os.homedir(),
+    const child = spawn(command, args, {
+      stdio: [input === null ? 'ignore' : 'pipe', 'ignore', 'pipe'],
+      cwd,
     })
-    child.stdin.end(JSON.stringify(record))
-    // A failure here is silent by design: a broken adapter must degrade to "no
-    // record", never to a stalled turn. The cost of that silence is that a
-    // misconfigured install is invisible — `nebis` off PATH, a read-only store,
-    // a wrong `--command` — and the store simply never grows, with nothing to
-    // explain why. `NEBIS_DEBUG=1` turns each failure into one line on stderr.
-    // stderr is drained either way: an unread pipe fills at 64 KiB and blocks
-    // the child until the kill timer fires, which is the stall this path exists
-    // to avoid.
+    // A child that exits before reading stdin makes this write fail; without a
+    // listener that is an unhandled stream error in the host's process.
+    child.stdin?.on('error', () => {})
+    if (input !== null) child.stdin.end(input)
     const debug = Boolean(process.env.NEBIS_DEBUG)
     let stderr = ''
     child.stderr?.on('data', (chunk) => {
@@ -266,7 +381,7 @@ function emit(record, command, commandArgs = []) {
       clearTimeout(timer)
       if (debug && (code !== 0 || signal)) {
         const last = stderr.trim().split('\n').pop() ?? ''
-        process.stderr.write(`nebis adapter: ${command} record exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
+        process.stderr.write(`nebis adapter: ${command} ${label} exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
       }
       resolve()
     })
@@ -274,16 +389,50 @@ function emit(record, command, commandArgs = []) {
       clearTimeout(timer)
       if (debug) {
         // A broken pipe is not "could not start": the command ran and exited
-        // before reading the record, which is a different thing to fix.
+        // before reading the input, which is a different thing to fix.
         const why =
           err.code === 'EPIPE'
-            ? `${command} exited before reading the record`
+            ? `${command} exited before reading the ${label}`
             : `could not run ${command}: ${err.code ?? err.message}`
         process.stderr.write(`nebis adapter: ${why}\n`)
       }
       resolve()
     })
   })
+}
+
+function emit(record, command, commandArgs = []) {
+  return spawnQuiet(command, [...commandArgs, 'record', '--tool', record.tool, '--source', 'plugin', '--json'], {
+    // Pin the store to the user scope. Without this the kernel resolves the
+    // scope from whatever directory the app happened to be started in, so the
+    // same install could record into a project store or into nothing.
+    cwd: os.homedir(),
+    input: JSON.stringify(record),
+    label: 'record',
+  })
+}
+
+/**
+ * Tell the kernel which skills this turn read.
+ *
+ * This is `nebis usage skill … --any-scope` — the same row a person writes by
+ * hand, with the two differences automation needs: several names in one call,
+ * and a scope chosen by where the item lives rather than by a flag the caller
+ * cannot answer for. The working directory is the session's own, because that
+ * is where the host looked for skills: a project store's skill and the user
+ * store's skill of the same name are different items.
+ */
+function emitUsage(names, sessionId, cwd, command, commandArgs = []) {
+  return spawnQuiet(command, [...commandArgs, 'usage', 'skill', ...names, '--session', sessionId, '--any-scope'], {
+    cwd: cwd ?? os.homedir(),
+    label: 'usage',
+  })
+}
+
+/** Where the session runs, or null when the host did not say. */
+function cwdOf(session) {
+  const cwd = session?.header?.cwd ?? session?.cwd
+  return typeof cwd === 'string' && cwd !== '' ? cwd : null
 }
 
 /**
@@ -322,11 +471,16 @@ function installPanel(ctx, config, { command, commandArgs }) {
     cwd: configuredRoot !== null ? path.dirname(configuredRoot) : os.homedir(),
     timeoutMs: Number(settings.timeoutMs) > 0 ? Number(settings.timeoutMs) : 15000,
   })
+  // The team account is a file an operator points at (`nebis-ledger merge --out`),
+  // not something the panel finds on its own: a page that guessed which ledger was
+  // "the team" would show another team's numbers as confidently as this one's.
+  const ledgerFile = typeof settings.ledger === 'string' && settings.ledger !== '' ? path.resolve(settings.ledger) : null
   const panel = createPanel({
     scope,
     root: configuredRoot,
     run,
     resolveRoot: createRootResolver({ run, scope }),
+    ledger: ledgerFile,
   })
   ctx.inject(['connection'], (scoped) => {
     // A panel that cannot register must not take the recorder down with it: this
@@ -368,6 +522,9 @@ function installPanel(ctx, config, { command, commandArgs }) {
 export function apply(ctx, config = {}) {
   const command = config.command ?? 'nebis'
   const commandArgs = Array.isArray(config.commandArgs) ? config.commandArgs.map(String) : []
+  // Recording which skills were read is a separate switch from recording turns:
+  // a member may want the loop's evidence without a log of what they opened.
+  const recordUsage = config.usage !== false
   installPanel(ctx, config, { command, commandArgs })
   // Per session, the events since the last `turn/end`. Insertion order is LRU
   // order: re-inserting on write keeps the oldest session at the front.
@@ -376,22 +533,32 @@ export function apply(ctx, config = {}) {
   ctx.on('session/event', (session, event) => {
     const sessionId = sessionIdOf(session)
     if (sessionId === null || !event || typeof event.type !== 'string') return
-    const state = sessions.get(sessionId) ?? { sessionId, events: [] }
+    const state = sessions.get(sessionId) ?? { sessionId, events: [], reads: createSkillReads(), cwd: cwdOf(session) }
     sessions.delete(sessionId)
     sessions.set(sessionId, state)
     while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
     state.events.push(event)
     if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS)
+    // Outside the capped window on purpose: the oldest events of a long turn are
+    // dropped, and a skill read at the start of one must not be dropped with them.
+    state.reads.observe(event)
+    if (event.type === 'working-directory/change') {
+      const next = event.data?.cwd
+      if (typeof next === 'string' && next !== '') state.cwd = next
+    }
     if (event.type !== 'turn/end') return
 
     const events = state.events.slice()
     state.events = []
+    const skillsUsed = state.reads.drain()
     // Turns already finished in this session: a user message that opens the
     // next turn follows one, so it can be feedback rather than a request.
-    const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0 }, config)
+    const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0, skillsUsed }, config)
     state.turns = (state.turns ?? 0) + 1
-    if (record.signals.length === 0 && !config.alwaysRecord) return
-    void emit(record, command, commandArgs)
+    // A turn with no signals is not recorded — but a skill it read was still
+    // read, so the two decisions are made separately.
+    if (record.signals.length > 0 || config.alwaysRecord) void emit(record, command, commandArgs)
+    if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, state.cwd, command, commandArgs)
   })
 
   return () => sessions.clear()

@@ -128,6 +128,8 @@ approved ──► queued ──► sending ──► verified ──► withdra
 
 `withdraw`：只有 `verified` / `withdrawal-pending` 任务可执行。平台无删除通道，因此状态变为 `withdrawal-pending`，输出「页面仍在团队检索中」，退出码 `3`。
 
+**批量（`publish all`，2026-12-10）**：把同一条判定用到 `merged/` 里的每一条提案上。策略允许、尚无任务或任务处于 `approved` / `queued` / `sending` / `retryable-failure` 的进入就绪队列，逐条走 `publishItem`（各自持锁、先查回再写、写后查回，`auto: true` 所以 5 次尝试预算照常生效）；策略拒绝、任务 `verified`（正文 hash 未变）、正文 hash 已变、任务 `needs-review` / `withdrawal-pending`、任务文件读不了的，一律跳过并写明理由。**没有 `--force`**：这条命令里的每个覆盖都源于「有人看过这一条」，用到全部上就等于「循环找到什么就覆盖什么」。一条失败不中断，退出码取本次最差结果（`0` / `1` / `3`）；一条都没发而有人在等（任务停着或文件读不了）时是 `3`。不带 `--write` 是计划，不写任何东西。
+
 ### 退出码
 
 | 码 | 场景 |
@@ -243,6 +245,7 @@ wire 形状与适配器判断，但**没有**验证真实服务的三件事：�
 
 ## 9. 后续阶段
 
+- **读回（`nebis pull`，只读查看，已实现）**：2026-12-10 起有 `nebis pull [词…]` / `nebis pull --list`，经查询 wrapper 把团队脑返回的**分块摘录**与**最近页面清单**打印给人看，并标注命中是否为本机发布过的页；它不写存储库。方向是单向的（我的知识进团队），把团队页**采纳**为本地记忆/提案不在范围内。设计与实测见 [`consumption-and-pull.zh-CN.md`](consumption-and-pull.zh-CN.md) §2。
 - **阶段 D（技能发布）**：`PUBLISH_ALLOW_SKILLS=true` 之后，仍要求提案带 replay 证据；建议再加一条「技能必须最近一次 replay 未过期」的显式检查，并先在测试命名空间里以只读技能验证。
 - **撤回**：平台已有 `delete_page`（72h 软删除、可恢复），但只经 MCP 暴露，wrapper 没有。要实现真正的 `publish withdraw`，最早路径是平台补一个 `gbrain-delete-smart.sh`（与 put/query 同族），Nebis 再照现有 provider 形状接上；在它出现前 `withdrawal-pending` 是诚实的终态。
 - **遥测**：V1 只报告能直接观察的量（`publish status` 计数、`publish/log.jsonl`、以及 `remote.verifiedAt` 到 `createdAt` 的耗时）。「被检索」「被采用」「有效」需要平台侧读日志与评测，不能从发布量推断。
@@ -257,4 +260,5 @@ wire 形状与适配器判断，但**没有**验证真实服务的三件事：�
 - **纯函数**：策略默认值、正文 hash 的语义、正文标记、路径泄漏拒绝、技能双条件、查询输出解析（含「没有 `[team]` 段不等于零命中」）。
 - **provider**：无 wrapper 时 `list`/`doctor` 的诊断与修复建议、doctor 不安装任何东西、齐全环境绿灯、`--no-probe` 只读文件。
 - **发布主路径**：plan 不写、批准门禁、dry run、`--write` 后查回并记录远端 slug、二次写入不重复。
+- **批量（`publish all`）**：dry run 不写也不建任务文件、不接受 id 与 `--force`；一次发完所有就绪项且各自落盘；二次运行不重发、不再问团队；停着的任务与读不了的任务文件只跳过并点名（一条都没发时退出 `3`）；一条失败不挡其余，退出码取最差结果。
 - **失败与冲突**：wrapper 失败可重试、rc=0 无团队段不算发布、两次查回失败转人工、hash 冲突不覆盖、slug 被占用算冲突、私有项目/技能开关本地拒绝、撤回只标本地、状态计数、非法配置值告警。

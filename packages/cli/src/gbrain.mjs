@@ -246,13 +246,16 @@ export function detect({ home = os.homedir(), env = process.env } = {}) {
  * this can prove *existence and time*, never content. `verify` says so in
  * `remote.via`.
  */
-export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 20000, term = 'recent' } = {}) {
+export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 20000, term = 'recent', limit = 10 } = {}) {
   const wrapper = resolveWrappers({ home, env }).query
   if (!wrapper) {
     return { ok: false, teamSeen: false, pages: [], detail: 'the query wrapper is not installed', durationMs: 0, stderrTail: '' }
   }
+  // The wrapper interpolates this straight into the JSON it posts, so it is an
+  // integer or the default — never a caller-supplied string.
+  const bounded = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 10
   const started = Date.now()
-  const result = spawnSync(wrapper, ['--list', term], {
+  const result = spawnSync(wrapper, ['--list', term, '--limit', String(bounded)], {
     encoding: 'utf8',
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
@@ -288,6 +291,7 @@ export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 
     ok: parsed.error === null,
     teamSeen: true,
     pages: parsed.hits,
+    limit: bounded,
     durationMs,
     detail: parsed.error,
     stderrTail: tail(result.stderr),

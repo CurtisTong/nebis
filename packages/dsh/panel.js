@@ -1,11 +1,12 @@
 /**
- * The Host half of the nebis panel: five routes and one watcher.
+ * The Host half of the nebis panel: seven routes and one watcher.
  *
  * The panel is a *view* of the store, and the one thing it applies is the
  * kernel's own command: every route here either answers with a revision number
  * or hands back the JSON of a command a person could have typed (`nebis report
- * --json`, `nebis trace --json`, `nebis proposal show --json`, and — for the
- * one write route — `nebis proposal accept|reject`). No route runs a reflection
+ * --json`, `nebis trace --json`, `nebis proposal show --json`, `nebis explain
+ * --json`, and — for the one write route — `nebis proposal accept|reject`). No
+ * route runs a reflection
  * or writes a file of its own, and the merge a human approves goes through the
  * same risk table, replay gate and hash fences the terminal uses.
  *
@@ -35,6 +36,8 @@ export const PANEL_ROUTES = {
   report: '/api/nebis/report',
   trace: '/api/nebis/trace',
   proposal: '/api/nebis/proposal',
+  explain: '/api/nebis/explain',
+  team: '/api/nebis/team',
   action: '/api/nebis/action',
 }
 
@@ -82,6 +85,15 @@ export function safeLocale(value) {
  * the kernel's own check behind it.
  */
 const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
+
+/**
+ * The one document the team view accepts.
+ *
+ * The panel ships on its own and cannot import `@nebis/ledger`, so the format
+ * name is written out here — and the page refuses anything else rather than
+ * rendering a document it does not understand as a team account.
+ */
+const LEDGER_FORMAT = 'nebis.ledger'
 
 export function safeProposalId(value) {
   if (typeof value !== 'string') return null
@@ -396,6 +408,10 @@ export function createPanel({
   resolveRoot = null,
   debounceMs = 150,
   now = () => Date.now(),
+  // The team account, when one has been produced: an absolute path to a
+  // `nebis.ledger` document (`nebis-ledger merge --out`). Null is the normal
+  // state — a team is a thing a team decides to have, not a default.
+  ledger = null,
 } = {}) {
   let revision = 1
   let storeRoot = root
@@ -531,12 +547,20 @@ export function createPanel({
     if (reportCache !== null && reportCache.key === key) {
       return { ok: true, value: reportCache.value, revision, cached: true }
     }
-    if (reportInflight !== null) return reportInflight
+    // A read already in flight answers the same question. A read in flight for
+    // *another* language does not: handing its document to this reader would be
+    // the one way the cache's other language could reach a page.
+    if (reportInflight !== null && reportInflight.locale === locale) return reportInflight.promise
     // The gap protects a *failing* kernel as much as a healthy one: with no cache
     // to answer from, answering every request spawned a process per request — a
     // broken install (`nebis` off PATH) forked one per poll, forever.
     if (now() - lastSpawnAt < minSpawnGapMs) {
-      if (reportCache !== null) {
+      // A cached report in *another* language is not an answer to this question:
+      // the sentences inside it were written for a reader who is not this one,
+      // and handing it over would leave a Chinese page under an English
+      // interface until the store happened to change. A language switch is rare
+      // and human, so it gets its own spawn.
+      if (reportCache !== null && reportCache.locale === locale) {
         // A throttled answer says which revision it *describes*: reporting the
         // requested revision let the client record "I am current" and never ask
         // again, leaving the page on stale numbers until the next store change.
@@ -550,15 +574,22 @@ export function createPanel({
           stale: reportCache.revision !== revision,
         }
       }
-      if (lastFailure !== null) return { ...lastFailure, throttled: true }
+      // A failure is an answer in a language too: the kernel writes its
+      // sentence for the reader who asked, so the failure of another language
+      // is not this reader's answer.
+      if (lastFailure !== null && lastFailure.locale === locale) return { ...lastFailure, throttled: true }
     }
     lastSpawnAt = now()
     const at = revision
-    reportInflight = (async () => {
+    // The ticket is assigned before the read starts, so a read that settles
+    // synchronously clears the slot it actually took rather than a later one.
+    const ticket = { locale, promise: null }
+    reportInflight = ticket
+    ticket.promise = (async () => {
       try {
         const result = await kernel(locale === null ? ['report'] : ['report', '--locale', locale])
         if (result.ok) {
-          reportCache = { key, revision: at, value: result.value }
+          reportCache = { key, revision: at, locale, value: result.value }
           lastError = null
           lastFailure = null
           // A store that appeared since startup is worth watching now.
@@ -566,13 +597,13 @@ export function createPanel({
           return { ok: true, value: result.value, revision: at, ms: result.ms }
         }
         lastError = result.error ?? 'report failed'
-        lastFailure = { ok: false, error: lastError, code: result.code ?? null, revision: at, ms: result.ms }
+        lastFailure = { ok: false, error: lastError, code: result.code ?? null, revision: at, ms: result.ms, locale }
         return lastFailure
       } finally {
-        reportInflight = null
+        if (reportInflight === ticket) reportInflight = null
       }
     })()
-    return reportInflight
+    return ticket.promise
   }
 
   const trace = async (ref, locale = null) => {
@@ -610,6 +641,58 @@ export function createPanel({
     )
     if (result.ok) return { ok: true, value: result.value, ms: result.ms }
     return { ok: false, error: result.error ?? 'proposal could not be read', code: result.code ?? null, ms: result.ms }
+  }
+
+  /**
+   * Why one proposal is not moving, in the kernel's own words.
+   *
+   * `report` carries a verdict per row and a sentence per code; what it cannot
+   * carry is the answer to "so what would it take, for this one" — that is
+   * `nebis explain <id>`, which asks the same judge `proposal accept` does. The
+   * page asks for it when the reader asks, because it is a spawn.
+   */
+  const explain = async (id, locale = null) => {
+    const safe = safeProposalId(id)
+    if (safe === null) return { ok: false, error: 'id is not a proposal id', code: 400 }
+    const result = await kernel(
+      locale === null ? ['explain', safe] : ['explain', safe, '--locale', locale],
+    )
+    if (result.ok) return { ok: true, value: result.value, ms: result.ms }
+    return { ok: false, error: result.error ?? 'explain failed', code: result.code ?? null, ms: result.ms }
+  }
+
+  /**
+   * The team account, read from the ledger file the operator pointed at.
+   *
+   * The panel never merges anything itself: the team view is the *document*
+   * `nebis-ledger merge` wrote, shown as it is. That is the same rule the local
+   * report follows (`mergeable: false`), from the other side — a page that
+   * summed two machines' numbers would be making a claim the ledger exists to
+   * make carefully.
+   *
+   * No browser input reaches the path: it comes from the plugin config, so there
+   * is nothing here to fence. The document is checked by its `format` before it
+   * is handed over, because a page that rendered any JSON as a team account
+   * would show a wrong number as confidently as a right one.
+   */
+  const team = async () => {
+    if (ledger === null) return { ok: true, value: { configured: false } }
+    let text
+    try {
+      text = fs.readFileSync(ledger, 'utf8')
+    } catch (err) {
+      return { ok: false, error: `could not read the team ledger (${err.code ?? err.message}): ${ledger}`, code: null }
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (err) {
+      return { ok: false, error: `the team ledger is not valid JSON (${err.message}): ${ledger}`, code: null }
+    }
+    if (parsed === null || typeof parsed !== 'object' || parsed.format !== LEDGER_FORMAT) {
+      return { ok: false, error: `not a ${LEDGER_FORMAT} document: ${ledger}`, code: null }
+    }
+    return { ok: true, value: { configured: true, file: ledger, ledger: parsed } }
   }
 
   /**
@@ -659,6 +742,8 @@ export function createPanel({
     report,
     trace,
     proposal,
+    explain,
+    team,
     action,
     /** Called by the plugin's effect; the returned function removes the watcher. */
     start() {
@@ -696,6 +781,19 @@ export function createPanel({
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           const answer = await proposal(body?.id, safeLocale(body?.locale))
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+        // The same fence as `proposal`: one proposal id, read-only, same origin.
+        [PANEL_ROUTES.explain]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await explain(body?.id, safeLocale(body?.locale))
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+        [PANEL_ROUTES.team]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          const answer = await team()
+          return json(answer, answer.ok ? 200 : 200)
         },
         [PANEL_ROUTES.action]: async (request) => {
           // The one route that writes. It is fenced twice: the browser's rules

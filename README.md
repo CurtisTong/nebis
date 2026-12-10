@@ -431,6 +431,30 @@ asks the team brain again (read-only) and says whether each page is still there:
 query to the team) or `unreachable`. A recorded publication that is gone exits
 `3`; a team that was not consulted does not, because nothing was lost.
 
+`nebis pull` is the read side, and it is read-only. What the platform can return
+is small: a query answers with *chunks* — one passage of a page, ranked by
+similarity, with no frontmatter — and `--list` answers with the most recently
+updated pages and no body. No wrapper returns a whole page, and asking for a
+known slug does not find it. So `pull [words]` prints the excerpts the team
+brain returned, each with its chunk index and score, and `pull --list` prints the
+recent pages; a hit is marked when it is a page this store published. It writes
+nothing, and that is the design rather than a missing feature: the direction is
+one-way, my knowledge into the team, and team knowledge does not enter this
+project's memory, skills or proposals. Exit `0` means the team answered, `1` that
+it was not consulted, was unreachable or could not be read, `2` a bad invocation.
+
+`nebis publish all` is the same route for everything that is waiting: every merged
+proposal the policy allows that has no job yet, or a retryable one, published one
+at a time under each job's own lock, with `--write` required as always. It never
+overrides anything — a job parked for a person, a page whose body changed since
+it was published, a job file nobody can read and a policy refusal are listed with
+their reason and left alone, and `--force` is refused — and an item already
+recorded as `verified` is skipped rather than re-asked of the team (`publish
+status --verify` is the command that checks whether it is still there). One
+failure does not stop the rest. The exit status is the worst outcome in the run:
+`0` everything published was verified, `1` something is retryable (`publish retry
+--all`), `3` something needs a person. Without `--write` it is a plan.
+
 The search is not the only read. Measured on a live team brain: `query` ranks by
 meaning, so a page written seconds ago is not among the hits for its own slug —
 192 unrelated results and ours in none of them. The wrapper's `--list` mode is
@@ -605,6 +629,7 @@ promote --projects <a,b>  promote claims seen in >=2 project stores to user scop
 gc                      plan history retention (dry run)
 gc --write              remove old queue/versions/replay/batches/reports
 usage [kind] <name>     record that a skill/memory/proposal was read
+usage skill <name…> --any-scope  record skill reads in whichever store holds each skill
 audit                   report merged items past the T+7 window without usage, and every forced merge
 audit --rollback        roll back stale merged items explicitly
 analytics               what the loop produced: records, batches, proposals, reads
@@ -625,9 +650,11 @@ provider doctor [gbrain]  publish prerequisites, read-only
 publish plan            eligible work: kind, hash, slug, policy, risk
 publish <id>            plan one approved proposal (writes nothing)
 publish <id> --write    publish through the team wrapper, verify by query
+publish all [--write]   publish every eligible item that is not published yet (never overrides)
 publish status [--verify]  local publish jobs; --verify re-reads the team brain
 publish retry [--all]   retry jobs whose failure was believed temporary
 publish withdraw <id>   mark a page for removal (no platform delete path)
+pull [text…]            read the team brain: excerpts for a query, or --list for recent pages
 ```
 
 `nebis --help` lists every flag.
@@ -645,6 +672,16 @@ Export is a dry run unless `--write` is given. An existing real directory is a
 conflict, never overwritten. `nebis export --uninstall --write` removes only the
 symlinks it owns. This is the step that makes a learned skill or memory available to
 the next normal session, and it is explicit because it writes outside the store.
+
+A read is recorded by `nebis usage`, and the DSH adapter records skill reads
+itself. It recognises the two shapes that mean a skill was read — a `skill` tool
+call that succeeded, and a user message whose `source.kind` is `skill-invocation`
+— and at the end of the turn runs `nebis usage skill <names…> --session <id>
+--any-scope` in the session's own working directory. `--any-scope` records each
+name in whichever store holds it (the resolved scope first, then the other) and
+reports the names that are in neither, because an adapter cannot re-run with a
+different `--scope` the way a person can. The skill catalog is not a read, and a
+call that failed loaded nothing.
 
 ## What it measures
 
@@ -833,6 +870,13 @@ against:
   `--force` cannot carry). `below-noise-floor(delta=0.03, 2σ=0.08)` and a second run
   of the same refusal are one code, so the table can count them.
 
+The payload also carries the two things a person in the middle of the loop needs:
+`reflection.batch` is the batch that is open right now (how many records it holds,
+how many times `nebis reflect` has been run on it, and how many proposals have come
+out of it — the count `reflect --done` then records as `produced`), and
+`gate.recent` is what the gate decided in the window, newest first, capped with the
+rest counted.
+
 Pending proposals are judged by the two predicates `proposal accept` itself uses
 (`classify` and `passesGate`), so "would pass now" is the answer the command would
 give — not an estimate. `report --json` is `nebis.report` v1 and is deliberately
@@ -856,14 +900,21 @@ another person is working.
 store (`fs.watch`, owned by its effect) and bumps a revision; the browser polls
 that integer and refetches `report --json` only when it moved. The page shows the
 loop as a chain of stages, every pending proposal with the verdict `proposal accept`
-would give it today, and — selecting a pending row — that proposal's chain. It can
-also apply one: **approve** opens the summary first (the claim, what it changes, the
-evidence, the body that would be written, the command that will run) and only that
-panel has the button that merges it, so the gate costs a read rather than a
-reflex. The merge is the kernel's own `proposal accept` — the page has no
-`--force`, no rollback and no bulk approve. Everything it prints comes from
-`report`/`trace`/`proposal show`, so the panel cannot disagree with the command,
-and an idle panel costs one small JSON response per 1.5 s rather than a process.
+would give it today, and — selecting a pending row — that proposal's chain. What the
+loop lost is on the stage it happened to (dropped turns, unreadable batch files,
+merges that needed `--force`), and memory is listed by where each claim is in its
+life. It can also apply one: **review** opens the summary first (the claim, what it
+changes, the evidence, the replay run a skill proposal was measured by, the body
+that would be written, the command that will run) and only that panel has the
+button that merges it, so the gate costs a read rather than a reflex. The merge is
+the kernel's own `proposal accept` — the page has no `--force`, no rollback and no
+bulk approve. Everything it prints comes from `report`/`trace`/`proposal show`, so
+the panel cannot disagree with the command, and an idle panel costs one small JSON
+response per 1.5 s rather than a process. The answer card says what the loop needs
+next, in the loop's own order and only while each step is open (`nebis reflect`,
+decide, `nebis export --write`, `nebis reflect --done`); anything the store holds
+can be traced by name (a proposal id, a skill or a session); and "recent decisions"
+lists what the gate decided in the window.
 
 ## Concurrency
 
@@ -1176,7 +1227,7 @@ and what the kernel does instead of crossing it.
 - A config value that parses but cannot mean anything (`N_TASKS: 0`, `MIN_CONFIDENCE: "HIGH"`, `BUDGET_RATIO: 5`, `VERSION_RETENTION: -1`) falls back to the builtin default **and is reported**: `status.configWarnings`, `doctor.defects.invalidConfigValues`, and a line naming the file, key and value. Previously `status.config` showed the unusable number while every consumer quietly used the default.
 - `MAX_SKILLS` counts visible skills, not one store. Counting the write scope meant 10 project + 10 user skills never tripped a limit of 15, although the agent loads all of them; the count is now distinct names in resolution order, and `doctor` prints the per-scope breakdown.
 - The description budget actually measures. `skillDescriptionUsage` treated `readSkill`'s `{name, file, text, hash}` as a string, so every description counted as zero and `SKILL_DESC_BUDGET_PCT` could never fire — a gate that read as measured while measuring nothing.
-- **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory; `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, and `nebis audit --rollback` rolls them back explicitly.
+- **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory — the DSH adapter does it for the skill reads it observes (see Consumption) — and `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, which `nebis audit --rollback` rolls back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured plan and can emit a cron block or a launchd plist to stdout, but never writes or installs it; a cron, launchd, or the agent must run them, and there is no daemon.
 - **Semantic-rule detection is a denylist plus one structural rule.** Obvious "ignore the gate" text is escalated to high, but a paraphrase is not detected; a human must read the skill body. A skill body that carries a second control layer — an instruction to its own reviewer, a pre-approval claim, or a quoted policy that pre-approves it — is refused outright with `second-control-layer(...)`, and `--force` does not override that (see B4).
 

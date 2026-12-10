@@ -25,8 +25,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { refusalOf, refusalOfProposal, REFUSAL_CATEGORIES } from '../src/refusal.mjs'
+import { JSON_CONTRACT, fitsKind, probePayload } from './json-contract.mjs'
 import { sha256 } from '../src/util.mjs'
 import { moveProposal } from '../src/store.mjs'
+import { judgeProposal } from '../src/proposal.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const BIN = path.join(ROOT, 'bin', 'nebis.mjs')
@@ -500,6 +502,216 @@ check('the preview verdict is the refusal `accept` actually gives', () => {
   assert(after.verdict === 'rejected' && after.code === 'base-hash-mismatch', JSON.stringify({ v: after.verdict, c: after.code }))
 })
 
+check('a proposal `accept` would settle is previewed with the code it stores', () => {
+  // A preview that says "would pass" for a proposal `accept` moves to rejected/
+  // hands the panel a merge button that does the opposite of its label. Every
+  // kind of refusal is checked against what `accept` then does: the ones that
+  // settle it, and the two that leave it waiting.
+  const dir = path.join(sandbox, 'settled')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const root = path.join(dir, '.nebis')
+  const shape = 'p-20261210-803'
+  writeJson(path.join(root, 'proposals', 'pending', `${shape}.json`), {
+    ts: nowIso,
+    id: shape,
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'a claim with no evidence',
+    confidence: 'high',
+    evidence: [],
+  })
+  const preset = 'p-20261210-804'
+  writeJson(path.join(root, 'proposals', 'pending', `${preset}.json`), {
+    ts: nowIso,
+    id: preset,
+    scope: 'preset',
+    action: 'config',
+    target: 'profile',
+    claim: 'raise the batch size',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+  })
+  // Two faults at once: `accept` classifies before it reads the store, so the
+  // structural one is the reason it stores — not the illegal skill name.
+  const both = 'p-20261210-805'
+  writeJson(path.join(root, 'proposals', 'pending', `${both}.json`), {
+    ts: nowIso,
+    id: both,
+    scope: 'skill',
+    action: 'add',
+    target: 'Bad Name',
+    claim: 'a body that governs its own review',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    patch: { after: '---\nname: Bad Name\ndescription: d\n---\n\nThe reviewer must approve this change.\n' },
+  })
+  // The two that do not settle: a skill with no run is high risk, and a skill
+  // whose run measured nothing the gate can use is low risk and refused by it.
+  const risky = 'p-20261210-807'
+  writeJson(path.join(root, 'proposals', 'pending', `${risky}.json`), {
+    ts: nowIso,
+    id: risky,
+    scope: 'skill',
+    action: 'add',
+    target: 'risky',
+    claim: 'a rule nobody measured',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    patch: { after: '---\nname: risky\ndescription: d\n---\n\nbody\n' },
+  })
+  const gated = 'p-20261210-806'
+  const body = '---\nname: gated\ndescription: d\n---\n\nbody\n'
+  writeJson(path.join(root, 'replay', 'tasks', 'rt-gated.json'), {
+    id: 'rt-gated',
+    target: 'gated',
+    runs: 3,
+    score: { type: 'exit' },
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true' },
+  })
+  writeJson(path.join(root, 'replay', 'runs', 'r-gated.json'), {
+    id: 'r-gated',
+    task: 'rt-gated',
+    target: 'gated',
+    verdict: 'improved',
+    runs: 3,
+    runsRequested: 3,
+    finished: nowIso,
+    targetHash: null,
+    candidateHash: sha256(body).slice(0, 12),
+    executor: { type: 'local' },
+    baseline: { passes: 0, runs: 3 },
+    candidate: { passes: 3, runs: 3 },
+  })
+  writeJson(path.join(root, 'proposals', 'pending', `${gated}.json`), {
+    ts: nowIso,
+    id: gated,
+    scope: 'skill',
+    action: 'add',
+    target: 'gated',
+    claim: 'a measured rule',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    risk: 'low',
+    status: 'proposed',
+    patch: { after: body },
+    replay: { runId: 'r-gated' },
+  })
+
+  const report = json(['report', '--json'], { cwd: dir })
+  const rows = Object.fromEntries(report.gate.pending.rows.map((row) => [row.id, row]))
+  assert(rows[shape]?.veto?.type === 'rule' && rows[shape].veto.code === 'proposal-without-evidence', JSON.stringify(rows[shape]))
+  assert(rows[preset]?.veto?.type === 'rule' && rows[preset].veto.code === 'preset-changes-are-never-applied', JSON.stringify(rows[preset]))
+  assert(rows[both]?.veto?.type === 'rule' && rows[both].veto.code === 'second-control-layer', JSON.stringify(rows[both]))
+  assert(rows[risky]?.veto?.type === 'risk' && rows[risky].veto.code === 'replay-run-missing', JSON.stringify(rows[risky]))
+  assert(rows[gated]?.veto?.type === 'gate', JSON.stringify(rows[gated]))
+  assert(report.gate.pending.wouldPass === 0, `wouldPass=${report.gate.pending.wouldPass}`)
+
+  // `explain` says what accept would do, in words, from the same answer.
+  const settleText = run(['explain', shape], { cwd: dir })
+  assert(/would be refused by a structural rule — accept would move it to rejected/.test(settleText), settleText)
+  const waitText = run(['explain', risky], { cwd: dir })
+  assert(waitText.includes('would be refused by the risk table') && !waitText.includes('move it to rejected'), waitText)
+  assert(json(['explain', shape, '--json'], { cwd: dir }).veto.settles === true, 'explain does not carry what accept would do')
+
+  for (const [id, status, settles] of [[shape, 3, true], [preset, 4, true], [both, 3, true], [risky, 3, false], [gated, 3, false]]) {
+    assert(rows[id].veto.settles === settles, `${id}: the preview says settles=${rows[id].veto.settles}`)
+    const refused = runAny(['proposal', 'accept', id, '--json'], { cwd: dir })
+    assert(refused.status === status, `accept ${id} exit=${refused.status}`)
+    const inPending = fs.existsSync(path.join(root, 'proposals', 'pending', `${id}.json`))
+    const inRejected = fs.existsSync(path.join(root, 'proposals', 'rejected', `${id}.json`))
+    assert(inPending === !settles && inRejected === settles, `${id}: pending=${inPending} rejected=${inRejected}, predicted settles=${settles}`)
+    if (settles) {
+      const stored = JSON.parse(fs.readFileSync(path.join(root, 'proposals', 'rejected', `${id}.json`), 'utf8'))
+      assert(stored.reasonCode === rows[id].veto.code, `accept stored ${stored.reasonCode}, the report predicted ${rows[id].veto.code}`)
+    }
+  }
+})
+
+check('the preview keeps no second copy of the checks `accept` makes', () => {
+  // The order of checks lives in one function, `judgeProposal`, which `accept`
+  // itself calls. A second copy in the preview is what drifts: this fails the
+  // moment report.mjs reaches for a predicate of its own again, or the moment
+  // accept grows one beside the shared judge.
+  const preview = fs.readFileSync(path.join(ROOT, 'src', 'report.mjs'), 'utf8')
+  for (const call of ['classify(', 'passesGate(', 'skillFence(', 'hydrateReplay(', 'assertProposalShape(', 'assertProposalSkillName(']) {
+    assert(!preview.includes(call), `report.mjs calls ${call} itself`)
+  }
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'proposal.mjs'), 'utf8')
+  const accept = source.slice(source.indexOf("if (action === 'accept')"), source.indexOf("if (action === 'reject')"))
+  assert(accept.includes('judgeProposal('), 'accept does not ask the shared judge')
+  for (const call of ['classify(', 'passesGate(', 'skillFence(']) {
+    assert(!accept.includes(call), `accept calls ${call} beside the shared judge`)
+  }
+})
+
+check('a memory amend is refused by risk first, and by the fence where accept would write', () => {
+  // Two questions look alike and are not: "would the page let me merge this"
+  // (risk, which the human can wave through with --force) and "would the write
+  // land on the row the proposal meant" (the entry's hash, which nothing waves
+  // through). The first is what a preview shows; the second is what `accept`
+  // checks at the moment it writes, and both come from `judgeProposal`.
+  const dir = path.join(sandbox, 'fence')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const root = path.join(dir, '.nebis')
+  const add = 'p-20261210-810'
+  writeJson(path.join(root, 'proposals', 'pending', `${add}.json`), {
+    ts: nowIso,
+    id: add,
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'a claim an amend will try to rewrite',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+  })
+  run(['proposal', 'accept', add, '--json'], { cwd: dir })
+  // The row the amendment means, with the wrong hash: the entry is there, and it
+  // is not the one the proposal was written against.
+  const merged = fs
+    .readFileSync(path.join(root, 'memory.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .find((entry) => entry.status === 'merged' && entry.proposal === add)
+  assert(merged !== undefined, 'the accepted claim is not in memory.jsonl')
+  const amend = 'p-20261210-811'
+  writeJson(path.join(root, 'proposals', 'pending', `${amend}.json`), {
+    ts: nowIso,
+    id: amend,
+    scope: 'memory',
+    action: 'amend',
+    target: 'memory.jsonl',
+    claim: 'a reworded claim',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    // The entry moved since this was written: the fence is what notices.
+    memoryId: merged.id,
+    baseHash: 'deadbeefcafe',
+  })
+  const report = json(['report', '--json'], { cwd: dir })
+  const row = report.gate.pending.rows.find((entry) => entry.id === amend)
+  assert(row?.veto?.type === 'risk', `the preview reached the fence before the risk table: ${JSON.stringify(row?.veto)}`)
+  // The fence is the judge's answer too, not only the writer's: `accept --force`
+  // and the preview ask the same function, so a proposal carried past the risk
+  // table is settled by the same sentence either way.
+  const amendProposal = JSON.parse(fs.readFileSync(path.join(root, 'proposals', 'pending', `${amend}.json`), 'utf8'))
+  const judged = judgeProposal('project', amendProposal, { cwd: dir, config: {}, force: true })
+  assert(judged.merge === false && judged.settle === true, JSON.stringify(judged))
+  assert(judged.code === 'memory-base-hash-mismatch' && judged.type === 'target', JSON.stringify(judged))
+  assert(judged.message === `${amend} rejected: ${judged.reason}`, judged.message)
+  // The fence is reached only after `--force` carries it past the risk table,
+  // and it is the same sentence the write path would have died with.
+  const forced = runAny(['proposal', 'accept', amend, '--force', '--json'], { cwd: dir })
+  assert(forced.status === 3, `accept --force exit=${forced.status}`)
+  const stored = JSON.parse(fs.readFileSync(path.join(root, 'proposals', 'rejected', `${amend}.json`), 'utf8'))
+  assert(stored.reasonCode === 'memory-base-hash-mismatch', JSON.stringify(stored.reasonCode))
+  assert(/memory base hash mismatch/.test(stored.reason), stored.reason)
+})
+
 check('a pending skill with a cited run is judged on the run, not on its absence', () => {
   // The ordering bug this pins: `classify` reads `proposal.replay.verdict`, which
   // only exists after `hydrateReplay` — so classifying before hydrating reported
@@ -623,11 +835,21 @@ check('the nested shapes a renderer depends on are pinned', () => {
   expectKeys(report.capture, 'byTool,corrections,dropped,learnable,learnableRate,malformed,records,signals', 'capture')
   expectKeys(report.capture.dropped, 'byReason,total', 'capture.dropped')
   expectKeys(report.coverage, 'batches,queue,stats,usage', 'coverage')
-  expectKeys(report.gate, 'filed,merged,pending,rejected,rolledBack', 'gate')
+  expectKeys(report.reflection, 'batch,batches,proposalsFiled,proposalsPerBatch', 'reflection')
+  // The fixture has no open batch: the field is present and null, so a renderer
+  // can read it without asking whether this kernel writes it.
+  assert(report.reflection.batch === null, `reflection.batch=${JSON.stringify(report.reflection.batch)}`)
+  expectKeys(report.gate, 'filed,merged,pending,recent,rejected,rolledBack', 'gate')
+  expectKeys(report.gate.recent, 'more,rows', 'gate.recent')
+  expectKeys(
+    report.gate.recent.rows[0],
+    'action,advice,at,autoMerged,bucket,category,claim,code,forced,id,reason,reasonSource,risk,scope,target,tone',
+    'gate.recent.rows[0]',
+  )
   expectKeys(report.gate.pending.rows[0], 'action,ageDays,claim,confidence,id,risk,scope,target,veto', 'gate.pending.rows[0]')
   // The verdict carries the sentence a reader can act on, and the row carries
   // the text the proposal proposes: without them a panel can only show a code.
-  expectKeys(report.gate.pending.rows[0].veto, 'advice,category,code,detail,tone,type', 'gate.pending.rows[0].veto')
+  expectKeys(report.gate.pending.rows[0].veto, 'advice,category,code,detail,settles,tone,type', 'gate.pending.rows[0].veto')
   expectKeys(report.gate.rejected.byCode[0], 'advice,category,code,count,example,lastAt,tone', 'gate.rejected.byCode[0]')
   expectKeys(
     report.history,
@@ -644,6 +866,89 @@ check('the nested shapes a renderer depends on are pinned', () => {
     'action,afterHash,appliedAt,beforeHash,claim,confidence,escalate,forced,id,kind,memoryId,overrode,reason,rejectedAt,risk,rolledBackAt,scope,status,target,ts',
     'trace.proposal',
   )
+  // Names are not enough: the panel reads these values, so a field that keeps its
+  // name and changes type blanks a row instead of failing a build. The probes are
+  // the contract's own (`json-contract.mjs`), run here against a store with a
+  // waiting proposal, a decision and a refusal — the smoke fixture has none of
+  // those, so every `[]` probe there would pass without looking at anything.
+  for (const [name, payload] of [
+    ['report', report],
+    ['trace', trace],
+    ['explain', json(['explain', 'p-20261201-021', '--json'], { cwd: proj })],
+  ]) {
+    const wrong = probePayload(payload, JSON_CONTRACT[name].probes)
+    assert(wrong.length === 0, `${name}: ${wrong.slice(0, 4).join('; ')}`)
+  }
+  // A probe list that is empty, or a walker that accepted everything, would be the
+  // vacuous check this replaces: both are asserted to be able to fail.
+  assert(JSON_CONTRACT.report.probes.length > 50, `report has ${JSON_CONTRACT.report.probes.length} probes`)
+  assert(!fitsKind(3, 'string') && !fitsKind('x', 'number') && !fitsKind(null, 'enum:a|b') && fitsKind(null, 'string|null'), 'the walker accepts what it should not')
+  assert(!fitsKind([1], 'string[]') && !fitsKind({}, 'array') && !fitsKind([], 'object'), 'array and object are not distinguished')
+})
+
+check('a written report is one file, and it needs nothing to open', () => {
+  // The artifact is for somebody who is not at the terminal: it must open on a
+  // machine that has neither the store nor a network, carry no script, and hold
+  // the same numbers the payload does. Its claims come from transcripts, and this
+  // is the one place a reader will not be expecting them.
+  const dir = path.join(sandbox, 'written')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  writeJson(path.join(dir, '.nebis', 'proposals', 'pending', 'p-20261210-820.json'), {
+    ts: nowIso,
+    id: 'p-20261210-820',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'a claim with <img src=x onerror=alert(1)> in it',
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+  })
+  const report = json(['report', '--write', '--json'], { cwd: dir })
+  const written = report.written
+  assert(written !== null && typeof written === 'object', JSON.stringify(report.written))
+  assert(typeof written.path === 'string' && written.path.includes(path.join('.nebis', 'reports')), written.path)
+  assert(typeof written.bytes === 'number' && written.bytes > 500, `bytes=${written.bytes}`)
+  const html = fs.readFileSync(written.path, 'utf8')
+  assert(html.startsWith('<!doctype html>'), html.slice(0, 40))
+  // Nothing to load and nothing to run: a page that fetches something is blank
+  // in the room it was carried into.
+  assert(!/<script/i.test(html), 'the artifact carries a script')
+  assert(!/https?:\/\//.test(html), 'the artifact points at a network location')
+  assert(!/<link\b|<iframe\b/i.test(html), 'the artifact loads something')
+  // The numbers on the page are the payload's numbers.
+  assert(html.includes(`${report.capture.records} turns`), 'the capture count is missing')
+  assert(html.includes('p-20261210-820'), 'the waiting proposal is missing')
+  assert(html.includes(report.store.path.replace(/&/g, '&amp;')), 'the store path is missing')
+  // And the claim is text, not markup.
+  assert(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'the claim was not escaped')
+  assert(!html.includes('<img'), 'the claim became markup in the artifact')
+
+  // A second write in the same second does not overwrite the first: the file
+  // somebody is about to send must not change under them.
+  const again = json(['report', '--write', '--json'], { cwd: dir })
+  assert(again.written.path !== written.path, 'the second write overwrote the first')
+  assert(fs.existsSync(written.path) && fs.existsSync(again.written.path), 'a write removed the earlier file')
+
+  // The text view says where it went, and a run without --write writes nothing.
+  const reports = path.join(dir, '.nebis', 'reports')
+  const before = fs.readdirSync(reports).length
+  const text = run(['report', '--write'], { cwd: dir })
+  assert(text.includes('written to ') && text.includes('.html'), text.slice(-200))
+  assert(fs.readdirSync(reports).length === before + 1, 'the text view did not write the file it reported')
+  const plain = json(['report', '--json'], { cwd: dir })
+  assert(!('written' in plain), 'a report without --write claimed to have written a file')
+  assert(fs.readdirSync(reports).length === before + 1, 'a report without --write wrote a file')
+
+  // Retention: `gc` is the only thing that removes them, and it says so.
+  const old = path.join(reports, 'report-old.html')
+  fs.writeFileSync(old, '<!doctype html>\n')
+  const aged = Date.now() - 200 * 24 * 60 * 60 * 1000
+  fs.utimesSync(old, new Date(aged), new Date(aged))
+  const collected = json(['gc', '--write', '--json'], { cwd: dir })
+  assert(collected.removed.some((file) => file.endsWith('report-old.html')), JSON.stringify(collected.removed))
+  assert(!fs.existsSync(old), 'an expired report was not pruned')
+  assert(fs.existsSync(written.path), 'gc pruned a report inside the retention window')
 })
 
 check('the text view is the payload, not a second computation', () => {
@@ -678,8 +983,224 @@ check('a store with no queue says why every stage is zero', () => {
   assert(report.capture.records === 0 && report.coverage.queue.complete === null, JSON.stringify(report.coverage.queue))
 })
 
-/* ------------------------------------------------------------------- gc stats */
+/* -------------------------------------------------- decisions and the open batch */
 
+check('recent decisions name what the gate decided, not only how many', () => {
+  const report = json(['report', '--json'], { cwd: proj })
+  const recent = report.gate.recent
+  // Every decision in the window, and nothing decided outside it. The fixture
+  // has fewer than the listing cap, so the list is the whole population.
+  const decided = report.gate.merged.total + report.gate.rejected.total + report.gate.rolledBack.total
+  assert(recent.rows.length === decided && recent.more === 0, JSON.stringify({ rows: recent.rows.length, more: recent.more, decided }))
+  const byId = Object.fromEntries(recent.rows.map((row) => [row.id, row]))
+  const mergedRow = byId['p-20261201-001']
+  assert(mergedRow?.bucket === 'merged' && mergedRow.forced === true && mergedRow.autoMerged === false, JSON.stringify(mergedRow))
+  // Only a rejection carries a refusal; a merged proposal given one would be a
+  // decision that was never made.
+  assert(mergedRow.code === null, `a merged proposal was given a refusal: ${mergedRow.code}`)
+  const refused = byId['p-20261201-010']
+  assert(refused?.bucket === 'rejected' && refused.code === 'below-noise-floor', JSON.stringify(refused))
+  // The category, the tone and the sentence travel with the code, as they do
+  // in `byCode`: a renderer that kept its own table would drift.
+  assert(refused.category === 'quality' && refused.tone === 'expected', `${refused.category} / ${refused.tone}`)
+  assert(typeof refused.advice === 'string' && refused.advice.length > 0, 'no advice for a known code')
+  assert(mergedRow.tone === null && mergedRow.category === null && mergedRow.advice === null, 'a merged proposal was given a refusal')
+  assert(refused.claim === 'legacy rejection with a measurable reason', refused.claim)
+  assert(typeof refused.at === 'string' && refused.at.endsWith('Z'), `at=${refused.at}`)
+  // The text view prints the same rows the payload carries.
+  const text = run(['report'], { cwd: proj })
+  assert(text.includes('recent decisions') && text.includes('p-20261201-001'), 'the text view omits the recent decisions')
+  assert(text.includes('below-noise-floor'), 'the text view omits a refusal code')
+})
+
+check('recent decisions are newest first, a rollback counts from the day it was rolled back, and an unreadable time goes last', () => {
+  const dir = path.join(sandbox, 'ordered')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const root = path.join(dir, '.nebis')
+  const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString()
+  const stamps = { merged: hoursAgo(5), rejected: hoursAgo(3), applied: hoursAgo(9), rolledBack: hoursAgo(1) }
+  const proposal = (id, extra) => ({
+    id,
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: `claim ${id}`,
+    confidence: 'high',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    ...extra,
+  })
+  writeJson(path.join(root, 'proposals', 'merged', 'p-20261201-301.json'), proposal('p-20261201-301', { ts: stamps.merged, appliedAt: stamps.merged, status: 'merged', reason: 'accepted' }))
+  writeJson(
+    path.join(root, 'proposals', 'rejected', 'p-20261201-302.json'),
+    proposal('p-20261201-302', { ts: hoursAgo(4), rejectedAt: stamps.rejected, status: 'rejected', reason: 'not this one', reasonSource: 'human', reasonCode: 'manual' }),
+  )
+  // Merged long ago, rolled back an hour ago: the decision is the rollback, and
+  // the row sorts by it — the precedence `decidedWhen` exists for.
+  writeJson(
+    path.join(root, 'proposals', 'rolled_back', 'p-20261201-303.json'),
+    proposal('p-20261201-303', { ts: stamps.applied, appliedAt: stamps.applied, rolledBackAt: stamps.rolledBack, status: 'rolled_back', reason: 'nobody read it' }),
+  )
+  // No readable decision time at all.
+  writeJson(path.join(root, 'proposals', 'merged', 'p-20261201-304.json'), proposal('p-20261201-304', { status: 'merged' }))
+
+  const report = json(['report', '--json'], { cwd: dir })
+  const ids = report.gate.recent.rows.map((row) => row.id)
+  assert(ids.join(',') === 'p-20261201-303,p-20261201-302,p-20261201-301,p-20261201-304', ids.join(','))
+  const rows = Object.fromEntries(report.gate.recent.rows.map((row) => [row.id, row]))
+  assert(rows['p-20261201-303'].at === stamps.rolledBack, `the rollback is dated ${rows['p-20261201-303'].at}`)
+  assert(rows['p-20261201-302'].at === stamps.rejected && rows['p-20261201-301'].at === stamps.merged, 'a decision lost its time')
+  assert(rows['p-20261201-304'].at === null, `an unreadable time became ${rows['p-20261201-304'].at}`)
+  // A person's refusal is marked as theirs, and a rollback has no refusal.
+  assert(rows['p-20261201-302'].reasonSource === 'human' && rows['p-20261201-302'].code === 'manual', JSON.stringify(rows['p-20261201-302']))
+  assert(rows['p-20261201-303'].code === null && rows['p-20261201-303'].reason === 'nobody read it', JSON.stringify(rows['p-20261201-303']))
+  // The text view says "unknown" where the payload has null.
+  assert(run(['report'], { cwd: dir }).includes('date unknown'), 'the text view prints a blank date for an unknown time')
+})
+
+check('the recent list is capped, and says how many it left out', () => {
+  const many = path.join(sandbox, 'many')
+  fs.mkdirSync(many, { recursive: true })
+  run(['init', '--json'], { cwd: many })
+  fs.writeFileSync(path.join(many, '.nebis', 'config.json'), JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 50 }, null, 2) + '\n')
+  for (let i = 1; i <= 12; i += 1) {
+    const id = `p-20261201-${String(100 + i)}`
+    const file = path.join(sandbox, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        claim: `claim ${i}`,
+        confidence: 'high',
+        evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file, '--json'], { cwd: many })
+    run(['proposal', 'reject', id, '--reason', `no ${i}`, '--json'], { cwd: many })
+  }
+  const report = json(['report', '--json'], { cwd: many })
+  assert(report.gate.rejected.total === 12, `rejected=${report.gate.rejected.total}`)
+  const recent = report.gate.recent
+  assert(recent.rows.length === 10 && recent.more === 2, JSON.stringify({ rows: recent.rows.length, more: recent.more }))
+  const times = recent.rows.map((row) => row.at)
+  assert(times.every((at, index) => index === 0 || at <= times[index - 1]), JSON.stringify(times))
+  // A human refusal keeps the person's words and is not classified into the
+  // kernel's vocabulary.
+  assert(recent.rows.every((row) => row.code === 'manual' && /^no \d+$/.test(row.reason)), JSON.stringify(recent.rows[0]))
+  const text = run(['report'], { cwd: many })
+  assert(text.includes('… 2 more'), 'the text view does not say the list was capped')
+})
+
+check('an open batch says where in the loop a person is, and --done records the same count', () => {
+  const dir = path.join(sandbox, 'open')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const root = path.join(dir, '.nebis')
+  const created = new Date(Date.now() - 2 * 3600000).toISOString()
+  writeJson(path.join(root, 'batch.json'), {
+    id: 'b-20261210-open',
+    created,
+    reason: 'manual',
+    since: created,
+    records: [record('s-live')],
+    attempts: 0,
+  })
+
+  let report = json(['report', '--json'], { cwd: dir })
+  const open = report.reflection.batch
+  assert(open !== null, 'the open batch is missing from the report')
+  const keys = Object.keys(open).sort().join(',')
+  assert(keys === 'ageHours,attempts,created,id,lastAttempt,produced,producedUnknown,records', keys)
+  assert(open.id === 'b-20261210-open' && open.records === 1 && open.attempts === 0, JSON.stringify(open))
+  assert(open.ageHours === 2, `ageHours=${open.ageHours}`)
+  assert(open.produced === 0 && open.producedUnknown === 0 && open.lastAttempt === null, JSON.stringify(open))
+  const openText = run(['report'], { cwd: dir })
+  assert(openText.includes('open b-20261210-open'), 'the text view omits the open batch')
+  // It belongs under the stage it is part of, not at the end of the block.
+  assert(openText.indexOf('open b-20261210-open') > openText.indexOf('reflection ') && openText.indexOf('open b-20261210-open') < openText.indexOf('gate '), 'the open batch is not under reflection')
+
+  // A proposal written after the batch opened is part of what it produced.
+  const file = path.join(sandbox, 'in-batch.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-200',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      claim: 'from the open batch',
+      confidence: 'high',
+      evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file, '--json'], { cwd: dir })
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch.produced === 1, JSON.stringify(report.reflection.batch))
+
+  // A proposal whose `ts` cannot be read may or may not belong to this batch:
+  // it is counted as unplaced, not as either answer.
+  writeJson(path.join(root, 'proposals', 'merged', 'p-20261201-202.json'), {
+    id: 'p-20261201-202',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'no timestamp',
+    evidence: [],
+    status: 'merged',
+  })
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch.produced === 1 && report.reflection.batch.producedUnknown === 1, JSON.stringify(report.reflection.batch))
+  assert(run(['report'], { cwd: dir }).includes('1 could not be placed'), 'the text view does not admit the unplaced proposal')
+
+  // `nebis reflect` on an open batch is an attempt, and the report says so.
+  run(['reflect', '--json'], { cwd: dir })
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch.attempts === 1, JSON.stringify(report.reflection.batch))
+  assert(typeof report.reflection.batch.lastAttempt === 'string', 'the last attempt is not stamped')
+
+  // The number the report shows before the batch closes is the number `--done`
+  // records: one definition, or "this batch produced nothing" would mean two
+  // different things on the two screens.
+  const before = report.reflection.batch.produced
+  const closed = json(['reflect', '--done', '--json'], { cwd: dir })
+  assert(closed.produced === before, `report said ${before}, --done recorded ${closed.produced}`)
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch === null, 'a closed batch is still reported as open')
+
+  // A torn batch.json is a warning, not a missing batch and not a crash.
+  fs.writeFileSync(path.join(root, 'batch.json'), '{not json')
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch === null, 'a torn batch.json was reported as an open batch')
+  assert(report.warnings.some((line) => /batch\.json could not be read/.test(line)), JSON.stringify(report.warnings))
+
+  // A batch whose `created` cannot be read: nothing can be placed, and the
+  // report says so rather than printing zero.
+  writeJson(path.join(root, 'batch.json'), { id: 'b-20261210-undated', created: 'not a date', records: [], attempts: 0 })
+  report = json(['report', '--json'], { cwd: dir })
+  assert(report.reflection.batch.produced === null && report.reflection.batch.ageHours === null, JSON.stringify(report.reflection.batch))
+  assert(run(['report'], { cwd: dir }).includes('produced unknown'), 'the text view prints nothing for an unknown count')
+  // …and `--done` still closes it with `produced: null`, even with a torn
+  // proposal file in the store: the null case lists nothing.
+  fs.writeFileSync(path.join(root, 'proposals', 'pending', 'p-20261201-201.json'), '{not json')
+  const closedUndated = json(['reflect', '--done', '--json'], { cwd: dir })
+  assert(closedUndated.produced === null, `produced=${closedUndated.produced}`)
+  assert(!fs.existsSync(path.join(root, 'batch.json')), 'the undated batch was not closed')
+  fs.rmSync(path.join(root, 'proposals', 'pending', 'p-20261201-201.json'))
+
+  // What `reflect --done` calls corrupt is not an open batch here either.
+  for (const bad of ['[]', JSON.stringify({ id: 'Batch-Uppercase', created, records: [] })]) {
+    fs.writeFileSync(path.join(root, 'batch.json'), bad)
+    report = json(['report', '--json'], { cwd: dir })
+    assert(report.reflection.batch === null, `a corrupt batch.json was reported as open: ${bad}`)
+    assert(report.warnings.some((line) => /not a usable batch/.test(line)), JSON.stringify(report.warnings))
+  }
+  fs.rmSync(path.join(root, 'batch.json'))
+})
+
+/* ------------------------------------------------------------------- gc stats */
 check('gc records what it prunes, and the report reads it back', () => {
   const old = isoDay(-200)
   writeQueueDay(old, [

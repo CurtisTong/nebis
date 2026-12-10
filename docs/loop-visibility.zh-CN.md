@@ -2,6 +2,12 @@
 
 > 需求讨论稿 v3。已定：受众是**团队成员与领导**；要**实时**，参照 dsh-mnemon 那类宿主内页面；接受**两处小内核改动**；
 > 先做 **M1**（契约与命令先行）。**M1 已落地**，实际交付与偏离见文末 §10。
+>
+> **2026-12-10 之后已被推翻的部分**（详见 [`nebis-panel-redesign.zh-CN.md`](nebis-panel-redesign.zh-CN.md)）：
+> 面板不再只读——它有六条路由（其中 `explain` 是第五轮加的），一条执行 `proposal accept|reject`（没有 `--force`、没有回滚、没有
+> 批量批准）；`report` 多带的字段也不止一个（`gate.pending.rows[].claim`、`veto.advice`、
+> `reflection.batch`、`gate.recent`…）；「技能谱系屏」已作为面板的「来路」做进去。本文其余部分是
+> M2 落地时的记录，原文保留。
 
 ## 0. 结论
 
@@ -152,6 +158,10 @@ packages/dsh/
 | M2 | 面板两屏（漏斗、筛选台）+ 修订号实时 | 有人合入一条技能，另一个人的面板几秒内自己变了 |
 | M3 | 谱系屏 + 团队档 + `ledger render --html` | 领导会前拿到一页纸；成员在面板里看到的数字与它一致 |
 
+> 2026-12-10 进展：M3 的第二半先落了——`nebis report --write` 把同一份 payload 渲染成一个
+> 自包含 HTML 文件（`reports/`，`gc` 按 `REPORT_RETENTION_DAYS` 清理），无脚本、无外链、
+> 无请求。`nebis-ledger render --from ./reports --out team.html`（或 `--in ledger.json`）把团队账本渲染成同一种自包含页面。谱系屏早已作为面板的「来路」做进去；M3 只剩「面板里的团队档」（把 ledger 产物作为团队层数据源接进面板）未做。
+
 ## 9. 已定的顺序
 
 M1 先行（已交付）。M2 的面板每一屏都调用 `report --json`，所以先把那个 JSON 的形状定下来，面板就只是渲染；反过来先做面板，等于在浏览器里发明一遍数字的口径，之后还要搬回来。
@@ -229,5 +239,6 @@ watcher 会在卸载之后才挂上、且没人再关它——现在 `attach` �
 
 - `report --write` 自包含 HTML 工件（`reports/`，已有 `REPORT_RETENTION_DAYS` 清理）与
   `nebis-ledger render --html`，给“领导会前带走”这条路线。
-- 面板的团队档（`nebis-ledger` 产物）与技能谱系屏（§4 的 L1 第二屏）。
+- 面板的团队档（`nebis-ledger` 产物）。技能谱系屏（§4 的 L1 第二屏）已作为面板的「来路」做进去
+  （2026-12-10，见 `nebis-panel-redesign.zh-CN.md` 第九节）。
 - 面板里的 `explain`：路由与命令都已在，缺的是在面板上把 `veto.detail` 展开成一段话的交互。

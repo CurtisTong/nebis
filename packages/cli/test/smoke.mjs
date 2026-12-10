@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { correctionCategory, looksLikeCorrection } from '../src/hook.mjs'
-import { JSON_CONTRACT } from './json-contract.mjs'
+import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
 import {
   MAX_CLAIM_CHARS,
@@ -8507,6 +8507,7 @@ check('every --json shape matches the documented contract', () => {
     // The report and the trace read the store the probes above built, so the
     // `--json` shape is checked against a real chain rather than an empty store.
     report: () => run(['report', '--json'], { cwd: dir }),
+    'report --write': () => run(['report', '--write', '--json'], { cwd: dir }),
     trace: () => run(['trace', 'p-20261205-400', '--json'], { cwd: dir }),
     // `manual` is a code the vocabulary always knows, so this probe does not
     // depend on the fixture having produced any particular refusal.
@@ -8537,7 +8538,25 @@ check('every --json shape matches the documented contract', () => {
     'publish <id>': () => run(['publish', 'p-20261205-400', '--json'], { cwd: dir }),
     'publish <id> --write': () =>
       run(['publish', 'p-20261205-400', '--write', '--json'], { cwd: dir, expectExit: 1 }),
+    'publish all': () => run(['publish', 'all', '--json'], { cwd: dir }),
+    // Same sandbox, same absence of a wrapper: every item is blocked before the
+    // network, which is the retryable-failure document a script has to read.
+    'publish all --write': () =>
+      run(['publish', 'all', '--write', '--json'], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` },
+        expectExit: 1,
+      }),
     'publish retry': () => run(['publish', 'retry', '--all', '--json'], { cwd: dir, expectExit: 1 }),
+    // No wrapper is reachable from here (PATH is narrowed so a real one on the
+    // developer's machine cannot answer), so this is the "team was not asked"
+    // document: the shape a script reads when nothing came back.
+    pull: () =>
+      run(['pull', 'contract', '--json'], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` },
+        expectExit: 1,
+      }),
     'failure with --json': () => run(['usage', 'skill', 'nowhere', '--json'], { cwd: dir, expectExit: 2 }),
   }
 
@@ -8557,6 +8576,10 @@ check('every --json shape matches the documented contract', () => {
     if (undocumented.length > 0) {
       throw new Error(`${name}: emitted undocumented ${undocumented.join(', ')} — add it to json-contract.mjs`)
     }
+    // Names are not enough: a field that keeps its name and changes its type
+    // renders as a blank or a throw, and no consumer can fail early on it.
+    const wrong = probePayload(sample, spec.probes)
+    if (wrong.length > 0) throw new Error(`${name}: ${wrong.slice(0, 4).join('; ')}`)
   }
 })
 
@@ -9390,7 +9413,10 @@ check('SKILL.md and README describe the commands that exist', () => {
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))
   const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
-  const options = new Set([...optionsBlock.matchAll(/^\s{8}([a-zA-Z]+):\s*\{ type:/gm)].map((match) => match[1]))
+  // Hyphenated keys are quoted (`'no-probe'`, `'any-scope'`); the pattern used to
+  // match letters only, so a documented hyphenated flag read as one that does not
+  // exist — or, worse, would have hidden one that does not.
+  const options = new Set([...optionsBlock.matchAll(/^\s{8}'?([a-zA-Z][a-zA-Z-]*)'?:\s*\{ type:/gm)].map((match) => match[1]))
   options.add('help')
   options.add('version')
 
@@ -14732,6 +14758,79 @@ check('proposal show says a card measures nothing when both commands are the sam
   }
   const json = JSON.parse(run(['proposal', 'show', 'p-20261201-921', '--json'], { cwd: dir }).stdout)
   if (!Array.isArray(json.notes) || json.notes.length !== 1) throw new Error(`notes=${JSON.stringify(json.notes)}`)
+})
+
+check('usage --any-scope records each read in the store that holds the skill', () => {
+  const home = path.join(sandbox, 'usagehome')
+  const repo = path.join(sandbox, 'usagerepo')
+  // A directory that is not a repository: the user store is the only store.
+  const plain = path.join(sandbox, 'usageplain')
+  for (const dir of [home, repo, plain]) fs.mkdirSync(dir, { recursive: true })
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json'], { cwd: repo, env })
+  run(['init', '--scope', 'user', '--json'], { cwd: repo, env })
+  const skill = (root, name) => {
+    const file = path.join(root, '.nebis', 'skills', name, 'SKILL.md')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `---\nname: ${name}\ndescription: d\n---\nbody\n`)
+  }
+  skill(repo, 'project-only')
+  skill(repo, 'both')
+  skill(home, 'both')
+  skill(home, 'user-only')
+  const rows = (root) =>
+    fs.existsSync(path.join(root, '.nebis', 'usage.jsonl'))
+      ? fs.readFileSync(path.join(root, '.nebis', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+      : []
+
+  // Inside the project: the project's copy wins where both have the skill (it
+  // is the one the host loads), a user-only skill falls back, and a name in
+  // neither store is not a nebis item at all.
+  const first = JSON.parse(
+    run(['usage', 'skill', 'project-only', 'both', 'user-only', 'dsh-doc', 'Bad_Name', '--any-scope', '--session', 's-1', '--json'], {
+      cwd: repo,
+      env,
+    }).stdout,
+  )
+  const landed = first.recorded.map((row) => `${row.name}:${row.scope}`).join(',')
+  if (landed !== 'project-only:project,both:project,user-only:user') throw new Error(`recorded=${landed}`)
+  if (first.recorded.some((row) => row.session !== 's-1' || row.kind !== 'skill')) {
+    throw new Error(`row shape=${JSON.stringify(first.recorded)}`)
+  }
+  if (first.unknown.join(',') !== 'dsh-doc' || first.invalid.join(',') !== 'Bad_Name') {
+    throw new Error(`unknown=${first.unknown} invalid=${first.invalid}`)
+  }
+  // The rows are the ones a person writes, in the files the readers already read.
+  if (rows(repo).map((row) => row.name).join(',') !== 'project-only,both') throw new Error(`project rows=${JSON.stringify(rows(repo))}`)
+  if (rows(home).map((row) => row.name).join(',') !== 'user-only') throw new Error(`user rows=${JSON.stringify(rows(home))}`)
+  const analytics = JSON.parse(run(['analytics', '--json'], { cwd: repo, env }).stdout)
+  if (analytics.skills.readNames.join(',') !== 'both,project-only') {
+    throw new Error(`analytics readNames=${JSON.stringify(analytics.skills.readNames)}`)
+  }
+
+  // With no project store, the user store is first and the project-only skill is
+  // simply not here — the kernel does not go looking for a repository.
+  const second = JSON.parse(run(['usage', 'skill', 'both', 'project-only', '--any-scope', '--json'], { cwd: plain, env }).stdout)
+  if (second.recorded.map((row) => `${row.name}:${row.scope}`).join(',') !== 'both:user') throw new Error(`plain recorded=${JSON.stringify(second.recorded)}`)
+  if (second.unknown.join(',') !== 'project-only') throw new Error(`plain unknown=${second.unknown}`)
+
+  // An explicit --scope is a constraint, not a preference: no fallback.
+  const third = JSON.parse(run(['usage', 'skill', 'user-only', 'both', '--any-scope', '--scope', 'project', '--json'], { cwd: repo, env }).stdout)
+  if (third.recorded.map((row) => `${row.name}:${row.scope}`).join(',') !== 'both:project') throw new Error(`scoped recorded=${JSON.stringify(third.recorded)}`)
+  if (third.unknown.join(',') !== 'user-only') throw new Error(`scoped unknown=${third.unknown}`)
+
+  // Nothing recorded is a failed call, not an empty success.
+  const none = run(['usage', 'skill', 'dsh-doc', '--any-scope'], { cwd: repo, env, expectExit: 1 })
+  if (!/not a store skill/.test(none.stdout)) throw new Error(`no reason printed: ${none.stdout}`)
+
+  // One name without the flag is exactly what it was: strict, and it names the
+  // scope that has it.
+  const strict = run(['usage', 'skill', 'user-only'], { cwd: repo, env, expectExit: 2 })
+  if (!/it is in user/.test(strict.stderr)) throw new Error(`strict error=${strict.stderr}`)
+  // Several names without it is a bad invocation, not a silent first-only.
+  run(['usage', 'skill', 'both', 'project-only'], { cwd: repo, env, expectExit: 2 })
+  // The flag is for skill reads; a memory id names one item in one scope.
+  run(['usage', 'memory', 'm-x', '--any-scope'], { cwd: repo, env, expectExit: 2 })
 })
 
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)

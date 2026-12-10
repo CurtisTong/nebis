@@ -21,3 +21,7 @@
         # Count every finished turn, including clean ones, so N_TASKS means
         # tasks rather than only failing turns.
         alwaysRecord: true
+        # Record which skills each turn read (`nebis usage skill … --any-scope`,
+        # in the session's own directory). Set to false to keep the turn records
+        # without a log of what was opened.
+        usage: true

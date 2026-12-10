@@ -9,11 +9,34 @@
  *
  *   required — present in every successful response
  *   allowed  — every key that response may carry
+ *   probes   — the nested types a renderer reads (report, trace, explain)
  *
  * `emit` produces the response the check runs against. It takes a prepared `env`
  * (a store with one skill, one merged memory entry and one completed replay run)
  * and the `run` helper.
+ *
+ * The probes exist because the first two only look at the top level of a
+ * document: `warnings: 3`, a `byCode` row whose `tone` was dropped, and a `veto`
+ * that lost `settles` all passed the key check and then blanked a row in the
+ * panel. A probe is `[path, kind]`:
+ *
+ *   path  dot-separated. A segment ending in `[]` means "for every element":
+ *         `gate.pending.rows[].veto.code`.
+ *   kind  string | number | boolean | object | array | string[] | number[], plus
+ *         `enum:a|b|c`, with `|null` appended where the kernel answers "unknown"
+ *         on purpose (an empty store, a proposal that would pass).
+ *
+ * A probe whose parent is `null` is skipped, not failed: the `object|null` probe
+ * on that parent is what pins that answer down. `probePayload` is its only
+ * reader.
  */
+
+/* The two enums that come from `refusal.mjs`. Spelled once each: a probe that
+ * names a category by hand is a third copy of a table, and it would go stale
+ * the run after the table grew. */
+const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unknown'
+const TONE = 'enum:expected|defect|policy|unknown'
+
 export const JSON_CONTRACT = {
   init: { required: ['created', 'root', 'scope'], allowed: ['created', 'root', 'scope'] },
   record: {
@@ -130,7 +153,98 @@ export const JSON_CONTRACT = {
   // (`coverage`, `history`, `warnings`) that keep a pruned window from reading as
   // an empty one. `mergeable: false` is part of the payload because its detail is
   // per-identity and must never be unioned with another machine's.
+  // The types a renderer reads. Key names alone let `warnings: 3` and a `byCode`
+  // row without a `tone` through; both then render as a blank or a throw.
   report: {
+    probes: [
+      ['warnings', 'string[]'],
+      ['locale', 'string'],
+      ['coverage.queue.complete', 'boolean|null'],
+      ['coverage.queue.days', 'number'],
+      ['coverage.queue.firstDay', 'string|null'],
+      ['coverage.usage.complete', 'boolean|null'],
+      ['coverage.batches.complete', 'boolean|null'],
+      ['coverage.stats.rows', 'number'],
+      ['capture.records', 'number'],
+      ['capture.learnable', 'number'],
+      ['capture.malformed', 'number'],
+      ['capture.learnableRate', 'number'],
+      ['capture.signals', 'object'],
+      ['capture.corrections', 'object'],
+      ['capture.byTool[].tool', 'string'],
+      ['capture.byTool[].records', 'number'],
+      ['capture.byTool[].failed', 'number'],
+      ['capture.byTool[].corrections', 'number'],
+      ['capture.dropped.total', 'number'],
+      ['capture.dropped.byReason', 'object'],
+      ['reflection.batches.closed', 'number'],
+      ['reflection.batches.productive', 'number'],
+      ['reflection.batches.empty', 'number'],
+      ['reflection.batches.undecided', 'number'],
+      ['reflection.batches.unreadable', 'number'],
+      ['reflection.proposalsFiled', 'number'],
+      ['reflection.proposalsPerBatch', 'number|null'],
+      ['reflection.batch', 'object|null'],
+      ['reflection.batch.id', 'string'],
+      ['reflection.batch.created', 'string'],
+      ['reflection.batch.records', 'number'],
+      ['reflection.batch.attempts', 'number'],
+      ['reflection.batch.lastAttempt', 'string|null'],
+      ['reflection.batch.ageHours', 'number|null'],
+      ['reflection.batch.produced', 'number|null'],
+      ['reflection.batch.producedUnknown', 'number|null'],
+      ['gate.filed', 'number'],
+      ['gate.merged.total', 'number'],
+      ['gate.merged.forced', 'number'],
+      ['gate.merged.autoMerged', 'number'],
+      ['gate.merged.acceptRate', 'number|null'],
+      ['gate.rejected.total', 'number'],
+      ['gate.rejected.unclassified', 'number'],
+      ['gate.rejected.byCode[].code', 'string'],
+      ['gate.rejected.byCode[].category', CATEGORY],
+      ['gate.rejected.byCode[].tone', TONE],
+      ['gate.rejected.byCode[].count', 'number'],
+      ['gate.rejected.byCode[].lastAt', 'string|null'],
+      ['gate.rejected.byCode[].example', 'string|null'],
+      ['gate.rejected.byCode[].advice', 'string|null'],
+      ['gate.rejected.byCategory[].category', CATEGORY],
+      ['gate.rejected.byCategory[].tone', TONE],
+      ['gate.rejected.byCategory[].count', 'number'],
+      ['gate.rolledBack.total', 'number'],
+      ['gate.pending.total', 'number'],
+      ['gate.pending.wouldPass', 'number'],
+      ['gate.pending.refused', 'number'],
+      ['gate.pending.oldestDays', 'number'],
+      ['gate.pending.rows[].id', 'string'],
+      ['gate.pending.rows[].ageDays', 'number|null'],
+      ['gate.pending.rows[].confidence', 'string|null'],
+      ['gate.pending.rows[].veto', 'object|null'],
+      ['gate.pending.rows[].veto.type', 'enum:risk|gate|target|rule|unreadable'],
+      ['gate.pending.rows[].veto.settles', 'boolean'],
+      ['gate.pending.rows[].veto.code', 'string'],
+      ['gate.pending.rows[].veto.category', CATEGORY],
+      ['gate.pending.rows[].veto.tone', TONE],
+      ['gate.pending.rows[].veto.detail', 'string'],
+      ['gate.pending.rows[].veto.advice', 'string|null'],
+      ['gate.recent.more', 'number'],
+      ['gate.recent.rows[].bucket', 'enum:merged|rejected|rolled_back'],
+      ['gate.recent.rows[].at', 'string|null'],
+      ['gate.recent.rows[].forced', 'boolean'],
+      ['gate.recent.rows[].autoMerged', 'boolean'],
+      ['gate.recent.rows[].code', 'string|null'],
+    ['gate.recent.rows[].category', CATEGORY + '|null'],
+      ['gate.recent.rows[].tone', TONE + '|null'],
+      ['gate.recent.rows[].reasonSource', 'enum:human|kernel|null'],
+      ['consumption.skills.total', 'number'],
+      ['consumption.skills.read', 'number'],
+      ['consumption.skills.names', 'string[]'],
+      ['consumption.skills.neverRead', 'string[]'],
+      ['consumption.reads.all', 'number'],
+      ['consumption.reads.byKind', 'object'],
+      ['consumption.memory.active', 'number'],
+      ['history.days', 'number'],
+      ['history.rows', 'number'],
+    ],
     required: [
       'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
       'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
@@ -144,7 +258,31 @@ export const JSON_CONTRACT = {
   },
   // One ref, resolved to one kind. The kind-specific payload is additive, so the
   // envelope is what a script can rely on for every ref.
+  // `gaps` and `warnings` are the two channels a renderer prints word for word,
+  // and one of them once shipped as a list of single characters. `refusal` is the
+  // one object a settled proposal carries.
   trace: {
+    probes: [
+      ['locale', 'string'],
+      ['kind', 'enum:proposal|skill|session'],
+      ['found', 'boolean'],
+      ['gaps', 'string[]'],
+      ['warnings', 'string[]'],
+      ['refusal', 'object|null'],
+      ['refusal.code', 'string'],
+      ['refusal.category', CATEGORY],
+      ['refusal.tone', TONE],
+      ['refusal.advice', 'string|null'],
+      ['refusalAgeDays', 'number|null'],
+      ['evidence[].session', 'string'],
+      ['evidence[].step', 'number'],
+      ['evidence[].signal', 'string'],
+      ['reads.count', 'number'],
+      ['reads.last', 'string|null'],
+      ['history', 'array'],
+      ['proposal', 'object|null'],
+      ['proposal.id', 'string'],
+    ],
     required: ['format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings'],
     allowed: [
       'format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings',
@@ -155,7 +293,29 @@ export const JSON_CONTRACT = {
   // One refusal, explained in one document: the code path and the proposal path
   // share every key, so a script can read `code`/`category`/`advice` without
   // branching on `kind`. The mode-specific payload is null on the other side.
+  // The code path and the proposal path share every key; the modes differ in
+  // which one is null, so every nullable probe here is a real answer.
   explain: {
+    probes: [
+      ['kind', 'enum:code|proposal'],
+      ['code', 'string|null'],
+      ['category', CATEGORY + '|null'],
+      ['tone', TONE + '|null'],
+      ['label', 'string|null'],
+      ['advice', 'string|null'],
+      ['count', 'number|null'],
+      ['lastAt', 'string|null'],
+      ['days', 'number|null'],
+      ['proposal', 'object|null'],
+      ['proposal.id', 'string'],
+      ['veto', 'object|null'],
+      ['veto.type', 'enum:risk|gate|target|rule|unreadable'],
+      ['veto.settles', 'boolean'],
+      ['verdict', 'enum:refused|would-pass|not-evaluated|merged|rejected|rolled_back|null'],
+      ['error', 'string|null'],
+      ['gaps', 'string[]'],
+      ['warnings', 'string[]'],
+    ],
     required: [
       'format', 'formatVersion', 'generatedAt', 'kernel', 'kind', 'ref', 'storeScope', 'locale',
       'code', 'category', 'tone', 'label', 'advice', 'count', 'lastAt', 'example',
@@ -230,9 +390,135 @@ export const JSON_CONTRACT = {
     required: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'job'],
     allowed: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'reason', 'remote', 'wrapper', 'alreadyVerified', 'job'],
   },
+  // The batch is the same decision applied to every merged proposal: `ready` is
+  // what a dry run would publish, `results` is what `--write` attempted, and
+  // `skipped` names every item it left alone with the reason. Nothing in it can
+  // override a gate, so there is no `overrode` to report.
+  'publish all': {
+    required: ['provider', 'storeScope', 'policy', 'write', 'ready', 'skipped', 'unreadable'],
+    allowed: ['provider', 'storeScope', 'policy', 'write', 'ready', 'skipped', 'unreadable'],
+  },
+  'publish all --write': {
+    required: ['provider', 'storeScope', 'policy', 'write', 'results', 'skipped', 'unreadable'],
+    allowed: ['provider', 'storeScope', 'policy', 'write', 'results', 'skipped', 'unreadable'],
+  },
   'publish retry': {
     required: ['provider', 'storeScope', 'retried', 'skipped'],
     allowed: ['provider', 'storeScope', 'retried', 'skipped'],
   },
+  // `state` answers "did the team brain answer", and `ok` is only true for
+  // `answered`: not-consulted, unreachable and unreadable are different
+  // failures with different fixes, and none of them means "nothing is there".
+  // `text` and `full` belong to a search and are absent from a listing.
+  pull: {
+    required: ['provider', 'mode', 'limit', 'state', 'teamSeen', 'ok', 'detail', 'durationMs', 'hits', 'pages', 'unreadableJobs', 'note'],
+    allowed: ['provider', 'mode', 'text', 'limit', 'state', 'teamSeen', 'ok', 'detail', 'durationMs', 'full', 'hits', 'pages', 'unreadableJobs', 'note'],
+  },
   'failure with --json': { required: ['error', 'code'], allowed: ['error', 'code'] },
+}
+
+  // The same document as `report`, plus where it was written. It is built from
+  // the entry above rather than copied: a key added to the report is a key of the
+  // written report, and two lists would drift the first time one changed.
+  // `written` is the only thing this variant adds, and a renderer that ignored it
+  // would print the loop and never tell the reader it has a file.
+  for (const name of ['report --write']) {
+    const base = JSON_CONTRACT.report
+    JSON_CONTRACT[name] = {
+      required: [...base.required, 'written'],
+      allowed: [...base.allowed, 'written'],
+      probes: [
+        ...base.probes,
+        ['written', 'object'],
+        ['written.path', 'string'],
+        ['written.bytes', 'number'],
+      ],
+    }
+  }
+
+/** The base types a kind may name. `object` is a record, never an array. */
+const BASE_KINDS = {
+  string: (value) => typeof value === 'string',
+  number: (value) => typeof value === 'number' && Number.isFinite(value),
+  boolean: (value) => typeof value === 'boolean',
+  object: (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+  array: (value) => Array.isArray(value),
+}
+
+function describeValue(value) {
+  if (value === null) return 'null'
+  if (value === undefined) return 'undefined'
+  if (Array.isArray(value)) return `array(${value.length})`
+  return typeof value
+}
+
+/** Whether one value is the kind a probe asks for. */
+export function fitsKind(value, kind) {
+  const nullable = kind.endsWith('|null')
+  if (value === null) return nullable
+  const base = nullable ? kind.slice(0, -'|null'.length) : kind
+  if (base.startsWith('enum:')) {
+    const allowed = base.slice('enum:'.length).split('|')
+    return typeof value === 'string' && allowed.includes(value)
+  }
+  if (base.endsWith('[]')) {
+    const inner = base.slice(0, -2)
+    return Array.isArray(value) && value.every((entry) => fitsKind(entry, inner))
+  }
+  const check = BASE_KINDS[base]
+  // An unknown kind in the list is a typo in the contract, and a typo that
+  // silently passed everything would be the vacuous check this replaces.
+  return check === undefined ? false : check(value)
+}
+
+function walkProbe(value, segments, kind, path, failures) {
+  const [head, ...rest] = segments
+  const every = head.endsWith('[]')
+  const key = every ? head.slice(0, -2) : head
+  if (value === null || value === undefined) return
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    failures.push(`${path}: ${key} is unreachable (parent is ${describeValue(value)})`)
+    return
+  }
+  if (!Object.prototype.hasOwnProperty.call(value, key)) {
+    failures.push(`${path}: no ${key} (the shape a renderer reads)`)
+    return
+  }
+  const child = value[key]
+  if (every) {
+    if (!Array.isArray(child)) {
+      failures.push(`${path}: ${key} is ${describeValue(child)}, expected an array`)
+      return
+    }
+    child.forEach((entry, index) => {
+      const where = `${path}[${index}]`
+      if (rest.length === 0) {
+        if (!fitsKind(entry, kind)) failures.push(`${where}: expected ${kind}, got ${describeValue(entry)}`)
+      } else if (entry !== null && entry !== undefined) {
+        walkProbe(entry, rest, kind, where, failures)
+      }
+    })
+    return
+  }
+  if (rest.length === 0) {
+    if (!fitsKind(child, kind)) failures.push(`${path}: expected ${kind}, got ${describeValue(child)}`)
+    return
+  }
+  // A null on the way down is an answer, not a gap: the parent's own
+  // `object|null` probe pins it, and a null cannot hold the field below.
+  if (child === null) return
+  walkProbe(child, rest, kind, path, failures)
+}
+
+/**
+ * Every probe in `probes` that the document does not satisfy.
+ *
+ * Returns sentences rather than throwing, so a caller can report all of them at
+ * once: one failing probe usually means one field moved, and fixing them one run
+ * at a time is how a contract check becomes something to skip.
+ */
+export function probePayload(payload, probes = []) {
+  const failures = []
+  for (const [path, kind] of probes) walkProbe(payload, path.split('.'), kind, path, failures)
+  return failures
 }

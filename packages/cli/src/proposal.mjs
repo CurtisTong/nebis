@@ -12,7 +12,8 @@ import { replayTaskHash, validateReplayTask } from './replay.mjs'
 import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
@@ -257,78 +258,17 @@ export function cmdProposal(flags, args, cwd) {
       )
     }
 
-    try {
-      assertProposalShape(proposal)
-    } catch (err) {
-      if (err instanceof ValidationError) {
-        moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
-        die(`${id} rejected: ${err.message}`, 3)
-      }
-      throw err
+    // One definition of "what would accept do with this", shared with `report`
+    // and `explain`: the preview cannot drift from the command it previews,
+    // because there is no second copy of the order for it to drift into.
+    const decision = judgeProposal(scope, proposal, { cwd, config, force: Boolean(flags.force) })
+    if (!decision.merge) {
+      // A refusal that settles frees the pending slot with the kernel's own
+      // sentence; one that does not leaves the proposal waiting for a human.
+      if (decision.settle) moveProposal(scope, id, 'pending', 'rejected', { reason: decision.reason }, { cwd })
+      die(decision.message, decision.exit)
     }
-
-    const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
-
-    let risk
-    try {
-      risk = classify(proposal, config)
-    } catch (err) {
-      if (err instanceof RiskError) {
-        moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
-        die(`${id} rejected: ${err.message}`, 3)
-      }
-      throw err
-    }
-    let currentSkill = null
-    if (proposal.scope === 'skill') {
-      try {
-        assertProposalSkillName(proposal.target)
-      } catch (err) {
-        if (err instanceof ValidationError) {
-          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
-          die(`${id} rejected: ${err.message}`, 3)
-        }
-        throw err
-      }
-      currentSkill = readSkill(scope, proposal.target, { cwd })
-      const fence = skillFence(proposal, currentSkill)
-      if (fence !== null) {
-        moveProposal(scope, id, 'pending', 'rejected', { reason: fence }, { cwd })
-        die(`${id} rejected: ${fence}`, 3)
-      }
-    }
-    // Preset changes are never applied, so `--force` must not be a prerequisite
-    // for getting rid of one: free the slot and say why, before the risk gate.
-    if (proposal.scope === 'preset') {
-      moveProposal(
-        scope,
-        id,
-        'pending',
-        'rejected',
-        { reason: 'preset-changes-are-never-applied: edit the profile yourself' },
-        { cwd },
-      )
-      die(`${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`, 4)
-    }
-
-    const usage = {
-      ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
-      ...observedSessions(scope, cwd),
-    }
-    if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) usage.skills += 1
-    risk = classify(proposal, config, usage)
-
-    if (risk.risk === 'high' && !flags.force) {
-      die(`${id} is high risk (${risk.escalate.join(', ') || 'rule'}) — needs a human; re-run with --force after reviewing`, 3)
-    }
-    const gate = passesGate(proposal, config, replayRun)
-    if (!gate.pass && !flags.force) die(`${id} blocked by replay gate: ${gate.reason}`, 3)
-    const overrideReason = flags.force
-      ? [
-          ...(risk.risk === 'high' ? [`risk:${risk.escalate.join('+') || 'rule'}`] : []),
-          ...(gate.pass ? [] : [`gate:${gate.reason}`]),
-        ]
-      : []
+    const { risk, overrode: overrideReason } = decision
 
     let beforeHash = null
     let afterHash = null
@@ -342,11 +282,11 @@ export function cmdProposal(flags, args, cwd) {
         afterHash = written.after
       } catch (err) {
         if (err instanceof ValidationError) {
-          // Defence in depth: `assertProposalShape` above already refuses an
-          // unusable body, so nothing reaches here today. It stays because
-          // `writeSkill` guards every writer, and a body that can never be
-          // applied must not keep a pending slot — the same reason the seven
-          // refusals above move the proposal to `rejected/` before they die.
+          // Defence in depth: the judge already refuses an unusable body, so
+          // nothing reaches here today. It stays because `writeSkill` guards
+          // every writer, and a body that can never be applied must not keep a
+          // pending slot — the same reason a refusal the judge settles moves the
+          // proposal to `rejected/` before it dies.
           moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
           die(`${id} rejected: ${err.message}`, 3)
         }
@@ -698,10 +638,10 @@ export function noProposalHere(id, scope, cwd) {
  * it, the name appeared, or the target it promised to edit is gone. Applying it
  * anyway would overwrite a human's edit or resurrect a deleted skill.
  *
- * One definition, because two callers now need it: `accept` refuses on it, and
- * `report`/`explain` have to *predict* that refusal. A preview that re-derived
- * these five checks would eventually disagree with the command it previews, which
- * is the one thing a "would pass now" answer may not do.
+ * One definition, because the judge and the store both need it: `judgeProposal`
+ * refuses on it, and `report`/`explain` print that refusal. A preview that
+ * re-derived these five checks would eventually disagree with the command it
+ * previews, which is the one thing a "would pass now" answer may not do.
  *
  * `currentSkill` is passed in (null when the name is free) rather than read here,
  * so the predicate stays pure and testable.
@@ -727,6 +667,146 @@ export function skillFence(proposal, currentSkill) {
     }
   }
   return null
+}
+
+/**
+ * What `proposal accept` would decide about one pending proposal, without doing it.
+ *
+ * The one place the order of checks lives. `accept` calls it and acts on the
+ * answer; `report` and `explain` call it and print the answer. A preview that
+ * kept its own copy of the sequence would drift from the command it previews —
+ * and the panel turns the answer into a button, so a drift is a button that does
+ * the opposite of what it says.
+ *
+ * `{ merge: true, risk, overrode }` — accept would apply the proposal.
+ * `{ merge: false, type, settle, reason, message, exit, code, category, tone }`
+ * — accept would refuse it:
+ *
+ *   settle: true   accept moves the proposal to `rejected/` with `reason`. A
+ *                  structural rule or a target fence; `--force` cannot reach it.
+ *   settle: false  accept leaves the proposal waiting (risk, replay gate).
+ *                  `--force` carries it past, and `overrode` then names what
+ *                  the human overrode.
+ *
+ * `reason` is the sentence the kernel stores or prints, `message` the line
+ * `accept` dies with and `exit` its code, so neither side re-writes them.
+ * `code`/`category`/`tone` are `refusal.mjs`'s names for the refusal — for a
+ * settling one they are what `moveProposal` will stamp, because both derive
+ * from the same sentence.
+ *
+ * `usage` is the budget and observation object `classify` reads. `report`
+ * evaluates every pending proposal against one shared object (it is expensive
+ * and the answer is the same for all of them) and passes it in; `accept` does
+ * not, and pays for its own.
+ *
+ * Throws what reading the store throws. A caller that must not fail (`report`)
+ * catches it and says the kernel could not judge the proposal.
+ */
+export function judgeProposal(scope, proposal, { cwd, config = {}, force = false, usage = null } = {}) {
+  const id = proposal?.id
+  const refuse = (type, settle, reason, message, exit = 3, named = refusalOf(reason)) => ({
+    merge: false,
+    type,
+    settle,
+    reason,
+    message,
+    exit,
+    ...named,
+  })
+  // 1. Shape. A proposal filed by an older kernel, by hand, or by an agent that
+  //    skipped validation is settled here rather than left waiting forever.
+  try {
+    assertProposalShape(proposal)
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err
+    return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
+  }
+  // 2. Hydrate the cited replay run before anything reads `proposal.replay`:
+  //    `classify` reads `proposal.replay.verdict`, which only exists after
+  //    hydration. Classifying first reported `replay-run-missing` for a proposal
+  //    whose run was present and whose real refusal was something else entirely.
+  const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
+  // 3. Structural risk, before the store is consulted: a body that governs its
+  //    own review is unusable whatever the store says about its target.
+  try {
+    classify(proposal, config)
+  } catch (err) {
+    if (!(err instanceof RiskError)) throw err
+    return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
+  }
+  // 4. The skill's name and the target fence: the store may have moved under the
+  //    proposal (the body edited, the name taken, the target deleted).
+  let currentSkill = null
+  if (proposal.scope === 'skill') {
+    try {
+      assertProposalSkillName(proposal.target)
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err
+      return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
+    }
+    currentSkill = readSkill(scope, proposal.target, { cwd })
+    const fence = skillFence(proposal, currentSkill)
+    if (fence !== null) return refuse('target', true, fence, `${id} rejected: ${fence}`)
+  }
+  // 5. Preset changes are never applied, so `--force` must not be a prerequisite
+  //    for getting rid of one: free the slot and say why, before the risk gate.
+  if (proposal.scope === 'preset') {
+    const reason = 'preset-changes-are-never-applied: edit the profile yourself'
+    return refuse(
+      'rule',
+      true,
+      reason,
+      `${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`,
+      4,
+    )
+  }
+  // 6. Risk, with the budget a fresh `add` would land in.
+  const counted =
+    usage === null
+      ? {
+          ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
+          ...observedSessions(scope, cwd),
+        }
+      : { ...usage }
+  if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) counted.skills = (counted.skills ?? 0) + 1
+  let risk
+  try {
+    risk = classify(proposal, config, counted)
+  } catch (err) {
+    if (!(err instanceof RiskError)) throw err
+    return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
+  }
+  // 7. The two a human can wave through. Neither settles the proposal.
+  const overrode = []
+  if (risk.risk === 'high') {
+    const why = risk.escalate.join(', ') || 'rule'
+    if (!force) {
+      return refuse(
+        'risk',
+        false,
+        why,
+        `${id} is high risk (${why}) — needs a human; re-run with --force after reviewing`,
+        3,
+        refusalOf(risk.escalate[0] ?? 'high-risk'),
+      )
+    }
+    overrode.push(`risk:${risk.escalate.join('+') || 'rule'}`)
+  }
+  const gate = passesGate(proposal, config, replayRun)
+  if (!gate.pass) {
+    if (!force) return refuse('gate', false, gate.reason, `${id} blocked by replay gate: ${gate.reason}`)
+    overrode.push(`gate:${gate.reason}`)
+  }
+  // 8. A memory amend or retire rewrites one named claim. `accept` checks the
+  //    fence at the moment it writes, which is after the two a human can wave
+  //    through — so it belongs here, after them, and not among the structural
+  //    refusals above. Reading it does not change the answer for a proposal
+  //    nobody forces: the risk table already made every amend and retire high.
+  if (proposal.scope === 'memory' && (proposal.action === 'amend' || proposal.action === 'retire')) {
+    const fence = memoryFence(proposal, readMemory(scope, { cwd }))
+    if (fence.error !== null) return refuse('target', true, fence.error, `${id} rejected: ${fence.error}`)
+  }
+  return { merge: true, risk, overrode }
 }
 
 export function settledCopy(scope, id, cwd) {

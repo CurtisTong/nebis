@@ -324,17 +324,45 @@ export function memoryHash(entry) {
   return sha256(JSON.stringify(payload)).slice(0, 12)
 }
 
-export function amendMemory(scope, proposal, opts = {}) {
-  const paths = layout(scope, opts)
-  const entries = readMemory(scope, opts)
+/**
+ * What stops a memory amend or retire from being applied, and the row it names.
+ *
+ * The fence is the entry's hash: a proposal was written against one claim, and an
+ * amend that landed on a different one would rewrite the wrong row. It is read
+ * here so the two writers and the preview cannot disagree about it — `accept`
+ * asks `judgeProposal`, which calls this, and gets the same sentence the write
+ * path would have died with.
+ *
+ * `entries` is passed in rather than read here: both writers already hold the
+ * parsed memory and the preview must not parse it twice for one proposal.
+ * `target` is returned so a writer does not have to find the row again.
+ *
+ * It asks only about the row the proposal names, so it holds for any caller that
+ * has one — `audit --rollback` retires an entry through the same writer without
+ * building a proposal. Which proposals it applies to is the caller's question:
+ * `judgeProposal` asks it for memory amends and retires only.
+ */
+export function memoryFence(proposal, entries) {
   const target = entries.find((entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
-  if (!target) return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}` }
+  if (!target) {
+    return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}`, target: null }
+  }
   const current = memoryHash(target)
   if (!proposal.baseHash || proposal.baseHash !== current) {
     return {
       error: `memory base hash mismatch: current ${current} != proposal ${proposal.baseHash ?? 'missing'}`,
+      target,
     }
   }
+  return { error: null, target }
+}
+
+export function amendMemory(scope, proposal, opts = {}) {
+  const paths = layout(scope, opts)
+  const entries = readMemory(scope, opts)
+  const fence = memoryFence(proposal, entries)
+  if (fence.error !== null) return { error: fence.error }
+  const target = fence.target
 
   const now = nowIso()
   // The same generator as `appendMemory`: an amend creates a new claim in the
@@ -377,14 +405,9 @@ export function amendMemory(scope, proposal, opts = {}) {
 export function retireMemory(scope, proposal, opts = {}) {
   const paths = layout(scope, opts)
   const entries = readMemory(scope, opts)
-  const target = entries.find((entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
-  if (!target) return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}` }
-  const current = memoryHash(target)
-  if (!proposal.baseHash || proposal.baseHash !== current) {
-    return {
-      error: `memory base hash mismatch: current ${current} != proposal ${proposal.baseHash ?? 'missing'}`,
-    }
-  }
+  const fence = memoryFence(proposal, entries)
+  if (fence.error !== null) return { error: fence.error }
+  const target = fence.target
   const now = nowIso()
   const next = entries.map((entry) =>
     entry && entry.id === target.id
@@ -853,6 +876,44 @@ export function writeBatch(scope, batch, opts = {}) {
   return batch
 }
 
+/** What a batch id may be. `reflect --done` refuses anything else as corrupt. */
+export const BATCH_ID = /^b-[a-z0-9-]+$/
+
+/**
+ * How long the open batch has waited. A batch is only closed by
+ * `nebis reflect --done`, so an open one never expires on its own: showing the
+ * age is what turns "due" into "stuck since Tuesday".
+ */
+export function batchAge(batch, now = Date.now()) {
+  const created = Date.parse(batch?.created ?? '')
+  if (!Number.isFinite(created)) return null
+  const hours = Math.max(0, Math.floor((now - created) / 3600000))
+  return { hours, days: Math.floor(hours / 24), label: hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d` }
+}
+
+/**
+ * A compact view of the open batch, for `status`, `doctor` and `report`. Full
+ * records stay in batch.json.
+ *
+ * `ageHours` lives here rather than at each call site: `doctor` added it and
+ * `status --json` did not, so the two machine views of the same batch disagreed
+ * about the one number that says whether the loop is stalled. `now` is a
+ * parameter for the same reason: a report written against a stated date must
+ * not read the wall clock a second time.
+ */
+export function summarizeBatch(batch, now = Date.now()) {
+  if (!batch) return null
+  return {
+    id: batch.id ?? null,
+    created: batch.created ?? null,
+    reason: batch.reason ?? null,
+    records: Array.isArray(batch.records) ? batch.records.length : 0,
+    attempts: batch.attempts ?? 0,
+    lastAttempt: batch.lastAttempt ?? null,
+    ageHours: batchAge(batch, now)?.hours ?? null,
+  }
+}
+
 export function closeBatch(scope, { reason = 'done', produced = null } = {}, opts = {}) {
   const paths = layout(scope, opts)
   const batch = readJson(paths.batch, null)
@@ -1003,12 +1064,33 @@ export function listProposals(scope, bucket = 'pending', opts = {}) {
 }
 
 /**
- * Move a proposal between buckets. The destination is written before the
- * source is unlinked, so a crash can leave the id in both buckets; that is
- * recoverable (the duplicate is visible) whereas unlinking first would lose
- * the proposal. `propose` and `proposal accept` refuse an id that already sits
- * in a settled bucket, which is what stops the duplicate from applying twice.
+ * How many proposals were written at or after a moment, whichever bucket they
+ * ended in — and how many could not be placed.
+ *
+ * `reflect --done` records `produced` as the batch's own count, and `report`
+ * shows it beside a batch that is still open: the question is whether the loop
+ * turned observations into a decision, not whether a human accepted it. One
+ * definition, because two would answer "this batch produced nothing"
+ * differently the day one of them changed. `null` when the moment is unknown —
+ * an unparseable `created` is not "none". A proposal whose `ts` cannot be read
+ * is counted in `unknown` rather than in either: "written before the batch
+ * opened" and "written after it" are different answers, and a file that cannot
+ * say which must not be given one silently. The timestamp is read the way
+ * `reflect --done` has always read it, so this helper changes no count it
+ * used to make.
  */
+export function proposalsSince(proposals, openedAt) {
+  if (!Number.isFinite(openedAt)) return null
+  let produced = 0
+  let unknown = 0
+  for (const proposal of proposals) {
+    const when = Date.parse(proposal?.ts ?? '')
+    if (!Number.isFinite(when)) unknown += 1
+    else if (when >= openedAt) produced += 1
+  }
+  return { produced, unknown }
+}
+
 /**
  * The bucket timestamp, stamped by the mover rather than by each caller.
  *
@@ -1045,6 +1127,13 @@ function refusalStamp(to, extra) {
   }
 }
 
+/**
+ * Move a proposal between buckets. The destination is written before the
+ * source is unlinked, so a crash can leave the id in both buckets; that is
+ * recoverable (the duplicate is visible) whereas unlinking first would lose
+ * the proposal. `propose` and `proposal accept` refuse an id that already sits
+ * in a settled bucket, which is what stops the duplicate from applying twice.
+ */
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   assertProposalId(id)
   extra = { ...decidedAt(to, extra), ...refusalStamp(to, extra), ...extra }

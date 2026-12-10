@@ -27,7 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import * as gbrain from './gbrain.mjs'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
 import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.mjs'
@@ -1161,6 +1161,174 @@ export function cmdPublish(flags, args, cwd) {
       'this is a plan: nothing was written. Add --write to `nebis publish <id>` to publish one.',
     ].join('\n')
     out(payload, flags.json, text)
+    return
+  }
+
+  if (action === 'all') {
+    if (args.length > 1) die('publish all takes no proposal id; `nebis publish <id>` is the single-item form', 2)
+    // Every override in this command exists because a person looked at one job.
+    // A flag that applied it to everything would turn "I reviewed this one" into
+    // "override whatever the loop finds", so the batch has no `--force` at all.
+    if (flags.force) die('publish all never overrides anything; run `nebis publish <id> --write --force` for the item that needs a person', 2)
+
+    const broken = []
+    const merged = listProposals(scope, 'merged', {
+      cwd,
+      onError: (err) => broken.push({ kind: 'proposal', file: err.file, message: err.message }),
+    })
+    const { jobs, unreadable: brokenJobs } = listJobs(scope, { cwd })
+    const unreadable = [...broken, ...brokenJobs.map((entry) => ({ kind: 'job', file: entry.file, message: entry.message }))]
+    const byId = new Map(jobs.map((job) => [job.proposalId, job]))
+    // A job file nobody can read is not "no job": publishing on that basis could
+    // write a second page for a proposal whose first one is already in the team.
+    const unreadableIds = new Set(brokenJobs.map((entry) => path.basename(entry.file, '.json')))
+
+    const ready = []
+    const skipped = []
+    const planned = merged
+      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope }) }))
+      .sort((a, b) => a.item.proposalId.localeCompare(b.item.proposalId))
+    for (const { proposal, item } of planned) {
+      const id = item.proposalId
+      const job = byId.get(id) ?? null
+      // The local record is only taken at its word when it is self-consistent:
+      // a `verified` job that names no page is exactly the shape `jobIntegrity`
+      // exists to refuse, and a batch that skipped it as "already published"
+      // would be trusting a file nobody can check.
+      const integrity = job ? jobIntegrity(job, id) : { ok: true, reason: null }
+      if (unreadableIds.has(id)) {
+        skipped.push({
+          proposalId: id,
+          state: 'unreadable',
+          reason: 'job-unreadable: the local job file could not be read, so whether it was already published is unknown',
+        })
+      } else if (!integrity.ok) {
+        skipped.push({
+          proposalId: id,
+          state: 'unreadable',
+          reason: `job-inconsistent: ${integrity.reason}; the local record cannot be trusted, so a person has to look`,
+        })
+      } else if (item.reasons.length > 0) {
+        skipped.push({ proposalId: id, state: item.state, reason: item.reasons.join(' ') })
+      } else if (job?.state === 'verified') {
+        // Whether the page is still there is `publish status --verify`'s question.
+        skipped.push({
+          proposalId: id,
+          state: 'verified',
+          reason:
+            job.bodyHash === item.bodyHash
+              ? 'already-verified (run `nebis publish status --verify` to check it is still there)'
+              : 'body-changed-since-publish: the knowledge changed after it was published; a person decides',
+        })
+      } else if (job?.state === 'needs-review' || job?.state === 'withdrawal-pending') {
+        skipped.push({ proposalId: id, state: job.state, reason: oneLine(job.reason ?? 'waiting on a person') })
+      } else {
+        ready.push({ proposal, item, job })
+      }
+    }
+
+    const unreadableLines = () =>
+      unreadable.length > 0
+        ? ['', `WARNING — ${unreadable.length} file(s) could not be read:`, ...unreadable.map((entry) => `  ${oneLine(entry.file)}  (${oneLine(entry.message)})`)]
+        : []
+    const skippedLines = () =>
+      skipped.length > 0
+        ? ['', 'skipped:', ...skipped.map((entry) => `  ${entry.proposalId ?? '(no id)'}  skipped: ${oneLine(entry.reason)}`)]
+        : []
+
+    if (!flags.write) {
+      const payload = {
+        provider: DEFAULT_PROVIDER,
+        storeScope: scope,
+        policy,
+        write: false,
+        ready: ready.map(({ item, job }) => ({
+          proposalId: item.proposalId,
+          kind: item.kind,
+          slug: item.slug,
+          bodyHash: item.bodyHash,
+          risk: item.risk,
+          project: item.project,
+          job: job?.state ?? null,
+        })),
+        skipped,
+        unreadable,
+      }
+      const text = [
+        policyLine(policy),
+        ...(ready.length === 0 ? ['  (nothing is ready to publish)'] : ready.map(({ item, job }) => itemLine(item, job))),
+        ...skippedLines(),
+        ...unreadableLines(),
+        '',
+        'this is a plan: nothing was written. Add --write to publish them, one at a time, each under its own lock.',
+      ].join('\n')
+      out(payload, flags.json, text)
+      return
+    }
+
+    const results = []
+    for (const [index, { proposal, item }] of ready.entries()) {
+      const outcome = publishItem({ scope, cwd, proposal, item, policy, auto: true })
+      if (outcome.busy) {
+        skipped.push({
+          proposalId: item.proposalId,
+          state: 'in-progress',
+          reason: 'publish-in-progress (another Nebis process has this job)',
+        })
+        continue
+      }
+      const entry = {
+        proposalId: item.proposalId,
+        state: outcome.job.state,
+        reason: outcome.job.reason ?? null,
+        slug: outcome.job.remote?.slug ?? null,
+        ...(outcome.refused ? { refused: outcome.refused } : {}),
+        ...(outcome.blocked ? { blocked: outcome.blocked.reason } : {}),
+      }
+      results.push(entry)
+      // A batch can take minutes. Progress goes to stderr, which `--json` does
+      // not own, so a script reading stdout still gets one document at the end.
+      warn(`publish all: ${index + 1}/${ready.length} ${item.proposalId} ${entry.state}`)
+    }
+
+    const payload = { provider: DEFAULT_PROVIDER, storeScope: scope, policy, write: true, results, skipped, unreadable }
+    const lines = []
+    if (results.length === 0) lines.push('nothing was published')
+    else {
+      lines.push(
+        ...results.map(
+          (entry) =>
+            `  ${entry.proposalId}  ${entry.state}${entry.slug ? `  team:${entry.slug}` : ''}${entry.reason ? `  ${oneLine(entry.reason)}` : ''}`,
+        ),
+      )
+    }
+    lines.push(...skippedLines(), ...unreadableLines())
+    if (results.length > 0) {
+      const counts = {}
+      for (const entry of results) counts[entry.state] = (counts[entry.state] ?? 0) + 1
+      lines.push(
+        '',
+        `counts: ${Object.entries(counts).map(([state, n]) => `${state} ${n}`).join(', ')}`,
+        'anything retryable is listed by `nebis publish status`; `nebis publish retry --all` retries it',
+      )
+    }
+    out(payload, flags.json, lines.join('\n'))
+
+    let code = 0
+    for (const entry of results) code = Math.max(code, exitCodeFor(entry.state))
+    // Nothing attempted and something a person has to look at is not a clean
+    // sweep; something attempted and verified is, even if another item waits.
+    const waitingOnPerson =
+      unreadable.length > 0 ||
+      skipped.some(
+        (entry) =>
+          entry.state === 'needs-review' ||
+          entry.state === 'withdrawal-pending' ||
+          entry.state === 'unreadable' ||
+          String(entry.reason).startsWith('body-changed-since-publish'),
+      )
+    if (results.length === 0 && waitingOnPerson) code = 3
+    if (code !== 0) process.exitCode = code
     return
   }
 

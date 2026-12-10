@@ -15,12 +15,13 @@ import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
-import { acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun } from './store.mjs'
+import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun } from './store.mjs'
 import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
+import { cmdPull } from './pull.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
 import { cmdReport } from './report.mjs'
@@ -57,11 +58,13 @@ Usage: nebis <command> [options]
   schedule                print the external daily/weekly/audit scheduler plan
   schedule --emit cron    print a crontab block to stdout (never installs it)
   usage [skill|memory|proposal] <name>  record that a merged item was read
+  usage skill <name…> --any-scope  record skill reads in whichever store holds each skill (adapters)
   audit                   report merged items older than the T+7 window without usage
   analytics               what the loop produced: records, batches, proposals, skill reads, replay
   report                  the loop as one funnel, and the gate's refusals by kind (read-only)
   trace <id|skill|session>  one causal chain: observation -> proposal -> merge -> reads
   explain <code|proposal>  what one refusal means, or why one proposal is not moving
+  pull [text…]            read the team brain: excerpts for a query, or --list for recent pages
   promote --projects <a,b>  promote claims seen in >=2 project stores to user scope
   proposal list           pending, merged, rejected and rolled-back proposals
   proposal show <id>      show one proposal for review
@@ -77,6 +80,7 @@ Usage: nebis <command> [options]
   publish plan            what could be published: kind, hash, slug, policy, risk
   publish <proposal-id>   show the plan for one approved proposal (writes nothing)
   publish <id> --write    publish it through the team wrapper, then verify by query
+  publish all [--write]   publish every eligible item that is not published yet (never overrides)
   publish status [--verify]  local publish jobs; --verify re-reads the team brain
   publish retry [--all]   retry jobs whose failure was believed temporary
   publish withdraw <id>   mark a page for removal; the platform has no delete path
@@ -99,7 +103,11 @@ Options:
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
+  --any-scope             with usage skill: record each read in whichever store holds the skill
+  --list                  with pull: the team's most recently updated pages instead of a search
+  --limit <n>             with pull: how many hits or pages to ask for (1..50, default 10)
   --days <n>              with analytics or report: window in days (default: USAGE_RETENTION_DAYS)
+  --write                 with report: write a self-contained HTML copy into reports/ and print its path
   --locale <en|zh>        with report, trace or explain: the language the sentences are
                           written in (default: the environment, then English)
   --kind <proposal|skill|session>  with trace: what the ref is, when it is not obvious
@@ -1028,6 +1036,23 @@ function cmdPromote(flags, cwd) {
  * memory claims have to answer this the same way.
  */
 /**
+ * Does this scope hold the item a read names?
+ *
+ * One predicate for all three kinds, because `usage` (strict), `elsewhereFor`
+ * ("it is in user") and `usage --any-scope` (record it where it lives) ask the
+ * same question and must not answer it three ways.
+ */
+function hasItem(kind, name, scope, cwd) {
+  return kind === 'skill'
+    ? readSkill(scope, name, { cwd }) !== null
+    : kind === 'memory'
+      ? readMemory(scope, { cwd, onError: () => {} }).some(
+          (entry) => entry && entry.id === name && entry.status === 'merged',
+        )
+      : listProposals(scope, 'merged', { cwd }).some((proposal) => proposal?.id === name)
+}
+
+/**
  * "Not here" with the scope that has it, or null.
  *
  * `versions` already says `it lives in user — re-run with --scope user`; `usage`
@@ -1037,17 +1062,96 @@ function cmdPromote(flags, cwd) {
 function elsewhereFor(kind, name, scope, cwd) {
   const others = ['project', 'user', 'builtin'].filter((other) => other !== scope)
   for (const other of others) {
-    const found =
-      kind === 'skill'
-        ? readSkill(other, name, { cwd })
-        : kind === 'memory'
-          ? readMemory(other, { cwd, onError: () => {} }).some(
-              (entry) => entry && entry.id === name && entry.status === 'merged',
-            )
-          : listProposals(other, 'merged', { cwd }).some((proposal) => proposal?.id === name)
-    if (found) return other
+    if (hasItem(kind, name, other, cwd)) return other
   }
   return null
+}
+
+/**
+ * The session a read is attached to, bounded like the id a record stores.
+ *
+ * A record keeps at most 128 characters (`MAX_SESSION`), so a longer id cannot
+ * name one; folding and cutting here keeps a usage row from carrying an id no
+ * reader could ever join it to.
+ */
+function usageSession(flags) {
+  if (typeof flags.session !== 'string') return null
+  const value = oneLine(flags.session, 128)
+  return value === '' ? null : value
+}
+
+/**
+ * Record reads of several skills at once, each in whichever store holds it.
+ *
+ * The DSH plugin calls this once per turn with the skills the host actually
+ * loaded. It cannot re-run with a different `--scope` the way a person can, so
+ * the scope question is answered here: the store this command resolved first,
+ * then the other one. An explicit `--scope` is a constraint rather than a
+ * preference, so it disables the fallback.
+ *
+ * Nothing here is a guess. A name is recorded only where the item exists; a
+ * name in neither store is not a nebis item at all (`dsh-doc`, `graphify`…),
+ * and is reported as `unknown` instead of being written somewhere it does not
+ * belong. A name that fails validation is reported as `invalid` and does not
+ * take the valid names down with it — a turn's reads are independent facts.
+ */
+function usageAnyScope(flags, names, scope, cwd) {
+  const fallback = flags.scope === undefined ? (scope === 'project' ? 'user' : 'project') : null
+  const session = usageSession(flags)
+  const invalid = []
+  const unknown = []
+  const groups = new Map()
+  for (const name of names) {
+    try {
+      assertSkillName(name)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        invalid.push(name)
+        continue
+      }
+      throw err
+    }
+    const target = hasItem('skill', name, scope, cwd)
+      ? scope
+      : fallback !== null && hasItem('skill', name, fallback, cwd)
+        ? fallback
+        : null
+    if (target === null) {
+      unknown.push(name)
+      continue
+    }
+    const list = groups.get(target) ?? []
+    list.push(name)
+    groups.set(target, list)
+  }
+
+  const recorded = []
+  for (const [target, list] of groups) {
+    const release = acquireStoreLock(target, { cwd })
+    try {
+      for (const name of list) {
+        const record = { ts: nowIso(), scope: target, kind: 'skill', name, session }
+        appendUsage(target, record, { cwd })
+        recorded.push(record)
+      }
+    } finally {
+      release()
+    }
+  }
+
+  const where = fallback === null ? scope : `${scope} or ${fallback}`
+  out(
+    { recorded, unknown, invalid },
+    flags.json,
+    [
+      ...recorded.map((record) => `skill:${record.name} used (${record.scope})`),
+      ...unknown.map((name) => `skill:${oneLine(name)} is not a store skill in ${where}; skipped`),
+      ...invalid.map((name) => `skill:${oneLine(name)} is not a valid skill name; skipped`),
+    ].join('\n'),
+  )
+  // Nothing recorded is a failed call, not an empty success: the caller asked
+  // for reads to be written and none was.
+  if (recorded.length === 0) process.exitCode = 1
 }
 
 function cmdUsage(flags, args, cwd) {
@@ -1092,9 +1196,16 @@ function cmdUsage(flags, args, cwd) {
   }
 
   const kind = args[0]
-  const name = args[1]
+  const names = args.slice(1)
   if (!['skill', 'memory', 'proposal'].includes(kind)) die(`usage kind must be skill, memory or proposal`, 2)
-  if (!name) die(`usage ${kind} needs a name/id`, 2)
+  if (names.length === 0) die(`usage ${kind} needs a name/id`, 2)
+
+  if (flags['any-scope']) {
+    if (kind !== 'skill') die('--any-scope records skill reads; a memory or proposal read names one item in one scope', 2)
+    return usageAnyScope(flags, names, scope, cwd)
+  }
+  if (names.length > 1) die('usage takes one name; pass --any-scope to record several reads at once', 2)
+  const name = names[0]
 
   const release = acquireStoreLock(scope, { cwd })
   try {
@@ -1138,7 +1249,7 @@ function cmdUsage(flags, args, cwd) {
       scope,
       kind,
       name,
-      session: typeof flags.session === 'string' ? flags.session : null,
+      session: usageSession(flags),
     }
     appendUsage(scope, record, { cwd })
     out(record, flags.json, `${kind}:${name} used`)
@@ -1752,7 +1863,7 @@ function cmdReflect(flags, cwd) {
   if (flags.done || flags.cancel) {
     const open = readBatch(scope, { cwd })
     if (!open) die('no open reflection batch', 2)
-    if (typeof open.id !== 'string' || !/^b-[a-z0-9-]+$/.test(open.id)) {
+    if (typeof open.id !== 'string' || !BATCH_ID.test(open.id)) {
       if (flags.cancel) {
         fs.unlinkSync(layout(scope, { cwd }).batch)
         out({ closed: true, id: null, reason: 'corrupt' }, flags.json, 'corrupt batch.json removed')
@@ -1766,17 +1877,18 @@ function cmdReflect(flags, cwd) {
     // turned observations into a decision, not whether a human accepted it.
     const openBatch = readBatch(scope, { cwd })
     const openedAt = Date.parse(openBatch?.created ?? '')
-    const produced = Number.isFinite(openedAt)
-      ? ['pending', 'merged', 'rejected', 'rolled_back'].reduce(
-          (sum, bucket) =>
-            sum +
-            listProposals(scope, bucket, { cwd }).filter((proposal) => {
-              const when = Date.parse(proposal?.ts ?? '')
-              return Number.isFinite(when) && when >= openedAt
-            }).length,
-          0,
+    // One definition of "produced", shared with `report`: what the open batch
+    // shows before it is closed is the number `--done` then records. Nothing is
+    // listed when the batch's `created` cannot be read — that is the `null`
+    // case, and listing first would make a torn proposal file fatal here, where
+    // this command used to close the batch with `produced: null`.
+    const counted = Number.isFinite(openedAt)
+      ? proposalsSince(
+          ['pending', 'merged', 'rejected', 'rolled_back'].flatMap((bucket) => listProposals(scope, bucket, { cwd })),
+          openedAt,
         )
       : null
+    const produced = counted === null ? null : counted.produced
     // B1, after `produced` so the batch's own count is unchanged by what happens
     // next: the merge moves one proposal from pending to merged, and both buckets
     // were already counted. `--cancel` never adopts anything.
@@ -1807,7 +1919,7 @@ function cmdReflect(flags, cwd) {
   }
 
   let batch = readBatch(scope, { cwd })
-  if (batch && (typeof batch.id !== 'string' || !/^b-[a-z0-9-]+$/.test(batch.id))) {
+  if (batch && (typeof batch.id !== 'string' || !BATCH_ID.test(batch.id))) {
     die('batch.json is corrupt; run `nebis reflect --cancel` to clear it', 2)
   }
 
@@ -2129,6 +2241,9 @@ export async function main(argv = process.argv.slice(2)) {
         show: { type: 'string' },
         projects: { type: 'string' },
         session: { type: 'string' },
+        'any-scope': { type: 'boolean', default: false },
+        list: { type: 'boolean', default: false },
+        limit: { type: 'string' },
         emit: { type: 'string' },
         job: { type: 'string' },
         rollback: { type: 'boolean' },
@@ -2229,6 +2344,8 @@ async function dispatch(command, flags, args, cwd) {
       return cmdProvider(flags, args, cwd)
     case 'publish':
       return cmdPublish(flags, args, cwd)
+    case 'pull':
+      return cmdPull(flags, args, cwd)
     default:
       dieBlock(`unknown command: ${oneLine(command)}\n\n${HELP}`, 2)
   }

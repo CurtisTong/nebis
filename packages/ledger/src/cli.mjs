@@ -5,6 +5,7 @@ import { assertCoverage, COMPUTED } from './rules.mjs'
 import { loadSchema } from './schema.mjs'
 import { Refusal, buildLedger, readReports, collectReportFiles, LEDGER_FORMAT, LEDGER_FORMAT_VERSION } from './ledger.mjs'
 import { renderGroups, renderTeam } from './render.mjs'
+import { renderLedgerHtml } from './render-html.mjs'
 
 /**
  * `nebis-ledger` — the collector the analytics format reserves a level for.
@@ -19,18 +20,21 @@ const HELP = `nebis-ledger ${version()}: merge nebis analytics reports into one 
 Usage: nebis-ledger <command> [options]
 
   merge                   merge the reports into a ledger (stdout, or --out)
+  render --out <file>     write the same ledger as one self-contained HTML page
+                          (--from the reports, or --in an existing ledger JSON)
   check                   validate reports without merging; exit 1 if any is refused
   evidence                print only the 上报 evidence block
   rules                   show the merge rules the loaded schema requires
 
 Options:
   --from <paths>          reports or directories of reports (comma-separated, repeatable)
-  --out <file>            write the ledger JSON here instead of stdout
+  --out <file>            write the ledger JSON (merge) or the HTML page (render) here
   --json                  machine-readable output
   --days <n>              require one window; refuses a mix
   --scope <name>          require one scope (project|user); refuses a mix
   --clock <iso>           the clock used to recompute decay buckets (default: now)
   --map <file>            JSON object mapping project.id → team project key
+  --in <file>             with render: an existing ledger JSON to render instead of merging
   --strict                treat a refusal as a failure even when merging (exit 1)
   --help                  this text
   --version               print the version
@@ -88,6 +92,9 @@ function parseArgs(argv) {
         break
       case 'map':
         flags.map = argv[++index]
+        break
+      case 'in':
+        flags.in = argv[++index]
         break
       default:
         die(`unknown option --${key} (try --help)`, 2)
@@ -179,6 +186,53 @@ function cmdMerge(flags) {
   }
 }
 
+/**
+ * The ledger as a page a person can carry: `render --html`.
+ *
+ * The document is the one `merge` builds — or one that was archived earlier and
+ * is passed with `--in` — so the page cannot disagree with the JSON. Two inputs
+ * because the two audiences are different: a CI job merges and renders in one
+ * step, while the person who presents the page may only have the ledger file.
+ */
+function cmdRender(flags) {
+  if (flags.out === undefined) die('render needs --out <file.html>: a page printed to stdout is not a takeaway', 2)
+  let ledger
+  if (flags.in !== undefined) {
+    const source = path.resolve(process.cwd(), flags.in)
+    let parsed
+    try {
+      parsed = JSON.parse(fs.readFileSync(source, 'utf8'))
+    } catch (err) {
+      die(`cannot read --in ${flags.in} (${err.code ?? err.message})`, 2)
+    }
+    if (parsed === null || typeof parsed !== 'object' || parsed.format !== LEDGER_FORMAT) {
+      die(`--in ${flags.in} is not a ${LEDGER_FORMAT} document`, 2)
+    }
+    ledger = parsed
+  } else {
+    const built = build(flags)
+    if (built.error !== null) {
+      for (const refusal of built.refusals) process.stderr.write(`nebis-ledger: refused ${refusal.file}: ${refusal.reason}\n`)
+      die(built.error, 2)
+    }
+    ledger = built.ledger
+  }
+  const html = renderLedgerHtml(ledger)
+  const target = path.resolve(process.cwd(), flags.out)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, html)
+  const bytes = Buffer.byteLength(html, 'utf8')
+  if (flags.json) {
+    process.stdout.write(
+      JSON.stringify({ written: { path: target, bytes }, sources: ledger.sources.length, refusals: ledger.refusals.length }, null, 2) + '\n',
+    )
+    return
+  }
+  process.stderr.write(
+    `nebis-ledger: wrote ${target} (${ledger.sources.length} report(s), ${ledger.refusals.length} refused, ${bytes} bytes)\n`,
+  )
+}
+
 function cmdCheck(flags) {
   requireFrom(flags)
   const schema = loadSchema()
@@ -257,6 +311,9 @@ export function main(argv = process.argv.slice(2)) {
   switch (command) {
     case 'merge':
       cmdMerge(flags)
+      return
+    case 'render':
+      cmdRender(flags)
       return
     case 'check':
       cmdCheck(flags)

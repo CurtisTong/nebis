@@ -78,6 +78,13 @@ export:
    with this proposal's id and body hash. A wrapper exit code is never enough:
    the platform can report `0` while the team side failed.
 
+`nebis publish all [--write]` applies the same decision to every merged proposal
+that is eligible and not published yet. It never overrides anything: a job parked
+for a person, a page whose body changed since it was published and a policy
+refusal are listed with their reason and left alone, so `--force` does not exist
+for it. The direction is one-way — team knowledge does not come back into the
+store. `nebis pull` only prints what the team brain returns; it writes nothing.
+
 Run it only when the user asks you to publish, and never to "share" something
 you decided was useful. Skills are refused unless the team turned
 `PUBLISH_ALLOW_SKILLS` on, and a withdrawn page needs a team admin — the

@@ -68,6 +68,19 @@ function fakeKernel(name, { stdout, status = 0, hang = false }) {
   return file
 }
 
+/**
+ * What `fetch` answers with in a browser: a `Response` whose body is JSON.
+ *
+ * The page calls `response.json()`, so a stub that answers with a bare object
+ * is not a stub of `fetch` — it is a stub of a `fetch` that always throws, and
+ * a test built on one passes by never reaching its own assertions.
+ */
+function jsonResponse(body, status = 200) {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+  )
+}
+
 process.stdout.write('\nnebis DSH panel\n\n')
 
 /* ------------------------------------------------------------------ fenced refs */
@@ -208,11 +221,24 @@ await checkAsync('the lock file does not look like a change', async () => {
   fs.mkdirSync(path.join(store, 'queue'), { recursive: true })
   const watcher = watchStore(store, (event, file) => seen.push(file))
   assert(watcher.watching === true, 'the watcher did not start on a real directory')
-  // A real write bumps; the lock is the one name that must not.
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  // macOS delivers a change made in the instant a watch is created unreliably,
+  // and `fs.watch` has a latency of its own. What this check is about is the
+  // lock filter, not how fast FSEvents is: let the watch settle, then write,
+  // then wait for the first event rather than for a fixed time.
+  await pause(150)
+  // A real write bumps; the lock is the one name that must not. The lock is
+  // written and removed twice, so that a watcher which dropped one event still
+  // had the chance to report the other.
   fs.writeFileSync(path.join(store, 'queue', '2026-12-10.jsonl'), '{}\n')
   fs.writeFileSync(path.join(store, '.lock'), 'pid\n')
   fs.rmSync(path.join(store, '.lock'))
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  await pause(60)
+  fs.writeFileSync(path.join(store, '.lock'), 'pid\n')
+  fs.rmSync(path.join(store, '.lock'))
+  for (let waited = 0; waited < 3000 && seen.length === 0; waited += 50) await pause(50)
+  // Long enough for a lock event to have arrived too, if it were going to.
+  await pause(150)
   watcher.close()
   assert(seen.length > 0, 'a real write produced no event')
   assert(
@@ -274,6 +300,65 @@ await checkAsync('one reload does not fork two kernels', async () => {
   assert(a.ok && b.ok, 'a concurrent poll lost the answer')
 })
 
+await checkAsync('a language switch does not get the document of the language still being read', async () => {
+  // Two reads overlap: the interface switches language while the first report
+  // is still being produced. The second question is a different question, and
+  // the sentences in the first document were written for another reader.
+  const calls = []
+  const releases = []
+  const panel = createPanel({
+    run: (args) => {
+      calls.push(args.join(' '))
+      return new Promise((resolve) => {
+        releases.push(() => resolve({ ok: true, value: { format: 'nebis.report', locale: args.includes('zh') ? 'zh' : 'en' }, ms: 1 }))
+      })
+    },
+    resolveRoot: async () => '/tmp/fake-store',
+    watch: () => ({ watching: true, watchers: 1, close: () => {} }),
+    debounceMs: 0,
+  })
+  await panel.start()
+  const first = panel.report('zh')
+  await tick()
+  const second = panel.report('en')
+  await tick()
+  assert(calls.length === 2, `a second language shared the first spawn: ${calls.join(', ')}`)
+  for (const release of releases) release()
+  const [a, b] = await Promise.all([first, second])
+  assert(a.ok && a.value.locale === 'zh', `the first reader got ${JSON.stringify(a)}`)
+  assert(b.ok && b.value.locale === 'en', `the second reader got ${JSON.stringify(b)}`)
+  // And the cache holds one of them under its own language, so the next read of
+  // the other language is a spawn rather than the wrong document.
+  const third = panel.report('zh')
+  await tick()
+  assert(calls.length === 3, `the other language's document was handed over: ${calls.join(', ')}`)
+  for (const release of releases) release()
+  assert((await third).value.locale === 'zh', 'the third read answered in another language')
+})
+
+await checkAsync('a failure in one language is not the answer for a reader in another', async () => {
+  // The kernel writes its refusal for the reader who asked, so the failure of
+  // one language is not what the other language is told — not even inside the
+  // gap that keeps a broken install from forking a process per poll.
+  const calls = []
+  let now = 1000
+  const panel = createPanel({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      return { ok: false, error: args.includes('zh') ? '存储库读不了' : 'the store could not be read', code: 2, ms: 1 }
+    },
+    now: () => now,
+  })
+  const first = await panel.report('zh')
+  assert(first.ok === false && first.error === '存储库读不了', JSON.stringify(first))
+  now += 50
+  const again = await panel.report('zh')
+  assert(again.throttled === true && calls.length === 1, `a failing kernel was retried inside the gap: ${calls.join(', ')}`)
+  const other = await panel.report('en')
+  assert(other.ok === false && other.error === 'the store could not be read', JSON.stringify(other))
+  assert(calls.length === 2, `the other language's failure was handed over: ${calls.join(', ')}`)
+})
+
 await checkAsync('a rejected ref is answered without spawning anything', async () => {
   const calls = []
   const panel = createPanel({ run: async (args) => (calls.push(args.join(' ')), { ok: true, value: {} }) })
@@ -289,7 +374,9 @@ await checkAsync('the routes answer with the envelope the client unwraps', async
     run: async (args) =>
       args[0] === 'trace'
         ? { ok: true, value: { format: 'nebis.trace', kind: 'proposal', ref: args[1] }, ms: 1 }
-        : { ok: true, value: { format: 'nebis.report' }, ms: 1 },
+        : args[0] === 'explain'
+          ? { ok: true, value: { format: 'nebis.explain', kind: 'proposal', ref: args[1] }, ms: 1 }
+          : { ok: true, value: { format: 'nebis.report' }, ms: 1 },
     resolveRoot: async () => '/tmp/fake-store',
     watch: () => ({ watching: true, watchers: 1, close: () => {} }),
   })
@@ -313,6 +400,26 @@ await checkAsync('the routes answer with the envelope the client unwraps', async
   const bad = new Request('http://host/api/nebis/trace', { method: 'POST', body: 'not json' })
   const badResponse = await routes['/api/nebis/trace'](bad)
   assert(badResponse.status === 400, 'a non-JSON body was accepted')
+  // The explanation route answers the same envelope, and asks the kernel for the
+  // command the terminal would run — with the same id fence.
+  const asked = await routes['/api/nebis/explain'](
+    new Request('http://host/api/nebis/explain', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'p-20261210-101', locale: 'zh' }),
+    }),
+  )
+  assert(asked.status === 200, `status=${asked.status}`)
+  const explained = await asked.json()
+  assert(explained.ok === true && explained.value.format === 'nebis.explain', JSON.stringify(explained))
+  const fenced = await routes['/api/nebis/explain'](
+    new Request('http://host/api/nebis/explain', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: '--force' }),
+    }),
+  )
+  assert(fenced.status === 400, 'an id that is not a proposal id was accepted')
 })
 
 await checkAsync('the store root is asked of the kernel once, and remembered', async () => {
@@ -351,7 +458,7 @@ await checkAsync('the store root is asked of the kernel once, and remembered', a
   assert(missing === 2, 'the retry never happened')
 })
 
-await checkAsync('the plugin registers exactly three read-only routes when a Web carrier exists', async () => {
+await checkAsync('the plugin registers seven routes, six of them read-only, when a Web carrier exists', async () => {
   // The registration path itself, with a Cordis-shaped context: `inject` hands the
   // callback a scoped context only when `connection` is present, which is what
   // makes the panel optional for a composition without a browser.
@@ -381,11 +488,11 @@ await checkAsync('the plugin registers exactly three read-only routes when a Web
   }
   apply(ctx, { command: 'nebis-not-installed-anywhere', panel: { enabled: true } })
 
-  assert(routes.length === 5, `registered ${routes.length} route(s)`)
+  assert(routes.length === 7, `registered ${routes.length} route(s)`)
   const paths = routes.map((route) => route.path).sort()
   assert(
     paths.join(',') ===
-      '/api/nebis/action,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/trace',
+      '/api/nebis/action,/api/nebis/explain,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/team,/api/nebis/trace',
     JSON.stringify(paths),
   )
   for (const route of routes) {
@@ -483,6 +590,127 @@ function fakeContext() {
   }
   return { ctx, effects, registrations, dictionaries, bound: () => bound }
 }
+
+/**
+ * The page, mounted against a scripted Host.
+ *
+ * `routes` maps a route's last segment to a function of the parsed request body
+ * that returns the document the Host would answer with; every request is
+ * recorded in `requests`. React is a stub that renders a function component by
+ * calling it, which is enough to drive the page's own state and to read what it
+ * would paint — the order of the page, the words on it, the controls and what
+ * they do. `timers` collects the page's own `setTimeout` calls, so a test that
+ * cares about the poll loop can step it; `effects` collects its effects, so a
+ * test that does not can leave them unrun.
+ */
+function mountPage({
+  routes = {},
+  locale = 'en',
+  report = null,
+  meta = { revision: 1, watching: true },
+  timers = null,
+  effects = [],
+  // Folded sections are folded by state this stub never changes; `open`
+  // starts them open so the tests can read what is inside.
+  open = false,
+  // The document the page runs in. A test that checks where focus lands
+  // hands in one whose `getElementById` answers with its own nodes.
+  document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+} = {}) {
+  const requests = []
+  const react = {
+    // `children` also goes into props, the way React does it: the page's own
+    // components read `props.children`, and a stub that dropped it would hide a
+    // whole section from every test.
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
+    Fragment: 'fragment',
+    useState: (initial) => [open ? true : typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: (fn) => effects.push(fn),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  }
+  let registration = null
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  new Function('window', 'fetch', 'document', 'setTimeout', 'clearTimeout', 'module', source)(
+    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
+    (route, options) => {
+      const name = route.slice(route.lastIndexOf('/') + 1)
+      const body = options?.body === undefined ? null : JSON.parse(options.body)
+      requests.push({ route, name, body })
+      const answer = routes[name] === undefined ? { ok: true, value: {} } : routes[name](body, requests)
+      // A route may answer later (the kernel takes a moment to apply a
+      // proposal), so a promise is resolved before it becomes a response.
+      return Promise.resolve(answer).then(jsonResponse)
+    },
+    document,
+    timers === null ? () => {} : (fn) => (timers.push(fn), timers.length),
+    () => {},
+    {},
+  )
+  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
+  const { ctx, registrations, dictionaries } = fakeContext()
+  let active = locale
+  ctx.locale.getSnapshot = () => ({ active })
+  ctx.locale.bind = (ns) => (key) => dictionaries[ns]?.[active]?.[key] ?? dictionaries[ns]?.en?.[key] ?? key
+  plugin.apply(ctx)
+
+  const main = registrations.find((row) => row.options && row.options.name === 'main')
+  const element = main.component({})
+  const store = element.props.store
+  if (report !== null) store.set({ phase: 'ready', report, meta })
+
+  const render = () => {
+    const tree = element.type(element.props)
+    const nodes = []
+    const walk = (node) => {
+      if (node === null || node === undefined) return
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child)
+        return
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
+        nodes.push({ type: '#text', props: {}, children: [], text: String(node) })
+        return
+      }
+      if (typeof node !== 'object') return
+      // A component is rendered by calling it, the way a renderer would; its
+      // children are only *elements* until then.
+      if (typeof node.type === 'function') {
+        walk(node.type(node.props))
+        return
+      }
+      nodes.push(node)
+      // The stylesheet is a text node too, and a phrase a test looks for could
+      // just as well be a class name in it.
+      if (node.type === 'style') return
+      for (const child of node.children ?? []) walk(child)
+    }
+    walk(tree)
+    const withClass = (name) => nodes.filter((node) => String(node.props?.className ?? '').split(' ').includes(name))
+    const buttons = nodes
+      .filter((node) => node.type === 'button' && typeof node.props?.children?.[0] === 'string')
+      .map((node) => ({ label: node.props.children[0], props: node.props }))
+    return {
+      nodes,
+      withClass,
+      buttons,
+      text: nodes.map((node) => node.text ?? '').join(' ').replace(/\s+/g, ' '),
+      button: (label) => buttons.find((button) => button.label === label),
+    }
+  }
+  return {
+    element,
+    store,
+    requests,
+    render,
+    effects,
+    setLocale: (next) => {
+      active = next
+    },
+  }
+}
+
+/** Let every promise the page is waiting on settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
 
 await checkAsync('a failing kernel is not re-spawned per request', async () => {
   // With no cache to answer from, the old throttle condition fell through and
@@ -609,7 +837,7 @@ check('a language from the browser cannot become an argv element', () => {
   assert(safeLocale('zh-CN') === 'zh', 'a tag is not reduced to a language')
 })
 
-check('the report is read in the language the page asked for', async () => {
+await checkAsync('the report is read in the language the page asked for', async () => {
   const calls = []
   const panel = createPanel({
     run: async (args) => {
@@ -647,68 +875,84 @@ check('the report is read in the language the page asked for', async () => {
   assert(!calls[2].includes('--locale'), `an unknown locale was passed on: ${calls[2]}`)
 })
 
-check('the page asks the host in the language the interface is in', async () => {
+await checkAsync('the page asks the host in the language the interface is in', async () => {
   // The panel's own words come from the host's locale service, so the sentences
   // the kernel writes have to come from the same place: a Chinese interface
   // over an English report would put one Chinese clause under English headings.
-  const requests = []
-  const react = {
-    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
-    Fragment: 'fragment',
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useEffect: (fn) => effects.push(fn),
-    useRef: (value) => ({ current: value }),
-    useMemo: (factory) => factory(),
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  }
-  const effects = []
-  let registration = null
-  const source = fs.readFileSync(CLIENT, 'utf8')
-  new Function('window', 'fetch', 'document', 'setTimeout', 'clearTimeout', 'module', source)(
-    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
-    (route, options) => {
-      requests.push({ route, body: options?.body ?? null })
-      if (route.endsWith('/revision')) {
-        return Promise.resolve({ ok: true, value: { revision: 1, watching: false, scope: 'user' } })
-      }
-      return Promise.resolve({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90 } })
+  const timers = []
+  const page = mountPage({
+    // The host is in Chinese; the panel falls back to English for a language it
+    // has no dictionary for, and the kernel has to be asked the same way.
+    locale: 'zh',
+    timers,
+    routes: {
+      revision: () => ({ ok: true, value: { revision: 1, watching: true, scope: 'user' } }),
+      // The kernel answers in the language it was asked in — the contract the
+      // page relies on, and the one a wrong-language answer breaks.
+      report: (body) => ({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90, locale: body?.locale ?? 'en' } }),
     },
-    { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
-    () => {},
-    () => {},
-    {},
-  )
-  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
-  const { ctx, registrations, dictionaries } = fakeContext()
-  // The host is in Chinese; the panel falls back to English for a language it
-  // has no dictionary for, and the kernel has to be asked the same way.
-  let active = 'zh'
-  ctx.locale.getSnapshot = () => ({ active })
-  ctx.locale.bind = (ns) => (key) => dictionaries[ns]?.[active]?.[key] ?? dictionaries[ns]?.en?.[key] ?? key
-  plugin.apply(ctx)
+  })
+  page.element.type(page.element.props)
+  assert(page.effects.length === 1, `expected one poll effect, got ${page.effects.length}`)
+  const cleanup = page.effects[0]()
+  await settle() // the first tick runs on mount
 
-  const main = registrations.find((row) => row.options && row.options.name === 'main')
-  const element = main.component({})
-  element.type(element.props)
-  assert(effects.length === 1, `expected one poll effect, got ${effects.length}`)
-  const cleanup = effects[0]()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-
-  const report = requests.find((entry) => entry.route.endsWith('/report'))
-  assert(report !== undefined, 'the page never asked for a report')
-  const body = JSON.parse(report.body)
-  assert(body.locale === 'zh', `the page asked in ${body.locale}`)
+  const asked = page.requests.filter((entry) => entry.name === 'report')
+  assert(asked.length === 1, `a cold page asked for ${asked.length} reports`)
+  assert(asked[0].body.locale === 'zh', `the page asked in ${asked[0].body.locale}`)
 
   // A language the panel has no dictionary for is English, in the page and in
-  // the request alike.
-  active = 'ja'
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  const later = requests.filter((entry) => entry.route.endsWith('/report')).at(-1)
-  assert(JSON.parse(later.body).locale === 'en', `the page asked in ${JSON.parse(later.body).locale}`)
+  // the request alike. The next tick is the first one that can notice.
+  page.setLocale('ja')
+  const next = timers.shift()
+  assert(typeof next === 'function', 'the loop stopped scheduling itself')
+  next()
+  await settle()
+  const later = page.requests.filter((entry) => entry.name === 'report').at(-1)
+  assert(later.body.locale === 'en', `the page asked in ${later.body.locale}`)
+  // …and what is on screen is the document that was asked for, not the one
+  // that happened to be cached.
+  const shown = page.store.get().report
+  assert(shown.locale === 'en', `the page is showing a ${shown.locale} report under an English interface`)
   cleanup()
 })
 
-check('the page can apply a proposal, and only through the kernel', async () => {
+await checkAsync('a report in another language is not an answer', async () => {
+  // A Host that hands back the document of the language that was asked for a
+  // moment ago — the spawn for it is still in flight — is a race, not a broken
+  // kernel. The page must not show it, must not record it as current, and must
+  // not stop asking because of it.
+  const timers = []
+  const page = mountPage({
+    timers,
+    routes: {
+      revision: () => ({ ok: true, value: { revision: 1, watching: true, scope: 'user' } }),
+      report: () => ({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90, locale: 'zh' } }),
+    },
+  })
+  page.element.type(page.element.props)
+  const cleanup = page.effects[0]()
+  const step = async () => {
+    const next = timers.shift()
+    assert(typeof next === 'function', 'the loop stopped scheduling itself')
+    next()
+    await settle()
+  }
+  const reports = () => page.requests.filter((entry) => entry.name === 'report').length
+
+  await settle()
+  assert(page.store.get().report === null, 'a report in another language was shown')
+  await step()
+  assert(reports() === 2, 'the page accepted a wrong-language answer and stopped asking')
+  assert(page.store.get().report === null, 'a wrong-language answer reached the page on the retry')
+  // Three in a row is not a race: it is a kernel that is not doing what it was
+  // asked, and the page says so instead of spinning quietly.
+  await step()
+  assert(page.store.get().errorKey === 'error.language', `the page says ${JSON.stringify(page.store.get().errorKey)}`)
+  cleanup()
+})
+
+await checkAsync('the page can apply a proposal, and only through the kernel', async () => {
   const calls = []
   const panel = createPanel({
     run: async (args) => {
@@ -756,7 +1000,7 @@ check('the page can apply a proposal, and only through the kernel', async () => 
   assert(calls.at(-1) === 'proposal show p-20261210-900', calls.at(-1))
 })
 
-check('the action route refuses everything the allow-list does not name', async () => {
+await checkAsync('the action route refuses everything the allow-list does not name', async () => {
   const calls = []
   const panel = createPanel({
     run: async (args) => {
@@ -801,7 +1045,7 @@ check('the action route refuses everything the allow-list does not name', async 
   assert(calls[0] === 'proposal reject p-20261210-900 --reason two words', calls[0])
 })
 
-check('the action route is same-origin only', async () => {
+await checkAsync('the action route is same-origin only', async () => {
   const calls = []
   const panel = createPanel({
     run: async (args) => {
@@ -839,122 +1083,1253 @@ check('the action route is same-origin only', async () => {
   assert(own.body.ok === true, JSON.stringify(own.body))
 })
 
-check('the page sends only what the action route takes, and never a force', async () => {
-  // The whole flow, driven the way a person drives it: press approve, read
+/** One proposal waiting, in the shape the report's pending rows take. */
+function pendingRow(overrides = {}) {
+  return {
+    id: 'p-20261210-900',
+    scope: 'memory',
+    action: 'add',
+    target: 'w',
+    claim: 'a claim',
+    risk: 'low',
+    ageDays: 1,
+    veto: null,
+    ...overrides,
+  }
+}
+
+const oneWaiting = (row = pendingRow()) => ({ days: 90, gate: { pending: { total: 1, rows: [row] } } })
+
+await checkAsync('the page sends only what the action route takes, and never a force', async () => {
+  // The whole flow, driven the way a person drives it: press review, read
   // what the host answers, press confirm. What the page puts on the wire is
   // the contract, so it is checked here rather than in a comment.
-  const requests = []
-  const react = {
-    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
-    Fragment: 'fragment',
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useEffect: () => {},
-    useRef: (value) => ({ current: value }),
-    useMemo: (factory) => factory(),
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  }
-  let registration = null
-  const source = fs.readFileSync(CLIENT, 'utf8')
-  new Function('window', 'fetch', 'document', 'module', source)(
-    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
-    (route, options) => {
-      requests.push({ route, body: options?.body === undefined ? null : JSON.parse(options.body) })
-      if (route.endsWith('/revision')) {
-        return Promise.resolve({ ok: true, value: { revision: 1, watching: false, scope: 'user' } })
-      }
-      if (route.endsWith('/proposal')) {
-        return Promise.resolve({
-          ok: true,
-          value: { proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } },
-        })
-      }
-      if (route.endsWith('/action')) {
-        return Promise.resolve({ ok: true, value: { id: 'p-20261210-900', applied: true } })
-      }
-      return Promise.resolve({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90 } })
-    },
-    { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
-    {},
-  )
-  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
-  const { ctx, registrations, dictionaries } = fakeContext()
-  ctx.locale.getSnapshot = () => ({ active: 'en' })
-  ctx.locale.bind = (ns) => (key) => dictionaries[ns]?.en?.[key] ?? key
-  plugin.apply(ctx)
-  const main = registrations.find((row) => row.options && row.options.name === 'main')
-  const element = main.component({})
-  element.props.store.set({
-    phase: 'ready',
-    meta: { revision: 1, watching: false },
-    report: {
-      days: 90,
-      gate: {
-        pending: {
-          total: 1,
-          rows: [
-            {
-              id: 'p-20261210-900',
-              scope: 'memory',
-              action: 'add',
-              target: 'w',
-              claim: 'a claim',
-              risk: 'high',
-              ageDays: 1,
-              veto: null,
-            },
-          ],
+  const page = mountPage({
+    report: oneWaiting(),
+    routes: {
+      proposal: () => ({
+        ok: true,
+        value: {
+          bucket: 'pending',
+          proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [{ session: 's-1', step: 0, signal: 'S2' }] },
+          evidenceProvenance: [{ session: 's-1', step: 0, signal: 'S2', observed: 2, layers: { 'native-hook': 2 } }],
         },
-      },
+      }),
+      action: () => ({ ok: true, value: { id: 'p-20261210-900', applied: true, risk: 'low' } }),
     },
   })
 
-  const render = () => {
-    const tree = element.type(element.props)
-    const buttons = []
-    const walk = (node) => {
-      if (node === null || node === undefined) return
-      if (Array.isArray(node)) {
-        for (const child of node) walk(child)
-        return
-      }
-      if (typeof node !== 'object') return
-      if (typeof node.type === 'function') {
-        walk(node.type(node.props))
-        return
-      }
-      if (node.type === 'button' && typeof node.props?.children?.[0] === 'string') {
-        buttons.push({ label: node.props.children[0], props: node.props })
-      }
-      for (const child of node.children ?? []) walk(child)
-    }
-    walk(tree)
-    return buttons
-  }
-
-  const approve = render().find((button) => button.label === 'approve')
-  assert(approve !== undefined, 'the row has no approve button')
-  await approve.props.onClick()
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  const summary = requests.find((entry) => entry.route.endsWith('/proposal'))
+  const review = page.render().button('review')
+  assert(review !== undefined, 'the row has no review control')
+  await review.props.onClick()
+  await settle()
+  const summary = page.requests.find((entry) => entry.name === 'proposal')
   assert(summary !== undefined, 'the page never asked for the summary')
   assert(summary.body.id === 'p-20261210-900', JSON.stringify(summary.body))
   assert(summary.body.locale === 'en', JSON.stringify(summary.body))
 
-  const confirm = render().find((button) => button.label === 'confirm and merge')
+  // The document is on screen before the control that acts on it: the claim,
+  // the evidence and where it was observed, what would be written, and the
+  // command that will run.
+  const opened = page.render()
+  assert(opened.text.includes('a claim'), 'the summary does not show the claim')
+  // The session it cites is a control: a session is a chain of its own.
+  const cited = opened.nodes.find((node) => String(node.props?.className ?? '').includes('nb-btn--ref') && node.children.join('') === 's-1')
+  assert(cited !== undefined, `the cited session is not a control: ${opened.text}`)
+  assert(opened.text.includes(':0:S2 · seen 2× (native-hook 2)'), `the evidence is not shown with its provenance: ${opened.text}`)
+  assert(opened.text.includes('the claim above — it is written as the memory entry'), 'a memory entry shows no body and no reason why')
+  assert(opened.text.includes('nebis proposal accept p-20261210-900'), 'the command that will run is not shown')
+
+  const confirm = opened.button('confirm and merge')
   assert(confirm !== undefined, 'the summary has no confirm button')
   await confirm.props.onClick()
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await settle()
 
-  const acted = requests.find((entry) => entry.route.endsWith('/action'))
+  const acted = page.requests.find((entry) => entry.name === 'action')
   assert(acted !== undefined, 'the page never sent the action')
   // The body carries a verb, an id and a language. Nothing else — in
   // particular no way to ask the kernel to skip its own gate.
   assert(Object.keys(acted.body).sort().join(',') === 'action,id,locale', JSON.stringify(acted.body))
   assert(acted.body.action === 'accept', JSON.stringify(acted.body))
   assert(!('force' in acted.body), JSON.stringify(acted.body))
+
+  // It cannot be confirmed a second time, and the page says what happened.
+  const after = page.render()
+  assert(after.button('confirm and merge') === undefined, 'the merge can be confirmed twice')
+  assert(after.text.includes('p-20261210-900 was merged (low risk)'), `the outcome is not on the page: ${after.text}`)
+})
+
+await checkAsync('a refusal is not sent without the human’s own reason', async () => {
+  const page = mountPage({
+    report: oneWaiting(pendingRow({ scope: 'skill' })),
+    routes: { action: (body) => ({ ok: true, value: { id: body.id, rejected: true, reason: body.reason } }) },
+  })
+  const refuse = page.render().button('refuse')
+  assert(refuse !== undefined, 'the row has no refuse control')
+  await refuse.props.onClick()
+  await settle()
+
+  const opened = page.render()
+  const field = opened.nodes.find((node) => node.type === 'textarea')
+  assert(field !== undefined, 'the refusal form has no reason field')
+  assert(field.props.maxLength === 500, 'the form does not say where the Host truncates a reason')
+  const empty = opened.button('confirm the refusal')
+  assert(empty !== undefined, 'the refusal form has no confirm button')
+  assert(empty.props.disabled === true, 'a refusal can be confirmed with no reason')
+  await empty.props.onClick()
+  await settle()
+  assert(!page.requests.some((entry) => entry.name === 'action'), 'a refusal without a reason was sent')
+
+  field.props.onChange({ target: { value: '   ' } })
+  assert(page.render().button('confirm the refusal').props.disabled === true, 'whitespace was accepted as a reason')
+  field.props.onChange({ target: { value: 'this is not the change I wanted' } })
+  const ready = page.render().button('confirm the refusal')
+  assert(ready.props.disabled === false, 'a written reason did not enable the refusal')
+  await ready.props.onClick()
+  await settle()
+
+  const acted = page.requests.find((entry) => entry.name === 'action')
+  assert(acted !== undefined, 'the page never sent the refusal')
+  assert(Object.keys(acted.body).sort().join(',') === 'action,id,locale,reason', JSON.stringify(acted.body))
+  assert(acted.body.action === 'reject', JSON.stringify(acted.body))
+  assert(acted.body.reason === 'this is not the change I wanted', JSON.stringify(acted.body))
+  const after = page.render()
+  assert(after.text.includes('p-20261210-900 was refused'), 'the page does not say the proposal was refused')
+  assert(after.text.includes('your reason: this is not the change I wanted'), 'the stored reason is not shown back')
+})
+
+await checkAsync('what a merge warned about outlives the row it merged', async () => {
+  // The proposal leaves the table on the next report, about a second and a half
+  // after the merge. A warning the kernel gave about that merge ("this merge
+  // cannot be rolled back") has to still be readable after it does.
+  const page = mountPage({
+    report: oneWaiting(pendingRow({ scope: 'skill', risk: 'high' })),
+    routes: {
+      proposal: () => ({
+        ok: true,
+        value: { bucket: 'pending', proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'skill', action: 'amend', target: 'w', risk: 'high', evidence: [], patch: { after: 'body\n' } } },
+      }),
+      action: () => ({
+        ok: true,
+        value: { id: 'p-20261210-900', applied: true, risk: 'high', rollbackWarning: 'this merge cannot be rolled back: version abc of w is unrestorable' },
+      }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  await page.render().button('confirm and merge').props.onClick()
+  await settle()
+  assert(page.render().text.includes('this merge cannot be rolled back'), 'the kernel’s warning is not on the page')
+
+  page.store.set({ report: { days: 90, gate: { pending: { total: 0, rows: [] } } } })
+  const after = page.render()
+  assert(after.withClass('nb-table').length === 0, 'an empty table is still drawn')
+  assert(after.text.includes('this merge cannot be rolled back'), 'the warning vanished with the row')
+  assert(after.button('dismiss') !== undefined, 'the outcome cannot be dismissed')
+  after.button('dismiss').props.onClick()
+  assert(page.render().withClass('nb-outcome').length === 0, 'the outcome is still on the page after being dismissed')
+})
+
+await checkAsync('a merge that lands after its panel was closed is still reported', async () => {
+  // The kernel takes a moment to apply a proposal, and a reader can close the
+  // panel while it does. The merge happened; what the kernel said about it
+  // cannot be dropped because nobody was looking.
+  let release = null
+  const page = mountPage({
+    report: oneWaiting(),
+    routes: {
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-900', claim: 'a claim', evidence: [] } } }),
+      action: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, value: { id: 'p-20261210-900', applied: true, risk: 'low', shadowWarning: 'w is stored in user scope, but project also has it and loads first' } })
+        }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  const pendingMerge = page.render().button('confirm and merge').props.onClick()
+  await settle()
+  // Closed while the kernel is working.
+  page.render().withClass('nb-drawer')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  assert(page.store.get().action === null, 'Escape did not close the panel')
+  release()
+  await pendingMerge
+  await settle()
+  const text = page.render().text
+  assert(text.includes('p-20261210-900 was merged (low risk)'), `the merge is not reported: ${text}`)
+  assert(text.includes('project also has it and loads first'), 'the kernel’s warning was dropped with the panel')
+})
+
+await checkAsync('the summary a human approves carries the verdict, the measurement and what would be written', async () => {
+  let reads = 0
+  const page = mountPage({
+    report: oneWaiting(
+      pendingRow({
+        id: 'p-20261210-901',
+        scope: 'skill',
+        action: 'amend',
+        target: 'precommit',
+        risk: 'high',
+        ageDays: 2,
+        veto: {
+          type: 'risk',
+          code: 'evidence-not-observed',
+          category: 'evidence',
+          tone: 'defect',
+          detail: 'evidence-not-observed(s)',
+          advice: 'the cited session is not in the retained queue',
+        },
+      }),
+    ),
+    routes: {
+      proposal: () => {
+        reads += 1
+        if (reads === 1) return { ok: false, error: 'the proposal could not be read' }
+        return {
+          ok: true,
+          value: {
+            bucket: 'pending',
+            proposal: {
+              id: 'p-20261210-901',
+              claim: 'a claim',
+              scope: 'skill',
+              action: 'amend',
+              target: 'precommit',
+              risk: 'high',
+              evidence: [],
+              patch: { after: '---\nname: precommit\n---\nbody\n' },
+            },
+            measured: { task: 'rt-example-exit', score: 'exit', runs: 3, baseline: 'false', candidate: 'true' },
+          },
+        }
+      },
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  // A read that failed is not a panel that is still reading.
+  let opened = page.render()
+  assert(opened.text.includes('the proposal could not be read'), `a failed read shows: ${opened.text}`)
+  assert(opened.text.includes('reading the proposal') === false, 'a failed read still says it is reading')
+  assert(opened.button('confirm and merge') === undefined, 'a summary that was never read offers to merge')
+  assert(opened.button('try again') !== undefined, 'a failed read cannot be tried again')
+  await opened.button('try again').props.onClick()
+  await settle()
+  assert(reads === 2, `the retry did not read again (${reads} reads)`)
+
+  opened = page.render()
+  // The verdict the row already carries, repeated where the decision is made.
+  assert(opened.text.includes('blocked by the risk table'), 'the verdict the row carries is not in the summary')
+  assert(opened.text.includes('the cited session is not in the retained queue'), 'the advice is not in the summary')
+  assert(opened.text.includes('the gate would refuse this now'), 'the summary does not say the gate would refuse it')
+  // The kernel is the judge: the page says what would happen and still asks.
+  assert(opened.button('confirm and merge') !== undefined, 'the page refused on its own')
+  // What the gate will read for a skill: the run that measured this body.
+  assert(opened.text.includes('rt-example-exit · scored by exit · 3 runs'), `the replay run is not shown: ${opened.text}`)
+  assert(opened.text.includes('baseline false') && opened.text.includes('candidate true'), 'the measured commands are not shown')
+  assert(opened.text.includes('name: precommit'), 'the body that would be written is not shown')
+})
+
+await checkAsync('Escape closes an open panel and hands focus back to the control that opened it', async () => {
+  const page = mountPage({ report: oneWaiting() })
+  const opener = { isConnected: true, focused: 0, focus() { this.focused += 1 } }
+
+  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await settle()
+  const drawer = page.render().withClass('nb-drawer')[0]
+  assert(drawer !== undefined, 'the review control opened no panel')
+  assert(drawer.props.tabIndex === -1, 'the panel cannot take keyboard focus')
+  assert(page.render().button('review').props['aria-expanded'] === 'true', 'the control does not say it opened something')
+  assert(page.render().button('refuse').props['aria-expanded'] === 'false', 'a control that opened nothing says it did')
+
+  const event = { key: 'Escape', stopped: false, stopPropagation() { this.stopped = true } }
+  drawer.props.onKeyDown(event)
+  assert(page.store.get().action === null, 'Escape did not close the panel')
+  assert(event.stopped, 'Escape was left to bubble')
+  assert(opener.focused === 1, 'focus did not go back to the control that opened the panel')
+  assert(page.render().withClass('nb-drawer').length === 0, 'the panel is still drawn')
+
+  // A key that is not Escape closes nothing.
+  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await settle()
+  page.render().withClass('nb-drawer')[0].props.onKeyDown({ key: 'Enter', stopPropagation() {} })
+  assert(page.store.get().action !== null, 'a key that is not Escape closed the panel')
+
+  // The same control again closes it; a different one on the same row switches
+  // it rather than throwing away the document being read.
+  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await settle()
+  assert(page.store.get().action === null, 'the same control did not close the panel')
+  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await settle()
+  await page.render().button('refuse').props.onClick({ currentTarget: opener })
+  await settle()
+  assert(page.store.get().action?.kind === 'reject', 'refuse closed the review panel instead of switching it')
+})
+
+await checkAsync('a reason being written survives looking at where the proposal came from', async () => {
+  const page = mountPage({ report: oneWaiting() })
+  await page.render().button('refuse').props.onClick()
+  await settle()
+  const reason = 'the evidence does not say what the claim says'
+  page.render().nodes.find((node) => node.type === 'textarea').props.onChange({ target: { value: reason } })
+
+  // The natural check before refusing: where did this come from?
+  await page.render().button('see where it came from').props.onClick()
+  await settle()
+  assert(page.store.get().action === null, 'the chain did not replace the refusal form')
+  await page.render().button('refuse').props.onClick()
+  await settle()
+  const reopened = page.render().nodes.find((node) => node.type === 'textarea')
+  assert(reopened !== undefined, 'the refusal form did not come back')
+  assert(reopened.props.value === reason, `the reason was thrown away: ${JSON.stringify(reopened.props.value)}`)
+  // …and it is the sentence that gets sent.
+  await page.render().button('confirm the refusal').props.onClick()
+  await settle()
+  const acted = page.requests.find((entry) => entry.name === 'action')
+  assert(acted.body.reason === reason, JSON.stringify(acted.body))
+})
+
+await checkAsync('a summary being read is not taken away when its row leaves the table', async () => {
+  // Another window, or a terminal, decides the proposal while somebody is
+  // reading it. The document stays, says what became of the proposal, and the
+  // button that would act on a decided proposal is gone.
+  const timers = []
+  let revision = 1
+  let report = oneWaiting()
+  const page = mountPage({
+    timers,
+    routes: {
+      revision: () => ({ ok: true, value: { revision, watching: true, scope: 'user' } }),
+      report: () => ({ ok: true, revision, value: { ...report, locale: 'en' } }),
+      proposal: () => ({
+        ok: true,
+        value: {
+          bucket: revision === 1 ? 'pending' : 'merged',
+          proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] },
+        },
+      }),
+    },
+  })
+  page.element.type(page.element.props)
+  const cleanup = page.effects[0]()
+  const tick = async () => {
+    const next = timers.shift()
+    assert(typeof next === 'function', 'the loop stopped scheduling itself')
+    next()
+    await settle()
+  }
+  const reads = () => page.requests.filter((entry) => entry.name === 'proposal').length
+
+  await settle()
+  await page.render().button('review').props.onClick()
+  await settle()
+  assert(page.render().button('confirm and merge') !== undefined, 'the summary did not open')
+  assert(reads() === 1, `the summary was read ${reads()} times`)
+
+  // The store moves, and the proposal is no longer waiting.
+  revision = 2
+  report = { days: 90, gate: { pending: { total: 0, rows: [] } } }
+  await tick()
+  const after = page.render()
+  assert(after.withClass('nb-table').length === 0, 'the table is still drawn')
+  assert(after.withClass('nb-drawer').length === 1, 'the panel vanished with its row')
+  assert(after.text.includes('a claim'), 'the document is no longer on the page')
+  assert(
+    after.text.includes('this proposal is no longer waiting for a decision — it is merged'),
+    `the panel does not say what became of the proposal: ${after.text}`,
+  )
+  assert(after.button('confirm and merge') === undefined, 'a decided proposal can still be merged')
+  assert(reads() === 2, `the proposal was not read again (${reads()} reads)`)
+
+  // It is asked once, not on every report that arrives afterwards.
+  revision = 3
+  await tick()
+  assert(reads() === 2, `the proposal was read again for the same answer (${reads()} reads)`)
+  cleanup()
+})
+
+await checkAsync('a refusal form for a row that left cannot be confirmed', async () => {
+  const timers = []
+  let revision = 1
+  let report = oneWaiting()
+  const page = mountPage({
+    timers,
+    routes: {
+      revision: () => ({ ok: true, value: { revision, watching: true, scope: 'user' } }),
+      report: () => ({ ok: true, revision, value: { ...report, locale: 'en' } }),
+    },
+  })
+  page.element.type(page.element.props)
+  const cleanup = page.effects[0]()
+  await settle()
+  await page.render().button('refuse').props.onClick()
+  await settle()
+  page.render().nodes.find((node) => node.type === 'textarea').props.onChange({ target: { value: 'not now' } })
+  assert(page.render().button('confirm the refusal').props.disabled === false, 'a written reason did not enable the refusal')
+
+  revision = 2
+  report = { days: 90, gate: { pending: { total: 0, rows: [] } } }
+  const next = timers.shift()
+  next()
+  await settle()
+  const after = page.render()
+  assert(after.withClass('nb-drawer').length === 1, 'the form vanished with its row')
+  assert(after.text.includes('this proposal is no longer waiting for a decision'), `the form does not say the proposal is gone: ${after.text}`)
+  assert(after.button('confirm the refusal').props.disabled === true, 'a proposal that is gone can still be refused')
+  cleanup()
+})
+
+await checkAsync('after a merge the reader is left on the next row, unless the kernel warned', async () => {
+  const focused = []
+  const document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById: (id) => (id === 'nb-review-p-20261210-902' ? { focus: () => focused.push(id) } : null),
+  }
+  const two = {
+    days: 90,
+    gate: {
+      pending: {
+        total: 2,
+        rows: [pendingRow({ id: 'p-20261210-901' }), pendingRow({ id: 'p-20261210-902', claim: 'another claim' })],
+      },
+    },
+  }
+  const summary = { ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-901', claim: 'a claim', evidence: [] } } }
+  const merge = async (value) => {
+    const page = mountPage({ report: two, document, routes: { proposal: () => summary, action: () => ({ ok: true, value }) } })
+    await page.render().button('review').props.onClick()
+    await settle()
+    await page.render().button('confirm and merge').props.onClick()
+    await settle()
+    return page
+  }
+
+  // A plain result: nothing takes focus, and the reader is on the next row.
+  focused.length = 0
+  const plain = await merge({ id: 'p-20261210-901', applied: true, risk: 'low' })
+  assert(focused.join(',') === 'nb-review-p-20261210-902', `focus went to ${focused.join(',') || 'nowhere'}`)
+  assert(plain.store.get().outcomes[0].focus === false, 'a plain result asks for attention')
+  assert(plain.render().text.includes('p-20261210-901 was merged (low risk)'), 'the outcome is not on the page')
+
+  // A result the kernel warned about has to be read, so it takes focus.
+  focused.length = 0
+  const warned = await merge({ id: 'p-20261210-901', applied: true, risk: 'high', rollbackWarning: 'this merge cannot be rolled back' })
+  assert(focused.length === 0, 'a warning left the reader on the next row')
+  assert(warned.store.get().outcomes[0].focus === true, 'a warning does not ask for attention')
+  assert(warned.render().text.includes('this merge cannot be rolled back'), 'the warning is not on the page')
+})
+
+check('the answer leads to the work', () => {
+  const scrolled = []
+  const focused = []
+  const document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById: (id) =>
+      id === 'nb-pending' ? { scrollIntoView: (options) => scrolled.push(options), focus: () => focused.push(id) } : null,
+  }
+  const page = mountPage({ report: oneWaiting(), document })
+  const jump = page.render().button('go to them')
+  assert(jump !== undefined, 'the summary has no way down to the table')
+  jump.props.onClick()
+  assert(scrolled.length === 1 && scrolled[0].block === 'start', `the table was not scrolled to: ${JSON.stringify(scrolled)}`)
+  assert(focused.join(',') === 'nb-pending', 'focus did not move to the table')
+  assert(page.render().withClass('nb-section').some((node) => node.props.id === 'nb-pending'), 'the section has no id to go to')
+
+  // With nothing waiting there is nothing to go to.
+  const idle = mountPage({ report: { days: 90, gate: { pending: { total: 0, rows: [] } } } })
+  assert(idle.render().button('go to them') === undefined, 'a page with nothing waiting offers a jump')
+})
+
+check('the answer says what the loop needs next, and only while it is needed', () => {
+  // The loop's human steps, in the loop's order: reflect, decide, export,
+  // close the batch. Which of them is still open is the kernel's state, not a
+  // guess: `attempts: 0` is a batch nobody has reflected on.
+  const veto = { type: 'risk', code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' }
+  const loop = {
+    days: 90,
+    capture: { records: 100, learnable: 20, learnableRate: 0.2 },
+    reflection: { batches: { closed: 2, productive: 1, empty: 1 }, proposalsFiled: 3 },
+    gate: {
+      filed: 3,
+      merged: { total: 1, acceptRate: 1 },
+      rejected: { total: 0, byCode: [] },
+      rolledBack: { total: 0 },
+      pending: {
+        total: 2,
+        wouldPass: 1,
+        refused: 1,
+        oldestDays: 1,
+        rows: [pendingRow({ id: 'p-20261210-901', claim: 'first' }), pendingRow({ id: 'p-20261210-902', claim: 'second', veto })],
+      },
+    },
+    consumption: { skills: { total: 1, read: 1, neverRead: [], readRate: 1, names: ['demo-skill'] }, memory: { active: 1 } },
+    history: { days: 0, records: 0 },
+    coverage: { queue: { complete: true }, usage: { complete: true }, batches: { complete: true } },
+    warnings: [],
+  }
+  const nothingWaiting = { ...loop, gate: { ...loop.gate, pending: { total: 0, wouldPass: 0, refused: 0, oldestDays: 0, rows: [] } } }
+  const batch = (overrides) => ({ id: 'b-20261210-open', created: '2026-12-10T06:00:00.000Z', records: 12, attempts: 0, lastAttempt: null, ageHours: 3, produced: 0, ...overrides })
+  const textOf = (report, outcomes = []) => {
+    const page = mountPage({ report })
+    page.store.set({ outcomes })
+    return page.render().text
+  }
+
+  const fresh = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({}) } })
+  assert(fresh.includes('run nebis reflect --scope user in a new session — 12 records are waiting in the open batch'), `a batch nobody reflected on: ${fresh}`)
+  assert(!fresh.includes('reflect --done'), 'a batch nobody reflected on is told to close it')
+
+  const deciding = textOf({
+    ...loop,
+    reflection: { ...loop.reflection, batch: batch({ attempts: 2, lastAttempt: '2026-12-10T07:00:00.000Z', produced: 2 }) },
+  })
+  assert(deciding.includes('decide the 2 proposals below'), `proposals waiting: ${deciding}`)
+  assert(!deciding.includes('run nebis reflect in a new session'), 'a batch that was reflected on is told to reflect again')
+  // Closing is the last step of the loop and does not lose a proposal that is
+  // already a file, so it is listed even while decisions are still open.
+  assert(deciding.includes('run nebis reflect --done --scope user to close the batch — it produced 2 proposals'), `a batch with proposals waiting does not say it can be closed: ${deciding}`)
+
+
+  const done = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 2, produced: 3 }) } })
+  assert(done.includes('run nebis reflect --done --scope user to close the batch — it produced 3 proposals'), `a batch whose proposals are decided: ${done}`)
+  assert(!done.includes('decide the'), 'nothing is waiting, and the card says to decide')
+
+  const empty = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 1, produced: 0 }) } })
+  assert(empty.includes('this batch has produced no proposal yet'), `a batch that produced nothing: ${empty}`)
+
+  const unknown = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 1, produced: null }) } })
+  assert(unknown.includes('run nebis reflect --done --scope user to close the batch') && !unknown.includes('it produced'), `a batch whose count is unknown: ${unknown}`)
+
+  // Proposals that could not be placed in the batch are said, not left for the
+  // reader to infer from a count that looks exact.
+  const unplaced = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 2, produced: 3, producedUnknown: 2 }) } })
+  assert(unplaced.includes('2 proposals have no readable time, so whether they belong to this batch is unknown'), `unplaced proposals: ${unplaced}`)
+  assert(!done.includes('no readable time'), 'a batch with nothing unplaced is told about unplaced proposals')
+
+  const idle = textOf(nothingWaiting)
+  for (const phrase of ['nebis reflect', 'decide the', 'export --write']) {
+    assert(!idle.includes(phrase), `a loop with nothing to do still says "${phrase}": ${idle}`)
+  }
+
+  // Export is the step after a merge, and only a merge this page made is one it
+  // knows about.
+  const merged = textOf(nothingWaiting, [{ kind: 'approve', id: 'p-20261209-960', value: { applied: true, risk: 'low' }, reason: '', focus: false }])
+  assert(merged.includes('run nebis export --write --scope user so what was just merged is read by the next session'), `after a merge: ${merged}`)
+  const refused = textOf(nothingWaiting, [{ kind: 'reject', id: 'p-20261209-960', value: {}, reason: 'no', focus: false }])
+  assert(!refused.includes('export --write'), 'a refusal is followed by an export')
+  // A merge the kernel refused is not a merge: nothing was written, so there
+  // is nothing to export.
+  const failed = textOf(nothingWaiting, [{ kind: 'approve', id: 'p-20261209-960', value: {}, reason: '', failed: true, error: 'base hash mismatch', focus: true }])
+  assert(!failed.includes('export --write'), 'a merge the kernel refused is followed by an export')
+
+  // Every command names the store it acts on, and a project store says where
+  // to run it: the reader is not necessarily in that directory.
+  const project = textOf({
+    ...nothingWaiting,
+    store: { scope: 'project' },
+    project: { label: 'acme' },
+    reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 2, produced: 3 }) },
+  })
+  assert(project.includes('nebis reflect --done --scope project') && !project.includes('--scope user'), `a project store is given a user command: ${project}`)
+  assert(project.includes('run it inside acme — a project command run elsewhere acts on another store'), `a project command does not say where to run it: ${project}`)
+  assert(!fresh.includes('run it inside'), 'a user store is told to run a command somewhere else')
+})
+
+await checkAsync('a merge says what has to happen before it is read', async () => {
+  const page = mountPage({
+    report: oneWaiting(),
+    routes: {
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }),
+      action: () => ({ ok: true, value: { id: 'p-20261210-900', applied: true, risk: 'low' } }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  await page.render().button('confirm and merge').props.onClick()
+  await settle()
+  // The store is lazy until it is exported, and the page does not export.
+  assert(page.render().text.includes('run nebis export --write --scope user so it is read by the next session'), 'the outcome does not name the next step')
+})
+
+await checkAsync('the review summary shows what a memory entry would carry, and what the agent claimed', async () => {
+  const page = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-903', confidence: 'medium' })),
+    routes: {
+      proposal: () => ({
+        ok: true,
+        value: {
+          bucket: 'pending',
+          proposal: {
+            id: 'p-20261210-903',
+            claim: 'a claim',
+            scope: 'memory',
+            action: 'add',
+            target: 'w',
+            risk: 'low',
+            confidence: 'high',
+            kind: 'preference',
+            tags: ['jdk', 'build'],
+            validFrom: '2026-12-01',
+            validUntil: '2026-12-31',
+            evidence: [],
+          },
+        },
+      }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  const { text } = page.render()
+  // A memory entry is more than its claim: the kind, the tags and the dates it
+  // applies between are written with it.
+  assert(text.includes('preference'), `the kind is missing: ${text}`)
+  assert(text.includes('jdk, build'), `the tags are missing: ${text}`)
+  assert(text.includes('applies from 2026-12-01 · applies through 2026-12-31'), `the dates are missing: ${text}`)
+  // The word the agent wrote beside the word the kernel computed.
+  assert(text.includes('declared high · the kernel computes medium'), `the two confidences are missing: ${text}`)
+})
+
+await checkAsync('a blocked summary offers the refusal, and the kernel still decides', async () => {
+  const veto = {
+    type: 'risk',
+    code: 'evidence-not-observed',
+    category: 'evidence',
+    tone: 'defect',
+    detail: 'evidence-not-observed(s)',
+    advice: 'the cited session is not in the retained queue',
+  }
+  const page = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-904', risk: 'high', veto })),
+    routes: {
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-904', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } } }),
+      action: (body) => ({ ok: true, value: { id: body.id, rejected: true, reason: body.reason } }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  let opened = page.render()
+  // The page never refuses on its own: the merge is still there to be tried.
+  assert(opened.button('confirm and merge') !== undefined, 'the page refused on its own')
+  assert(opened.text.includes('if it should not stay, refuse it here'), 'the hint does not say what can be done')
+  const refuse = opened.button('refuse this one')
+  assert(refuse !== undefined, 'a blocked summary offers no refusal')
+  await refuse.props.onClick()
+  await settle()
+  opened = page.render()
+  const field = opened.nodes.find((node) => node.type === 'textarea')
+  assert(field !== undefined, 'the refusal form did not open')
+  assert(opened.button('confirm and merge') === undefined, 'the merge is still offered beside the refusal')
+  assert(opened.button('refuse').props['aria-expanded'] === 'true', "the row's refuse control does not say it opened something")
+  field.props.onChange({ target: { value: 'the evidence is not there' } })
+  await page.render().button('confirm the refusal').props.onClick()
+  await settle()
+  const acted = page.requests.find((entry) => entry.name === 'action')
+  assert(acted.body.action === 'reject' && acted.body.reason === 'the evidence is not there', JSON.stringify(acted.body))
+})
+
+check('the table can be narrowed by the verdict, and the counts are the kernel\'s', () => {
+  const veto = { type: 'risk', code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' }
+  const rows = [
+    pendingRow({ id: 'p-20261210-901', claim: 'first', veto: null }),
+    pendingRow({ id: 'p-20261210-902', claim: 'second', veto }),
+    pendingRow({ id: 'p-20261210-903', claim: 'third', veto: null }),
+  ]
+  const page = mountPage({ report: { days: 90, gate: { pending: { total: 3, wouldPass: 2, refused: 1, rows } } } })
+  // The filter's own chips: they are pressed-state buttons, and the team control
+  // (also a chip) is not one.
+  const chips = () => page.render().buttons.filter((button) => button.props['aria-pressed'] !== undefined)
+  assert(chips().map((chip) => chip.label).join('|') === 'all 3|would pass 2|would be refused 1', chips().map((chip) => chip.label).join('|'))
+  assert(chips()[0].props['aria-pressed'] === 'true', 'the filter does not say which one is on')
+  let view = page.render()
+  assert(view.text.includes('first') && view.text.includes('second') && view.text.includes('third'), 'the unfiltered table lost a row')
+
+  view.button('would pass 2').props.onClick()
+  view = page.render()
+  assert(view.text.includes('first') && view.text.includes('third') && !view.text.includes('second'), 'the passing proposals are not the ones shown')
+  assert(view.button('would pass 2').props['aria-pressed'] === 'true', 'the filter that is on is not marked')
+  assert(view.button('all 3').props['aria-pressed'] === 'false', 'two filters claim to be on')
+
+  view.button('would be refused 1').props.onClick()
+  view = page.render()
+  assert(view.text.includes('second') && !view.text.includes('first'), 'the refused proposals are not the ones shown')
+
+  // A filter with nothing under it is a sentence, not an empty table — and
+  // the filter stays on screen, or there would be no way to turn it off.
+  view.button('would pass 2').props.onClick()
+  page.store.set({ report: { days: 90, gate: { pending: { total: 1, wouldPass: 0, refused: 1, rows: [rows[1]] } } } })
+  view = page.render()
+  assert(view.text.includes('no proposal matches this filter'), `an empty filter shows: ${view.text}`)
+  assert(view.withClass('nb-table').length === 0, 'an empty table is drawn under the filter')
+  assert(view.button('all 1') !== undefined, 'a filter that is on disappeared with its rows')
+  view.button('all 1').props.onClick()
+  assert(page.render().text.includes('second'), 'turning the filter off did not bring the row back')
+
+  // A short list with one verdict needs no filter.
+  const plain = mountPage({ report: { days: 90, gate: { pending: { total: 1, wouldPass: 0, refused: 1, rows: [rows[1]] } } } }).render()
+  assert(!plain.buttons.some((button) => button.props['aria-pressed'] !== undefined), 'a filter nobody needs is shown')
+})
+
+await checkAsync('a chain can be asked for by name, and the kernel decides what it is', async () => {
+  const skill = {
+    format: 'nebis.trace',
+    kind: 'skill',
+    ref: 'demo-skill',
+    found: true,
+    storeScope: 'user',
+    skill: {
+      name: 'demo-skill',
+      live: { scope: 'user', hash: 'abc123', bytes: 120, description: 'a rule somebody reads' },
+      shadowed: [{ scope: 'project', hash: 'def456' }],
+      versions: [{ hash: 'abc123', at: '2026-12-09T05:00:00.000Z', reason: 'proposal:p-20261209-960' }],
+      proposals: [{ id: 'p-20261209-960', bucket: 'merged', action: 'add', at: '2026-12-09T05:00:00.000Z', forced: false, refusal: null }],
+      reads: { count: 3, last: '2026-12-10T01:00:00.000Z', inWindow: 3 },
+    },
+    gaps: ['this store keeps 50 versions of a skill'],
+    warnings: [],
+  }
+  const session = {
+    format: 'nebis.trace',
+    kind: 'session',
+    ref: 's-1',
+    found: true,
+    storeScope: 'user',
+    observedIn: ['user'],
+    session: {
+      id: 's-1',
+      learnable: true,
+      records: [
+        {
+          store: 'user',
+          ts: '2026-12-09T05:51:27.134Z',
+          tool: 'deepseek-harness',
+          outcome: 'failed',
+          source: 'native-hook',
+          signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1, refs: ['exit code 1'] }],
+        },
+      ],
+      batches: [{ id: 'b-1', created: '2026-12-09T06:00:00.000Z', closedAt: null, closeReason: null, produced: null }],
+      proposals: [{ id: 'p-20261209-960', storeScope: 'user', bucket: 'merged', scope: 'memory', action: 'add', target: 'w', risk: 'low', signals: ['S1'] }],
+    },
+    gaps: [],
+    warnings: [],
+  }
+  const proposal = {
+    format: 'nebis.trace',
+    kind: 'proposal',
+    ref: 'p-20261209-960',
+    found: true,
+    storeScope: 'user',
+    bucket: 'rejected',
+    proposal: {
+      id: 'p-20261209-960',
+      ts: '2026-12-09T05:51:27.134Z',
+      scope: 'memory',
+      action: 'add',
+      target: 'w',
+      claim: 'a claim',
+      risk: 'high',
+      status: 'rejected',
+      escalate: [],
+      forced: false,
+      overrode: [],
+      rejectedAt: '2026-12-09T06:00:00.000Z',
+      reason: 'the evidence is gone',
+    },
+    refusal: { code: 'evidence-not-observed', category: 'evidence', tone: 'defect', advice: 'the cited session is not in the retained queue' },
+    evidence: [{ session: 's-1', step: 0, signal: 'S1', observed: false }],
+    merge: null,
+    reads: { count: 0, last: null },
+    history: [],
+    gaps: [],
+    warnings: [],
+  }
+  const traces = { 'demo-skill': skill, 's-1': session, 'p-20261209-960': proposal }
+  const focused = []
+  const inputNode = { focus: () => focused.push('input') }
+  const page = mountPage({
+    report: {
+      days: 90,
+      gate: { pending: { total: 0, rows: [] } },
+      consumption: { skills: { total: 1, read: 1, neverRead: [], readRate: 1, names: ['demo-skill'] }, memory: { active: 1 } },
+    },
+    document: {
+      visibilityState: 'visible',
+      addEventListener() {},
+      removeEventListener() {},
+      getElementById: (id) => (id === 'nb-chain-ref' ? inputNode : null),
+    },
+    routes: { trace: (body) => (traces[body.ref] ? { ok: true, value: traces[body.ref] } : { ok: false, error: 'no session named nope' }) },
+  })
+  const form = () => page.render().nodes.find((node) => node.type === 'form')
+  const asked = () => page.requests.filter((entry) => entry.name === 'trace').map((entry) => entry.body.ref)
+  const refButton = (view, ref) => view.nodes.find((node) => String(node.props?.className ?? '').includes('nb-btn--ref') && node.children.join('') === ref)
+
+  // Nothing is open, and asking for nothing asks the kernel nothing.
+  assert(page.render().withClass('nb-chain').length === 0, 'a chain panel is drawn before anything was asked')
+  form().props.onSubmit({ preventDefault() {} })
+  await settle()
+  assert(asked().length === 0, 'an empty lookup reached the kernel')
+
+  // A skill name in the consumption card opens that skill's chain.
+  const chip = page.render().nodes.find((node) => node.type === 'button' && node.children.join('') === 'demo-skill')
+  assert(chip !== undefined && String(chip.props.className).includes('nb-btn--chip'), 'the skill is not named in the consumption card')
+  await chip.props.onClick({ currentTarget: null })
+  await settle()
+  assert(asked().join(',') === 'demo-skill', asked().join(','))
+  let view = page.render()
+  assert(view.text.includes('skill') && view.text.includes('demo-skill'), `the skill chain is not shown: ${view.text}`)
+  assert(view.text.includes('user:abc123 · 120 bytes'), 'the live body is missing')
+  assert(view.text.includes('a rule somebody reads'), 'the description is missing')
+  assert(view.text.includes('3 · last 2026-12-10 · 3 in the usage window'), 'the reads are missing')
+  assert(view.text.includes('project:def456'), 'the shadowed copy is missing')
+  assert(view.text.includes('abc123 · 2026-12-09 · proposal:p-20261209-960'), 'the versions are missing')
+  assert(view.text.includes('this store keeps 50 versions of a skill'), 'the gap is missing')
+  // The sentence is the kernel's, and it is English: the page says so once rather
+  // than leaving a Chinese reader to guess which half is missing.
+  assert(view.text.includes('written by the kernel in its own words, in English'), `the kernel's text is not labelled: ${view.text}`)
+  assert(view.text.indexOf('written by the kernel') < view.text.indexOf('this store keeps 50 versions'), 'the label comes after the sentence it explains')
+  assert(view.button('back') === undefined, 'a chain opened from the page has a way back to nothing')
+
+  // A proposal that touched the skill, followed from the skill's own chain.
+  assert(refButton(view, 'p-20261209-960') !== undefined, 'the proposal that wrote the skill is not a control')
+  await refButton(view, 'p-20261209-960').props.onClick({ currentTarget: null })
+  await settle()
+  view = page.render()
+  assert(view.text.includes('the evidence is gone'), `the reason a person gave is missing: ${view.text}`)
+  assert(view.text.includes('evidence-not-observed · the cited session is not in the retained queue'), 'the refusal is missing')
+  assert(view.text.includes('s-1') && view.text.includes('not in the retained queue'), 'the evidence is missing')
+  assert(view.button('back') !== undefined, 'no way back to the skill')
+
+  // A third chain, from the proposal's own evidence. The way back is a stack:
+  // it returns to the chain that was open last, not to the first one opened.
+  await refButton(view, 's-1').props.onClick({ currentTarget: null })
+  await settle()
+  view = page.render()
+  assert(view.text.includes('carried a learnable signal'), `the session chain did not open from the evidence: ${view.text}`)
+  view.button('back').props.onClick()
+  await settle()
+  view = page.render()
+  assert(view.text.includes('the evidence is gone') && view.text.includes('evidence-not-observed'), `back from the session did not return to the proposal: ${view.text}`)
+  // And back again, to the skill — which is read again rather than restored
+  // from a snapshot, because what it says may have changed meanwhile.
+  view.button('back').props.onClick()
+  await settle()
+  view = page.render()
+  assert(view.text.includes('a rule somebody reads') && view.button('back') === undefined, 'back did not return to the skill')
+  assert(asked().slice(-2).join(',') === 'p-20261209-960,demo-skill', `back did not re-read the chain it returned to: ${asked().join(',')}`)
+
+  // A session, asked for by name: what it produced, and what cites it.
+  page.render().nodes.find((node) => node.type === 'input').props.onChange({ target: { value: '  s-1  ' } })
+  form().props.onSubmit({ preventDefault() {} })
+  await settle()
+  assert(asked().at(-1) === 's-1', `the ref was not trimmed: ${asked().at(-1)}`)
+  view = page.render()
+  assert(view.text.includes('session') && view.text.includes('carried a learnable signal'), `the session chain is not shown: ${view.text}`)
+  assert(view.text.includes('2026-12-09 05:51') && view.text.includes('deepseek-harness') && view.text.includes('failed'), 'the turn is missing')
+  assert(view.text.includes('S1:tool_exit_nonzero ×1 — exit code 1'), `the signal is missing: ${view.text}`)
+  assert(view.text.includes('b-1 · open'), 'the batch is missing')
+  assert(view.button('back') === undefined, 'a chain asked for by name has a way back to nothing')
+
+  // A ref the store does not hold is the kernel's sentence, not a blank panel.
+  page.render().nodes.find((node) => node.type === 'input').props.onChange({ target: { value: 'nope' } })
+  form().props.onSubmit({ preventDefault() {} })
+  await settle()
+  view = page.render()
+  assert(view.text.includes('no session named nope'), `the kernel's sentence is missing: ${view.text}`)
+
+  // Escape closes it, and focus goes back to the control that asked.
+  view.withClass('nb-drawer')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  assert(page.store.get().chain === null, 'Escape did not close the chain')
+  assert(focused.join(',') === 'input', `focus went to ${focused.join(',') || 'nowhere'}`)
+})
+
+check('recent decisions show what the gate decided, and every row opens its chain', () => {
+  const recent = {
+    rows: [
+      { id: 'p-20261209-961', bucket: 'merged', scope: 'skill', action: 'amend', target: 'precommit', claim: 'a merged claim', risk: 'high', at: '2026-12-09T10:00:00.000Z', forced: true, autoMerged: false, code: null, reason: null, tone: null },
+      { id: 'p-20261209-960', bucket: 'rejected', scope: 'memory', action: 'add', target: 'w', claim: 'a refused claim', risk: 'low', at: '2026-12-09T09:00:00.000Z', forced: false, autoMerged: false, code: 'manual', category: 'manual', tone: 'expected', advice: null, reason: 'not the change I wanted', reasonSource: 'human' },
+      { id: 'p-20261208-101', bucket: 'rejected', scope: 'skill', action: 'amend', target: 'demo', claim: 'a claim the gate refused', risk: 'high', at: '2026-12-08T10:00:00.000Z', forced: false, autoMerged: false, code: 'below-noise-floor', category: 'quality', tone: 'expected', advice: 'the gain was smaller than the noise', reason: 'below-noise-floor(delta=0.03, 2σ=0.08)', reasonSource: 'kernel' },
+      { id: 'p-20261208-100', bucket: 'rolled_back', scope: 'memory', action: 'add', target: 'w', claim: 'a rolled back claim', risk: 'low', at: '2026-12-08T09:00:00.000Z', forced: false, autoMerged: false, code: null, reason: null, tone: null },
+      // What an older kernel sends: no sentence for the code, and no record of
+      // who refused it.
+      { id: 'p-20261208-102', bucket: 'rejected', scope: 'memory', action: 'add', target: 'w', claim: 'a claim refused without advice', risk: 'low', at: '2026-12-08T08:00:00.000Z', forced: false, autoMerged: false, code: 'evidence-not-observed', category: 'evidence', tone: 'defect', advice: null, reason: 'evidence-not-observed(s-old)', reasonSource: null },
+
+    ],
+    more: 4,
+  }
+  const page = mountPage({ open: true, report: { days: 90, gate: { pending: { total: 0, rows: [] }, recent } } })
+  const view = page.render()
+  assert(view.nodes.some((node) => node.type === 'caption' && node.children.join('') === 'recent decisions'), 'the table of decisions is missing')
+  assert(view.text.includes('a merged claim') && view.text.includes('a refused claim') && view.text.includes('a rolled back claim'), 'a decision is missing')
+  assert(view.text.includes('forced') && view.text.includes('manual') && view.text.includes('not the change I wanted'), `the how and why are missing: ${view.text}`)
+  // A refusal by the kernel is shown in the kernel's sentence, not as its raw
+  // message; a refusal by a person is shown in that person's words.
+  assert(view.text.includes('the gain was smaller than the noise'), 'the kernel\'s sentence for a refusal is missing')
+  assert(!view.text.includes('delta=0.03'), `a kernel message is shown as if a person had written it: ${view.text}`)
+  assert(view.text.includes('evidence-not-observed(s-old)'), `a refusal this page has no sentence for shows nothing: ${view.text}`)
+
+  assert(view.text.includes('2026-12-09') && view.text.includes('2026-12-08'), 'the dates are missing')
+  assert(view.text.includes('4 more in this window'), 'the cap is not admitted')
+  const refs = view.nodes.filter((node) => String(node.props?.className ?? '').includes('nb-btn--ref')).map((node) => node.children.join(''))
+  assert(refs.join(',') === 'p-20261209-961,p-20261209-960,p-20261208-101,p-20261208-100,p-20261208-102', refs.join(','))
+
+  // Nothing decided: no fold at all.
+  const empty = mountPage({ report: { days: 90, gate: { pending: { total: 0, rows: [] }, recent: { rows: [], more: 0 } } } }).render()
+  assert(!empty.text.includes('recent decisions'), 'a fold with nothing in it is drawn')
+})
+
+await checkAsync('a merge that would settle the proposal is not offered, and the summary says what accept does', async () => {
+  // `settles` is the kernel's answer to "what does accept do with a proposal it
+  // refuses" — move it to rejected/ with its own sentence, or leave it waiting.
+  // The page offers the merge only for the second kind, and follows the flag
+  // rather than a table of its own: the two disagreeing cases below are types
+  // this kernel never writes, and are here to pin that the flag wins.
+  const vetoes = {
+    target: { type: 'target', settles: true, code: 'base-hash-mismatch', category: 'stale', tone: 'defect', detail: 'base hash mismatch', advice: 'the body changed' },
+    rule: { type: 'rule', settles: true, code: 'second-control-layer', category: 'policy', tone: 'policy', detail: 'x', advice: 'a body may not instruct its own reviewer' },
+    unreadable: { type: 'unreadable', settles: false, code: 'not-evaluated', category: 'unknown', tone: 'unknown', detail: 'the kernel could not judge it', advice: null },
+    stated: { type: 'risk', settles: true, code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' },
+    waiting: { type: 'target', settles: false, code: 'base-hash-mismatch', category: 'stale', tone: 'defect', detail: 'base hash mismatch', advice: 'the body changed' },
+  }
+  for (const [name, veto] of Object.entries(vetoes)) {
+    const page = mountPage({
+      report: oneWaiting(pendingRow({ id: 'p-20261210-905', veto })),
+      routes: {
+        proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-905', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }),
+      },
+    })
+    await page.render().button('review').props.onClick()
+    await settle()
+    const opened = page.render()
+    // `accept` moves a settling proposal to rejected/ with the kernel's own
+    // sentence; a button labelled "merge" would do the opposite of its label.
+    const offered = opened.button('confirm and merge') !== undefined
+    assert(offered === (name === 'waiting'), `${name}: merge offered=${offered}`)
+    assert(opened.button('refuse this one') !== undefined, `${name}: the refusal is not offered`)
+    if (name === 'unreadable') {
+      assert(opened.text.includes('the kernel could not judge this proposal'), `${name}: ${opened.text}`)
+      assert(!opened.text.includes('nebis proposal accept'), `${name}: the command is shown for a proposal the kernel could not judge`)
+    } else if (veto.settles) {
+      assert(opened.text.includes('the kernel refuses this and moves the proposal to rejected'), `${name}: the summary does not say what accept does: ${opened.text}`)
+      assert(!opened.text.includes('nebis proposal accept'), `${name}: the command that would settle it is shown as the one that will run`)
+    } else {
+      assert(opened.text.includes('the gate would refuse this now'), `${name}: the hint does not say what can be done: ${opened.text}`)
+    }
+  }
+  // An older kernel states no flag; the types then say which is which.
+  const older = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-907', veto: { type: 'target', code: 'base-hash-mismatch', category: 'stale', tone: 'defect', detail: 'x', advice: 'y' } })),
+    routes: { proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-907', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }) },
+  })
+  await older.render().button('review').props.onClick()
+  await settle()
+  assert(older.render().button('confirm and merge') === undefined, 'a target fence from a kernel that states no flag is offered a merge')
+  // A risk or gate veto leaves the proposal waiting: the page offers the merge
+  // and lets the kernel say no.
+  const risk = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-906', veto: { type: 'risk', settles: false, code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' } })),
+    routes: {
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-906', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } } }),
+    },
+  })
+  await risk.render().button('review').props.onClick()
+  await settle()
+  assert(risk.render().button('confirm and merge') !== undefined, 'the page refused on its own for a veto a human could wave through')
+})
+
+await checkAsync('the summary can ask the kernel why, and shows what it answered', async () => {
+  const veto = { type: 'risk', settles: false, code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' }
+  const page = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-908', veto })),
+    routes: {
+      proposal: () => ({
+        ok: true,
+        value: {
+          bucket: 'pending',
+          proposal: { id: 'p-20261210-908', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] },
+        },
+      }),
+      explain: () => ({
+        ok: true,
+        value: {
+          format: 'nebis.explain',
+          formatVersion: 1,
+          kind: 'proposal',
+          ref: 'p-20261210-908',
+          code: 'replay-run-missing',
+          category: 'evidence',
+          tone: 'defect',
+          label: 'the evidence does not describe this change',
+          advice: 'cite a run that measured this body',
+          verdict: 'refused',
+          error: null,
+          veto,
+          proposal: { id: 'p-20261210-908' },
+          count: null,
+          lastAt: null,
+          example: null,
+          days: null,
+        },
+      }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  // Not asked for until the reader asks: it is a kernel spawn.
+  assert(!page.requests.some((entry) => entry.name === 'explain'), 'the page asked the kernel before the reader did')
+  const control = page.render().button('why this verdict')
+  assert(control !== undefined, 'the summary offers no explanation')
+  assert(control.props['aria-expanded'] === 'false', 'a closed explanation says it is open')
+  await control.props.onClick()
+  await settle()
+  const asked = page.requests.filter((entry) => entry.name === 'explain')
+  assert(asked.length === 1, `asked ${asked.length} times`)
+  assert(asked[0].body.id === 'p-20261210-908' && asked[0].body.locale === 'en', JSON.stringify(asked[0].body))
+  let view = page.render()
+  // The verdict sentence is the page's; the label and the advice are the kernel's.
+  assert(view.text.includes('refused — the sentence below is the kernel'), `no verdict sentence: ${view.text}`)
+  assert(view.text.includes('the evidence does not describe this change'), 'the category label is missing')
+  assert(view.text.includes('cite a run that measured this body'), 'the advice is missing')
+  assert(view.button('why this verdict').props['aria-expanded'] === 'true', 'an open explanation says it is closed')
+  // Asking again closes it, and asks nothing more.
+  await view.button('why this verdict').props.onClick()
+  await settle()
+  assert(page.store.get().why === null, 'the explanation did not close')
+  assert(page.requests.filter((entry) => entry.name === 'explain').length === 1, 'closing the explanation asked again')
+  assert(!page.render().text.includes('cite a run that measured this body'), 'a closed explanation is still on the page')
+
+  // A kernel that refuses to answer says so, in its own sentence.
+  const refused = mountPage({
+    report: oneWaiting(pendingRow({ id: 'p-20261210-909', veto })),
+    routes: {
+      proposal: () => ({
+        ok: true,
+        value: { bucket: 'pending', proposal: { id: 'p-20261210-909', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } },
+      }),
+      explain: () => ({ ok: false, error: 'no proposal named p-20261210-909' }),
+    },
+  })
+  await refused.render().button('review').props.onClick()
+  await settle()
+  await refused.render().button('why this verdict').props.onClick()
+  await settle()
+  assert(refused.render().text.includes('no proposal named p-20261210-909'), `the kernel's sentence is missing: ${refused.render().text}`)
+})
+
+await checkAsync('each panel remembers its own opener, and a chain falls back to the one under it', async () => {
+  const focused = []
+  const node = (name, connected = true) => ({ focus: () => focused.push(name), isConnected: connected })
+  const mount = () =>
+    mountPage({
+      report: oneWaiting(),
+      routes: {
+        proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [{ session: 's-1', step: 0, signal: 'S2' }] } } }),
+        trace: () => ({ ok: true, value: { format: 'nebis.trace', kind: 'session', ref: 's-1', found: true, session: { id: 's-1', learnable: false, records: [], batches: [], proposals: [] }, gaps: [], warnings: [] } }),
+      },
+    })
+  const refOf = (page) => page.render().nodes.find((n) => String(n.props?.className ?? '').includes('nb-btn--ref') && n.children.join('') === 's-1')
+  const escapeChain = (page) => page.render().withClass('nb-chain')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+
+  // The chain's own opener is still on the page: closing it returns to that,
+  // and the summary's own opener is untouched by it.
+  const page = mount()
+  await page.render().button('review').props.onClick({ currentTarget: node('review') })
+  await settle()
+  await refOf(page).props.onClick({ currentTarget: node('ref') })
+  await settle()
+  assert(page.render().withClass('nb-chain').length === 1, 'the chain did not open')
+  escapeChain(page)
+  assert(focused.join(',') === 'ref', `closing the chain moved focus to ${focused.join(',') || 'nowhere'}`)
+  page.render().button('cancel').props.onClick()
+  assert(focused.join(',') === 'ref,review', `closing the summary moved focus to ${focused.join(',')}`)
+
+  // The chain was opened from a control that is gone with the document it was
+  // in: focus falls back to the control that opened the summary rather than
+  // to the body.
+  const orphaned = mount()
+  await orphaned.render().button('review').props.onClick({ currentTarget: node('review') })
+  await settle()
+  await refOf(orphaned).props.onClick({ currentTarget: node('gone', false) })
+  await settle()
+  escapeChain(orphaned)
+  orphaned.render().button('cancel').props.onClick()
+  assert(focused.join(',') === 'ref,review,review,review', `focus after two closes: ${focused.join(',')}`)
+})
+
+await checkAsync('a filter does not take away the document being read, and is dropped when its rows are gone', async () => {
+  const timers = []
+  let revision = 1
+  let report = {
+    days: 90,
+    gate: {
+      pending: {
+        total: 2,
+        wouldPass: 1,
+        refused: 1,
+        rows: [pendingRow({ id: 'p-20261210-901', claim: 'first' }), pendingRow({ id: 'p-20261210-902', claim: 'second', veto: { type: 'risk', code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' } })],
+      },
+    },
+  }
+  const page = mountPage({
+    timers,
+    report,
+    routes: {
+      revision: () => ({ ok: true, value: { revision, watching: true, scope: 'user' } }),
+      report: () => ({ ok: true, revision, value: { ...report, locale: 'en' } }),
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-902', claim: 'second', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } } }),
+    },
+  })
+  page.element.type(page.element.props)
+  const cleanup = page.effects[0]()
+  const tick = async () => {
+    const next = timers.shift()
+    assert(typeof next === 'function', 'the loop stopped scheduling itself')
+    next()
+    await settle()
+  }
+  await settle()
+  page.render().button('would be refused 1').props.onClick()
+  await page.render().button('review').props.onClick()
+  await settle()
+  assert(page.render().button('confirm and merge') !== undefined, 'the summary did not open')
+  // The filter now says "would pass". The row is not one of them, and it
+  // stays anyway: narrowing a list must not take away a document being read.
+  page.render().button('would pass 1').props.onClick()
+  let view = page.render()
+  assert(view.text.includes('second') && view.button('confirm and merge') !== undefined, `the open panel was filtered out: ${view.text}`)
+  // The store moves and nothing matches the filter: it is turned off rather
+  // than left to greet the next proposals with "nothing matches".
+  revision = 2
+  report = { days: 90, gate: { pending: { total: 0, wouldPass: 0, refused: 0, rows: [] } } }
+  await tick()
+  view = page.render()
+  assert(view.button('would pass 1') === undefined && !view.text.includes('no proposal matches this filter'), `a filter outlived its rows: ${view.text}`)
+  assert(page.store.get().filter === 'all', `the filter is still ${page.store.get().filter} with nothing left to filter`)
+  // …and the next proposals are not greeted by a filter nobody can see.
+  revision = 3
+  report = { days: 90, gate: { pending: { total: 1, wouldPass: 0, refused: 1, rows: [pendingRow({ id: 'p-20261210-903', claim: 'third', veto: { type: 'risk', code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' } })] } } }
+  await tick()
+  assert(page.render().text.includes('third'), `the next proposals were filtered out by a filter that is not on screen: ${page.render().text}`)
+  cleanup()
+})
+
+await checkAsync('a write the kernel refused after its panel closed is still reported', async () => {
+  let answer = null
+  const page = mountPage({
+    report: oneWaiting(),
+    routes: {
+      proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }),
+      action: () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ ok: false, error: 'p-20261210-900 rejected: base hash mismatch' })
+        }),
+    },
+  })
+  await page.render().button('review').props.onClick()
+  await settle()
+  const sent = page.render().button('confirm and merge').props.onClick()
+  // The reader closes the panel while the kernel is deciding.
+  page.render().withClass('nb-drawer')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  assert(page.render().withClass('nb-drawer').length === 0, 'Escape did not close the panel')
+  answer()
+  await sent
+  await settle()
+  const view = page.render()
+  assert(view.text.includes('p-20261210-900 was not merged'), `a refused merge is not reported: ${view.text}`)
+  assert(view.text.includes('p-20261210-900 rejected: base hash mismatch'), `the kernel's sentence is missing: ${view.text}`)
+  assert(!view.text.includes('export --write'), 'a merge that did not happen is followed by an export')
+})
+
+await checkAsync("kernel values are named in the reader's language, and a long session is capped", async () => {
+  const turns = (n) => Array.from({ length: n }, (_, index) => ({ ts: `2026-12-09T05:${String(index).padStart(2, '0')}:00.000Z`, tool: 'deepseek-harness', outcome: 'ok', source: 'native-hook', signals: [] }))
+  const session = {
+    format: 'nebis.trace',
+    kind: 'session',
+    ref: 's-1',
+    found: true,
+    storeScope: 'user',
+    observedIn: ['user'],
+    session: {
+      id: 's-1',
+      learnable: false,
+      records: turns(25),
+      batches: [{ id: 'b-1', created: '2026-12-09T06:00:00.000Z', closedAt: '2026-12-09T07:00:00.000Z', closeReason: 'done', produced: 2 }, { id: 'b-2', created: '2026-12-09T08:00:00.000Z', closedAt: '2026-12-09T09:00:00.000Z', closeReason: 'cancelled', produced: 0 }, { id: 'b-3', created: '2026-12-09T10:00:00.000Z', closedAt: null, closeReason: null, produced: null }],
+      proposals: [{ id: 'p-1', storeScope: 'user', bucket: 'merged', scope: 'preset', action: 'config', target: 'profile', risk: 'high', signals: [] }, { id: 'p-2', storeScope: 'user', bucket: 'merged', scope: 'memory', action: 'add', target: 'w', risk: 'low', signals: [] }],
+    },
+    gaps: [],
+    warnings: [],
+  }
+  const proposal = (id, merge) => ({
+    format: 'nebis.trace',
+    kind: 'proposal',
+    ref: id,
+    found: true,
+    storeScope: 'user',
+    bucket: 'merged',
+    proposal: { id, ts: '2026-12-09T05:00:00.000Z', scope: 'skill', action: 'amend', target: 'demo-skill', claim: 'a claim', risk: 'low', status: 'merged', forced: false, overrode: [] },
+    refusal: null,
+    evidence: [],
+    merge,
+    reads: { count: 0, last: null },
+    history: [],
+    gaps: [],
+    warnings: [],
+  })
+  const traces = { 's-1': session, 'p-1': proposal('p-1', { kind: 'skill', target: 'demo-skill', live: true }), 'p-2': proposal('p-2', { kind: 'memory', id: 'm-1', lifecycle: 'rolled_back' }) }
+  const wanted = {
+    en: { back: 'back', never: 'never read', earlier: '5 earlier turns are not shown', done: 'b-1 · closed · produced 2', cancelled: 'b-2 · cancelled', open: 'b-3 · open', object: 'preset/config', live: 'demo-skill · this body is live', lifecycle: 'memory m-1 · rolled back' },
+    zh: { back: '返回', never: '没人读过', earlier: '更早的 5 轮没有显示', done: 'b-1 · 已关闭 · 产出 2 条', cancelled: 'b-2 · 已取消', open: 'b-3 · 打开', object: '预设/配置', live: 'demo-skill · 这个正文仍是当前生效的', lifecycle: '记忆 m-1 · 被回滚' },
+  }
+  for (const locale of ['en', 'zh']) {
+    const page = mountPage({
+      locale,
+      report: {
+        days: 90,
+        gate: { pending: { total: 0, rows: [] }, recent: { rows: [{ id: 'p-3', bucket: 'rejected', scope: 'preset', action: 'config', target: 'profile', claim: 'a preset change', risk: 'high', at: '2026-12-09T05:00:00.000Z', forced: false, autoMerged: false, code: 'preset-changes-are-never-applied', category: 'policy', tone: 'policy', advice: null, reason: 'never applied', reasonSource: 'kernel' }], more: 0 } },
+        consumption: { skills: { total: 1, read: 0, neverRead: ['demo-skill'], readRate: 0, names: ['demo-skill'] }, memory: { active: 1 } },
+      },
+      routes: { trace: (body) => (traces[body.ref] ? { ok: true, value: traces[body.ref] } : { ok: false, error: 'no such ref' }) },
+    })
+    const words = wanted[locale]
+    let view = page.render()
+    const chip = view.nodes.find((n) => n.type === 'button' && n.children.join('') === 'demo-skill')
+    assert(chip !== undefined, `${locale}: the skill is not a chip: ${view.text}`)
+    assert(chip.props.title === words.never, `${locale}: the never-read chip says "${chip.props.title}"`)
+    assert(view.text.includes(locale === 'zh' ? '预设 · 配置' : 'preset · config'), `${locale}: a preset change is not named: ${view.text}`)
+    const ref = (name) => view.nodes.find((n) => String(n.props?.className ?? '').includes('nb-btn--ref') && n.children.join('') === name)
+    view.nodes.find((n) => n.type === 'input').props.onChange({ target: { value: 's-1' } })
+    view.nodes.find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    view = page.render()
+    for (const phrase of [words.earlier, words.done, words.cancelled, words.open, words.object]) {
+      assert(view.text.includes(phrase), `${locale}: the session chain is missing "${phrase}": ${view.text}`)
+    }
+    // The skill a merge wrote is a chain of its own, not a word.
+    assert(ref('p-1') !== undefined, `${locale}: the proposal that cites the session is not a control: ${view.text}`)
+    await ref('p-1').props.onClick({ currentTarget: null })
+    await settle()
+    view = page.render()
+    assert(ref('demo-skill') !== undefined && view.text.includes(words.live), `${locale}: the merged skill is not a control: ${view.text}`)
+    const back = view.buttons.find((button) => button.label === words.back)
+    assert(back !== undefined, `${locale}: no way back to the session`)
+    back.props.onClick()
+    await settle()
+    view = page.render()
+    assert(ref('p-2') !== undefined, `${locale}: back did not return to the session: ${view.text}`)
+    await ref('p-2').props.onClick({ currentTarget: null })
+    await settle()
+    view = page.render()
+    assert(view.text.includes(words.lifecycle), `${locale}: the memory entry's state is not named: ${view.text}`)
+  }
 })
 
 check('the browser half registers one page and one sidebar entry', () => {  const entry = loadClient()
+
   const pkg = JSON.parse(fs.readFileSync(path.join(DSH, 'package.json'), 'utf8'))
   // The loader keys modules by package name; a mismatch silently loads nothing.
   assert(entry.id === pkg.name, `id=${entry.id}, package=${pkg.name}`)
@@ -981,100 +2356,117 @@ check('the browser half registers one page and one sidebar entry', () => {  cons
   }
 })
 
-check('the page keeps asking when there is no watcher, and retries after a failure', () => {
+await checkAsync('the page keeps asking when there is no watcher, and retries after a failure', async () => {
   // A client that only refetches when a watcher bumps the revision freezes the
   // page on any store that cannot be watched; a client that records the revision
   // before the fetch stops retrying after one failure. Both are silent — the page
   // looks alive while showing old numbers — so they are driven here with fake
   // timers and a scripted Host.
   const timers = []
-  const fakeSetTimeout = (fn) => {
-    timers.push(fn)
-    return timers.length
-  }
-  const fakeClearTimeout = () => {}
-  const calls = []
   let failing = false
-  const fetchStub = (route) => {
-    calls.push(route)
-    if (route.endsWith('/revision')) {
+  const page = mountPage({
+    timers,
+    routes: {
       // A store nobody can watch: the revision never moves.
-      return Promise.resolve({ ok: true, value: { revision: 1, watching: false, scope: 'user' } })
-    }
-    if (failing) return Promise.resolve({ ok: false, error: 'the kernel did not answer' })
-    return Promise.resolve({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90, store: { path: '/x' } } })
-  }
-  const effects = []
-  const react = {
-    // `children` also goes into props, the way React does it: the page's own
-    // components read `props.children`, and a stub that drops it would hide a
-    // whole section from this test.
-    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
-    Fragment: 'fragment',
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useEffect: (fn) => effects.push(fn),
-    useRef: (value) => ({ current: value }),
-    useMemo: (factory) => factory(),
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  }
-  let registration = null
-  const documentStub = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
-  const source = fs.readFileSync(CLIENT, 'utf8')
-  new Function('window', 'fetch', 'document', 'setTimeout', 'clearTimeout', 'module', source)(
-    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
-    fetchStub,
-    documentStub,
-    fakeSetTimeout,
-    fakeClearTimeout,
-    {},
-  )
-  assert(registration !== null, 'the client never registered itself')
-  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
-  const { ctx, registrations } = fakeContext()
-  plugin.apply(ctx)
-
-  const main = registrations.find((row) => row.options && row.options.name === 'main')
-  const element = main.component({})
-  assert(element && typeof element.type === 'function', 'the main slot did not render a panel')
-  element.type(element.props) // runs the hooks, including the poll effect
-  assert(effects.length === 1, `expected one poll effect, got ${effects.length}`)
-  const cleanup = effects[0]()
-
-  const flush = () => new Promise((resolve) => setTimeout(resolve, 5))
+      revision: () => ({ ok: true, value: { revision: 1, watching: false, scope: 'user' } }),
+      report: () =>
+        failing
+          ? { ok: false, error: 'the kernel did not answer' }
+          : { ok: true, revision: 1, value: { format: 'nebis.report', days: 90, store: { path: '/x' }, locale: 'en' } },
+    },
+  })
+  page.element.type(page.element.props) // runs the hooks, including the poll effect
+  assert(page.effects.length === 1, `expected one poll effect, got ${page.effects.length}`)
+  const cleanup = page.effects[0]()
   const step = async () => {
     const next = timers.shift()
     assert(typeof next === 'function', 'the loop stopped scheduling itself')
     next()
-    await flush()
+    await settle()
+  }
+  const reports = () => page.requests.filter((entry) => entry.name === 'report').length
+  /** Step until the page asks for a report again, or give up after its cadence. */
+  const stepUntilAsked = async (from) => {
+    for (let i = 0; i < 4 && reports() === from; i += 1) await step()
+    return reports() > from
   }
 
-  return (async () => {
-    await flush() // the first tick runs on mount
-    const reportsAfterFirst = calls.filter((route) => route.endsWith('/report')).length
-    assert(reportsAfterFirst === 1, `cold page fetched ${reportsAfterFirst} reports`)
+  await settle() // the first tick runs on mount
+  assert(reports() === 1, `cold page fetched ${reports()} reports`)
+  assert(page.store.get().phase === 'ready', `the page is in phase ${page.store.get().phase}`)
 
-    // Five more ticks with no watcher and no change. The page must refetch on its
-    // own cadence (every 4th tick) rather than sit on the first answer forever.
-    for (let i = 0; i < 5; i += 1) await step()
-    const reportsUnwatched = calls.filter((route) => route.endsWith('/report')).length
-    assert(reportsUnwatched >= 2, `no watcher and no refetch: ${reportsUnwatched} report(s) in 6 ticks`)
+  // Five more ticks with no watcher and no change. The page must refetch on its
+  // own cadence (every 4th tick) rather than sit on the first answer forever.
+  for (let i = 0; i < 5; i += 1) await step()
+  assert(reports() >= 2, `no watcher and no refetch: ${reports()} report(s) in 6 ticks`)
 
-    // Now a failed report: the next tick must try again rather than accept the
-    // failure as the current state and go quiet.
-    failing = true
-    await step()
-    const afterFailure = calls.length
-    failing = false
-    await step()
-    assert(calls.length > afterFailure, 'a failed report was never retried')
-    const lastReport = calls[calls.length - 1]
-    assert(lastReport.endsWith('/report'), `the retry did not ask for a report: ${lastReport}`)
-    cleanup()
-  })()
+  // Now a failed report: the page must try again rather than accept the failure
+  // as the current state and go quiet.
+  failing = true
+  assert(await stepUntilAsked(reports()), 'a failed report was never retried')
+  assert(page.store.get().error === 'the kernel did not answer', 'the failure is not shown')
+  // A healthy revision poll is not a fresh report: the banner stays while the
+  // numbers on the page are still the old ones.
+  await step()
+  assert(page.store.get().error === 'the kernel did not answer', 'a stale page dropped its warning')
+  // …and a report that reads again clears it.
+  failing = false
+  assert(await stepUntilAsked(reports()), 'the retry never happened')
+  assert(page.store.get().error === null && page.store.get().phase === 'ready', 'a successful retry left the failure banner up')
+  cleanup()
+})
+
+await checkAsync('a failed report is tried again even when the store is watched', async () => {
+  // With a watcher the revision moves on a change, and nothing else — so a
+  // report that failed while the store sat still would be the page's last
+  // answer until the next change, however long that is.
+  const timers = []
+  let failing = false
+  let revision = 7
+  const page = mountPage({
+    timers,
+    routes: {
+      revision: () => ({ ok: true, value: { revision, watching: true, scope: 'user' } }),
+      report: () =>
+        failing
+          ? { ok: false, error: 'the kernel did not answer' }
+          : { ok: true, revision, value: { format: 'nebis.report', days: 90, locale: 'en' } },
+    },
+  })
+  page.element.type(page.element.props)
+  const cleanup = page.effects[0]()
+  const step = async () => {
+    const next = timers.shift()
+    assert(typeof next === 'function', 'the loop stopped scheduling itself')
+    next()
+    await settle()
+  }
+  const reports = () => page.requests.filter((entry) => entry.name === 'report').length
+
+  await settle()
+  assert(reports() === 1, `cold page fetched ${reports()} reports`)
+  assert(page.store.get().report !== null && page.store.get().error === null, 'the first report did not load')
+
+  // The store changes, and the report that would describe it fails.
+  revision = 8
+  failing = true
+  await step()
+  const asked = reports()
+  assert(asked === 2, `the page did not refetch after the store changed (${asked})`)
+  assert(page.store.get().error === 'the kernel did not answer', 'the failure is not shown')
+
+  // Nothing changes after that. A page that recorded the failed attempt as its
+  // current answer would sit on the old numbers until the next change, however
+  // long that is.
+  failing = false
+  for (let i = 0; i < 4 && reports() === asked; i += 1) await step()
+  assert(reports() === asked + 1, 'a failed report was never tried again on a watched store')
+  assert(page.store.get().error === null && page.store.get().report !== null, 'the retry did not replace the failure')
+  cleanup()
 })
 
 /**
- * The page, rendered against a fixture report.
+ * The page's tree against a fixture report, for the tests that only read it.
  *
  * The React stub in this file cannot run a real render, so the page is walked
  * as a tree of elements instead: enough to pin the *order* of the page (the
@@ -1083,33 +2475,8 @@ check('the page keeps asking when there is no watcher, and retries after a failu
  * should fail here rather than in someone's eyes.
  */
 function renderPage(report, meta = {}) {
-  const react = {
-    // `children` also goes into props, the way React does it: the page's own
-    // components read `props.children`, and a stub that drops it would hide a
-    // whole section from this test.
-    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
-    Fragment: 'fragment',
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useEffect: () => {},
-    useRef: (value) => ({ current: value }),
-    useMemo: (factory) => factory(),
-    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  }
-  let registration = null
-  const source = fs.readFileSync(CLIENT, 'utf8')
-  new Function('window', 'fetch', 'document', 'module', source)(
-    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
-    () => Promise.reject(new Error('no network in this test')),
-    { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
-    {},
-  )
-  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
-  const { ctx, registrations } = fakeContext()
-  plugin.apply(ctx)
-  const main = registrations.find((row) => row.options && row.options.name === 'main')
-  const element = main.component({})
-  element.props.store.set({ phase: 'ready', report, meta: { revision: 1, watching: true, ...meta } })
-  return element.type(element.props)
+  const page = mountPage({ report, meta: { revision: 1, watching: true, ...meta } })
+  return page.element.type(page.element.props)
 }
 
 /** Every element of a rendered tree, in the order it was painted. */
@@ -1131,6 +2498,9 @@ function walk(node, visit) {
     return
   }
   visit(node)
+  // The stylesheet is a text node too, and a phrase a test looks for could just
+  // as well be a class name in it.
+  if (node.type === 'style') return
   for (const child of node.children ?? []) walk(child, visit)
 }
 
@@ -1162,6 +2532,7 @@ const FIXTURE_REPORT = {
           target: 'w',
           claim: 'no-project root test',
           risk: 'high',
+          confidence: 'medium',
           ageDays: 1,
           veto: {
             type: 'risk',
@@ -1175,7 +2546,7 @@ const FIXTURE_REPORT = {
       ],
     },
   },
-  consumption: { skills: { total: 1, read: 1, neverRead: [], readRate: 1 }, memory: { active: 2 } },
+  consumption: { skills: { total: 1, read: 1, neverRead: [], readRate: 1, names: ['nebis-memory'] }, memory: { active: 2 } },
   history: { days: 0 },
   coverage: { queue: { complete: true }, usage: { complete: true } },
   warnings: [],
@@ -1212,9 +2583,222 @@ check('the page answers first: a summary, a chain of stages, and a table of prop
   assert(text.includes('no-project root test'), 'the proposal text is missing')
   assert(text.includes('blocked by the risk table'), 'the verdict is missing')
   assert(text.includes('the cited session is not in the retained queue'), 'the advice is missing')
+  // How well the evidence supports the claim, as the kernel computed it.
+  assert(text.includes('confidence: medium'), `the row does not carry its confidence: ${text}`)
   // The refusal code used to be printed twice, once as the code and once again
   // inside the detail; it must appear once.
   assert(text.split('evidence-not-observed').length - 1 === 1, 'the refusal code is printed more than once')
+
+  // The row's three controls open something; none of them is the merge, which
+  // lives in the summary the first of them opens.
+  const labels = nodes.filter((n) => n.type === 'button').map((n) => n.children.join(''))
+  assert(
+    labels.includes('review') && labels.includes('refuse') && labels.includes('see where it came from'),
+    `the row's controls: ${labels.join(', ')}`,
+  )
+  assert(!labels.includes('confirm and merge'), 'the merge button is on the row')
+  // A backlog is drawn beside the chain, not as a stage in it.
+  assert(withClass('nb-stock').length === 1, `${withClass('nb-stock').length} backlog cards`)
+
+  // Nothing waiting is answered by the first card. An empty table under it
+  // would say the same thing a second time, and a backlog of zero is not a
+  // backlog.
+  const idle = []
+  walk(
+    renderPage({ ...FIXTURE_REPORT, gate: { ...FIXTURE_REPORT.gate, pending: { total: 0, wouldPass: 0, refused: 0, oldestDays: 0, rows: [] } } }),
+    (node) => idle.push(node),
+  )
+  const idleText = idle.map((n) => n.text ?? '').join(' ')
+  assert(idleText.includes('nothing is waiting for you'), 'the first card does not say nothing is waiting')
+  assert(!idle.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-table')), 'an empty table is drawn')
+  assert(!idle.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-stock')), 'a backlog of zero is drawn')
+})
+
+check('what the loop loses is on the page, and a healthy loop is not cluttered with it', () => {
+  const paintOf = (report) => {
+    const nodes = []
+    walk(renderPage(report), (node) => nodes.push(node))
+    return { nodes, text: nodes.map((n) => n.text ?? '').join(' ').replace(/\s+/g, ' ') }
+  }
+  const textOf = (report) => paintOf(report).text
+  const lossy = {
+    ...FIXTURE_REPORT,
+    capture: {
+      records: 100,
+      learnable: 20,
+      learnableRate: 0.2,
+      malformed: 2,
+      dropped: { total: 3, byReason: { 'lock-timeout': 2, 'unknown-tool': 1 } },
+    },
+    reflection: { batches: { closed: 4, productive: 2, empty: 1, undecided: 1, unreadable: 1 }, proposalsFiled: 5 },
+    gate: { ...FIXTURE_REPORT.gate, merged: { total: 4, forced: 2, autoMerged: 1, acceptRate: 0.5 } },
+    consumption: {
+      skills: { total: 3, read: 1, neverRead: ['old-skill', 'unused-skill'], names: ['old-skill', 'read-skill', 'unused-skill'], readRate: 0.333 },
+      memory: { active: 5, scheduled: 1, expired: 2, retired: 1, rolled_back: 0, superseded: 0, proposed: 0 },
+    },
+  }
+  const lossyPaint = paintOf(lossy)
+  const text = lossyPaint.text
+  assert(text.includes('3 dropped, not recorded (lock-timeout ×2, unknown-tool ×1)'), `dropped turns: ${text}`)
+  assert(text.includes('78 not learnable') && text.includes('2 unreadable'), `the capture split does not separate unreadable records: ${text}`)
+  assert(text.includes('batches with no recorded outcome: 1'), 'batches with no recorded outcome')
+  assert(text.includes('batch files that could not be read: 1'), 'batch files that could not be read')
+  // A merge the kernel recorded as forced is either a person overriding a rule
+  // or the store's own auto-merge, which it writes in the same shape. The page
+  // prints both counts, and says which is which.
+  assert(text.includes('2 merged with --force'), 'forced merges')
+  assert(text.includes('of those, 1 automatically (AUTO_MERGE_MEMORY_ADD)'), 'automatic merges')
+  // A count of skills nobody opened is a budget question, and a budget question
+  // needs names: the skills are listed, and the ones nobody opened are marked.
+  const never = lossyPaint.nodes.filter((node) => String(node.props?.className ?? '').includes('nb-skill--never'))
+  assert(never.map((node) => node.children.join('')).join(',') === 'old-skill,unused-skill', `the skills nobody read are not named (${never.length})`)
+  const read = lossyPaint.nodes.filter((node) => node.type === 'button' && node.children.join('') === 'read-skill')
+  assert(read.length === 1 && !String(read[0].props.className).includes('nb-skill--never'), 'a skill that was read is marked as unread')
+  // Memory, by where each claim is in its life — and the two ways a claim
+  // stops applying are not added back together.
+  assert(text.includes('5 active') && text.includes('1 scheduled'), 'active and scheduled memory')
+  assert(text.includes('2 expired') && text.includes('1 retired'), 'expired and retired memory')
+  assert(text.includes('expired: its date passed and nobody retired it'), 'what expired means')
+
+  const calm = textOf(FIXTURE_REPORT)
+  for (const phrase of ['dropped', 'could not be read', 'unreadable', '--force', 'expired']) {
+    assert(!calm.includes(phrase), `a loop that lost nothing still says "${phrase}"`)
+  }
+  assert(calm.includes('memory 2 active'), 'a loop with nothing to flag still says what it holds')
+
+  // A count of zero is still a fact a reader looks for, but it is not a part of
+  // the bar: the legend entry has no swatch.
+  const gateLegend = []
+  walk(renderPage(FIXTURE_REPORT), (node) => {
+    if (String(node.props?.className ?? '').split(' ').includes('nb-legend__key')) gateLegend.push(node)
+  })
+  const zero = gateLegend.find((node) => node.children.join('').includes('0 rejected'))
+  assert(zero !== undefined, 'the gate legend does not say how many were rejected')
+  assert(zero.children.filter((child) => child !== null && child !== undefined).length === 1, 'a count of zero is drawn with a swatch')
+})
+
+check('the folded sections carry the rest of the loop', () => {
+  // The folds are closed by default, so nothing inside them is on the first
+  // screen; a test that only reads the first screen would not notice if they
+  // were emptied.
+  const page = mountPage({
+    open: true,
+    report: {
+      ...FIXTURE_REPORT,
+      capture: { ...FIXTURE_REPORT.capture, byTool: [{ tool: 'deepseek-harness', records: 745, failed: 38, corrections: 95 }] },
+      gate: {
+        ...FIXTURE_REPORT.gate,
+        rejected: {
+          total: 2,
+          unclassified: 0,
+          byCode: [
+            { code: 'below-noise-floor', category: 'quality', tone: 'expected', count: 2, example: 'the gain was inside the noise', advice: 'measure a bigger change' },
+          ],
+        },
+      },
+      history: { days: 3, records: 40, learnable: 6, batches: 2, productiveBatches: 1, from: '2026-09-01', to: '2026-09-03' },
+      warnings: ['/tmp/store/queue/2026-12-01.jsonl could not be read (bad JSON); its rows are not counted'],
+    },
+  })
+  const { text, withClass } = page.render()
+  const folds = withClass('nb-toggle')
+  assert(folds.length === 2, `${folds.length} folds`)
+  assert(folds.every((fold) => fold.props['aria-expanded'] === 'true'), 'a fold is not open')
+  assert(text.includes('2 refused'), 'the fold does not say how many were refused')
+  assert(text.includes('below-noise-floor') && text.includes('measure a bigger change'), 'the refusal and its advice are missing')
+  assert(text.includes('the gain was inside the noise'), 'the words of whoever refused it are missing')
+  assert(text.includes('deepseek-harness') && text.includes('745'), 'the turns by tool are missing')
+  assert(text.includes('2026-09-01 … 2026-09-03 · 40 turns · 6 learnable · 2 batches (1 productive)'), `the pruned history is missing: ${text}`)
+  assert(text.includes('2026-12-01.jsonl could not be read'), 'the unreadable file is missing')
+  // The kernel writes its diagnostics in English on purpose, so the page says
+  // which sentences are not translated rather than letting a reader guess.
+  assert(text.includes('written by the kernel in its own words, in English'), `the kernel's text is not labelled: ${text}`)
+  // …and it is above the sentences it explains, not under them (the section
+  // title contains the same words, so the sentence is what is compared).
+  assert(text.indexOf('written by the kernel') < text.indexOf('2026-12-01.jsonl could not be read'), 'the label comes after the sentence it explains')
+  assert(text.includes('0.1.10') && text.includes('/tmp/store'), 'the technical details are missing')
+  assert(text.includes('nebis report --json --scope user'), 'the command that prints the same numbers is missing')
+  assert(text.includes('queue 90d · replay 90d · batches 90d · usage 180d'), 'the retention is missing')
+})
+
+check('a store that has never recorded a turn draws no chain of zeros', () => {
+  const nothing = {
+    ...FIXTURE_REPORT,
+    capture: { records: 0, learnable: 0, learnableRate: null },
+    reflection: { batches: { closed: 0, productive: 0, empty: 0 }, proposalsFiled: 0 },
+    gate: {
+      filed: 0,
+      merged: { total: 0, acceptRate: null },
+      rolledBack: { total: 0 },
+      rejected: { total: 0, byCode: [] },
+      pending: { total: 0, rows: [] },
+    },
+    consumption: { skills: { total: 0, read: 0, neverRead: [], readRate: null }, memory: {} },
+    history: { days: 0, records: 0 },
+  }
+  const paint = (report) => {
+    const nodes = []
+    walk(renderPage(report), (node) => nodes.push(node))
+    return {
+      nodes,
+      has: (name) => nodes.some((n) => String(n.props?.className ?? '').split(' ').includes(name)),
+      text: nodes.map((n) => n.text ?? '').join(' '),
+    }
+  }
+  const none = paint({
+    ...nothing,
+    // No queue day file at all, which is what the kernel reports for a store
+    // that has never recorded a turn.
+    coverage: { queue: { complete: null }, usage: { complete: null }, batches: { complete: null } },
+  })
+  assert(!none.has('nb-stage'), 'four cards of zeros are drawn')
+  assert(!none.has('nb-memory'), 'a memory strip is drawn for no memory')
+  assert(none.text.includes('no turn has been recorded yet'), `the page does not say the loop has not started: ${none.text}`)
+
+  // A window with no turns in it is a different store: the kernel can tell them
+  // apart, so the page draws the zeros and does not claim the loop never ran.
+  for (const complete of [true, false]) {
+    const quiet = paint({ ...nothing, coverage: { queue: { complete, firstDay: '2026-12-10' }, usage: { complete: true }, batches: { complete: true } } })
+    assert(quiet.has('nb-stage'), `a quiet window (complete=${complete}) draws no chain`)
+    assert(!quiet.text.includes('no turn has been recorded yet'), `a quiet window (complete=${complete}) is called a store that never recorded`)
+  }
+  // An older kernel that reports no coverage at all gets the zeros too.
+  const unknown = paint({ ...nothing, coverage: undefined })
+  assert(unknown.has('nb-stage'), 'a report without coverage draws no chain')
+
+  // The same store with one merged proposal is not empty: a page that said so
+  // would be hiding the one thing that is in it.
+  const withWork = []
+  walk(
+    renderPage({
+      ...FIXTURE_REPORT,
+      capture: { records: 0, learnable: 0, learnableRate: null },
+      gate: { ...FIXTURE_REPORT.gate, filed: 1, merged: { total: 1, acceptRate: 1 }, pending: { total: 0, rows: [] } },
+      history: { days: 0, records: 0 },
+      coverage: { queue: { complete: null }, usage: { complete: null }, batches: { complete: null } },
+    }),
+    (node) => withWork.push(node),
+  )
+  const workText = withWork.map((n) => n.text ?? '').join(' ')
+  assert(withWork.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-stage')), 'a store with a merged proposal draws no chain')
+  assert(workText.includes('the store holds no queued turns at all'), `the page does not say why capture is zero: ${workText}`)
+
+  // A queue retention pruned away is the other store that reaches zero, and
+  // the kernel refuses to call it one that never recorded anything.
+  const pruned = []
+  walk(
+    renderPage({
+      ...FIXTURE_REPORT,
+      capture: { records: 0, learnable: 0, learnableRate: null },
+      gate: { ...FIXTURE_REPORT.gate, filed: 0, merged: { total: 0, acceptRate: null }, pending: { total: 0, rows: [] } },
+      history: { days: 3, records: 40, from: '2026-09-01', to: '2026-09-03' },
+      coverage: { queue: { complete: null }, usage: { complete: null }, batches: { complete: null } },
+    }),
+    (node) => pruned.push(node),
+  )
+  const prunedText = pruned.map((n) => n.text ?? '').join(' ')
+  assert(!prunedText.includes('no turn has been recorded yet'), 'a pruned store is called one that never recorded a turn')
+  assert(prunedText.includes('earlier days were pruned'), `the page does not say the queue was pruned: ${prunedText}`)
 })
 
 check('both baseline locales define the same keys', () => {
@@ -1245,9 +2829,158 @@ check('both baseline locales define the same keys', () => {
     'th.verdict',
     'th.object',
     'th.age',
+    // What the redesign rounds added: the loop's next step, what it lost, what
+    // it holds, what a decision did, and the chains behind any of it.
+    'next.reflect',
+    'next.decide',
+    'next.export',
+    'next.close',
+    'warn.dropped',
+    'warn.forced',
+    'memory.expired',
+    'memory.note',
+    'act.review',
+    'act.measured',
+    'act.blocked',
+    'act.refuseHere',
+    'outcome.merged',
+    'outcome.export',
+    'error.language',
+    'filter.pass',
+    'chain.open',
+    'chain.kind.skill',
+    'recent.title',
   ]) {
     assert(typeof dict.en[key] === 'string' && dict.en[key].length > 0, `en is missing ${key}`)
     assert(typeof dict.zh[key] === 'string' && dict.zh[key].length > 0, `zh is missing ${key}`)
+  }
+
+  // Every key the page asks for by name is in both dictionaries. A missing
+  // key falls back to itself, which no test of the rendered text notices and
+  // every reader of the page does. Keys built from data (`risk.${value}`) are
+  // not literal; those are covered by the fallback `word` applies.
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  const asked = new Set()
+  for (const match of source.matchAll(/\b(?:t\(|word\(t, )'([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)'/g)) asked.add(match[1])
+  assert(asked.size > 100, `only ${asked.size} literal keys were found; the pattern is wrong`)
+  const absent = [...asked].filter((key) => typeof dict.en[key] !== 'string' || typeof dict.zh[key] !== 'string')
+  assert(absent.length === 0, `the page asks for keys no dictionary has: ${absent.join(', ')}`)
+})
+
+await checkAsync('the team route reads the configured ledger, and refuses what is not one', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-team-'))
+  const ledger = {
+    format: 'nebis.ledger',
+    formatVersion: 1,
+    generatedAt: '2026-12-10T00:00:00.000Z',
+    window: { days: 180, since: '2026-06-13T00:00:00.000Z' },
+    sources: [
+      { file: '/a/m0.json', machine: { label: 'wanglei', platform: 'linux', arch: 'x64', projectKey: 'alpha' }, kernel: '0.1.10', generatedAt: '2026-12-09T00:00:00.000Z', warnings: [] },
+      { file: '/b/m1.json', machine: { label: 'curtis', platform: 'darwin', arch: 'arm64', projectKey: 'alpha' }, kernel: '0.1.10', generatedAt: '2026-12-09T00:00:00.000Z', warnings: [] },
+    ],
+    refusals: [{ file: '/c/bad.json', reason: 'format is "nebis.report"' }],
+    team: {
+      records: { total: 1200, learnable: 240, signals: { S1: 100, S2: 140, S3: 0 } },
+      skills: { total: 6, read: 4, neverRead: ['a', 'b'] },
+      proposals: { merged: 9, rejected: 3, rolled_back: 1, acceptRate: 0.75 },
+      trend: [{ week: '2026-W49', records: 600, learnable: 120, merges: 5, rollbacks: 0 }],
+      agents: [],
+      decay: { fresh: [], aging: [], dormant: [], never: [] },
+    },
+    evidence: [{ label: 'records', value: 1200, status: 'measured', source: 'team.records.total' }],
+  }
+  const file = path.join(directory, 'ledger.json')
+  fs.writeFileSync(file, JSON.stringify(ledger))
+  const post = () =>
+    new Request('http://host/api/nebis/team', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  try {
+    // Not configured is an answer, not a failure: a team is a thing a team decides
+    // to have, and a page that treated "no ledger" as an error would cry wolf on
+    // every fresh install.
+    const empty = createPanel({ run: async () => ({ ok: true, value: {}, ms: 1 }), resolveRoot: async () => null, watch: null })
+    const unconfigured = await empty.routes()['/api/nebis/team'](post())
+    assert(unconfigured.status === 200, `status=${unconfigured.status}`)
+    const none = await unconfigured.json()
+    assert(none.ok === true && none.value.configured === false, JSON.stringify(none))
+
+    const panel = createPanel({ run: async () => ({ ok: true, value: {}, ms: 1 }), ledger: file, watch: null })
+    const read = await panel.routes()['/api/nebis/team'](post())
+    const body = await read.json()
+    assert(body.ok === true && body.value.configured === true, JSON.stringify(body))
+    assert(body.value.file === file, body.value.file)
+    assert(body.value.ledger.sources.length === 2 && body.value.ledger.team.records.total === 1200, 'the ledger was not passed through')
+
+    // A document that is not a ledger is refused rather than rendered as a team
+    // account: a page that printed any JSON would show a wrong number confidently.
+    const wrong = path.join(directory, 'not.json')
+    fs.writeFileSync(wrong, JSON.stringify({ format: 'nebis.report' }))
+    const wrongPanel = createPanel({ run: async () => ({ ok: true, value: {}, ms: 1 }), ledger: wrong, watch: null })
+    const refused = await (await wrongPanel.routes()['/api/nebis/team'](post())).json()
+    assert(refused.ok === false && /not a nebis\.ledger document/.test(refused.error), JSON.stringify(refused))
+
+    const torn = path.join(directory, 'torn.json')
+    fs.writeFileSync(torn, '{oops')
+    const tornPanel = createPanel({ run: async () => ({ ok: true, value: {}, ms: 1 }), ledger: torn, watch: null })
+    const broken = await (await tornPanel.routes()['/api/nebis/team'](post())).json()
+    assert(broken.ok === false && /not valid JSON/.test(broken.error), JSON.stringify(broken))
+
+    const missing = createPanel({ run: async () => ({ ok: true, value: {}, ms: 1 }), ledger: path.join(directory, 'absent.json'), watch: null })
+    const gone = await (await missing.routes()['/api/nebis/team'](post())).json()
+    assert(gone.ok === false && /could not read the team ledger/.test(gone.error), JSON.stringify(gone))
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('the team account is its own section, and is never added to the loop', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-team-'))
+  const ledger = {
+    format: 'nebis.ledger',
+    generatedAt: '2026-12-10T00:00:00.000Z',
+    window: { days: 180, since: '2026-06-13T00:00:00.000Z' },
+    sources: [{ file: '/a/m0.json', kernel: '0.1.10', generatedAt: 'x', warnings: [] }],
+    refusals: [{ file: '/c/bad.json', reason: 'format is "nebis.report"' }],
+    team: {
+      records: { total: 1200, learnable: 240, signals: { S1: 100, S2: 140, S3: 0 } },
+      skills: { total: 6, read: 4, neverRead: ['a', 'b'] },
+      proposals: { merged: 9, rejected: 3, rolled_back: 1, acceptRate: 0.75 },
+      trend: [{ week: '2026-W49', records: 600, learnable: 120, merges: 5, rollbacks: 0 }],
+      agents: [],
+      decay: { fresh: [], aging: [], dormant: [], never: [] },
+    },
+    evidence: [{ label: 'records', value: 1200, status: 'measured', source: 'team.records.total' }],
+  }
+  const file = path.join(directory, 'ledger.json')
+  fs.writeFileSync(file, JSON.stringify(ledger))
+  try {
+    const page = mountPage({
+      report: { days: 90, gate: { pending: { total: 0, rows: [] } }, consumption: { skills: { total: 1, read: 1, neverRead: [], readRate: 1, names: ['demo'] }, memory: { active: 1 } } },
+      routes: { team: () => ({ ok: true, value: { configured: true, file, ledger } }) },
+    })
+    // Not read until the reader asks: it is a file read, and most visits are about
+    // this machine.
+    assert(!page.requests.some((entry) => entry.name === 'team'), 'the page read the ledger before the reader asked')
+    const view = page.render()
+    assert(view.text.includes('the team account'), 'the section is missing')
+    assert(view.text.includes('never added to the numbers above'), `the section does not say what it is: ${view.text}`)
+    await view.button('read the team ledger').props.onClick()
+    await settle()
+    const asked = page.requests.filter((entry) => entry.name === 'team')
+    assert(asked.length === 1, `asked ${asked.length} times`)
+    const shown = page.render()
+    for (const phrase of ['1,200', '240 learnable', '6', '75.0%', '2026-W49', 'team.records.total', 'read from', file]) {
+      assert(shown.text.includes(phrase), `the team account is missing ${phrase}: ${shown.text}`)
+    }
+    // The refused report is named, and the account is called what it is.
+    assert(shown.text.includes('1 report(s) refused'), `the lower bound is missing: ${shown.text}`)
+    assert(shown.button('read it again') !== undefined, 'the account cannot be refreshed')
+    // The loop above keeps its own shape: four stages and no fifth, because the
+    // team account is a different measurement and adding it to the chain would draw
+    // a comparison the data does not support.
+    assert(shown.withClass('nb-stage').length === 4, `the stage chain has ${shown.withClass('nb-stage').length} cards`)
+    assert(shown.withClass('nb-team__card').length === 4, `the team section has ${shown.withClass('nb-team__card').length} cards`)
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
   }
 })
 
@@ -1260,23 +2993,25 @@ check('the browser half keeps to the client-plugin rules', () => {
   assert(!/https?:\/\//.test(source), 'the bundle carries an absolute URL')
   assert(!/document\.body/.test(source), 'the bundle writes outside its slot')
   assert(!/\beval\(|new Function\(/.test(source), 'the bundle evaluates strings')
-  // Every route the page calls is on this list. There are five: three read the
-  // store, one reads the proposal a human is about to approve, and one applies
-  // it. A sixth route would be a page nobody wrote down, so the list is the
-  // whole surface.
+  // Every route the page calls is on this list. There are seven: five read the
+  // store or a document beside it, one reads the proposal a human is about to
+  // approve and the answer to "why is it not moving", and one applies it. An
+  // eighth route would be a page nobody wrote down, so the list is the surface.
   const allowed = [
     'api/nebis/revision',
     'api/nebis/report',
     'api/nebis/trace',
     'api/nebis/proposal',
+    'api/nebis/explain',
+    'api/nebis/team',
     'api/nebis/action',
   ]
   const routes = [...source.matchAll(/request\(([A-Z_]+)/g)].map((match) => match[1])
   assert(routes.length > 0, 'the page never calls the host')
   const constants = [
-    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|ACTION_ROUTE) = '([^']+)'/g),
+    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE) = '([^']+)'/g),
   ].map((match) => match[1])
-  assert(constants.length === 5, JSON.stringify(constants))
+  assert(constants.length === 7, JSON.stringify(constants))
   for (const route of constants) {
     assert(allowed.includes(route), `unexpected route ${route}`)
   }

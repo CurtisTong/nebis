@@ -13,7 +13,14 @@ implementations of a level the kernel reserves and deliberately does not fill.
 nebis analytics --json > machine-a.json          # on each machine
 nebis-ledger merge --from ./reports --out ledger.json
 nebis-ledger evidence --from ./reports           # only the numbers a report needs
+nebis-ledger render --from ./reports --out team.html   # the same account as one page
 ```
+
+`render` writes one self-contained HTML file — no script, no network, no external
+stylesheet — for the person who presents the account: the same numbers the JSON
+carries, every row naming the field it came from, and the "lower bound" warning
+when a report was refused. `--in ledger.json` renders a ledger that was archived
+earlier instead of merging again.
 
 ## Why it exists
 

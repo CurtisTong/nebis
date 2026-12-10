@@ -100,6 +100,20 @@ export function dieBlock(message, code = 2) {
 }
 
 /**
+ * One sanitised line on stderr, for a command that still prints its report.
+ *
+ * `die` is for a command that stops. This is for one that answers and exits
+ * non-zero anyway — `pull` when the team brain did not answer, whose document is
+ * on stdout and whose reason belongs on stderr too. Same prefix, same
+ * sanitiser: a second writer that skipped either would be a second `nebis:` line
+ * nobody can tell from the first.
+ */
+export function warn(message) {
+  const line = oneLine(String(message))
+  process.stderr.write(`nebis: ${line}\n`)
+}
+
+/**
  * Turn an unexpected failure into one line.
  *
  * Filesystem errors (read-only store, full disk, missing directory) are

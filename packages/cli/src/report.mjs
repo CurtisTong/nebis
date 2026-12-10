@@ -35,22 +35,25 @@ import path from 'node:path'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { confidenceWordOf, lifecycleSummary } from './lifecycle.mjs'
-import { hydrateReplay, skillFence } from './proposal.mjs'
-import { classify, passesGate, RiskError } from './risk.mjs'
+import { judgeProposal } from './proposal.mjs'
 import { discoverProjectRoot } from './scope.mjs'
-import { adviceFor, categoryLabel, categoryOf, refusalOf, refusalOfProposal, toneOf } from './refusal.mjs'
+import { adviceFor, categoryLabel, categoryOf, refusalOfProposal, toneOf } from './refusal.mjs'
 import { DEFAULT_LOCALE, resolveLocale } from './locale.mjs'
 import {
+  BATCH_ID,
   droppedTurns,
   layout,
   listProposals,
   listSkills,
+  proposalsSince,
+  readBatch,
   readMemory,
   readQueueSince,
-  readSkill,
   readUsage,
+  summarizeBatch,
 } from './store.mjs'
 import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.mjs'
+import { writeReport } from './report-html.mjs'
 import { observedSessions, skillDescriptionUsage, summarizeQueue } from './views.mjs'
 
 export const REPORT_FORMAT = 'nebis.report'
@@ -59,6 +62,8 @@ export const REPORT_FORMAT_VERSION = 1
 const DAY_MS = 24 * 60 * 60 * 1000
 /** How many pending verdicts the text view lists before pointing at `--json`. */
 const PENDING_LISTED = 10
+/** How many decisions the report lists before pointing at `proposal list`. */
+const RECENT_LISTED = 10
 const PROPOSAL_BUCKETS = ['pending', 'merged', 'rejected', 'rolled_back']
 const QUEUE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/
 
@@ -263,66 +268,27 @@ function readsBySkill(usageRows, sinceMs) {
 /**
  * What `proposal accept` would do with a pending proposal, without doing it.
  *
- * The two refusals that hold a merge back are the risk table and the replay
- * gate, and both are already exported predicates. Calling them here rather than
- * re-deriving a verdict is the whole point: a report that predicts a different
- * answer from the command it predicts is a report nobody can act on.
+ * `judgeProposal` is the function `accept` itself calls; this only turns its
+ * answer into the row a renderer prints. Nothing here decides anything: a report
+ * that predicts a different answer from the command it predicts is a report
+ * nobody can act on.
  *
- * The `usage` object is the same shape `accept` assembles, including the `+1`
- * skill a fresh `add` would introduce — a budget veto computed without it would
- * say "passes" for the proposal that trips `MAX_SKILLS`.
+ * `settles` says what `accept` does with a proposal it refuses — move it to
+ * `rejected/` with the kernel's sentence, or leave it waiting. The panel offers
+ * "merge" only for the second kind, and reads this rather than keeping its own
+ * table of which type does which.
  */
 function vetoOf(scope, proposal, { cwd, config, usageBase }) {
-  const usage = { ...usageBase }
-  // Target fences first, in the order `accept` applies them: the store may have
-  // moved under the proposal (the body edited, the name taken, the target
-  // deleted), and none of those is a risk decision a human could wave through.
-  const currentSkill =
-    proposal?.scope === 'skill' && typeof proposal?.target === 'string' ? readSkill(scope, proposal.target, { cwd }) : null
-  const fence = skillFence(proposal, currentSkill)
-  if (fence !== null) {
-    return { type: 'target', ...refusalOf(fence), detail: oneLine(fence, 200) }
+  const decision = judgeProposal(scope, proposal, { cwd, config, usage: usageBase })
+  if (decision.merge) return null
+  return {
+    type: decision.type,
+    settles: decision.settle,
+    code: decision.code,
+    category: decision.category,
+    tone: decision.tone,
+    detail: oneLine(decision.reason, 200),
   }
-  // A fresh `add` that would land counts against `MAX_SKILLS`, which is what
-  // `accept` measures — the fence above already told us the name is free.
-  if (proposal?.scope === 'skill' && proposal?.action === 'add' && currentSkill === null) {
-    usage.skills = (usage.skills ?? 0) + 1
-  }
-  // Order matters, and this is the whole reason a preview has to be written
-  // against `accept` rather than beside it: `accept` hydrates the cited replay
-  // run *before* it classifies. `classify` reads `proposal.replay.verdict`, which
-  // only exists after hydration — so classifying first reported
-  // `replay-run-missing` for a proposal whose run is present and whose real
-  // refusal is something else entirely (a tie, a small delta, no noise floor).
-  // The gate then reads the same hydrated run.
-  let replayRun = null
-  try {
-    replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
-  } catch {
-    // An unreadable run is a refusal, not a reason to take the report down:
-    // `passesGate` reports `replay-run-missing` for the same situation.
-    replayRun = null
-  }
-  let risk
-  try {
-    risk = classify(proposal, config, usage)
-  } catch (err) {
-    if (!(err instanceof RiskError)) throw err
-    // A structural refusal is not a veto a human can wave through, so it is
-    // named apart from the `--force`-able ones.
-    return { type: 'rule', ...refusalOf(err.message), detail: oneLine(err.message, 200) }
-  }
-  if (risk.risk === 'high') {
-    const first = Array.isArray(risk.escalate) && risk.escalate.length > 0 ? risk.escalate[0] : 'high-risk'
-    return {
-      type: 'risk',
-      ...refusalOf(first),
-      detail: oneLine(risk.escalate.join(', '), 200),
-    }
-  }
-  const gate = passesGate(proposal, config, replayRun)
-  if (!gate.pass) return { type: 'gate', ...refusalOf(gate.reason), detail: oneLine(gate.reason, 200) }
-  return null
 }
 
 /**
@@ -331,7 +297,8 @@ function vetoOf(scope, proposal, { cwd, config, usageBase }) {
  * The report evaluates every pending proposal against one shared usage object (it
  * is expensive and the answer is the same for all of them); `explain` asks about
  * one, so it is cheaper to assemble the object here once. Both end in the same
- * `vetoOf`, which is the point: there is one definition of "would this pass".
+ * `vetoOf`, which asks `judgeProposal` — the function `proposal accept` itself
+ * calls. That is the point: there is one definition of "would this pass".
  */
 export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), home = os.homedir(), config = {} } = {}) {
   const usageBase = {
@@ -418,6 +385,49 @@ export function buildReport(
     return !Number.isFinite(when) || when >= sinceMs
   })
 
+  // The batch that is open right now, if any: what `nebis reflect` would work
+  // on, how many times it has been tried, and how many proposals have come out
+  // of it so far. `reflect --done` records that same count as `produced`, so a
+  // reader can be told where in the loop they are — "run reflect" and "close
+  // the batch" are different next steps, and `attempts` is what tells them
+  // apart. A torn `batch.json` is a warning, not a missing batch: the closed
+  // batches above are still counted.
+  let openBatch = null
+  try {
+    const batch = readBatch(scope, {
+      cwd,
+      home,
+      onError: (err) =>
+        warnings.push(
+          `${oneLine(err?.file ?? 'batch.json')} could not be read (${oneLine(err?.message ?? 'unknown')}); whether a reflection batch is open is unknown`,
+        ),
+    })
+    // What `reflect --done` calls corrupt is not an open batch here either: a
+    // file that is not an object, or one whose id is not a batch id, would make
+    // the panel's next step a command that refuses.
+    if (batch !== null && typeof batch === 'object' && !Array.isArray(batch) && BATCH_ID.test(batch.id ?? '')) {
+      // The shape and the age come from the same helper `status` uses, so the
+      // views of one batch cannot disagree about how long it has waited, and
+      // the moment is read exactly as `reflect --done` reads it.
+      const { reason: _why, ...summary } = summarizeBatch(batch, now)
+      const counted = proposalsSince(
+        PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]),
+        Date.parse(batch.created ?? ''),
+      )
+      openBatch = {
+        ...summary,
+        produced: counted?.produced ?? null,
+        // Proposals whose `ts` cannot be read: they may or may not belong to
+        // this batch, and saying so is the only honest answer.
+        producedUnknown: counted?.unknown ?? null,
+      }
+    } else if (batch !== null) {
+      warnings.push('batch.json is not a usable batch (not an object, or its id is not a batch id); run `nebis reflect --cancel` to clear it')
+    }
+  } catch (err) {
+    warnings.push(`batch.json could not be read (${oneLine(err?.message ?? 'unknown')}); whether a reflection batch is open is unknown`)
+  }
+
   // Gate: what the human step did, grouped by the kind of no.
   const rejected = proposals.rejected.filter((proposal) => {
     const when = decidedWhen(proposal, 'rejected')
@@ -470,6 +480,61 @@ export function buildReport(
   })
   const decided = merged.length + rejected.length + rolledBack.length
 
+  // What the gate decided, newest first. The counts above say how many; a
+  // reader asking "what happened to the proposal I filed" needs the rows, and a
+  // view that lists only what is still *waiting* cannot answer it. Capped like
+  // every other listing here, with the rest counted rather than hidden.
+  const recent = []
+  for (const [bucket, list] of [
+    ['merged', merged],
+    ['rejected', rejected],
+    ['rolled_back', rolledBack],
+  ]) {
+    for (const proposal of list) {
+      const at = decidedWhen(proposal, bucket)
+      // Only a rejection has a refusal; deriving one for a merged proposal
+      // would invent a decision that was never made.
+      const refusal = bucket === 'rejected' ? refusalOfProposal(proposal) : null
+      recent.push({
+        id: proposal?.id ?? null,
+        bucket,
+        scope: proposal?.scope ?? null,
+        action: proposal?.action ?? null,
+        target: oneLine(proposal?.target ?? '', 120),
+        claim: typeof proposal?.claim === 'string' ? oneLine(proposal.claim, 160) : null,
+        risk: proposal?.risk ?? null,
+        at: Number.isFinite(at) ? new Date(at).toISOString() : null,
+        // A merge recorded as forced is either a person overriding a rule or the
+        // store's own auto-merge, which is written in the same shape.
+        forced: proposal?.forced === true,
+        autoMerged: Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge'),
+        code: refusal?.code ?? null,
+        // The category, the tone and the sentence travel with the code, as they
+        // do in `byCode`: a code alone is not something a reader can act on,
+        // and a renderer that kept its own table of meanings would drift.
+        category: refusal?.category ?? null,
+        tone: refusal?.tone ?? null,
+        advice: refusal === null ? null : adviceFor(refusal.code, { locale }),
+        // The human's own words when a person refused it, or the kernel's
+        // sentence when the kernel did. `reasonSource` says which, so a reader
+        // is not shown a kernel message as if a person had written it.
+        reason: oneLine(proposal?.reason ?? '', 160) || null,
+        reasonSource: typeof proposal?.reasonSource === 'string' ? proposal.reasonSource : null,
+      })
+    }
+  }
+  // Newest first; a row whose moment is unknown goes last, and ties are broken
+  // by id so the same store always prints the same order. The stamps are ISO
+  // strings this file normalised, so a plain comparison is the right one.
+  recent.sort((a, b) => {
+    const at = String(b.at ?? '')
+    const other = String(a.at ?? '')
+    if (at !== other) return at > other ? 1 : -1
+    const id = String(a.id ?? '')
+    const otherId = String(b.id ?? '')
+    return id === otherId ? 0 : id > otherId ? 1 : -1
+  })
+
   // Pending: what is waiting, and what would happen if it were accepted now.
   //
   // The usage object the gate needs scans the whole queue (`observedSessions`), and
@@ -497,6 +562,9 @@ export function buildReport(
       warnings.push(`could not evaluate ${oneLine(proposal?.id ?? 'a pending proposal')} (${oneLine(err.message, 120)})`)
       veto = {
         type: 'unreadable',
+        // The same shape a judged veto has, so a renderer reads one field: the
+        // kernel did not decide, so nothing is settled.
+        settles: false,
         code: 'not-evaluated',
         category: 'unknown',
         tone: 'unknown',
@@ -592,6 +660,9 @@ export function buildReport(
       batches,
       proposalsFiled: filed.length,
       proposalsPerBatch: batches.productive > 0 ? Number((filed.length / batches.productive).toFixed(2)) : null,
+      // `null` when no batch is open. The closed batches above are history; this
+      // is the one window a person can still act on.
+      batch: openBatch,
     },
     gate: {
       filed: filed.length,
@@ -622,6 +693,10 @@ export function buildReport(
         refused: pendingRows.filter((row) => row.veto !== null).length,
         oldestDays: pendingRows.reduce((oldest, row) => (row.ageDays !== null && row.ageDays > oldest ? row.ageDays : oldest), 0),
         rows: pendingRows,
+      },
+      recent: {
+        rows: recent.slice(0, RECENT_LISTED),
+        more: Math.max(0, recent.length - RECENT_LISTED),
       },
     },
     consumption: {
@@ -678,6 +753,22 @@ export function formatReport(report) {
       `${consumption.memory.expired > 0 ? `, ${consumption.memory.expired} expired` : ''}`,
   ]
 
+  // The window a person can still act on, under the stage it belongs to. What
+  // it says is where the loop is: `attempt 0` means reflection has not run yet.
+  // It goes directly under the reflection line — pushed at the end of the block
+  // it read as a continuation of consumption.
+  if (reflection.batch !== null && reflection.batch !== undefined) {
+    const open = reflection.batch
+    const under = lines.findIndex((line) => line.startsWith('reflection '))
+    lines.splice(
+      under < 0 ? lines.length : under + 1,
+      0,
+      `             open ${oneLine(String(open.id ?? 'batch'))}  ·  ${open.records} record(s)  ·  attempt ${open.attempts}` +
+        `  ·  ${open.produced === null ? 'produced unknown' : `${open.produced} proposal(s) so far`}` +
+        `${open.producedUnknown > 0 ? `  ·  ${open.producedUnknown} could not be placed` : ''}`,
+    )
+  }
+
   if (gate.pending.rows.length > 0) {
     lines.push('', 'pending — judged by the same rules `proposal accept` applies:')
     // Capped like every other listing in this kernel: twenty rows of detail turn
@@ -687,11 +778,24 @@ export function formatReport(report) {
         row.veto === null
           ? 'would pass'
           : `${row.veto.type}  ${row.veto.code}${row.veto.detail ? `  ${row.veto.detail}` : ''}`
-      lines.push(`  ${String(row.id).padEnd(18)} ${String(row.scope ?? '').padEnd(7)} ${String(row.target ?? '').slice(0, 28).padEnd(28)} ${verdict}`)
+      lines.push(`  ${oneLine(String(row.id ?? '?')).padEnd(18)} ${String(row.scope ?? '').padEnd(7)} ${String(row.target ?? '').slice(0, 28).padEnd(28)} ${verdict}`)
     }
     if (gate.pending.rows.length > PENDING_LISTED) {
       lines.push(`  … ${gate.pending.rows.length - PENDING_LISTED} more; use --json for the whole list`)
     }
+  }
+
+  const recentRows = gate.recent?.rows ?? []
+  if (recentRows.length > 0) {
+    lines.push('', 'recent decisions')
+    for (const row of recentRows) {
+      lines.push(
+        `  ${oneLine(String(row.id ?? '?')).padEnd(18)} ${row.bucket.padEnd(12)} ${String(row.scope ?? '')}/${String(row.action ?? '')}  ` +
+          `${String(row.target ?? '').slice(0, 28).padEnd(28)} ${row.at === null ? 'date unknown' : String(row.at).slice(0, 10)}` +
+          `${row.forced ? (row.autoMerged ? '  auto-merged' : '  forced') : ''}${row.code ? `  ${row.code}` : ''}`,
+      )
+    }
+    if (gate.recent.more > 0) lines.push(`  … ${gate.recent.more} more; use \`proposal list\` for every bucket`)
   }
 
   if (gate.rejected.byCode.length > 0) {
@@ -792,5 +896,13 @@ export function cmdReport(flags, cwd) {
     config,
     locale: resolveLocale(flags.locale),
   })
-  out(report, flags.json, formatReport(report))
+  // `--write` is the artifact for somebody who is not at the terminal: the same
+  // payload, rendered once into a file that needs nothing to open. The path is
+  // in the payload too, so a script does not have to read the text view.
+  const written = flags.write ? writeReport(report, { cwd, home: os.homedir() }) : null
+  out(
+    written === null ? report : { ...report, written },
+    flags.json,
+    formatReport(report) + (written === null ? '' : `\n\nwritten to ${oneLine(written.path)} (${written.bytes} bytes)`),
+  )
 }

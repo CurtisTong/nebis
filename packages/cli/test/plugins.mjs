@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { apply, correctionCategory as dshCategory, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
+import { apply, correctionCategory as dshCategory, createSkillReads, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
 import nebisPlugin from '../../opencode/nebis.js'
 
 // The plugin exports exactly one plugin object — opencode 1.x called every
@@ -53,6 +53,62 @@ function captureCommand() {
   fs.writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argv)}\ncat > ${JSON.stringify(capture)}\n`, { mode: 0o755 })
   return { dir, script, capture, argv }
 }
+
+/**
+ * A kernel command that writes one file per invocation — its working
+ * directory, its argv, and whatever arrived on stdin.
+ *
+ * One file rather than one appended log: a turn with both a failure and a read
+ * spawns `record` and `usage` at the same moment, and two `printf`s into one
+ * file interleave. `usage` is called with stdin closed, so a script that waited
+ * on `cat` would be testing the fake rather than the adapter.
+ */
+function captureCalls() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-calls-'))
+  const script = path.join(dir, 'calls.sh')
+  const calls = path.join(dir, 'calls')
+  fs.mkdirSync(calls)
+  fs.writeFileSync(
+    script,
+    [
+      '#!/bin/sh',
+      `{ printf 'cwd=%s argv:' "$(pwd)"; for a in "$@"; do printf ' %s' "$a"; done; printf '\\n'; } > ${JSON.stringify(calls)}/call.$$`,
+      `cat > ${JSON.stringify(calls)}/stdin.$$`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+  const read = () => {
+    let ids = []
+    try {
+      ids = fs.readdirSync(calls).filter((name) => name.startsWith('call.')).map((name) => name.slice('call.'.length))
+    } catch {
+      /* nothing yet */
+    }
+    // An invocation counts once its stdin has been read to the end too.
+    return ids
+      .filter((id) => fs.existsSync(path.join(calls, `stdin.${id}`)))
+      .sort()
+      .map((id) => ({ id, line: fs.readFileSync(path.join(calls, `call.${id}`), 'utf8').trim() }))
+  }
+  return { dir, script, calls, read }
+}
+
+/** Poll until the fake kernel has answered `count` invocations. */
+async function waitForCalls(calls, count) {
+  const deadline = Date.now() + 5000
+  for (;;) {
+    const answered = calls.read()
+    if (answered.length >= count) return answered
+    if (Date.now() > deadline) {
+      throw new Error(`expected ${count} kernel call(s), saw ${answered.length}: ${JSON.stringify(answered.map((call) => call.line))}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+/** Give a call that should not happen time to happen anyway. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 200))
 
 /** Poll until `read()` returns a truthy value, or fail after two seconds. */
 async function waitFor(read) {
@@ -126,6 +182,93 @@ check('a skill the host injected is not a user correction', () => {
   })
   const real = mixed.signals.find((signal) => signal.type === 'S2')
   if (!real || real.count !== 1) throw new Error(`the real correction was lost: ${JSON.stringify(mixed.signals)}`)
+})
+
+check('the DSH adapter knows which skill a turn read', () => {
+  // Measured on DSH 0.2.2-rc.5: the model calling the `skill` tool is a
+  // `tool/call` with a JSON `arguments` string, and the answer is a
+  // `tool/result` whose first text block is `<skill_content name="…">`.
+  const reads = createSkillReads()
+  reads.observe({ type: 'tool/call', data: { callId: 'c1', name: 'skill', arguments: '{"name":"nebis-memory"}' } })
+  reads.observe({
+    type: 'tool/result',
+    data: {
+      message: {
+        toolCallId: 'c1',
+        isError: false,
+        content: [{ type: 'text', text: '<skill_content name="nebis-memory">\n<skill_resources>\n…' }],
+      },
+    },
+  })
+  if (reads.drain().join(',') !== 'nebis-memory') throw new Error('a model-invoked skill read was not seen')
+
+  // A call that failed loaded nothing: the tool refuses before reading the body
+  // (unknown name, not model-invocable), so counting it would record a read of
+  // a skill nobody saw.
+  const failed = createSkillReads()
+  failed.observe({ type: 'tool/call', data: { callId: 'c2', name: 'skill', arguments: '{"name":"precommit"}' } })
+  failed.observe({ type: 'tool/result', data: { message: { toolCallId: 'c2', isError: true, content: [] } } })
+  const refused = createSkillReads()
+  refused.observe({ type: 'tool/call', data: { callId: 'c3', name: 'skill', arguments: '{"name":"precommit"}' } })
+  refused.observe({ type: 'tool/result', data: { message: { toolCallId: 'c3' }, error: { name: 'ToolError' } } })
+  if (failed.drain().length !== 0 || refused.drain().length !== 0) throw new Error('a failed skill call was counted as a read')
+
+  // The catalog lists what could be loaded; it is not a load.
+  const catalog = createSkillReads()
+  catalog.observe({
+    type: 'user/message',
+    data: {
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'nebis-memory', description: 'x' }] },
+      content: [{ type: 'text', text: '<system-reminder>\nA skill is a reusable set of…' }],
+    },
+  })
+  if (catalog.drain().length !== 0) throw new Error('the skill catalog was counted as a read')
+
+  // A user invoking a skill directly is a user message with its own source kind.
+  const explicit = createSkillReads()
+  explicit.observe({
+    type: 'user/message',
+    data: { source: { kind: 'skill-invocation', name: 'precommit', form: 'instructions' }, content: [] },
+  })
+  if (explicit.drain().join(',') !== 'precommit') throw new Error('a user-invoked skill read was not seen')
+
+  // One turn, one row per skill: a skill read twice is still one read, and a
+  // drain forgets the turn.
+  const twice = createSkillReads()
+  for (const callId of ['a', 'b']) {
+    twice.observe({ type: 'tool/call', data: { callId, name: 'skill', arguments: '{"name":"nebis-memory"}' } })
+    twice.observe({ type: 'tool/result', data: { message: { toolCallId: callId, content: [] } } })
+  }
+  twice.observe({ type: 'user/message', data: { source: { kind: 'skill-invocation', name: 'nebis-memory' } } })
+  if (twice.drain().join(',') !== 'nebis-memory') throw new Error('a skill read twice in one turn was not one read')
+  if (twice.drain().length !== 0) throw new Error('a drained turn still had reads')
+
+  // What was loaded wins over what was asked for, and a result whose call was
+  // never seen still counts when it carries the host's own block.
+  const renamed = createSkillReads()
+  renamed.observe({ type: 'tool/call', data: { callId: 'd', name: 'skill', arguments: '{"name":"asked-for"}' } })
+  renamed.observe({
+    type: 'tool/result',
+    data: { message: { toolCallId: 'd', content: [{ type: 'text', text: '<skill_content name="loaded">' }] } },
+  })
+  const orphan = createSkillReads()
+  orphan.observe({
+    type: 'tool/result',
+    data: { message: { toolCallId: 'never-seen', content: [{ type: 'text', text: '<skill_content name="loaded">' }] } },
+  })
+  if (renamed.drain().join(',') !== 'loaded' || orphan.drain().join(',') !== 'loaded') {
+    throw new Error('the name in the result was not the name recorded')
+  }
+
+  // A name that is not a skill name cannot name a skill in a store; passing it
+  // on would make the kernel refuse the whole call and lose the valid names.
+  const odd = createSkillReads()
+  odd.observe({ type: 'user/message', data: { source: { kind: 'skill-invocation', name: '../escape' } } })
+  odd.observe({ type: 'tool/call', data: { callId: 'e', name: 'skill', arguments: 'not json' } })
+  odd.observe({ type: 'tool/result', data: { message: { toolCallId: 'e' } } })
+  odd.observe({ type: 'tool/call', data: { callId: 'f', name: 'read', arguments: '{"name":"nebis-memory"}' } })
+  odd.observe({ type: 'tool/result', data: { message: { toolCallId: 'f', content: [{ type: 'text', text: 'file contents' }] } } })
+  if (odd.drain().length !== 0) throw new Error('something that is not a skill read was counted')
 })
 
 check('a DSH correction says what the user objected to', () => {
@@ -600,6 +743,86 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
     if (clean.signals.length !== 0) throw new Error(`a clean turn inherited signals: ${JSON.stringify(clean.signals)}`)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('DSH apply tells the kernel which skills a turn read', async () => {
+  const calls = captureCalls()
+  const { dir, script } = calls
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-cwd-'))
+  // `pwd` in the fake kernel prints the physical path; the session's own
+  // directory is what the adapter passed, through whatever symlinks it has.
+  const physical = (target) => fs.realpathSync(target)
+  try {
+    const ctx = {
+      handlers: {},
+      on(event, handler) {
+        this.handlers[event] = handler
+      },
+    }
+    apply(ctx, { command: script, tool: 'deepseek-harness' })
+    const handler = ctx.handlers['session/event']
+    const session = { header: { id: 'dsh-usage', cwd: dir } }
+    const read = (callId, name) => {
+      handler(session, { type: 'tool/call', data: { callId, name: 'skill', arguments: JSON.stringify({ name }) } })
+      handler(session, {
+        type: 'tool/result',
+        data: { message: { toolCallId: callId, isError: false, content: [{ type: 'text', text: `<skill_content name="${name}">` }] } },
+      })
+    }
+
+    // A clean turn that read one skill: a usage row, and no record. More events
+    // than the window keeps come between the read and the end of the turn — the
+    // read happened before them, and must not be dropped with them.
+    read('c1', 'nebis-memory')
+    for (let i = 0; i < 450; i += 1) handler(session, { type: 'tool/result', data: { message: { toolCallId: `f${i}` } } })
+    handler(session, { type: 'working-directory/change', data: { cwd: elsewhere } })
+    handler(session, { type: 'turn/end', data: { turn: 1 } })
+    let answered = await waitForCalls(calls, 1)
+    if (!answered[0].line.includes(`cwd=${physical(elsewhere)}`)) throw new Error(`usage ran in the wrong directory: ${answered[0].line}`)
+    if (!answered[0].line.endsWith('argv: usage skill nebis-memory --session dsh-usage --any-scope')) {
+      throw new Error(`usage argv=${answered[0].line}`)
+    }
+
+    // A turn that read nothing says nothing.
+    handler(session, { type: 'turn/end', data: { turn: 2 } })
+    await settle()
+    if (calls.read().length !== 1) throw new Error('a turn with no read wrote a row')
+
+    // A turn with both a failure and a read writes both, and the record names
+    // the skill it read. The two are spawned together, so the order they land
+    // in is not part of the contract.
+    handler(session, { type: 'tool/result', data: { message: { toolCallId: 'x' }, error: { name: 'BashError', code: 'ENOENT' } } })
+    read('c2', 'precommit')
+    handler(session, { type: 'turn/end', data: { turn: 3 } })
+    answered = await waitForCalls(calls, 3)
+    const usage = answered.filter((call) => call.line.includes(' usage skill '))
+    if (usage.length !== 2 || !usage.some((call) => call.line.endsWith('argv: usage skill precommit --session dsh-usage --any-scope'))) {
+      throw new Error(`usage calls=${JSON.stringify(usage.map((call) => call.line))}`)
+    }
+    const recordCall = answered.find((call) => call.line.includes(' record --tool deepseek-harness --source plugin --json'))
+    if (!recordCall) throw new Error(`no record call: ${JSON.stringify(answered.map((call) => call.line))}`)
+    const record = JSON.parse(fs.readFileSync(path.join(calls.calls, `stdin.${recordCall.id}`), 'utf8'))
+    if (record.artifacts?.skills_used?.join(',') !== 'precommit') {
+      throw new Error(`record artifacts=${JSON.stringify(record.artifacts)}`)
+    }
+
+    // The switch is real: a member can record turns without a log of what they opened.
+    const quiet = { handlers: {}, on(event, handler) { this.handlers[event] = handler } }
+    apply(quiet, { command: script, usage: false, tool: 'deepseek-harness' })
+    const quietHandler = quiet.handlers['session/event']
+    quietHandler(session, { type: 'tool/result', data: { message: { toolCallId: 'y' }, error: { name: 'BashError' } } })
+    read('c3', 'nebis-memory')
+    quietHandler(session, { type: 'turn/end', data: { turn: 4 } })
+    await waitForCalls(calls, 4)
+    await settle()
+    const after = calls.read()
+    if (after.length !== 4 || after.filter((call) => call.line.includes(' usage skill ')).length !== 2) {
+      throw new Error(`usage: false still recorded a read: ${JSON.stringify(after.map((call) => call.line))}`)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(elsewhere, { recursive: true, force: true })
   }
 })
 
