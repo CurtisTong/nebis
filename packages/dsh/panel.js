@@ -1,0 +1,566 @@
+/**
+ * The Host half of the nebis panel: three read-only routes and one watcher.
+ *
+ * The panel is a *view* of the store, so it never mutates one: every route here
+ * either answers with a revision number or hands back the JSON of a command a
+ * person could have typed (`nebis report --json`, `nebis trace --json`). No
+ * route accepts a proposal, runs a reflection or writes a file — the same
+ * division `proposal accept` keeps between "show me" and "apply".
+ *
+ * Realtime is built out of a counter, not a subscription server. `fs.watch`
+ * (owned by the plugin's effect, so unload removes it) bumps an in-memory
+ * revision; the browser polls a route whose whole response is an integer and
+ * refetches the report only when that integer moved. That keeps the expensive
+ * part — a kernel spawn, ~0.2 s on a 99 000-row store — tied to *changes*
+ * rather than to the polling interval, and it means the panel adds no socket, no
+ * daemon and no background work to the kernel's story: when DSH is not running,
+ * nothing is.
+ *
+ * The kernel is spawned rather than imported. This package ships on its own and
+ * the record path already requires `nebis` to resolve, so reusing that is one
+ * fewer contract between two packages; it also means the panel reads whatever
+ * kernel version the machine has rather than a copy bundled inside a plugin.
+ */
+
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+/** Exact routes, relative to the page. One namespace, three verbs of reading. */
+export const PANEL_ROUTES = {
+  revision: '/api/nebis/revision',
+  report: '/api/nebis/report',
+  trace: '/api/nebis/trace',
+}
+
+/**
+ * What a `ref` may be: a proposal id, a skill name or a session id.
+ *
+ * The value arrives from the browser and becomes an argv element, so it is
+ * fenced twice over. A space or a leading dash would be read by the kernel as a
+ * flag (`--force`, `--json`), and `spawn` without a shell does not make that
+ * impossible — it only stops a shell from interpreting it. The allow-list is the
+ * union of the three id shapes the store itself accepts.
+ */
+const REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
+export function safeRef(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return REF.test(trimmed) ? trimmed : null
+}
+
+/**
+ * What a `locale` may be: a language the kernel has words for.
+ *
+ * The browser sends the interface's language, so the sentence beside a refusal
+ * is written in the language the reader is reading in. It becomes an argv
+ * element like the ref, so it is fenced the same way — by an allow-list rather
+ * than a shape, because there is exactly one right answer per language.
+ */
+const LOCALES = ['en', 'zh']
+
+export function safeLocale(value) {
+  if (typeof value !== 'string') return null
+  const tag = value.trim().replace(/_/g, '-').toLowerCase()
+  if (tag === '') return null
+  const base = tag.split('-')[0]
+  return LOCALES.includes(base) ? base : null
+}
+
+/**
+ * The body of a request, or null when it is not JSON.
+ *
+ * A body that cannot be read is not an empty body: it is a broken request, and
+ * the two routes that take one answer it the same way.
+ */
+async function readBody(request) {
+  if (typeof request?.json !== 'function') return {}
+  try {
+    return (await request.json()) ?? {}
+  } catch {
+    return null
+  }
+}
+
+/** One JSON response, with the envelope every route uses. */
+function json(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  })
+}
+
+/**
+ * Run the kernel once and read its JSON.
+ *
+ * `--scope` and `--json` are added here rather than by each caller: a route that
+ * forgot `--json` would return a human paragraph to a client expecting a
+ * document, and one that forgot the scope would answer from whichever store the
+ * host process happened to start in.
+ *
+ * A non-zero exit is not a broken route: the kernel exits 2 for "no store yet"
+ * and 3 for a refused rule, both with a JSON document on stdout, and the panel
+ * has to render that sentence instead of an empty screen.
+ */
+export function runKernelJson({
+  command = 'nebis',
+  commandArgs = [],
+  scope = 'user',
+  cwd = os.homedir(),
+  timeoutMs = 15000,
+} = {}) {
+  return (args) =>
+    new Promise((resolve) => {
+      const started = Date.now()
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        resolve({ ...result, ms: Date.now() - started })
+      }
+      let child
+      try {
+        child = spawn(command, [...commandArgs, ...args, '--scope', scope, '--json'], {
+          cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+      } catch (err) {
+        finish({ ok: false, error: `could not run ${command}: ${err.code ?? err.message}`, code: null })
+        return
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* already gone */
+        }
+        finish({ ok: false, error: `${command} did not answer within ${timeoutMs}ms`, code: null })
+      }, timeoutMs)
+      timer.unref?.()
+      child.stdout?.on('data', (chunk) => {
+        stdout = stdout.length > 8 * 1024 * 1024 ? stdout : `${stdout}${chunk}`
+      })
+      child.stderr?.on('data', (chunk) => {
+        stderr = `${stderr}${chunk}`.slice(-4096)
+      })
+      child.on('error', (err) => {
+        clearTimeout(timer)
+        finish({
+          ok: false,
+          error:
+            err.code === 'ENOENT'
+              ? `${command} is not on PATH, so the panel cannot read the store`
+              : `could not run ${command}: ${err.code ?? err.message}`,
+          code: null,
+        })
+      })
+      child.on('close', (exitCode, signal) => {
+        clearTimeout(timer)
+        let parsed = null
+        try {
+          parsed = JSON.parse(stdout)
+        } catch {
+          parsed = null
+        }
+        if (parsed !== null && typeof parsed === 'object') {
+          // A refusal document (`{error, code}`) is the kernel speaking, not a
+          // crash: hand the sentence through so the panel can show it verbatim.
+          if (typeof parsed.error === 'string') {
+            finish({ ok: false, error: parsed.error, code: typeof parsed.code === 'number' ? parsed.code : exitCode })
+            return
+          }
+          finish({ ok: true, value: parsed, code: exitCode })
+          return
+        }
+        const tail = stderr.trim().split('\n').pop() ?? ''
+        finish({
+          ok: false,
+          error:
+            signal === null
+              ? `${command} exited ${exitCode} without a JSON document${tail ? `: ${tail}` : ''}`
+              : `${command} was killed (${signal})`,
+          code: exitCode,
+        })
+      })
+    })
+}
+
+/**
+ * Watch a store and call back on every change.
+ *
+ * Depth 2 is what a store's shape needs: `queue/*.jsonl` and `memory.jsonl` sit
+ * at depth 1, `proposals/pending/*.json` at 2, and `versions/<skill>/<hash>.md`
+ * is a *file* inside a depth-2 directory, which a watch on that directory
+ * reports. `fs.watch` is not recursive on Linux, so the tree is walked here
+ * instead of relying on the platform flag.
+ *
+ * The lock file is filtered out: it is created and removed around every write,
+ * so counting it would bump the revision twice for one change and once for
+ * nothing.
+ */
+export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onError = null } = {}) {
+  const watchers = new Set()
+  const seen = new Set()
+  const drop = (watcher, err) => {
+    if (!watchers.delete(watcher)) return
+    try {
+      watcher.close()
+    } catch {
+      /* already closed */
+    }
+    // A watcher that died must stop being counted as alive: `watching: true` on a
+    // dead handle is the page telling the user it is live while it is frozen.
+    if (typeof onError === 'function') onError(err ?? new Error('watcher closed unexpectedly'))
+  }
+  const add = (dir, remaining) => {
+    if (watchers.size >= maxWatchers || seen.has(dir)) return
+    seen.add(dir)
+    let watcher
+    try {
+      watcher = fs.watch(dir, (event, file) => {
+        const name = typeof file === 'string' ? file : String(file ?? '')
+        const full = path.join(dir, name)
+        if (name === '.lock' || name.endsWith('.lock')) return
+        onChange(event, full)
+        // A directory that appeared after the tree was walked has no watcher, so
+        // the *first* write into it was the last event we would ever see from it
+        // (`versions/<new-skill>/<hash>.md`). Attaching on creation is what keeps
+        // a long-lived panel current without re-walking the whole store.
+        let isDirectory = false
+        try {
+          isDirectory = fs.statSync(full).isDirectory()
+        } catch {
+          isDirectory = false
+        }
+        if (isDirectory && remaining > 0) add(full, remaining - 1)
+      })
+    } catch {
+      return
+    }
+    watcher.on('error', (err) => drop(watcher, err))
+    watcher.unref?.()
+    watchers.add(watcher)
+    if (remaining <= 0) return
+    let entries = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
+      add(path.join(dir, entry.name), remaining - 1)
+    }
+  }
+  add(root, depth)
+  return {
+    get watching() {
+      return watchers.size > 0
+    },
+    get watchers() {
+      return watchers.size
+    },
+    get truncated() {
+      return watchers.size >= maxWatchers
+    },
+    close() {
+      for (const watcher of watchers) {
+        try {
+          watcher.close()
+        } catch {
+          /* already closed */
+        }
+      }
+      watchers.clear()
+    },
+  }
+}
+
+/**
+ * The store root, learned from the kernel rather than re-derived here.
+ *
+ * The scope rules (which directory counts as a project, when a scope falls back
+ * to the user store) are the kernel's to answer, and a second implementation in
+ * a plugin would eventually disagree with it — the panel would watch one
+ * directory and report on another. So it asks: one `status --json` at startup,
+ * cached, with a short retry window while no store exists yet (a fresh install
+ * has none until the first record).
+ */
+export function createRootResolver({ run, scope, cache = { root: null, at: -Infinity }, retryMs = 15000, now = () => Date.now() }) {
+  return async function resolveRoot() {
+    if (cache.root !== null) return cache.root
+    if (now() - cache.at < retryMs) return null
+    cache.at = now()
+    const result = await run(['status'])
+    if (!result.ok || !Array.isArray(result.value?.scopes)) return null
+    const row = result.value.scopes.find((entry) => entry?.scope === scope)
+    if (row && typeof row.root === 'string' && row.exists === true) {
+      cache.root = row.root
+      return cache.root
+    }
+    return null
+  }
+}
+
+/**
+ * The panel: one revision counter, one cached report, one trace per request.
+ *
+ * Everything it needs to talk to the outside world is injected (`run`, `watch`,
+ * `resolveRoot`), which is what makes it testable without a Host, a browser or a
+ * real store — and it is why the tests can assert that a second poll at the same
+ * revision spawns nothing.
+ */
+export function createPanel({
+  scope = 'user',
+  root = null,
+  run = null,
+  watch = watchStore,
+  resolveRoot = null,
+  debounceMs = 150,
+  now = () => Date.now(),
+} = {}) {
+  let revision = 1
+  let storeRoot = root
+  let disposed = false
+  let watcher = null
+  let debounce = null
+  let lastError = null
+  let reportCache = null
+  let reportInflight = null
+  let lastSpawnAt = -Infinity
+  let lastFailure = null
+  let resolving = null
+  let tracesInFlight = 0
+
+  const kernel = run ?? runKernelJson({ scope })
+  // A client that reloads twice in a second must not fork two kernels; a report
+  // that is already cached is answered from cache inside this window.
+  const minSpawnGapMs = 400
+
+  const bump = () => {
+    // `fs.watch` reports one write as several events (create, write, rename), so
+    // a 150 ms quiet window is one change, not five. Without it the client would
+    // refetch a whole report per byte the kernel appends.
+    if (debounce !== null) clearTimeout(debounce)
+    debounce = setTimeout(() => {
+      debounce = null
+      revision += 1
+    }, debounceMs)
+    debounce.unref?.()
+  }
+
+  let lastAttachAt = -Infinity
+  const attachRetryMs = 10000
+  const attach = (dir) => {
+    // A watcher must not outlive the effect that owns it. Resolution is
+    // asynchronous, so an unload that lands mid-resolution would otherwise attach
+    // one *after* disposal — a handle nothing will close until the Host exits.
+    if (disposed || typeof dir !== 'string' || dir === '') return
+    // Latched on "actually watching", not on "a handle object exists": a store on
+    // a filesystem that refuses watches produced a handle with zero watchers, and
+    // latching on the object meant it was never retried and never reported.
+    if (watcher !== null && watcher.watching) return
+    if (now() - lastAttachAt < attachRetryMs) return
+    lastAttachAt = now()
+    watcher?.close()
+    watcher = null
+    try {
+      watcher = watch(dir, () => bump(), {
+        onError: (err) => {
+          lastError = `the store watcher stopped (${err?.code ?? err?.message ?? 'unknown'}); retrying`
+          watcher = null
+        },
+      })
+      if (!watcher.watching) {
+        lastError = `no watcher could be opened on ${dir}; the page falls back to periodic refreshes`
+      } else {
+        lastError = null
+      }
+    } catch (err) {
+      lastError = `could not watch ${dir}: ${err?.code ?? err?.message ?? 'unknown'}`
+      watcher = null
+    }
+  }
+
+  /**
+   * Find the store, once, in the background — never blocking a poll on it.
+   *
+   * The first poll after a Host start would otherwise have to wait for a kernel
+   * spawn before it could answer at all; this way it answers immediately with
+   * `watched: false` and the next poll has the watcher.
+   */
+  const ensureRoot = () => {
+    if (storeRoot !== null) {
+      attach(storeRoot)
+      return resolving
+    }
+    if (resolving !== null || typeof resolveRoot !== 'function') return resolving
+    resolving = (async () => {
+      try {
+        const found = await resolveRoot()
+        if (typeof found === 'string' && found !== '') {
+          storeRoot = found
+          attach(found)
+        }
+      } catch {
+        /* a store that cannot be found is reported by the report itself */
+      } finally {
+        resolving = null
+      }
+    })()
+    return resolving
+  }
+
+  // "A reflection batch is open" is `existsSync(batch.json)` — the same fact
+  // `nebis status` reports as `reflectionDue`, from the same file. It is read here
+  // rather than spawned for, because the alternative is a process per poll to
+  // learn one bit, and the layout it depends on is the store's own contract.
+  const due = () => {
+    if (storeRoot === null) return null
+    try {
+      return fs.existsSync(path.join(storeRoot, 'batch.json'))
+    } catch {
+      return null
+    }
+  }
+
+  const revisionState = () => {
+    void ensureRoot()
+    return {
+      revision,
+      scope,
+      root: storeRoot,
+      watching: Boolean(watcher?.watching),
+      watchers: watcher?.watchers ?? 0,
+      due: due(),
+      error: lastError,
+    }
+  }
+
+  /**
+   * The report, in one language.
+   *
+   * The cache is keyed by the language as well as the revision: the sentences
+   * inside the document are written in the reader's language, so a report
+   * fetched for one language cannot answer a question asked in another. The
+   * kernel is asked with `--locale`, and the page refetches when the interface
+   * switches language, so the cache holding the other language never reaches
+   * a reader.
+   */
+  const report = async (locale = null) => {
+    void ensureRoot()
+    const key = `${revision}|${locale ?? ''}`
+    if (reportCache !== null && reportCache.key === key) {
+      return { ok: true, value: reportCache.value, revision, cached: true }
+    }
+    if (reportInflight !== null) return reportInflight
+    // The gap protects a *failing* kernel as much as a healthy one: with no cache
+    // to answer from, answering every request spawned a process per request — a
+    // broken install (`nebis` off PATH) forked one per poll, forever.
+    if (now() - lastSpawnAt < minSpawnGapMs) {
+      if (reportCache !== null) {
+        // A throttled answer says which revision it *describes*: reporting the
+        // requested revision let the client record "I am current" and never ask
+        // again, leaving the page on stale numbers until the next store change.
+        return {
+          ok: true,
+          value: reportCache.value,
+          revision: reportCache.revision,
+          targetRevision: revision,
+          cached: true,
+          throttled: true,
+          stale: reportCache.revision !== revision,
+        }
+      }
+      if (lastFailure !== null) return { ...lastFailure, throttled: true }
+    }
+    lastSpawnAt = now()
+    const at = revision
+    reportInflight = (async () => {
+      try {
+        const result = await kernel(locale === null ? ['report'] : ['report', '--locale', locale])
+        if (result.ok) {
+          reportCache = { key, revision: at, value: result.value }
+          lastError = null
+          lastFailure = null
+          // A store that appeared since startup is worth watching now.
+          void ensureRoot()
+          return { ok: true, value: result.value, revision: at, ms: result.ms }
+        }
+        lastError = result.error ?? 'report failed'
+        lastFailure = { ok: false, error: lastError, code: result.code ?? null, revision: at, ms: result.ms }
+        return lastFailure
+      } finally {
+        reportInflight = null
+      }
+    })()
+    return reportInflight
+  }
+
+  const trace = async (ref, locale = null) => {
+    const safe = safeRef(ref)
+    if (safe === null) return { ok: false, error: 'ref is not a proposal id, a skill name or a session id', code: 400 }
+    // A trace is a kernel spawn, so a client that keeps asking must not keep
+    // forking: two in flight is enough for the page's one-at-a-time interaction,
+    // and the third answer says why it did not run.
+    if (tracesInFlight >= 2) {
+      return { ok: false, error: 'another chain is still being read; try again', code: 429 }
+    }
+    tracesInFlight += 1
+    try {
+      const result = await kernel(locale === null ? ['trace', safe] : ['trace', safe, '--locale', locale])
+      if (result.ok) return { ok: true, value: result.value, ms: result.ms }
+      return { ok: false, error: result.error ?? 'trace failed', code: result.code ?? null, ms: result.ms }
+    } finally {
+      tracesInFlight -= 1
+    }
+  }
+
+  return {
+    get revision() {
+      return revision
+    },
+    get root() {
+      return storeRoot
+    },
+    revisionState,
+    report,
+    trace,
+    /** Called by the plugin's effect; the returned function removes the watcher. */
+    start() {
+      disposed = false
+      void ensureRoot()
+      return () => {
+        disposed = true
+        if (debounce !== null) clearTimeout(debounce)
+        debounce = null
+        watcher?.close()
+        watcher = null
+      }
+    },
+    routes() {
+      return {
+        [PANEL_ROUTES.revision]: async () => json({ ok: true, value: revisionState() }),
+        // The report route reads the body's language, because the sentences in
+        // the document are written in the reader's language: a Chinese interface
+        // should not have to read an English sentence beside every refusal.
+        [PANEL_ROUTES.report]: async (request) => {
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          return json(await report(safeLocale(body?.locale)))
+        },
+        [PANEL_ROUTES.trace]: async (request) => {
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await trace(body?.ref, safeLocale(body?.locale))
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+      }
+    },
+  }
+}

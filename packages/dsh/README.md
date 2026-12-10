@@ -39,7 +39,65 @@ cost: a misconfigured install (`nebis` off PATH, a read-only store, a wrong
 stderr line per failure, carrying the child's exit status and its last stderr
 line.
 
+## The panel
+
+The same package registers a read-only page in the Web UI — one sidebar entry. The
+page answers before it draws: a **summary card** says whether anything is waiting
+for you, how long it has waited, and what would block it; a **chain of stages**
+splits the loop into capture / reflection / gate / consumption, each card splitting
+only its own total (the four stages do not share a unit, so the chain is a chain
+and not a narrowing funnel — that shape would draw a comparison the data does not
+support); and a **table of proposals** gives each row the text it proposes, the
+verdict it would get now, the diagnostic code, and the sentence that says what to
+do about it — opening one row opens its chain right underneath it.
+
+The refusals, the history before the retained window, the coverage and the
+unreadable files are folded into “more”; the kernel version, the revision, the
+store path and the retention sit in “technical details”, under a line that says
+this is one machine's data. Pending is a backlog — it is not cleared by the
+window — so it is drawn on a dashed card beside the chain rather than as a stage
+in it.
+
+Realtime without a subscription server: the Host half watches the store with
+`fs.watch` — owned by the plugin's effect, so unloading closes it — and bumps an
+in-memory revision 150 ms after the last change. The browser polls
+`api/nebis/revision`, whose whole answer is that integer, and refetches the
+report only when it moved. The report is a kernel spawn, so an idle panel costs
+one small JSON response per 1.5 s and no processes; on a 99 000-row store the
+numbers behind it take 0.12 s (no pending proposals) to 0.19 s (20 of them).
+
+The page reads and nothing else. There is no accept, reject or rollback control:
+a page that could merge a proposal would turn the human gate into a click. Every
+value it prints comes from `nebis report --json` / `nebis trace --json`, so it
+cannot disagree with the command.
+
+```yaml
+- id: nebis-dsh
+  name: '@nebis/dsh'
+  config:
+    command: nebis
+    commandArgs: []
+    panel:
+      enabled: true
+      scope: user          # records land in the user store; see below
+      root: null           # explicit store root, when the scope rules are not enough
+      timeoutMs: 15000
+```
+
+`scope: project` reads a project store, and the Host usually starts from the home
+directory — that mode needs `root` (or a Host started elsewhere) to be useful.
+Replacing an installed copy reloads the Host half only after DSH restarts; the
+client half is served from the package on the next page load.
+
+> The panel is JS both halves, with no build step: `client.js` is the browser
+> module the loader asks for, `panel.js` is the Host side. Neither imports a
+> `@deepseek-ai/dsh-client-*` package — controls are written here and styled with
+> the `--dsw-alias-*` tokens, because a renamed upstream primitive would blank the
+> slot instead of degrading.
+
 Requires `@nebis/cli` on PATH (or an absolute `command`/`commandArgs`). It is not
 a dependency; the plugin only spawns the command, it never imports the kernel.
+The panel follows the same rule: it spawns `nebis report --json`, it does not
+compute anything itself.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

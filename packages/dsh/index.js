@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 
+import path from 'node:path'
+
+import { createPanel, createRootResolver, runKernelJson } from './panel.js'
+
 /**
  * nebis adapter for DeepSeek Harness.
  *
@@ -282,9 +286,88 @@ function emit(record, command, commandArgs = []) {
   })
 }
 
+/**
+ * The panel's Host half.
+ *
+ * Two things are deliberately *not* here: no authentication (the shared API
+ * routes are behind the Host's own browser trust and cookie fence, and a plugin
+ * that re-implemented that would be a second place to get it wrong) and no
+ * writes (every route is a read; a page that could accept a proposal would make
+ * the human gate a button).
+ *
+ * `ctx.inject(['connection'])` is what keeps this optional: a composition without
+ * a Web carrier has no `ctx.connection`, and the plugin then records turns and
+ * serves no page, rather than failing to load.
+ */
+function installPanel(ctx, config, { command, commandArgs }) {
+  const settings = config.panel ?? {}
+  if (settings.enabled === false) return
+  // A composition that cannot inject also cannot serve a browser (that is
+  // `ctx.inject`'s own job), so there is nothing to install — and recording, which
+  // is the reason this package exists, must not depend on the panel.
+  if (typeof ctx.inject !== 'function') return
+  const scope = settings.scope === 'project' ? 'project' : 'user'
+  const configuredRoot = typeof settings.root === 'string' && settings.root !== '' ? path.resolve(settings.root) : null
+  // The panel reads the store the records land in, which is the user store for
+  // this plugin (`emit` pins cwd to $HOME for exactly that reason). A project
+  // store needs a cwd *inside* that project, or the kernel refuses project scope
+  // from the home directory — so the configured root decides the cwd, and the two
+  // halves of the panel (what it watches, what it reports) cannot point at
+  // different stores.
+  const run = runKernelJson({
+    command,
+    commandArgs,
+    scope,
+    cwd: configuredRoot !== null ? path.dirname(configuredRoot) : os.homedir(),
+    timeoutMs: Number(settings.timeoutMs) > 0 ? Number(settings.timeoutMs) : 15000,
+  })
+  const panel = createPanel({
+    scope,
+    root: configuredRoot,
+    run,
+    resolveRoot: createRootResolver({ run, scope }),
+  })
+  ctx.inject(['connection'], (scoped) => {
+    // A panel that cannot register must not take the recorder down with it: this
+    // function is called from `apply()`, so an escaping throw here would skip
+    // `ctx.on('session/event')` and silently stop every future record — the one
+    // failure this package exists to prevent. The reference plugin
+    // (`dsh-context`) guards the same call the same way.
+    for (const [route, handler] of Object.entries(panel.routes())) {
+      try {
+        scoped.effect(
+          () =>
+            scoped.connection.fetch.register({
+              path: route,
+              methods: ['POST'],
+              requestBody: 'buffered',
+              fetch: (request) => handler(request),
+            }),
+          `nebis: ${route}`,
+        )
+      } catch (err) {
+        if (process.env.NEBIS_DEBUG) {
+          process.stderr.write(`nebis panel: could not register ${route}: ${err?.code ?? err?.message ?? 'unknown'}\n`)
+        }
+      }
+    }
+    // The watcher is owned by this effect: unloading the plugin (or the whole
+    // profile) closes every `fs.watch` handle it opened.
+    try {
+      scoped.effect(() => panel.start(), 'nebis: store watcher')
+    } catch (err) {
+      if (process.env.NEBIS_DEBUG) {
+        process.stderr.write(`nebis panel: could not start the store watcher: ${err?.code ?? err?.message ?? 'unknown'}\n`)
+      }
+    }
+  })
+  return panel
+}
+
 export function apply(ctx, config = {}) {
   const command = config.command ?? 'nebis'
   const commandArgs = Array.isArray(config.commandArgs) ? config.commandArgs.map(String) : []
+  installPanel(ctx, config, { command, commandArgs })
   // Per session, the events since the last `turn/end`. Insertion order is LRU
   // order: re-inserting on write keeps the oldest session at the front.
   const sessions = new Map()

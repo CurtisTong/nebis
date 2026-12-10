@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="nebis funnel">
+  <rect width="64" height="64" rx="14" fill="#0f172a"/>
+  <path d="M12 16h40L36 34v14l-8-5V34L12 16z" fill="none" stroke="#7dd3fc" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M12 48h18" stroke="#fbbf24" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="44" cy="48" r="4.5" fill="none" stroke="#fbbf24" stroke-width="3"/>
+</svg>

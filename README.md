@@ -852,6 +852,15 @@ the store says.
 Both commands are read-only and take no lock: they are what a person opens while
 another person is working.
 
+`@nebis/dsh` puts the same document on a page. The plugin's Host half watches the
+store (`fs.watch`, owned by its effect) and bumps a revision; the browser polls
+that integer and refetches `report --json` only when it moved. The page shows the
+funnel, every pending proposal with the verdict `proposal accept` would give it
+today, the refusals by kind of no, and — selecting a pending row — that
+proposal's chain. It has no accept button: a page that could merge would turn the
+gate into a click. Everything it prints comes from `report`/`trace`, so the panel
+cannot disagree with the command, and an idle panel costs one small JSON response
+per 1.5 s rather than a process.
 
 ## Concurrency
 

@@ -15,6 +15,7 @@
     "measured on DSH 0.2.2-rc.5: agent/turn-stopping payload is { turn, signal } with no session or events; the adapter records from session/event on turn/end",
     "session id is session.header.id; a tool/result failure is data.error",
     "the plugin spawns the kernel with cwd=$HOME, so records land in the user store",
+    "the panel half registers three read-only exact Fetch routes (/api/nebis/revision|report|trace) and watches the store with fs.watch; the report refetches only when the revision moves",
     "the plugin honours a 30s timeout and never blocks a turn on failure"
   ]
 }

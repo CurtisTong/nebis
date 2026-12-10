@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "nebis 面板",
+    "description": "把 nebis 的循环画成一条链：有没有东西在等你、循环卡在哪一步、每一条待处理提案会怎样。结论先行，只读，且会自己更新。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,18 +1,33 @@
 {
   "name": "@nebis/dsh",
   "version": "0.1.10",
-  "description": "DeepSeek Harness adapter for nebis — emits a normalized record on turn end.",
+  "description": "DeepSeek Harness adapter and panel for nebis — records a turn, and shows the loop as one funnel.",
   "type": "module",
   "main": "index.js",
   "files": [
     "index.js",
+    "panel.js",
+    "client.js",
     "cordis.patch.yml",
     "nebis-adapter.json",
-    "README.md"
+    "locale",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh-CN.md"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
     }
   },
   "license": "MIT",
@@ -28,5 +43,13 @@
   "bugs": {
     "url": "https://github.com/CurtisTong/nebis/issues"
   },
-  "author": "nebis contributors"
+  "author": "nebis contributors",
+  "exports": {
+    ".": "./index.js",
+    "./panel": "./panel.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  }
 }

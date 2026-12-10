@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node packages/cli/test/smoke.mjs && node packages/cli/test/plugins.mjs && node packages/cli/test/publish.mjs && node packages/cli/test/malformed.mjs && node packages/cli/test/analytics-format.mjs && node packages/cli/test/report.mjs && node packages/cli/test/locale.mjs && node packages/registry/test/registry.mjs && node packages/ledger/test/merge.mjs && node packages/ledger/test/cli.mjs",
+    "test": "node packages/cli/test/smoke.mjs && node packages/cli/test/plugins.mjs && node packages/cli/test/publish.mjs && node packages/cli/test/malformed.mjs && node packages/cli/test/analytics-format.mjs && node packages/cli/test/report.mjs && node packages/cli/test/locale.mjs && node packages/cli/test/panel.mjs && node packages/registry/test/registry.mjs && node packages/ledger/test/merge.mjs && node packages/ledger/test/cli.mjs",
     "smoke": "node packages/cli/test/smoke.mjs",
     "doctor": "node packages/cli/bin/nebis.mjs doctor",
     "registry": "node packages/registry/bin/nebis-registry.mjs",
