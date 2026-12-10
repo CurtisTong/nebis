@@ -68,6 +68,8 @@ export function summarizeTurn(turn, config = {}) {
   // adapter did not, so every DSH S1 arrived as `refs: []` and no proposal could
   // name the failure it was built on.
   const errorRefs = []
+  // What the user objected to, not only that they did.
+  const correctionRefs = []
   let userCorrections = 0
   const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // The slice starts at the last turn/end, so the first user message of a turn
@@ -90,6 +92,8 @@ export function summarizeTurn(turn, config = {}) {
       const text = messageText(data)
       if (sawAgentAction && looksLikeCorrection(text)) {
         userCorrections += 1
+        const ref = correctionRef(text)
+        if (ref !== '') correctionRefs.push(ref)
         const category = correctionCategory(text)
         if (category) correctionCategories[category] += 1
       }
@@ -108,7 +112,13 @@ export function summarizeTurn(turn, config = {}) {
     const categories = Object.fromEntries(
       Object.entries(correctionCategories).filter(([, count]) => count > 0),
     )
-    signals.push({ type: 'S2', name: 'user_correction', count: userCorrections, ...(Object.keys(categories).length ? { categories } : {}) })
+    signals.push({
+      type: 'S2',
+      name: 'user_correction',
+      count: userCorrections,
+      ...(correctionRefs.length > 0 ? { refs: correctionRefs.slice(0, 10) } : {}),
+      ...(Object.keys(categories).length ? { categories } : {}),
+    })
   }
 
   return {
@@ -138,6 +148,24 @@ function toolErrorRef(data) {
   const head = parts[0]
   const rest = parts.slice(1)
   return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
+}
+
+/**
+ * One line naming what the user objected to, for the kernel's `refs`.
+ *
+ * The S1 branch above exists because a count with no reference cannot be turned
+ * into a proposal: nothing names the thing that failed. The same is true one
+ * signal over — "the user corrected the work" is not learnable, "the user said
+ * 这个字段应该用 string" is — and this branch had the same hole. `hook.mjs` fills
+ * `correctionRefs` from the transcript it is reading; a plugin has no transcript
+ * to point at, so the quote itself is the reference.
+ *
+ * Bounded here rather than only at the kernel: the kernel folds a ref to 200
+ * characters, and a multi-kilobyte paste should not travel through the plugin's
+ * stdin at all. 120 leaves room for the fold and keeps the record readable.
+ */
+function correctionRef(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
 // Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated

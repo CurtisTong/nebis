@@ -93,6 +93,44 @@ check('a clean DSH turn produces no signals', () => {
   if (record.session !== 'dsh-clean') throw new Error(`session=${record.session}`)
 })
 
+check('a DSH correction says what the user objected to', () => {
+  // A count with no reference is not learnable: "user_correction×2" leaves the
+  // reflection agent to invent what was corrected. `hook.mjs` has always filled
+  // `correctionRefs`; the two plugin adapters did not, which is why every S2 in a
+  // plugin-fed store arrived as `refs: []` and no proposal could be built on one.
+  const record = summarizeTurn({
+    sessionId: 'dsh-refs',
+    events: [
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: '不对，这个字段应该用 string' }] } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: '  No,  use the other file  ' }] } },
+      { type: 'turn/end', data: { turn: 1 } },
+    ],
+  })
+  const s2 = record.signals.find((signal) => signal.type === 'S2')
+  if (!s2) throw new Error(`signals=${JSON.stringify(record.signals)}`)
+  if (s2.count !== 2) throw new Error(`count=${s2.count}`)
+  if (!Array.isArray(s2.refs) || s2.refs.length !== 2) throw new Error(`refs=${JSON.stringify(s2.refs)}`)
+  if (s2.refs[0] !== '不对，这个字段应该用 string') throw new Error(`first ref=${JSON.stringify(s2.refs[0])}`)
+  // Collapsed to one line: a newline in a ref would break the listing it feeds.
+  if (s2.refs[1] !== 'No, use the other file') throw new Error(`second ref=${JSON.stringify(s2.refs[1])}`)
+})
+
+check('a long correction is bounded before it reaches the record', () => {
+  const long = `不对，${'改'.repeat(400)}`
+  const dsh = summarizeTurn({
+    sessionId: 'dsh-long',
+    events: [
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: long }] } },
+    ],
+  })
+  const ref = dsh.signals.find((signal) => signal.type === 'S2')?.refs?.[0]
+  // The kernel folds a ref to 200 characters; the adapter keeps it at 120 so a
+  // paste never travels through the plugin's stdin in the first place.
+  if (!ref || ref.length > 120) throw new Error(`ref length=${ref?.length}`)
+})
+
 check('a DSH tool error and correction produce S1/S2', () => {
   const record = summarizeTurn({
     sessionId: 'dsh-bad',
@@ -307,6 +345,19 @@ check('the kernel and both adapters agree on every correction', () => {
 check('a clean opencode session produces no signals', () => {
   const record = summarize([{ role: 'assistant', parts: [{ type: 'text', text: 'done' }] }], 'oc-clean')
   if (record.signals.length !== 0) throw new Error(`signals=${record.signals.length}`)
+})
+
+check('an opencode correction says what the user objected to', () => {
+  const record = summarize(
+    [
+      { role: 'assistant', parts: [{ type: 'text', text: 'done' }] },
+      { role: 'user', parts: [{ type: 'text', text: '改成用 pnpm 装' }] },
+    ],
+    'oc-refs',
+  )
+  const s2 = record.signals.find((signal) => signal.type === 'S2')
+  if (!s2) throw new Error(`signals=${JSON.stringify(record.signals)}`)
+  if (!Array.isArray(s2.refs) || s2.refs[0] !== '改成用 pnpm 装') throw new Error(`refs=${JSON.stringify(s2.refs)}`)
 })
 
 check('an opencode tool error and correction produce S1/S2', () => {

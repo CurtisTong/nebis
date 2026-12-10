@@ -183,6 +183,20 @@ export function decideTrigger(record, counter, options = {}) {
 export function summarize(record) {
   // `summarize` is what `reflect` prints per record, and `tool`/`name` arrive from
   // a payload: a newline in either forged an entry that looked like kernel output.
-  const sig = record.signals.map((s) => `${s.type}:${oneLine(s.name)}×${s.count}`).join(' ')
+  //
+  // `refs` are what make a signal learnable — "user_correction×1" is not a lesson,
+  // the sentence the user actually wrote is — and until they were shown, the
+  // reflection agent had to open the record file to see them. Two per signal and
+  // 60 characters each: the listing has to stay scannable, and the full list is
+  // still in `--json`.
+  const sig = (record.signals ?? [])
+    .map((s) => {
+      const refs = (Array.isArray(s.refs) ? s.refs : [])
+        .slice(0, 2)
+        .map((ref) => oneLine(ref, 60))
+        .filter((ref) => ref !== '')
+      return `${s.type}:${oneLine(s.name)}×${s.count}${refs.length > 0 ? ` (${refs.join('; ')})` : ''}`
+    })
+    .join(' ')
   return `${oneLine(record.outcome)} ${oneLine(record.tool)} ${sig || '(no signal)'}`
 }

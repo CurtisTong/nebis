@@ -101,6 +101,20 @@ function isToolFailure(state) {
  * usable as evidence. A part carrying neither still gets one entry, so the count
  * and the reference list cannot disagree about how many calls failed.
  */
+/**
+ * One line naming what the user objected to, for the kernel's `refs`.
+ *
+ * Same reason as the S1 half: a count with no reference cannot become a
+ * proposal, because nothing names the thing that was wrong. `hook.mjs` fills
+ * `correctionRefs` from the transcript it reads; a plugin has no transcript to
+ * point at, so the quote itself is the reference. Bounded here because the
+ * kernel only folds a ref to 200 characters and the record should not carry a
+ * paste.
+ */
+function correctionRef(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
 function toolErrorRef(part) {
   // opencode 1.x names the tool `tool`; 2.x uses `name`.
   const named = typeof part?.name === 'string' && part.name.trim() !== '' ? part.name : part?.tool
@@ -159,6 +173,8 @@ function summarize(messages, sessionId) {
   // errors; `hook.mjs` fills it and this adapter did not, so every opencode S1
   // arrived as `refs: []`.
   const errorRefs = []
+  // What the user objected to, not only that they did.
+  const correctionRefs = []
   const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   // Messages arrive in order. A user message before anything the agent did is
   // the request that starts the session, not a correction of work that has not
@@ -184,6 +200,8 @@ function summarize(messages, sessionId) {
       }
       if (part?.type === 'text' && role === 'user' && sawAgentAction && looksLikeCorrection(part.text)) {
         corrections += 1
+        const ref = correctionRef(part.text)
+        if (ref !== '') correctionRefs.push(ref)
         const category = correctionCategory(part.text)
         if (category) correctionCategories[category] += 1
       }
@@ -203,7 +221,13 @@ function summarize(messages, sessionId) {
     const categories = Object.fromEntries(
       Object.entries(correctionCategories).filter(([, count]) => count > 0),
     )
-    signals.push({ type: 'S2', name: 'user_correction', count: corrections, ...(Object.keys(categories).length ? { categories } : {}) })
+    signals.push({
+      type: 'S2',
+      name: 'user_correction',
+      count: corrections,
+      ...(correctionRefs.length > 0 ? { refs: correctionRefs.slice(0, 10) } : {}),
+      ...(Object.keys(categories).length ? { categories } : {}),
+    })
   }
 
   return {
