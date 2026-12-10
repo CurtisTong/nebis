@@ -665,7 +665,7 @@ publish withdraw <id>     标记远端页面待移除（平台没有删除通道
 - 损坏的队列文件不再让循环停摆。`readQueueSince` 过去遇到任何格式错误的已终止行就抛错，而 `record`/`reflect` 会读整个队列 —— 于是旧日子里的一行坏数据就让 `record` 在前门失败，`status`/`doctor` 也随之失败。现在该文件被跳过并点名（`record` 报告 `… its rows are not counted here`），与 `usage.jsonl` 和 `batch.json` 早已得到的处理相同。
 - `gc --write` 报告它实际移除了什么，而不是它计划移除什么。一个删不掉的文件（只读目录）过去会让页眉写着 `gc (files removed)`、计数写着 `versions 1`，而文件还在原处 —— 退出码 0。现在它会打印 `gc (0 of 1 removed, 1 failed)`，点名该文件，并以 1 退出，所以定时的清理不会静默失败。
 - 用户存储库（`~/.nebis`）以 `0700` 模式创建：它聚合机器上每个仓库的记忆，所以其他账户读不到。项目存储库保持通常的模式，因为它是用来提交的。
-- 存储库要求 git 忽略的内容与打算提交的内容一致：`config.json`、`memory.jsonl`、`skills/` 和 `replay/tasks/` 被跟踪；`ledger.jsonl`、`queue/`、`proposals/`、`versions/`、`usage.jsonl` 和 `.lock` 不被跟踪。`ledger.jsonl` 过去会被提交，让一份只追加日志出现在每一次合并里。
+- **项目**存储库要求 git 忽略的内容，与打算提交到那里的内容一致：`config.json`、`memory.jsonl`、`skills/` 和 `replay/tasks/` 被跟踪；`ledger.jsonl`、`queue/`、`proposals/`、`versions/`、`usage.jsonl` 和 `.lock` 不被跟踪。（本仓库是例外：它是内核本身，整个 `.nebis/` 都被忽略 —— 任何人在本机产生的记录都不该进它的历史，见 `.gitignore`。）`ledger.jsonl` 过去会被提交，让一份只追加日志出现在每一次合并里。
 
 ### 记忆与提升
 

@@ -1,32 +1,29 @@
-# --- nebis: project-scope state that must NOT be committed ---
+# --- nebis: this repository's own store ---
 
-# machine-local proposal queue and counters
-.nebis/.lock
-.nebis/usage.jsonl
-.nebis/ledger.jsonl
-.nebis/batch.json
-.nebis/batches/
-.nebis/proposals/
-.nebis/queue/
-.nebis/counter.json
-.nebis/adapters/
-.nebis/reports/
-.nebis/replay/runs/
-.nebis/versions/
-.nebis/publish/
+# There is no per-path list here, on purpose. `.nebis/` is ignored whole, so an
+# entry such as `.nebis/queue/` could never fire — and a rule that cannot fire
+# reads as a guarantee it does not make. The list that matters lives where it is
+# enforced: the `.nebis/.gitignore` template `init` writes into a user's store
+# (`MACHINE_LOCAL_IGNORE` in `packages/cli/src/store.mjs`), which a check keeps
+# honest and the README documents.
 
-# This repository dogfoods the kernel on itself, so its store is scratch: the
-# claims it captures, the queue and the publish jobs are local, and `init`
-# recreates all of it. A normal project store commits memory.jsonl and its
-# skills — the store template says so, and it is right for one that shares.
-# Here nothing under .nebis/ ships, memory.jsonl included.
+# This repository is the kernel itself, and it dogfoods the kernel on itself:
+# `.nebis/` here is one machine's scratch store, recreated by `init`, holding
+# whatever that machine happened to record. Users install the package and their
+# own stores live in their own repositories; nothing a run produces on a
+# developer's machine belongs in this history.
+#
+# So the whole directory is ignored, not just the machine-local entries. The
+# `.nebis/.gitignore` that `init` writes into a *user's* store is a different
+# file with a different answer — there `config.json`, `memory.jsonl`, `skills/`
+# and `replay/tasks/` are meant to be committed, because that store is the
+# project's shared knowledge. Template: `packages/cli/src/store.mjs`
+# (`MACHINE_LOCAL_IGNORE`), and a check keeps it honest.
+#
+# Ignoring the parent is deliberate and not layered with `!` exceptions: git
+# cannot re-include a file whose parent directory is excluded, so a negation
+# list here would be silently inert and read as a promise it cannot keep.
 .nebis/
-
-# what SHOULD be committed from .nebis/ (allow-list):
-#   .nebis/config.json
-#   .nebis/memory.jsonl
-#   .nebis/skills/
-#   .nebis/replay/tasks/
 
 # --- node / os ---
 node_modules/
