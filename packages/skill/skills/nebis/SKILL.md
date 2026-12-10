@@ -131,12 +131,14 @@ at `replay/tasks/<id>.json`:
 - `nebis replay` lists cards and recorded runs. `nebis replay --examples` prints
   three starter cards (a `number` card, an `exit` card and a container card);
   copy one into `.nebis/replay/tasks/` and replace both commands.
-- Running the same card again does not strengthen the evidence. The kernel counts
-  attempts of the same card, candidate body and baseline body: a proposal citing
+- Running the same measurement again does not strengthen the evidence. The kernel
+  counts attempts per card id, candidate body and baseline body: a proposal citing
   anything but the first usable run is escalated (`run-selected(k/n)`), because
-  taking runs until one improves is a selection, not a measurement. Re-run only
-  after the card or the body changed — or say why a human should accept it with
-  `--force`.
+  taking runs until one improves is a selection, not a measurement. Editing the
+  card does not reset that count; a *new* card does, and `proposal show` then
+  names the other cards that measured the same body — do not rotate cards to get
+  a clean count. Re-run only after the card or the body changed — or say why a
+  human should accept it with `--force`.
 - `nebis replay run <task>` executes the two commands three times each and writes
   `replay/runs/<id>.json`. **It executes user-defined commands**; review the card
   before running it. The command sees an allowlisted environment (`PATH`, `HOME`,

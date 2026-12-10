@@ -125,14 +125,27 @@ export function cmdProposal(flags, args, cwd) {
       .find((proposal) => proposal.id === id)
     if (!found) die(noProposalHere(id, scope, cwd), 2)
     const measured = measuredCommands(scope, found, { cwd })
+    const notes = []
     // One thing the kernel *can* tell apart from a real measurement: a card whose
     // two commands are the same string. It measures nothing about the change, and
     // saying so is a fact about the card, not a guess about whether the commands
     // read the artifact.
-    const notes =
-      measured && typeof measured.baseline === 'string' && measured.baseline === measured.candidate
-        ? ['baseline and candidate are the same command — this run measures nothing about the change']
-        : []
+    if (measured && typeof measured.baseline === 'string' && measured.baseline === measured.candidate) {
+      notes.push('baseline and candidate are the same command — this run measures nothing about the change')
+    }
+    // Counted live rather than read back from the proposal: the field stored at
+    // `propose` time is a snapshot, and "how many cards measured this body" is
+    // exactly the kind of fact a reviewer needs to see as it stands *now*.
+    const history = measured ? replayRunHistory(scope, found.replay?.runId, { cwd }) : null
+    if (history && history.cards > 1) {
+      // `map(oneLine)` would pass the index as `oneLine`'s `max` and truncate
+      // the second and third card names to one and two characters.
+      const shown = history.otherCards.slice(0, 3).map((card) => oneLine(card)).join(', ')
+      const rest = history.otherCards.length > 3 ? `, +${history.otherCards.length - 3} more` : ''
+      notes.push(
+        `this body was also measured by ${history.otherCards.length === 1 ? 'another card' : `${history.otherCards.length} other cards`} (${shown}${rest}); each card counts as its own measurement, so compare them before trusting this run`,
+      )
+    }
     out(
       {
         bucket: found.bucket,
@@ -679,32 +692,51 @@ export function previewPatch(text) {
  * A proposal cites one run; the gate checks that the run measured this body and
  * improved. Nothing in that asks how many runs the author had to take before one
  * improved — and each attempt raises the chance that a null effect produces the
- * one result the gate admits. Running the same card, candidate body and baseline
- * body again is a *selection* once you cite the later one, so the second run of a
- * group is escalated to a human rather than merged silently.
+ * one result the gate admits. Running the same measurement again is a *selection*
+ * once you cite the later run, so the second one is escalated to a human rather
+ * than merged silently.
  *
- * Grouping is `taskHash + candidateHash + targetHash`: the card, the body under
- * test, and the body it was compared against. `environmentHash` is deliberately
- * excluded — it hashes `PATH`, so a card could reset its own attempt count by
- * changing an environment variable. Runs whose commands never ran are not
- * measurements and do not count: re-running after a broken invocation is not a
- * second attempt at the same measurement.
+ * A measurement is identified by the card **id**, the candidate body and the
+ * baseline body — not by the card's text. `taskHash` was tried and it is not an
+ * identity: adding a comment field to a card changes the hash without changing
+ * what runs, so a one-field edit reset the attempt count and the guard only ever
+ * caught accidents. Editing a card keeps it the same card; writing a *new* card
+ * is what starts a new measurement, and a new card is a new file in a directory
+ * the store tracks.
+ *
+ * `cards`/`otherCards` count the *other* cards that measured this same body. They
+ * are reported, never escalated: two cards for one body is also how a team
+ * measures two aspects of the same change, and a reviewer can tell the two apart
+ * by reading the cards.
+ *
+ * `environmentHash` is deliberately excluded from the identity — it hashes
+ * `PATH`, so a card could reset its own attempt count by changing an environment
+ * variable. Runs whose commands never ran are not measurements and do not count:
+ * re-running after a broken invocation is not a second attempt at the same
+ * measurement.
  */
 export function replayRunHistory(scope, citedId, { cwd } = {}) {
   let unreadable = 0
   const runs = listReplayRuns(scope, { cwd, onError: () => { unreadable += 1 } })
   const cited = runs.find((entry) => entry?.id === citedId)
-  if (!cited) return { attempt: 1, total: 0, unreadable }
-  const keyOf = (entry) =>
-    [entry.taskHash, entry.candidateHash, entry.targetHash]
-      .map((value) => (typeof value === 'string' && value !== '' ? value : 'none'))
-      .join(':')
-  const group = keyOf(cited)
-  const measured = runs
-    .filter((entry) => keyOf(entry) === group && runBlocker(entry) === null)
+  if (!cited) return { attempt: 1, total: 0, unreadable, cards: 0, otherCards: [] }
+  const named = (value) => (typeof value === 'string' && value !== '' ? value : 'none')
+  const bodyKey = (entry) => `${named(entry.candidateHash)}:${named(entry.targetHash)}`
+  const cardOf = (entry) => named(entry.task)
+  const usable = runs.filter((entry) => runBlocker(entry) === null)
+  const sameBody = usable.filter((entry) => bodyKey(entry) === bodyKey(cited))
+  const sameCard = sameBody
+    .filter((entry) => cardOf(entry) === cardOf(cited))
     .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? b.id)))
-  const index = measured.findIndex((entry) => entry.id === citedId)
-  return { attempt: index < 0 ? 1 : index + 1, total: measured.length, unreadable }
+  const index = sameCard.findIndex((entry) => entry.id === citedId)
+  const cards = [...new Set(sameBody.map(cardOf))].sort()
+  return {
+    attempt: index < 0 ? 1 : index + 1,
+    total: sameCard.length,
+    unreadable,
+    cards: cards.length,
+    otherCards: cards.filter((card) => card !== cardOf(cited)),
+  }
 }
 
 export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {

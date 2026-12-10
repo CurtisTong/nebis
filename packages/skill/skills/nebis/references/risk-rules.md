@@ -51,11 +51,15 @@ escalation from a serious one without opening the file.
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
 - `replay-task-changed`: the task card was edited after the run.
-- `run-selected(k/n)`: this run is the k-th usable measurement of the same card,
-  candidate body and baseline body (n in total). A proposal citing anything but
-  the first one has selected the result it likes: each extra attempt raises the
-  chance that a null effect produces the one verdict the gate admits. Pass the
-  first run's id, or have a human accept with `--force`.
+- `run-selected(k/n)`: this run is the k-th usable measurement of the same
+  measurement (n in total), identified by the card's id, the candidate body and
+  the baseline body. Editing a card keeps the count; a *new* card starts one — so
+  `proposal show` names the other cards that measured the same body rather than
+  escalating, and a reviewer decides whether that is a second aspect or a second
+  attempt. A proposal citing anything but the first run of its measurement has
+  selected the result it likes: each extra attempt raises the chance that a null
+  effect produces the one verdict the gate admits. Pass the first run's id, or
+  have a human accept with `--force`.
 - `run-history-unreadable(n)`: n run files could not be read, so the kernel
   cannot show that this was the first attempt. The same rule as an unreadable
   ledger or usage log: unreadable evidence proves nothing, so a human looks.

@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | F1 | **高** | `proposal.mjs` 重复提案计数 | 用 `target` 当主体，而记忆提案的 `target` 恒为 `memory.jsonl`：三条无关主张被拒后，第四条全新主张被升为高风险 | **已修复** |
 | F2 | 中 | `json-contract.mjs` | `proposal list` 的 `notes` 总会输出，却只在 `allowed` 里；契约应当把它列入 `required` | **已修复** |
-| F3 | 中 | `replayRunHistory` 分组 | 分组键含 `taskHash`，**改卡片即可把计数重置**；这是「卡由人写」的信任边界，不是可本地修复的 bug | 留作决策 |
+| F3 | 中 | `replayRunHistory` 分组 | 分组键含 `taskHash`，**改一个字段即可把计数重置**（实测 `description` 一行让 attempt 从 3 回到 1） | **已修复**（改按卡片 id 分组 + 跨卡片提示） |
 | F4 | 低 | `cli.mjs` `replay run` | 每次运行都扫整个 `runs/` 目录（O(n)）；实测 401 条运行 0.05 s，可接受 | 已优化（`--json` 跳过） |
 | F5 | 低 | `proposal show` | 展示的是 propose 时存下的 `selection`/`repeatRejected`；等待期间新增运行不会反映，accept 时才会重算 | 记录 |
 | F6 | 低 | 并发 `gc` | `listReplayRuns` 读取瞬间被 `gc` 删掉的文件会被算成 `run-history-unreadable`，导致一次误升级 | 记录 |
@@ -70,13 +70,20 @@ if (proposal.scope === 'skill') {
 
 ---
 
-## 四、F3（中，未修复）：卡片轮换可重置计数
+## 四、F3（中，已修复）：卡片轮换可重置计数
 
-`replayRunHistory` 的分组是 `taskHash + candidateHash + targetHash`。代理若能在两次运行之间改任务卡（加一个字段、调一个默认值），`taskHash` 变化 → 新分组 → `attempt` 回到 1。
+`replayRunHistory` 原分组是 `taskHash + candidateHash + targetHash`。代理若在两次运行之间改任务卡，`taskHash` 变化 → 新分组 → `attempt` 回到 1。实测：同一张 `rt-a` 连跑两次得到 `attempt 2 of 2`，给卡片加上 `"description": "notes for humans"`（不影响任何命令）后第三次运行**没有** attempt 行，提案里 `selection.attempt = 1`、`taskChanged = false`，`run-selected` 完全消失。
 
-- 这不是实现错误：换卡片确实意味着「换了一次测量」；把不同卡片算成同一组会惩罚正当的卡片迭代。
-- 它属于设计文档 §1.14 已经点明的残余风险：**卡是人写的**是信任根的前提，而内核只能证明卡没变（`taskHash`），不能证明谁写的、也不能证明「同一目标只测过一次」。
-- 若要进一步收紧，可选的判据是「同一 `(target, candidateHash)` 在窗口内出现过的**不同** `taskHash` 数」→ `card-rotated(n)`，代价是卡片迭代会被要求人工签字。这是产品取舍，本轮不做。
+关键点在 `taskHash` 不是身份：它是卡片**全文**的哈希，加一个注释字段就变，而「跑起来的东西」一个字节都没变。守卫因此只挡得住手滑的重跑。
+
+**修复（B + D）**：
+
+- **B**：分组改成「卡片 **id** + 候选正文 + 基线正文」。改卡片不再重置计数；写一张**新卡**才是一次新测量。选 id 而不是全文哈希，是因为「同一张卡改了命令再跑」本来就该由人看一眼（旧运行也已被 `replay-task-changed` 判为失效），而「加个注释字段就能归零」是不可接受的。
+- **D**：`proposal show` 现场统计同一个（候选正文, 基线正文）被哪些卡片测过，多张时打印一行只读提示（不升级）——两张卡测同一个正文也可能是在测这次改动的两个方面，只有审阅者能分辨，所以给证据而不是给判定。
+
+实现 D 时踩到一个自己挖的坑，记在这里：`otherCards.slice(0, 3).map(oneLine)` 会把数组下标当作 `oneLine(value, max)` 的 `max`，于是第二个卡名被截成 1 个字符、第三个截成 2 个字符（实测输出 `(rt-c1, r, rt, +1 more)`）。已改为显式箭头函数，并加了一条断言「四个卡名完整、第五个进 `+1 more`」的测试——只测一个卡名的用例恰好看不出这个问题。
+
+仍然保留的口子：**新建一张卡**可以绕过计数。代价从「无声地加一个字段」变成「新增一个入库目录里的文件」，在 `git status` 里可见；这是刻意的取舍，写进了 README。
 
 ---
 
@@ -105,8 +112,9 @@ if (proposal.scope === 'skill') {
 
 ```bash
 npm test
-# smoke 340 passed / plugins 17 / analytics-format 8 / registry 14 / ledger 24 / ledger-cli 15
-# 共 418 passed, 0 failed, exit 0
+# smoke 343 passed / plugins 21 / malformed 29 / publish 27 / analytics-format 8 /
+# registry 14 / ledger 24 / ledger-cli 15  → 481 passed, 0 failed, exit 0
+# （publish 与 malformed 两套来自同一工作区里并行进行、不属于本次审查的改动）
 ```
 
 F1 的手工复现（沙箱 `HOME`，避免读到本机 `~/.nebis`）：

@@ -14170,6 +14170,38 @@ check('a new candidate body starts a new measurement group', () => {
   }
 })
 
+check('editing the card does not start a new measurement', () => {
+  const dir = path.join(sandbox, 'runrotated')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'rotated')
+  const card = {
+    id: 'rt-rot',
+    target: 'rotated',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/rotated.md' },
+  }
+  writeTask(dir, card)
+  run(['replay', 'run', 'rt-rot', '--json'], { cwd: dir })
+
+  // `taskHash` was the group key first, and it is not an identity: adding a
+  // field that does not change what runs (a note for humans) produced a new hash
+  // and reset the count to one, so a one-field edit walked past the guard.
+  writeTask(dir, { ...card, description: 'notes for humans' })
+  const again = run(['replay', 'run', 'rt-rot'], { cwd: dir })
+  if (!/attempt 2 of 2/.test(again.stdout)) throw new Error(`an edited card restarted the count: ${again.stdout}`)
+
+  const cited = JSON.parse(run(['replay', 'run', 'rt-rot', '--json'], { cwd: dir }).stdout)
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-950', 'rotated', body, cited.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (!(proposed.escalate ?? []).includes('run-selected(3/3)')) {
+    throw new Error(`editing the card escaped the count: ${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
 check('unreadable run history is named instead of assumed', () => {
   const dir = path.join(sandbox, 'rununreadable')
   fs.mkdirSync(dir)
@@ -14190,6 +14222,82 @@ check('unreadable run history is named instead of assumed', () => {
   const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
   if (!(proposed.escalate ?? []).includes('run-history-unreadable(1)')) {
     throw new Error(`escalate=${JSON.stringify(proposed.escalate)}`)
+  }
+})
+
+check('a second card on the same body is reported, not escalated', () => {
+  const dir = path.join(sandbox, 'runcards')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'twocards')
+  const card = (id) => ({
+    id,
+    target: 'twocards',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/twocards.md' },
+  })
+  writeTask(dir, card('rt-c1'))
+  run(['replay', 'run', 'rt-c1', '--json'], { cwd: dir })
+
+  // A *new* card is a new measurement: two cards for one body is also how a team
+  // measures two aspects of the same change, so this is not an escalation. It is
+  // reported instead, because a rotation and a second aspect look the same from
+  // here and only the reviewer can tell them apart.
+  writeTask(dir, card('rt-c2'))
+  const second = JSON.parse(run(['replay', 'run', 'rt-c2', '--json'], { cwd: dir }).stdout)
+  if (second.runs !== 3) throw new Error(`runs=${second.runs}`)
+
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-951', 'twocards', body, second.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  if ((proposed.escalate ?? []).some((reason) => reason.startsWith('run-selected'))) {
+    throw new Error(`a second card was called a repeat run: ${JSON.stringify(proposed.escalate)}`)
+  }
+  if (proposed.replay.selection?.cards !== 2) {
+    throw new Error(`cards=${JSON.stringify(proposed.replay.selection)}`)
+  }
+
+  const shown = run(['proposal', 'show', 'p-20261201-951'], { cwd: dir }).stdout
+  if (!/also measured by another card \(rt-c1\)/.test(shown)) {
+    throw new Error(`no cross-card note in the text view: ${shown}`)
+  }
+  const json = JSON.parse(run(['proposal', 'show', 'p-20261201-951', '--json'], { cwd: dir }).stdout)
+  if (!(json.notes ?? []).some((note) => /also measured by another card/.test(note))) {
+    throw new Error(`no cross-card note in --json: ${JSON.stringify(json.notes)}`)
+  }
+})
+
+check('the cross-card note names each card, and caps the list', () => {
+  const dir = path.join(sandbox, 'runcardnames')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'manycards')
+  const card = (id) => ({
+    id,
+    target: 'manycards',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/manycards.md' },
+  })
+  // `Array.map(oneLine)` passes the index as `oneLine`'s `max`, which truncated
+  // the second and third names to "r" and "rt". Four cards make the list long
+  // enough to exercise both the names and the "+N more" tail.
+  let cited = null
+  for (const id of ['rt-n1', 'rt-n2', 'rt-n3', 'rt-n4', 'rt-n5']) {
+    writeTask(dir, card(id))
+    cited = JSON.parse(run(['replay', 'run', id, '--json'], { cwd: dir }).stdout)
+  }
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-952', 'manycards', body, cited.id)))
+  run(['propose', '--file', file], { cwd: dir })
+  const shown = run(['proposal', 'show', 'p-20261201-952'], { cwd: dir }).stdout
+  const line = shown.split('\n').find((entry) => /also measured by/.test(entry)) ?? ''
+  if (!line.includes('(rt-n1, rt-n2, rt-n3, +1 more)')) {
+    throw new Error(`the note did not name the cards: ${line}`)
   }
 })
 
