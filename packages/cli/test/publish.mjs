@@ -550,6 +550,25 @@ check('two verify misses become needs-review, and only a person re-runs it', () 
   if (human.state !== 'verified') throw new Error(`state=${human.state}`)
 })
 
+check('a deterministic wrapper refusal is parked for a person, not retried', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim whose wrapper refuses the same way every time.')
+  // Measured on a live dual write: the personal brain already held the page, so
+  // `capture` answered `revision_required`; the wrapper returned rc=1 and every
+  // retry wrote again, failed identically and queued another copy in the
+  // platform's pending captures. A body that meets the same refusal every time is
+  // not a transient, and the attempt budget must not be spent on it.
+  const refused = { ...fx.env, NEBIS_FAKE_RC: '1', NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' }
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: refused }, 3)
+  if (payload.state !== 'needs-review') throw new Error(`state=${payload.state}`)
+  if (!/wrapper-refused\(revision_required\)/.test(String(payload.reason ?? ''))) throw new Error(`reason=${payload.reason}`)
+  // And the reason carries the way out, because "needs review" without a next
+  // step is the half-failure this repo keeps finding.
+  if (!/gbrain delete|new slug/.test(String(payload.reason ?? ''))) throw new Error(`no fix in: ${payload.reason}`)
+  // Nothing was retried: one attempt, one record.
+  if (jobOf(fx, id).attempts.length !== 1) throw new Error(`attempts=${jobOf(fx, id).attempts.length}`)
+})
+
 check('a conflicting body hash stops before the wrapper runs', () => {
   const fx = fixture()
   const id = mergedMemory(fx, 'A claim that already exists with other content.')
@@ -761,8 +780,10 @@ check('publish status --verify reports a page that is no longer there, and exits
   const seen = present.remoteNow.find((entry) => entry.proposalId === id)
   if (seen.now !== 'verified' || seen.recorded !== 'verified') throw new Error(JSON.stringify(seen))
 
-  // The team page goes away (a restore, an admin, a real deletion upstream).
+  // The team page goes away (a restore, an admin, a real deletion upstream). A
+  // real deletion leaves the recent-page listing as well, so both fixtures go.
   fs.rmSync(path.join(fx.fake, 'team.json'), { force: true })
+  fs.rmSync(path.join(fx.fake, 'team-index.json'), { force: true })
   const gone = jsonAt(['publish', 'status', '--verify'], { cwd: fx.dir, env: fx.env }, 3)
   const entry = gone.remoteNow.find((row) => row.proposalId === id)
   if (entry.now !== 'missing') throw new Error(JSON.stringify(entry))
@@ -794,6 +815,7 @@ check('a page that vanished can be put back, but only by a person', () => {
   // `publish --write` short-circuited on the recorded state and `retry` skips a
   // verified job, so the only fix was deleting the job file by hand.
   fs.rmSync(path.join(fx.fake, 'team.json'), { force: true })
+  fs.rmSync(path.join(fx.fake, 'team-index.json'), { force: true })
 
   const refused = run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env, expectExit: 3 })
   if (!/does not return this page any more/.test(refused.stdout)) throw new Error(`refusal=${refused.stdout}`)

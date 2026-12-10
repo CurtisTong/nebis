@@ -538,6 +538,25 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
     // stamps the page server-side), and a page written *before* this attempt is
     // the thing this guard exists to exclude, so the window is generous on the
     // near side and hard on the far side.
+    // Absence from the listing is evidence only when the listing *reaches back
+    // past* the write: it holds the N most recently updated pages, so if its
+    // oldest entry predates this write and our slug is not in it, the page was
+    // removed. If everything in the listing is newer than the write, the page
+    // may simply have aged out of the window, and nothing is proven.
+    if (!page && listing.ok && Array.isArray(listing.pages) && listing.pages.length > 0) {
+      const stamps = listing.pages
+        .map((entry) => Date.parse(entry?.updated_at ?? entry?.updatedAt ?? ''))
+        .filter((value) => Number.isFinite(value))
+      const oldest = stamps.length > 0 ? Math.min(...stamps) : NaN
+      if (Number.isFinite(oldest) && Number.isFinite(floor) && oldest <= floor - CLOCK_SKEW_MS) {
+        return {
+          state: 'missing',
+          detail: `the page is not among the team's ${listing.pages.length} most recently updated pages, and that window reaches back to before this write, so it was removed`,
+          remote: null,
+          durationMs: listing.durationMs,
+        }
+      }
+    }
     if (page && Number.isFinite(floor) && Number.isFinite(at) && at >= floor - CLOCK_SKEW_MS) {
       return {
         state: 'verified',
@@ -610,7 +629,13 @@ export function publish({ body, slug, type, home = os.homedir(), env = process.e
     timedOut,
     durationMs,
     signal: result.signal ?? null,
+    // The short tail is what a job record carries; the wider `stderr` is what
+    // classification reads. A live refusal (`revision_required`) printed its
+    // reason before a deprecation warning and a queue line, so a 400-character
+    // tail from the end never contained it and the refusal was misfiled as a
+    // transient.
     stderrTail: tail(result.stderr),
+    stderr: String(result.stderr ?? '').slice(-8000),
     detail: result.error ? String(result.error.message ?? result.error) : null,
   }
 }

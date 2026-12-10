@@ -513,6 +513,21 @@ export function preflight({ home = os.homedir(), env = process.env } = {}) {
 }
 
 /**
+ * Refusals that will not change by being retried.
+ *
+ * Each entry is a string the wrapper prints and the reason it is terminal. The
+ * list is deliberately short and measured: a refusal that *might* clear on its
+ * own belongs in `retryable-failure`, and putting one here would hide a real
+ * transient from `retry`.
+ */
+const DETERMINISTIC_REFUSALS = [
+  {
+    needle: 'revision_required',
+    why: 'the personal brain already holds this page and `capture` cannot overwrite it without an expected revision; delete that page (`gbrain delete <slug>`) or publish under a new slug',
+  },
+]
+
+/**
  * Decide the state after a write and a query-back.
  *
  * The order matters: a readable page wins over a non-zero exit code (the
@@ -538,6 +553,22 @@ function settle({ result, verified, job, slug }) {
         ...(verified.remote?.via ? { via: verified.remote.via } : {}),
         ...(verified.remote?.updatedAt ? { updatedAt: verified.remote.updatedAt } : {}),
       },
+    }
+  }
+  // Some refusals are deterministic: the same body, run again, meets the same
+  // refusal. Measured on a live dual write — the personal brain already held the
+  // page, so `capture` answered `revision_required`, the wrapper returned rc=1,
+  // and every retry wrote again, failed the same way and queued another copy in
+  // the platform's pending captures. Retrying is not a plan; a person is.
+  //
+  // Checked before the `unchecked` branch on purpose: a refused write also fails
+  // to reach the team, so it would otherwise be filed as "the team was asked and
+  // did not surface this page" and retried five times.
+  if (result && (result.rc ?? 0) !== 0) {
+    const stderr = String(result.stderr ?? result.stderrTail ?? '')
+    const refusal = DETERMINISTIC_REFUSALS.find((entry) => stderr.includes(entry.needle))
+    if (refusal) {
+      return { state: 'needs-review', reason: `wrapper-refused(${refusal.needle}): ${refusal.why}`, remote: null }
     }
   }
   if (verified?.state === 'conflict') {
@@ -748,8 +779,19 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
 
   let drifted = null
   if (job.state === 'verified' && job.bodyHash === item.bodyHash) {
+    // Anchored on the recorded write, so a page that has vanished can be told
+    // apart from one the semantic search simply cannot see. Without the anchor
+    // this re-check never reached the listing, and a deleted page stayed
+    // `verified` for ever.
     const now = gate.ok
-      ? provider.verify({ proposalId: item.proposalId, bodyHash: item.bodyHash, slug: item.slug, home, env })
+      ? provider.verify({
+          proposalId: item.proposalId,
+          bodyHash: item.bodyHash,
+          slug: item.slug,
+          home,
+          env,
+          writtenAfter: job.remote?.updatedAt ?? job.remote?.verifiedAt ?? null,
+        })
       : { state: 'unreachable', detail: gate.detail ?? gate.reason }
     if (now.state === 'verified') {
       return { job, item, write: false, result: null, verified: { state: 'verified', remote: job.remote ?? null }, alreadyVerified: true }
@@ -1012,11 +1054,29 @@ export function cmdPublish(flags, args, cwd) {
     // job changes, so a stale record stays visible next to its current answer.
     const remoteNow = flags.verify
       ? jobs.map((job) => {
-          const now = gbrain.verify({ proposalId: job.proposalId, bodyHash: job.bodyHash, slug: job.slug })
+          // The recorded write time is the anchor a listing check needs: "the
+          // page was updated at or after this moment" is evidence that the page
+          // this job published is still there. Without it a search that returns
+          // a full page of unrelated hits reads as "could not be checked" while
+          // the page sits in the team brain — found on a live run, where
+          // `get_page` answered `id 4113` for the page this command had just
+          // declined to confirm.
+          const anchor = job.remote?.updatedAt ?? job.remote?.verifiedAt ?? null
+          const now = gbrain.verify({
+            proposalId: job.proposalId,
+            bodyHash: job.bodyHash,
+            slug: job.slug,
+            writtenAfter: anchor,
+          })
           return {
             proposalId: job.proposalId,
             recorded: job.state,
             now: now.state,
+            // Which read answered, when the answer came from a page: `query`
+            // matched the body marker, `listing` only proved the page exists at
+            // or after the recorded write. They are not the same claim.
+            via: now.remote?.via ?? null,
+            updatedAt: now.remote?.updatedAt ?? null,
             detail: now.detail,
             checkedAt: nowIso(),
           }
@@ -1037,7 +1097,9 @@ export function cmdPublish(flags, args, cwd) {
               if (!now) return [jobLines(job)]
               const label =
                 now.now === 'verified'
-                  ? 'still readable in the team brain'
+                  ? now.via === 'listing'
+                    ? `still listed in the team brain (updated ${oneLine(now.updatedAt ?? 'at the recorded write')}; the body was not re-read)`
+                    : 'still readable in the team brain'
                   : now.now === 'missing'
                     ? 'the team brain does not return it any more'
                     : now.now === 'conflict'
