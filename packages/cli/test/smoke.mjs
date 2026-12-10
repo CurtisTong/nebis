@@ -14230,22 +14230,22 @@ check('a second card on the same body is reported, not escalated', () => {
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
   const body = writeSkillBody(dir, 'twocards')
-  const card = (id) => ({
+  const card = (id, candidate) => ({
     id,
     target: 'twocards',
     score: { type: 'exit' },
     runs: 3,
     baseline: { cmd: 'false' },
-    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/twocards.md' },
+    candidate: { cmd: candidate, artifact: '.nebis/replay/candidates/twocards.md' },
   })
-  writeTask(dir, card('rt-c1'))
+  writeTask(dir, card('rt-c1', 'true'))
   run(['replay', 'run', 'rt-c1', '--json'], { cwd: dir })
 
-  // A *new* card is a new measurement: two cards for one body is also how a team
-  // measures two aspects of the same change, so this is not an escalation. It is
-  // reported instead, because a rotation and a second aspect look the same from
-  // here and only the reviewer can tell them apart.
-  writeTask(dir, card('rt-c2'))
+  // Two cards for one body is how a team measures two *aspects* of the same
+  // change — which means different commands. That is a new measurement, not a
+  // repeat, so it is reported and not escalated. (A copy of the card, i.e. the
+  // same commands under a second name, is the `card-copy` case and does escalate.)
+  writeTask(dir, card('rt-c2', 'true # second aspect'))
   const second = JSON.parse(run(['replay', 'run', 'rt-c2', '--json'], { cwd: dir }).stdout)
   if (second.runs !== 3) throw new Error(`runs=${second.runs}`)
 
@@ -14299,6 +14299,82 @@ check('the cross-card note names each card, and caps the list', () => {
   if (!line.includes('(rt-n1, rt-n2, rt-n3, +1 more)')) {
     throw new Error(`the note did not name the cards: ${line}`)
   }
+})
+
+check('a copied card running the same commands is the same measurement', () => {
+  const dir = path.join(sandbox, 'runcopies')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'copied')
+  const card = (id) => ({
+    id,
+    target: 'copied',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/copied.md' },
+  })
+  // A new card id resets the attempt count, so copying the card is how a
+  // selection would get a clean "attempt 1" back. The commands do not change,
+  // and the run records them, so the copy is still the same measurement.
+  let cited = null
+  for (const id of ['rt-cp1', 'rt-cp2', 'rt-cp3']) {
+    writeTask(dir, card(id))
+    cited = JSON.parse(run(['replay', 'run', id, '--json'], { cwd: dir }).stdout)
+  }
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-953', 'copied', body, cited.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (!(proposed.escalate ?? []).includes('card-copy(rt-cp1, rt-cp2)')) {
+    throw new Error(`a copied card was not named: ${JSON.stringify(proposed.escalate)}`)
+  }
+  if (proposed.risk !== 'high') throw new Error(`risk=${proposed.risk}`)
+  const refused = run(['proposal', 'accept', 'p-20261201-953'], { cwd: dir, expectExit: 3 })
+  if (!/card-copy/.test(refused.stderr)) throw new Error(`accept did not name it: ${refused.stderr}`)
+
+  // And the batch index says both things without opening the proposal.
+  const list = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!/\[card-copy\(rt-cp1, rt-cp2\) measured-by-3-cards\]/.test(list)) {
+    throw new Error(`the list hides the copy: ${list}`)
+  }
+})
+
+check('two cards measuring different things are not copies', () => {
+  const dir = path.join(sandbox, 'runaspects')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = writeSkillBody(dir, 'aspects')
+  // Two aspects of one change: same body, different commands. That is a
+  // legitimate reason to keep two cards, so it is reported and not escalated.
+  writeTask(dir, {
+    id: 'rt-aspect-one',
+    target: 'aspects',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/aspects.md' },
+  })
+  writeTask(dir, {
+    id: 'rt-aspect-two',
+    target: 'aspects',
+    score: { type: 'exit' },
+    runs: 3,
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'true # second aspect', artifact: '.nebis/replay/candidates/aspects.md' },
+  })
+  run(['replay', 'run', 'rt-aspect-one', '--json'], { cwd: dir })
+  const second = JSON.parse(run(['replay', 'run', 'rt-aspect-two', '--json'], { cwd: dir }).stdout)
+
+  const file = path.join(dir, 'p.json')
+  fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-954', 'aspects', body, second.id)))
+  const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
+  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  if ((proposed.escalate ?? []).some((reason) => reason.startsWith('card-copy'))) {
+    throw new Error(`two different measurements were called copies: ${JSON.stringify(proposed.escalate)}`)
+  }
+  // Visible, but not a verdict.
+  const list = run(['proposal', 'list'], { cwd: dir }).stdout
+  if (!/\[measured-by-2-cards\]/.test(list)) throw new Error(`the second card is invisible: ${list}`)
 })
 
 check('proposal list warns when several gate proposals are read together', () => {

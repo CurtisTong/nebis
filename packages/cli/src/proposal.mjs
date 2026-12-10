@@ -80,7 +80,18 @@ export function cmdProposal(flags, args, cwd) {
           // `high` alone sends the reviewer into every file to find out whether
           // this is routine (`replay-missing`) or serious (evidence citing a
           // session nobody saw). The reason is one short field; put it here.
-          const why = Array.isArray(p.escalate) && p.escalate.length > 0 ? `  [${p.escalate.join(' ')}]` : ''
+          // The batch index is where a reviewer decides what to open, so the
+          // two facts that say "this run is not an independent measurement" have
+          // to be visible here and not only in `show`: a body measured by more
+          // than one card. `selection` was computed when the proposal was filed
+          // — the list says so rather than re-reading every run file per row,
+          // and `accept` re-hydrates before deciding.
+          const measured = Number(p.replay?.selection?.cards ?? 0)
+          const tags = [
+            ...(Array.isArray(p.escalate) ? p.escalate : []),
+            ...(measured > 1 ? [`measured-by-${measured}-cards`] : []),
+          ]
+          const why = tags.length > 0 ? `  [${tags.join(' ')}]` : ''
           // `claim` is agent-written and can carry a newline; `proposal list` is the
           // human gate's index, where a forged line reads as kernel output.
           return `  ${p.id}  ${String(p.risk ?? '?').padEnd(4)}  ${p.scope}/${p.action}  ${p.target}  ${oneLine(p.claim)}${why}`
@@ -719,7 +730,7 @@ export function replayRunHistory(scope, citedId, { cwd } = {}) {
   let unreadable = 0
   const runs = listReplayRuns(scope, { cwd, onError: () => { unreadable += 1 } })
   const cited = runs.find((entry) => entry?.id === citedId)
-  if (!cited) return { attempt: 1, total: 0, unreadable, cards: 0, otherCards: [] }
+  if (!cited) return { attempt: 1, total: 0, unreadable, cards: 0, otherCards: [], copies: [] }
   const named = (value) => (typeof value === 'string' && value !== '' ? value : 'none')
   const bodyKey = (entry) => `${named(entry.candidateHash)}:${named(entry.targetHash)}`
   const cardOf = (entry) => named(entry.task)
@@ -727,15 +738,43 @@ export function replayRunHistory(scope, citedId, { cwd } = {}) {
   const sameBody = usable.filter((entry) => bodyKey(entry) === bodyKey(cited))
   const sameCard = sameBody
     .filter((entry) => cardOf(entry) === cardOf(cited))
-    .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? b.id)))
+    .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? a.id)))
   const index = sameCard.findIndex((entry) => entry.id === citedId)
   const cards = [...new Set(sameBody.map(cardOf))].sort()
+  // The same measurement under a second name. The group key is the card id, so
+  // writing a *new* card file resets the attempt count — and an agent that wants
+  // a run that improved can copy its own card and get attempt 1 back. What that
+  // cannot hide is that both cards ran the *same commands*: a definition is the
+  // two commands, the score, the sample size, the executor and the cwds, all of
+  // which the run already records. Two cards with one definition on one body are
+  // the same measurement whatever they are called.
+  //
+  // A team measuring two aspects of one change gives the two cards different
+  // commands, so this does not fire on that. Legacy runs (no `candidateHash`)
+  // are excluded: `none:none` would group unrelated old measurements together.
+  const definitionKey = (entry) =>
+    JSON.stringify([
+      entry.baseline?.cmd ?? null,
+      entry.candidate?.cmd ?? null,
+      entry.score ?? null,
+      entry.runs ?? null,
+      entry.executor?.type ?? null,
+      entry.executor?.image ?? null,
+      entry.baseline?.cwd ?? null,
+      entry.candidate?.cwd ?? null,
+    ])
+  const copies = cited.candidateHash
+    ? [...new Set(sameBody.filter((entry) => definitionKey(entry) === definitionKey(cited)).map(cardOf))]
+        .filter((card) => card !== cardOf(cited))
+        .sort()
+    : []
   return {
     attempt: index < 0 ? 1 : index + 1,
     total: sameCard.length,
     unreadable,
     cards: cards.length,
     otherCards: cards.filter((card) => card !== cardOf(cited)),
+    copies,
   }
 }
 

@@ -192,6 +192,15 @@ export function classify(proposal, config = {}, usage = {}) {
         if (Number(selection.attempt) > 1) {
           escalate.push(`run-selected(${Number(selection.attempt)}/${Number(selection.total)})`)
         }
+        // A second card running the same commands on the same body is the same
+        // measurement under another name — the attempt count resets on a new
+        // card, so this is the shape a selection takes once the card has been
+        // copied. Names come from card files, so they are collapsed like every
+        // other value that reaches a line-oriented view.
+        const copies = Array.isArray(selection.copies) ? selection.copies : []
+        if (copies.length > 0) {
+          escalate.push(`card-copy(${copies.slice(0, 3).map((card) => oneLine(card)).join(', ')})`)
+        }
       }
     }
   }

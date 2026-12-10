@@ -135,9 +135,11 @@ at `replay/tasks/<id>.json`:
   counts attempts per card id, candidate body and baseline body: a proposal citing
   anything but the first usable run is escalated (`run-selected(k/n)`), because
   taking runs until one improves is a selection, not a measurement. Editing the
-  card does not reset that count; a *new* card does, and `proposal show` then
-  names the other cards that measured the same body — do not rotate cards to get
-  a clean count. Re-run only after the card or the body changed — or say why a
+  card does not reset that count; a *new* card does — and copying a card is not a
+  way around it either: a second card whose commands, score and sample size are
+  the same as another card's is the same measurement (`card-copy`), whatever it
+  is called. Two cards for one body are legitimate only when they measure
+  different things. Re-run only after the card or the body changed — or say why a
   human should accept it with `--force`.
 - `nebis replay run <task>` executes the two commands three times each and writes
   `replay/runs/<id>.json`. **It executes user-defined commands**; review the card

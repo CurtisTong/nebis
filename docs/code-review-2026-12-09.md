@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | F1 | **高** | `proposal.mjs` 重复提案计数 | 用 `target` 当主体，而记忆提案的 `target` 恒为 `memory.jsonl`：三条无关主张被拒后，第四条全新主张被升为高风险 | **已修复** |
 | F2 | 中 | `json-contract.mjs` | `proposal list` 的 `notes` 总会输出，却只在 `allowed` 里；契约应当把它列入 `required` | **已修复** |
-| F3 | 中 | `replayRunHistory` 分组 | 分组键含 `taskHash`，**改一个字段即可把计数重置**（实测 `description` 一行让 attempt 从 3 回到 1） | **已修复**（改按卡片 id 分组 + 跨卡片提示） |
+| F3 | 中 | `replayRunHistory` 分组 | 分组键含 `taskHash`，**改一个字段即可把计数重置**（实测 `description` 一行让 attempt 从 3 回到 1） | **已修复**（按卡片 id 分组；复制卡片由 `card-copy` 拦截；跨卡提示进 `list`/`show`） |
 | F4 | 低 | `cli.mjs` `replay run` | 每次运行都扫整个 `runs/` 目录（O(n)）；实测 401 条运行 0.05 s，可接受 | 已优化（`--json` 跳过） |
 | F5 | 低 | `proposal show` | 展示的是 propose 时存下的 `selection`/`repeatRejected`；等待期间新增运行不会反映，accept 时才会重算 | 记录 |
 | F6 | 低 | 并发 `gc` | `listReplayRuns` 读取瞬间被 `gc` 删掉的文件会被算成 `run-history-unreadable`，导致一次误升级 | 记录 |
@@ -79,11 +79,22 @@ if (proposal.scope === 'skill') {
 **修复（B + D）**：
 
 - **B**：分组改成「卡片 **id** + 候选正文 + 基线正文」。改卡片不再重置计数；写一张**新卡**才是一次新测量。选 id 而不是全文哈希，是因为「同一张卡改了命令再跑」本来就该由人看一眼（旧运行也已被 `replay-task-changed` 判为失效），而「加个注释字段就能归零」是不可接受的。
-- **D**：`proposal show` 现场统计同一个（候选正文, 基线正文）被哪些卡片测过，多张时打印一行只读提示（不升级）——两张卡测同一个正文也可能是在测这次改动的两个方面，只有审阅者能分辨，所以给证据而不是给判定。
+- **D**：`proposal show` 现场统计同一个（候选正文, 基线正文）被哪些卡片测过，多张时打印一行只读提示（不升级）——两张卡测同一个正文也可能是在测这次改动的两个方面，只有审阅者能分辨，所以给证据而不是给判定。同一计数也进了 `proposal list` 的方括号（`[measured-by-2-cards]`），用的是提案里存下的快照（`accept` 会重新 hydrate）。
 
 实现 D 时踩到一个自己挖的坑，记在这里：`otherCards.slice(0, 3).map(oneLine)` 会把数组下标当作 `oneLine(value, max)` 的 `max`，于是第二个卡名被截成 1 个字符、第三个截成 2 个字符（实测输出 `(rt-c1, r, rt, +1 more)`）。已改为显式箭头函数，并加了一条断言「四个卡名完整、第五个进 `+1 more`」的测试——只测一个卡名的用例恰好看不出这个问题。
 
-仍然保留的口子：**新建一张卡**可以绕过计数。代价从「无声地加一个字段」变成「新增一个入库目录里的文件」，在 `git status` 里可见；这是刻意的取舍，写进了 README。
+**仍然保留的口子（已二次收紧）**：新建一张卡本身不会重置计数，但**复制**一张卡会让 attempt 回到 1。实测三张内容相同的卡、引用第三张运行 → `attempt 1/1`、`risk: low`、`accept` 不带 `--force` 直接 `exit=0`，也就是说 B+D 之后这条路仍然能免审通过。
+
+于是补了 **E（`card-copy`）**：判据来自运行记录本身，不需要读卡片文件——同一正文 + 同一「测量定义」（两条命令、`score`、`runs`、`executor`、两边 `cwd`）被 **>1 个卡片 id** 跑过 → `card-copy(<cards>)` 升级为高风险。实测：
+
+| 场景 | 结果 |
+|---|---|
+| 三张内容相同的卡，引用第三张 | `risk: high`，`card-copy(rt-a, rt-b)`，`accept` 不带 `--force` → `exit=3` |
+| 两张卡测同一正文的**不同**方面（命令不同） | `risk: low`，无升级，列表显示 `[measured-by-2-cards]` |
+
+老 store 里没有 `candidateHash` 的遗留运行被排除在判定之外（`none:none` 会把无关的旧测量并成一组）。同时把 D 的提示补进了 `proposal list` 的方括号（`[measured-by-2-cards]`），批量审阅不需要逐份打开。
+
+剩下的口子才是真正无法在本地关闭的：**一个从不复制的、全新的、命令也不同的卡**——但那已经是「另一项测量」，而「两次不同测量各自 improved」是正常工程实践，不是挑选。
 
 ---
 
@@ -112,8 +123,8 @@ if (proposal.scope === 'skill') {
 
 ```bash
 npm test
-# smoke 343 passed / plugins 21 / malformed 29 / publish 27 / analytics-format 8 /
-# registry 14 / ledger 24 / ledger-cli 15  → 481 passed, 0 failed, exit 0
+# smoke 345 passed / plugins 21 / malformed 29 / publish 27 / analytics-format 8 /
+# registry 14 / ledger 24 / ledger-cli 15  → 483 passed, 0 failed, exit 0
 # （publish 与 malformed 两套来自同一工作区里并行进行、不属于本次审查的改动）
 ```
 

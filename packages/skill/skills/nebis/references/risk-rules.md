@@ -60,6 +60,12 @@ escalation from a serious one without opening the file.
   selected the result it likes: each extra attempt raises the chance that a null
   effect produces the one verdict the gate admits. Pass the first run's id, or
   have a human accept with `--force`.
+- `card-copy(<cards>)`: this run is the same measurement under another card
+  name — same body, and the same commands, score, sample size, executor and
+  working directories as another card's run. Copying a card resets the attempt
+  count (the count is per card id), so this is the shape a selection takes once
+  the card has been duplicated. Two cards for one body are fine as long as they
+  measure *different* things: that is not a copy and is only reported.
 - `run-history-unreadable(n)`: n run files could not be read, so the kernel
   cannot show that this was the first attempt. The same rule as an unreadable
   ledger or usage log: unreadable evidence proves nothing, so a human looks.
