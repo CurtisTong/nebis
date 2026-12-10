@@ -180,17 +180,26 @@ jobs:
               continue
             fi
             encoded=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$name")
+            # The window is minutes, not seconds. 0.1.8 published all seven
+            # packages and this loop called three of them missing, because the
+            # registry accepts the write, then takes a while to serve the new
+            # version — and the tarball can lag the version document by longer
+            # still. Five tries 6s apart was a 30s window; the real spread seen
+            # on a normal connection was over three minutes. A check that fails a
+            # good release is the same class of defect as one that passes a bad
+            # one, so it waits: 20 tries, 15s apart, ~5 minutes.
             code=000
-            for attempt in 1 2 3 4 5; do
+            for attempt in $(seq 1 20); do
               code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
                 "https://registry.npmjs.org/$encoded/$version" || echo 000)
               [ "$code" = "200" ] && break
-              sleep 6
+              echo "  $name@$version: GET $code, retry $attempt/20 (registry propagation)"
+              sleep 15
             done
             if [ "$code" = "200" ]; then
               echo "$name@$version is on the registry"
             else
-              echo "::error title=$name@$version missing from the registry::GET returned $code after publishing"
+              echo "::error title=$name@$version missing from the registry::GET returned $code after ~5 minutes of retries"
               missing="$missing $name@$version($code)"
             fi
           done
