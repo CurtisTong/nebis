@@ -19,6 +19,7 @@ import { acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, 
 import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
+import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
 import { configErrors, observedSessions } from './views.mjs'
@@ -64,6 +65,14 @@ Usage: nebis <command> [options]
   versions <skill>        list stored versions of a skill
   versions <skill> --restore <hash>  restore a stored version
   versions <skill> --show <hash>     print a stored version's body (read-only)
+  provider list           knowledge providers and whether this machine can write
+  provider doctor [gbrain]  check the publish prerequisites, read-only
+  publish plan            what could be published: kind, hash, slug, policy, risk
+  publish <proposal-id>   show the plan for one approved proposal (writes nothing)
+  publish <id> --write    publish it through the team wrapper, then verify by query
+  publish status [--verify]  local publish jobs; --verify re-reads the team brain
+  publish retry [--all]   retry jobs whose failure was believed temporary
+  publish withdraw <id>   mark a page for removal; the platform has no delete path
 
 Options:
   --scope <project|user>  which state root to act on
@@ -78,6 +87,8 @@ Options:
   --runs <n>              with replay run: executions per variant (3..10, default 3)
   --examples              with replay: print the bundled starter cards, write nothing
   --restore <hash>        with versions: restore a 12-char version hash
+  --no-probe              with provider doctor: read local files, skip the team query
+  --verify                with publish status: ask the team brain whether each page is still there
   --show <hash>           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
@@ -2101,6 +2112,8 @@ export async function main(argv = process.argv.slice(2)) {
         emit: { type: 'string' },
         job: { type: 'string' },
         rollback: { type: 'boolean' },
+        'no-probe': { type: 'boolean', default: false },
+        verify: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },
@@ -2179,6 +2192,10 @@ async function dispatch(command, flags, args, cwd) {
       return cmdSkills(flags, cwd)
     case 'versions':
       return cmdVersions(flags, args, cwd)
+    case 'provider':
+      return cmdProvider(flags, args, cwd)
+    case 'publish':
+      return cmdPublish(flags, args, cwd)
     default:
       dieBlock(`unknown command: ${oneLine(command)}\n\n${HELP}`, 2)
   }

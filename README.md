@@ -174,10 +174,12 @@ defect rather than as success.
 
 ## What the kernel guarantees
 
-- No network, no model call, no daemon, no credential. CI greps the kernel for what could
-  reach the network (`fetch(`, `node:http`/`node:net`/`node:tls`, `XMLHttpRequest`, `WebSocket`,
+- No network of its own, no model call, no daemon, no credential. CI greps the kernel for what
+  could reach the network (`fetch(`, `node:http`/`node:net`/`node:tls`, `XMLHttpRequest`, `WebSocket`,
   any `http(s)://` URL) and fails on a hit; the one exception is Apple's plist DTD URL in the
-  header `schedule --emit launchd` prints, which is a string and not a request.
+  header `schedule --emit launchd` prints, which is a string and not a request. The one path that
+  leaves the machine is `publish <id> --write`: it spawns the platform's own team wrapper with a
+  document, and the wrapper — not the kernel — talks to the team service.
 - Plain files only. There is no database and nothing to run in the background.
 - A preset change is never applied by the kernel.
 - No `postinstall`. Wiring is a command you run after reading what it does.
@@ -375,6 +377,106 @@ The project root is discovered upward from the working directory: the nearest
 store and is never treated as a project marker, so a hook run from a subdirectory
 lands in the repo's store rather than a new one.
 
+### Publishing to a hosted team brain
+
+A team whose knowledge lives behind a hosted service gets an explicit route out:
+`nebis publish`. The directory contract above stays read-only. Publishing is a
+write through the platform's own team-routing wrappers
+(`gbrain-put-smart.sh` for the write, `gbrain-query-smart.sh` for the read), and
+the kernel treats the team brain — not its own exit codes — as the authority for
+what teammates can read.
+
+An item may be published only when every one of these holds:
+
+- the proposal is in `merged/`: a human ran `proposal accept`, and that recorded
+  approval is what publishing relies on;
+- `PUBLISH_ENABLED` is not `false` (the default is on, because publishing is
+  always an explicit `publish <id> --write`);
+- it is a memory claim whose body is non-empty, below 64 KiB, names no local
+  path, and whose project is not in `PUBLISH_DENY_PROJECTS`; when the claim is
+  published from the user store, its merged memory row has to name a project of
+  origin (a `.git` or `.nebis` root) — a claim that belongs to no repository is
+  personal and stays local;
+- for a skill, `PUBLISH_ALLOW_SKILLS=true` *and* a replay gate behind it. Skills
+  are refused by default: a skill changes what every teammate's agent does, which
+  is a wider blast radius than one claim.
+
+`nebis publish plan` makes that decision visible without writing anything: kind,
+project, body hash, target slug, policy and every reason an item is refused.
+`nebis publish <id>` shows the same for one proposal, and only `--write` runs the
+wrapper.
+
+The result is never inferred from the wrapper's exit code. The wrapper writes
+both the personal brain and the team brain, its default policy returns `1` when
+either side fails, and a profile may switch to `both_optional`, where a failed
+team write still exits `0`. So after a write Nebis queries the team brain through
+`gbrain-query-smart` for the proposal id and body hash it embedded in the page.
+`verified` means that lookup succeeded. A query miss is a `retryable-failure`,
+two in a row become `needs-review`, and a page carrying the id with a different
+hash — or a taken slug without the marker — is a conflict that is never
+overwritten. The personal half is the platform's business; Nebis does not claim
+to know whether it succeeded.
+
+Two publishers cannot both write one proposal: each job takes its own lock
+(`publish/locks/`) for the duration of the write, and the second process is told
+the job is in progress rather than racing the first through the same "is it
+already there?" check. Automatic retries stop after five attempts —
+`retry-exhausted(5)` — because every failed wrapper run leaves another copy in
+the platform's own pending queue; a person's explicit `publish <id> --write` is
+not capped, and the count is visible in `publish status`.
+
+`publish status` reports the last verification, and `publish status --verify`
+asks the team brain again (read-only) and says whether each page is still there:
+`verified`, `missing`, `conflict`, `unchecked` (the wrapper never routed the
+query to the team) or `unreachable`. A recorded publication that is gone exits
+`3`; a team that was not consulted does not, because nothing was lost.
+
+The local `publish/` directory holds one job per proposal plus a transition log.
+`proposalId + bodyHash + provider` is the idempotency key, a retry verifies
+before writing, and the body is regenerated from the merged proposal each time,
+so the store keeps no second copy of team knowledge. The page carries
+`nebis_proposal`, `nebis_hash`, `nebis_kind`, `nebis_project`, `project` and
+`type`, in frontmatter *and* in a closing provenance line — a team-side update
+can rebuild frontmatter, and the body marker is what survives it.
+
+Onboarding is the platform's: SSO (`gbrain-oauth-helper.py register` for the
+member credential, `ensure-login` for the user-bound token). Two things on that
+path break the wrapper if left alone — the helper writes the three `team_brain`
+values **quoted**, and the wrapper reads them with `awk`, so curl sees
+`"http://…"` and fails with `Port number was not a decimal number`; they have to
+be unquoted. And the routing template's `whoami` carries a trailing comment that
+leaks into the token cache's `user_id`. Neither is something Nebis does: they are
+what the platform installer currently produces, recorded here because they cost
+an afternoon.
+
+`nebis provider doctor gbrain` checks only Nebis's prerequisites: wrapper
+executability, the routing file, whether routing is on, a user-bound token, and
+one read-only team query. It never installs a wrapper, registers a member or
+starts a login. That stays with the platform's `knowledge-cli doctor`, so there is
+one installer and one diagnoser of the install. `withdraw` is deliberately
+unsupported: the wrapper has no delete path, so the command marks the job
+`withdrawal-pending` and says the page is still in team search rather than
+pretending otherwise.
+
+The platform contract was read from the wrapper templates the platform ships
+(`setup-team-gbrain`, wrapper 0.59.1.0) and has since been exercised on this
+machine with the *real* wrappers against a local stand-in for the team service
+(`packages/cli/test/support/team-stub.mjs`) — including a run where the wrapper
+exited `1` (its personal half failed) while the team page was written and
+verified by query-back. The team service itself has since been measured (Phase A, `test/` namespace,
+cleaned up afterwards): a second write to the same slug **updates** the page and
+keeps every custom frontmatter key; the platform's semantic dedup **did not
+fire** — two pages with identical titles were created side by side, because the
+team `query` ranks semantically and never surfaced the sibling — so duplicate
+pages, not silent merges, are the real risk; `both_optional` really does return
+`0` when the team write failed (measured with the personal half succeeding); and
+`delete_page` exists on the MCP surface as a 72-hour soft delete with
+`restore_page`, but no wrapper exposes it.
+[docs/team-knowledge-publish.md](docs/team-knowledge-publish.md) lists them as
+Phase A, and
+[docs/review-publish-2026-12-09.md](docs/review-publish-2026-12-09.md) records
+the code review and the malformed-input simulation behind this design.
+
 ### Config
 
 `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`.
@@ -492,11 +594,19 @@ proposal accept|reject|rollback
 skills                  list skills across scopes
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
+provider list           knowledge providers and this machine's readiness
+provider doctor [gbrain]  publish prerequisites, read-only
+publish plan            eligible work: kind, hash, slug, policy, risk
+publish <id>            plan one approved proposal (writes nothing)
+publish <id> --write    publish through the team wrapper, verify by query
+publish status [--verify]  local publish jobs; --verify re-reads the team brain
+publish retry [--all]   retry jobs whose failure was believed temporary
+publish withdraw <id>   mark a page for removal (no platform delete path)
 ```
 
 `nebis --help` lists every flag.
 
-Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written.
+Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written. `publish` exits `1` while a job is retryable, and `3` when it needs a person — a policy refusal, a conflict with the team's existing page, or an unsupported withdraw; `provider doctor` exits `1` when any check fails.
 
 ## Consumption
 

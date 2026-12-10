@@ -1,7 +1,7 @@
 {
   "name": "@nebis/cli",
   "version": "0.1.7",
-  "description": "The nebis kernel: an inert, auditable gate for agent learning. Zero network, zero model calls, plain files.",
+  "description": "The nebis kernel: an inert, auditable gate for agent learning. No network of its own, no model calls, plain files; publishing is one explicit spawn of the platform's wrapper.",
   "type": "module",
   "bin": {
     "nebis": "./bin/nebis.mjs"
@@ -16,7 +16,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node test/smoke.mjs && node test/plugins.mjs"
+    "test": "node test/smoke.mjs && node test/plugins.mjs && node test/publish.mjs && node test/malformed.mjs"
   },
   "keywords": [
     "agent-skills",

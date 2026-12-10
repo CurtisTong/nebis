@@ -128,9 +128,10 @@ Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩
 
 ## 内核保证什么
 
-- 无网络、无模型调用、无守护进程、无凭据。CI 会在内核源码里检索可能触网的东西（`fetch(`、`node:http`/`node:net`/`node:tls`、
+- 自身不联网、无模型调用、无守护进程、无凭据。CI 会在内核源码里检索可能触网的东西（`fetch(`、`node:http`/`node:net`/`node:tls`、
   `XMLHttpRequest`、`WebSocket`、任何 `http(s)://` URL），命中即失败；唯一例外是 `schedule --emit launchd`
-  输出头部里 Apple plist 的 DTD URL —— 它是一个字符串，不是一次请求。
+  输出头部里 Apple plist 的 DTD URL —— 它是一个字符串，不是一次请求。唯一离开本机的路径是 `publish <id> --write`：
+  它带着一份文档启动平台自己的团队 wrapper，与团队服务通信的是 wrapper，不是内核。
 - 只用普通文件。没有数据库，也没有任何需要在后台运行的东西。
 - 预设变更绝不会由内核施加。
 - 没有 `postinstall`。接线是一条命令，你在读明白它做什么之后自己运行。
@@ -258,6 +259,33 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 项目根目录是从工作目录向上发现的：最近的 `.nebis` 存储库或 `.git` 根，且不会越过用户主目录。`~/.nebis` 是用户存储库，永不作为项目标记，因此从子目录运行的钩子会落在该仓库的存储库，而不是新建一个。
 
+### 发布到托管团队知识库
+
+知识放在托管服务上的团队，有一条显式的出口：`nebis publish`。上面的目录约定仍然只读；发布是通过平台自己的团队路由 wrapper 完成的写入（写入用 `gbrain-put-smart.sh`，读取用 `gbrain-query-smart.sh`），而内核把团队知识库——而不是自己的退出码——当作“队友能读到什么”的权威。
+
+一条内容只有在以下每一条都成立时才允许发布：
+
+- 提案在 `merged/` 里：有人运行过 `proposal accept`，而发布依赖的正是这条被记录的批准；
+- `PUBLISH_ENABLED` 不为 `false`（默认开启，因为发布永远是一次显式的 `publish <id> --write`）；
+- 它是一条记忆主张，正文非空、小于 64 KiB、不包含本机路径，且其项目不在 `PUBLISH_DENY_PROJECTS` 里；从用户存储库发布时，这条主张对应的已合并记忆行必须记录了一个项目来源（`.git` 或 `.nebis` 根）——不属于任何仓库的主张属于个人内容，留在本地；
+- 若是技能，则要求 `PUBLISH_ALLOW_SKILLS=true` *并且*背后有回放门禁。技能默认被拒绝：技能会改变每个队友的智能体行为，影响面比单条主张大得多。
+
+`nebis publish plan` 把这个决定摊开给人看而不写任何东西：类型、项目、正文 hash、目标 slug、策略，以及被拒绝的每一条原因。`nebis publish <id>` 只展示单条提案的同样内容，只有 `--write` 才会真正调用 wrapper。
+
+结果绝不从 wrapper 的退出码推断。wrapper 同时写个人与团队两侧，默认策略在任一侧失败时返回 `1`，而个人配置可以切成 `both_optional`——此时团队侧写失败仍然以 `0` 退出。因此写入之后，Nebis 会用 `gbrain-query-smart` 查询团队知识库，找它埋在页面里的提案 ID 与正文 hash。`verified` 表示这次查回成功。查不到是 `retryable-failure`，连续两次进入 `needs-review`；页面带着该 ID 但 hash 不同，或 slug 已被别的正文占用而没有标记，则是冲突，绝不覆盖。个人侧是平台自己的事：Nebis 不声称知道它是否成功。
+
+同一条提案不会被两个进程同时发布：每个任务在写入期间持有自己的锁（`publish/locks/`），第二个进程会被告知「正在发布」，而不是和第一个一起穿过同一个「远端是否已有」检查。自动重试在 5 次后停止（`retry-exhausted(5)`）——每次失败的 wrapper 运行都会在平台自己的待发队列里留下副本；人工显式执行的 `publish <id> --write` 不受此限，次数在 `publish status` 里可见。
+
+`publish status` 报告的是最后一次核验；`publish status --verify` 会（只读地）再问一次团队库，说明每个页面现在是否还在：`verified`、`missing`、`conflict`、`unchecked`（wrapper 没有把查询路由到团队侧）或 `unreachable`。记录为已发布但现已消失时以 `3` 退出；团队未被询问则不会，因为什么也没丢。
+
+本地 `publish/` 目录为每个提案保存一个任务文件，外加一份状态迁移日志。`proposalId + bodyHash + provider` 是幂等键，重试先查回再决定是否写入，正文每次都由已合并提案重新生成，所以存储库不保留团队知识的第二份副本。页面在 frontmatter 与结尾的来源行里都带有 `nebis_proposal`、`nebis_hash`、`nebis_kind`、`nebis_project`、`project` 和 `type`——团队侧的更新可能重建 frontmatter，而正文里的标记是能活下来的那一个。
+
+接入本身是平台的事：SSO（`gbrain-oauth-helper.py register` 拿成员凭据、`ensure-login` 拿用户绑定 token）。这条路上有两处会直接把 wrapper 弄坏：helper 把 `team_brain` 的三项写成**带引号**的 YAML，而 wrapper 用 `awk` 读取，curl 于是收到 `"http://…"` 并报 `Port number was not a decimal number`——必须去掉引号；另外路由模板的 `whoami` 行尾带注释，会被带进 token cache 的 `user_id`。这两件事都不是 Nebis 做的，是平台安装器当前的产物，写在这里是因为它们会花掉一个下午。
+
+`nebis provider doctor gbrain` 只检查 Nebis 自己的前置条件：wrapper 可执行、路由文件存在、团队路由开启、存在带用户绑定的 token，以及一次只读的团队查询。它从不安装 wrapper、注册成员或启动登录——那些属于平台的 `knowledge-cli doctor`，这样安装器和诊断器各自只有一个。`withdraw` 是刻意不支持的：wrapper 没有删除通道，所以该命令把任务标记为 `withdrawal-pending`，并说明页面仍在团队检索里，而不是假装它已经消失。
+
+平台契约读自平台随附的 wrapper 模板（`setup-team-gbrain`，wrapper 0.59.1.0），并已在**本机用真实 wrapper** 对着一个本地桩服务（`packages/cli/test/support/team-stub.mjs`）跑通过——其中一次 wrapper 以 `1` 退出（个人侧失败），团队页却已写入并由查回确认。真实团队服务本身也已实测（阶段 A，`test/` 命名空间，测完清理）：同 slug 二次写入是**更新**，自定义 frontmatter 键全部保留；平台的语义去重**没有触发**——两条标题相同的页面被并存创建，因为团队 `query` 是语义排序、根本没召回同页——所以真正的风险是重复页，而不是静默合并；`both_optional` 在团队写入失败时确实返回 `0`（用「个人侧成功」构造验证）；`delete_page` 存在于 MCP 面，是 72 小时软删除、可用 `restore_page` 恢复，但没有任何 wrapper 暴露它。[docs/team-knowledge-publish.md](docs/team-knowledge-publish.md) 把它们列为阶段 A，[docs/review-publish-2026-12-09.md](docs/review-publish-2026-12-09.md) 记录了这次代码复核与畸形输入模拟。
+
 ### 配置
 
 `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`。以下配置键会被强制执行：
@@ -352,11 +380,19 @@ proposal accept|reject|rollback
 skills                    列出各作用域的技能
 versions <skill>          列出已存储的版本
 versions <skill> --restore <hash>  恢复某个已存储的版本
+provider list             知识提供方，以及本机是否具备写入条件
+provider doctor [gbrain]  发布前置条件，只读
+publish plan              可发布项：类型、hash、slug、策略、风险
+publish <id>              单条已批准提案的计划（不写远端）
+publish <id> --write      经团队 wrapper 发布，再用查询回读核验
+publish status [--verify] 本地发布任务；--verify 重新读取团队库
+publish retry [--all]     只重试被判定为暂时性失败的任务
+publish withdraw <id>     标记远端页面待移除（平台没有删除通道）
 ```
 
 `nebis --help` 列出所有标志。
 
-退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。
+退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。`publish` 在任务仍可重试时以 `1` 退出，在需要人介入时以 `3` 退出——策略拒绝、与团队已有页面冲突、或不支持撤回；`provider doctor` 在任一检查失败时以 `1` 退出。
 
 ## 消费
 

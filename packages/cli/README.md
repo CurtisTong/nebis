@@ -30,6 +30,8 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 - trust a σ an agent typed into a proposal instead of measured with `nebis replay`
 - let a proposal touch the risk rules themselves (`rule-tampering`)
 - write to the team knowledge level (`--scope team`; that source is read-only)
+- publish anything that is not a merged proposal, a private project, a personal
+  claim with no project of origin, or a body that names a local path
 - install a hook whose command is not on PATH
 - write a proposal id or skill name outside the store
 - drop a reflection window when nobody shows up (it stays in `batch.json`)
@@ -74,6 +76,14 @@ skills                  list skills across scopes
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
 versions <skill> --show <hash>     print a stored version's body without applying it
+provider list           knowledge providers and whether this machine can write
+provider doctor [gbrain]  publish prerequisites; read-only, never installs
+publish plan            eligible work with kind, hash, slug, policy and reasons
+publish <id>            plan one approved proposal; nothing is written
+publish <id> --write    publish through the team wrapper, then verify by query
+publish status [--verify]  local publish jobs; --verify re-reads the team brain
+publish retry [--all]   retry jobs whose failure was believed temporary
+publish withdraw <id>   mark a page for removal; the platform has no delete path
 ```
 
 Config is resolved `builtin/defaults.json` < `~/.nebis/config.json` <

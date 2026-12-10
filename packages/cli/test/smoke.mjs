@@ -8478,6 +8478,17 @@ check('every --json shape matches the documented contract', () => {
         cwd: promoteA,
         env: { ...process.env, HOME: promoteHome },
       }),
+    // The publish contract is exercised against the store the other probes
+    // built: `proposal accept` above merges p-20261205-400, and this sandbox has
+    // no platform wrapper, so `--write` must fail *before* the network.
+    'provider list': () => run(['provider', 'list', '--json'], { cwd: dir }),
+    'provider doctor': () => run(['provider', 'doctor', 'gbrain', '--json'], { cwd: dir, expectExit: 1 }),
+    'publish plan': () => run(['publish', 'plan', '--json'], { cwd: dir }),
+    'publish status': () => run(['publish', 'status', '--json'], { cwd: dir }),
+    'publish <id>': () => run(['publish', 'p-20261205-400', '--json'], { cwd: dir }),
+    'publish <id> --write': () =>
+      run(['publish', 'p-20261205-400', '--write', '--json'], { cwd: dir, expectExit: 1 }),
+    'publish retry': () => run(['publish', 'retry', '--all', '--json'], { cwd: dir, expectExit: 1 }),
     'failure with --json': () => run(['usage', 'skill', 'nowhere', '--json'], { cwd: dir, expectExit: 2 }),
   }
 

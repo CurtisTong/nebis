@@ -1,0 +1,713 @@
+#!/usr/bin/env node
+/**
+ * Publish-to-team tests.
+ *
+ * The platform is stood in by two fake wrappers on disk: one that records the
+ * markdown it was handed and can fail on demand, and one that answers team
+ * queries from a small JSON "team brain". That is enough to test the promise
+ * that matters — a publish is only `verified` when the page is readable back —
+ * without a network or a credential.
+ *
+ * What is deliberately *not* tested here: the platform's own semantics (dedup,
+ * frontmatter retention, withdraw). Those are Phase A of
+ * `docs/team-knowledge-publish.md`; the adapter only claims what the wrapper
+ * contract documents, and `provider doctor` says so.
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+import { parseQuerySections, parseTeamHits } from '../src/gbrain.mjs'
+import { bodyHashOf, eligibilityOf, readPolicy, renderBody, titleOf } from '../src/publish.mjs'
+
+const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-publish-'))
+const home = path.join(sandbox, 'home')
+const work = path.join(sandbox, 'work')
+fs.mkdirSync(home, { recursive: true })
+fs.mkdirSync(work, { recursive: true })
+process.env.HOME = home
+process.env.USERPROFILE = home
+// The fake wrappers are reached by absolute path; PATH is narrowed so a real
+// `gbrain-put-smart` installed on the developer's machine can never be executed
+// by this suite through the resolve-on-PATH fallback.
+process.env.PATH = `${path.dirname(process.execPath)}:/usr/bin:/bin`
+
+let passed = 0
+let failed = 0
+
+let pendingAsync = []
+function checkAsync(name, fn) {
+  pendingAsync.push({ name, fn })
+}
+
+async function flushAsync() {
+  for (const { name, fn } of pendingAsync) {
+    try {
+      await fn()
+      passed += 1
+      process.stdout.write(`  ok    ${name}\n`)
+    } catch (err) {
+      failed += 1
+      process.stdout.write(`  FAIL  ${name}\n        ${String(err.message).split('\n')[0]}\n`)
+    }
+  }
+  pendingAsync = []
+}
+
+/** Start a command and resolve with its result, without blocking the loop. */
+function runDetached(args, { cwd = work, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => (stdout += chunk))
+    child.stderr.on('data', (chunk) => (stderr += chunk))
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+  })
+}
+
+function check(name, fn) {
+  try {
+    fn()
+    passed += 1
+    process.stdout.write(`  ok    ${name}\n`)
+  } catch (err) {
+    failed += 1
+    process.stdout.write(`  FAIL  ${name}\n        ${String(err.message).split('\n')[0]}\n`)
+  }
+}
+
+function run(args, { cwd = work, env = process.env, expectExit = 0, input = null } = {}) {
+  const result = spawnSync(process.execPath, [BIN, ...args], {
+    cwd,
+    env,
+    input: input ?? undefined,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const code = result.status ?? 1
+  if (code !== expectExit) {
+    throw new Error(`nebis ${args.join(' ')}: expected exit ${expectExit}, got ${code}\n${result.stderr ?? ''}${result.stdout ?? ''}`)
+  }
+  return { code, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+}
+
+function jsonAt(args, opts = {}, expectExit = 0) {
+  const result = run([...args, '--json'], { ...opts, expectExit })
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    throw new Error(`expected JSON from nebis ${args.join(' ')}:\n${result.stdout.slice(0, 400)}\n${result.stderr.slice(0, 400)}`)
+  }
+}
+
+function json(args, opts) {
+  return jsonAt(args, opts, 0)
+}
+
+/**
+ * The fake put wrapper: records the body, then either reports success and
+ * "writes" to the fake team brain, or fails with a chosen code.
+ *
+ * `NEBIS_FAKE_TEAM=0` makes it succeed without writing anywhere — the
+ * both_optional failure shape the whole verification rule exists for.
+ * `NEBIS_FAKE_TEAM=keep` leaves a pre-seeded team brain untouched.
+ */
+const FAKE_PUT = `#!/usr/bin/env node
+const fs = require('fs')
+const path = require('path')
+const dir = process.env.NEBIS_FAKE_DIR
+if (!dir) { process.stderr.write('NEBIS_FAKE_DIR unset'); process.exit(9) }
+const argv = process.argv.slice(2)
+const at = argv.indexOf('--slug')
+const slug = at >= 0 ? argv[at + 1] : 'unknown'
+let body = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => { body += chunk })
+process.stdin.on('end', () => {
+  const delay = Number(process.env.NEBIS_FAKE_SLEEP || '0')
+  if (delay > 0) { const until = Date.now() + delay; while (Date.now() < until) {} }
+  fs.mkdirSync(path.join(dir, 'puts'), { recursive: true })
+  const n = fs.readdirSync(path.join(dir, 'puts')).length + 1
+  fs.writeFileSync(path.join(dir, 'puts', n + '.json'), JSON.stringify({ slug, argv, body }))
+  const rc = Number(process.env.NEBIS_FAKE_RC || '0')
+  if (rc !== 0) { process.stderr.write(process.env.NEBIS_FAKE_STDERR || 'team put_page HTTP FAIL http=000'); process.exit(rc) }
+  const mode = process.env.NEBIS_FAKE_TEAM || 'write'
+  if (mode === 'write') {
+    fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify([{ slug, chunk_text: body, frontmatter: {} }]))
+  }
+  process.exit(0)
+})
+`
+
+/** The fake query wrapper: always a personal section, a team section on demand. */
+const FAKE_QUERY = `#!/usr/bin/env node
+const fs = require('fs')
+const path = require('path')
+const dir = process.env.NEBIS_FAKE_DIR
+process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
+if (process.env.NEBIS_FAKE_NO_TEAM === '1') process.exit(0)
+let hits = []
+try { hits = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')) } catch {}
+if (process.env.NEBIS_FAKE_EMPTY_TEAM === '1') hits = []
+process.stdout.write('----- [team] (rc=0, ' + hits.length + ' lines) -----\\n' + JSON.stringify(hits) + '\\n')
+`
+
+function installWrappers(targetHome = home) {
+  const bin = path.join(targetHome, '.local', 'bin')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.writeFileSync(path.join(bin, 'gbrain-put-smart.sh'), FAKE_PUT, { mode: 0o755 })
+  fs.writeFileSync(path.join(bin, 'gbrain-query-smart.sh'), FAKE_QUERY, { mode: 0o755 })
+}
+
+/** The credential/routing files `preflight` reads, without any real secret. */
+function installPlatform(targetHome = home) {
+  fs.mkdirSync(path.join(targetHome, '.gbrain'), { recursive: true })
+  fs.writeFileSync(
+    path.join(targetHome, '.gbrain', 'team-routing.yaml'),
+    [
+      'install_state: complete',
+      'team_brain:',
+      '  url: "https://team.invalid"',
+      '  client_id: "test-client"',
+      '  client_secret: "test-secret"',
+      'whoami: "tester"',
+      'enabled: true',
+      '',
+    ].join('\n'),
+  )
+  fs.writeFileSync(
+    path.join(targetHome, '.gbrain', 'oauth-token-cache.json'),
+    JSON.stringify({ access_token: 'test-token', expires_at: Math.floor(Date.now() / 1000) + 3600, user_id: 'u-1' }),
+  )
+}
+
+installWrappers()
+installPlatform()
+
+let fixtureCount = 0
+/** A project store plus its own fake team brain, so tests cannot see each other. */
+function fixture({ config = null } = {}) {
+  fixtureCount += 1
+  const dir = path.join(sandbox, `project-${fixtureCount}`)
+  const fake = path.join(sandbox, `fake-${fixtureCount}`)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(fake, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'README.md'), '# fixture\n')
+  run(['init', '--json'], { cwd: dir })
+  if (config) fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify(config))
+  return { dir, fake, env: { ...process.env, HOME: home, NEBIS_FAKE_DIR: fake }, file: (name) => path.join(dir, name) }
+}
+
+let proposalCount = 100
+/** File a proposal and accept it, so it is in `merged/` — the only publishable state. */
+function mergedMemory(fx, claim, overrides = {}) {
+  proposalCount += 1
+  const id = `p-20261209-${proposalCount}`
+  const file = fx.file(`${id}.json`)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id,
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim,
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      ...overrides,
+    }),
+  )
+  run(['propose', '--file', file], { cwd: fx.dir, env: fx.env })
+  run(['proposal', 'accept', id], { cwd: fx.dir, env: fx.env })
+  return id
+}
+
+function mergedSkill(fx, name, overrides = {}) {
+  proposalCount += 1
+  const id = `p-20261209-${proposalCount}`
+  const file = fx.file(`${id}.json`)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id,
+      scope: 'skill',
+      action: 'add',
+      target: name,
+      confidence: 'high',
+      claim: `adopt the ${name} workflow`,
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      patch: { after: `---\nname: ${name}\ndescription: the ${name} workflow\n---\n\nWhen the build fails, read the first error line before changing anything.\n` },
+      ...overrides,
+    }),
+  )
+  run(['propose', '--file', file], { cwd: fx.dir, env: fx.env })
+  // A skill proposal needs the replay gate, so without a run it is high risk by
+  // design. `--force` is how a person merges it anyway; what the publish policy
+  // does with a skill is a separate decision, and that is what this tests.
+  run(['proposal', 'accept', id, '--force'], { cwd: fx.dir, env: fx.env })
+  return id
+}
+
+function puts(fx) {
+  const dir = path.join(fx.fake, 'puts')
+  if (!fs.existsSync(dir)) return []
+  return fs.readdirSync(dir).map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')))
+}
+
+function jobOf(fx, id) {
+  return JSON.parse(fs.readFileSync(path.join(fx.dir, '.nebis', 'publish', 'jobs', `${id}.json`), 'utf8'))
+}
+
+/* ------------------------------------------------------------------ pure */
+
+check('the policy is read from config, defaulting to the conservative side', () => {
+  const defaults = readPolicy({})
+  if (!defaults.enabled || defaults.allowSkills || defaults.prefix !== 'nebis') {
+    throw new Error(`defaults=${JSON.stringify(defaults)}`)
+  }
+  const configured = readPolicy({ PUBLISH_ENABLED: false, PUBLISH_ALLOW_SKILLS: true, PUBLISH_DENY_PROJECTS: ['private'], PUBLISH_SLUG_PREFIX: 'team' })
+  if (configured.enabled || !configured.allowSkills || configured.prefix !== 'team') throw new Error(JSON.stringify(configured))
+  if (configured.hash === defaults.hash) throw new Error('the policy hash did not change with the policy')
+})
+
+check('the body hash covers the knowledge, not the render', () => {
+  const a = bodyHashOf({ kind: 'memory', text: 'same claim', projectId: 'p1' })
+  const b = bodyHashOf({ kind: 'memory', text: 'same claim', projectId: 'p1' })
+  const changed = bodyHashOf({ kind: 'memory', text: 'different claim', projectId: 'p1' })
+  const moved = bodyHashOf({ kind: 'memory', text: 'same claim', projectId: 'p2' })
+  if (a !== b) throw new Error('the same knowledge hashed differently')
+  if (a === changed || a === moved) throw new Error('the hash does not distinguish knowledge or project')
+})
+
+check('the rendered body carries the way back to the proposal', () => {
+  const proposal = { id: 'p-20261209-777', scope: 'memory', action: 'add', claim: 'Use the wrapper.', appliedAt: '2026-12-09T01:02:03Z' }
+  const item = {
+    proposalId: proposal.id,
+    kind: 'memory',
+    title: titleOf(proposal, proposal.claim),
+    bodyHash: 'abc123def456',
+    project: { name: 'acme', id: 'pid123' },
+  }
+  const body = renderBody({ proposal, item, policy: readPolicy({}), publishedAt: proposal.appliedAt })
+  for (const expected of ['p-20261209-777', 'sha256:abc123def456', 'nebis_project: pid123', 'project: "acme"', 'type: convention', '2026-12-09']) {
+    if (!body.includes(expected)) throw new Error(`body is missing ${expected}\n${body}`)
+  }
+  if (/\/Users\/|\/home\//.test(body)) throw new Error('the body contains an absolute path')
+})
+
+check('a claim that names a local path is refused before it can travel', () => {
+  const policy = readPolicy({})
+  const reasons = eligibilityOf({
+    proposal: { scope: 'memory', action: 'add' },
+    policy,
+    project: { name: 'acme', id: 'x' },
+    text: 'the config lives at /Users/someone/secret/config.json',
+  })
+  if (!reasons.some((reason) => reason.startsWith('contains-local-path'))) throw new Error(JSON.stringify(reasons))
+})
+
+check('skills need both the switch and the replay gate', () => {
+  const strict = readPolicy({})
+  const noReplay = eligibilityOf({ proposal: { scope: 'skill', action: 'add' }, policy: strict, project: { name: 'a', id: 'x' }, text: 'body' })
+  if (!noReplay.some((reason) => reason.startsWith('skills-not-enabled'))) throw new Error(JSON.stringify(noReplay))
+  const loose = readPolicy({ PUBLISH_ALLOW_SKILLS: true })
+  const gated = eligibilityOf({ proposal: { scope: 'skill', action: 'add' }, policy: loose, project: { name: 'a', id: 'x' }, text: 'body' })
+  if (!gated.includes('skill-without-replay-gate')) throw new Error(JSON.stringify(gated))
+  const replay = eligibilityOf({
+    proposal: { scope: 'skill', action: 'add', replay: { candidateVerified: true } },
+    policy: loose,
+    project: { name: 'a', id: 'x' },
+    text: 'body',
+  })
+  if (replay.length !== 0) throw new Error(JSON.stringify(replay))
+})
+
+check('query output is split on the wrapper labels the platform prints', () => {
+  const sections = parseQuerySections(
+    ['----- [personal] (rc=0, 2 lines) -----', 'some text', '', '----- [team] (rc=0, 1 lines) -----', '[{"slug":"a"}]', ''].join('\n'),
+  )
+  if (sections.length !== 2 || sections[0].source !== 'personal' || sections[1].source !== 'team') {
+    throw new Error(JSON.stringify(sections))
+  }
+  const hits = parseTeamHits(sections[1].text)
+  if (hits.error || hits.hits.length !== 1 || hits.hits[0].slug !== 'a') throw new Error(JSON.stringify(hits))
+  // No team section is the shape a failed team read leaves behind: it must not
+  // be read as "zero hits".
+  const missing = parseQuerySections('----- [personal] (rc=0, 1 lines) -----\nnothing\n')
+  if (missing.some((section) => section.source === 'team')) throw new Error('a missing team section was invented')
+  if (!parseTeamHits('not json').error) throw new Error('unparseable team output was accepted')
+})
+
+/* --------------------------------------------------------------- provider */
+
+check('provider list names what is missing instead of guessing', () => {
+  const bare = path.join(sandbox, 'bare-home')
+  fs.mkdirSync(bare, { recursive: true })
+  const payload = json(['provider', 'list'], { env: { ...process.env, HOME: bare } })
+  const gbrain = payload.providers.find((provider) => provider.id === 'gbrain')
+  if (!gbrain) throw new Error('gbrain is not listed')
+  if (gbrain.available) throw new Error('a machine with no wrapper was reported available')
+  if (!gbrain.wrappers.expectedPut || !gbrain.wrappers.expectedPut.includes('.local')) throw new Error('the expected wrapper path is not named')
+})
+
+check('provider doctor refuses without a wrapper, a route or a token, and says how to fix each', () => {
+  const bare = path.join(sandbox, 'bare-doctor')
+  fs.mkdirSync(bare, { recursive: true })
+  const env = { ...process.env, HOME: bare }
+  const result = run(['provider', 'doctor', 'gbrain', '--json'], { env, expectExit: 1 })
+  const report = JSON.parse(result.stdout)
+  if (report.ok) throw new Error('an empty machine was reported ready')
+  const ids = report.checks.filter((entry) => entry.status === 'fail').map((entry) => entry.id)
+  for (const expected of ['put-wrapper', 'query-wrapper', 'routing-file', 'oauth-token']) {
+    if (!ids.includes(expected)) throw new Error(`${expected} is not reported: ${JSON.stringify(ids)}`)
+  }
+  for (const entry of report.checks) if (!entry.detail) throw new Error(`${entry.id} has no detail`)
+  if (!report.checks.some((entry) => entry.fix)) throw new Error('no check offers a fix')
+  const textView = run(['provider', 'doctor', 'gbrain'], { env, expectExit: 1 })
+  if (!/not ready/.test(textView.stdout)) throw new Error('the text view does not say it is not ready')
+  // It reports; it never installs. The wrapper must still be absent afterwards.
+  if (fs.existsSync(path.join(bare, '.local', 'bin', 'gbrain-put-smart.sh'))) {
+    throw new Error('provider doctor installed a wrapper, which is the platform installer’s job')
+  }
+})
+
+check('provider doctor is green when the platform pieces are present and the team answers', () => {
+  const fixtureHome = path.join(sandbox, 'ready-home')
+  fs.mkdirSync(fixtureHome, { recursive: true })
+  installWrappers(fixtureHome)
+  installPlatform(fixtureHome)
+  const fake = path.join(sandbox, 'ready-fake')
+  fs.mkdirSync(fake, { recursive: true })
+  const report = json(['provider', 'doctor', 'gbrain'], { env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake } })
+  if (!report.ok) throw new Error(JSON.stringify(report.checks))
+  const probe = report.checks.find((entry) => entry.id === 'team-query')
+  if (!probe || probe.status !== 'ok') throw new Error(`the team probe did not run: ${JSON.stringify(probe)}`)
+})
+
+check('provider doctor --no-probe reads files and never calls the team', () => {
+  const fixtureHome = path.join(sandbox, 'noprobe-home')
+  fs.mkdirSync(fixtureHome, { recursive: true })
+  installWrappers(fixtureHome)
+  installPlatform(fixtureHome)
+  const fake = path.join(sandbox, 'noprobe-fake')
+  fs.mkdirSync(fake, { recursive: true })
+  const report = json(['provider', 'doctor', 'gbrain', '--no-probe'], { env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake } })
+  const probe = report.checks.find((entry) => entry.id === 'team-query')
+  if (probe.status !== 'skip') throw new Error(`probe=${JSON.stringify(probe)}`)
+  if (!report.ok) throw new Error('skipping the network probe made the file checks fail')
+})
+
+/* ---------------------------------------------------------------- publish */
+
+check('publish plan is a plan: eligible work is shown and nothing is written', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Read the first failing test, not the last one.')
+  const payload = json(['publish', 'plan'], { cwd: fx.dir, env: fx.env })
+  const item = payload.items.find((entry) => entry.proposalId === id)
+  if (!item) throw new Error('the merged proposal is not planned')
+  if (!item.eligible || item.reasons.length !== 0) throw new Error(JSON.stringify(item.reasons))
+  if (item.slug !== `nebis/${id}`) throw new Error(`slug=${item.slug}`)
+  if (!/^[0-9a-f]{12}$/.test(item.bodyHash)) throw new Error(`hash=${item.bodyHash}`)
+  if (item.state !== 'approved') throw new Error(`state=${item.state}`)
+  if (puts(fx).length !== 0) throw new Error('the plan wrote to the wrapper')
+  const jobDir = path.join(fx.dir, '.nebis', 'publish', 'jobs')
+  if (fs.existsSync(jobDir) && fs.readdirSync(jobDir).length > 0) throw new Error('the plan created a job file')
+})
+
+check('an unapproved proposal is visible in the plan and refused by --write', () => {
+  const fx = fixture()
+  proposalCount += 1
+  const id = `p-20261209-${proposalCount}`
+  fs.writeFileSync(
+    fx.file(`${id}.json`),
+    JSON.stringify({ id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high', claim: 'not approved yet', evidence: [{ session: 's', step: 1, signal: 'S1' }] }),
+  )
+  run(['propose', '--file', fx.file(`${id}.json`)], { cwd: fx.dir, env: fx.env })
+  const plan = json(['publish', 'plan'], { cwd: fx.dir, env: fx.env })
+  if (!plan.notApproved.some((entry) => entry.proposalId === id)) throw new Error('a pending proposal is invisible')
+  const refused = run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env, expectExit: 3 })
+  if (!/pending/.test(refused.stderr)) throw new Error(refused.stderr)
+  if (puts(fx).length !== 0) throw new Error('an unapproved proposal reached the wrapper')
+})
+
+check('publish without --write stops at the plan', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'One claim that is ready.')
+  const payload = json(['publish', id], { cwd: fx.dir, env: fx.env })
+  if (payload.write !== false) throw new Error('the dry run claims it wrote')
+  if (payload.item.proposalId !== id) throw new Error('the wrong item is planned')
+  if (puts(fx).length !== 0) throw new Error('a dry run wrote to the wrapper')
+})
+
+check('--write publishes, then verifies by query-back, and records the remote slug', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Pin the wrapper version when a publish changes behaviour.')
+  const payload = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  if (payload.state !== 'verified') throw new Error(`state=${payload.state} reason=${payload.reason}`)
+  if (payload.remote?.slug !== `nebis/${id}`) throw new Error(`remote=${JSON.stringify(payload.remote)}`)
+  if (payload.wrapper?.rc !== 0) throw new Error(`wrapper=${JSON.stringify(payload.wrapper)}`)
+  const written = puts(fx)
+  if (written.length !== 1) throw new Error(`puts=${written.length}`)
+  const body = written[0].body
+  for (const expected of [id, `sha256:${payload.item.bodyHash}`, 'type: convention', 'nebis_project:']) {
+    if (!body.includes(expected)) throw new Error(`the published body is missing ${expected}`)
+  }
+  if (/\/Users\//.test(body)) throw new Error('the published body leaks an absolute path')
+  const job = jobOf(fx, id)
+  if (job.state !== 'verified' || job.remote.slug !== `nebis/${id}`) throw new Error(JSON.stringify(job))
+  if (job.bodyHash !== payload.item.bodyHash) throw new Error('the job hash and the plan hash disagree')
+})
+
+check('a second --write finds the page instead of writing a duplicate', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim that is already in the team brain.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  const again = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  if (again.state !== 'verified') throw new Error(`state=${again.state}`)
+  if (!again.alreadyVerified) throw new Error('the second run did not recognise the existing page')
+  if (puts(fx).length !== 1) throw new Error(`a duplicate was written (${puts(fx).length} puts)`)
+})
+
+check('a wrapper failure is retryable, and the retry verifies the real page', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Refuse to trust an exit code without a query-back.')
+  const state = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_RC: '1' } }, 1)
+  if (state.state !== 'retryable-failure') throw new Error(`state=${state.state}`)
+  if (state.remote) throw new Error('a failed write recorded a remote page')
+  if (jobOf(fx, id).state === 'verified') throw new Error('a failed write was recorded as verified')
+  const retried = json(['publish', 'retry', '--all'], { cwd: fx.dir, env: fx.env })
+  if (!retried.retried.some((entry) => entry.proposalId === id && entry.state === 'verified')) {
+    throw new Error(JSON.stringify(retried))
+  }
+  if (jobOf(fx, id).state !== 'verified') throw new Error('the retry did not persist')
+})
+
+check('a zero exit code without a team section is not a published page', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'The wrapper said ok and the team did not.')
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' } }, 1)
+  if (payload.state === 'verified') throw new Error('rc=0 without a team read-back was reported verified')
+  if (!/team-not-consulted|verify-miss/.test(payload.reason ?? '')) throw new Error(`reason=${payload.reason}`)
+  if (payload.remote) throw new Error('a remote page was invented')
+  if (jobOf(fx, id).state !== 'retryable-failure') throw new Error('the job does not remember the miss')
+})
+
+check('two verify misses become needs-review, and only a person re-runs it', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Trust only a page that can be read back.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' }, expectExit: 1 })
+  const payload = jsonAt(['publish', 'retry', id], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' } }, 1)
+  if (!payload.retried.some((entry) => entry.state === 'needs-review')) throw new Error(JSON.stringify(payload))
+  const refused = run(['publish', 'retry', id], { cwd: fx.dir, env: fx.env, expectExit: 3 })
+  if (!/needs-review/.test(refused.stderr)) throw new Error(refused.stderr)
+  // A human looking at the page and re-running is the escape hatch, and it
+  // verifies rather than blindly writing.
+  const human = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  if (human.state !== 'verified') throw new Error(`state=${human.state}`)
+})
+
+check('a conflicting body hash stops before the wrapper runs', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim that already exists with other content.')
+  fs.writeFileSync(
+    path.join(fx.fake, 'team.json'),
+    JSON.stringify([
+      { slug: `nebis/${id}`, chunk_text: `nebis_proposal: ${id}\n\nold body\n\nsha256:000000000000`, frontmatter: {} },
+    ]),
+  )
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_TEAM: 'keep' } }, 3)
+  if (payload.state !== 'needs-review') throw new Error(`state=${payload.state}`)
+  if (!/different body hash/.test(payload.reason ?? '')) throw new Error(`reason=${payload.reason}`)
+  if (puts(fx).length !== 0) throw new Error('a conflicting page was overwritten')
+})
+
+check('an occupied slug without our marker is a conflict, not a duplicate', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Our knowledge claims a slug someone else already has.')
+  fs.writeFileSync(
+    path.join(fx.fake, 'team.json'),
+    JSON.stringify([{ slug: `nebis/${id}`, chunk_text: 'someone else wrote this', frontmatter: {} }]),
+  )
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_TEAM: 'keep' } }, 3)
+  if (!/already exists/.test(payload.reason ?? '')) throw new Error(JSON.stringify(payload))
+  if (puts(fx).length !== 0) throw new Error('a taken slug was written anyway')
+})
+
+check('the deny list and the skill switch refuse locally, before any write', () => {
+  const denied = fixture({ config: { PUBLISH_DENY_PROJECTS: ['project-' + (fixtureCount + 1)] } })
+  // The fixture name is only known after creation; rewrite the config with it.
+  fs.writeFileSync(
+    path.join(denied.dir, '.nebis', 'config.json'),
+    JSON.stringify({ PUBLISH_DENY_PROJECTS: [path.basename(denied.dir)] }),
+  )
+  const id = mergedMemory(denied, 'A private project claim that must not travel.')
+  const refused = run(['publish', id, '--write'], { cwd: denied.dir, env: denied.env, expectExit: 3 })
+  if (!/private-project/.test(refused.stderr)) throw new Error(refused.stderr)
+  if (puts(denied).length !== 0) throw new Error('a private project was published')
+
+  const skills = fixture({ config: { PUBLISH_ALLOW_SKILLS: false } })
+  const skillId = mergedSkill(skills, 'publish-test-skill')
+  const skillRefused = run(['publish', skillId, '--write'], { cwd: skills.dir, env: skills.env, expectExit: 3 })
+  if (!/skills-not-enabled/.test(skillRefused.stderr)) throw new Error(skillRefused.stderr)
+  if (puts(skills).length !== 0) throw new Error('a skill was published with the switch off')
+})
+
+check('a user-scope claim publishes only when its origin is a real project', () => {
+  const env = { ...process.env, HOME: home }
+  run(['init', '--json', '--scope', 'user'], { cwd: work, env })
+  const fileIt = (dir, id, claim) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high', claim, evidence: [{ session: 's', step: 1, signal: 'S1' }] }),
+    )
+    run(['propose', '--file', file, '--scope', 'user'], { cwd: dir, env })
+    run(['proposal', 'accept', id, '--scope', 'user'], { cwd: dir, env })
+  }
+
+  // Accepted from a directory that is not a repository: the merged row records
+  // no origin, so the page would have to borrow the publisher's cwd. Refuse.
+  const bare = path.join(sandbox, 'user-scope-bare')
+  fs.mkdirSync(bare, { recursive: true })
+  fileIt(bare, 'p-20261209-950', 'A claim that belongs to no repository.')
+  const barePlan = json(['publish', 'plan', '--scope', 'user'], { cwd: bare, env })
+  const bareItem = barePlan.items.find((entry) => entry.proposalId === 'p-20261209-950')
+  if (!bareItem.reasons.some((reason) => reason.startsWith('personal-scope'))) throw new Error(JSON.stringify(bareItem.reasons))
+
+  // Accepted inside a repository: the merged row names it, so the page carries
+  // the real origin even when published from somewhere else.
+  const repo = path.join(sandbox, 'user-scope-origin')
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true })
+  fileIt(repo, 'p-20261209-951', 'A claim that came from a repository.')
+  const repoPlan = json(['publish', 'plan', '--scope', 'user'], { cwd: bare, env })
+  const repoItem = repoPlan.items.find((entry) => entry.proposalId === 'p-20261209-951')
+  if (!repoItem.eligible) throw new Error(JSON.stringify(repoItem.reasons))
+  if (repoItem.project.name !== 'user-scope-origin') throw new Error(JSON.stringify(repoItem.project))
+})
+
+checkAsync('two publishers of one proposal cannot both write it', async () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'Only one process may publish this claim.')
+  // A slow wrapper widens the window the lock exists to close: without it the
+  // second process passes the "already there?" check while the first is inside
+  // the wrapper, and both write — leaving a duplicate in the platform's own
+  // pending queue for every failed half.
+  const env = { ...fx.env, NEBIS_FAKE_SLEEP: '700' }
+  const [first, second] = await Promise.all([
+    runDetached(['publish', id, '--write', '--json'], { cwd: fx.dir, env }),
+    (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      return runDetached(['publish', id, '--write', '--json'], { cwd: fx.dir, env })
+    })(),
+  ])
+  const codes = [first.code, second.code].sort()
+  if (codes[0] !== 0 || codes[1] !== 1) throw new Error(`exits=${JSON.stringify(codes)}\n${first.stderr}\n${second.stderr}`)
+  const winner = first.code === 0 ? first : second
+  const loser = first.code === 0 ? second : first
+  if (JSON.parse(winner.stdout).state !== 'verified') throw new Error(`winner=${winner.stdout.slice(0, 200)}`)
+  if (!/already being published|publish-in-progress/.test(loser.stderr)) throw new Error(`loser=${loser.stderr}`)
+  if (puts(fx).length !== 1) throw new Error(`the proposal was written ${puts(fx).length} times`)
+})
+
+check('automatic retries stop at the attempt budget instead of filling the platform queue', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim whose wrapper will never succeed here.')
+  const failing = { ...fx.env, NEBIS_FAKE_RC: '1' }
+  // The first attempt is the human's explicit --write; it is not capped.
+  run(['publish', id, '--write'], { cwd: fx.dir, env: failing, expectExit: 1 })
+  let state = jobOf(fx, id).state
+  let attempts = jobOf(fx, id).attempts.length
+  for (let round = 0; round < 4; round += 1) {
+    const out = jsonAt(['publish', 'retry', id], { cwd: fx.dir, env: failing }, 1)
+    state = out.retried[0].state
+    attempts = jobOf(fx, id).attempts.length
+  }
+  if (attempts !== 5) throw new Error(`attempts=${attempts}`)
+  if (state !== 'needs-review') throw new Error(`state=${state}`)
+  if (!/retry-exhausted\(5\)/.test(jobOf(fx, id).reason ?? '')) throw new Error(`reason=${jobOf(fx, id).reason}`)
+  // And the budget cannot be spent again by `--all`: a clean sweep with nothing
+  // retryable is a success, not a failure.
+  const sweep = jsonAt(['publish', 'retry', '--all'], { cwd: fx.dir, env: failing }, 0)
+  if (sweep.retried.some((entry) => entry.proposalId === id)) throw new Error('an exhausted job was retried again')
+  const after = jobOf(fx, id).attempts.length
+  if (after !== 5) throw new Error(`attempts grew to ${after}`)
+})
+
+check('publish status --verify reports a page that is no longer there, and exits 3', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim that will disappear from the team brain.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  const present = json(['publish', 'status', '--verify'], { cwd: fx.dir, env: fx.env })
+  const seen = present.remoteNow.find((entry) => entry.proposalId === id)
+  if (seen.now !== 'verified' || seen.recorded !== 'verified') throw new Error(JSON.stringify(seen))
+
+  // The team page goes away (a restore, an admin, a real deletion upstream).
+  fs.rmSync(path.join(fx.fake, 'team.json'), { force: true })
+  const gone = jsonAt(['publish', 'status', '--verify'], { cwd: fx.dir, env: fx.env }, 3)
+  const entry = gone.remoteNow.find((row) => row.proposalId === id)
+  if (entry.now !== 'missing') throw new Error(JSON.stringify(entry))
+  if (jobOf(fx, id).state !== 'verified') throw new Error('a read command rewrote the recorded state')
+})
+
+check('publish status --verify does not call a page missing when the team was not consulted', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim checked while the team brain is down.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  const payload = jsonAt(['publish', 'status', '--verify'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_NO_TEAM: '1' } }, 0)
+  const entry = payload.remoteNow.find((row) => row.proposalId === id)
+  // No [team] section means the team was not consulted: "missing" would be a
+  // claim about the team's contents made without asking it — and it is not a
+  // reason for a non-zero exit, because nothing was lost.
+  if (entry.now === 'missing') throw new Error('an unreachable team was reported as a missing page')
+  if (entry.now !== 'unchecked') throw new Error(JSON.stringify(entry))
+  if (fs.readFileSync(path.join(fx.fake, 'team.json'), 'utf8') === '') throw new Error('the fixture lost its page')
+})
+
+check('withdraw marks the local record and never claims the page is gone', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A published claim that a team admin must remove.')
+  run(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
+  const payload = jsonAt(['publish', 'withdraw', id], { cwd: fx.dir, env: fx.env }, 3)
+  const result = run(['publish', 'withdraw', id], { cwd: fx.dir, env: fx.env, expectExit: 3 })
+  if (payload.supported !== false) throw new Error('withdraw claimed platform support it does not have')
+  if (payload.state !== 'withdrawal-pending') throw new Error(`state=${payload.state}`)
+  if (!/still readable in team search/.test(result.stdout)) throw new Error('the text view does not say the page is still there')
+  if (jobOf(fx, id).state !== 'withdrawal-pending') throw new Error('the job does not record the outstanding withdrawal')
+})
+
+check('status counts every state and distinguishes verified from attempted', () => {
+  const fx = fixture()
+  const good = mergedMemory(fx, 'A claim that will be verified.')
+  const bad = mergedMemory(fx, 'A claim whose wrapper will fail.')
+  run(['publish', good, '--write'], { cwd: fx.dir, env: fx.env })
+  run(['publish', bad, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_RC: '1' }, expectExit: 1 })
+  const payload = json(['publish', 'status'], { cwd: fx.dir, env: fx.env })
+  if (payload.counts.verified !== 1) throw new Error(JSON.stringify(payload.counts))
+  if (payload.counts['retryable-failure'] !== 1) throw new Error(JSON.stringify(payload.counts))
+  const verified = payload.jobs.find((job) => job.proposalId === good)
+  if (!verified.remote?.verifiedAt) throw new Error('a verified job has no verification time')
+  const failed = payload.jobs.find((job) => job.proposalId === bad)
+  if (failed.remote) throw new Error('a failed job carries a remote page')
+})
+
+check('a bad publish config value is warned about, not silently interpreted', () => {
+  const fx = fixture({ config: { PUBLISH_ALLOW_SKILLS: 'yes' } })
+  const status = json(['status'], { cwd: fx.dir, env: fx.env })
+  if (!status.configWarnings.some((warning) => warning.key === 'PUBLISH_ALLOW_SKILLS')) {
+    throw new Error(JSON.stringify(status.configWarnings))
+  }
+  // And the effective policy stays off: the ignored value is not a licence.
+  const plan = json(['publish', 'plan'], { cwd: fx.dir, env: fx.env })
+  if (plan.policy.allowSkills) throw new Error('the invalid value enabled skills')
+})
+
+await flushAsync()
+
+process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+fs.rmSync(sandbox, { recursive: true, force: true })
+process.exit(failed > 0 ? 1 : 0)

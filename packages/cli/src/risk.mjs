@@ -44,6 +44,15 @@ export const DEFAULTS = {
   REPLAY_EXECUTOR: 'local',
   REPLAY_IMAGE: null,
   REPLAY_REQUIRE_ISOLATION: false,
+  // Publishing to a hosted team knowledge base is the one path that leaves the
+  // machine, so every default here is the conservative side of the switch.
+  // Publishing itself is allowed (it is always an explicit `publish <id> --write`
+  // on a proposal a human already accepted), but skills are not: a skill changes
+  // what every member's agent does, which is a wider blast radius than one claim.
+  PUBLISH_ENABLED: true,
+  PUBLISH_ALLOW_SKILLS: false,
+  PUBLISH_DENY_PROJECTS: [],
+  PUBLISH_SLUG_PREFIX: 'nebis',
 }
 
 const RISK_TABLE = [
@@ -604,6 +613,23 @@ export function checkConfigValues(raw = {}) {
     const value = Number(raw[key])
     if (!Number.isFinite(value) || value <= 0) bad(key, 'must be a positive number')
     else if (key === 'BUDGET_RATIO' && value > 1) bad(key, 'must be at most 1')
+  }
+  // The publish policy decides what may leave the machine. A typo must not turn
+  // a switch on: `"false"` is truthy to a careless reader, and `"true"` is falsy
+  // to `=== true`, so both are refused rather than interpreted.
+  for (const key of ['PUBLISH_ENABLED', 'PUBLISH_ALLOW_SKILLS']) {
+    if (key in raw && typeof raw[key] !== 'boolean') bad(key, 'must be true or false')
+  }
+  if ('PUBLISH_DENY_PROJECTS' in raw) {
+    const value = raw.PUBLISH_DENY_PROJECTS
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+      bad('PUBLISH_DENY_PROJECTS', 'must be an array of non-empty project names')
+    }
+  }
+  // The prefix becomes a remote slug component. Anything that is not a slug
+  // makes every publish fail at the platform instead of here.
+  if ('PUBLISH_SLUG_PREFIX' in raw && !/^[a-z0-9][a-z0-9-]*$/.test(String(raw.PUBLISH_SLUG_PREFIX))) {
+    bad('PUBLISH_SLUG_PREFIX', 'must be lowercase letters, digits and dashes (e.g. nebis)')
   }
   return problems
 }

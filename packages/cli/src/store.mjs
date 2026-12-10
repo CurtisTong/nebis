@@ -56,6 +56,13 @@ export function layout(scope, opts) {
     batches: path.join(root, 'batches'),
     replayTasks: path.join(root, 'replay', 'tasks'),
     replayRuns: path.join(root, 'replay', 'runs'),
+    // The publish queue: one job file per proposal plus an append-only
+    // transition log. It is machine-local state, not a copy of the team
+    // knowledge — the body is regenerated from the proposal when a retry runs.
+    publish: path.join(root, 'publish'),
+    publishJobs: path.join(root, 'publish', 'jobs'),
+    publishLocks: path.join(root, 'publish', 'locks'),
+    publishLog: path.join(root, 'publish', 'log.jsonl'),
     // `reports/` is not created by the kernel: nothing here writes it. It is
     // kept in the layout only so `gc` can prune files a human or an agent put
     // there. `adapters/` used to exist and was read by nothing at all.
@@ -78,6 +85,7 @@ reports/
 replay/runs/
 replay/candidates/
 versions/
+publish/
 usage.jsonl
 .lock
 `
@@ -143,6 +151,7 @@ export function initScope(scope, opts = {}) {
     paths.batches,
     paths.replayTasks,
     paths.replayRuns,
+    paths.publishJobs,
     // Not created on purpose: an empty directory nobody writes is a promise
     // the store does not keep. `reports/` appears the first time something
     // writes into it, and `gc` treats a missing one as empty.

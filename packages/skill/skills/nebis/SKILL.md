@@ -6,7 +6,7 @@ license: MIT
 
 # nebis · reflect, propose, gate, adopt
 
-The kernel (`nebis` CLI) is **inert**: no network, no model calls, no daemon. It moves files and enforces rules. **You** do the thinking, with the credentials you already have. The tool needs no API key, makes no outbound request and cannot quietly cost money.
+The kernel (`nebis` CLI) is **inert**: no network of its own, no model calls, no daemon. It moves files and enforces rules. **You** do the thinking, with the credentials you already have. The tool needs no API key and cannot quietly cost money. The one outbound path is explicit: `nebis publish <id> --write` hands a document to the platform's team wrapper, which — not the kernel — talks to the team service.
 
 ## The loop
 
@@ -48,6 +48,28 @@ version it, and every field carries a merge rule for whoever collects reports fr
 several machines. The four rules that matter: never average a rate, never add two
 machines' skill counts, recompute the decay buckets against one clock, never mix
 windows. The full contract is `references/analytics-format.md`.
+
+## Publishing to a hosted team brain (only when asked)
+
+A team may keep its shared knowledge in a hosted service instead of a directory.
+`nebis publish` is the only route out, and it never runs during reflect or
+export:
+
+1. only a proposal already in `merged/` can be published — the human gate has
+   happened, and publishing does not re-decide it;
+2. `nebis publish <id>` prints the plan (slug, body hash, policy, every refusal
+   reason) and writes nothing; `--write` is what runs the platform's
+   team-routing wrapper;
+3. success is `verified`, which means `gbrain-query-smart` returned the page
+   with this proposal's id and body hash. A wrapper exit code is never enough:
+   the platform can report `0` while the team side failed.
+
+Run it only when the user asks you to publish, and never to "share" something
+you decided was useful. Skills are refused unless the team turned
+`PUBLISH_ALLOW_SKILLS` on, and a withdrawn page needs a team admin — the
+wrapper has no delete path. Check readiness with `nebis provider doctor gbrain`
+(read-only; the platform installer owns installing wrappers and registering
+members).
 
 ## /nebis reflect: the only step that needs judgement
 

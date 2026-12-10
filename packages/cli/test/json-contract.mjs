@@ -155,5 +155,40 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'roots', 'promotions', 'skipped'],
     allowed: ['dryRun', 'roots', 'promotions', 'skipped'],
   },
+  // The provider surface is read-only. `checks` is the whole point: every row
+  // names one thing that must be true and, when it is not, how to fix it.
+  'provider list': { required: ['providers'], allowed: ['providers'] },
+  // `preflight` answers a different question from `ok`: whether a write would be
+  // attempted. A failing network probe leaves pre-flight true and `ok` false.
+  'provider doctor': {
+    required: ['provider', 'ok', 'preflight', 'checks', 'contract'],
+    allowed: ['provider', 'ok', 'preflight', 'checks', 'contract'],
+  },
+  // `policy` is echoed so a plan is self-describing: the same item under a
+  // different config is a different decision.
+  'publish plan': {
+    required: ['provider', 'storeScope', 'policy', 'items', 'notApproved', 'jobs', 'unreadable'],
+    allowed: ['provider', 'storeScope', 'policy', 'items', 'notApproved', 'jobs', 'unreadable'],
+  },
+  // `state` and `remote` are separate on purpose: "the wrapper ran" and "the
+  // team can read it" are different facts, and `remote` is null until verified.
+  // `remoteNow` is present only with `--verify`: the recorded state is what the
+  // job file says, `remoteNow` is what the team brain answers today.
+  'publish status': {
+    required: ['provider', 'storeScope', 'jobs', 'counts', 'unreadable'],
+    allowed: ['provider', 'storeScope', 'jobs', 'counts', 'unreadable', 'remoteNow'],
+  },
+  'publish <id>': {
+    required: ['provider', 'storeScope', 'policy', 'item', 'job', 'write'],
+    allowed: ['provider', 'storeScope', 'policy', 'item', 'job', 'write'],
+  },
+  'publish <id> --write': {
+    required: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'job'],
+    allowed: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'reason', 'remote', 'wrapper', 'alreadyVerified', 'job'],
+  },
+  'publish retry': {
+    required: ['provider', 'storeScope', 'retried', 'skipped'],
+    allowed: ['provider', 'storeScope', 'retried', 'skipped'],
+  },
   'failure with --json': { required: ['error', 'code'], allowed: ['error', 'code'] },
 }

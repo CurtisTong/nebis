@@ -28,6 +28,7 @@ nebis doctor
 - 相信智能体写进提案里的 σ，而不是用 `nebis replay` 测出来的 σ
 - 让提案触碰风险规则本身（`rule-tampering`）
 - 写入团队知识层级（`--scope team`；该来源是只读的）
+- 发布任何非已合并提案、私有项目、没有项目来源的个人主张，或正文里带本机路径的内容
 - 安装命令不在 PATH 上的钩子
 - 把提案 id 或技能名写到存储库之外
 - 在无人响应时丢弃反思窗口（它会留在 `batch.json` 里）
@@ -72,6 +73,14 @@ skills                  列出各作用域的技能
 versions <skill>        列出已存储的版本
 versions <skill> --restore <hash>  恢复某个已存储的版本
 versions <skill> --show <hash>     打印某个已存储版本的正文而不应用它
+provider list           知识提供方，以及本机是否具备写入条件
+provider doctor [gbrain]  发布前置条件；只读，从不安装
+publish plan            可发布项：类型、hash、slug、策略与拒绝原因
+publish <id>            单条已批准提案的计划；不写远端
+publish <id> --write    经团队 wrapper 发布，再用查询回读核验
+publish status [--verify] 本地发布任务；--verify 重新读取团队库
+publish retry [--all]   只重试被判定为暂时性失败的任务
+publish withdraw <id>   标记远端页面待移除；平台没有删除通道
 ```
 
 配置按 `builtin/defaults.json` < `~/.nebis/config.json` <

@@ -13,6 +13,14 @@
 .nebis/reports/
 .nebis/replay/runs/
 .nebis/versions/
+.nebis/publish/
+
+# This repository dogfoods the kernel on itself, so its store is scratch: the
+# claims it captures, the queue and the publish jobs are local, and `init`
+# recreates all of it. A normal project store commits memory.jsonl and its
+# skills — the store template says so, and it is right for one that shares.
+# Here nothing under .nebis/ ships, memory.jsonl included.
+.nebis/
 
 # what SHOULD be committed from .nebis/ (allow-list):
 #   .nebis/config.json
