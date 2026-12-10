@@ -1,11 +1,13 @@
 /**
- * The Host half of the nebis panel: three read-only routes and one watcher.
+ * The Host half of the nebis panel: five routes and one watcher.
  *
- * The panel is a *view* of the store, so it never mutates one: every route here
- * either answers with a revision number or hands back the JSON of a command a
- * person could have typed (`nebis report --json`, `nebis trace --json`). No
- * route accepts a proposal, runs a reflection or writes a file — the same
- * division `proposal accept` keeps between "show me" and "apply".
+ * The panel is a *view* of the store, and the one thing it applies is the
+ * kernel's own command: every route here either answers with a revision number
+ * or hands back the JSON of a command a person could have typed (`nebis report
+ * --json`, `nebis trace --json`, `nebis proposal show --json`, and — for the
+ * one write route — `nebis proposal accept|reject`). No route runs a reflection
+ * or writes a file of its own, and the merge a human approves goes through the
+ * same risk table, replay gate and hash fences the terminal uses.
  *
  * Realtime is built out of a counter, not a subscription server. `fs.watch`
  * (owned by the plugin's effect, so unload removes it) bumps an in-memory
@@ -27,11 +29,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-/** Exact routes, relative to the page. One namespace, three verbs of reading. */
+/** Exact routes, relative to the page. One namespace, five verbs. */
 export const PANEL_ROUTES = {
   revision: '/api/nebis/revision',
   report: '/api/nebis/report',
   trace: '/api/nebis/trace',
+  proposal: '/api/nebis/proposal',
+  action: '/api/nebis/action',
 }
 
 /**
@@ -67,6 +71,75 @@ export function safeLocale(value) {
   if (tag === '') return null
   const base = tag.split('-')[0]
   return LOCALES.includes(base) ? base : null
+}
+
+/**
+ * What a proposal id may be.
+ *
+ * The same shape the kernel validates (`p-YYYYMMDD-NNN`), written out here
+ * because this package ships on its own and cannot import the kernel's
+ * validator. The id becomes an argv element, so it is fenced by shape *and* by
+ * the kernel's own check behind it.
+ */
+const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
+
+export function safeProposalId(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return PROPOSAL_ID.test(trimmed) ? trimmed : null
+}
+
+/**
+ * What an action may be.
+ *
+ * Two, and only two: apply a proposal or refuse it. A page that could roll
+ * back a merge would be a page with a delete button in it, and the kernel's
+ * `audit --rollback` is the deliberate path for that.
+ */
+export const ACTIONS = ['accept', 'reject']
+
+export function safeAction(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return ACTIONS.includes(trimmed) ? trimmed : null
+}
+
+/**
+ * The reason a human gave for refusing.
+ *
+ * It is the human's own sentence, and the kernel stores it as theirs — it is
+ * never classified into the kernel's refusal vocabulary. Bounded because it
+ * travels as one argv element into a proposal file that is read by people.
+ */
+const MAX_REASON = 500
+
+export function safeReason(value) {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'string') return null
+  // Control characters would end a line in a JSON file that is read in a
+  // terminal; a reason is a sentence, not a payload.
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (cleaned === '') return null
+  return cleaned.length > MAX_REASON ? cleaned.slice(0, MAX_REASON) : cleaned
+}
+
+/**
+ * Whether a request came from this page.
+ *
+ * The Host's own cookie authenticates the route, and a cross-site form post
+ * cannot set `content-type: application/json` without a preflight the Host
+ * does not answer — so the browser's rules already stop the obvious attack.
+ * This is the second fence, and it is cheap: an `Origin` that is not this
+ * route's own origin is not this page.
+ */
+export function sameOrigin(request) {
+  const origin = request?.headers?.get?.('origin')
+  if (origin === null || origin === undefined || origin === '') return true
+  try {
+    return new URL(request.url).origin === origin
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -521,6 +594,60 @@ export function createPanel({
     }
   }
 
+  /**
+   * The summary a human approves: one proposal, in full.
+   *
+   * It is the kernel's own `proposal show` — the same document the terminal
+   * prints — so the page cannot show a summary the command would not show. The
+   * body that would be written is in it, because that body is what is being
+   * approved.
+   */
+  const proposal = async (id, locale = null) => {
+    const safe = safeProposalId(id)
+    if (safe === null) return { ok: false, error: 'id is not a proposal id', code: 400 }
+    const result = await kernel(
+      locale === null ? ['proposal', 'show', safe] : ['proposal', 'show', safe, '--locale', locale],
+    )
+    if (result.ok) return { ok: true, value: result.value, ms: result.ms }
+    return { ok: false, error: result.error ?? 'proposal could not be read', code: result.code ?? null, ms: result.ms }
+  }
+
+  /**
+   * Apply or refuse one proposal.
+   *
+   * The kernel still decides: `proposal accept` runs the same risk table, the
+   * same replay gate and the same hash fences the command does, and refuses
+   * what it refuses — the page has no `--force`, because a page that could
+   * force a merge would make the gate a button *and* a bypass.
+   *
+   * The argv is assembled here from an allow-list and two fenced values, so
+   * nothing the browser sends can become an option of its own.
+   */
+  const action = async ({ action: verb, id, reason }, locale = null) => {
+    const safeAction_ = safeAction(verb)
+    if (safeAction_ === null) return { ok: false, error: 'action must be accept or reject', code: 400 }
+    const safe = safeProposalId(id)
+    if (safe === null) return { ok: false, error: 'id is not a proposal id', code: 400 }
+    const args = ['proposal', safeAction_, safe]
+    // A refusal carries the human's own words; an approval carries none, because
+    // there is nothing for the human to add to "yes".
+    if (safeAction_ === 'reject') {
+      const said = safeReason(reason) ?? 'manual'
+      args.push('--reason', said)
+    }
+    if (locale !== null) args.push('--locale', locale)
+    const result = await kernel(args)
+    if (result.ok) {
+      // The store moved, so the page has something new to show. The watcher will
+      // notice on its own; bumping here makes the next poll see it at once.
+      revision += 1
+      return { ok: true, value: result.value, ms: result.ms }
+    }
+    // A refusal from the kernel is an answer, not a failure of the page: the
+    // sentence it refused with is what the reader needs.
+    return { ok: false, error: result.error ?? 'the kernel refused the action', code: result.code ?? null, ms: result.ms }
+  }
+
   return {
     get revision() {
       return revision
@@ -531,6 +658,8 @@ export function createPanel({
     revisionState,
     report,
     trace,
+    proposal,
+    action,
     /** Called by the plugin's effect; the returned function removes the watcher. */
     start() {
       disposed = false
@@ -559,6 +688,28 @@ export function createPanel({
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           const answer = await trace(body?.ref, safeLocale(body?.locale))
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+        // The summary a human approves, and the two actions that can follow it.
+        [PANEL_ROUTES.proposal]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await proposal(body?.id, safeLocale(body?.locale))
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+        [PANEL_ROUTES.action]: async (request) => {
+          // The one route that writes. It is fenced twice: the browser's rules
+          // already refuse a cross-site form post (the route needs a JSON
+          // content type, which needs a preflight the Host does not answer),
+          // and this check refuses an `Origin` that is not this page's own.
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await action(
+            { action: body?.action, id: body?.id, reason: body?.reason },
+            safeLocale(body?.locale),
+          )
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : answer.code === 403 ? 403 : 200)
         },
       }
     },

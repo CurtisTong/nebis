@@ -41,7 +41,7 @@ line.
 
 ## The panel
 
-The same package registers a read-only page in the Web UI — one sidebar entry. The
+The same package registers a page in the Web UI — one sidebar entry. The
 page answers before it draws: a **summary card** says whether anything is waiting
 for you, how long it has waited, and what would block it; a **chain of stages**
 splits the loop into capture / reflection / gate / consumption, each card splitting
@@ -66,10 +66,18 @@ report only when it moved. The report is a kernel spawn, so an idle panel costs
 one small JSON response per 1.5 s and no processes; on a 99 000-row store the
 numbers behind it take 0.12 s (no pending proposals) to 0.19 s (20 of them).
 
-The page reads and nothing else. There is no accept, reject or rollback control:
-a page that could merge a proposal would turn the human gate into a click. Every
-value it prints comes from `nebis report --json` / `nebis trace --json`, so it
-cannot disagree with the command.
+The page can apply a proposal, and that is the one thing it writes. Each pending
+row has **approve** and **refuse**; approving opens the summary first — the claim,
+what it changes, the evidence behind it, the body that would be written and the
+command that will run — and only that panel has the button that merges it. The
+gate keeps its cost, in attention rather than in the absence of a control.
+
+What it applies is the kernel's own command: `proposal accept` runs the same risk
+table, replay gate and hash fences the terminal does, and refuses what it
+refuses. The page has no `--force`, no rollback and no bulk approve, so it cannot
+bypass the gate it shows. Every value it prints comes from `nebis report --json`
+/ `nebis trace --json` / `nebis proposal show --json`, so it cannot disagree with
+the commands.
 
 ```yaml
 - id: nebis-dsh

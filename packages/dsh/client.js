@@ -15,17 +15,19 @@ window.__ModuleLoader__.load({
      *    do not share a unit (turns, batches, proposals, skills), so a funnel
      *    that narrows would draw a comparison the data does not support. Each
      *    stage shows its own split instead, and every bar says what it measures.
-     * 3. **A row is a record, not a task.** There is no accept button, and
-     *    there will not be one: the gate is the one thing this project refuses
-     *    to make convenient. What the page offers instead is a way to *read* a
-     *    proposal — the text it proposes, what it would be blocked by, and the
-     *    command that shows the same thing in a terminal.
+     * 3. **The gate keeps its cost.** There is no approve button on a row and
+     *    no bulk approve: approving opens the summary first — the claim, what
+     *    it changes, the evidence, the body that would be written, the command
+     *    that will run — and only that panel has the button that merges. The
+     *    merge itself is the kernel's `proposal accept`, so the risk table, the
+     *    replay gate and the hash fences are the ones that decide, and the page
+     *    has no `--force` and no rollback.
      *
-     * The three properties of the first version are still true: the page reads
-     * and never writes, it polls one integer and refetches the report only when
-     * that integer moved, and every number it prints came from a JSON document
-     * the kernel produced. The page also stays inside its slot: no second
-     * application, no second network path, no raw HTML.
+     * The other two properties of the first version are still true: the page
+     * polls one integer and refetches the report only when that integer moved,
+     * and every number it prints came from a JSON document the kernel produced.
+     * The page also stays inside its slot: no second application, no second
+     * network path, no raw HTML.
      */
     const React = require('react')
     const h = React.createElement
@@ -33,6 +35,8 @@ window.__ModuleLoader__.load({
     const REVISION_ROUTE = 'api/nebis/revision'
     const REPORT_ROUTE = 'api/nebis/report'
     const TRACE_ROUTE = 'api/nebis/trace'
+    const PROPOSAL_ROUTE = 'api/nebis/proposal'
+    const ACTION_ROUTE = 'api/nebis/action'
     const POLL_MS = 1500
     const POLL_ERROR_MS = 5000
     // A percentage over a handful of rows is noise dressed as a fact: "100% of
@@ -44,7 +48,7 @@ window.__ModuleLoader__.load({
       en: {
         'tab.label': 'nebis',
         title: 'nebis',
-        subtitle: 'the memory loop, read-only',
+        subtitle: 'the memory loop, and what is waiting on you',
         'state.live': 'live',
         'state.polling': 'polling',
         'state.due': 'a reflection batch is open',
@@ -128,6 +132,32 @@ window.__ModuleLoader__.load({
         'merge.live': 'this body is live',
         'merge.replaced': 'replaced or unknown',
         'hint.cmd': 'run {cmd} in a terminal',
+        'th.action': 'action',
+        'act.approve': 'approve',
+        'act.reject': 'refuse',
+        'act.trace': 'see where it came from',
+        'act.reading': 'reading the proposal…',
+        'act.title.approve': 'approve {id}',
+        'act.title.reject': 'refuse {id}',
+        'act.claim': 'claim',
+        'act.change': 'what it changes',
+        'act.evidence': 'evidence',
+        'act.body': 'the body that would be written',
+        'act.command': 'the command this runs',
+        'act.warnings': 'warnings',
+        'act.confirm': 'confirm and merge',
+        'act.cancel': 'cancel',
+        'act.reason': 'your reason — it is stored as your own words, and shown to whoever reads this proposal next',
+        'act.confirmReject': 'confirm the refusal',
+        'act.busy': 'working…',
+        'act.applied': 'merged',
+        'act.rejected': 'refused',
+        'act.refused': 'the kernel refused it',
+        'act.noEvidence': 'no evidence recorded',
+        'act.seen': 'seen {n}× ({split})',
+        'act.never': 'never observed',
+        'act.none': 'nothing to merge',
+        'act.summary': '{total} waiting · {passable} would pass now · {refused} would be refused now',
 
         'section.more': 'more',
         'more.show': 'show',
@@ -168,7 +198,7 @@ window.__ModuleLoader__.load({
       zh: {
         'tab.label': 'nebis',
         title: 'nebis',
-        subtitle: '记忆闭环 · 只读看板',
+        subtitle: '记忆闭环 · 等你处理的东西',
         'state.live': '实时更新',
         'state.polling': '轮询中',
         'state.due': '有一个反思批次待处理',
@@ -252,6 +282,32 @@ window.__ModuleLoader__.load({
         'merge.live': '这个正文仍是当前生效的',
         'merge.replaced': '已被替换或未知',
         'hint.cmd': '在终端里运行 {cmd}',
+        'th.action': '操作',
+        'act.approve': '批准',
+        'act.reject': '拒绝',
+        'act.trace': '查看来路',
+        'act.reading': '正在读取提案…',
+        'act.title.approve': '批准 {id}',
+        'act.title.reject': '拒绝 {id}',
+        'act.claim': '主张',
+        'act.change': '会改什么',
+        'act.evidence': '证据',
+        'act.body': '将写入的正文',
+        'act.command': '将运行的命令',
+        'act.warnings': '警告',
+        'act.confirm': '确认并合并',
+        'act.cancel': '取消',
+        'act.reason': '你的理由——会以你的话记在提案上，并给下一个读它的人看',
+        'act.confirmReject': '确认拒绝',
+        'act.busy': '处理中…',
+        'act.applied': '已合并',
+        'act.rejected': '已拒绝',
+        'act.refused': '内核拒绝了这次操作',
+        'act.noEvidence': '没有记录证据',
+        'act.seen': '已观测 {n} 次（{split}）',
+        'act.never': '从未观测到',
+        'act.none': '没有可合并的内容',
+        'act.summary': '{total} 条待处理 · {passable} 条现在就能通过 · {refused} 条现在会被挡下',
 
         'section.more': '更多',
         'more.show': '展开',
@@ -375,6 +431,23 @@ window.__ModuleLoader__.load({
       '.nb-error{margin-top:14px;padding:11px 13px;border-radius:10px;border:1px solid var(--dsw-alias-state-error-primary,#dc2626);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 8%,transparent);color:var(--dsw-alias-state-error-primary,#dc2626);font-size:12.5px;}',
       '.nb-skeleton{display:grid;gap:10px;margin-top:8px;}',
       '.nb-skeleton__row{height:52px;border-radius:12px;background:var(--dsw-alias-bg-layer-2,#f6f7f9);}',
+      '.nb-td--actions{white-space:nowrap;}',
+      '.nb-actions{display:flex;gap:10px;align-items:center;}',
+      '.nb-btn--primary{color:var(--dsw-alias-brand-primary,#2563eb);font-weight:600;}',
+      '.nb-btn--danger{color:var(--dsw-alias-state-error-primary,#dc2626);font-weight:600;}',
+      '.nb-btn[disabled]{opacity:.55;cursor:default;}',
+      '.nb-approve{margin:0;padding:12px 13px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#f6f7f9);display:grid;gap:8px;}',
+      '.nb-approve__title{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);}',
+      '.nb-approve__claim{font-size:13.5px;font-weight:600;overflow-wrap:anywhere;}',
+      '.nb-approve__row{display:grid;grid-template-columns:132px 1fr;gap:3px 14px;font-size:12px;}',
+      '.nb-approve__key{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11.5px;}',
+      '.nb-approve__value{overflow-wrap:anywhere;}',
+      '.nb-approve__body{font-family:var(--dsh-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;white-space:pre-wrap;margin:0;max-height:220px;overflow:auto;padding:7px 9px;border-radius:7px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);}',
+      '.nb-approve__warnings{display:grid;gap:2px;padding:7px 9px;border-radius:7px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 9%,transparent);}',
+      '.nb-approve__error{font-size:12.5px;color:var(--dsw-alias-state-error-primary,#dc2626);}',
+      '.nb-approve__actions{display:flex;gap:14px;align-items:center;padding-top:2px;}',
+      '.nb-textarea{font:inherit;font-size:12.5px;width:100%;box-sizing:border-box;padding:7px 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2328);resize:vertical;}',
+      '.nb-textarea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px;}',
       '.nb-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}',
     ].join('')
 
@@ -413,6 +486,9 @@ window.__ModuleLoader__.load({
         traceFor: null,
         traceError: null,
         tracing: false,
+        // The action a human is in the middle of: which proposal, which verb,
+        // the summary it is reading, and what came of it.
+        action: null,
       }
       const listeners = new Set()
       return {
@@ -827,8 +903,163 @@ window.__ModuleLoader__.load({
      * only `memory` and `w` cannot be told apart from another one. The id is
      * last and small: it is an address, not a title.
      */
+
+    /**
+     * The summary a human approves.
+     *
+     * It is the kernel's own `proposal show`, so the page cannot show a summary
+     * the command would not show: what the proposal claims, what it would
+     * change, what evidence stands behind it, and the body that would be
+     * written. That body is the thing being approved, so it is here in full
+     * rather than behind a link.
+     *
+     * The merge button is deliberately not on the row: a row is a list, and a
+     * list that merges on a glance turns the gate into a reflex. The cost of
+     * the gate is paid here, in reading, rather than in the absence of a
+     * button.
+     */
+    function ApprovalSummary(props) {
+      const { summary, t, busy, onConfirm, onCancel, error } = props
+      if (summary === null || summary === undefined) {
+        return h(
+          'div',
+          { className: 'nb-approve' },
+          h('div', { className: 'nb-note' }, t('act.reading')),
+        )
+      }
+      const proposal = summary.proposal ?? {}
+      const body = typeof proposal.patch?.after === 'string' ? proposal.patch.after : null
+      const warnings = []
+      if (typeof summary.rollbackWarning === 'string') warnings.push(summary.rollbackWarning)
+      if (typeof summary.shadowWarning === 'string') warnings.push(summary.shadowWarning)
+      for (const note of Array.isArray(summary.notes) ? summary.notes : []) warnings.push(String(note))
+      const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
+      const provenance = Array.isArray(summary.evidenceProvenance) ? summary.evidenceProvenance : []
+      const rows = []
+      const add = (key, value) => {
+        if (value === null || value === undefined || value === '') return
+        rows.push(
+          h(
+            'div',
+            { key, className: 'nb-approve__row' },
+            h('div', { className: 'nb-approve__key' }, key),
+            h('div', { className: 'nb-approve__value' }, value),
+          ),
+        )
+      }
+      add(
+        t('act.change'),
+        `${t(`scope.${proposal.scope}`) || proposal.scope || ''} · ${t(`action.${proposal.action}`) || proposal.action || ''}` +
+          (proposal.target ? ` · ${proposal.target}` : '') +
+          (proposal.risk ? ` · ${t(`risk.${proposal.risk}`) || proposal.risk}` : ''),
+      )
+      add(
+        t('act.evidence'),
+        evidence.length === 0
+          ? t('act.noEvidence')
+          : evidence
+              .map((entry, index) => {
+                const seen = provenance.find((row) => row?.session === entry?.session && row?.signal === entry?.signal)
+                const split = Object.entries(seen?.layers ?? {})
+                  .map(([layer, n]) => `${layer} ${n}`)
+                  .join(', ')
+                const detail = seen === undefined
+                  ? ''
+                  : Number(seen.observed) > 0
+                    ? ` · ${fill(t('act.seen'), { n: seen.observed, split: split || '—' })}`
+                    : ` · ${t('act.never')}`
+                return `${formatters.text(entry?.session, 40)}:${entry?.step ?? 0}:${entry?.signal ?? '?'}${detail}`
+              })
+              .join(' · '),
+      )
+      if (body !== null) {
+        add(t('act.body'), h('pre', { className: 'nb-approve__body' }, body))
+      }
+      add(t('act.command'), h('code', { className: 'nb-code', style: { marginTop: 0 } }, `nebis proposal accept ${proposal.id ?? ''}`))
+      return h(
+        'div',
+        { className: 'nb-approve' },
+        h(
+          'div',
+          { className: 'nb-approve__title' },
+          fill(t('act.title.approve'), { id: proposal.id ?? '' }),
+        ),
+        h('div', { className: 'nb-approve__key' }, t('act.claim')),
+        h('div', { className: 'nb-approve__claim' }, formatters.text(proposal.claim, 400) || t('pending.noClaim')),
+        rows,
+        warnings.length > 0
+          ? h(
+              'div',
+              { className: 'nb-approve__warnings' },
+              h('div', { className: 'nb-approve__key' }, t('act.warnings')),
+              ...warnings.map((warning, index) => h('div', { key: index, className: 'nb-note' }, `· ${warning}`)),
+            )
+          : null,
+        error !== null ? h('div', { className: 'nb-approve__error' }, error) : null,
+        h(
+          'div',
+          { className: 'nb-approve__actions' },
+          h(
+            'button',
+            { type: 'button', className: 'nb-btn nb-btn--primary', disabled: busy ? 'true' : undefined, onClick: onConfirm },
+            busy ? t('act.busy') : t('act.confirm'),
+          ),
+          h('button', { type: 'button', className: 'nb-btn', onClick: onCancel }, t('act.cancel')),
+        ),
+      )
+    }
+
+    /**
+     * The refusal form.
+     *
+     * The reason is the human's own sentence and the kernel stores it as
+     * theirs — it is never classified into the kernel's refusal vocabulary —
+     * so it is asked for rather than assumed. The next person to read the
+     * proposal is the one who benefits from a reason.
+     */
+    function RefuseForm(props) {
+      const { id, reason, t, busy, onReason, onConfirm, onCancel, error } = props
+      return h(
+        'div',
+        { className: 'nb-approve' },
+        h('div', { className: 'nb-approve__title' }, fill(t('act.title.reject'), { id: props.id ?? '' })),
+        h('div', { className: 'nb-approve__key' }, t('act.reason')),
+        h('textarea', {
+          className: 'nb-textarea',
+          value: reason,
+          rows: 3,
+          placeholder: t('act.reason'),
+          onChange: (event) => onReason(event.target.value),
+        }),
+        error !== null ? h('div', { className: 'nb-approve__error' }, error) : null,
+        h(
+          'div',
+          { className: 'nb-approve__actions' },
+          h(
+            'button',
+            { type: 'button', className: 'nb-btn nb-btn--danger', disabled: busy ? 'true' : undefined, onClick: onConfirm },
+            busy ? t('act.busy') : t('act.confirmReject'),
+          ),
+          h('button', { type: 'button', className: 'nb-btn', onClick: onCancel }, t('act.cancel')),
+        ),
+      )
+    }
+
     function Pending(props) {
-      const { rows, t, onTrace, active, trace, tracing, traceError } = props
+      const {
+        rows,
+        t,
+        onTrace,
+        onAction,
+        active,
+        trace,
+        tracing,
+        traceError,
+        action,
+        onReason,
+        onConfirm,
+        onCancel,
+      } = props
       if (!Array.isArray(rows) || rows.length === 0) {
         return h(
           'div',
@@ -851,6 +1082,7 @@ window.__ModuleLoader__.load({
             h('th', { className: 'nb-th', scope: 'col' }, t('th.object')),
             h('th', { className: 'nb-th', scope: 'col' }, t('th.age')),
             h('th', { className: 'nb-th', scope: 'col' }, t('th.id')),
+            h('th', { className: 'nb-th', scope: 'col' }, t('th.action')),
           ),
         ),
         h(
@@ -858,6 +1090,7 @@ window.__ModuleLoader__.load({
           null,
           rows.map((row) => {
             const open = active === row.id
+            const acting = action?.id === row.id
             const claim = typeof row.claim === 'string' && row.claim !== '' ? row.claim : null
             const object = [t(`scope.${row.scope}`) || row.scope, t(`action.${row.action}`) || row.action]
               .filter(Boolean)
@@ -891,23 +1124,43 @@ window.__ModuleLoader__.load({
                 h(
                   'td',
                   { className: 'nb-td nb-td--id' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'nb-btn',
-                      'aria-expanded': open ? 'true' : 'false',
-                      onClick: () => onTrace(row.id),
-                    },
-                    formatters.text(row.id, 40),
-                  ),
+                  h('code', { className: 'nb-code', style: { marginTop: 0 } }, formatters.text(row.id, 40)),
+                ),
+                h(
+                  'td',
+                  { className: 'nb-td nb-td--actions' },
                   h(
                     'div',
-                    { className: 'nb-obj' },
+                    { className: 'nb-actions' },
                     h(
                       'button',
-                      { type: 'button', className: 'nb-btn', onClick: () => onTrace(row.id) },
-                      open ? t('trace.close') : t('trace.open'),
+                      {
+                        type: 'button',
+                        className: 'nb-btn nb-btn--primary',
+                        'aria-expanded': acting ? 'true' : 'false',
+                        onClick: () => onAction('approve', row.id),
+                      },
+                      t('act.approve'),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'nb-btn nb-btn--danger',
+                        'aria-expanded': acting && action?.kind === 'reject' ? 'true' : 'false',
+                        onClick: () => onAction('reject', row.id),
+                      },
+                      t('act.reject'),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'nb-btn',
+                        'aria-expanded': open ? 'true' : 'false',
+                        onClick: () => onTrace(row.id),
+                      },
+                      open ? t('trace.close') : t('act.trace'),
                     ),
                   ),
                 ),
@@ -918,8 +1171,37 @@ window.__ModuleLoader__.load({
                     null,
                     h(
                       'td',
-                      { className: 'nb-td', colSpan: 4 },
+                      { className: 'nb-td', colSpan: 5 },
                       h(TracePanel, { trace, error: traceError, loading: tracing, t }),
+                    ),
+                  )
+                : null,
+              acting
+                ? h(
+                    'tr',
+                    null,
+                    h(
+                      'td',
+                      { className: 'nb-td', colSpan: 5 },
+                      action.kind === 'approve'
+                        ? h(ApprovalSummary, {
+                            summary: action.summary,
+                            t,
+                            busy: action.busy,
+                            error: action.error,
+                            onConfirm,
+                            onCancel,
+                          })
+                        : h(RefuseForm, {
+                            id: action.id,
+                            reason: action.reason,
+                            t,
+                            busy: action.busy,
+                            error: action.error,
+                            onReason,
+                            onConfirm,
+                            onCancel,
+                          }),
                     ),
                   )
                 : null,
@@ -1069,6 +1351,74 @@ window.__ModuleLoader__.load({
         }
       }, [store])
 
+      /**
+       * Start an action on one proposal.
+       *
+       * The summary is read first, because approving is a decision about a
+       * document: the page fetches the same `proposal show` the terminal would
+       * print, and the button that applies it only appears once that document
+       * is on screen.
+       */
+      const openAction = async (kind, id) => {
+        const current = store.get()
+        if (current.action?.id === id) {
+          store.set({ action: null })
+          return
+        }
+        store.set({
+          action: { kind, id, summary: null, loading: kind === 'approve', busy: false, error: null, reason: '', result: null },
+          trace: null,
+          traceError: null,
+          tracing: false,
+          traceFor: null,
+        })
+        if (kind !== 'approve') return
+        try {
+          const answer = await request(PROPOSAL_ROUTE, localeOf() === null ? { id } : { id, locale: localeOf() })
+          const action = store.get().action
+          if (action === null || action.id !== id) return
+          if (answer.ok) store.set({ action: { ...action, summary: answer.value, loading: false } })
+          else store.set({ action: { ...action, loading: false, error: answer.error ?? 'the proposal could not be read' } })
+        } catch (err) {
+          const action = store.get().action
+          if (action === null || action.id !== id) return
+          store.set({ action: { ...action, loading: false, error: String((err && err.message) || err) } })
+        }
+      }
+
+      /** Apply or refuse, with whatever the human confirmed. */
+      const runAction = async () => {
+        const action = store.get().action
+        if (action === null || action.busy) return
+        store.set({ action: { ...action, busy: true, error: null } })
+        const body = { action: action.kind === 'approve' ? 'accept' : 'reject', id: action.id, reason: action.reason }
+        if (localeOf() !== null) body.locale = localeOf()
+        try {
+          const answer = await request(ACTION_ROUTE, body)
+          const current = store.get().action
+          if (current === null || current.id !== action.id) return
+          if (answer.ok) {
+            store.set({ action: { ...current, busy: false, result: answer.value ?? {}, error: null } })
+          } else {
+            // The kernel's refusal is the answer, and it is a sentence worth
+            // showing: "this one is already merged" is not a page failure.
+            store.set({ action: { ...current, busy: false, error: answer.error ?? t('act.refused') } })
+          }
+        } catch (err) {
+          const current = store.get().action
+          if (current === null || current.id !== action.id) return
+          store.set({ action: { ...current, busy: false, error: String((err && err.message) || err) } })
+        }
+      }
+
+      const closeAction = () => store.set({ action: null })
+
+      const setReason = (reason) => {
+        const action = store.get().action
+        if (action === null) return
+        store.set({ action: { ...action, reason } })
+      }
+
       const openTrace = async (ref) => {
         // The same row twice closes it: the trace opens in place, under the row
         // that asked for it, so it keeps the context it belongs to.
@@ -1076,7 +1426,7 @@ window.__ModuleLoader__.load({
           store.set({ trace: null, traceError: null, tracing: false, traceFor: null })
           return
         }
-        store.set({ tracing: true, trace: null, traceFor: ref, traceError: null })
+        store.set({ tracing: true, trace: null, traceFor: ref, traceError: null, action: null })
         try {
           const answer = await request(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
           if (answer.ok) store.set({ tracing: false, trace: answer.value, traceError: null })
@@ -1153,10 +1503,15 @@ window.__ModuleLoader__.load({
                     rows: pendingRows,
                     t,
                     onTrace: openTrace,
+                    onAction: openAction,
                     active: state.traceFor,
                     trace: state.trace,
                     tracing: state.tracing,
                     traceError: state.traceError,
+                    action: state.action,
+                    onReason: setReason,
+                    onConfirm: runAction,
+                    onCancel: closeAction,
                   }),
                 ),
                 h(

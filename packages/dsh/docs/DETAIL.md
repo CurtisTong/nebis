@@ -1,6 +1,6 @@
 # nebis panel · what it shows and what it refuses to do
 
-The panel is a read-only page in the DeepSeek Harness Web UI. It answers the one
+The panel is a page in the DeepSeek Harness Web UI. It answers the one
 question the CLI answers in four different commands: **where in this loop did the
 work stop?**
 
@@ -45,13 +45,19 @@ bumps that integer 150 ms after the last change. The report is refetched only wh
 the integer moved, and the report is a kernel spawn, so an idle panel costs one
 small JSON response per 1.5 s and no processes.
 
-## What it refuses to do
+## What it can do, and what it refuses to do
 
-- **No writes.** There is no accept, reject, rollback, export or config control. A
-  page that could merge a proposal would turn the human gate into a click.
+- **It can apply one proposal.** Approve opens the summary first — the claim, what
+  it changes, the evidence, the body that would be written, the command that will
+  run — and the merge button is in that panel, not in the row. Refusing asks for
+  a reason, because the reason is stored as the human's own words and shown to
+  whoever reads the proposal next.
+- **It cannot bypass the gate.** The merge is the kernel's `proposal accept`: the
+  same risk table, the same replay gate, the same hash fences, and the same
+  refusals. There is no `--force` on the page, no rollback, and no bulk approve.
 - **No second implementation of the numbers.** Every value on the page comes from
-  `nebis report --json` / `nebis trace --json`. The panel cannot disagree with the
-  command because it is not computing anything.
+  `nebis report --json` / `nebis trace --json` / `nebis proposal show --json`. The
+  panel cannot disagree with the command because it is not computing anything.
 - **No network of its own.** The kernel stays inert; the only outbound path in this
   project is still `nebis publish <id> --write`.
 - **No team-level mixing.** The document is `mergeable: false` on purpose: its

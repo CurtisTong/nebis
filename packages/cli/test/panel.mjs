@@ -381,10 +381,11 @@ await checkAsync('the plugin registers exactly three read-only routes when a Web
   }
   apply(ctx, { command: 'nebis-not-installed-anywhere', panel: { enabled: true } })
 
-  assert(routes.length === 3, `registered ${routes.length} route(s)`)
+  assert(routes.length === 5, `registered ${routes.length} route(s)`)
   const paths = routes.map((route) => route.path).sort()
   assert(
-    paths.join(',') === '/api/nebis/report,/api/nebis/revision,/api/nebis/trace',
+    paths.join(',') ===
+      '/api/nebis/action,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/trace',
     JSON.stringify(paths),
   )
   for (const route of routes) {
@@ -707,6 +708,252 @@ check('the page asks the host in the language the interface is in', async () => 
   cleanup()
 })
 
+check('the page can apply a proposal, and only through the kernel', async () => {
+  const calls = []
+  const panel = createPanel({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      return { ok: true, value: { id: 'p-20261210-900', applied: true }, ms: 1 }
+    },
+    resolveRoot: async () => '/tmp/fake-store',
+    watch: () => ({ watching: true, watchers: 1, close: () => {} }),
+  })
+  await panel.start()
+  const routes = panel.routes()
+  const post = async (path, body, headers = {}) => {
+    const response = await routes[path](
+      new Request(`http://host${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      }),
+    )
+    return { status: response.status, body: await response.json() }
+  }
+
+  // The argv is assembled by the host from an allow-list: the browser sends a
+  // verb and an id, and nothing else can become an option of its own.
+  const applied = await post('/api/nebis/action', { action: 'accept', id: 'p-20261210-900' })
+  assert(applied.body.ok === true, JSON.stringify(applied.body))
+  assert(calls.at(-1) === 'proposal accept p-20261210-900', calls.at(-1))
+  // A page that could force a merge would be a page with a bypass in it.
+  assert(!calls.at(-1).includes('--force'), calls.at(-1))
+
+  const refused = await post('/api/nebis/action', {
+    action: 'reject',
+    id: 'p-20261210-900',
+    reason: 'this one is not the change I wanted',
+  })
+  assert(refused.body.ok === true, JSON.stringify(refused.body))
+  assert(
+    calls.at(-1) === 'proposal reject p-20261210-900 --reason this one is not the change I wanted',
+    calls.at(-1),
+  )
+
+  // The summary the human approves is the kernel's own `proposal show`.
+  const shown = await post('/api/nebis/proposal', { id: 'p-20261210-900' })
+  assert(shown.body.ok === true, JSON.stringify(shown.body))
+  assert(calls.at(-1) === 'proposal show p-20261210-900', calls.at(-1))
+})
+
+check('the action route refuses everything the allow-list does not name', async () => {
+  const calls = []
+  const panel = createPanel({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      return { ok: true, value: {}, ms: 1 }
+    },
+    resolveRoot: async () => '/tmp/fake-store',
+    watch: () => ({ watching: true, watchers: 1, close: () => {} }),
+  })
+  await panel.start()
+  const routes = panel.routes()
+  const post = async (path, body, headers = {}) => {
+    const response = await routes[path](
+      new Request(`http://host${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      }),
+    )
+    return { status: response.status, body: await response.json() }
+  }
+
+  // A verb that is not on the list, an id that is not a proposal id, and a
+  // reason that tries to be an option: none of them reaches the kernel.
+  for (const body of [
+    { action: 'rollback', id: 'p-20261210-900' },
+    { action: 'accept', id: '--force' },
+    { action: 'accept', id: 'p-20261210-900; rm -rf /' },
+    { action: 'accept', id: 'p-20261210-900 --force' },
+    { action: '', id: 'p-20261210-900' },
+    { id: 'p-20261210-900' },
+  ]) {
+    const answer = await post('/api/nebis/action', body)
+    assert(answer.body.ok === false, `${JSON.stringify(body)} was accepted`)
+    assert(answer.status === 400, `${JSON.stringify(body)} answered ${answer.status}`)
+  }
+  assert(calls.length === 0, `the kernel was reached: ${calls.join(',')}`)
+
+  // A reason is one argument, however it is written.
+  await post('/api/nebis/action', { action: 'reject', id: 'p-20261210-900', reason: 'two words' })
+  assert(calls.length === 1, `calls=${calls.join(',')}`)
+  assert(calls[0] === 'proposal reject p-20261210-900 --reason two words', calls[0])
+})
+
+check('the action route is same-origin only', async () => {
+  const calls = []
+  const panel = createPanel({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      return { ok: true, value: {}, ms: 1 }
+    },
+    resolveRoot: async () => '/tmp/fake-store',
+    watch: () => ({ watching: true, watchers: 1, close: () => {} }),
+  })
+  await panel.start()
+  const routes = panel.routes()
+  const post = async (path, body, headers = {}) => {
+    const response = await routes[path](
+      new Request(`http://host${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      }),
+    )
+    return { status: response.status, body: await response.json() }
+  }
+  // A page on another origin must not be able to merge a proposal with the
+  // reader's cookie. The browser's rules already stop the obvious attack (the
+  // route needs a JSON content type, which needs a preflight the Host does not
+  // answer); this is the second fence.
+  const cross = await post(
+    '/api/nebis/action',
+    { action: 'accept', id: 'p-20261210-900' },
+    { origin: 'http://elsewhere.example' },
+  )
+  assert(cross.status === 403, `a cross-origin action answered ${cross.status}`)
+  assert(calls.length === 0, `the kernel was reached: ${calls.join(',')}`)
+  // The same request from this origin is the page's own.
+  const own = await post('/api/nebis/action', { action: 'accept', id: 'p-20261210-900' }, { origin: 'http://host' })
+  assert(own.body.ok === true, JSON.stringify(own.body))
+})
+
+check('the page sends only what the action route takes, and never a force', async () => {
+  // The whole flow, driven the way a person drives it: press approve, read
+  // what the host answers, press confirm. What the page puts on the wire is
+  // the contract, so it is checked here rather than in a comment.
+  const requests = []
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
+    Fragment: 'fragment',
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+    useRef: (value) => ({ current: value }),
+    useMemo: (factory) => factory(),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  }
+  let registration = null
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  new Function('window', 'fetch', 'document', 'module', source)(
+    { __ModuleLoader__: { load: (entry) => (registration = entry) } },
+    (route, options) => {
+      requests.push({ route, body: options?.body === undefined ? null : JSON.parse(options.body) })
+      if (route.endsWith('/revision')) {
+        return Promise.resolve({ ok: true, value: { revision: 1, watching: false, scope: 'user' } })
+      }
+      if (route.endsWith('/proposal')) {
+        return Promise.resolve({
+          ok: true,
+          value: { proposal: { id: 'p-20261210-900', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } },
+        })
+      }
+      if (route.endsWith('/action')) {
+        return Promise.resolve({ ok: true, value: { id: 'p-20261210-900', applied: true } })
+      }
+      return Promise.resolve({ ok: true, revision: 1, value: { format: 'nebis.report', days: 90 } })
+    },
+    { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    {},
+  )
+  const plugin = registration.factory((name) => (name === 'react' ? react : {}))
+  const { ctx, registrations, dictionaries } = fakeContext()
+  ctx.locale.getSnapshot = () => ({ active: 'en' })
+  ctx.locale.bind = (ns) => (key) => dictionaries[ns]?.en?.[key] ?? key
+  plugin.apply(ctx)
+  const main = registrations.find((row) => row.options && row.options.name === 'main')
+  const element = main.component({})
+  element.props.store.set({
+    phase: 'ready',
+    meta: { revision: 1, watching: false },
+    report: {
+      days: 90,
+      gate: {
+        pending: {
+          total: 1,
+          rows: [
+            {
+              id: 'p-20261210-900',
+              scope: 'memory',
+              action: 'add',
+              target: 'w',
+              claim: 'a claim',
+              risk: 'high',
+              ageDays: 1,
+              veto: null,
+            },
+          ],
+        },
+      },
+    },
+  })
+
+  const render = () => {
+    const tree = element.type(element.props)
+    const buttons = []
+    const walk = (node) => {
+      if (node === null || node === undefined) return
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child)
+        return
+      }
+      if (typeof node !== 'object') return
+      if (typeof node.type === 'function') {
+        walk(node.type(node.props))
+        return
+      }
+      if (node.type === 'button' && typeof node.props?.children?.[0] === 'string') {
+        buttons.push({ label: node.props.children[0], props: node.props })
+      }
+      for (const child of node.children ?? []) walk(child)
+    }
+    walk(tree)
+    return buttons
+  }
+
+  const approve = render().find((button) => button.label === 'approve')
+  assert(approve !== undefined, 'the row has no approve button')
+  await approve.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const summary = requests.find((entry) => entry.route.endsWith('/proposal'))
+  assert(summary !== undefined, 'the page never asked for the summary')
+  assert(summary.body.id === 'p-20261210-900', JSON.stringify(summary.body))
+  assert(summary.body.locale === 'en', JSON.stringify(summary.body))
+
+  const confirm = render().find((button) => button.label === 'confirm and merge')
+  assert(confirm !== undefined, 'the summary has no confirm button')
+  await confirm.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+
+  const acted = requests.find((entry) => entry.route.endsWith('/action'))
+  assert(acted !== undefined, 'the page never sent the action')
+  // The body carries a verb, an id and a language. Nothing else — in
+  // particular no way to ask the kernel to skip its own gate.
+  assert(Object.keys(acted.body).sort().join(',') === 'action,id,locale', JSON.stringify(acted.body))
+  assert(acted.body.action === 'accept', JSON.stringify(acted.body))
+  assert(!('force' in acted.body), JSON.stringify(acted.body))
+})
+
 check('the browser half registers one page and one sidebar entry', () => {  const entry = loadClient()
   const pkg = JSON.parse(fs.readFileSync(path.join(DSH, 'package.json'), 'utf8'))
   // The loader keys modules by package name; a mismatch silently loads nothing.
@@ -957,7 +1204,7 @@ check('the page answers first: a summary, a chain of stages, and a table of prop
   // The table answers "what happens if I say yes" first, and the id is an
   // address rather than a title.
   const headers = withClass('nb-th').map((n) => n.children.join(''))
-  assert(headers.join('|') === 'if accepted now|what it proposes|waiting|id', headers.join('|'))
+  assert(headers.join('|') === 'if accepted now|what it proposes|waiting|id|action', headers.join('|'))
 
   // The facts a reader needs are on the page.
   assert(text.includes('2 proposals are waiting for you'), 'the count waiting is missing')
@@ -1013,18 +1260,41 @@ check('the browser half keeps to the client-plugin rules', () => {
   assert(!/https?:\/\//.test(source), 'the bundle carries an absolute URL')
   assert(!/document\.body/.test(source), 'the bundle writes outside its slot')
   assert(!/\beval\(|new Function\(/.test(source), 'the bundle evaluates strings')
-  // A page that wrote would be a gate with a button.
-  const allowed = ['api/nebis/revision', 'api/nebis/report', 'api/nebis/trace']
+  // Every route the page calls is on this list. There are five: three read the
+  // store, one reads the proposal a human is about to approve, and one applies
+  // it. A sixth route would be a page nobody wrote down, so the list is the
+  // whole surface.
+  const allowed = [
+    'api/nebis/revision',
+    'api/nebis/report',
+    'api/nebis/trace',
+    'api/nebis/proposal',
+    'api/nebis/action',
+  ]
   const routes = [...source.matchAll(/request\(([A-Z_]+)/g)].map((match) => match[1])
   assert(routes.length > 0, 'the page never calls the host')
-  const constants = [...source.matchAll(/const (REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE) = '([^']+)'/g)].map((match) => match[2])
-  assert(constants.length === 3, JSON.stringify(constants))
+  const constants = [
+    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|ACTION_ROUTE) = '([^']+)'/g),
+  ].map((match) => match[1])
+  assert(constants.length === 5, JSON.stringify(constants))
   for (const route of constants) {
     assert(allowed.includes(route), `unexpected route ${route}`)
+  }
+  // Every route the page calls is on the list: a route the page reaches but the
+  // list does not name is a page with a surface nobody wrote down.
+  const used = new Set(routes.map((name) => {
+    const found = source.match(new RegExp(`const ${name} = '([^']+)'`))
+    return found === null ? name : found[1]
+  }))
+  for (const route of used) {
+    assert(allowed.includes(route), `the page calls an unnamed route ${route}`)
   }
   for (const method of ['PUT', 'DELETE', 'PATCH']) {
     assert(!source.includes(`method: '${method}'`), `the panel issues a ${method}`)
   }
+  // What the page sends is checked where it happens — in the action test below
+  // — because a text search over the source would also match this file's own
+  // comments, and a rule that cannot be checked is not a rule.
 })
 
 check('the adapter JSON names what the plugin does now', () => {

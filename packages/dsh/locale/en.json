@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "nebis panel",
-    "description": "The nebis loop as one chain: what is waiting for you, where the loop stopped, and what would happen to each pending proposal. The answer first, read-only, and it updates itself.",
+    "description": "The nebis loop as one chain: what is waiting for you, where the loop stopped, and what would happen to each pending proposal. The answer first, and a proposal can be approved or refused in place.",
     "detail": "docs/DETAIL.md"
   }
 }

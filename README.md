@@ -855,12 +855,15 @@ another person is working.
 `@nebis/dsh` puts the same document on a page. The plugin's Host half watches the
 store (`fs.watch`, owned by its effect) and bumps a revision; the browser polls
 that integer and refetches `report --json` only when it moved. The page shows the
-funnel, every pending proposal with the verdict `proposal accept` would give it
-today, the refusals by kind of no, and — selecting a pending row — that
-proposal's chain. It has no accept button: a page that could merge would turn the
-gate into a click. Everything it prints comes from `report`/`trace`, so the panel
-cannot disagree with the command, and an idle panel costs one small JSON response
-per 1.5 s rather than a process.
+loop as a chain of stages, every pending proposal with the verdict `proposal accept`
+would give it today, and — selecting a pending row — that proposal's chain. It can
+also apply one: **approve** opens the summary first (the claim, what it changes, the
+evidence, the body that would be written, the command that will run) and only that
+panel has the button that merges it, so the gate costs a read rather than a
+reflex. The merge is the kernel's own `proposal accept` — the page has no
+`--force`, no rollback and no bulk approve. Everything it prints comes from
+`report`/`trace`/`proposal show`, so the panel cannot disagree with the command,
+and an idle panel costs one small JSON response per 1.5 s rather than a process.
 
 ## Concurrency
 

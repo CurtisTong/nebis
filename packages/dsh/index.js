@@ -292,8 +292,9 @@ function emit(record, command, commandArgs = []) {
  * Two things are deliberately *not* here: no authentication (the shared API
  * routes are behind the Host's own browser trust and cookie fence, and a plugin
  * that re-implemented that would be a second place to get it wrong) and no
- * writes (every route is a read; a page that could accept a proposal would make
- * the human gate a button).
+ * second gate (the page can apply a proposal, but only by running the kernel's
+ * own `proposal accept`, so the risk table, the replay gate and the hash fences
+ * are the ones that decide).
  *
  * `ctx.inject(['connection'])` is what keeps this optional: a composition without
  * a Web carrier has no `ctx.connection`, and the plugin then records turns and
