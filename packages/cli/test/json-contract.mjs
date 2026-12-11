@@ -34,7 +34,7 @@
 /* The two enums that come from `refusal.mjs`. Spelled once each: a probe that
  * names a category by hand is a third copy of a table, and it would go stale
  * the run after the table grew. */
-const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unknown'
+const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unrecorded|unknown'
 const TONE = 'enum:expected|defect|policy|unknown'
 
 export const JSON_CONTRACT = {

@@ -682,6 +682,10 @@ export function buildReport(
         byCategory: [...byCategory.values()].sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)),
         byCode: [...byCode.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
         unclassified: rejected.filter((proposal) => refusalOfProposal(proposal).category === 'unknown').length,
+        // Kept beside `unclassified` and never summed with it: this one is not a
+        // table gap, so the sentence that offers to extend the table is wrong
+        // advice for it.
+        unrecorded: rejected.filter((proposal) => refusalOfProposal(proposal).category === 'unrecorded').length,
       },
       rolledBack: { total: rolledBack.length, rate: pct(rolledBack.length, merged.length) },
       pending: {
@@ -811,6 +815,15 @@ export function formatReport(report) {
     }
     if (gate.rejected.unclassified > 0) {
       lines.push(`  ${gate.rejected.unclassified} refusal(s) matched no known code; extend the table in refusal.mjs`)
+    }
+    // Two different questions were being answered by one sentence. A reason
+    // shaped like a machine phrase and missing from the table is a table gap;
+    // a reason that is a sentence is evidence the code was never recorded, and
+    // no new table entry will ever match it.
+    if (gate.rejected.unrecorded > 0) {
+      lines.push(
+        `  ${gate.rejected.unrecorded} refusal(s) recorded no code and are not machine phrases (older kernel, or a person's words): record a reasonCode — more table entries cannot classify them`,
+      )
     }
   }
 

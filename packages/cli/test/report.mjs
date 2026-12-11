@@ -369,6 +369,67 @@ check('refusals are grouped by kind of no, and old ones need no migration', () =
   assert(byCode['flux-capacitor-not-charged']?.count === 1, JSON.stringify(Object.keys(byCode)))
 })
 
+check('a reason that is a sentence is not a missing table entry', () => {
+  // The report used to answer one question for two different situations: it saw
+  // a category of `unknown` and advised extending the table in `refusal.mjs`.
+  // That is right for an invented code from a newer kernel, and impossible for a
+  // reason that is a Chinese sentence — no table entry will ever match words.
+  // Measured on a real store: a rejection with no code and a Chinese reason sat
+  // in `unknown` for exactly this reason.
+  const dir = path.join(sandbox, 'unrecorded')
+  fs.mkdirSync(dir, { recursive: true })
+  run(['init', '--json'], { cwd: dir })
+  const root = path.join(dir, '.nebis')
+  const write = (id, reason, extra = {}) =>
+    writeJson(path.join(root, 'proposals', 'rejected', `${id}.json`), {
+      ts: nowIso,
+      id,
+      scope: 'skill',
+      action: 'add',
+      target: 'demo',
+      claim: 'a refusal for the test',
+      evidence: [],
+      risk: 'low',
+      status: 'rejected',
+      reason,
+      rejectedAt: nowIso,
+      ...extra,
+    })
+  // No code, and nothing that could have been one.
+  write('p-20261211-001', '证据改为本次会话的真实纠正，待用户以可识别措辞重述后重新提案')
+  // No code, but the words are a machine phrase the table does not have. This is
+  // the one case the "extend the table" advice is written for.
+  write('p-20261211-002', 'flux-capacitor-not-charged: an invented refusal')
+  // A human rejection that did record its source: it must not fall into either.
+  write('p-20261211-003', '看不具体内栋', { reasonCode: 'manual', reasonSource: 'human' })
+
+  const report = json(['report', '--json'], { cwd: dir })
+  const rejected = report.gate.rejected
+  const byCategory = Object.fromEntries(rejected.byCategory.map((row) => [row.category, row.count]))
+  assert(byCategory.unrecorded === 1, `unrecorded=${JSON.stringify(byCategory)}`)
+  assert(byCategory.unknown === 1, `unknown=${JSON.stringify(byCategory)}`)
+  assert(byCategory.manual === 1, `manual=${JSON.stringify(byCategory)}`)
+  // The two counts answer different questions and must never be one number.
+  assert(rejected.unrecorded === 1, `unrecorded count=${rejected.unrecorded}`)
+  assert(rejected.unclassified === 1, `unclassified=${rejected.unclassified}`)
+
+  const byCode = Object.fromEntries(rejected.byCode.map((row) => [row.code, row]))
+  assert(byCode['unrecorded-reason']?.category === 'unrecorded', JSON.stringify(Object.keys(byCode)))
+  // Advice exists for the new code, so `nebis explain unrecorded-reason` answers
+  // instead of calling it a typo.
+  assert(
+    typeof byCode['unrecorded-reason']?.advice === 'string' && byCode['unrecorded-reason'].advice.length > 0,
+    'the unrecorded code has no advice',
+  )
+
+  const text = run(['report'], { cwd: dir })
+  // The sentence written for a table gap must not be offered for a sentence.
+  assert(/record a reasonCode/.test(text), `no reasonCode advice in:\n${text}`)
+  assert(/extend the table/.test(text), 'the real table gap lost its advice')
+  const unrecordedLine = text.split('\n').find((line) => /record a reasonCode/.test(line)) ?? ''
+  assert(!/extend the table/.test(unrecordedLine), `one line carries both answers: ${unrecordedLine}`)
+})
+
 check('pending proposals are judged by the rules `proposal accept` applies', () => {
   const report = json(['report', '--json'], { cwd: proj })
   const pending = report.gate.pending

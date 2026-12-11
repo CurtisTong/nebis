@@ -47,6 +47,14 @@ export const REFUSAL_CATEGORIES = {
     label: { en: 'a structural rule refused it; --force cannot override', zh: '结构性规则挡下了它；--force 也无法越过' },
   },
   budget: { tone: 'policy', label: { en: 'a configured limit is full', zh: '某个配置上限已经满了' } },
+  // Not a code the table is missing: no code was ever recorded, and the words
+  // are not a machine phrase that could have been one. Recommending a new table
+  // entry for these would be advice that cannot work — a Chinese sentence will
+  // never slugify into the kernel's vocabulary. The fix is to record a code.
+  unrecorded: {
+    tone: 'unknown',
+    label: { en: 'no code was recorded, and the words are not a machine phrase', zh: '没有记录码，而这句话也不是机器短语' },
+  },
   unknown: { tone: 'unknown', label: { en: 'no stable name could be derived', zh: '推不出一个稳定的名称' } },
 }
 
@@ -208,9 +216,13 @@ export const REFUSAL_ADVICE = {
     zh: '提案文件的结构不是内核能读的那种',
   },
   manual: { en: 'a human rejected it', zh: '被人为拒绝了' },
+  'unrecorded-reason': {
+    en: 'this rejection recorded no code and its words are not a machine phrase — an older kernel or a person wrote them; record a reasonCode (and reasonSource for a human) and it will classify, but adding a table entry cannot help',
+    zh: '这条拒绝没有记录码，而且这句话不是机器短语——是更早的内核或人工写的；补上 reasonCode（人工拒绝再补 reasonSource）它就能归类，扩词表没有用',
+  },
   unknown: {
-    en: 'the stored reason matches no known refusal; extend the table in refusal.mjs',
-    zh: '存下来的拒绝原因对不上任何已知拒绝；请在 refusal.mjs 里补充词表',
+    en: 'the stored reason is empty, so there is nothing to classify; a rejection that records no reason cannot be reviewed',
+    zh: '存下来的拒绝原因是空的，没有可归类的内容；没有理由的拒绝无法被复核',
   },
 }
 
@@ -309,6 +321,7 @@ const CODE_CATEGORY = new Map([
   ...RULES.map(([, code, category]) => [code, category]),
   ['malformed-proposal', 'malformed'],
   ['manual', 'manual'],
+  ['unrecorded-reason', 'unrecorded'],
   ['unknown', 'unknown'],
 ])
 
@@ -331,7 +344,9 @@ export function refusalOf(reason, { source = 'kernel' } = {}) {
   for (const pattern of MALFORMED) {
     if (pattern.test(text)) return { code: 'malformed-proposal', category: 'malformed', tone: 'defect' }
   }
-  return { code: fallbackCode(text), category: 'unknown', tone: 'unknown' }
+  const code = fallbackCode(text)
+  const category = categoryOf(code)
+  return { code, category, tone: REFUSAL_CATEGORIES[category]?.tone ?? 'unknown' }
 }
 
 /**
@@ -353,8 +368,16 @@ function fallbackCode(text) {
     .filter(Boolean)
     .slice(0, 6)
     .join('-')
-  return words === '' ? 'unknown' : words.slice(0, 60)
+  // Nothing survived slugification, which means the reason was never a machine
+  // phrase — a Chinese sentence, or a person's own words. Calling that `unknown`
+  // made the report tell a reader to extend the table, advice that cannot work:
+  // no table entry will ever match a sentence. Naming the condition keeps
+  // `unknown` for what it means, which is "table entry missing, add it".
+  return words === '' ? UNRECORDED_CODE : words.slice(0, 60)
 }
+
+/** The code for a reason that has no code and is not shaped like one. */
+export const UNRECORDED_CODE = 'unrecorded-reason'
 
 /**
  * The refusal a stored proposal represents.
