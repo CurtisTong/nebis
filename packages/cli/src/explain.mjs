@@ -72,7 +72,7 @@ export function explainProposal(scope, id, { cwd, home, config, trace, locale = 
   }
   let veto
   try {
-    veto = vetoOfProposal(scope, pending, { cwd, home, config })
+    veto = vetoOfProposal(scope, pending, { cwd, config })
   } catch (err) {
     // The report catches the same throw and records `not-evaluated`; `explain` is
     // where a person goes to find out *why*, so dying with a stack hint here is

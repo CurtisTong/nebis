@@ -137,6 +137,20 @@ test('render refuses to print a page to stdout, and refuses an input that is not
   })
 })
 
+test('render refuses to overwrite the ledger it was given', () => {
+  withReports([makeReport()], (directory) => {
+    const ledger = path.join(directory, 'ledger.json')
+    assert.equal(run(['merge', '--from', directory, '--out', ledger]).code, 0)
+    const before = fs.readFileSync(ledger, 'utf8')
+    // Reading first and writing after would succeed — and the ledger would be a
+    // page describing a ledger that no longer exists.
+    const same = run(['render', '--in', ledger, '--out', ledger])
+    assert.equal(same.code, 2)
+    assert.match(same.stderr, /--in and --out name the same file/)
+    assert.equal(fs.readFileSync(ledger, 'utf8'), before, 'the refused run changed the ledger')
+  })
+})
+
 test('a report the collector refused is a lower bound, and the page says so', () => {
   const broken = path.join(os.tmpdir(), 'nebis-ledger-cli-broken')
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-ledger-cli-'))

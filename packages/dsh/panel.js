@@ -793,7 +793,7 @@ export function createPanel({
         [PANEL_ROUTES.team]: async (request) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const answer = await team()
-          return json(answer, answer.ok ? 200 : 200)
+          return json(answer)
         },
         [PANEL_ROUTES.action]: async (request) => {
           // The one route that writes. It is fenced twice: the browser's rules

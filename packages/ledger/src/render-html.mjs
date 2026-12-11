@@ -55,7 +55,7 @@ const STYLE = `
   footer{margin-top:34px;padding-top:12px;border-top:1px solid var(--line);color:var(--faint);font-size:12px}
 `
 
-function table(headers, rows, { numeric = [], klass = () => '' } = {}) {
+function table(headers, rows, { numeric = [] } = {}) {
   const head = headers.map((header, index) => `<th${numeric.includes(index) ? ' class="num"' : ''}>${esc(header)}</th>`).join('')
   const body = rows
     .map(

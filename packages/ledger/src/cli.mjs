@@ -219,6 +219,13 @@ function cmdRender(flags) {
   }
   const html = renderLedgerHtml(ledger)
   const target = path.resolve(process.cwd(), flags.out)
+  // `--in` and `--out` naming one file would replace the ledger with the page
+  // that describes it: the document is read first, so the read succeeds and the
+  // write destroys it. `merge` excludes its `--out` from the inputs for the same
+  // reason; here the file is the input itself.
+  if (flags.in !== undefined && path.resolve(process.cwd(), flags.in) === target) {
+    die('--in and --out name the same file: that would replace the ledger with the page', 2)
+  }
   fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.writeFileSync(target, html)
   const bytes = Buffer.byteLength(html, 'utf8')

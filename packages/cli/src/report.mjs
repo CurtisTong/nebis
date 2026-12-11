@@ -300,7 +300,7 @@ function vetoOf(scope, proposal, { cwd, config, usageBase }) {
  * `vetoOf`, which asks `judgeProposal` — the function `proposal accept` itself
  * calls. That is the point: there is one definition of "would this pass".
  */
-export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), home = os.homedir(), config = {} } = {}) {
+export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), config = {} } = {}) {
   const usageBase = {
     ...(skillDescriptionUsage(scope, cwd, config) ?? {}),
     ...observedSessions(scope, cwd),

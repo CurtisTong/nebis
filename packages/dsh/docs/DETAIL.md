@@ -176,7 +176,7 @@ a report that comes back in another language is not treated as an answer at all.
       enabled: true
       scope: user           # records from this plugin land in the user store
       root: null            # explicit store root, when scope rules are not enough
-      ledger: null          # path to a nebis-ledger merge --out file, for the team view
+      ledger: null         # absolute path to a nebis-ledger merge --out file, for the team view
       timeoutMs: 15000
 ```
 

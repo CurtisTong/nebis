@@ -368,7 +368,6 @@ window.__ModuleLoader__.load({
         'team.mergesColumn': 'merges',
         'team.rollbacks': 'rollbacks',
         'team.lower': '{n} report(s) refused — this account is a lower bound',
-        'team.refused': 'refused reports',
 
 
         loading: 'reading the store…',
@@ -687,7 +686,6 @@ window.__ModuleLoader__.load({
         'team.mergesColumn': '合并',
         'team.rollbacks': '回滚',
         'team.lower': '有 {n} 份报告被拒——这份账本只是下限',
-        'team.refused': '被拒的报告',
 
 
         loading: '正在读取存储库…',
@@ -813,7 +811,10 @@ window.__ModuleLoader__.load({
       '.nb-td--drawer{padding:0 12px 12px;}',
       '.nb-claim{font-weight:600;overflow-wrap:anywhere;}',
       '.nb-obj{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);margin-top:2px;overflow-wrap:anywhere;}',
-      '.nb-verdict{display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;line-height:20px;border:1px solid transparent;}',
+      // `nowrap` is not decoration: a table cell shrinks to min-content, and for
+      // CJK that is one character — a badge reading 已拒 / 绝 in a narrow column is
+      // the first thing a reader sees and the last thing they can parse.
+      '.nb-verdict{display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;line-height:20px;border:1px solid transparent;white-space:nowrap;}',
       '.nb-verdict--expected{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
       '.nb-verdict--defect{color:var(--dsw-alias-state-error-primary,#dc2626);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 12%,transparent);}',
       '.nb-verdict--policy{color:var(--dsw-alias-state-warn-primary,#d97706);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
@@ -2375,6 +2376,9 @@ window.__ModuleLoader__.load({
 
               const reason =
                 bucket === 'rejected' ? (human ? row?.reason : null) : bucket === 'rolled_back' && row?.reason !== 'manual' ? row?.reason : null
+              // The badge already says a human refused it; printing `manual` under
+              // the person's own sentence adds a kernel label to a human decision.
+              const code = bucket === 'rejected' && human ? null : row?.code
               return h(
                 'tr',
                 { key: String(row?.id ?? index) },
@@ -2383,7 +2387,7 @@ window.__ModuleLoader__.load({
                   { className: 'nb-td' },
                   h('span', { className: `nb-verdict nb-verdict--${tone}` }, word(t, `status.${bucket}`, bucket === '' ? '—' : bucket)),
                   row?.forced === true ? h('div', { className: 'nb-advice' }, t(row?.autoMerged === true ? 'trace.autoMerged' : 'trace.forced')) : null,
-                  row?.code ? h('code', { className: 'nb-code' }, String(row.code)) : null,
+                  code ? h('code', { className: 'nb-code' }, String(code)) : null,
                   advice !== '' ? h('div', { className: 'nb-advice' }, advice) : null,
                 ),
                 h(

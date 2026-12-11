@@ -170,7 +170,7 @@ language is not treated as an answer.
       enabled: true
       scope: user          # records land in the user store; see below
       root: null           # explicit store root, when the scope rules are not enough
-      ledger: null         # path to a nebis-ledger merge --out file, for the team view
+      ledger: null         # absolute path to a nebis-ledger merge --out file, for the team view
       timeoutMs: 15000
 ```
 

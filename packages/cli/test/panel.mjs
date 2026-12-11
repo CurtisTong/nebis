@@ -1966,7 +1966,17 @@ check('recent decisions show what the gate decided, and every row opens its chai
   const view = page.render()
   assert(view.nodes.some((node) => node.type === 'caption' && node.children.join('') === 'recent decisions'), 'the table of decisions is missing')
   assert(view.text.includes('a merged claim') && view.text.includes('a refused claim') && view.text.includes('a rolled back claim'), 'a decision is missing')
-  assert(view.text.includes('forced') && view.text.includes('manual') && view.text.includes('not the change I wanted'), `the how and why are missing: ${view.text}`)
+  assert(view.text.includes('forced') && view.text.includes('not the change I wanted'), `the how and why are missing: ${view.text}`)
+  // A person's refusal is their sentence; the badge already says a human decided
+  // it, so the kernel's word for that ("manual") is not printed beside it.
+  assert(!view.text.split('not the change I wanted')[0].includes('manual'), `a human refusal is labelled with a kernel code: ${view.text}`)
+  // A badge is one word and must not wrap. A table cell shrinks to min-content,
+  // and for CJK that is a single character: the rendered page showed 已拒 / 绝
+  // split across two lines inside the pill, which is the first thing a reader
+  // sees and the last thing they can parse.
+  const client = fs.readFileSync(CLIENT, 'utf8')
+  const verdictRule = /\.nb-verdict\{([^}]*)\}/.exec(client)?.[1] ?? ''
+  assert(verdictRule.includes('white-space:nowrap'), 'the verdict badge can wrap inside a narrow column')
   // A refusal by the kernel is shown in the kernel's sentence, not as its raw
   // message; a refusal by a person is shown in that person's words.
   assert(view.text.includes('the gain was smaller than the noise'), 'the kernel\'s sentence for a refusal is missing')
