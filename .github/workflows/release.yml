@@ -188,18 +188,49 @@ jobs:
             # on a normal connection was over three minutes. A check that fails a
             # good release is the same class of defect as one that passes a bad
             # one, so it waits: 20 tries, 15s apart, ~5 minutes.
+            # What has to be true is not "the version document exists", it is
+            # "npm i can fetch this". They are different moments: on 0.1.11
+            # `GET /@nebis%2Fopencode/0.1.11` answered 200 while that document's
+            # own `dist.tarball` still returned 404, so `npm i -g
+            # @nebis/opencode@0.1.11` failed with "is not in this registry" five
+            # minutes after a green publish. The check now reads the tarball URL
+            # out of the document and fetches it, which is the same request the
+            # install would make.
             code=000
+            tarball=''
             for attempt in $(seq 1 20); do
-              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-                "https://registry.npmjs.org/$encoded/$version" || echo 000)
+              document=$(curl -s --max-time 20 "https://registry.npmjs.org/$encoded/$version" || echo '')
+              tarball=$(printf '%s' "$document" | node -e '
+                let raw = ""
+                process.stdin.on("data", (chunk) => (raw += chunk))
+                process.stdin.on("end", () => {
+                  try {
+                    const dist = JSON.parse(raw).dist
+                    if (!dist || typeof dist.tarball !== "string" || dist.tarball === "") {
+                      return console.log("no-tarball-url")
+                    }
+                    process.stdout.write(dist.tarball)
+                  } catch {
+                    console.log("unreadable")
+                  }
+                })
+              ' || echo unreadable)
+              case "$tarball" in
+                unreadable | no-tarball-url | '')
+                  echo "  $name@$version: version document not usable yet ($tarball), retry $attempt/20"
+                  sleep 15
+                  continue
+                  ;;
+              esac
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$tarball" || echo 000)
               [ "$code" = "200" ] && break
-              echo "  $name@$version: GET $code, retry $attempt/20 (registry propagation)"
+              echo "  $name@$version: tarball GET $code, retry $attempt/20 (registry propagation)"
               sleep 15
             done
             if [ "$code" = "200" ]; then
-              echo "$name@$version is on the registry"
+              echo "$name@$version is on the registry and its tarball downloads"
             else
-              echo "::error title=$name@$version missing from the registry::GET returned $code after ~5 minutes of retries"
+              echo "::error title=$name@$version is not installable::tarball GET returned $code after ~5 minutes of retries"
               missing="$missing $name@$version($code)"
             fi
           done
