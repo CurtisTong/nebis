@@ -224,6 +224,13 @@ user-defined commands`) and asks that the card be reviewed first. No hook payloa
 claim and no file name ever reaches that path: a task card is a file a human put in
 the store, and only `replay run` reads it.
 
+`nebis replay` lists the cards and the retained runs, and then what the
+append-only ledger remembers about them: runs whose file retention has already
+deleted, grouped by the measurement they belong to (`ledger`), and how many of
+them `replay/runs/` no longer covers (`pruned`). A run recorded before the kernel
+wrote those grouping fields is counted but not grouped, because it cannot be
+placed — the ledger says so rather than inventing a group for it.
+
 ## What the gate proves, and what it does not
 
 The gate is a set of checks on provenance. It answers "where did this number come

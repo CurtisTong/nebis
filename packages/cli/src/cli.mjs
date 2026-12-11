@@ -15,7 +15,7 @@ import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
-import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun } from './store.mjs'
+import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
 import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
@@ -2025,8 +2025,17 @@ function cmdReplay(flags, args, cwd) {
     const onError = (err) => broken.push(err)
     const tasks = listReplayTasks(scope, { cwd, onError })
     const runs = listReplayRuns(scope, { cwd, onError })
+    // `replay/runs/` is pruned and the ledger is not, so a run that has aged out
+    // still happened, still belongs to one measurement, and is still what "how
+    // many attempts did this take" has to count. `ledger` is that history;
+    // `pruned` is how much of it the files no longer cover.
+    const ledger = replayLedger(scope, { cwd, onError })
+    // Rows the ledger has and the files do not: pruned by retention, or written
+    // before the kernel recorded enough to place them. Both are runs this store can
+    // no longer show, which is the fact the line reports.
+    const pruned = ledger === null ? null : Math.max(0, ledger.runs - runs.length)
     out(
-      { tasks, runs, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
+      { tasks, runs, ledger, pruned, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
       flags.json,
       [
         // Same rule as `proposal list`: a count that silently excludes the files
@@ -2039,6 +2048,19 @@ function cmdReplay(flags, args, cwd) {
           (run) =>
             `  ${run.id}  ${run.task}  ${run.verdict}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
         ),
+        // Only when the two disagree: a line that always says "the ledger has the
+        // same runs" is a line nobody reads on the day it matters.
+        ...(pruned === null
+          ? []
+          : pruned > 0
+            ? [
+                '',
+                `the ledger records ${ledger.runs} replay run(s); ${pruned} are no longer in replay/runs/` +
+                  ` (pruned by REPLAY_RETENTION_DAYS), and ` +
+                  `${ledger.measurements.length} measurement(s) can be grouped from it` +
+                  `${ledger.unplaced > 0 ? `; ${ledger.unplaced} predate the grouping fields` : ''}`,
+              ]
+            : []),
         ...(broken.length > 0
           ? ['', `WARNING — ${broken.length} replay file(s) could not be read:`, ...broken.map((err) => `  ${err.file}`)]
           : []),

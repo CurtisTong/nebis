@@ -80,7 +80,7 @@
 | 方案 | 数据 | 优点 | 缺点 | 结论 |
 |---|---|---|---|---|
 | **A 运行目录推导** | `replay/runs/*.json` | 零新状态；复核者用 `ls`/`jq` 就能自己算；accept 时重算，等待期间新出现的运行会被算进去 | 受 `REPLAY_RETENTION_DAYS`（90 天）窗口限制；每次 propose/accept 解析一遍 runs | **采用** |
-| B ledger 计数 | `ledger.jsonl` 的 `replay:run` | 无保留策略，不会被 gc 重置 | 现有事件只有 `id/task/verdict`，没有 `taskHash`/`candidateHash`/`targetHash`，无法分组；补字段是 schema 变更 | 不做（可作为后续加固） |
+| B ledger 计数 | `ledger.jsonl` 的 `replay:run` | 无保留策略，不会被 gc 重置 | 现有事件只有 `id/task/verdict`，没有 `taskHash`/`candidateHash`/`targetHash`，无法分组；补字段是 schema 变更 | **2026-12-11 已补**：事件加这三个字段，`nebis replay` 增加 `ledger` 块（按测量分组）与 `pruned`（账本里有、`replay/runs/` 已没有的条数）。仍然只报告，不改变 A 的判定路径 |
 | C 专用计数器文件 | `.nebis/replay/attempts.json` | 便宜、可跨窗口 | 派生状态与证据分离，损坏后无法与运行文件对账；多一个要维护的不变式 | 不做 |
 | D 运行时写入序号 | 运行文件加 `attempt` 字段 | 抗剪枝；`replay` 列表可直接显示 | 读时仍要扫；并发 `replay run` 会算出同一个序号；旧运行没有该字段，仍需推导路径 | 不做（A 已够） |
 

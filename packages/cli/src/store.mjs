@@ -420,6 +420,80 @@ export function retireMemory(scope, proposal, opts = {}) {
 }
 
 /**
+ * What the ledger remembers about replay runs, grouped by measurement.
+ *
+ * `replay/runs/` is pruned (`REPLAY_RETENTION_DAYS`) and the ledger is not, so
+ * this is the only place "how many times was this same measurement attempted"
+ * can be answered for a run that has already aged out of the store. It answers
+ * only that: it never says the run was good, and it never joins the result to a
+ * proposal.
+ *
+ * A row written before the kernel recorded `taskHash`/`candidateHash` carries
+ * neither, so it cannot be placed in a measurement. Those are counted in
+ * `unplaced` rather than grouped under a name that pretends to be one — the
+ * honest answer, and the same rule the audit trail follows everywhere else.
+ *
+ * The group key is the triple the gate itself uses to decide whether two runs
+ * measured the same thing (card, candidate body, target body). Two runs with the
+ * same triple are the same measurement however they are named.
+ */
+export function replayLedger(scope, opts = {}) {
+  const paths = layout(scope, opts)
+  let rows
+  try {
+    rows = readJsonl(paths.ledger)
+  } catch (err) {
+    // An unreadable ledger is not "no history": say so, and let the caller
+    // decide. The replay listing shows the files it could read either way.
+    if (typeof opts.onError === 'function') {
+      opts.onError({ file: paths.ledger, message: err.message })
+      return null
+    }
+    throw err
+  }
+  const measurements = new Map()
+  let runs = 0
+  let unplaced = 0
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || row.event !== 'replay:run') continue
+    runs += 1
+    // A `null` on the row is an answer ("this run named no artifact"); a missing
+    // key is a row written before the kernel recorded it. Only the second cannot
+    // be placed, and the difference is what makes `unplaced` honest.
+    const hasCandidate = Object.prototype.hasOwnProperty.call(row, 'candidateHash')
+    const hasTarget = Object.prototype.hasOwnProperty.call(row, 'targetHash')
+    const taskHash = typeof row.taskHash === 'string' ? row.taskHash : null
+    const candidateHash = hasCandidate && typeof row.candidateHash === 'string' ? row.candidateHash : null
+    const targetHash = hasTarget && typeof row.targetHash === 'string' ? row.targetHash : null
+    if (taskHash === null || !hasCandidate || !hasTarget) {
+      unplaced += 1
+      continue
+    }
+    const key = `${taskHash}:${candidateHash ?? 'none'}:${targetHash ?? 'none'}`
+    const entry = measurements.get(key) ?? {
+      task: typeof row.task === 'string' ? row.task : null,
+      taskHash,
+      candidateHash,
+      targetHash,
+      runs: 0,
+      first: null,
+      last: null,
+    }
+    entry.runs += 1
+    const when = typeof row.ts === 'string' ? row.ts : null
+    if (when !== null && (entry.first === null || when < entry.first)) entry.first = when
+    if (when !== null && (entry.last === null || when > entry.last)) entry.last = when
+    measurements.set(key, entry)
+  }
+  return {
+    // Every `replay:run` line, including the ones that cannot be placed.
+    runs,
+    unplaced,
+    measurements: [...measurements.values()].sort((a, b) => b.runs - a.runs || String(a.task ?? '').localeCompare(String(b.task ?? ''))),
+  }
+}
+
+/**
  * Lifecycle fields an amend keeps when it does not say otherwise.
  *
  * An amend that *does* set a field wins, including setting it to null
@@ -979,6 +1053,15 @@ export function writeReplayRun(scope, run, opts = {}) {
     id: run.id,
     task: run.task,
     verdict: run.verdict,
+    // Which measurement the run belongs to, so the ledger can be grouped after
+    // `replay/runs/` has pruned the file: the ledger has no retention and is the
+    // only place a cross-window attempt count can come from. Written only when the
+    // run records the field — an old run's missing `targetHash` means
+    // "unverifiable", and `null` in the ledger would mean "measured no body",
+    // which is a different claim.
+    ...(typeof run.taskHash === 'string' ? { taskHash: run.taskHash } : {}),
+    ...(Object.prototype.hasOwnProperty.call(run, 'candidateHash') ? { candidateHash: run.candidateHash } : {}),
+    ...(Object.prototype.hasOwnProperty.call(run, 'targetHash') ? { targetHash: run.targetHash } : {}),
   })
   return file
 }

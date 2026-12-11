@@ -6434,6 +6434,78 @@ check('replay runs its command through a shell that exists on this platform', ()
   if (!/process\.platform === 'win32'/.test(source)) throw new Error('no Windows branch for the shell')
 })
 
+check('the ledger remembers a run whose file retention deleted, and what it measured', () => {
+  // `replay/runs/` is pruned by `REPLAY_RETENTION_DAYS`; the ledger is not. So the
+  // only surviving answer to "how many times was this same measurement attempted"
+  // after a prune is the ledger — and it can only answer it if the append-only
+  // line records which measurement the run belonged to.
+  const dir = path.join(sandbox, 'replayledger')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'tasks'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'replay', 'tasks', 'rt-ledger.json'),
+    JSON.stringify({
+      id: 'rt-ledger',
+      target: 'ledger-target',
+      score: { type: 'exit' },
+      runs: 3,
+      baseline: { cmd: 'true' },
+      candidate: { cmd: 'true' },
+    }),
+  )
+  run(['replay', 'run', 'rt-ledger', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-ledger', '--json'], { cwd: dir })
+
+  const ledgerFile = path.join(dir, '.nebis', 'ledger.jsonl')
+  const rows = fs
+    .readFileSync(ledgerFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.event === 'replay:run')
+  if (rows.length !== 2) throw new Error(`ledger rows: ${rows.length}`)
+  for (const row of rows) {
+    if (typeof row.taskHash !== 'string') throw new Error(`a run line lost its taskHash: ${JSON.stringify(row)}`)
+    // `null` is an answer ("this run named no artifact"); the key has to be there.
+    if (!Object.prototype.hasOwnProperty.call(row, 'candidateHash')) throw new Error(`no candidateHash key: ${JSON.stringify(row)}`)
+    if (!Object.prototype.hasOwnProperty.call(row, 'targetHash')) throw new Error(`no targetHash key: ${JSON.stringify(row)}`)
+  }
+
+  // A row written before the kernel recorded those fields cannot be placed. It is
+  // counted and said to be unplaced rather than grouped under a made-up name.
+  fs.appendFileSync(
+    ledgerFile,
+    JSON.stringify({ ts: new Date().toISOString(), scope: 'project', event: 'replay:run', id: 'r-old', task: 'rt-ledger', verdict: 'tie' }) + '\n',
+  )
+
+  let listing = JSON.parse(run(['replay', '--json'], { cwd: dir }).stdout)
+  if (listing.ledger.runs !== 3 || listing.ledger.unplaced !== 1) throw new Error(JSON.stringify(listing.ledger))
+  if (listing.ledger.measurements.length !== 1 || listing.ledger.measurements[0].runs !== 2) {
+    throw new Error(`measurements: ${JSON.stringify(listing.ledger.measurements)}`)
+  }
+  // The legacy row names a run the store does not hold, so it is one run the files
+  // no longer cover — the count is by id, not by subtracting totals.
+  if (listing.pruned !== 1) throw new Error(`pruned=${listing.pruned}`)
+
+  // Now delete the run files, which is what retention would do. The count has to
+  // survive them, and the text view has to say where it came from.
+  for (const name of fs.readdirSync(path.join(dir, '.nebis', 'replay', 'runs'))) {
+    if (name.endsWith('.json')) fs.rmSync(path.join(dir, '.nebis', 'replay', 'runs', name))
+  }
+  listing = JSON.parse(run(['replay', '--json'], { cwd: dir }).stdout)
+  if (listing.runs.length !== 0) throw new Error('the run files were not deleted by the test')
+  if (listing.ledger.runs !== 3 || listing.ledger.measurements[0].runs !== 2) {
+    throw new Error(`the ledger forgot the runs: ${JSON.stringify(listing.ledger)}`)
+  }
+  if (listing.pruned !== 3) throw new Error(`pruned=${listing.pruned}`)
+  const text = run(['replay'], { cwd: dir }).stdout
+  if (!/the ledger records 3 replay run\(s\); 3 are no longer in replay\/runs\//.test(text)) {
+    throw new Error(`the text view does not say where the count came from: ${text}`)
+  }
+  if (!/1 predate the grouping fields/.test(text)) throw new Error(`unplaced rows are not admitted: ${text}`)
+})
+
 check('an atomic write leaves no temp file behind', () => {
   const dir = path.join(sandbox, 'atomicwrite')
   fs.mkdirSync(dir)

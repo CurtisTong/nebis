@@ -106,7 +106,26 @@ export const JSON_CONTRACT = {
     required: ['id', 'applied', 'risk'],
     allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],
   },
-  replay: { required: ['tasks', 'runs', 'unreadable'], allowed: ['tasks', 'runs', 'unreadable'] },
+  // `ledger` is what the append-only ledger remembers about replay runs, which is
+  // the only history that survives `REPLAY_RETENTION_DAYS`; `pruned` is how much
+  // of it `replay/runs/` no longer covers. `null` ledger = an unreadable ledger,
+  // and then `pruned` is null too rather than a number that was not measured.
+  replay: {
+    required: ['tasks', 'runs', 'ledger', 'pruned', 'unreadable'],
+    allowed: ['tasks', 'runs', 'ledger', 'pruned', 'unreadable'],
+    probes: [
+      ['tasks', 'array'],
+      ['runs', 'array'],
+      ['ledger', 'object|null'],
+      ['ledger.runs', 'number'],
+      ['ledger.unplaced', 'number'],
+      ['ledger.measurements[].runs', 'number'],
+      ['ledger.measurements[].taskHash', 'string'],
+      ['ledger.measurements[].candidateHash', 'string|null'],
+      ['ledger.measurements[].targetHash', 'string|null'],
+      ['pruned', 'number|null'],
+    ],
+  },
   // The starter cards are a different payload from the listing: `--examples`
   // prints the bundled cards and never touches the store.
   'replay --examples': { required: ['examples'], allowed: ['examples'] },
