@@ -226,6 +226,7 @@ export const JSON_CONTRACT = {
       ['gate.rejected.byCode[].lastAt', 'string|null'],
       ['gate.rejected.byCode[].example', 'string|null'],
       ['gate.rejected.byCode[].advice', 'string|null'],
+    ['gate.rejected.byCode[].label', 'string'],
       ['gate.rejected.byCategory[].category', CATEGORY],
       ['gate.rejected.byCategory[].tone', TONE],
       ['gate.rejected.byCategory[].count', 'number'],

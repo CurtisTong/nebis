@@ -109,7 +109,9 @@ trend and the evidence block — and says which file it read. It is never added 
 the numbers above: this page's loop is one machine, and the ledger is the thing
 that many machines were merged into carefully.
 
-The refusals, the turns by tool, the history before the retained window and the
+The refusals are grouped by the kernel's own sentence for the kind of no, with the
+sentence to act on beside each code; a refusal by a person shows how many and in
+whose words, not a code. The turns by tool, the history before the retained window and the
 unreadable files are folded into “more”, whose button says how many were refused
 when any were; the kernel version, the revision, the store path, the retention,
 the watcher and the command that prints the same numbers in a terminal sit in

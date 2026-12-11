@@ -451,6 +451,10 @@ export function buildReport(
       // The tone travels with the count: a renderer that had to map
       // category -> tone itself would be the second place that mapping lives.
       tone,
+      // And so does the category's sentence ("a human said no"): printing the
+      // identifier `manual` where the table already has words for it made the
+      // panel show a code twice and a meaning nowhere.
+      label: categoryLabel(category, { locale }),
       count: 0,
       lastAt: null,
       example: null,

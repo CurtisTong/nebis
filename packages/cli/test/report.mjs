@@ -850,7 +850,7 @@ check('the nested shapes a renderer depends on are pinned', () => {
   // The verdict carries the sentence a reader can act on, and the row carries
   // the text the proposal proposes: without them a panel can only show a code.
   expectKeys(report.gate.pending.rows[0].veto, 'advice,category,code,detail,settles,tone,type', 'gate.pending.rows[0].veto')
-  expectKeys(report.gate.rejected.byCode[0], 'advice,category,code,count,example,lastAt,tone', 'gate.rejected.byCode[0]')
+  expectKeys(report.gate.rejected.byCode[0], 'advice,category,code,count,example,label,lastAt,tone', 'gate.rejected.byCode[0]')
   expectKeys(
     report.history,
     'batches,days,from,learnable,productiveBatches,records,replayRuns,reports,rows,rowsInsideWindow,signals,to',

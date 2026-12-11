@@ -232,6 +232,7 @@ window.__ModuleLoader__.load({
         'section.refusals': 'why things were refused',
         'refusals.none': 'nothing has been refused in this window',
         'refusals.unknown': 'unclassified',
+        'refusals.times': '{n} refusal(s)',
         'tone.expected': 'normal filtering',
         'tone.defect': 'the evidence does not line up',
         'tone.policy': 'a structural rule',
@@ -550,6 +551,7 @@ window.__ModuleLoader__.load({
         'section.refusals': '被拒的原因',
         'refusals.none': '这个窗口内没有拒绝',
         'refusals.unknown': '未能归类',
+        'refusals.times': '{n} 条',
         'tone.expected': '正常筛选',
         'tone.defect': '证据对不上',
         'tone.policy': '结构性规则',
@@ -1690,6 +1692,22 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * The colour a *decision* gets, which is not the colour a "would pass" gets.
+     *
+     * Green on this page means "this one can go through" (the pending table's
+     * verdict). In the recent list, a green pill reading 已拒绝 is the opposite of
+     * what the reader takes from green: a rejection is not a pass. So a merge is
+     * green, a refusal keeps the kernel's tone only where the tone is a fault or a
+     * rule (red / amber), and everything else — a human's no, a rollback — is
+     * neutral, because a person deciding is not a fault.
+     */
+    function decisionTone(bucket, tone) {
+      if (bucket === 'merged') return 'expected'
+      if (bucket === 'rejected' && (tone === 'defect' || tone === 'policy')) return tone
+      return 'unknown'
+    }
+
     /** The verdict, in the reader's words, with the code beneath it. */
     function Verdict(props) {
       const { row, t } = props
@@ -2360,9 +2378,8 @@ window.__ModuleLoader__.load({
             null,
             rows.map((row, index) => {
               const bucket = String(row?.bucket ?? '')
-              // The tone of a refusal is the kernel's; the other two buckets are
-              // decisions a person made, and a person deciding is not a fault.
-              const tone = bucket === 'merged' ? 'expected' : bucket === 'rejected' && typeof row?.tone === 'string' ? row.tone : 'unknown'
+              // The tone of a *fault* is the kernel's; a person deciding is not one.
+              const tone = decisionTone(bucket, typeof row?.tone === 'string' ? row.tone : null)
               const object = [word(t, `scope.${row?.scope}`, row?.scope), word(t, `action.${row?.action}`, row?.action)].filter(Boolean).join(' · ')
               // Why it was refused, in the form that is true: the kernel's own
               // sentence when the kernel refused it, the person's words when a
@@ -2988,7 +3005,10 @@ window.__ModuleLoader__.load({
       const groups = new Map()
       for (const row of rows) {
         const key = String(row.category)
-        const group = groups.get(key) ?? { category: key, tone: row.tone, rows: [] }
+        // The kernel writes the category's sentence; the page keeps no table of
+        // its own for what a category means.
+        const group = groups.get(key) ?? { category: key, tone: row.tone, label: row.label ?? null, rows: [] }
+        if (group.label === null && typeof row.label === 'string') group.label = row.label
         group.rows.push(row)
         groups.set(key, group)
       }
@@ -3003,21 +3023,32 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'nb-refusals__head' },
               h('span', { className: `nb-verdict nb-verdict--${group.tone}` }, word(t, `tone.${group.tone}`, group.tone)),
-              // The category is an identifier, like the code under it; the
-              // sentence beside it is what a reader acts on.
-              h('code', { className: 'nb-code nb-code--inline' }, group.category),
+              // The category's sentence, from the kernel. An identifier is not a
+              // meaning, and the same identifier printed again under every row
+              // said nothing twice.
+              h('span', { className: 'nb-note' }, formatters.text(group.label ?? group.category, 120)),
             ),
-            ...group.rows.map((row) =>
-              h(
+            ...group.rows.map((row) => {
+              // A person's refusal has the code `manual`, whose "advice" is the
+              // statement "a human said no" — printed under a heading that already
+              // says that, it reads as a step to take. The person's own words are
+              // the useful part, and they are in `example`.
+              const manual = group.category === 'manual'
+              return h(
                 'div',
                 { key: row.code, className: 'nb-refusals__row' },
-                h('code', { className: 'nb-code nb-code--inline' }, String(row.code)),
-                h('span', { className: 'nb-note' }, ` ×${formatters.count(row.count)}`),
-                row.advice ? h('div', { className: 'nb-note' }, formatters.text(row.advice, 220)) : null,
+                // A human's refusal has no code worth printing and no advice to
+                // give; what the row owes the reader is how many, and in whose
+                // words. `×` in front of nothing read as a stray character.
+                manual
+                  ? h('span', { className: 'nb-note' }, fill(t('refusals.times'), { n: formatters.count(row.count) }))
+                  : h('code', { className: 'nb-code nb-code--inline' }, String(row.code)),
+                manual ? null : h('span', { className: 'nb-note' }, ` ×${formatters.count(row.count)}`),
+                !manual && row.advice ? h('div', { className: 'nb-note' }, formatters.text(row.advice, 220)) : null,
                 // What the person who refused it wrote, when the kernel kept it.
                 row.example ? h('div', { className: 'nb-note nb-note--quiet' }, `“${formatters.text(row.example, 160)}”`) : null,
-              ),
-            ),
+              )
+            }),
           ),
         ),
         unclassified > 0 ? h('div', { className: 'nb-note' }, `${t('refusals.unknown')} ×${unclassified}`) : null,

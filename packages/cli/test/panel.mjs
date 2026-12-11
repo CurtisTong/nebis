@@ -1985,6 +1985,15 @@ check('recent decisions show what the gate decided, and every row opens its chai
 
   assert(view.text.includes('2026-12-09') && view.text.includes('2026-12-08'), 'the dates are missing')
   assert(view.text.includes('4 more in this window'), 'the cap is not admitted')
+  // Green on this page means "this one can go through" (the pending verdict). A
+  // green pill reading 已拒绝 would mean the opposite of that, so a rejection is
+  // coloured by its fault tone or left neutral, and a merge keeps the green.
+  const badgeClasses = view.nodes
+    .filter((node) => String(node.props?.className ?? '').includes('nb-verdict'))
+    .map((node) => String(node.props.className))
+  assert(badgeClasses.filter((name) => name.includes('nb-verdict--unknown')).length >= 2, `a rejection or a rollback is coloured like a pass: ${badgeClasses.join(' | ')}`)
+  assert(badgeClasses.some((name) => name.includes('nb-verdict--expected')), `the merge lost its green: ${badgeClasses.join(' | ')}`)
+  assert(!badgeClasses.some((name) => name.includes('nb-verdict--undefined')), `a badge got no tone: ${badgeClasses.join(' | ')}`)
   const refs = view.nodes.filter((node) => String(node.props?.className ?? '').includes('nb-btn--ref')).map((node) => node.children.join(''))
   assert(refs.join(',') === 'p-20261209-961,p-20261209-960,p-20261208-101,p-20261208-100,p-20261208-102', refs.join(','))
 
@@ -2702,7 +2711,10 @@ check('the folded sections carry the rest of the loop', () => {
           total: 2,
           unclassified: 0,
           byCode: [
-            { code: 'below-noise-floor', category: 'quality', tone: 'expected', count: 2, example: 'the gain was inside the noise', advice: 'measure a bigger change' },
+            { code: 'below-noise-floor', category: 'quality', tone: 'expected', label: 'measured and did not clear the bar', count: 2, example: 'the gain was inside the noise', advice: 'measure a bigger change' },
+            // A human's refusal: its code is the kernel's *name for the person*, and
+            // its "advice" is the same sentence again.
+            { code: 'manual', category: 'manual', tone: 'expected', label: 'a human said no', count: 1, example: 'not now', advice: 'a human rejected it' },
           ],
         },
       },
@@ -2715,7 +2727,16 @@ check('the folded sections carry the rest of the loop', () => {
   assert(folds.length === 2, `${folds.length} folds`)
   assert(folds.every((fold) => fold.props['aria-expanded'] === 'true'), 'a fold is not open')
   assert(text.includes('2 refused'), 'the fold does not say how many were refused')
-  assert(text.includes('below-noise-floor') && text.includes('measure a bigger change'), 'the refusal and its advice are missing')
+  assert(text.includes('below-noise-floor') && text.includes('measure a bigger change'), 'the refusal and its advice are missing')  // The category is shown as the kernel's sentence, once. The code `manual` under a
+  // heading that already says "a human said no" was an identifier with no meaning,
+  // printed twice, and its "advice" is the same statement again.
+  assert(text.includes('measured and did not clear the bar'), `the category sentence is missing: ${text}`)
+  assert(!/\bmanual\s+×/.test(text), `the human-refusal code is printed as a metric: ${text}`)
+  assert(/1 refusal\(s\)/.test(text), `a human refusal does not say how many, in words: ${text}`)
+  assert(text.includes('a human said no') && !text.includes('a human rejected it'), `a human refusal is told twice, once as advice: ${text}`)
+  // …and the person's own words are still there.
+  assert(text.includes('not now'), `the person's sentence is missing: ${text}`)
+
   assert(text.includes('the gain was inside the noise'), 'the words of whoever refused it are missing')
   assert(text.includes('deepseek-harness') && text.includes('745'), 'the turns by tool are missing')
   assert(text.includes('2026-09-01 … 2026-09-03 · 40 turns · 6 learnable · 2 batches (1 productive)'), `the pruned history is missing: ${text}`)

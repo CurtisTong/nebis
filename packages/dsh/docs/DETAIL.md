@@ -85,8 +85,10 @@ chain of the proposal it names.
 **Refusals** — grouped by *kind of no*: `expected` (measured and did not clear the
 bar — ordinary filtering), `defect` (the evidence or the target does not line up —
 a problem in the loop), `policy` (a structural rule, which `--force` cannot carry).
-Each code carries the sentence a person can act on, and the words of whoever
-refused it when the kernel kept them.
+The group is titled with the kernel's own sentence for that kind ("a human said
+no"), each code carries the sentence a person can act on, and the words of whoever
+refused it are kept when the kernel kept them. A human's refusal has no code worth
+printing and no advice to give: it shows how many, in words, and in whose words.
 
 **Before the retained window** — `gc` records what it prunes into
 `stats/daily.jsonl`; the panel reads it back, so a quarter that retention deleted is
