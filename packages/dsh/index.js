@@ -66,15 +66,50 @@ function messageText(message) {
 }
 
 /**
- * Text the host injected into the conversation, rather than text the human wrote.
+ * Whether a `user/message` is text the person wrote, rather than the host
+ * putting something into the conversation.
  *
- * DSH delivers an already-loaded skill as a `user/message` whose body is the
- * skill's own markdown inside `<skill_content>` / `<skill_resources>` tags. Fed
- * to the correction heuristic, that markdown reads as the user objecting to the
- * agent's work — measured on a real session: a `nebis-memory` skill injection
- * became `S2 user_correction` with the whole skill body in `refs`. It is not a
- * correction, it happens on every turn that loads a skill, and — because the
- * record's `source` is `plugin` — the gate treats it as good evidence.
+ * DSH delivers *every* context block to the model through the same event type:
+ * the time snapshot, the skill catalog, a loaded skill's body, the workspace
+ * instructions, a goal round, a settled subagent notice, an approval-policy
+ * change, a working-directory change. `type` says `user/message` for all of
+ * them; `source.kind` says who wrote it. Measured over the 682 session files in
+ * this machine's `~/.dsh/sessions` (2026-12-11): 19 kinds, and only `user`
+ * (1246 messages) is prose a human typed. The rest — `goal` (305),
+ * `subagent-settled` (194), `skill-invocation` (33), `tool-jobs` (286),
+ * `user-approval` (56), `schedule` (15), … — is the host talking to the model.
+ *
+ * This is the primary guard, and it is structural rather than textual: a
+ * correction counted from one of those is a fabrication, and a fabricated S2 is
+ * worse than a missed one because the record's `source` is `plugin`, so the
+ * gate treats it as evidence. Measured on the real queue: 8 of the 9 S2 signals
+ * that carried a `refs` entry quoted host-injected text, and the reflection
+ * batch built on them could only produce "the user corrected the work twice"
+ * with nothing to propose.
+ *
+ * An absent `source` is treated as human. That covers a capture written before
+ * the field existed and the event shape the tests hand in — the case where
+ * nothing is known — and the text guard below still filters a skill body that
+ * arrives without a kind. Anything else, including a non-string kind, is not a
+ * person: fail closed.
+ */
+function isHumanMessage(data) {
+  const kind = data?.source?.kind
+  if (kind === undefined || kind === null) return true
+  return kind === 'user'
+}
+
+/**
+ * The fallback guard: text the host injected, recognised by its own markup.
+ *
+ * A loaded skill arrives as a `user/message` whose body is the skill's own
+ * markdown inside `<skill_content>` / `<skill_resources>` tags. DSH 0.2.2-rc.5
+ * tags it `source.kind: 'skill-invocation'`, which the kind check above already
+ * refuses; this catches the same body in a capture that carries no `source` at
+ * all. Fed to the correction heuristic, that markdown reads as the user
+ * objecting to the agent's work — measured on a real session: a `nebis-memory`
+ * skill injection became `S2 user_correction` with the whole skill body in
+ * `refs`.
  */
 function isInjectedBlock(text) {
   const value = String(text ?? '').trimStart()
@@ -220,6 +255,10 @@ export function summarizeTurn(turn, config = {}) {
         errorRefs.push(toolErrorRef(data))
       }
     } else if (type === 'user/message') {
+      // Only what the person typed can be a correction. The host injects a
+      // dozen kinds of context through this same event type; counting those was
+      // the whole false-S2 problem.
+      if (!isHumanMessage(data)) continue
       const text = messageText(data)
       if (isInjectedBlock(text)) continue
       if (sawAgentAction && looksLikeCorrection(text)) {

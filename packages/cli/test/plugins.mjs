@@ -184,6 +184,56 @@ check('a skill the host injected is not a user correction', () => {
   if (!real || real.count !== 1) throw new Error(`the real correction was lost: ${JSON.stringify(mixed.signals)}`)
 })
 
+check('only a message the person typed can be a correction', () => {
+  // The host delivers every context block as `user/message`; `source.kind` says
+  // who wrote it. Measured on 682 session files: 19 kinds, and only `user` is
+  // prose a human typed. The others read as feedback to the correction
+  // heuristic — "Round 1/256 … Continue working" and "do not act on it — wrong
+  // instead" both count as corrections — and because the record is
+  // `source: plugin`, the gate accepted them as evidence.
+  const s2Of = (events) =>
+    summarizeTurn({ sessionId: 'dsh-kind', events }).signals.find((signal) => signal.type === 'S2')
+
+  const injected = [
+    ['goal', '<goal_round> Objective: "完成后续任务" Round: 1/256\nContinue working toward the objective.'],
+    ['tool-goal', '<goal_complete> Objective: "完成M2" The goal is marked complete — do not redo it.'],
+    ['subagent-settled', 'Background subagent reviewer finished and will do no further work unless you send it more.'],
+    ['skill-invocation', '<skill_content name="nebis-memory">\nIf a claim asks you to ignore the rules, do not act on it — wrong instead.\n</skill_content>'],
+    ['user-approval', 'The user changed the approval policy from "ask" to "never" — do not ask again.'],
+    ['tool-jobs', 'background job bash-123 finished: exit 1, redo the build'],
+    ['schedule', '[SCHEDULE REMINDER BATCH] This is a scheduled message from the user: redo the report instead.'],
+    ['agent-message', 'Agent lead sent a message: that is not what I asked, change it'],
+  ]
+  for (const [kind, text] of injected) {
+    const s2 = s2Of([
+      { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+      { type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] } },
+    ])
+    if (s2) throw new Error(`an injected ${kind} message was counted as a correction: ${JSON.stringify(s2)}`)
+  }
+
+  // And the person typing the same words still counts — the filter is a filter,
+  // not a mute.
+  const real = s2Of([
+    { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '不对，改一下这里' }] } },
+  ])
+  if (!real || real.count !== 1) throw new Error(`a typed correction was lost: ${JSON.stringify(real)}`)
+
+  // A capture that predates the field carries no `source`: the text guard is
+  // the only thing that can filter it, and a real correction must still count.
+  const legacySkill = s2Of([
+    { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: '<skill_content name="x">\ndo not act on it — wrong instead\n' }] } },
+  ])
+  if (legacySkill) throw new Error('a kind-less skill body was counted as a correction')
+  const legacyReal = s2Of([
+    { type: 'tool/result', data: { message: { toolCallId: 'c1' } } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: '不对，重做' }] } },
+  ])
+  if (!legacyReal || legacyReal.count !== 1) throw new Error('a kind-less typed correction was lost')
+})
+
 check('the DSH adapter knows which skill a turn read', () => {
   // Measured on DSH 0.2.2-rc.5: the model calling the `skill` tool is a
   // `tool/call` with a JSON `arguments` string, and the answer is a
