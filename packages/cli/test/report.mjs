@@ -904,6 +904,34 @@ check('a written report is one file, and it needs nothing to open', () => {
     confidence: 'high',
     evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
   })
+  writeJson(path.join(dir, '.nebis', 'proposals', 'rejected', 'p-20261210-821.json'), {
+    ts: nowIso,
+    id: 'p-20261210-821',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'a claim a person refused',
+    evidence: [{ session: 's-live', step: 1, signal: 'S1' }],
+    status: 'rejected',
+    reason: 'not the change I wanted',
+    reasonCode: 'manual',
+    reasonSource: 'human',
+    rejectedAt: nowIso,
+  })
+  writeJson(path.join(dir, '.nebis', 'proposals', 'rejected', 'p-20261210-822.json'), {
+    ts: nowIso,
+    id: 'p-20261210-822',
+    scope: 'skill',
+    action: 'amend',
+    target: 'demo',
+    claim: 'a claim the gate refused',
+    evidence: [],
+    status: 'rejected',
+    reason: 'below-noise-floor(delta=0.03, 2σ=0.08)',
+    reasonCode: 'below-noise-floor',
+    reasonSource: 'kernel',
+    rejectedAt: nowIso,
+  })
   const report = json(['report', '--write', '--json'], { cwd: dir })
   const written = report.written
   assert(written !== null && typeof written === 'object', JSON.stringify(report.written))
@@ -919,10 +947,31 @@ check('a written report is one file, and it needs nothing to open', () => {
   // The numbers on the page are the payload's numbers.
   assert(html.includes(`${report.capture.records} turns`), 'the capture count is missing')
   assert(html.includes('p-20261210-820'), 'the waiting proposal is missing')
-  assert(html.includes(report.store.path.replace(/&/g, '&amp;')), 'the store path is missing')
+  // The page may be printed or sent, so the store's absolute path — and the home
+  // directory in it — is not on it. The header names the scope; the footer names
+  // the format, and neither carries a machine's path.
+  assert(!html.includes(report.store.path), 'the page carries the store path, and with it a home directory')
+  assert(html.includes('user scope') || html.includes('project scope'), 'the page does not say which store it describes')
   // And the claim is text, not markup.
   assert(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'the claim was not escaped')
   assert(!html.includes('<img'), 'the claim became markup in the artifact')
+
+  // The document is written in the payload's language. A Chinese report under
+  // English headings is the mixing the kernel spends effort avoiding: the refusal
+  // advice in the payload is already Chinese, so the labels around it must be too.
+  const zh = json(['report', '--write', '--locale', 'zh', '--json'], { cwd: dir })
+  const zhHtml = fs.readFileSync(zh.written.path, 'utf8')
+  const zhText = zhHtml.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert(zhText.includes('这条循环') && zhText.includes('本窗口的裁决') && zhText.includes('等一个人处理'), `the Chinese page is not in Chinese: ${zhText.slice(0, 240)}`)
+  assert(!zhText.includes('the loop') && !zhText.includes('decided in this window'), `the Chinese page carries English headings: ${zhText.slice(0, 240)}`)
+  assert(!zhText.includes('/Users/') && !zhText.includes(home), 'the page carries the store path, and with it a home directory')
+  // Why a decision was made, in the form that is true: a person's words when a
+  // person refused it (not the kernel's word for "a human did it"), the kernel's
+  // code when the kernel did.
+  assert(zhText.includes('not the change I wanted'), 'the person\'s reason is missing from the page')
+  assert(!zhHtml.includes('<code>manual</code>'), 'a human refusal is labelled with the kernel code for it')
+  assert(zhHtml.includes('<code>below-noise-floor</code>'), 'a kernel refusal lost its code')
+  assert(zhText.includes('已拒绝') && !zhText.includes('rejected '), 'the decision words are not translated')
 
   // A second write in the same second does not overwrite the first: the file
   // somebody is about to send must not change under them.

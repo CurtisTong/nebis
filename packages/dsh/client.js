@@ -3691,6 +3691,19 @@ window.__ModuleLoader__.load({
                       }),
                     )
                   : null,
+                // What the gate decided, for a reader who came back to see what
+                // happened. It sits above the lookup because it is the loop's own
+                // history; 来路 is a tool for asking about one thing, and a fold
+                // under it read as part of it in the rendered page.
+                // What the gate decided, for a reader who came back to see what
+                // happened. It starts open only when nothing is waiting.
+                recentRows.length > 0
+                  ? h(
+                      Collapsible,
+                      { label: t('recent.title'), badge: String(recentRows.length), defaultOpen: pendingRows.length === 0 },
+                      h(Recent, { recent: report.gate.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
+                    )
+                  : null,
                 // Anything the store holds can be traced, not only what is
                 // waiting: this is where a chain is asked for by name.
                 h(
@@ -3713,15 +3726,6 @@ window.__ModuleLoader__.load({
                       })
                     : null,
                 ),
-                // What the gate decided, for a reader who came back to see what
-                // happened. It starts open only when nothing is waiting.
-                recentRows.length > 0
-                  ? h(
-                      Collapsible,
-                      { label: t('recent.title'), badge: String(recentRows.length), defaultOpen: pendingRows.length === 0 },
-                      h(Recent, { recent: report.gate.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
-                    )
-                  : null,
                 // The team account, when one is configured. It is its own
                 // section and its own document: the loop above is one machine,
                 // and this is the thing many machines were merged into.

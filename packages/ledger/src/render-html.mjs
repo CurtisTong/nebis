@@ -46,6 +46,7 @@ const STYLE = `
   table{width:100%;border-collapse:collapse;font-size:13px}
   th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
   th{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);font-weight:600}
+  th.num{text-align:right}
   td.num{text-align:right;font-variant-numeric:tabular-nums}
   code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--panel);padding:1px 4px;border-radius:4px}
   .note{color:var(--muted);font-size:12.5px}

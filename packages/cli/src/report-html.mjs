@@ -6,7 +6,7 @@
  * is the point of the M3 line in `docs/loop-visibility.zh-CN.md` ("领导会前拿到
  * 一页纸"). This module renders that file from the payload and nothing else.
  *
- * Three rules, for the same reasons `report.mjs` has them:
+ * Four rules, for the same reasons `report.mjs` has them:
  *
  * 1. **Every number in the page is a field of the payload.** A takeaway document
  *    that disagreed with the terminal would be worse than no document, because
@@ -16,6 +16,11 @@
  *    loop. Everything is escaped, and the page carries no script at all.
  * 3. **It needs nothing to open.** No external stylesheet, no font, no request.
  *    A page that fetches something is blank in a meeting room.
+ * 4. **It is written in the payload's language.** The document says which
+ *    language its sentences are in (`locale`), and a Chinese report rendered
+ *    under English headings is the mixing the kernel spends effort avoiding —
+ *    the refusal advice in the payload is already in that language, and the
+ *    labels around it have to be too.
  */
 
 import fs from 'node:fs'
@@ -23,6 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { DEFAULT_LOCALE } from './locale.mjs'
+import { categoryLabel } from './refusal.mjs'
 import { layout } from './store.mjs'
 import { exists } from './util.mjs'
 
@@ -33,7 +39,152 @@ function esc(value) {
   return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (char) => ESCAPES[char])
 }
 
+/** `{name}` substitution, the same shape the panel and the kernel use. */
+function fill(template, params = {}) {
+  return String(template).replace(/\{(\w+)\}/g, (whole, key) => (params[key] === undefined ? '' : String(params[key])))
+}
+
 const rate = (value) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
+
+/**
+ * The document's own words, per language.
+ *
+ * They live here rather than in `locale.mjs` because they are this artifact's
+ * words — the kernel's terminal view has its own, and a shared table would tie
+ * two renderings together that have no reason to change together. The values
+ * that come *from* the kernel (category labels, refusal advice) are taken from
+ * `refusal.mjs` instead of copied, so a code's meaning has one definition.
+ */
+const LABELS = {
+  en: {
+    title: 'nebis report',
+    scope: { user: 'user scope', project: 'project scope', team: 'team scope' },
+    meta: '{scope} · last {days}d',
+    kernel: 'kernel {version} · generated {at} · locale {locale}',
+    loop: 'the loop',
+    stages: { capture: 'capture', reflection: 'reflection', gate: 'gate', consumption: 'consumption' },
+    stage: {
+      capture: { value: '{n} turns', detail: '{learnable} learnable ({rate})' },
+      reflection: { value: '{n} batches', detail: '{p} productive, {e} empty · {filed} proposals filed' },
+      gate: { value: '{n} filed', detail: '{merged} merged ({rate}) · {rejected} rejected · {rolled} rolled back' },
+      consumption: { value: '{n} skills', detail: '{read} read ({rate}) · {never} never read · memory {memory} active' },
+    },
+    extra: { malformed: ' · {n} unreadable', dropped: ' · {n} dropped', forced: ', {n} forced' },
+    openBatch: 'an open reflection batch: {id} — {records} record(s), attempt {attempts}, {produced}',
+    producedSoFar: '{n} proposal(s) so far',
+    producedUnknown: 'produced unknown',
+    unplaced: ', {n} could not be placed',
+    waiting: 'waiting for a human ({n})',
+    nothingWaiting: 'nothing is waiting for a human.',
+    verdict: 'verdict',
+    proposal: 'proposal',
+    claim: 'claim',
+    id: 'id',
+    wouldPass: 'would pass',
+    decided: 'decided in this window',
+    decision: 'decision',
+    what: 'what',
+    when: 'when',
+    why: 'why',
+    more: '{n} more in this window.',
+    buckets: { merged: 'merged', rejected: 'rejected', rolled_back: 'rolled back' },
+    forcedTag: 'forced',
+    autoMergedTag: 'auto-merged',
+    accepted: 'accepted',
+    manualRollback: 'rolled back by hand',
+    refusals: 'refusals ({n})',
+    kindOfNo: 'kind of no',
+    code: 'code',
+    count: 'count',
+    whatToDo: 'what to do',
+    unclassified: '{n} refusal(s) matched no known code.',
+    history: 'before the retained window',
+    historyLine: '{from} … {to} · {records} turns · {learnable} learnable · {batches} batch(es) · {replayRuns} replay run(s)',
+    lower: 'these counts are a lower bound',
+    warnings: 'files that could not be read',
+    tones: { expected: 'expected', defect: 'defect', policy: 'policy', unknown: 'unclassified' },
+    scopes: { skill: 'skill', memory: 'memory', preset: 'preset' },
+    actions: { add: 'new', amend: 'amend', retire: 'retire', config: 'config' },
+    dateUnknown: 'date unknown',
+    coverageQueue:
+      'the queue holds {days} day(s), from {first}: turns before that were never recorded here or were pruned (the window began {since})',
+    coverageUsage: 'the usage log starts at {first}, after the window began',
+    coverageBatches: 'the retained batches are newer than this window, so the reflection stage is a lower bound',
+    footerWindow: 'window: queue {q}d · replay {r}d · batches {b}d · usage {u}d.',
+    footerBody:
+      "This file is one rendering of <code>nebis report --json</code> (format {format} v{version}): it carries no script, makes no request, and holds nothing the payload does not. It is not mergeable with another machine's document — the detail is per-identity, which is what the team aggregates exist to avoid.",
+  },
+  zh: {
+    title: 'nebis 报告',
+    scope: { user: '用户存储库', project: '项目存储库', team: '团队存储库' },
+    meta: '{scope} · 最近 {days} 天',
+    kernel: '内核 {version} · 生成于 {at} · 语言 {locale}',
+    loop: '这条循环',
+    stages: { capture: '采集', reflection: '反思', gate: '闸门', consumption: '消费' },
+    stage: {
+      capture: { value: '{n} 轮对话', detail: '{learnable} 条可学（{rate}）' },
+      reflection: { value: '{n} 批反思', detail: '{p} 批有产出，{e} 批是空的 · {filed} 条提案' },
+      gate: { value: '{n} 条提案', detail: '{merged} 条已合并（{rate}） · {rejected} 条被拒绝 · {rolled} 条被回滚' },
+      consumption: { value: '{n} 条技能', detail: '{read} 条被读过（{rate}） · {never} 条没人读过 · 记忆 {memory} 条生效' },
+    },
+    extra: { malformed: ' · {n} 条读不了', dropped: ' · {n} 条被丢弃', forced: '，其中 {n} 条强制合并' },
+    openBatch: '有一个反思批次开着：{id} —— {records} 条记录，已跑 {attempts} 次，{produced}',
+    producedSoFar: '已产出 {n} 条提案',
+    producedUnknown: '产出未知',
+    unplaced: '，另有 {n} 条时间读不出来',
+    waiting: '等一个人处理（{n}）',
+    nothingWaiting: '没有提案在等人处理。',
+    verdict: '判定',
+    proposal: '提案',
+    claim: '它要做什么',
+    id: '编号',
+    wouldPass: '可以通过',
+    decided: '本窗口的裁决',
+    decision: '裁决',
+    what: '它要做什么',
+    when: '裁决于',
+    why: '为什么',
+    more: '本窗口内另外 {n} 条。',
+    buckets: { merged: '已合并', rejected: '已拒绝', rolled_back: '已回滚' },
+    forcedTag: '强制合并',
+    autoMergedTag: '自动合并',
+    accepted: '已接受',
+    manualRollback: '人工回滚',
+    refusals: '被拒（{n}）',
+    kindOfNo: '哪一类不',
+    code: '码',
+    count: '条数',
+    whatToDo: '可以做什么',
+    unclassified: '有 {n} 条拒绝对不上任何已知的码。',
+    history: '保留窗口之前',
+    historyLine: '{from} … {to} · {records} 轮对话 · {learnable} 条可学 · {batches} 批反思 · {replayRuns} 次回放',
+    lower: '这些数字是下限',
+    warnings: '读不了的文件',
+    tones: { expected: '正常筛选', defect: '证据对不上', policy: '结构性规则', unknown: '未归类' },
+    scopes: { skill: '技能', memory: '记忆', preset: '预设' },
+    actions: { add: '新建', amend: '改写', retire: '停用', config: '配置' },
+    dateUnknown: '日期未知',
+    coverageQueue: '队列里有 {days} 天数据，从 {first} 起：更早的对话没有记进这里，或已被清理（窗口从 {since} 开始）',
+    coverageUsage: '使用记录从 {first} 起，晚于窗口开始',
+    coverageBatches: '仍在保留期内的批次比这个窗口新，所以反思这一步只是下限',
+    footerWindow: '窗口：队列 {q} 天 · 回放 {r} 天 · 批次 {b} 天 · 使用 {u} 天。',
+    footerBody:
+      '这个文件是 <code>nebis report --json</code> 的一次渲染（格式 {format} v{version}）：它不含脚本、不发起请求，也不包含 payload 里没有的东西。它不能与另一台机器的文档合并——明细是身份级的，团队聚合正是为了不合并身份。',
+  },
+}
+
+/** The words for a report, in the language the payload says it is written in. */
+export function labelsFor(locale) {
+  return LABELS[locale] ?? LABELS[DEFAULT_LOCALE]
+}
+
+function scopeWord(labels, scope) {
+  return labels.scopes[scope] ?? String(scope ?? '')
+}
+
+function actionWord(labels, action) {
+  return labels.actions[action] ?? String(action ?? '')
+}
 
 /**
  * The page, from the report payload.
@@ -45,31 +196,46 @@ const rate = (value) => (value === null || value === undefined ? '—' : `${(val
 export function renderReportHtml(report) {
   const { capture, reflection, gate, consumption, coverage, history } = report
   const locale = report.locale ?? DEFAULT_LOCALE
+  const labels = labelsFor(locale)
+  const stage = labels.stage
+  const extra = labels.extra
+
   const stages = [
     [
-      'capture',
-      `${capture.records} turns`,
-      `${capture.learnable} learnable (${rate(capture.learnableRate)})` +
-        (capture.malformed > 0 ? ` · ${capture.malformed} unreadable` : '') +
-        (capture.dropped.total > 0 ? ` · ${capture.dropped.total} dropped` : ''),
+      labels.stages.capture,
+      fill(stage.capture.value, { n: capture.records }),
+      fill(stage.capture.detail, { learnable: capture.learnable, rate: rate(capture.learnableRate) }) +
+        (capture.malformed > 0 ? fill(extra.malformed, { n: capture.malformed }) : '') +
+        (capture.dropped.total > 0 ? fill(extra.dropped, { n: capture.dropped.total }) : ''),
     ],
     [
-      'reflection',
-      `${reflection.batches.closed} batches`,
-      `${reflection.batches.productive} productive, ${reflection.batches.empty} empty · ${reflection.proposalsFiled} proposals filed`,
+      labels.stages.reflection,
+      fill(stage.reflection.value, { n: reflection.batches.closed }),
+      fill(stage.reflection.detail, {
+        p: reflection.batches.productive,
+        e: reflection.batches.empty,
+        filed: reflection.proposalsFiled,
+      }),
     ],
     [
-      'gate',
-      `${gate.filed} filed`,
-      `${gate.merged.total} merged (${rate(gate.merged.acceptRate)})` +
-        (gate.merged.forced > 0 ? `, ${gate.merged.forced} forced` : '') +
-        ` · ${gate.rejected.total} rejected · ${gate.rolledBack.total} rolled back`,
+      labels.stages.gate,
+      fill(stage.gate.value, { n: gate.filed }),
+      fill(stage.gate.detail, {
+        merged: gate.merged.total,
+        rate: rate(gate.merged.acceptRate),
+        rejected: gate.rejected.total,
+        rolled: gate.rolledBack.total,
+      }) + (gate.merged.forced > 0 ? fill(extra.forced, { n: gate.merged.forced }) : ''),
     ],
     [
-      'consumption',
-      `${consumption.skills.total} skills`,
-      `${consumption.skills.read} read (${rate(consumption.skills.readRate)}) · ` +
-        `${consumption.skills.neverRead.length} never read · memory ${consumption.memory.active} active`,
+      labels.stages.consumption,
+      fill(stage.consumption.value, { n: consumption.skills.total }),
+      fill(stage.consumption.detail, {
+        read: consumption.skills.read,
+        rate: rate(consumption.skills.readRate),
+        never: consumption.skills.neverRead.length,
+        memory: consumption.memory.active,
+      }),
     ],
   ]
   const stageCards = stages
@@ -80,27 +246,36 @@ export function renderReportHtml(report) {
     .join('\n    ')
 
   const open = reflection.batch
+  const produced =
+    open === null || open === undefined
+      ? ''
+      : open.produced === null
+        ? labels.producedUnknown
+        : fill(labels.producedSoFar, { n: open.produced })
   const openLine =
     open === null || open === undefined
       ? ''
-      : `<p class="note">an open reflection batch: <code>${esc(open.id)}</code> — ${esc(open.records)} record(s), ` +
-        `attempt ${esc(open.attempts)}, ` +
-        (open.produced === null ? 'produced unknown' : `${esc(open.produced)} proposal(s) so far`) +
-        (open.producedUnknown > 0 ? `, ${esc(open.producedUnknown)} could not be placed` : '') +
-        '</p>'
+      : `<p class="note">${esc(
+          fill(labels.openBatch, {
+            id: open.id,
+            records: open.records,
+            attempts: open.attempts,
+            produced,
+          }) + (open.producedUnknown > 0 ? fill(labels.unplaced, { n: open.producedUnknown }) : ''),
+        )}</p>`
 
   const pendingTable =
     gate.pending.rows.length === 0
-      ? '<p class="note">nothing is waiting for a human.</p>'
+      ? `<p class="note">${esc(labels.nothingWaiting)}</p>`
       : `<table>
-    <thead><tr><th>verdict</th><th>proposal</th><th>claim</th><th>id</th></tr></thead>
+    <thead><tr><th>${esc(labels.verdict)}</th><th>${esc(labels.proposal)}</th><th>${esc(labels.claim)}</th><th>${esc(labels.id)}</th></tr></thead>
     <tbody>
     ${gate.pending.rows
       .map(
         (pending) =>
           `<tr><td class="${pending.veto === null ? 'pass' : 'refused'}">` +
-          `${esc(pending.veto === null ? 'would pass' : `${pending.veto.type} ${pending.veto.code}`)}</td>` +
-          `<td>${esc(pending.scope)}/${esc(pending.action)} <code>${esc(pending.target)}</code></td>` +
+          `${esc(pending.veto === null ? labels.wouldPass : `${pending.veto.type} ${pending.veto.code}`)}</td>` +
+          `<td>${esc(scopeWord(labels, pending.scope))}/${esc(actionWord(labels, pending.action))} <code>${esc(pending.target)}</code></td>` +
           `<td>${esc(pending.claim ?? '')}</td><td><code>${esc(pending.id)}</code></td></tr>`,
       )
       .join('\n    ')}
@@ -110,46 +285,78 @@ export function renderReportHtml(report) {
   const recentTable =
     gate.recent.rows.length === 0
       ? ''
-      : `<h2>decided in this window</h2>
+      : `<h2>${esc(labels.decided)}</h2>
   <table>
-    <thead><tr><th>decision</th><th>what</th><th>when</th><th>why</th></tr></thead>
+    <thead><tr><th>${esc(labels.decision)}</th><th>${esc(labels.what)}</th><th>${esc(labels.when)}</th><th>${esc(labels.why)}</th></tr></thead>
     <tbody>
     ${gate.recent.rows
-      .map(
-        (recent) =>
-          `<tr><td>${esc(recent.bucket)}</td>` +
-          `<td>${esc(recent.scope)}/${esc(recent.action)} <code>${esc(recent.target)}</code></td>` +
-          `<td>${esc(recent.at === null ? 'date unknown' : String(recent.at).slice(0, 10))}</td>` +
-          `<td>${esc(recent.code ?? recent.reason ?? '')}${recent.forced ? ` (${esc(recent.autoMerged ? 'auto-merged' : 'forced')})` : ''}</td></tr>`,
-      )
+      .map((recent) => {
+        // Why, in the form that is true: the person's words when a person refused
+        // it, the kernel's code when the kernel did. `manual` is the kernel's name
+        // for "a human did it" — printing it where the sentence that was actually
+        // written exists loses the only useful field, and older proposals record no
+        // `reasonSource`, so the code is what says it was a person.
+        const human = recent.reasonSource === 'human' || (recent.reasonSource === null && recent.code === 'manual')
+        // Three buckets answer "why" differently, and only one of them is a refusal:
+        // a merge was accepted, a rollback was a person stopping it, and a refusal has
+        // either the person's sentence or the kernel's code.
+        const why =
+          recent.bucket === 'merged'
+            ? labels.accepted
+            : recent.bucket === 'rolled_back'
+              ? recent.reason === null || recent.reason === undefined || recent.reason === 'manual'
+                ? labels.manualRollback
+                : recent.reason
+              : human && typeof recent.reason === 'string' && recent.reason !== ''
+                ? recent.reason
+                : (recent.code ?? recent.reason ?? '')
+        return (
+          `<tr><td>${esc(labels.buckets[recent.bucket] ?? recent.bucket)}</td>` +
+          `<td>${esc(scopeWord(labels, recent.scope))}/${esc(actionWord(labels, recent.action))} <code>${esc(recent.target)}</code></td>` +
+          `<td>${esc(recent.at === null ? labels.dateUnknown : String(recent.at).slice(0, 10))}</td>` +
+          `<td>${esc(why)}${recent.forced ? ` (${esc(recent.autoMerged ? labels.autoMergedTag : labels.forcedTag)})` : ''}</td></tr>`
+        )
+      })
       .join('\n    ')}
     </tbody>
   </table>
-  ${gate.recent.more > 0 ? `<p class="note">${esc(gate.recent.more)} more in this window.</p>` : ''}`
+  ${gate.recent.more > 0 ? `<p class="note">${esc(fill(labels.more, { n: gate.recent.more }))}</p>` : ''}`
 
   const refusals =
     gate.rejected.byCode.length === 0
       ? ''
-      : `<h2>refusals (${esc(gate.rejected.total)})</h2>
+      : `<h2>${esc(fill(labels.refusals, { n: gate.rejected.total }))}</h2>
   <table>
-    <thead><tr><th>kind of no</th><th>code</th><th>count</th><th>what to do</th></tr></thead>
+    <thead><tr><th>${esc(labels.kindOfNo)}</th><th>${esc(labels.code)}</th><th>${esc(labels.count)}</th><th>${esc(labels.whatToDo)}</th></tr></thead>
     <tbody>
     ${gate.rejected.byCode
       .map(
         (refused) =>
-          `<tr><td>${esc(refused.category)} · ${esc(refused.tone)}</td><td><code>${esc(refused.code)}</code></td>` +
+          `<tr><td>${esc(categoryLabel(refused.category, { locale }))} · ${esc(labels.tones[refused.tone] ?? refused.tone)}</td>` +
+          // A person's refusal has the code `manual`, which is the kernel's word
+          // for "a human did it" — the row's kind already says that, and a code is a
+          // stable name for a rule, not for a person.
+          `<td>${refused.category === 'manual' ? '—' : `<code>${esc(refused.code)}</code>`}</td>` +
           `<td>${esc(refused.count)}</td><td>${esc(refused.advice ?? '')}</td></tr>`,
       )
       .join('\n    ')}
     </tbody>
   </table>
-  ${gate.rejected.unclassified > 0 ? `<p class="note">${esc(gate.rejected.unclassified)} refusal(s) matched no known code.</p>` : ''}`
+  ${gate.rejected.unclassified > 0 ? `<p class="note">${esc(fill(labels.unclassified, { n: gate.rejected.unclassified }))}</p>` : ''}`
 
   const historyLine =
     history.days > 0
-      ? `<h2>before the retained window</h2>
-  <p class="note">${esc(history.from)} … ${esc(history.to)} · ${esc(history.records)} turns · ` +
-        `${esc(history.learnable)} learnable · ${esc(history.batches)} batch(es) · ${esc(history.replayRuns)} replay run(s)</p>`
+      ? `<h2>${esc(labels.history)}</h2>
+  <p class="note">${esc(
+    fill(labels.historyLine, {
+      from: history.from,
+      to: history.to,
+      records: history.records,
+      learnable: history.learnable,
+      batches: history.batches,
+      replayRuns: history.replayRuns,
+    }),
+  )}</p>`
       : ''
 
   // A pruned window is not an empty one, and the sentence has to be on the page:
@@ -158,34 +365,48 @@ export function renderReportHtml(report) {
   const sinceDay = String(report.since).slice(0, 10)
   if (coverage.queue.complete === false) {
     caveats.push(
-      `the queue holds ${coverage.queue.days} day(s), from ${coverage.queue.firstDay}: turns before that were never ` +
-        `recorded here or were pruned (the window began ${sinceDay})`,
+      fill(labels.coverageQueue, {
+        days: coverage.queue.days,
+        first: coverage.queue.firstDay,
+        since: sinceDay,
+      }),
     )
   }
-  if (coverage.usage.complete === false) {
-    caveats.push(`the usage log starts at ${String(coverage.usage.first).slice(0, 10)}, after the window began`)
-  }
-  if (coverage.batches.complete === false) {
-    caveats.push('the retained batches are newer than this window, so the reflection stage is a lower bound')
-  }
+  if (coverage.usage.complete === false) caveats.push(fill(labels.coverageUsage, { first: String(coverage.usage.first).slice(0, 10) }))
+  if (coverage.batches.complete === false) caveats.push(labels.coverageBatches)
   const caveatBlock =
     caveats.length === 0
       ? ''
-      : `<div class="caveats"><b>these counts are a lower bound</b><ul>${caveats
+      : `<div class="caveats"><b>${esc(labels.lower)}</b><ul>${caveats
           .map((line) => `<li>${esc(line)}</li>`)
           .join('')}</ul></div>`
 
   const warnings =
     report.warnings.length === 0
       ? ''
-      : `<h2>files that could not be read</h2><ul>${report.warnings.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+      : `<h2>${esc(labels.warnings)}</h2><ul>${report.warnings.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+
+  const footerWindow = esc(
+    fill(labels.footerWindow, {
+      q: report.retention.queue,
+      r: report.retention.replay,
+      b: report.retention.batches,
+      u: report.retention.usage,
+    }),
+  )
+  // The one place a literal HTML tag is written into the page on purpose: it names
+  // the command, and the command is this artifact's whole provenance.
+  const footerBody = fill(labels.footerBody, {
+    format: esc(report.format),
+    version: esc(report.formatVersion),
+  })
 
   return `<!doctype html>
 <html lang="${esc(locale)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nebis report · ${esc(report.store.scope)} scope · ${esc(String(report.generatedAt).slice(0, 10))}</title>
+<title>${esc(labels.title)} · ${esc(labels.scope[report.store.scope] ?? report.store.scope)} · ${esc(String(report.generatedAt).slice(0, 10))}</title>
 <style>
   :root{color-scheme:light dark;--ink:#1f2328;--muted:#5b6470;--faint:#8a929c;--line:#e3e6ea;--bg:#ffffff;--panel:#f6f7f9;--keep:#16a34a;--loss:#dc2626;--warn:#d97706}
   @media (prefers-color-scheme:dark){:root{--ink:#e8eaed;--muted:#b3b9c2;--faint:#8a929c;--line:#33373d;--bg:#16171a;--panel:#1e2024}}
@@ -212,18 +433,23 @@ export function renderReportHtml(report) {
 </style>
 </head>
 <body><main>
-<h1>nebis report</h1>
-<p class="sub">${esc(report.store.scope)} scope · last ${esc(report.days)}d · ${esc(report.store.path)}<br>
-kernel ${esc(report.kernel.version)} · generated ${esc(report.generatedAt)} · locale ${esc(locale)}</p>
+<h1>${esc(labels.title)}</h1>
+<p class="sub">${esc(
+    fill(labels.meta, {
+      scope: labels.scope[report.store.scope] ?? report.store.scope,
+      days: report.days,
+    }),
+  )}<br>
+${esc(fill(labels.kernel, { version: report.kernel.version, at: report.generatedAt, locale }))}</p>
 
-<h2>the loop</h2>
+<h2>${esc(labels.loop)}</h2>
 <div class="stages">
     ${stageCards}
 </div>
 
 ${openLine}
 
-<h2>waiting for a human (${esc(gate.pending.total)})</h2>
+<h2>${esc(fill(labels.waiting, { n: gate.pending.total }))}</h2>
 ${pendingTable}
 
 ${recentTable}
@@ -237,10 +463,8 @@ ${caveatBlock}
 ${warnings}
 
 <footer>
-window: queue ${esc(report.retention.queue)}d · replay ${esc(report.retention.replay)}d · batches ${esc(report.retention.batches)}d · usage ${esc(report.retention.usage)}d.
-This file is one rendering of <code>nebis report --json</code> (format ${esc(report.format)} v${esc(report.formatVersion)}):
-it carries no script, makes no request, and holds nothing the payload does not. It is not mergeable with another
-machine's document — the detail is per-identity, which is what the team aggregates exist to avoid.
+${footerWindow}
+${footerBody}
 </footer>
 </main></body></html>
 `
