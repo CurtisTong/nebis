@@ -9456,6 +9456,11 @@ check('SKILL.md and README describe the commands that exist', () => {
       // wrapper's listing mode, and the README has to name it because which mode
       // answered is the difference between the two kinds of `verified`.
       .filter((flag) => flag !== 'list')
+      // `nebis-ledger`'s own flags, named in the README because the ledger ships
+      // in this repo: `render --html --from … --out …`, and `--in` for an
+      // archived ledger. They belong to a different binary, so they are not in
+      // this parser's options.
+      .filter((flag) => !['html', 'in', 'from', 'out'].includes(flag))
     if (missingFlags.length > 0) throw new Error(`${label} names flags that do not exist: ${missingFlags.join(', ')}`)
   }
 

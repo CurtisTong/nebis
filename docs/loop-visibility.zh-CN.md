@@ -160,7 +160,7 @@ packages/dsh/
 
 > 2026-12-10 进展：M3 的第二半先落了——`nebis report --write` 把同一份 payload 渲染成一个
 > 自包含 HTML 文件（`reports/`，`gc` 按 `REPORT_RETENTION_DAYS` 清理），无脚本、无外链、
-> 无请求。`nebis-ledger render --from ./reports --out team.html`（或 `--in ledger.json`）把团队账本渲染成同一种自包含页面。谱系屏早已作为面板的「来路」做进去；M3 只剩「面板里的团队档」（把 ledger 产物作为团队层数据源接进面板）未做。
+> 无请求。`nebis-ledger render --from ./reports --out team.html`（或 `--in ledger.json`）把团队账本渲染成同一种自包含页面；面板也有一节「团队账本」读同一个文件（`panel.ledger`）。M3 的四件都已落地。
 
 ## 9. 已定的顺序
 
@@ -235,10 +235,13 @@ watcher 会在卸载之后才挂上、且没人再关它——现在 `attach` �
 > 无 watcher 时页面冻结、失败后不再重试、节流答案冒领修订号、project 作用域读写不同库、
 > 起进程无界、面板注册失败会连累录制。全套件 548 项全绿。
 
-仍未做（下一轮，M3）：
+M3 已全部落地（2026-12-10 / 11），四件都在：
 
-- `report --write` 自包含 HTML 工件（`reports/`，已有 `REPORT_RETENTION_DAYS` 清理）与
-  `nebis-ledger render --html`，给“领导会前带走”这条路线。
-- 面板的团队档（`nebis-ledger` 产物）。技能谱系屏（§4 的 L1 第二屏）已作为面板的「来路」做进去
-  （2026-12-10，见 `nebis-panel-redesign.zh-CN.md` 第九节）。
-- 面板里的 `explain`：路由与命令都已在，缺的是在面板上把 `veto.detail` 展开成一段话的交互。
+- 技能谱系屏 → 面板的「来路」（`nebis-panel-redesign.zh-CN.md` 第九节）；
+- `report --write` 的自包含 HTML 工件（写进 `reports/`，由 `gc` 按 `REPORT_RETENTION_DAYS` 清理）；
+- `nebis-ledger render --html`（可从报告合并，也可用 `--in` 渲染归档账本）；
+- 面板的团队档：`panel.ledger` 指向账本文件，页面按原样显示，从不加进本地循环的数字；
+- 面板里的 `explain`：只读路由 + 判定块下面的「为什么这样判」。
+
+M3 之后还没做的，见 `docs/code-review-2026-12-11.md` §四（观察项）与
+`docs/team-knowledge-publish.md` §9（发布线剩下的阶段 D 端到端、撤回、遥测）。

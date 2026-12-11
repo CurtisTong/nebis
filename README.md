@@ -728,8 +728,11 @@ never mix windows. The contract is
 With `--projects a,b` it also lists claims seen in two or more of those stores
 and not yet in the user store: the candidates `nebis promote` would act on,
 computed read-only. It reads only local files, so it is the local half of the
-team analytics the audit asked for — aggregating several machines belongs to
-whatever collects these numbers, and this JSON is the shape it would collect.
+team analytics the audit asked for; the other half ships here too — `@nebis/ledger`
+merges these documents from several machines into one offline, auditable account,
+and `nebis-ledger render --html` turns that account into the page a person can
+carry. Aggregation stays outside the kernel on purpose: it reads files, opens no
+socket, and a CI job can run it beside the stores.
 Every count states its window, because the files are pruned.
 
 ## Promotion

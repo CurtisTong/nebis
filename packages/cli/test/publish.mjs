@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { parseQuerySections, parseTeamHits } from '../src/gbrain.mjs'
-import { bodyHashOf, eligibilityOf, readPolicy, renderBody, titleOf } from '../src/publish.mjs'
+import { bodyHashOf, eligibilityOf, planItem, readPolicy, renderBody, replayEvidenceOf, titleOf } from '../src/publish.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 
@@ -340,13 +340,113 @@ check('skills need both the switch and the replay gate', () => {
   const loose = readPolicy({ PUBLISH_ALLOW_SKILLS: true })
   const gated = eligibilityOf({ proposal: { scope: 'skill', action: 'add' }, policy: loose, project: { name: 'a', id: 'x' }, text: 'body' })
   if (!gated.includes('skill-without-replay-gate')) throw new Error(JSON.stringify(gated))
+  const fresh = { found: true, ageDays: 2, retentionDays: 90 }
   const replay = eligibilityOf({
     proposal: { scope: 'skill', action: 'add', replay: { candidateVerified: true } },
     policy: loose,
     project: { name: 'a', id: 'x' },
     text: 'body',
+    replay: fresh,
   })
   if (replay.length !== 0) throw new Error(JSON.stringify(replay))
+})
+
+check('with skills allowed, the evidence behind one has to still exist and be current', () => {
+  // The gate was believed at accept time; this asks whether its evidence is still
+  // there. A page presenting a skill as measured, backed by a run that retention
+  // has already removed, is a claim nobody can check any more.
+  const loose = readPolicy({ PUBLISH_ALLOW_SKILLS: true })
+  const proposal = { scope: 'skill', action: 'add', replay: { candidateVerified: true } }
+  const judge = (replay) => eligibilityOf({ proposal, policy: loose, project: { name: 'a', id: 'x' }, text: 'body', replay })
+
+  const missing = judge({ found: false, ageDays: null, retentionDays: 90 })
+  if (!missing.some((reason) => reason.startsWith('skill-replay-missing'))) throw new Error(JSON.stringify(missing))
+
+  const expired = judge({ found: true, ageDays: 200.4, retentionDays: 90 })
+  if (!expired.includes('skill-replay-expired(200d > REPLAY_RETENTION_DAYS 90d)')) throw new Error(JSON.stringify(expired))
+
+  // A run with no readable timestamp cannot prove it is inside the window, and
+  // "cannot prove" is not "is fine": found is what is asked, not assumed.
+  const undated = judge({ found: true, ageDays: null, retentionDays: 90 })
+  if (undated.length !== 0) throw new Error(`a run without a readable date was refused: ${JSON.stringify(undated)}`)
+
+  const unchecked = judge(null)
+  if (!unchecked.some((reason) => reason.startsWith('skill-replay-unchecked'))) throw new Error(JSON.stringify(unchecked))
+
+  // With skills switched off the switch is the thing to fix: adding a replay reason
+  // would send the member to a fix that leaves them stopped anyway.
+  const strict = readPolicy({})
+  const off = eligibilityOf({ proposal, policy: strict, project: { name: 'a', id: 'x' }, text: 'body', replay: { found: false, ageDays: null, retentionDays: 90 } })
+  if (!off.some((reason) => reason.startsWith('skills-not-enabled')) || off.some((reason) => reason.startsWith('skill-replay-'))) {
+    throw new Error(JSON.stringify(off))
+  }
+})
+
+check('the run a skill cites is looked up in the store, and absence is reported as absence', () => {
+  // The lookup reads one file. It does not need a whole store: what it has to get
+  // right is the three answers — a run inside the window, one past it, and one
+  // that is not there — plus the retention the caller is judging against.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-publish-replay-'))
+  try {
+    const cwd = path.join(directory, 'repo')
+    const runs = path.join(cwd, '.nebis', 'replay', 'runs')
+    fs.mkdirSync(runs, { recursive: true })
+    const day = 86400000
+    const writeRun = (id, finished) => fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, finished, verdict: 'improved' }))
+    writeRun('r-fresh', new Date(Date.now() - 2 * day).toISOString())
+
+    const fresh = replayEvidenceOf({ proposal: { scope: 'skill', replay: { runId: 'r-fresh' } }, storeScope: 'project', cwd, config: {} })
+    if (fresh.found !== true || fresh.ageDays > 3 || fresh.retentionDays !== 90) throw new Error(JSON.stringify(fresh))
+
+    writeRun('r-old', new Date(Date.now() - 200 * day).toISOString())
+    const old = replayEvidenceOf({
+      proposal: { scope: 'skill', replay: { runId: 'r-old' } },
+      storeScope: 'project',
+      cwd,
+      config: { REPLAY_RETENTION_DAYS: 30 },
+    })
+    if (old.retentionDays !== 30 || old.ageDays < 199) throw new Error(JSON.stringify(old))
+
+    const gone = replayEvidenceOf({ proposal: { scope: 'skill', replay: { runId: 'r-gone' } }, storeScope: 'project', cwd, config: {} })
+    if (gone.found !== false) throw new Error(JSON.stringify(gone))
+
+    // A proposal that cites nothing at all: still absent, not an error.
+    const none = replayEvidenceOf({ proposal: { scope: 'skill' }, storeScope: 'project', cwd, config: {} })
+    if (none.found !== false) throw new Error(JSON.stringify(none))
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+check('a plan item carries the run lookup with it, so nothing can skip the check', () => {
+  // `eligibilityOf` can be called without a lookup; `planItem` — the one path a
+  // plan takes — must never do that, or the reason list says "publishable" about a
+  // skill whose evidence nobody looked for.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-publish-plan-'))
+  try {
+    const policy = readPolicy({ PUBLISH_ALLOW_SKILLS: true })
+    const proposal = {
+      id: 'p-20261211-001',
+      scope: 'skill',
+      action: 'amend',
+      target: 'demo',
+      claim: 'a rule worth sharing',
+      patch: { after: '---\nname: demo\ndescription: d\n---\n\nbody\n' },
+      replay: { runId: 'r-not-there', verdict: 'improved' },
+    }
+    const item = planItem({ proposal, bucket: 'merged', policy, cwd: directory, storeScope: 'project', config: {} })
+    if (!item.reasons.some((reason) => reason.startsWith('skill-replay-missing'))) throw new Error(JSON.stringify(item.reasons))
+    if (item.eligible !== false) throw new Error('a skill with no evidence left was called publishable')
+
+    const runs = path.join(directory, '.nebis', 'replay', 'runs')
+    fs.mkdirSync(runs, { recursive: true })
+    fs.writeFileSync(path.join(runs, 'r-not-there.json'), JSON.stringify({ id: 'r-not-there', finished: new Date().toISOString(), verdict: 'improved' }))
+    const current = planItem({ proposal, bucket: 'merged', policy, cwd: directory, storeScope: 'project', config: {} })
+    if (current.reasons.length !== 0) throw new Error(JSON.stringify(current.reasons))
+    if (current.eligible !== true) throw new Error('a skill with fresh evidence was not publishable')
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 check('query output is split on the wrapper labels the platform prints', () => {

@@ -28,7 +28,7 @@ import path from 'node:path'
 
 import * as gbrain from './gbrain.mjs'
 import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
-import { layout, listProposals, readMemory } from './store.mjs'
+import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
 import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.mjs'
 import { findProjectRoot } from './scope.mjs'
@@ -269,12 +269,39 @@ export function renderBody({ proposal, item, policy, publishedAt }) {
  * The reasons are returned even when one is enough to refuse: a member reading
  * `publish plan` sees the whole list rather than fixing one and meeting the next.
  */
-export function eligibilityOf({ proposal, policy, project, storeScope = 'project', text = knowledgeText(proposal) }) {
+export function eligibilityOf({
+  proposal,
+  policy,
+  project,
+  storeScope = 'project',
+  text = knowledgeText(proposal),
+  replay = null,
+}) {
   const reasons = []
   if (!policy.enabled) reasons.push('publishing-disabled(PUBLISH_ENABLED=false)')
   if (proposal?.scope === 'skill') {
     if (!policy.allowSkills) reasons.push('skills-not-enabled(PUBLISH_ALLOW_SKILLS=false)')
     if (!proposal.replay || typeof proposal.replay !== 'object') reasons.push('skill-without-replay-gate')
+    // The gate was believed; this asks whether its evidence still exists and is
+    // still inside the window the store keeps runs for. A page presenting a skill
+    // as measured, backed by a run that retention has already removed, is a claim
+    // nobody can check any more. Only when skills are allowed at all: otherwise
+    // the member fixes a replay and is still stopped by the switch, and the extra
+    // reason sends them to the wrong place.
+    if (policy.allowSkills) {
+      if (replay === null || replay === undefined) {
+        // `planItem` always looks; a caller that does not would silently skip the
+        // check, and a policy that says "publishable" without looking is the answer
+        // this exists to prevent.
+        reasons.push('skill-replay-unchecked(no lookup was made)')
+      } else if (replay.found !== true) {
+        reasons.push('skill-replay-missing(the cited run is no longer stored)')
+      } else if (typeof replay.ageDays === 'number' && replay.ageDays > replay.retentionDays) {
+        reasons.push(
+          `skill-replay-expired(${Math.floor(replay.ageDays)}d > REPLAY_RETENTION_DAYS ${replay.retentionDays}d)`,
+        )
+      }
+    }
   } else if (proposal?.scope !== 'memory') {
     reasons.push(`unsupported-kind(${oneLine(proposal?.scope ?? '?')})`)
   }
@@ -314,7 +341,35 @@ function localPathIn(text) {
  * They are separate because "not approved" and "approved but not publishable"
  * send the member to different places.
  */
-export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.homedir() }) {
+/**
+ * What the store can still say about the run a skill proposal cites.
+ *
+ * `found`: the run file is in the store. `ageDays`: how long ago it finished,
+ * or null when it cannot say. `retentionDays`: the window `gc` prunes runs
+ * against, so "too old to check" and "gone" are the same answer the store gives.
+ */
+export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }) {
+  const retentionDays = Number(config.REPLAY_RETENTION_DAYS) > 0 ? Number(config.REPLAY_RETENTION_DAYS) : 90
+  const runId = proposal?.replay?.runId
+  let run = null
+  if (typeof runId === 'string' && runId !== '') {
+    try {
+      run = readReplayRun(storeScope, runId, { cwd })
+    } catch {
+      // An id the store refuses, or a run file that will not parse: either way the
+      // evidence cannot be read, which is what the caller is asking.
+      run = null
+    }
+  }
+  const when = run === null ? NaN : Date.parse(run.finished ?? run.started ?? '')
+  return {
+    found: run !== null,
+    ageDays: Number.isFinite(when) ? Math.max(0, (Date.now() - when) / 86400000) : null,
+    retentionDays,
+  }
+}
+
+export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.homedir(), config = {} }) {
   const remembered =
     typeof proposal.project === 'string' && looksLikeProject(proposal.project) ? proposal.project : null
   const userScope = storeScope === 'user'
@@ -329,7 +384,14 @@ export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.
   })
   const text = knowledgeText(proposal)
   const bodyHash = bodyHashOf({ kind: proposal.scope, text, projectId: project.id })
-  const reasons = eligibilityOf({ proposal, policy, project, storeScope, text })
+  const reasons = eligibilityOf({
+    proposal,
+    policy,
+    project,
+    storeScope,
+    text,
+    replay: proposal.scope === 'skill' ? replayEvidenceOf({ proposal, storeScope, cwd, config }) : null,
+  })
   const approved = bucket === 'merged'
   if (!approved) reasons.unshift(`not-approved(${bucket === 'pending' ? 'pending' : String(bucket)})`)
   return {
@@ -1134,10 +1196,10 @@ export function cmdPublish(flags, args, cwd) {
       ...brokenJobs.map((entry) => ({ kind: 'job', file: entry.file, message: entry.message })),
     ]
     const byId = new Map(jobs.map((job) => [job.proposalId, job]))
-    const items = sources.merged.map((proposal) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope }))
+    const items = sources.merged.map((proposal) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config }))
     const pending = sources.pending
       .filter((proposal) => !byId.has(proposal.id))
-      .map((proposal) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope }))
+      .map((proposal) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope, config }))
     const payload = {
       provider: DEFAULT_PROVIDER,
       storeScope: scope,
@@ -1186,7 +1248,7 @@ export function cmdPublish(flags, args, cwd) {
     const ready = []
     const skipped = []
     const planned = merged
-      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope }) }))
+      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config }) }))
       .sort((a, b) => a.item.proposalId.localeCompare(b.item.proposalId))
     for (const { proposal, item } of planned) {
       const id = item.proposalId
@@ -1370,7 +1432,7 @@ export function cmdPublish(flags, args, cwd) {
         skipped.push({ proposalId: job.proposalId, reason: 'proposal-is-no-longer-merged' })
         continue
       }
-      const item = planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope })
+      const item = planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config })
       if (item.reasons.length > 0) {
         skipped.push({ proposalId: job.proposalId, reason: item.reasons.join(' ') })
         continue
@@ -1457,7 +1519,7 @@ export function cmdPublish(flags, args, cwd) {
     .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ proposal, bucket })))
     .find((entry) => entry.proposal.id === id)
   if (!found) die(`no proposal ${id} in ${scope} scope; run \`nebis proposal list\``, 2)
-  const item = planItem({ proposal: found.proposal, bucket: found.bucket, policy, cwd, storeScope: scope })
+  const item = planItem({ proposal: found.proposal, bucket: found.bucket, policy, cwd, storeScope: scope, config })
   const job = readJob(scope, id, { cwd })
 
   if (!flags.write) {
