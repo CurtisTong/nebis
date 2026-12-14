@@ -138,6 +138,8 @@ in a long window means "not retained", never "nothing happened".
 
 ## What it does not carry
 
+`tasks`、`cost`、`roi`、`daily`、`weekly` 及 `insights` 的离线任务表是本地报告。它们的 JSON、价目表和配对附件不属于 `nebis.analytics` v1，不能作为该格式交给 ledger 合并。`insights --projects` 只选择任务表的项目来源，不改变 `analytics --projects` 的跨项目统计。
+
 - No claims, no skill bodies, no transcripts. Those live in the store and in the
   team directory; this document is about behaviour, not knowledge.
 - No file paths except `promotion.roots[]`, which is marked `not-aggregated`

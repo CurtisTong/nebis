@@ -30,6 +30,13 @@ npm i -D @nebis/dsh
 绝对路径——见 `cordis.patch.yml` 里的注释。纯总结器由
 `packages/cli/test/plugins.mjs` 按实测的事件形态覆盖。
 
+可选测量值只从 `turn/end` 的 `data` 读取。宿主可在 `billing` 或 `usage` 中提供
+`provider`、`model`、`input`（非缓存输入）、`cacheRead`、`cacheWrite` 和 `output`。
+四项计数都要明确提供，包括零。混用模型时请省略明细。还可独立提供 `requestId`、
+布尔值 `accepted` 和实测 `humanMinutes`。有计费、验收或人工时间时，干净轮次也会记录。
+这些扩展字段不保证由 DSH 提供。轮次结束不能推断验收或人工耗时。请求 ID 和用户纠正
+仅以摘要传给内核。
+
 **它从不阻塞轮次。** 适配器坏掉时只会退化为“没有记录”，绝不会变成“用户的轮次卡住”：
 30 秒超时，然后 SIGKILL。这种沉默有代价：装错的安装（`nebis` 不在 PATH、存储库只读、`command` 写错）什么也不记录、什么也不说。设置 `NEBIS_DEBUG=1` 可以让每次失败在 stderr 上输出一行，带上子进程的退出状态与最后一行 stderr。
 

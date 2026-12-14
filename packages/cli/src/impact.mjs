@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { die, out } from './cli-core.mjs'
+import { chineseText } from './locale.mjs'
 import { SKILL_NAME, VERSION_HASH } from './validate.mjs'
 
 const example = {
@@ -50,15 +51,37 @@ function fields(value, label, keys, optional = []) {
   }
 }
 
+const tokenParts = ['input', 'cacheRead', 'cacheWrite', 'output']
+
+function checkBilling({ billing, model, tokens }, label) {
+  fields(billing, label, ['provider', 'model', 'ts'], [...tokenParts, 'requestId'])
+  for (const key of ['provider', 'model', 'requestId']) {
+    if (key === 'requestId' && billing[key] === undefined) continue
+    if (typeof billing[key] !== 'string' || !billing[key].trim()) invalid(`${label}.${key} must be a non-empty string`)
+  }
+  if (model !== undefined && billing.model !== model) invalid(`${label}.model must match the run model`)
+  const { ts } = billing
+  if (typeof ts !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(ts) ||
+      !Number.isFinite(Date.parse(ts)) || new Date(ts.slice(0, 10)).toISOString().slice(0, 10) !== ts.slice(0, 10)) {
+    invalid(`${label}.ts must be an ISO date or timestamp with a time zone`)
+  }
+  if (!tokenParts.some((key) => Object.hasOwn(billing, key))) return
+  if (tokenParts.some((key) => !Number.isSafeInteger(billing[key]) || billing[key] < 0) ||
+      tokenParts.reduce((sum, key) => sum + billing[key], 0) !== tokens) {
+    invalid(`${label} requires four non-negative integer token counts summing to tokens`)
+  }
+}
+
 function checkCosts(value, label) {
   if (!Number.isFinite(value.humanMinutes) || value.humanMinutes < 0 || value.humanMinutes > Number.MAX_SAFE_INTEGER) {
     invalid(`${label}.humanMinutes must be a finite non-negative number in range`)
   }
   if (!Number.isSafeInteger(value.tokens) || value.tokens < 0) invalid(`${label}.tokens must be a non-negative integer`)
+  if (value.billing !== undefined) checkBilling(value, `${label}.billing`)
 }
 
 function checkRun(run, label) {
-  fields(run, label, ['model', 'acceptance', 'passed', 'corrections', 'humanMinutes', 'tokens'])
+  fields(run, label, ['model', 'acceptance', 'passed', 'corrections', 'humanMinutes', 'tokens'], ['billing'])
   for (const key of ['model', 'acceptance']) {
     if (typeof run[key] !== 'string' || !run[key].trim()) invalid(`${label}.${key} must be a non-empty string`)
   }
@@ -89,9 +112,17 @@ function validKnowledgeId(id) {
 function validate(data) {
   fields(data, 'input', ['source', 'overhead', 'pairs'])
   if (!['example', 'real'].includes(data.source)) invalid('source must be example or real')
-  fields(data.overhead, 'overhead', ['humanMinutes', 'tokens'])
+  fields(data.overhead, 'overhead', ['humanMinutes', 'tokens'], ['billing'])
   checkCosts(data.overhead, 'overhead')
   if (!Array.isArray(data.pairs) || !data.pairs.length) invalid('pairs must be a non-empty array')
+  const requests = new Set()
+  function uniqueRequest({ billing }) {
+    if (!billing?.requestId) return
+    const key = JSON.stringify([billing.provider, billing.requestId.trim()])
+    if (requests.has(key)) invalid('duplicate billing requestId')
+    requests.add(key)
+  }
+  uniqueRequest(data.overhead)
   const tasks = new Map()
   for (const [index, pair] of data.pairs.entries()) {
     const label = `pairs[${index}]`
@@ -106,6 +137,8 @@ function validate(data) {
     }
     checkRun(baseline, `${label}.baseline`)
     checkRun(candidate, `${label}.candidate`)
+    uniqueRequest(baseline)
+    uniqueRequest(candidate)
     const { model, acceptance } = baseline
     if (model !== candidate.model || acceptance !== candidate.acceptance) {
       invalid(`${label} requires identical model and acceptance for both runs`)
@@ -127,13 +160,22 @@ function validate(data) {
     task.rounds.add(round)
     tasks.set(id, task)
   }
+  // 读取原数据的调用方也需要相同的总额校验，包含失败轮与整批维护费。
+  for (const key of ['tokens', 'humanMinutes', 'corrections']) {
+    const baseline = data.pairs.reduce((sum, pair) => sum + pair.baseline[key], 0)
+    const candidate = data.pairs.reduce((sum, pair) => sum + pair.candidate[key], 0)
+    if (baseline > Number.MAX_SAFE_INTEGER || candidate + (data.overhead[key] ?? 0) > Number.MAX_SAFE_INTEGER) {
+      invalid(`${key} total exceeds the safe numeric range`)
+    }
+  }
 }
 
-function median(values) {
-  if (!values.length) return null
-  values.sort((a, b) => a - b)
-  const mid = Math.floor(values.length / 2)
-  return values.length % 2 ? values[mid] : values[mid - 1] / 2 + values[mid] / 2
+export function quantile(sorted, p) {
+  if (!sorted.length) return null
+  const index = (sorted.length - 1) * p
+  const left = Math.floor(index)
+  const weight = index - left
+  return sorted[left] * (1 - weight) + sorted[Math.ceil(index)] * weight
 }
 
 function groupBy(pairs, key) {
@@ -150,6 +192,25 @@ const bothPass = ({ baseline, candidate }) => baseline.passed && candidate.passe
 const regresses = ({ baseline, candidate }) => baseline.passed && !candidate.passed
 // 抵消浮点尾差，避免极小差额在函数结果中显示为负零。
 const minutes = (value) => Number(value.toFixed(9)) || 0
+
+// 每项任务只贡献一个双通过轮次的中位数，分位数在相邻样本间线性插值。
+export function stability(values, round) {
+  const tasks = values.length
+  values.sort((a, b) => a - b)
+  const percentile = (p) => tasks ? round(quantile(values, p)) : null
+  const sum = (items) => round(items.reduce((total, item) => total + item, 0))
+  const taskWeightedSaved = tasks ? sum(values) : null
+  const best = values.at(-1)
+  const canDrop = tasks > 1 && best > 0
+  const remaining = values.slice(0, -1)
+  const withoutBestTask = canDrop ? sum(remaining) : null
+  return {
+    tasks, p25: percentile(0.25), p50: percentile(0.5), p75: percentile(0.75),
+    taskWeightedSaved, withoutBestTask,
+    dominated: canDrop ? round(best) > sum(remaining.filter((value) => value > 0)) : null,
+    signFlip: canDrop ? taskWeightedSaved > 0 && withoutBestTask < 0 : null,
+  }
+}
 
 function summarize(pairs) {
   const accepted = pairs.filter(bothPass)
@@ -186,11 +247,12 @@ function summarize(pairs) {
       invalid(`${key} total exceeds the safe numeric range`)
     }
     const saved = (pair) => round(pair.baseline[key] - pair.candidate[key])
-    const medians = comparable.map((rounds) => median(rounds.map(saved)))
+    const medians = comparable.map((rounds) => quantile(rounds.map(saved).sort((a, b) => a - b), 0.5))
+    const distribution = stability(medians, round)
     return {
       baseline, candidate,
       grossSaved: bothPassed ? round(baseline - candidate) : null,
-      medianSaved: bothPassed ? round(median(medians)) : null,
+      medianSaved: distribution.p50, stability: distribution,
       consistentSavingsTasks: alwaysPassed.filter((rounds) => rounds.every((pair) => saved(pair) > 0)).length,
     }
   }
@@ -267,7 +329,7 @@ function breakdown(pairs, overall) {
   }
 }
 
-function compare({ source, pairs, overhead }) {
+export function compareImpact({ source, pairs, overhead }) {
   const annotated = pairs.some((pair) => annotations.some((key) => Object.hasOwn(pair, key)))
   const overall = summarize(pairs)
   const { status, quality, bothPassedTasks } = overall
@@ -289,7 +351,14 @@ function compare({ source, pairs, overhead }) {
     ? 'Insufficient sample for a trend. Fewer than 3 distinct tasks passed both runs.'
     : 'Insufficient sample for a trend. Fewer than 3 pairs passed both runs.')
   let note = 'Caller declares the same task, starting conditions, model and acceptance checks per pair. Only double passes count toward reductions. Net savings subtract all review and maintenance overhead. These observations do not establish causality.'
-  if (annotated) note += ' Group savings exclude overhead. Medians use one median per task. Consistent savings require double passes and positive savings in every repeated round. Joint exposure is indivisible. Missing knowledgeIds mean unknown exposure.'
+  if (annotated) {
+    for (const key of ['tokens', 'humanMinutes', 'corrections']) {
+      const { dominated, signFlip } = overall[key].stability
+      if (dominated) warnings.push(`${key} savings are dominated by a single task.`)
+      if (signFlip) warnings.push(`${key} shows a sign flip after removing the largest saving task.`)
+    }
+    note += ' Group savings exclude overhead. Medians and percentiles use one median per double-pass task. Stability sums those medians and removes the largest positive one when another task remains. Dominance means over half of positive savings. A sign flip requires a change from positive to negative. Consistent savings require double passes and positive savings in every repeated round. Joint exposure is indivisible. Missing knowledgeIds mean unknown exposure.'
+  }
   if (pairs.some((pair) => pair.sourceProject !== undefined)) {
     note += ' Project groups count all pairs by declared scope. Only cross-project pairs with one versioned knowledge ID count toward portability. Each target counts once per version across sources. Regressions take priority. Quality gains require 3 distinct tasks and cost trends require 3 distinct double-pass tasks.'
   }
@@ -303,6 +372,12 @@ function compare({ source, pairs, overhead }) {
 function formatBreakdown({ overall, byDifficulty, byKnowledge, transfer }) {
   const saved = (m) => `${m.grossSaved ?? 'n/a'} / ${m.medianSaved ?? 'n/a'} / ${m.consistentSavingsTasks}`
   const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`
+  function distribution(label, { stability: s }) {
+    if (!s.tasks) return `  ${label} stability n/a`
+    const flags = [s.dominated && 'dominated', s.signFlip && 'sign flip'].filter(Boolean)
+    return `  ${label} p25/p50/p75 ${s.p25}/${s.p50}/${s.p75}, task-weighted ${s.taskWeightedSaved}, without best ${s.withoutBestTask ?? 'n/a'}` +
+      (flags.length ? ` (${flags.join(', ')})` : '')
+  }
   function row(label, group) {
     const { tasks, pairs, quality, repeatedTasks, alwaysBothPassedRepeatedTasks } = group
     if (!pairs) return `${label}  no pairs`
@@ -312,6 +387,7 @@ function formatBreakdown({ overall, byDifficulty, byKnowledge, transfer }) {
       `  All attempts before maintenance: tokens ${group.allRuns.tokens.baseline} → ${group.allRuns.tokens.candidate}, minutes ${group.allRuns.humanMinutes.baseline} → ${group.allRuns.humanMinutes.candidate}`,
       ...(repeatedTasks ? [`  ${alwaysBothPassedRepeatedTasks}/${repeatedTasks} repeated tasks passed both runs every round`] : []),
       `  Corrections ${saved(group.corrections)}, minutes ${saved(group.humanMinutes)}, tokens ${saved(group.tokens)}`,
+      distribution('Corrections', group.corrections), distribution('Minutes', group.humanMinutes), distribution('Tokens', group.tokens),
     ].join('\n')
   }
   return [
@@ -330,6 +406,27 @@ function formatBreakdown({ overall, byDifficulty, byKnowledge, transfer }) {
   ]
 }
 
+function formatZh({ source, status, quality: q, pairs, corrections, humanMinutes, tokens, breakdown }) {
+  const states = { insufficient: '独立样本不足', observed: '已有观测', quality_regression: '质量退化，请优先复查未通过的交付' }
+  const metric = (label, m) => `${label} ${m.baseline} → ${m.candidate}，维护 ${m.overhead}，净节省 ${m.netSaved ?? '未知'}`
+  const lines = [
+    `${source === 'example' ? '示例数据' : '实测配对'} · ${states[status]}`,
+    `验收通过 ${q.baselinePassed}/${pairs} → ${q.candidatePassed}/${pairs}，改善 ${q.improved}，退化 ${q.regressed}，双失败 ${q.bothFailed}`,
+    `双通过 ${q.bothPassed} 对，减少纠正 ${corrections.reduction ?? '未知'}`,
+    metric('人工分钟', humanMinutes), metric('Token', tokens),
+  ]
+  if (breakdown) {
+    const { overall, byKnowledge } = breakdown
+    lines.push(`全部尝试 Token ${overall.allRuns.tokens.baseline} → ${overall.allRuns.tokens.candidate}，双通过独立任务 ${overall.bothPassedTasks}/${overall.tasks}`)
+    for (const row of [overall, ...byKnowledge.single]) {
+      const s = row.tokens.stability
+      lines.push(`${row.knowledgeId ?? '整体'} · 任务毛节省中位数 ${s.p50 ?? '未知'} · 去掉最大正收益任务后毛节省 ${s.withoutBestTask ?? '未知'} Token`)
+    }
+  }
+  lines.push('净节省只比较双通过轮，整批维护开销扣一次。用 nebis roi --file 查看分项费用和净收益稳定性。')
+  return lines.join('\n')
+}
+
 function format({ source, status, pairs, quality: q, corrections, humanMinutes, tokens, warnings, note, breakdown }) {
   const cost = (name, m) => `${name} ${m.baseline} → ${m.candidate}, overhead ${m.overhead}, net saved ${m.netSaved ?? 'n/a'}`
   return [
@@ -344,15 +441,19 @@ function format({ source, status, pairs, quality: q, corrections, humanMinutes, 
 }
 
 // 只读调用方指定的文件。错误留给调用方处理，不打印报告或退出进程。
-export function analyzeImpact(cwd, file) {
+export function loadImpactInput(cwd, file) {
   const data = readInput(cwd, file)
   validate(data)
-  return compare(data)
+  return data
+}
+
+export function analyzeImpact(cwd, file) {
+  return compareImpact(loadImpactInput(cwd, file))
 }
 
 export function cmdImpact(flags, args, cwd) {
   if (args.length || Object.entries(flags).some(([key, value]) =>
-    !['file', 'examples', 'json'].includes(key) && value !== false && value !== undefined)) {
+    !['file', 'examples', 'json', 'locale'].includes(key) && value !== false && value !== undefined)) {
     die('impact is read-only and accepts only --file or --examples with optional --json', 2)
   }
   if (flags.examples) {
@@ -361,7 +462,7 @@ export function cmdImpact(flags, args, cwd) {
   }
   try {
     const report = analyzeImpact(cwd, flags.file)
-    out(report, flags.json, flags.json ? undefined : format(report))
+    out(report, flags.json, flags.json ? undefined : chineseText(flags) ? formatZh(report) : format(report))
   } catch (error) {
     if (error instanceof ImpactInputError) die(error.message, error.code)
     throw error

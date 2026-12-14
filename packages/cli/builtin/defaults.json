@@ -12,6 +12,13 @@
   "RECALL_MAX_TOKENS": 320,
   "RECALL_SESSION_BYTES": 2048,
   "RECALL_MIN_SCORE": 2,
+  "RECALL_TASK_TYPE": "auto",
+  "RECALL_TASK_BUDGETS": {
+    "simple-qa": { "limit": 1, "maxBytes": 384, "maxTokens": 96 },
+    "bugfix": { "limit": 3, "maxBytes": 768, "maxTokens": 192 },
+    "complex-dev": {},
+    "default": {}
+  },
   "CONTEXT_TOKENS": 200000,
   "SKILL_DESC_BUDGET_PCT": 1,
   "BUDGET_RATIO": 0.05,

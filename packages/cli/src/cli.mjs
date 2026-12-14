@@ -28,6 +28,13 @@ import { cmdHealth } from './health.mjs'
 import { cmdInsights } from './insights.mjs'
 import { cmdImprove } from './improve.mjs'
 import { cmdLessons } from './lessons.mjs'
+import { cmdCompare } from './compare.mjs'
+import { cmdDemo } from './demo.mjs'
+import { cmdPatterns } from './patterns.mjs'
+import { cmdStale } from './stale.mjs'
+import { cmdReview } from './roi.mjs'
+import { cmdCost } from './cost.mjs'
+import { cmdTasks } from './tasks.mjs'
 import { cmdImpact } from './impact.mjs'
 import { cmdOutcomes } from './outcomes.mjs'
 import { cmdSetup } from './setup.mjs'
@@ -50,7 +57,7 @@ Usage: nebis <command> [options]
   init                    create the store for a scope (default: project)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
-  setup --tool <id>       preview install or upgrade for zcode or claude-code (project by default)
+  setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode or claude-code (project by default)
   setup --tool <id> --write  initialize storage and apply the reviewed hooks
   preflight --file <path> verify paired directories and acceptance hashes before dispatch
   preflight --examples    print an editable evaluation manifest
@@ -86,6 +93,16 @@ Usage: nebis <command> [options]
   health                  prioritize skills for review using session evidence (default 30 days)
   improve [skill]         suggest edits and checks for repeated post-read failures
   lessons --file <path>   distill review drafts from paired acceptance checks
+  cost [--days <n>]       estimate retained usage by model, price version and currency
+  cost --examples         print editable offline prices per million tokens
+  tasks [--days <n>]      inspect session outcomes, recall and explicit acceptance
+  roi [--file <path>]     check net savings and sensitivity, or review coverage without pairs
+  daily                   report usage, costs and issues over the last 24 hours
+  weekly                  review seven days of outcomes and knowledge evidence
+  stale                   review possibly outdated guidance without changing it
+  patterns                review likely common causes across sessions
+  compare --file <path>   prepare a skill comparison without executing the checker
+  demo                    try a complete example in a temporary store
   impact --file <path>    compare paired task quality, human minutes and tokens offline
   impact --examples       print an editable example for paired tasks
   effects                 observational exposure, reads and later signals per knowledge version
@@ -130,24 +147,27 @@ Options:
   --source <id>           with record: native-hook, plugin or agent (default: agent)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
-  --examples              with preflight, replay or impact: print examples without writing files
+  --examples              with preflight, cost, replay or impact: print examples without writing files
   --restore <hash>        with versions: restore a 12-char version hash
   --no-probe              with provider doctor: read local files, skip the team query
   --verify                with publish status: ask the team brain whether each page is still there
   --show <hash>           with gaps: show up to 3 local session references
                           with versions: print a stored version's body without applying it
-  --projects <a,b>        with promote: comma-separated project roots
+  --projects <a,b>        with promote or insights: comma-separated project roots
   --session <id>          with usage: session id to attach
   --any-scope             with usage skill: record each read in whichever store holds the skill
   --list                  with pull: the team's most recently updated pages instead of a search
+  --prices <path>         local prices for cost, roi, daily, weekly and ranking
+  --model <id>            exact billing model for cost or tasks
+  --task-type <type>      with recall --preview: auto, simple-qa, bugfix, complex-dev or default
   --preview               with recall: render the automatic context without writing exposure
   --html                  with insights: render offline HTML (add --write to save a copy)
-  --impact <path>         with insights: attach one local paired-task file (read-only)
+  --impact <path>         with insights, daily or weekly: attach one local paired-task file (read-only)
   --limit <n>             with recall or gaps: top matches (1..50, defaults 3 and 10)
                           with pull: how many hits or pages to ask for (1..50, default 10)
   --days <n>              with analytics, report, outcomes, recurrence, health, gaps or effects: window
   --write                 with report: write a self-contained HTML copy into reports/ and print its path
-  --locale <en|zh>        with insights, report, trace or explain: the language the sentences are
+  --locale <en|zh>        with setup, status, doctor, insights and reports: the language the sentences are
                           written in (default: the environment, then English)
   --kind <proposal|skill|session>  with trace: what the ref is, when it is not obvious
   --schema                with analytics: print the report's JSON Schema and exit
@@ -158,7 +178,7 @@ Options:
   --compact               with reflect: return only S1/S2 rows and a batch summary
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
-  --file <path>           read local input for propose, preflight, ranking, lessons or impact
+  --file <path>           read local input for propose, preflight, ranking, lessons, stale, compare, roi or impact
   --force                 override risk and the replay gate (never a hash fence or rule-tampering)
   --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
   --rollback              with audit: roll back the items it reports stale
@@ -2385,6 +2405,9 @@ export async function main(argv = process.argv.slice(2)) {
         preview: { type: 'boolean', default: false },
         html: { type: 'boolean', default: false },
         impact: { type: 'string' },
+        prices: { type: 'string' },
+        model: { type: 'string' },
+        'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
         done: { type: 'boolean', default: false },
         cancel: { type: 'boolean', default: false },
@@ -2412,7 +2435,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const flags = parsed.values
-  setJsonRequested(flags.json)
+  setJsonRequested(flags.json, flags.locale)
   const [command, ...args] = parsed.positionals
 
   // `--scope nope` is a bad invocation whatever the command is — and four of them
@@ -2450,13 +2473,32 @@ export async function main(argv = process.argv.slice(2)) {
 
 async function dispatch(command, flags, args, cwd) {
   if (flags.html && command !== 'insights') die('--html is only for insights', 2)
-  if (flags.impact !== undefined && command !== 'insights') die('--impact is only for insights', 2)
+  if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) die('--impact is only for insights, daily or weekly', 2)
+  if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking'].includes(command)) die('unsupported --prices', 2)
+  if (flags.model !== undefined && !['cost', 'tasks'].includes(command)) die('--model is only for cost or tasks', 2)
+  if (flags['task-type'] !== undefined && (command !== 'recall' || !flags.preview)) die('--task-type requires recall --preview', 2)
   if (flags.preview && command !== 'recall') die('--preview is only for recall', 2)
   if (flags['auto-recall'] && command !== 'adapters') die('--auto-recall is for adapters --apply', 2)
   if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
     die('--compact is only for opening or reading a reflection batch', 2)
   }
   switch (command) {
+    case 'compare':
+      return cmdCompare(flags, args, cwd)
+    case 'demo':
+      return cmdDemo(flags, args, cwd)
+    case 'patterns':
+      return cmdPatterns(flags, args, cwd)
+    case 'stale':
+      return cmdStale(flags, args, cwd)
+    case 'roi':
+    case 'daily':
+    case 'weekly':
+      return cmdReview(command, flags, args, cwd)
+    case 'cost':
+      return cmdCost(flags, args, cwd)
+    case 'tasks':
+      return cmdTasks(flags, args, cwd)
     case 'setup':
       return cmdSetup(flags, args, cwd)
     case 'preflight':

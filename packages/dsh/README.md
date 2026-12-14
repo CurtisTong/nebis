@@ -32,6 +32,15 @@ shell is a clean one), set an absolute `command` and `commandArgs` — see the
 comments in `cordis.patch.yml`. The pure summariser is covered by
 `packages/cli/test/plugins.mjs` with the measured event shapes.
 
+Optional measurements come only from `turn/end` event data. A host can supply
+`billing` or `usage` with `provider`, `model`, `input` (uncached), `cacheRead`,
+`cacheWrite` and `output`. All four counts must be explicit, including zeros.
+For mixed models omit the breakdown. The host can also send `requestId`,
+boolean `accepted` and measured `humanMinutes` independently. A measured turn
+is recorded even when clean. These fields are optional extensions and may be
+absent on DSH. Turn completion never implies acceptance or human time. Request
+IDs and user corrections are sent to the kernel as digests.
+
 **It never blocks a turn.** A broken adapter degrades to "no record", never to
 "the user's turn hangs": 30 second timeout, then SIGKILL. That silence has a
 cost: a misconfigured install (`nebis` off PATH, a read-only store, a wrong

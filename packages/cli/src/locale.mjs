@@ -1,11 +1,7 @@
 /**
  * The kernel's language layer.
  *
- * One kind of string is localized: the sentence that says what to do about a
- * refusal code (`REFUSAL_ADVICE`) and the label that names a kind of refusal
- * (`REFUSAL_CATEGORIES`). Everything else the kernel prints — command names,
- * field names, the report's own vocabulary — is canonical English, because
- * scripts and terminals read those.
+ * 本地化面向人的命令输出和拒绝建议。命令名、JSON 字段、状态码和拒绝码保持原样。
  *
  * That split is deliberate. A refusal code like `evidence-not-observed` is an
  * identifier and must never change; the sentence beside it is for a person,
@@ -67,4 +63,31 @@ export function pick(entry, locale = DEFAULT_LOCALE) {
   if (entry === null || entry === undefined) return null
   if (typeof entry === 'string') return entry
   return entry[locale] ?? entry[DEFAULT_LOCALE] ?? null
+}
+
+export function chineseText(flags) {
+  return !flags.json && resolveLocale(flags.locale) === 'zh'
+}
+
+const fsAdvice = {
+  EACCES: '无法访问存储或工具目录，请检查读写权限',
+  EPERM: '操作被拒绝，请检查目录权限',
+  EROFS: '文件系统只读，请改用可写目录',
+  ENOSPC: '磁盘空间不足，请清理后重试',
+  EISDIR: '目标是目录，请检查文件路径',
+  ENOTDIR: '路径中存在非目录项，请检查父目录',
+  ENAMETOOLONG: '路径过长，请缩短后重试',
+}
+
+export function chineseError(line, err) {
+  if (Object.hasOwn(fsAdvice, err?.code)) return fsAdvice[err.code] + (err.path ? ` (${err.path})` : '')
+  if (line.startsWith('invalid --scope:')) return `作用域无效，请使用 --scope project 或 --scope user（${line.slice(16).trim()}）`
+  if (line.startsWith('invalid --locale:')) return '语言无效，请使用 --locale en 或 --locale zh'
+  if (line.startsWith('refusing project scope')) return '主目录仅支持用户作用域，请进入项目目录或指定 --scope user'
+  if (line.startsWith('the team source is read-only')) return '团队知识源只读，请使用项目或用户作用域'
+  if (line.startsWith('unknown command:')) return `未知命令 ${line.slice(16).trim()}，请运行 nebis --help 查看可用命令`
+  if (line.startsWith('usage: ')) return `请按以下用法重试  ${line.slice(7)}`
+  if (line.startsWith('Cannot determine a unique host')) return '无法确定唯一宿主，请指定 --tool zcode 或 --tool claude-code'
+  if (line.startsWith('Unknown option')) return `未知选项，请运行 nebis --help 检查参数（${line}）`
+  return `操作失败，请检查参数或运行 nebis doctor 排查（${line}）`
 }

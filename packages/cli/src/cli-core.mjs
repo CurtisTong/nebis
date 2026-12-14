@@ -13,6 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { oneLine, readJson } from './util.mjs'
+import { chineseError, chineseText } from './locale.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig } from './scope.mjs'
 
 export const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,8 +50,15 @@ export const FS_ADVICE = {
  */
 let jsonRequested = false
 
-export function setJsonRequested(value) {
+let chinese = chineseText({})
+
+export function setJsonRequested(value, locale) {
   jsonRequested = Boolean(value)
+  chinese = chineseText({ json: jsonRequested, locale })
+}
+
+function writeErrorLine(line, err) {
+  process.stderr.write(`nebis: ${oneLine(chinese ? chineseError(line, err) : line)}\n`)
 }
 
 export function jsonWasRequested() {
@@ -86,14 +94,14 @@ export function die(message, code = 1) {
   // unknown-command help dump, and it passes its own text through `die` with a
   // marker below.
   const line = oneLine(String(message))
-  process.stderr.write(`nebis: ${line}\n`)
+  writeErrorLine(line)
   writeJsonError(line, code)
   process.exit(code)
 }
 
 /** A refusal whose text is meant to span lines (the help dump). */
 export function dieBlock(message, code = 2) {
-  process.stderr.write(`nebis: ${oneLine(String(message).split('\n')[0])}\n`)
+  writeErrorLine(oneLine(String(message).split('\n')[0]))
   process.stderr.write(String(message).split('\n').slice(1).join('\n') + '\n')
   writeJsonError(String(message).split('\n')[0], code)
   process.exit(code)
@@ -109,7 +117,7 @@ export function dieBlock(message, code = 2) {
  * nobody can tell from the first.
  */
 export function warn(message) {
-  const line = oneLine(String(message))
+  const line = oneLine(`${chinese ? '警告  ' : ''}${String(message)}`)
   process.stderr.write(`nebis: ${line}\n`)
 }
 
@@ -137,15 +145,15 @@ export function reportCrash(err) {
   if (advice) {
     const target = err.path ? ` (${err.path})` : ''
     const explained = oneLine(`${advice}${target}`)
-    process.stderr.write(`nebis: ${explained}\n`)
+    writeErrorLine(explained, err)
     writeJsonError(explained, 1)
     process.exit(1)
   }
   // Node already prefixes the code ("EACCES: permission denied ..."), so only
   // add it when the message does not carry it.
   const code = err?.code && !message.startsWith(`${err.code}:`) ? `${err.code}: ` : ''
-  process.stderr.write(`nebis: ${code}${message}\n`)
-  process.stderr.write('nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
+  writeErrorLine(`${code}${message}`)
+  process.stderr.write(chinese ? 'nebis: 设置 NEBIS_DEBUG=1 查看调用栈\n' : 'nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
   writeJsonError(`${code}${message}`, 1)
   process.exit(1)
 }

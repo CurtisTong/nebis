@@ -4,6 +4,8 @@
  * pure logic is covered first, then a fake kernel command captures the record
  * that the DSH/opencode event handlers actually spawn.
  */
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -350,11 +352,7 @@ check('the DSH adapter knows which skill a turn read', () => {
   if (odd.drain().length !== 0) throw new Error('something that is not a skill read was counted')
 })
 
-check('a DSH correction says what the user objected to', () => {
-  // A count with no reference is not learnable: "user_correction×2" leaves the
-  // reflection agent to invent what was corrected. `hook.mjs` has always filled
-  // `correctionRefs`; the two plugin adapters did not, which is why every S2 in a
-  // plugin-fed store arrived as `refs: []` and no proposal could be built on one.
+check('DSH 纠正引用仅保留分类和摘要', () => {
   const record = summarizeTurn({
     sessionId: 'dsh-refs',
     events: [
@@ -368,9 +366,8 @@ check('a DSH correction says what the user objected to', () => {
   if (!s2) throw new Error(`signals=${JSON.stringify(record.signals)}`)
   if (s2.count !== 2) throw new Error(`count=${s2.count}`)
   if (!Array.isArray(s2.refs) || s2.refs.length !== 2) throw new Error(`refs=${JSON.stringify(s2.refs)}`)
-  if (s2.refs[0] !== '不对，这个字段应该用 string') throw new Error(`first ref=${JSON.stringify(s2.refs[0])}`)
-  // Collapsed to one line: a newline in a ref would break the listing it feeds.
-  if (s2.refs[1] !== 'No, use the other file') throw new Error(`second ref=${JSON.stringify(s2.refs[1])}`)
+  assert.match(s2.refs[0], /^explicit#[a-f0-9]{16}$/)
+  assert.match(s2.refs[1], /^negation#[a-f0-9]{16}$/)
 })
 
 check('a long correction is bounded before it reaches the record', () => {
@@ -639,7 +636,7 @@ check('a clean opencode session produces no signals', () => {
   if (record.signals.length !== 0) throw new Error(`signals=${record.signals.length}`)
 })
 
-check('an opencode correction says what the user objected to', () => {
+check('OpenCode 纠正引用仅保留分类和摘要', () => {
   const record = summarize(
     [
       { role: 'assistant', parts: [{ type: 'text', text: 'done' }] },
@@ -649,7 +646,7 @@ check('an opencode correction says what the user objected to', () => {
   )
   const s2 = record.signals.find((signal) => signal.type === 'S2')
   if (!s2) throw new Error(`signals=${JSON.stringify(record.signals)}`)
-  if (!Array.isArray(s2.refs) || s2.refs[0] !== '改成用 pnpm 装') throw new Error(`refs=${JSON.stringify(s2.refs)}`)
+  assert.match(s2.refs[0], /^instruction#[a-f0-9]{16}$/)
 })
 
 check('an opencode tool error and correction produce S1/S2', () => {
@@ -663,6 +660,37 @@ check('an opencode tool error and correction produce S1/S2', () => {
   const types = record.signals.map((signal) => signal.type).sort()
   if (types.join(',') !== 'S1,S2') throw new Error(`signals=${types.join(',')}`)
   if (record.outcome !== 'partial') throw new Error(`outcome=${record.outcome}`)
+})
+
+check('OpenCode 两种消息结构只累计同一模型的完整助手用量，缺项不补零', () => {
+  const tokens = { input: 7, output: 3, cache: { read: 12, write: 0 } }
+  const info = { role: 'assistant', modelID: 'm', providerID: 'p', tokens, requestId: 'private-request' }
+  const next = { type: 'assistant', modelID: 'm', providerID: 'p', tokens, requestId: 'r2' }
+  const row = summarize([{ info }, { info }, next], 's')
+  assert.deepEqual(row.billing, { provider: 'p', model: 'm', input: 14, output: 6, cacheRead: 24, cacheWrite: 0 })
+  assert.equal(row.accepted, undefined)
+  assert.equal(row.requestId, undefined)
+  assert.doesNotMatch(JSON.stringify(row), /private-/)
+  for (const patch of [{ modelID: 'b' }, { providerID: 'q' }, { tokens: { input: 7, output: 3 } }, { tokens: null }]) {
+    assert.equal(summarize([{ info }, { ...next, ...patch }], 's').billing, undefined)
+  }
+  const single = summarize([{ info }], 's')
+  assert.equal(single.requestHash, createHash('sha256').update(info.requestId).digest('hex'))
+  assert.doesNotMatch(JSON.stringify(single), /private-/)
+})
+
+check('DSH 仅取 turn/end 的实际字段，不信任工具返回值', () => {
+  const billing = { provider: 'p', model: 'm', input: 7, output: 3, cacheRead: 12, cacheWrite: 0 }
+  const data = { billing: { ...billing, key: 'private-key' }, accepted: false, humanMinutes: 0.5, requestId: 'private-request' }
+  const row = summarizeTurn([{ type: 'turn/end', data }])
+  assert.deepEqual(row.billing, billing)
+  assert.equal(row.accepted, false)
+  assert.equal(row.humanMinutes, 0.5)
+  assert.equal(row.requestHash, createHash('sha256').update(data.requestId).digest('hex'))
+  assert.doesNotMatch(JSON.stringify(row), /private-/)
+  const empty = summarizeTurn([{ type: 'tool/result', data: { ...data, error: 'private-output' } }, { type: 'turn/end', data: { duration: 5 } }])
+  assert.doesNotMatch(JSON.stringify(empty), /private-/)
+  for (const key of ['billing', 'accepted', 'humanMinutes', 'requestHash']) assert(!Object.hasOwn(empty, key))
 })
 
 check('opencode sums the token usage it can actually see', () => {
@@ -1272,6 +1300,27 @@ await checkAsync('opencode 1.x server() still records on session.idle', async ()
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('OpenCode 1.x 重复空闲事件不重复计费，旧 tokens 仍统计全会话', async () => {
+  const { dir, script, capture } = captureCommand()
+  try {
+    const info = { role: 'assistant', providerID: 'p', modelID: 'm', tokens: { input: 3, output: 1, cache: { read: 2, write: 0 } } }
+    const messages = [{ info: { ...info, id: 'first' } }]
+    const hooks = await nebisPlugin.server({ client: { session: { messages: async () => ({ data: messages }) } } }, { command: script })
+    const idle = async () => {
+      await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'billing' } } })
+      return JSON.parse(fs.readFileSync(capture, 'utf8'))
+    }
+    assert.equal((await idle()).billing.input, 3)
+    assert.equal((await idle()).billing, undefined)
+    messages.push({ info: { ...info, id: 'second' } })
+    const next = await idle()
+    assert.equal(next.billing.input, 3)
+    assert.equal(next.tokens.in, 6)
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

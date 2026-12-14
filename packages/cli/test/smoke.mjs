@@ -8698,6 +8698,22 @@ check('every --json shape matches the documented contract', () => {
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
     effects: () => run(['effects', '--json'], { cwd: dir }),
+    cost: () => run(['cost', '--json'], { cwd: dir }),
+    tasks: () => run(['tasks', '--json'], { cwd: dir }),
+    daily: () => run(['daily', '--json'], { cwd: dir }),
+    weekly: () => run(['weekly', '--json'], { cwd: dir }),
+    roi: () => run(['roi', '--json'], { cwd: dir }),
+    stale: () => run(['stale', '--json'], { cwd: dir }),
+    patterns: () => run(['patterns', '--json'], { cwd: dir }),
+    demo: () => run(['demo', '--json'], { cwd: dir }),
+    'cost --examples': () => run(['cost', '--examples', '--json'], { cwd: dir }),
+    compare: () => {
+      const manifest = { id: 'rt-compare', target: 'guide', baseline: 'before.md', candidate: 'after.md', checker: 'node check.mjs' }
+      fs.writeFileSync(path.join(dir, 'before.md'), 'before')
+      fs.writeFileSync(path.join(dir, 'after.md'), 'after')
+      fs.writeFileSync(path.join(dir, 'compare.json'), JSON.stringify(manifest))
+      return run(['compare', '--file', 'compare.json', '--json'], { cwd: dir })
+    },
     setup: () => run(['setup', '--tool', 'zcode', '--json'], { cwd: dir }),
     preflight: () => run(['preflight', '--file', 'absent.json', '--json'], { cwd: dir, expectExit: 1 }),
     'preflight --examples': () => run(['preflight', '--examples', '--json'], { cwd: dir }),

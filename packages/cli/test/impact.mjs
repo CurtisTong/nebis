@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { analyzeImpact } from '../src/impact.mjs'
+import { analyzeImpact, loadImpactInput } from '../src/impact.mjs'
 
 const file = 'private-input.json'
 
@@ -386,6 +386,76 @@ test('拒绝重复、空数据、不可比和不完整记录，包括失败配�
   ]) run(invalid, {}, 2)
 })
 
+test('稳定性按任务等权，剔除最大正贡献后检测符号翻转，整批仍按实际消耗计费', (t) => {
+  const run = sandbox(t)
+  const repeated = [100, 200, 300].map((tokens, index) => ({
+    ...pair(1, {}, { tokens }), round: index + 1, difficulty: 'hard', knowledgeIds: ['skill:lint'],
+  }))
+  const data = input(...repeated, pair(2, {}, { tokens: 450 }), pair(3, {}, { tokens: 500 }),
+    { ...pair(4, {}, { tokens: 0, passed: false }), knowledgeIds: [] })
+  const report = run(data)
+  const { overall, byDifficulty, byKnowledge } = report.breakdown
+  assert.deepEqual(overall.tokens.stability, {
+    tasks: 3, p25: -75, p50: -50, p75: 75, taskWeightedSaved: 50,
+    withoutBestTask: -150, dominated: true, signFlip: true,
+  })
+  assert.equal(report.status, 'quality_regression')
+  assert.equal(report.tokens.netSaved, 350)
+  assert.ok(report.warnings.some((warning) => /tokens.*sign flip/i.test(warning)))
+  assert.ok(report.warnings.some((warning) => /tokens.*dominated/i.test(warning)))
+  assert.equal(overall.corrections.stability.dominated, false)
+  assert.equal(overall.humanMinutes.stability.withoutBestTask, 5)
+  assert.equal(byDifficulty.hard.tokens.stability.withoutBestTask, null)
+  assert.equal(byDifficulty.standard.tokens.stability.signFlip, null)
+  assert.deepEqual(byKnowledge.single[0].tokens.stability, byDifficulty.hard.tokens.stability)
+  assert.deepEqual(byKnowledge.unexposed.tokens.stability, {
+    tasks: 0, p25: null, p50: null, p75: null, taskWeightedSaved: null,
+    withoutBestTask: null, dominated: null, signFlip: null,
+  })
+  assert.match(run(data, { json: false }), /sign flip/i)
+  assert.deepEqual(run(input(...data.pairs.reverse())), report)
+})
+
+test('任务内中位可为小数，平分正贡献与归零均不视作异常翻转', (t) => {
+  const data = input(...[1, 2].flatMap((id) => [pair(id), { ...pair(id, {}, { tokens: 351 }), round: 2 }]),
+    pair(3, {}, { tokens: 449 }), { ...pair(3, {}, { tokens: 450 }), round: 2 })
+  const { stability } = sandbox(t)(data).breakdown.overall.tokens
+  assert.equal(stability.p50, 49.5)
+  assert.equal(stability.taskWeightedSaved, 49.5)
+  assert.equal(stability.withoutBestTask, 0)
+  assert.equal(stability.dominated, false)
+  assert.equal(stability.signFlip, false)
+})
+
+test('可复用的输入校验保留原计费数据，报告和错误隐藏计费标识', (t) => {
+  const cwd = tempDir(t)
+  function load(data) {
+    fs.writeFileSync(path.join(cwd, file), JSON.stringify(data))
+    return loadImpactInput(cwd, file)
+  }
+  const meta = { provider: 'private-provider', model: 'private-model', ts: '2026-12-01T01:02:03.000Z' }
+  const billing = { ...meta, requestId: 'private-request', input: 100, cacheRead: 50, cacheWrite: 50, output: 200 }
+  const data = input(pair(1, { billing }, { billing: meta }))
+  data.overhead.billing = { ...meta, ts: '2026-12-01', model: 'private-other', input: 0, cacheRead: 0, cacheWrite: 0, output: 100 }
+  assert.deepEqual(load(data), data)
+  assert.deepEqual(sandbox(t)(data), sandbox(t)(input(pair(1))))
+  for (const bad of [null, [], {}, { ...meta, ts: undefined }, { ...meta, ts: 'private-invalid' },
+    { ...meta, ts: '2026-02-30' }, { ...meta, ts: '2026-12-01T01:02:03' },
+    { ...meta, provider: '' }, { ...meta, model: 'private-other' }, { ...meta, requestId: 1 },
+    { ...meta, input: 400 }, { ...billing, output: 201 }, { ...billing, output: 199.5, input: 100.5 },
+    { ...billing, input: -1, output: 301 }, { ...billing, extra: 'private' }]) {
+    assert.throws(() => load(input(pair(1, { billing: bad }))), (err) => {
+      assert.equal(err.code, 2)
+      assert.match(err.message, /billing/)
+      assert.doesNotMatch(err.message, /private/)
+      return true
+    })
+  }
+  assert.throws(() => load({ ...data, overhead: { ...data.overhead, billing } }), /billing/)
+  assert.throws(() => load(input(pair(1, {}, { passed: false, billing }))), /billing/)
+  assert.throws(() => load(input(pair(1, { tokens: Number.MAX_SAFE_INTEGER }), pair(2))), /safe numeric range/)
+})
+
 test('拒绝写入、歧义参数和不可读文件，错误不回显路径或内容', (t) => {
   const run = sandbox(t)
   const data = input(pair(1))
@@ -395,4 +465,15 @@ test('拒绝写入、歧义参数和不可读文件，错误不回显路径或�
   ]) run(data, flags, 2)
   run(data, {}, 2, ['private-arg'])
   run('private-bad-json', { json: false }, 2)
+})
+
+
+test('中文配对摘要保留示例提示、验收结果和维护成本，机器输出不变', (t) => {
+  const run = sandbox(t)
+  const data = { ...input(pair(1)), source: 'example' }
+  const text = run(data, { json: false, locale: 'zh' })
+  assert.match(text, /示例/)
+  assert.match(text, /验收/)
+  assert.match(text, /维护/)
+  assert.deepEqual(run(data, { locale: 'zh' }), run(data))
 })

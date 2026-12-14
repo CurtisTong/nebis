@@ -1,4 +1,4 @@
-import { nowIso, oneLine, shortSessionId } from './util.mjs'
+import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
 
 /**
  * Signal grades. Only S1/S2 may justify a proposal; S3 seeds the replay
@@ -65,6 +65,39 @@ export function parseSource(value) {
  */
 function nonNegativeInt(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+// 仅接受模型或供应商标识，拒绝 URL、凭据和自由文本。
+function isIdentifier(value) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(value) &&
+    !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(value)
+}
+
+export function billingOf(value) {
+  if (!isIdentifier(value?.provider) || !isIdentifier(value.model)) return null
+  const { provider, model, cacheRead, cacheWrite, output, inputIncludesCache = false } = value
+  if (typeof inputIncludesCache !== 'boolean' || !Number.isSafeInteger(value.input) ||
+      !Number.isSafeInteger(cacheRead) || !Number.isSafeInteger(cacheWrite)) return null
+  const input = inputIncludesCache ? value.input - cacheRead - cacheWrite : value.input
+  const counts = [input, cacheRead, cacheWrite, output]
+  if (!counts.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+      !Number.isSafeInteger(input + cacheRead + cacheWrite + output)) return null
+  return { provider, model, input, cacheRead, cacheWrite, output }
+}
+
+// 插件在发往内核前已做摘要。直接提交的 requestId 始终按原文处理。
+export function measurements(raw) {
+  const fields = {}
+  const billing = billingOf(raw.billing)
+  if (billing) fields.billing = billing
+  const id = raw.requestId ?? raw.billing?.requestId
+  if (typeof id === 'string' && id.trim()) fields.requestId = sha256(id)
+  else if (typeof raw.requestHash === 'string' && /^[a-f0-9]{64}$/.test(raw.requestHash)) fields.requestId = raw.requestHash
+  if (typeof raw.accepted === 'boolean') fields.accepted = raw.accepted
+  if (Number.isFinite(raw.humanMinutes) && raw.humanMinutes >= 0 && raw.humanMinutes <= Number.MAX_SAFE_INTEGER) {
+    fields.humanMinutes = raw.humanMinutes
+  }
+  return fields
 }
 
 export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source = 'agent' } = {}) {
@@ -138,6 +171,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     cwd: typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd,
     outcome,
     signals: cleaned,
+    ...measurements(raw),
     artifacts: {
       skills_used: Array.isArray(raw.artifacts?.skills_used)
         ? raw.artifacts.skills_used.slice(0, 20).map(String)

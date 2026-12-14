@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 
@@ -220,12 +221,34 @@ function skillNameFromResult(data) {
   return null
 }
 
+// 只认宿主给出的整轮用量，不遍历工具返回值或拼接流式事件。
+function turnMeasurements(data) {
+  const fields = {}
+  const usage = data.billing ?? data.usage
+  const provider = usage?.provider ?? data.provider
+  const model = usage?.model ?? data.model
+  const input = usage?.input ?? usage?.input_tokens
+  const cacheRead = usage?.cacheRead ?? usage?.cache_read_input_tokens
+  const cacheWrite = usage?.cacheWrite ?? usage?.cache_creation_input_tokens
+  const output = usage?.output ?? usage?.output_tokens
+  if (validIdentifier(provider) && validIdentifier(model) &&
+      [input, cacheRead, cacheWrite, output].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+    fields.billing = { provider, model, input, cacheRead, cacheWrite, output }
+  }
+  const id = data.requestId ?? data.request_id ?? usage?.requestId
+  if (typeof id === 'string' && id.trim()) fields.requestHash = createHash('sha256').update(id).digest('hex')
+  if (typeof data.accepted === 'boolean') fields.accepted = data.accepted
+  if (Number.isFinite(data.humanMinutes) && data.humanMinutes >= 0) fields.humanMinutes = data.humanMinutes
+  return fields
+}
+
 /** Collapse one finished turn's events into the signals the kernel understands. */
 export function summarizeTurn(turn, config = {}) {
   // `events` is the real shape; a bare array is accepted so a captured stream
   // can be replayed into the summariser without wrapping it.
   const events = Array.isArray(turn?.events) ? turn.events : Array.isArray(turn) ? turn : Array.isArray(turn?.steps) ? turn.steps : []
   const signals = []
+  let measurements = {}
   let toolErrors = 0
   // What failed, not just that something did. DSH reports the error object
   // beside the result message, and the kernel's `refs` field is what a
@@ -246,6 +269,7 @@ export function summarizeTurn(turn, config = {}) {
   for (const event of events) {
     const type = event?.type
     const data = event?.data ?? event
+    if (type === 'turn/end') measurements = turnMeasurements(data)
     if (type === 'tool/result') {
       sawAgentAction = true
       // A tool failure is `data.error`, not a non-zero exit in the message: DSH
@@ -297,6 +321,7 @@ export function summarizeTurn(turn, config = {}) {
     session: String(turn?.sessionId ?? 'unknown'),
     outcome: toolErrors > 0 ? 'partial' : 'success',
     signals,
+    ...measurements,
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
   }
 }
@@ -311,32 +336,26 @@ export function summarizeTurn(turn, config = {}) {
  */
 function toolErrorRef(data) {
   const err = data?.error
-  const name = typeof err === 'string' ? err : err?.name ?? err?.type ?? null
+  const name = err?.name ?? err?.type ?? null
   const code = typeof err === 'object' ? err?.code ?? null : null
   const exit = Number(data?.exitCode) > 0 ? `exit ${data.exitCode}` : null
-  const parts = [name, code, exit].filter((part) => typeof part === 'string' && part.trim() !== '')
+  const parts = [name, code].filter(validIdentifier)
+  if (exit) parts.push(exit)
   if (parts.length === 0) return 'tool:error'
   const head = parts[0]
   const rest = parts.slice(1)
   return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
 }
 
-/**
- * One line naming what the user objected to, for the kernel's `refs`.
- *
- * The S1 branch above exists because a count with no reference cannot be turned
- * into a proposal: nothing names the thing that failed. The same is true one
- * signal over — "the user corrected the work" is not learnable, "the user said
- * 这个字段应该用 string" is — and this branch had the same hole. `hook.mjs` fills
- * `correctionRefs` from the transcript it is reading; a plugin has no transcript
- * to point at, so the quote itself is the reference.
- *
- * Bounded here rather than only at the kernel: the kernel folds a ref to 200
- * characters, and a multi-kilobyte paste should not travel through the plugin's
- * stdin at all. 120 leaves room for the fold and keeps the record readable.
- */
+// 纠正按类别和摘要关联，不把用户原话发往内核。
 function correctionRef(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const digest = createHash('sha256').update(text.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex')
+  return `${correctionCategory(text)}#${digest.slice(0, 16)}`
+}
+
+function validIdentifier(value) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@+-]{0,159}$/i.test(value) &&
+    !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(value)
 }
 
 // Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated
@@ -593,9 +612,10 @@ export function apply(ctx, config = {}) {
     // next turn follows one, so it can be feedback rather than a request.
     const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0, skillsUsed }, config)
     state.turns = (state.turns ?? 0) + 1
-    // A turn with no signals is not recorded — but a skill it read was still
-    // read, so the two decisions are made separately.
-    if (record.signals.length > 0 || config.alwaysRecord) void emit(record, command, commandArgs)
+    // 没有纠正或失败的轮次也可能携带真实用量或验收。
+    if (record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined) {
+      void emit(record, command, commandArgs)
+    }
     if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, state.cwd, command, commandArgs)
   })
 

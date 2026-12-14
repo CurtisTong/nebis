@@ -167,6 +167,8 @@ candidate hash comes from `candidate.artifact` in the task card, read before the
 commands run; a card that names no artifact still produces a usable run, but that
 run cannot carry a skill proposal — there is nothing to compare the patch to.
 
+`nebis compare --file compare.json` 只预览回放卡并核对已有测量，清单可用 `runId` 指定记录。加 `--write` 只新建卡。两种方式都不执行 `checker`，未测量的卡不能作为通过证据。另行执行前须审查卡和脚本。
+
 可选的 `input: "artifact-stdin"` 只用于 `exit` 卡。两侧使用同一命令和工作目录，分别声明 `baseline.artifact` 与 `candidate.artifact`。两份正文须非空且不同。已有技能的基线须匹配目标哈希。内核把预读快照逐轮送入标准输入，检查器只在 stdout 返回输入原始字节的 SHA-256 十六进制摘要。退出 0 表示通过，1 表示未通过。回执不符、其他退出码或执行异常都不能作为有效测量。只有各轮回执有效，才允许此模式的全零通过基线参与采纳。摘要证明收到的字节，检查器的判断逻辑仍需审阅。
 
 A gain means different things by card:

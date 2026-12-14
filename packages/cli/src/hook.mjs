@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 
+import { billingOf, measurements } from './record.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 
 /**
@@ -121,7 +122,7 @@ function readTranscript(file) {
   }
 }
 
-function parseLines(text) {
+function parseLines(text, onInvalid) {
   const entries = []
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue
@@ -129,7 +130,7 @@ function parseLines(text) {
       const parsed = JSON.parse(line)
       if (parsed && typeof parsed === 'object') entries.push(parsed)
     } catch {
-      /* a torn line at the end of a live transcript is normal */
+      onInvalid?.()
     }
   }
   return entries
@@ -230,6 +231,73 @@ function makeSignals(errors, corrections, errorRefs, correctionRefs, categories 
  */
 function normalizeCorrection(text) {
   return String(text).replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+// Claude 的 input_tokens 已排除缓存读写，不能再减一次。
+function nativeBilling(raw, provider = raw.provider, model = raw.model) {
+  const u = raw.usage
+  return billingOf({
+    provider, model,
+    input: u?.input_tokens ?? u?.input, inputIncludesCache: u?.inputIncludesCache,
+    cacheRead: u?.cache_read_input_tokens ?? u?.cacheRead,
+    cacheWrite: u?.cache_creation_input_tokens ?? u?.cacheWrite,
+    output: u?.output_tokens ?? u?.output,
+  })
+}
+
+// 同一请求可拆成多条助手消息。按请求或消息 ID 取最后一份快照，不按文本或用量猜重复。
+function claudeUsage(entries, acc, provider, incomplete) {
+  const calls = new Map()
+  const models = new Set()
+  let snapshot
+  for (const entry of entries) {
+    if (entry.isMeta || entry.isCompactSummary) continue
+    if (entry.type === 'cost-state') {
+      snapshot = entry.modelUsage
+      for (const model of Object.keys(snapshot ?? {})) models.add(model)
+      continue
+    }
+    if (entry.type !== 'assistant' && entry.message?.role !== 'assistant') continue
+    const message = entry.message ?? {}
+    const requestId = entry.requestId ?? entry.request_id ?? message.requestId
+    const key = requestId || message.id || entry
+    models.add(message.model)
+    calls.set(key, { requestId, message })
+  }
+  const messages = [...calls.values()]
+  if (!snapshot) {
+    for (const { message: { usage } } of messages) {
+      acc.tokens.in += Number(usage?.input_tokens) || 0
+      acc.tokens.out += Number(usage?.output_tokens) || 0
+    }
+  }
+  if (incomplete || models.size !== 1) return {}
+  const [model] = models
+  let billing
+  if (messages.length) {
+    const total = { provider, model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    for (const { message } of messages) {
+      const part = nativeBilling(message, message.provider ?? provider)
+      if (!part || part.provider !== provider) return {}
+      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) total[key] += part[key]
+    }
+    billing = billingOf(total)
+  } else if (snapshot) {
+    const u = snapshot[model]
+    billing = billingOf({ provider, model, input: u?.inputTokens, output: u?.outputTokens,
+      cacheRead: u?.cacheReadInputTokens, cacheWrite: u?.cacheCreationInputTokens })
+  }
+  if (!billing) return {}
+  return { billing, requestId: messages.length === 1 ? messages[0].requestId : undefined }
+}
+
+function hookMeasurements(raw, usage) {
+  const { requestId, ...fields } = measurements({ ...usage, accepted: raw.accepted, humanMinutes: raw.humanMinutes })
+  return requestId ? { ...fields, requestHash: requestId } : fields
+}
+
+function payloadUsage(raw) {
+  return { billing: raw.billing ?? nativeBilling(raw), requestId: raw.requestId ?? raw.request_id }
 }
 
 function claudeAccumulator(entries) {
@@ -492,6 +560,7 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     const evidenced = entries.length > 0 && hasSessionEvidence(entries)
     return {
       ...base,
+      ...(tool === 'zcode' ? hookMeasurements(raw, payloadUsage(raw)) : {}),
       outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
       signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs, acc.correctionCategories),
       artifacts: { files_written: acc.writes },
@@ -500,7 +569,8 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   }
 
   const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
-  const entries = read === null ? [] : parseLines(read.text)
+  let incomplete = read?.truncated
+  const entries = read === null ? [] : parseLines(read.text, () => { incomplete = true })
   const acc =
     entries.length > 0
       ? claudeAccumulator(entries)
@@ -524,8 +594,10 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   }
 
   const evidenced = entries.length > 0 && hasSessionEvidence(entries)
+  const usage = entries.length ? claudeUsage(entries, acc, raw.provider ?? 'anthropic', incomplete) : payloadUsage(raw)
   return {
     ...base,
+    ...hookMeasurements(raw, usage),
     // A truncated read proves nothing about the part it skipped: a clean tail is
     // not a clean session, so do not claim success from it.
     outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',

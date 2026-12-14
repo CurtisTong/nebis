@@ -4,6 +4,8 @@
 
 nebis 内核。它搬运文件并执行规则；不发起模型调用，不打开套接字，也不持有凭据。
 
+**0.2.0 正在准备发布，尚未发布。** 下文的 npm 安装命令获取已发布版本。验收本轮功能请先按[本地打包步骤](../../README.zh-CN.md#安装)在仓库外安装七个本地包，确认 CLI 和代理入口均输出 `0.2.0`，再运行 `nebis demo --locale zh`。示例在临时项目和主目录中完成采集、召回、复盘、提案、回放和报告，结束后清理。
+
 ```bash
 npm i -g @nebis/cli
 nebis init
@@ -51,7 +53,7 @@ nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale zh --html --write
 ```
 
-`setup` 默认预览当前项目，可选 `--scope user`，须明确选择 `zcode` 或 `claude-code`。确认资料可以送给所选模型后，加 `--write` 一次完成初始化、接线与磁盘复检。升级 CLI 或移动安装后重新预览，可修复缺失事件和旧路径。有变更时保留原配置备份。禁用、配置无效或无法安全迁移时退出 3。不会代授信、联网升级包或自动导出全部技能。用 `activity.lastSeenAt` 核对宿主是否曾经触发，配置验证本身不能证明已触发。
+`setup` 默认预览当前项目，可选 `--scope user`，仅在唯一明确识别到一个受支持的宿主时可省略 `--tool`，否则指定 `--tool zcode` 或 `--tool claude-code`。版本检查只读本地包元数据。确认资料可以送给所选模型后，加 `--write` 一次完成初始化、接线与磁盘复检。升级 CLI 或移动安装后重新预览，可修复缺失事件和旧路径。有变更时保留原配置备份。禁用、配置无效或无法安全迁移时退出 3。不会代授信、联网升级包或自动导出全部技能。用 `activity.lastSeenAt` 核对宿主是否曾经触发，配置验证本身不能证明已触发。
 
 `conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
 
@@ -61,7 +63,47 @@ nebis insights --impact pairs.json --locale zh --html --write
 
 `impact` 配对可同时声明匿名的 `sourceProject`、`targetProject`。不同代号表示跨项目，未声明时不推测。`breakdown.transfer` 对同项目、跨项目和未知分别报告。可移植性只分析实际声明单条版本化知识的跨项目轮次，按目标项目分别核算，不合并不同版本。单一目标或单次改善无法说明普遍收益。
 
-`ranking` 不带文件查看当前权重。仅接受 `source: real`、单条且带版本标识的证据，至少三个独立任务才可能调整。退化和稳定增耗降至 0.75 倍，质量改善或成本总量与中位数共同支持的节省升至 1.25 倍。不会突破匹配阈值或注入预算。`ranking --file pairs.json --write` 替换当前作用域本机的权重快照，30 天后失效，版本变更即不再匹配。`ranking --uninstall --write` 清空权重。`insights --html` 只输出 HTML，加 `--write` 才保存至 `reports/`，可同时加 `--json` 获取保存位置。报告带有业务指标和匿名知识标识，分享前检查。
+### 离线报告与任务成本
+
+```bash
+nebis tasks --days 7 --json
+nebis cost --examples
+nebis cost --days 7 --prices prices.json
+nebis roi --days 30 --file pairs.json --prices prices.json
+nebis daily --prices prices.json --impact pairs.json
+nebis weekly --prices prices.json --impact pairs.json --locale zh
+nebis insights --projects dir1,dir2 --html
+```
+
+`tasks` 和 `cost` 默认查看近七天，可用 `--tool` 和 `--model` 精确筛选。`tasks` 把同一项目、宿主和会话合为一个任务，失败（S1）和明确纠正（S2）分别最多计一次。验收结果 `accepted` 和人工分钟 `humanMinutes` 分别取最近一次明确记录。仅有执行成功记录时，验收结果仍未知。
+
+宿主或插件提交的 `billing.input` 默认只含非缓存输入。若供应商的输入总量已包含缓存读写，可在提交记录时显式添加 `billing.inputIncludesCache: true`，内核会先扣除两项再保存。配对文件始终填互斥分项。普通 `record` 的来源为 `agent`，不计入宿主观测。手工补录实验结果请用配对文件。情景价格只能预览排序，`ranking --prices` 写入权重前需确认价格并把 `basis` 设为 `estimate`。
+
+用 `cost --examples` 生成本地 `prices.json` 模板，替换 `input`、`cacheRead`、`cacheWrite`、`output` 的每百万 Token 单价。顶层 `basis` 默认为 `estimate`，示例使用 `scenario` 标明假设价格。`cost` 默认读取当前库的 `prices.json`，可用 `--prices` 指定文件。按 `provider`、`model` 精确匹配，选取不晚于用量发生日（UTC）的最新 `effectiveFrom`，报告覆盖率并按币种小计。缺用量或价格时金额未知。结果是基于本地输入的估算，不能作为供应商账单。
+
+`impact` 配对的 `baseline`、`candidate` 和 `overhead` 均可加 `billing`，包含 `provider`、`model`、`ts`（ISO 日期或带时区的时间戳）和上述四项 Token 用量。模型须与该轮一致。计价时四项须同时提供，均为非负整数且总和等于 `tokens`。例如 `{"provider":"demo","model":"m1","ts":"2026-02-01","input":700,"cacheRead":100,"cacheWrite":0,"output":200}` 对应 1,000 Token。
+
+`roi [--days 30] [--file pairs.json] [--prices prices.json]` 的时间窗口只筛日常活动。无配对时先看覆盖率，指定文件后分析**整批配对**。净节省按全部双通过轮的差额扣一次维护开销。敏感性分析先取每个任务各轮节省的中位数，再按任务等权汇总。若还有其他任务，移除正收益最大的一项，检查四分位数和净节省是否转负，金额也做同样检查。所需用量或单价缺失、币种不一致时，金额收益未知。
+
+`daily` 和 `weekly` 分别覆盖滚动 24 小时和七天，均可附加 `--prices` 和整批 `--impact` 配对文件。`insights --projects dir1,dir2` 只筛选离线任务表的本地项目库，其他汇总仍来自当前库。交互表按顺序用 `P1`、`P2` 标识项目，用摘要标识模型和技能，日期取任务末次活动的 UTC 日期。主要报告及 `setup`、`status`、`doctor` 可加 `--locale zh` 显示中文，JSON 字段名和原因码保持不变。
+
+### 复核知识与准备对比
+
+`patterns --days 30` 汇集至少两个宿主会话中可能有共同根因的线索。`stale --days 30 [--file baseline.json]` 只列出待复核项，不改知识。没有使用记录不能证明知识已过期。使用可选基线时，将版本后缀换为当前版本的 12 位十六进制值，依赖值照抄 `package.json` 声明，文件用项目相对路径及其 64 位十六进制 SHA-256。
+
+```json
+{"items":[{"knowledgeId":"memory:build@0123456789ab","dependencies":{"typescript":"^5.6.0"},"files":{"tsconfig.json":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]}
+```
+
+`compare --file compare.json [--write]` 预览 `artifact-stdin` 回放卡。加 `--write` 只新建卡，不覆盖已有卡，两种模式都不执行检查器。清单可加 `runId` 读取指定的已有测量。另行回放前先审查任务卡和脚本。
+
+```json
+{"id":"rt-check","target":"build-guide","baseline":"before.md","candidate":"after.md","checker":"node check.mjs","runs":3}
+```
+
+### 收益权重与本地报告
+
+`ranking` 不带文件查看当前权重。仅接受 `source: real`、单条且带版本标识的证据，至少三个独立任务才可能调整。质量改善与退化并存或仅一个任务退化时维持原权重。至少两个任务退化且无改善时降至 0.9 倍，退化任务达到五个时降至 0.75 倍。质量持平时，至少三个双通过任务中同一指标的节省总量和任务中位数均为负才降权，按双通过任务数分档，三至四个为 0.9 倍，五个起为 0.75 倍。质量改善且无退化或满足节省条件时升至 1.25 倍。`ranking --file pairs.json --prices prices.json` 显式用估算金额替代 Token 指标，仍检查人工分钟和纠正次数。不会突破匹配阈值或注入预算。`ranking --file pairs.json --write` 替换当前作用域本机的权重快照，30 天后失效，版本变更即不再匹配。`ranking --uninstall --write` 清空权重。`insights --html` 只输出 HTML，加 `--write` 才保存至 `reports/`，可同时加 `--json` 获取保存位置。报告带有业务指标和匿名知识标识，分享前检查。
 
 ## 从重复问题到收益评估
 
@@ -88,6 +130,8 @@ nebis recurrence p-20261214-001 --days 7 --json
 ```
 
 第一条只预览，第二条在用户配置安装任务事件。先核对命令路径，使用稳定安装的 CLI，移动安装后重新接线。若选择 `--scope project`，请在预览和写入时都带上它，并在 ZCode 中审核工作区钩子。卸载用 `nebis adapters --uninstall --tool zcode --write`，作用域须与安装一致。安装不会授予信任。避免在同一项目同时安装两层。
+
+`nebis recall --preview --task-type bugfix -- "修复订单导出"` 可只读查看分类、提示头开销和剩余预算。`--task-type` 仅限预览，优先于 `.nebis/config.json` 的 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 按类别设置 `limit`、`maxBytes`、`maxTokens`。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 默认 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局限制。分类预算只能收紧全局上限，Token 按 UTF-8 字节数除以 4 向上取整。
 
 `UserPromptSubmit` 在提交任务时查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
 
@@ -122,13 +166,24 @@ nebis outcomes --days 7 --tool opencode
 init                    为某个作用域创建存储库
 hook --tool <id>        翻译原生工具钩子负载并将其入队
 record                  从 stdin 读取规范化记录，入队，判定是否触发
-setup --tool <id>        预览安装及旧路径迁移，--write 初始化并接线
+setup [--tool <id>]      预览宿主接线并离线核对版本，加 --write 应用
+demo                     在临时库体验完整示例流程
+tasks [--days 7]         按宿主会话查看任务及明确验收结果
+cost [--days 7] [--prices prices.json]  按币种估算已记录的成本
+cost --examples          输出本地价目表模板
+roi [--days 30] [--file pairs.json] [--prices prices.json]  查看覆盖率、净节省和敏感性
+daily [--prices prices.json] [--impact pairs.json]  查看滚动一天报告
+weekly [--prices prices.json] [--impact pairs.json]  查看滚动七天报告
+stale [--file baseline.json] [--days 30]  列出可能过期的知识
+patterns [--days 30]     跨会话查找可能的共同根因
+compare --file compare.json [--write]  预备回放卡，不执行检查器
+recall --preview --task-type <type> -- <text…>  预览自动召回内容与预算
 preflight --file <path>  校验派发目录与验收哈希，--examples 输出示例
-ranking [--file <path>]  查看或预览配对收益权重，--write 保存
+ranking [--file <path> [--prices prices.json]]  查看或预览配对收益权重，--write 保存
 conflicts                列出当前规则冲突候选及位置
 improve [skill]          针对真实读取后的重复问题生成只读改进建议
 lessons --file <path>    从有正反对照的验收记录提炼经验草稿
-insights --html          输出离线效果报告，加 --write 保存到当前库
+insights --html [--projects dir1,dir2]  输出离线效果报告，加 --write 保存到当前库
 recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
 gaps                    查找至少两个会话中出现的同类错误（默认近 30 天）
 health                  根据技能读取、失败和纠正记录安排复查（默认近 30 天）
@@ -142,19 +197,21 @@ reflect --compact       只显示可学习记录和批次摘要
 reflect                 显示持久反思批次（到期则创建一个）
 reflect --done          在提案写完后关闭批次
 reflect --cancel        丢弃已打开的批次
+replay                  列出回放任务与已记录的运行
+replay run <task>       执行基线/候选并记录一次运行
+replay show <run>       显示某次已记录的运行
+replay --examples       打印内置示例任务卡（只打印，不写入）
 status                  已解析的作用域、配置、计数器、反思批次
 doctor                  各适配器的激活状态与缺陷
+adapters                  能力层级与包版本
 adapters --apply        规划钩子/插件接线（试运行）；加 --write 才会应用
 adapters --uninstall    再次移除钩子条目
 export                  规划技能/记忆导出（试运行）
 export --write          为存储库技能建立符号链接，并生成 nebis-memory
 export --uninstall      再次移除已导出的符号链接
-replay                  列出回放任务与已记录的运行
-replay run <task>       执行基线/候选并记录一次运行
-replay show <run>       显示某次已记录的运行
-replay --examples       打印内置示例任务卡（只打印，不写入）
 promote --projects <a,b>  提升在 >=2 个项目存储库中出现过的主张
-gc                      规划历史保留（试运行）；加 --write 执行清理
+gc                        规划历史保留（试运行）
+gc --write                移除旧的队列/版本/回放/批次/报告
 usage [kind] <name>     记录某个技能/记忆/提案被读取过
 usage skill <name…> --any-scope  把技能读取记进持有它的那个存储库
 audit                   报告超过 T+7 窗口仍无使用记录的已合并条目
@@ -179,7 +236,7 @@ publish plan            可发布项：类型、hash、slug、策略与拒绝原
 publish <id>            单条已批准提案的计划；不写远端
 publish <id> --write    经团队 wrapper 发布，再用查询回读核验
 publish all [--write]   所有合格且尚未发布的条目（永不覆盖）
-publish status [--verify] 本地发布任务；--verify 重新读取团队库
+publish status [--verify]  本地发布任务；--verify 重新读取团队库
 publish retry [--all]   只重试被判定为暂时性失败的任务
 publish withdraw <id>   标记远端页面待移除；平台没有删除通道
 pull [text…]            读团队大脑：按词检索摘录，或用 --list 看最近更新的页面

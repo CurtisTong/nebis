@@ -1,18 +1,24 @@
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { buildConflicts } from './conflicts.mjs'
 import { buildEffects } from './exposure.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildHealth } from './health.mjs'
 import { buildImprove } from './improve.mjs'
-import { renderInsightsHtml, saveInsightsHtml } from './insights-html.mjs'
+import { buildDashboard } from './dashboard.mjs'
+import { actions, draftZh, reasonZh, renderInsightsHtml, saveInsightsHtml, statuses } from './insights-html.mjs'
 import { resolveLocale } from './locale.mjs'
-import { analyzeImpact } from './impact.mjs'
+import { compareImpact, loadImpactInput } from './impact.mjs'
+import { tokenSensitivity } from './savings.mjs'
 import { buildOutcomes } from './outcomes.mjs'
 import { buildRecurrence, readRecurrenceSnapshot } from './recurrence.mjs'
 import { assertDays } from './report.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { oneLine } from './text.mjs'
+import { sha256 } from './util.mjs'
 import { PROPOSAL_ID } from './validate.mjs'
+
+const hosts = new Set([...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].map(({ id }) => id))
 
 // 每条建议都是观察事实加下一步动作，不把相关性写成结论。
 function suggestions({ gaps, health, effects, outcomes, recurrence, impact, warnings, conflicts }) {
@@ -65,7 +71,13 @@ function suggestions({ gaps, health, effects, outcomes, recurrence, impact, warn
     if (impact.quality.regressed) suggest('review-quality', `${impact.quality.regressed} previously passing pair(s) regressed.`)
     if (evidence.bothPassedTasks < 3) suggest('collect-more-data', `Only ${evidence.bothPassedTasks} distinct task(s) passed in both arms. No reliable trend yet.`)
     if (evidence.netSaved < 0) suggest('review-cost', `Comparable pairs used ${-evidence.netSaved} more tokens after overhead.`)
-    if (impact.status === 'observed' && evidence.netSaved > 0) suggest('keep-monitoring', `Comparable pairs saved ${evidence.netSaved} tokens after overhead.`)
+    if (impact.status === 'observed' && evidence.netSaved > 0) {
+      const { dominated, withoutBestNet } = impact.sensitivity
+      if (dominated || (withoutBestNet !== null && withoutBestNet <= 0)) {
+        evidence.withoutBestNet = withoutBestNet
+        suggest('review-sensitivity', `Without the largest positive task, equal-weighted net savings are ${withoutBestNet} tokens. Check more independent tasks.`)
+      } else suggest('keep-monitoring', `Comparable pairs saved ${evidence.netSaved} tokens after overhead.`)
+    }
     const hard = impact.breakdown?.byDifficulty.hard
     if (hard?.quality.bothFailed) {
       items.push({ kind: 'impact', id: 'hard', action: 'check-acceptance',
@@ -74,11 +86,12 @@ function suggestions({ gaps, health, effects, outcomes, recurrence, impact, warn
     }
   }
   for (const warning of warnings) items.push({ kind: 'coverage', id: 'coverage', action: 'check-coverage', why: warning, evidence: {} })
-  const order = ['review-quality', 'review-conflict', 'check-acceptance', 'check-recurrence', 'review-proposal', 'investigate', 'review-skill', 'review-cost', 'review-knowledge', 'check-recall', 'replace-example', 'collect-more-data', 'check-coverage', 'keep-monitoring']
+  const order = ['review-quality', 'review-conflict', 'check-acceptance', 'check-recurrence', 'review-proposal', 'investigate', 'review-skill', 'review-cost', 'review-sensitivity', 'review-knowledge', 'check-recall', 'replace-example', 'collect-more-data', 'check-coverage', 'keep-monitoring']
   return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
 }
 
-export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactFile = null } = {}) {
+export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactFile = null, projects, comparison = null, includeDashboard = true } = {}) {
+  const dashboard = includeDashboard && buildDashboard(scope, cwd, { days, now, projects })
   const warnings = new Set()
   const conflicts = buildConflicts(scope, cwd)
   const gaps = buildGaps(scope, cwd, { days, limit: 10, now })
@@ -87,7 +100,12 @@ export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactF
   const snapshot = readRecurrenceSnapshot(scope, cwd)
   const effects = buildEffects(scope, cwd, { days, now, rows: snapshot.rows })
   const outcomes = buildOutcomes(scope, cwd, { days, now })
-  for (const report of [conflicts, gaps, health, effects, outcomes]) for (const warning of report.warnings ?? []) warnings.add(String(warning))
+  for (const row of [...gaps.groups, ...outcomes.tools]) {
+    if (!hosts.has(row.tool)) row.tool = `custom-${sha256(row.tool).slice(0, 24)}`
+  }
+  for (const report of [conflicts, gaps, health, effects, outcomes]) {
+    for (const warning of report.warnings ?? []) warnings.add(warning.startsWith('Skipped unreadable queue:') ? 'Incomplete host queue.' : warning)
+  }
   // 只为最近至多三个提案复查复发，避免一次诊断把全部历史读一遍。
   if (snapshot.history.incomplete) warnings.add('Incomplete proposal history.')
   if (snapshot.queueIncomplete) warnings.add('Incomplete host queue.')
@@ -99,16 +117,17 @@ export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactF
   for (const proposal of recent) {
     try {
       recurrence.push(buildRecurrence(scope, cwd, proposal.id, { days: 7, now, ...snapshot }))
-    } catch (err) {
-      warnings.add(`recurrence ${proposal.id}: ${err.message}`)
+    } catch {
+      warnings.add(`recurrence ${proposal.id}: could not verify local evidence.`)
     }
   }
-  let impact = null
+  let impact = comparison
   if (impactFile) {
     try {
-      impact = analyzeImpact(cwd, impactFile)
-    } catch (err) {
-      warnings.add(`impact: ${err.message}`)
+      const data = loadImpactInput(cwd, impactFile)
+      impact = { ...compareImpact(data), sensitivity: tokenSensitivity(data) }
+    } catch {
+      warnings.add('impact: could not read or validate the paired input.')
     }
   }
   const coverage = outcomes.excluded ? [`${outcomes.excluded} record(s) were not usable for trends`] : []
@@ -117,6 +136,7 @@ export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactF
   const list = suggestions({ conflicts, gaps, health, effects, outcomes, recurrence, impact, warnings: [...warnings, ...coverage] })
   const report = {
     scope,
+    dashboard,
     window: { days, start: new Date(now - days * 86400000).toISOString(), end: new Date(now).toISOString() },
     counts: {
       conflicts: conflicts.total, gaps: gaps.total, skills: health.skills.length, reviewSkills: health.skills.filter((s) => s.priority === 'review').length,
@@ -131,7 +151,7 @@ export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactF
     recurrence: recurrence.map((r) => ({ proposalId: r.proposalId, status: r.status, after: r.after, before: r.before, window: r.window, warnings: r.warnings })),
     impact: impact ? {
       source: impact.source, status: impact.status, pairs: impact.pairs, quality: impact.quality,
-      tokens: impact.tokens, corrections: impact.corrections, humanMinutes: impact.humanMinutes,
+      tokens: impact.tokens, sensitivity: impact.sensitivity, corrections: impact.corrections, humanMinutes: impact.humanMinutes,
       allRuns: impact.breakdown?.overall.allRuns ?? null, warnings: impact.warnings,
       transfer: impact.breakdown?.transfer ?? null,
       knowledge: impact.breakdown?.byKnowledge.single ?? [],
@@ -150,27 +170,34 @@ export function cmdInsights(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const days = Number(flags.days ?? 30)
   assertDays(days, 'insights')
-  const report = buildInsights(scope, cwd, { days, impactFile: flags.impact ?? null })
+  const report = buildInsights(scope, cwd, { days, impactFile: flags.impact ?? null, projects: flags.projects })
+  const locale = resolveLocale(flags.locale)
+  const zh = locale === 'zh'
   if (flags.html) {
-    const locale = resolveLocale(flags.locale)
     if (flags.impact !== undefined && !report.impact) die('Cannot render the requested paired input. Check the local file.', 2)
     if (!flags.write) return process.stdout.write(renderInsightsHtml(report, locale) + '\n')
     const written = saveInsightsHtml(report, locale, cwd)
-    return out({ ...report, written }, flags.json, `Saved ${oneLine(written.path)} (${written.bytes} bytes)`)
+    return out({ ...report, written }, flags.json, zh ? `已保存 ${oneLine(written.path)}（${written.bytes} 字节）` : `Saved ${oneLine(written.path)} (${written.bytes} bytes)`)
   }
-  const lines = [`Insights (${scope}, last ${days}d) · ${report.counts.suggestions} suggestion(s)`]
+  if (flags.json) return out(report, true)
+  const { projects, rows, excluded, warnings } = report.dashboard
+  const lines = [zh ? `使用洞察（${scope === 'project' ? '项目库' : '个人库'}，最近 ${days} 天）· ${report.counts.suggestions} 条建议` : `Insights (${scope}, last ${days}d) · ${report.counts.suggestions} suggestion(s)`,
+    zh ? `任务表 · ${projects.length} 个项目 · ${rows.length} 个任务 · 排除 ${excluded} 条记录` : `Task table · ${projects.length} projects · ${rows.length} tasks · ${excluded} records excluded`]
+  if (warnings.length) lines.push(zh ? '部分任务记录不完整或无法归因。' : 'Some task records are incomplete or ambiguous.')
   if (report.impact) {
     const { quality, pairs, tokens, humanMinutes, corrections, source, status } = report.impact
-    lines.push(`${source} ${status} · passed ${quality.baselinePassed}/${pairs} → ${quality.candidatePassed}/${pairs} · both ${quality.bothPassed}`,
+    if (zh) lines.push(`${source === 'example' ? '示例数据' : '实测数据'} ${statuses[status] ?? status} · 验收通过 ${quality.baselinePassed}/${pairs} → ${quality.candidatePassed}/${pairs} · 双通过 ${quality.bothPassed}`,
+      `仅可比任务对 · 净节省 Token ${tokens.netSaved ?? '未知'} · 节省人工分钟 ${humanMinutes.netSaved ?? '未知'} · 减少纠正 ${corrections.reduction ?? '未知'}`)
+    else lines.push(`${source} ${status} · passed ${quality.baselinePassed}/${pairs} → ${quality.candidatePassed}/${pairs} · both ${quality.bothPassed}`,
       `Comparable pairs only · net tokens saved ${tokens.netSaved ?? 'n/a'} · minutes saved ${humanMinutes.netSaved ?? 'n/a'} · corrections reduced ${corrections.reduction ?? 'n/a'}`)
   }
   if (report.impact?.allRuns) {
     const { baseline, candidate } = report.impact.allRuns.tokens
-    lines.push(`All attempts · tokens ${baseline} → ${candidate} plus ${report.impact.tokens.overhead} maintenance`)
+    lines.push(zh ? `全部尝试 · Token ${baseline} → ${candidate}，另计维护开销 ${report.impact.tokens.overhead}` : `All attempts · tokens ${baseline} → ${candidate} plus ${report.impact.tokens.overhead} maintenance`)
   }
-  for (const draft of report.improvements) lines.push(`improve  ${draft.skill} (${draft.sessions} sessions)  ${oneLine(draft.draft)}`)
-  for (const item of report.suggestions) lines.push(`${item.action}  ${oneLine(item.kind)}:${oneLine(item.id)}  ${oneLine(item.why)}`)
-  if (!report.suggestions.length) lines.push('Nothing outstanding from the retained evidence.')
-  lines.push(report.note)
-  out(report, flags.json, lines.join('\n'))
+  for (const draft of report.improvements) lines.push(zh ? `改进 ${draft.skill}（${draft.sessions} 个会话） ${draftZh(draft)}` : `improve  ${draft.skill} (${draft.sessions} sessions)  ${oneLine(draft.draft)}`)
+  for (const item of report.suggestions) lines.push(zh ? oneLine(`${actions[item.action]} ${item.kind === 'coverage' ? '' : item.id} ${reasonZh(item)}`) : `${item.action}  ${oneLine(item.kind)}:${oneLine(item.id)}  ${oneLine(item.why)}`)
+  if (!report.suggestions.length) lines.push(zh ? '现有证据中没有待复查项。' : 'Nothing outstanding from the retained evidence.')
+  lines.push(zh ? '只读本地记录。信号关联无法证明因果，缺失数据不按零计算。' : report.note)
+  out(report, false, lines.join('\n'))
 }

@@ -37,7 +37,48 @@
 const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unrecorded|unknown'
 const TONE = 'enum:expected|defect|policy|unknown'
 
+const reviewKeys = ['period', 'scope', 'window', 'tasks', 'cost', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
+const review = { required: reviewKeys, allowed: reviewKeys, probes: [['tasks.tasks', 'number'], ['cost.coverage', 'object'], ['paired', 'object|null']] }
+
 export const JSON_CONTRACT = {
+  roi: review,
+  daily: review,
+  weekly: review,
+  cost: {
+    required: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'groups', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'groups', 'warnings', 'note'],
+    probes: [['coverage.priced', 'number']],
+  },
+  'cost --examples': {
+    required: ['basis', 'prices'],
+    allowed: ['basis', 'prices'],
+    probes: [['prices', 'array']],
+  },
+  tasks: {
+    required: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note'],
+    probes: [['summary.acceptance.known', 'number']],
+  },
+  stale: {
+    required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
+    probes: [['items', 'array']],
+  },
+  patterns: {
+    required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
+    probes: [['groups', 'array']],
+  },
+  compare: {
+    required: ['format', 'formatVersion', 'scope', 'locale', 'card', 'taskHash', 'baselineHash', 'candidateHash', 'targetHash', 'written', 'executed', 'measurement', 'quality', 'regressed', 'reason'],
+    allowed: ['format', 'formatVersion', 'scope', 'locale', 'card', 'taskHash', 'baselineHash', 'candidateHash', 'targetHash', 'written', 'executed', 'measurement', 'quality', 'regressed', 'reason'],
+    probes: [['executed', 'boolean']],
+  },
+  demo: {
+    required: ['format', 'formatVersion', 'example', 'locale', 'steps', 'report', 'cleaned'],
+    allowed: ['format', 'formatVersion', 'example', 'locale', 'steps', 'report', 'cleaned'],
+    probes: [['steps', 'array']],
+  },
   init: { required: ['created', 'root', 'scope'], allowed: ['created', 'root', 'scope'] },
   record: {
     required: ['queued', 'scope', 'counter', 'reflect', 'reason'],
@@ -425,8 +466,8 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['total', 'number']],
   },
   insights: {
-    required: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
+    required: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'dashboard', 'coverage', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'dashboard', 'coverage', 'warnings', 'note'],
     probes: [['counts.suggestions', 'number'], ['suggestions', 'array'], ['impact', 'object|null']],
   },
   effects: {
@@ -435,8 +476,8 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['fixedBytes', 'number'], ['window.days', 'number']],
   },
   'recall --preview': {
-    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'warnings'],
-    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'warnings'],
+    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'warnings'],
+    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'warnings'],
     probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number']],
   },
   recall: {

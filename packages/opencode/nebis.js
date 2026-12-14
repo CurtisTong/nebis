@@ -118,24 +118,21 @@ function isToolFailure(state) {
  * usable as evidence. A part carrying neither still gets one entry, so the count
  * and the reference list cannot disagree about how many calls failed.
  */
-/**
- * One line naming what the user objected to, for the kernel's `refs`.
- *
- * Same reason as the S1 half: a count with no reference cannot become a
- * proposal, because nothing names the thing that was wrong. `hook.mjs` fills
- * `correctionRefs` from the transcript it reads; a plugin has no transcript to
- * point at, so the quote itself is the reference. Bounded here because the
- * kernel only folds a ref to 200 characters and the record should not carry a
- * paste.
- */
+// 纠正按类别和摘要关联，不把用户原话发往内核。
 function correctionRef(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const digest = createHash('sha256').update(text.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex')
+  return `${correctionCategory(text)}#${digest.slice(0, 16)}`
+}
+
+function validIdentifier(value) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@+-]{0,159}$/i.test(value) &&
+    !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(value)
 }
 
 function toolErrorRef(part) {
   // opencode 1.x names the tool `tool`; 2.x uses `name`.
   const named = typeof part?.name === 'string' && part.name.trim() !== '' ? part.name : part?.tool
-  const tool = typeof named === 'string' && named.trim() !== '' ? named : null
+  const tool = validIdentifier(named) ? named : null
   const state = part?.state
   const exit = typeof state?.metadata?.exit === 'number' && state.metadata.exit !== 0 ? `exit ${state.metadata.exit}` : null
   const status = state?.status === 'error' ? 'error' : null
@@ -180,9 +177,39 @@ function normalizeMessage(message) {
   return { role: message.info?.role ?? message.role, tokens: message.info?.tokens, parts }
 }
 
-function summarize(messages, sessionId, sawAgentAction = false) {
+// OpenCode 的 input 已扣除缓存。一个轮次只为同供应商、同模型的完整用量计费。
+function turnBilling(messages) {
+  const seen = new Set()
+  let billing
+  let requestHash
+  for (const info of messages) {
+    const provider = info.providerID ?? info.model?.providerID ?? info.provider
+    const model = info.modelID ?? info.model?.modelID ?? info.model
+    if (!validIdentifier(provider) || !validIdentifier(model)) return {}
+    if (billing && (provider !== billing.provider || model !== billing.model)) return {}
+    const id = info.requestId ?? info.requestID ?? info.request_id
+    const key = id || info.id || info
+    if (seen.has(key)) continue
+    seen.add(key)
+    const usage = info.tokens
+    const counts = { input: usage?.input, cacheRead: usage?.cache?.read, cacheWrite: usage?.cache?.write, output: usage?.output }
+    if (!billing) {
+      billing = { provider, model, ...counts }
+      if (typeof id === 'string' && id.trim()) requestHash = createHash('sha256').update(id).digest('hex')
+    } else {
+      for (const [name, value] of Object.entries(counts)) billing[name] += value
+    }
+    if (!Object.values(counts).every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        !Number.isSafeInteger(billing.input + billing.cacheRead + billing.cacheWrite + billing.output)) return {}
+  }
+  return billing ? { billing, ...(seen.size === 1 && requestHash ? { requestHash } : {}) } : {}
+}
+
+function summarize(messages, sessionId, sawAgentAction = false, billingStart = 0) {
   let toolErrors = 0
   let corrections = 0
+  const assistants = []
+  let index = 0
   let tokensIn = 0
   let tokensOut = 0
   // What broke, not only that something did. The kernel's `refs` is what a
@@ -204,7 +231,11 @@ function summarize(messages, sessionId, sawAgentAction = false) {
       tokensIn += Number(usage.input) || 0
       tokensOut += Number(usage.output) || 0
     }
-    if (role === 'assistant') sawAgentAction = true
+    if (role === 'assistant') {
+      if (index >= billingStart) assistants.push(raw.info ?? raw)
+      sawAgentAction = true
+    }
+    index += 1
     for (const part of parts) {
       if (part?.type === 'tool') {
         sawAgentAction = true
@@ -253,6 +284,7 @@ function summarize(messages, sessionId, sawAgentAction = false) {
     outcome: toolErrors > 0 ? 'partial' : hasMessages ? 'success' : 'unknown',
     signals,
     tokens: { in: tokensIn, out: tokensOut },
+    ...turnBilling(assistants),
   }
 }
 
@@ -416,9 +448,11 @@ function currentTurn(messages, state) {
   return messages.slice(start)
 }
 
-async function recordTurn({ command, commandArgs, sessionID, messages, cwd, state, eventType }) {
+async function recordTurn({ command, commandArgs, sessionID, messages, cwd, state, eventType, billingState }) {
   const turn = state ? currentTurn(messages, state) : messages
-  const record = summarize(turn, sessionID, state?.sawAgentAction)
+  // 1.x 的旧信号和 tokens 仍按会话统计，只有计费使用本轮新增的消息。
+  const start = billingState ? messages.length - currentTurn(messages, billingState).length : 0
+  const record = summarize(turn, sessionID, state?.sawAgentAction, start)
   if (eventType === 'session.execution.failed') record.outcome = 'failed'
   if (eventType === 'session.execution.interrupted') record.outcome = 'aborted'
   if (state) state.sawAgentAction ||= turn.some(hasAgentAction)
@@ -519,13 +553,19 @@ const nebisPlugin = {
   /** opencode 1.x entrypoint: its `event` hook replaces `setup` + subscribe. */
   async server(input = {}, options = {}) {
     const { command, commandArgs } = resolveCommand(options)
+    const boundaries = new Map()
     return {
       event: async ({ event }) => {
         if (event?.type !== 'session.idle') return
         try {
           const sessionID = event.data?.sessionID ?? event.properties?.sessionID
           if (!sessionID) return
+          const billingState = boundaries.get(sessionID) ?? {}
+          boundaries.delete(sessionID)
+          boundaries.set(sessionID, billingState)
+          if (boundaries.size > 256) boundaries.delete(boundaries.keys().next().value)
           await recordTurn({
+            billingState,
             command,
             commandArgs,
             sessionID,

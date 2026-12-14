@@ -31,7 +31,7 @@ function lab(t) {
     hook_event_name: 'UserPromptSubmit', prompt, session_id: session, cwd,
   })?.hookSpecificOutput?.additionalContext ?? ''
   query('init')
-  return { cwd, run, query, file, config, memory, hook }
+  return { cwd, home, run, query, file, config, memory, hook }
 }
 
 test('自动召回抑制弱匹配、已知内容、同会话重复和仅标点不同的记忆，手动查询不变', (t) => {
@@ -70,6 +70,87 @@ test('硬字节与估算 Token 两种上限均覆盖提示头，多轮共享预�
   assert.equal(hook('订单导出', 'fresh'), '')
   config({ RECALL_MAX_BYTES: -1 })
   assert.equal(query('status').config.RECALL_MAX_BYTES, 1024)
+})
+
+test('固定提示头和同分顺序不受存储顺序、会话或分类影响，诊断不进入上下文', (t) => {
+  const { memory, hook, file, query, home } = lab(t)
+  memory('订单导出按页查询', '订单导出需复核。', '订单导出需复核')
+  query('init', '--scope', 'user')
+  fs.writeFileSync(path.join(home, '.nebis/memory.jsonl'), JSON.stringify({ id: 'u1', status: 'merged', claim: '订单导出个人规则' }) + '\n')
+  const preview = () => query('recall', '--preview', '订单导出')
+  const first = preview()
+  const rows = fs.readFileSync(file('memory.jsonl'), 'utf8').trim().split('\n')
+  fs.writeFileSync(file('memory.jsonl'), rows.reverse().join('\n') + '\n')
+  assert.deepEqual(preview(), first)
+  assert.equal(first.selected.length, 2)
+  assert.equal(query('recall', '订单导出').hits.length, 3)
+  assert.doesNotMatch(first.text, /个人规则|taskType|session|budget|score|@|private/)
+  assert.equal(first.bytes, Buffer.byteLength(first.text))
+  assert.equal(first.bytes, first.headerBytes + first.selected.reduce((n, item) => n + item.bytes, 0))
+  assert.equal(first.estimatedTokens, Math.ceil(first.bytes / 4))
+  assert.equal(hook('订单导出'), first.text)
+  assert.equal(hook('修复订单导出', 'other'), first.text)
+  assert.equal(hook('订单导出'), '')
+  memory('订单导出按页查询', '订单导出需复核。', '订单导出需复核', '订单导出需复核！')
+  assert.equal(hook('订单导出'), '')
+  const session = query('recall', '--preview', '--session', 'private-session', '订单导出')
+  assert.equal(session.policy.usedSessionBytes, first.bytes)
+  assert.equal(session.policy.remainingSessionBytes, 2048 - first.bytes)
+  assert.equal(session.bytes, 0)
+})
+
+test('任务分类影响自动预算，显式预览、配置和全局硬上限按优先级生效', (t) => {
+  const { query, config, memory, hook } = lab(t)
+  memory(...['甲', '乙', '丙'].map((id) => `订单导出${id}${'长'.repeat(66)}`))
+  const preview = (text, ...args) => query('recall', '--preview', ...args, text)
+  for (const [text, type, limit, maxBytes, maxTokens, count] of [
+    ['订单导出是什么？', 'simple-qa', 1, 384, 96, 1],
+    ['请修复订单导出异常', 'bugfix', 3, 768, 192, 2],
+    ['请跨模块重构订单导出并补充测试', 'complex-dev', 3, 1024, 320, 3],
+    ['订单导出', 'default', 3, 1024, 320, 3],
+  ]) {
+    const result = preview(text)
+    assert.deepEqual(result.policy, { taskType: type, source: 'auto', limit, maxBytes, maxTokens, minScore: 2,
+      sessionBytes: 2048, usedSessionBytes: 0, remainingSessionBytes: 2048, tokenEstimate: 'ceil(utf8Bytes/4)', placement: 'additionalContext' })
+    assert.equal(result.selected.length, count)
+    assert.equal(result.limit, limit)
+    // 同一组样本旧版每轮 126 字节提示头、三条各 270 字节，共 936 字节。
+    assert.equal(result.headerBytes, 87)
+    assert.equal(result.bytes, 87 + count * 270)
+    assert.equal(hook(text, type), result.text)
+  }
+  assert.equal(preview('What is export?').policy.taskType, 'simple-qa')
+  assert.equal(preview('Fix export regression').policy.taskType, 'bugfix')
+  assert.equal(preview('Refactor export across modules').policy.taskType, 'complex-dev')
+  config({ RECALL_TASK_TYPE: 'simple-qa', RECALL_TASK_BUDGETS: { 'simple-qa': { limit: 0 } } })
+  assert.equal(preview('订单导出').policy.source, 'config')
+  assert.equal(hook('订单导出'), '')
+  assert.equal(query('recall', '订单导出').hits.length, 3)
+  config({ RECALL_LIMIT: 1, RECALL_MAX_BYTES: 512, RECALL_MAX_TOKENS: 100,
+    RECALL_TASK_BUDGETS: { bugfix: { limit: 4, maxBytes: 2048, maxTokens: 101 } } })
+  const capped = preview('修复订单导出', '--limit', '7')
+  assert.equal(capped.policy.limit, 1)
+  assert.equal(capped.policy.maxBytes, 512)
+  assert.equal(capped.policy.maxTokens, 100)
+  assert.equal(capped.selected.length, 1)
+  config({ RECALL_TASK_BUDGETS: { bugfix: { maxTokens: capped.estimatedTokens - 1 } } })
+  assert.equal(preview('修复订单导出').bytes, 0)
+  config({ RECALL_TASK_TYPE: 'typo', RECALL_TASK_BUDGETS: { bugfix: { maxBytes: -1 } } })
+  assert.equal(preview('修复订单导出').policy.maxBytes, 768)
+})
+
+test('只有自动召回预览可指定任务类型，临时覆盖不影响后续钩子', (t) => {
+  const { query, run, config, memory, hook } = lab(t)
+  memory('订单导出需复核', '订单导出需分页')
+  config({ RECALL_TASK_TYPE: 'simple-qa' })
+  const forced = query('recall', '--preview', '--task-type', 'complex-dev', '订单导出')
+  assert.equal(forced.policy.source, 'flag')
+  assert.equal(forced.selected.length, 2)
+  assert.equal(query('recall', '--preview', '--task-type', 'auto', '修复订单导出').policy.taskType, 'bugfix')
+  assert.equal(hook('订单导出').split('\n').length, 2)
+  for (const args of [['--task-type', 'bugfix'], ['--preview', '--task-type', 'typo']]) {
+    run(['recall', ...args, '订单导出', '--json'], undefined, 2)
+  }
 })
 
 test('曝光、真实读取、同会话反馈分开计量，日志不保存正文及原始会话，过期按日清理', (t) => {
@@ -199,6 +280,103 @@ test('单条版本实测只影响相近候选，预览、撤销和样本不足�
   assert.deepEqual(query('ranking').items, [])
 })
 
+test('持续增耗分级降权，重复轮次不增加任务数，预览和恢复均以显式写入为界', (t) => {
+  const { query, run, file, memory, hook, config } = lab(t)
+  memory('订单导出需复核', '订单导出需分页')
+  const first = () => query('recall', '--preview', '订单导出').selected[0]
+  const id = first().knowledgeId
+  const data = file('pairs.json')
+  const snapshot = file('stats/recall-ranking.json')
+  const args = ['ranking', '--file', data]
+  const base = { model: 'private', passed: true, acceptance: 'check', humanMinutes: 1, corrections: 0, tokens: 100 }
+  const pair = (taskId, tokens = 140, round = 1) => ({ taskId, round, knowledgeIds: [id], baseline: base, candidate: { ...base, tokens } })
+  const preview = (...pairs) => {
+    fs.writeFileSync(data, JSON.stringify({ source: 'real', overhead: { tokens: 0, humanMinutes: 0 }, pairs }))
+    return query(...args).items[0]
+  }
+  const three = [pair('a'), pair('b'), pair('c')]
+  assert.equal(preview(pair('a'), pair('a', 140, 2), pair('a', 140, 3)).factor, 1)
+  assert.equal(preview(pair('a', 9000), pair('b', 90), pair('c', 90)).factor, 1)
+  assert.equal(preview(pair('a', 0), pair('b'), pair('c')).factor, 1)
+  const mild = preview(...three, pair('a', 140, 2), pair('a', 140, 3))
+  assert.equal(mild.reason, 'higher-cost')
+  assert.equal(mild.factor, 0.9)
+  assert.equal(mild.evidence.bothPassedTasks, 3)
+  assert.equal(mild.evidence.metric, 'tokens')
+  assert.equal(mild.evidence.grossSaved, -200)
+  assert.equal(mild.evidence.medianSaved, -40)
+  assert(!fs.existsSync(snapshot))
+  assert.equal(first().knowledgeId, id)
+  query(...args, '--write')
+  assert.notEqual(first().knowledgeId, id)
+  assert.equal(query('recall', '订单导出').hits[1].ranking.factor, 0.9)
+  assert.equal(preview(...three, pair('d'), pair('e')).factor, 0.75)
+  assert.deepEqual(query('ranking').items, [mild])
+  query(...args, '--write')
+  const saved = fs.readFileSync(snapshot, 'utf8')
+  assert.equal(JSON.parse(saved).items[0].factor, 0.75)
+  assert.doesNotMatch(saved, /private|check|订单|taskId/)
+  assert.equal(preview(...three.slice(0, 2), { ...pair('c'), knowledgeIds: [id, 'memory:other'] }).factor, 1)
+  run([...args, '--write', '--json'], undefined, 3)
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), saved)
+  config({ RECALL_LIMIT: 1 })
+  assert.match(hook('订单导出'), /复核/)
+  memory('订单导出需复核', '订单导出需归档')
+  assert.match(hook('订单导出', 'new'), /归档/)
+  assert.equal(preview(...three).reason, 'version-mismatch')
+  query('ranking', '--uninstall')
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), saved)
+  query('ranking', '--uninstall', '--write')
+  assert.deepEqual(query('ranking').items, [])
+})
+
+test('旧快照按原有效期读取，新快照中权重和证据不一致时回到相关性排序', (t) => {
+  const { query, file, memory } = lab(t)
+  memory('订单导出需复核', '订单导出需分页')
+  const first = () => query('recall', '--preview', '订单导出').selected[0].knowledgeId
+  const knowledgeId = first()
+  const item = { knowledgeId, tasks: 3, factor: 0.75, reason: 'regressed' }
+  const snapshot = file('stats/recall-ranking.json')
+  fs.mkdirSync(path.dirname(snapshot), { recursive: true })
+  const save = (format, row, created = new Date().toISOString()) =>
+    fs.writeFileSync(snapshot, JSON.stringify({ format, created, items: [row] }))
+  save('nebis.ranking.v1', item)
+  assert.notEqual(first(), knowledgeId)
+  save('nebis.ranking.v1', item, '2000-01-01T00:00:00.000Z')
+  assert.equal(first(), knowledgeId)
+  save('nebis.ranking.v2', { ...item, evidence: { regressedTasks: 2, improvedPairs: 0, bothPassedTasks: 1 } })
+  assert.equal(first(), knowledgeId)
+  assert.match(query('ranking').warnings[0], /unreadable ranking/)
+})
+
+test('质量优先，单任务多次退化和混合质量证据均不降权', (t) => {
+  const { query, file, memory } = lab(t)
+  memory('订单导出需分页')
+  const id = query('recall', '--preview', '订单导出').selected[0].knowledgeId
+  const data = file('pairs.json')
+  const pair = (taskId, before, after, round = 1) => {
+    const common = { model: 'local', acceptance: 'check', humanMinutes: 1, corrections: 0 }
+    return { taskId, round, knowledgeIds: [id], baseline: { ...common, passed: before, tokens: 100 },
+      candidate: { ...common, passed: after, tokens: 200 } }
+  }
+  const assess = (...pairs) => {
+    fs.writeFileSync(data, JSON.stringify({ source: 'real', overhead: { tokens: 0, humanMinutes: 0 }, pairs }))
+    return query('ranking', '--file', data).items[0]
+  }
+  const losses = ['a', 'b', 'c', 'd', 'e'].map((id) => pair(id, true, false))
+  const ties = ['x', 'y', 'z'].map((id) => pair(id, true, true))
+  const gain = pair('g', false, true)
+  assert.equal(assess(...losses.slice(0, 2)).factor, 1)
+  assert.equal(assess(losses[0], pair('a', true, false, 2), ...ties).factor, 1)
+  assert.equal(assess(...losses, gain).factor, 1)
+  assert.equal(assess(...ties, gain).factor, 1.25)
+  const mild = assess(...losses.slice(0, 2), ties[0])
+  assert.equal(mild.reason, 'regressed')
+  assert.equal(mild.evidence.regressedTasks, 2)
+  assert.equal(mild.factor, 0.9)
+  assert.equal(assess(...losses).factor, 0.75)
+})
+
 test('冲突的规则不自动注入，不妨碍其他候选和人工核对', (t) => {
   const { query, memory, hook } = lab(t)
   memory('本项目使用 JDK 8', '本项目使用 JDK 17', '构建环境需要检查依赖')
@@ -209,4 +387,28 @@ test('冲突的规则不自动注入，不妨碍其他候选和人工核对', (t
   assert.equal(query('conflicts').total, 1)
   assert.equal(query('insights').counts.conflicts, 1)
   assert.equal(query('recall', text).hits.length, 3)
+})
+
+
+test('明确指定价格时按金额降权，模拟或漏价不能改变本地权重', (t) => {
+  const { query, run, file, memory } = lab(t)
+  memory('订单导出使用游标')
+  const id = query('recall', '--preview', '订单导出').selected[0].knowledgeId
+  const runData = (input, cacheRead) => ({ model: 'm', acceptance: 'check', passed: true, humanMinutes: 0, corrections: 0,
+    tokens: input + cacheRead, billing: { provider: 'test', model: 'm', ts: '2026-01-01', input, cacheRead, cacheWrite: 0, output: 0 } })
+  const pairs = ['a', 'b', 'c'].map((taskId) => ({ taskId, knowledgeIds: [id], baseline: runData(0, 200), candidate: runData(120, 0) }))
+  fs.writeFileSync(file('pairs.json'), JSON.stringify({ source: 'real', pairs, overhead: { tokens: 0, humanMinutes: 0 } }))
+  const args = ['ranking', '--file', file('pairs.json'), '--prices', file('rates.json')]
+  const prices = [{ provider: 'test', model: 'm', effectiveFrom: '2026-01-01', currency: 'USD', input: 1, cacheRead: 0.1, cacheWrite: 1, output: 1 }]
+  const save = (data) => fs.writeFileSync(file('rates.json'), JSON.stringify(data))
+  save({ prices: [] })
+  assert.equal(query(...args).items[0].factor, 1)
+  save({ prices, basis: 'scenario' })
+  run([...args, '--write', '--json'], undefined, 2)
+  assert.deepEqual(query('ranking').items, [])
+  save({ prices })
+  const item = query(...args, '--write').items[0]
+  assert.equal(item.evidence.metric, 'money')
+  assert.equal(item.factor, 0.9)
+  assert.deepEqual(query('ranking').items, [item])
 })

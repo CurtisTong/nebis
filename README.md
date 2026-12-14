@@ -20,6 +20,8 @@ inspect `doctor`, collect real sessions, then run `reflect` and review proposals
 before accepting them. See [Install](#install) for setup and
 [Adoption paths](#adoption-paths) for how much of the loop to enable.
 
+**0.2.0 is in release preparation and remains unpublished.** The npm install commands below fetch the published release. To evaluate this version, [pack locally](#install), install all seven tarballs outside the repository, verify that the CLI and proxy both report `0.2.0`, then run `nebis demo --locale zh`. The demo records, recalls, reflects, proposes, replays and reports in a temporary project and home, then cleans up.
+
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor
 ```
@@ -120,6 +122,27 @@ every change must wait for the final human confirmation. A proposal cannot chang
 this setting: `config.json` is protected by the `rule-tampering` refusal.
 
 ## Install
+
+### Test the local packages before installation
+
+Start at the repository root with Node.js 20 or newer. This offline check installs the local artifacts in a temporary directory to catch missing files and broken entry points.
+
+```bash
+(
+  set -e
+  scratch=$(mktemp -d)
+  export npm_config_offline=true
+  npm_config_pack_destination="$scratch" npm pack ./packages/*
+  cd "$scratch"
+  npm init -y
+  npm install ./*.tgz
+  node node_modules/@nebis/cli/bin/nebis.mjs --version
+  node node_modules/@nebis/nebis/bin/nebis.mjs --version
+  node_modules/.bin/nebis demo --locale zh
+)
+```
+
+### Install a published release
 
 ```bash
 # project scope: state travels with the repo and is shared with the team
@@ -585,6 +608,8 @@ These keys are enforced:
 | `RECALL_MAX_TOKENS` | estimated-token cap for one injection, header included (default 320) |
 | `RECALL_SESSION_BYTES` | rolling 24-hour bytes per project, host and session, including every header (default 2048) |
 | `RECALL_MIN_SCORE` | minimum match score for automatic injection (default 2; manual `recall` ignores it) |
+| `RECALL_TASK_TYPE` | automatic recall classifier, default `auto`, or fix to `simple-qa`, `bugfix`, `complex-dev` or `default` |
+| `RECALL_TASK_BUDGETS` | per-type caps on `limit`, `maxBytes` and `maxTokens`, subject to the remaining session budget |
 | `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180); also bounds recall-exposure history |
 
 Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time. `schedule --emit cron` and `schedule --emit launchd --job audit` only print templates.
@@ -650,13 +675,24 @@ without anyone noticing; this is the test that notices.
 init                    create the store for a scope (default: project)
 hook --tool <id>        translate a native tool hook payload from stdin and queue it
 record                  read a normalized record on stdin, queue it, decide trigger
-setup --tool <id>        preview installation or upgrade, add --write to initialize and wire
+setup [--tool <id>]      preview host wiring and local versions, add --write to apply
+demo                     try the full workflow in a temporary store
+tasks [--days 7]         review host sessions and explicit acceptance
+cost [--days 7] [--prices prices.json]  estimate observed costs by currency
+cost --examples          print a local price table template
+roi [--days 30] [--file pairs.json] [--prices prices.json]  review coverage, net savings and sensitivity
+daily [--prices prices.json] [--impact pairs.json]  report the last 24 hours
+weekly [--prices prices.json] [--impact pairs.json]  report the last seven days
+stale [--file baseline.json] [--days 30]  flag guidance for review
+patterns [--days 30]     find possible causes across sessions
+compare --file compare.json [--write]  prepare a replay card without running it
+recall --preview --task-type <type> -- <text…>  preview automatic context and limits
 preflight --file <path>  check dispatch folders and acceptance hashes, --examples shows input
-ranking [--file <path>]  inspect or preview measured weights, add --write to save
+ranking [--file <path> [--prices prices.json]]  inspect or preview measured weights, add --write to save
 conflicts                find incompatible rules and source locations
 improve [skill]          draft improvements for repeated post-read signals
 lessons --file <path>    extract review drafts from controlled behavior checks
-insights --html          render an offline report, add --write to save it
+insights --html [--projects dir1,dir2]  render an offline report, add --write to save it
 recall <text…>          search local memory and skill descriptions (default 3 hits)
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
@@ -702,6 +738,7 @@ proposal accept|reject|rollback
 skills                  list skills across scopes
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
+versions <skill> --show <hash>     print a stored version's body without applying it
 provider list           knowledge providers and this machine's readiness
 provider doctor [gbrain]  publish prerequisites, read-only
 publish plan            eligible work: kind, hash, slug, policy, risk
@@ -734,7 +771,7 @@ nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale en --html --write
 ```
 
-`setup` previews project wiring by default. Choose `zcode` or `claude-code` and optionally `--scope user`. After reviewing what the selected model may receive, use `--write` to initialize the store, wire hooks and verify files. Preview again after moving or upgrading the CLI. The command backs up changed configurations and repairs missing events or outdated paths. Disabled or unsafe configurations exit 3. It never grants trust, downloads upgrades or exports every skill. Check `activity.lastSeenAt` for actual host activity.
+`setup` previews project wiring by default. Omit `--tool` only when exactly one supported host is clearly identified. Otherwise specify `--tool zcode` or `--tool claude-code`. Use `--scope user` for personal wiring. The offline version check reads local package metadata. After reviewing what the selected model may receive, use `--write` to initialize the store, wire hooks and verify files. Preview again after moving or upgrading the CLI. The command backs up changed configurations and repairs missing events or outdated paths. Disabled or unsafe configurations exit 3. It never grants trust, downloads upgrades or exports every skill. Check `activity.lastSeenAt` for actual host activity.
 
 `conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
 
@@ -744,7 +781,47 @@ Keep the acceptance file outside the task folders. `preflight` resolves paths re
 
 Annotate task pairs with both anonymous `sourceProject` and `targetProject` codes to populate `impact` → `breakdown.transfer`. Different codes indicate a cross-project trial. Missing codes stay unknown. Only cross-project rounds declaring exactly one versioned item contribute to per-target portability estimates. One target or one improvement cannot establish general usefulness.
 
-`ranking` shows active weights. Preview measured pairs with `--file`. Only single, versioned items in `source: real` data with at least three independent tasks can be reweighted. Regressions and consistent cost increases receive ×0.75. Quality gains or savings supported by both totals and medians receive ×1.25. This never overrides relevance thresholds or budgets. `ranking --file pairs.json --write` replaces the local weights for that scope. They expire after 30 days and apply only to the measured version. `ranking --uninstall --write` clears them. `insights --html` prints standalone HTML. Add `--write` to save it under `reports/` and `--json` to get its path. Review metrics and identifiers before sharing.
+### Offline reports and task costs
+
+```bash
+nebis tasks --days 7 --json
+nebis cost --examples
+nebis cost --days 7 --prices prices.json
+nebis roi --days 30 --file pairs.json --prices prices.json
+nebis daily --prices prices.json --impact pairs.json
+nebis weekly --prices prices.json --impact pairs.json --locale zh
+nebis insights --projects dir1,dir2 --html
+```
+
+`tasks` and `cost` default to seven days and accept exact `--tool` and `--model` filters. A task groups one project, host and session. Each counts at most once for failure (S1) and once for explicit correction (S2). Check the latest explicit `accepted` and `humanMinutes` separately. A successful command alone leaves acceptance unknown.
+
+Host and plugin records use uncached `billing.input` by default. Set `billing.inputIncludesCache: true` on ingestion if the provider includes both cache reads and writes in its input count. The kernel subtracts both before storage. Always use disjoint counts in pair files. Plain `record` entries have source `agent` and are excluded from host observations. Supply manual measurements in pair files. Scenario prices are preview-only for ranking. Verify the rates and use `basis` of `estimate` before saving weights with `ranking --prices`.
+
+Use `cost --examples` to build a local `prices.json`. The top-level `basis` defaults to `estimate`. The example uses `scenario` for hypothetical rates. Replace the example rates per million tokens for `input`, `cacheRead`, `cacheWrite` and `output`. `cost` uses the selected store’s `prices.json` unless `--prices` supplies a file. It matches `provider` and `model` exactly, selects the latest `effectiveFrom` on or before the UTC usage date, and reports coverage and subtotals by currency. Missing usage or rates leave the amount unknown. These are offline estimates, separate from provider invoices.
+
+For paired `impact` data, `baseline`, `candidate` and `overhead` can each include `billing` with `provider`, `model`, `ts` (ISO date or timestamp with zone) and the same four token counts. Match the run model. Supply all four nonnegative integers together, summing to `tokens`, to price a row. For example, `{"provider":"demo","model":"m1","ts":"2026-02-01","input":700,"cacheRead":100,"cacheWrite":0,"output":200}` covers 1,000 tokens.
+
+`roi [--days 30] [--file pairs.json] [--prices prices.json]` applies the time window only to everyday activity. Without pairs, check coverage. With a file, review the **whole batch**. Net savings use all double-pass rounds less maintenance once. For sensitivity, take the median within each task, give tasks equal weight, then remove the largest positive task if another remains. Check the quartiles and whether net savings turn negative, including the monetary result. Missing required quantities, rates or a common currency leave monetary savings unknown.
+
+`daily` and `weekly` cover the rolling last 24 hours and seven days respectively. Both accept optional `--prices` and a whole `--impact` attachment. In `insights`, `--projects dir1,dir2` selects local project stores only for the offline task table. Other summaries still use the current store. The interactive table labels projects `P1`, `P2` in order, hashes model and skill names, and dates each task by its last activity in UTC. Use `--locale zh` for Chinese text in the main reports and in `setup`, `status` and `doctor`. JSON field names and reason codes stay stable.
+
+### Review guidance and prepare a comparison
+
+`patterns --days 30` groups possible common causes across at least two host sessions. `stale --days 30 [--file baseline.json]` flags guidance for review without changing it. Missing recorded use alone does not establish obsolescence. In the optional baseline, replace the sample version with the current 12-hex suffix, the package range with its exact declaration in `package.json`, and the file hash with the 64-hex SHA-256 of the project-relative file.
+
+```json
+{"items":[{"knowledgeId":"memory:build@0123456789ab","dependencies":{"typescript":"^5.6.0"},"files":{"tsconfig.json":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]}
+```
+
+`compare --file compare.json [--write]` previews an `artifact-stdin` replay card. `--write` creates the card without overwriting an existing one. Neither mode runs the checker. Add `runId` to the manifest to inspect a specific recorded measurement. Review the card and script before running a replay separately.
+
+```json
+{"id":"rt-check","target":"build-guide","baseline":"before.md","candidate":"after.md","checker":"node check.mjs","runs":3}
+```
+
+### Ranking and local reports
+
+`ranking` shows active weights. Preview measured pairs with `--file`. Only single, versioned items in `source: real` data with at least three independent tasks can be reweighted. Mixed quality changes or a single regressed task leave the weight unchanged. With no improvement, two to four regressed tasks receive ×0.9 and five or more receive ×0.75. With unchanged quality, a cost penalty requires negative total and median task savings for the same metric. Three or four double-pass tasks receive ×0.9, five or more ×0.75. Quality gains without regression or qualifying savings receive ×1.25. Explicit `ranking --file pairs.json --prices prices.json` substitutes estimated money for tokens and keeps minutes and corrections in the decision. This never overrides relevance thresholds or budgets. `ranking --file pairs.json --write` replaces the local weights for that scope. They expire after 30 days and apply only to the measured version. `ranking --uninstall --write` clears them. `insights --html` prints standalone HTML. Add `--write` to save it under `reports/` and `--json` to get its path. Review metrics and identifiers before sharing.
 
 ### Investigate repeated signals and measure costs
 
@@ -772,6 +849,8 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 Preview first, then write to the user configuration. Check the pinned CLI path and rewire if the installation moves. For a single repository, add `--scope project` to both commands and review the workspace hooks in ZCode. Uninstall with `nebis adapters --uninstall --tool zcode --write` in the same scope. Installation does not grant trust. Avoid wiring both scopes for one repository.
 
+`nebis recall --preview --task-type bugfix -- "fix order export"` shows the classification, header cost and remaining budget without recording exposure. The preview-only `--task-type` overrides `RECALL_TASK_TYPE` in `.nebis/config.json` (default `auto`). `RECALL_TASK_BUDGETS` sets `limit`, `maxBytes` and `maxTokens` by type. Defaults are 1 item, 384 bytes and 96 tokens for `simple-qa`, and 3 items, 768 bytes and 192 tokens for `bugfix`. `complex-dev` and `default` inherit global limits. Task budgets can only tighten global limits. The token estimate rounds UTF-8 bytes divided by four up to the next integer.
+
 On `UserPromptSubmit`, the hook searches the active store. The default is up to three complete references in `additionalContext`, limited to 1024 bytes and about 320 estimated tokens per prompt. Each project, tool and session has a rolling 24-hour budget of 2048 bytes by default. Every header counts against both byte limits. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
 
 Replace the example ID with a locally merged or rolled-back proposal. `recurrence` compares seven days on each side of adoption by default, shortening both windows for elapsed time, rollback or replacement. It matches specific S1 or explicit S2 references in the same project, host and source. Each session counts once, and sessions in the earlier window do not count again after adoption. `observed` means a match recurred, `not-observed` means comparable sessions yielded no match, and `insufficient-data` indicates inadequate evidence. Reworded failures may escape exact matching. These counts cannot establish causality.
@@ -795,7 +874,7 @@ nebis outcomes --days 7 --tool opencode
 
 `nebis effects` reports, per knowledge version, how often a reference was injected, how many matched sessions actually opened the skill body, and how many of those sessions later contained S1 or explicit S2. Exposure is written to `stats/recalls/<day>.jsonl` with a hashed session, a hashed project, the versioned identifier and byte counts only — never prompts, claims or raw session IDs. `gc` prunes it with `USAGE_RETENTION_DAYS`. Exposure is not a read, and a later signal is an association rather than proof that the knowledge helped or hurt.
 
-`nebis insights [--days 30] [--impact pairs.json]` is the one read-only view over gaps, skill health, knowledge effects, trend windows and up to three recent recurrence checks. It returns ranked next actions with the evidence behind each, reports missing coverage instead of zeros, and never writes to the store. Attaching `--impact` adds a paired-cost summary when a private file is available.
+`nebis insights [--days 30] [--impact pairs.json]` gives a read-only summary of gaps, skill health, knowledge effects, trend windows and up to three recent recurrence checks. It returns ranked next actions with the evidence behind each, reports missing coverage instead of zeros, and never writes to the store. Attaching `--impact` adds a paired-cost summary when a private file is available.
 
 `impact` also accepts optional `round`, `difficulty` (`standard` or `hard`) and `knowledgeIds` per pair. Repeating the same `taskId` with different `round` values turns one observation into a repeated measurement: the report keeps independent-task counts separate from pair counts, uses a median per task, and marks a task whose rounds disagree. Each `knowledgeIds` entry may pin a version with `@` plus 12 lowercase hex characters; exactly one identifier per round enables per-knowledge attribution, several are reported only as joint exposure, and an absent field is unknown rather than unexposed. Group savings exclude the batch overhead, which is still subtracted once in the global `netSaved`.
 
@@ -1485,7 +1564,7 @@ The 0.18.4 runtime bundled with ZCode 4.2.0 ran in desktop mode. The isolated te
 
 To reproduce on macOS, run `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`. It requires an installed host and runs separately from `npm test`.
 
-### npm: a scope and six trusted publishers
+### npm: a scope and seven trusted publishers
 
 The release workflow publishes on a `v*` tag with provenance, and packs a dry run
 from `workflow_dispatch`. It authenticates with **Trusted Publishing**, not a
@@ -1578,7 +1657,7 @@ task rule. A false negative stays silent, which is the same trade the denylist m
 
 ## Packages
 
-The plugins ship separately, so a lagging plugin cannot hold back a kernel release.
+The plugins install separately and share the kernel’s release version.
 
 | Package | What it is |
 |---|---|
@@ -1606,7 +1685,7 @@ not from a laptop — npm refuses to attest a publish that has no CI identity.
    `.github/workflows/release.yml` fails if the tag and any package version
    disagree.
 2. Configure a trusted publisher for each of the seven packages (see *npm: a
-   scope and six trusted publishers*). No secret is involved: the workflow's
+   scope and seven trusted publishers*). No secret is involved: the workflow's
    OIDC token (`id-token: write`) is the credential.
 3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which
    packs and verifies without touching the registry.
@@ -1614,8 +1693,7 @@ not from a laptop — npm refuses to attest a publish that has no CI identity.
 The names were unclaimed on the public registry when the workflow was written
 (`@nebis/registry` was added later and checked the same way); the `@nebis` scope
 has to be owned by the publishing account, which is a one-time manual step on
-npmjs.com. The tag check covers every package, so a release cannot ship five of
-six at one version.
+npmjs.com. The tag check requires all seven package versions to match.
 
 ## Development
 

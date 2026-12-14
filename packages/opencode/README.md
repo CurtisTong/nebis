@@ -17,6 +17,15 @@ assistant `tokens.in` / `tokens.out`. A correction at the start of a later turn
 still counts if the assistant acted earlier. On first observation or when the
 boundary is lost, the adapter starts at the latest user request it can identify.
 
+For billing, each assistant message must supply `providerID`, `modelID` and
+`tokens` with `input` (uncached), `cache.read`, `cache.write` and `output`.
+The adapter reads these fields from `info` on 1.x and the message on 2.x.
+It omits `billing` for mixed providers or models and for missing counters.
+A repeated request or message ID counts once within a turn. A single request
+with an explicit request ID also gets a SHA-256 digest. Correction references
+contain a category and digest. Finishing a turn supplies neither user acceptance
+nor human time. The existing `tokens.in` and `tokens.out` totals are unchanged.
+
 An execution failure records `failed` and an interruption records `aborted`,
 even if context is unavailable. Otherwise a tool failure gives `partial` and
 missing, unreadable or empty messages give `unknown`. The 1.x idle hook keeps

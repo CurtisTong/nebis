@@ -30,14 +30,7 @@ const BIN = path.join(ROOT, 'bin', 'nebis.mjs')
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-locale-'))
 const home = path.join(sandbox, 'home')
 fs.mkdirSync(home, { recursive: true })
-const baseEnv = { ...process.env, HOME: home, USERPROFILE: home }
-delete baseEnv.DSH_PROFILE_DIR
-// The environment must not decide the language in these checks: the machine's
-// own `LANG` would otherwise answer them.
-delete baseEnv.LANG
-delete baseEnv.LC_ALL
-delete baseEnv.LC_MESSAGES
-delete baseEnv.NEBIS_LANG
+const baseEnv = { HOME: home, USERPROFILE: home, PATH: path.join(sandbox, 'bin') }
 
 let passed = 0
 let failed = 0
@@ -62,6 +55,7 @@ function runAny(args, { env = baseEnv } = {}) {
   try {
     const stdout = execFileSync(process.execPath, [BIN, ...args], {
       env,
+      cwd: sandbox,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -141,6 +135,33 @@ check('the sentence beside a code is the one the reader is reading', () => {
 })
 
 /* ----------------------------------------------------------------- the commands */
+
+check('核心命令的中文显示不改变英文 JSON', () => {
+  for (const [args, pattern] of [
+    [['setup', '--tool', 'zcode'], /预览[\s\S]*--write/],
+    [['status'], /技能[\s\S]*复盘/],
+    [['doctor'], /适配器[\s\S]*问题[\s\S]*PATH/],
+  ]) {
+    const text = runAny([...args, '--locale', 'zh-CN'])
+    assert(text.status === 0 && pattern.test(text.stdout), text.stderr + text.stdout)
+    const env = { ...baseEnv, NEBIS_LANG: 'zh' }
+    assert(pattern.test(runAny(args, { env }).stdout), args.join(' '))
+    assert(!pattern.test(runAny([...args, '--locale', 'en'], { env }).stdout), '语言覆盖失败')
+    const en = runAny([...args, '--json'])
+    const zh = runAny([...args, '--json', '--locale', 'zh'])
+    assert(en.status === 0 && zh.stdout === en.stdout, args.join(' '))
+  }
+})
+
+check('错误提示保留退出码和 JSON 英文错误', () => {
+  for (const args of [['status', '--scope', 'bad'], ['setup'], ['setup', '--tool', 'codex']]) {
+    const text = runAny([...args, '--locale', 'zh'])
+    assert(text.status === 2 && /请/.test(text.stderr), text.stderr)
+    const en = runAny([...args, '--json'])
+    const zh = runAny([...args, '--json', '--locale', 'zh'])
+    assert(zh.status === 2 && JSON.parse(zh.stdout).code === 2 && en.stdout === zh.stdout, zh.stdout)
+  }
+})
 
 check('a store is read in the language that was asked for', () => {
   // A store with one refused proposal, so the document carries a sentence.

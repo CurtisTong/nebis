@@ -1,44 +1,89 @@
 import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { versionedId } from './exposure.mjs'
-import { analyzeImpact } from './impact.mjs'
+import { compareImpact, loadImpactInput } from './impact.mjs'
+import { loadPrices } from './cost.mjs'
+import { pricePairs } from './savings.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { layout, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
 import { exists, readJson, writeJsonAtomic } from './util.mjs'
 
 const lifetime = 30 * 86400000
-const format = 'nebis.ranking.v1'
+const format = 'nebis.ranking.v2'
+const minTasks = 3
+const minRegressedTasks = 2
+const strongEvidence = 5
+const costs = ['tokens', 'humanMinutes', 'corrections']
 const fileFor = (scope, cwd) => path.join(layout(scope, { cwd }).stats, 'recall-ranking.json')
 
-// 分数最多调整四分之一。匹配门槛、可见范围与预算仍由原始规则决定。
-function evaluate(group, impact) {
+// 只用单版本的独立任务判断趋势。总额按实计费，中位数由 impact 先在任务内归并。
+function evidenceFor(group) {
+  const { regressedTasks, bothPassedTasks, quality } = group
+  const evidence = { regressedTasks, improvedPairs: quality.improved, bothPassedTasks }
+  if (group.money) {
+    evidence.currency = group.money.currency ?? null
+    evidence.basis = group.money.basis
+  }
+  const metrics = group.money ? ['money', 'humanMinutes', 'corrections'] : costs
+  const metric = metrics.find((key) => group[key].grossSaved < 0 && group[key].medianSaved < 0)
+  if (metric) {
+    const { grossSaved, medianSaved } = group[metric]
+    return { ...evidence, metric, grossSaved, medianSaved }
+  }
+  return evidence
+}
+
+function evaluate(group, impact, evidence) {
   const { quality, bothPassedTasks, tokens, humanMinutes, corrections } = group
   if (!versionedId.test(group.knowledgeId)) return 'unversioned'
-  if (group.tasks < 3) return 'insufficient'
-  if (quality.regressed) return 'regressed'
+  if (group.tasks < minTasks) return 'insufficient'
+  // 质量信号混合或只有一个任务退化时，不再用成本变化决定升降。
+  if (quality.regressed && quality.improved) return 'inconclusive'
+  if (quality.regressed) return evidence.regressedTasks >= minRegressedTasks ? 'regressed' : 'insufficient'
   if (quality.improved) return 'improved'
-  if (bothPassedTasks < 3) return 'insufficient'
-  const metrics = [tokens, humanMinutes, corrections]
-  if (metrics.some((m) => m.grossSaved < 0 && m.medianSaved < 0)) return 'higher-cost'
-  if (metrics.every((m) => m.grossSaved >= 0 && m.medianSaved >= 0) &&
-      ((tokens.medianSaved > 0 && impact.tokens.netSaved > 0) ||
+  if (bothPassedTasks < minTasks) return 'insufficient'
+  if (evidence.metric) return 'higher-cost'
+  const expense = group.money ?? tokens
+  const net = (impact.money ?? impact.tokens).netSaved
+  if (group.money && (group.money.status !== 'priced' || impact.money.status !== 'priced')) return 'inconclusive'
+  if ([expense, humanMinutes, corrections].every((m) => m.grossSaved >= 0 && m.medianSaved >= 0) &&
+      ((expense.medianSaved > 0 && net > 0 && (!group.money || !group.money.dominated)) ||
        (humanMinutes.medianSaved > 0 && impact.humanMinutes.netSaved > 0) || corrections.medianSaved > 0)) return 'lower-cost'
   return 'inconclusive'
 }
 
-function factor(reason) {
+function factor(reason, evidence) {
   if (['improved', 'lower-cost'].includes(reason)) return 1.25
-  if (['regressed', 'higher-cost'].includes(reason)) return 0.75
+  if (reason === 'regressed') return evidence.regressedTasks >= strongEvidence ? 0.75 : 0.9
+  if (reason === 'higher-cost') return evidence.bothPassedTasks >= strongEvidence ? 0.75 : 0.9
   return 1
+}
+
+function validItem(row, legacy) {
+  if (!versionedId.test(row?.knowledgeId) || !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
+  const { reason, evidence, tasks } = row
+  if (legacy) return (['regressed', 'higher-cost'].includes(reason) && row.factor === 0.75) ||
+    (['improved', 'lower-cost'].includes(reason) && row.factor === 1.25)
+  if (!evidence || row.factor === 1 || row.factor !== factor(reason, evidence)) return false
+  const { regressedTasks, improvedPairs, bothPassedTasks, metric, grossSaved, medianSaved } = evidence
+  if (![regressedTasks, improvedPairs, bothPassedTasks].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+      regressedTasks > tasks || bothPassedTasks > tasks) return false
+  if (metric !== undefined && (![...costs, 'money'].includes(metric) || !Number.isFinite(grossSaved) || grossSaved >= 0 ||
+      !Number.isFinite(medianSaved) || medianSaved >= 0)) return false
+  if (reason === 'regressed') return regressedTasks >= minRegressedTasks && !improvedPairs
+  if (regressedTasks) return false
+  if (reason === 'improved') return improvedPairs > 0
+  if (improvedPairs || bothPassedTasks < minTasks) return false
+  return reason === (metric ? 'higher-cost' : 'lower-cost')
 }
 
 function readPolicy(scope, cwd) {
   const data = readJson(fileFor(scope, cwd))
   if (!data) return null
   const at = Date.parse(data.created)
-  if (data.format !== format || !Number.isFinite(at) || !Array.isArray(data.items) ||
-      !data.items.every((row) => versionedId.test(row?.knowledgeId) && factor(row.reason) !== 1 &&
-        Number.isSafeInteger(row.tasks) && row.tasks >= 3 && row.factor === factor(row.reason))) {
+  const legacy = data.format === 'nebis.ranking.v1'
+  if ((!legacy && data.format !== format) || !Number.isFinite(at) || !Array.isArray(data.items) ||
+      !data.items.every((row) => validItem(row, legacy))) {
     throw new Error('Unrecognized ranking file.')
   }
   return data
@@ -65,13 +110,30 @@ export function cmdRanking(flags, args, cwd) {
   if (args.length || (flags.uninstall && flags.file !== undefined) || (flags.write && !flags.uninstall && !flags.file)) {
     die('ranking accepts --file <pairs.json> or --uninstall, with optional --write', 2)
   }
+  if (flags.prices !== undefined && !flags.file) die('ranking --prices requires --file', 2)
   const scope = resolvedScope(flags, cwd)
   const warnings = []
   const current = [...rankingFor(scope, cwd, warnings).values()]
   let items = current
   if (flags.file !== undefined) {
     let impact
-    try { impact = analyzeImpact(cwd, flags.file) } catch (err) { die(err.message, 2) }
+    try {
+      const data = loadImpactInput(cwd, flags.file)
+      impact = compareImpact(data)
+      if (flags.prices !== undefined) {
+        const prices = loadPrices(scope, cwd, flags.prices)
+        if (prices.basis === 'scenario') {
+          if (flags.write) die('Scenario prices are for preview only.', 2)
+          warnings.push('Scenario prices. Preview only.')
+        }
+        impact.money = pricePairs(data, prices)
+        if (impact.money.status === 'unknown') warnings.push(`Incomplete pricing: ${impact.money.reason}.`)
+        for (const group of impact.breakdown?.byKnowledge.single ?? []) {
+          const pairs = data.pairs.filter((p) => p.knowledgeIds?.length === 1 && p.knowledgeIds[0] === group.knowledgeId)
+          group.money = pricePairs({ pairs, overhead: { tokens: 0 } }, prices)
+        }
+      }
+    } catch (err) { die(err.message, 2) }
     if (impact.source !== 'real') die('ranking requires measured pairs, not examples', 2)
     const versions = new Map(activeMemory(readMemory(scope, { cwd })).filter((m) => !isFixture(m)).map((m) => [m.id, memoryHash(m)]))
     items = (impact.breakdown?.byKnowledge.single ?? []).map((group) => {
@@ -79,8 +141,9 @@ export function cmdRanking(flags, args, cwd) {
       const [name, hash] = knowledgeId.split('@')
       const [kind, id] = name.split(':')
       const version = kind === 'skill' ? readSkill(scope, id, { cwd })?.hash.slice(0, 12) : versions.get(id)
-      const reason = hash && version !== hash ? 'version-mismatch' : evaluate(group, impact)
-      return { knowledgeId, tasks, reason, factor: factor(reason) }
+      const evidence = evidenceFor(group)
+      const reason = hash && version !== hash ? 'version-mismatch' : evaluate(group, impact, evidence)
+      return { knowledgeId, tasks, reason, factor: factor(reason, evidence), evidence }
     })
     if (!items.length) warnings.push('No single-knowledge comparisons in this file.')
   }
@@ -96,6 +159,12 @@ export function cmdRanking(flags, args, cwd) {
   }
   const mode = flags.write ? 'saved' : flags.file || flags.uninstall ? 'preview' : 'active'
   const lines = [`Ranking (${scope}, ${mode}) · ${eligible.length} weighted versions`,
-    ...items.map((x) => `${x.knowledgeId}  ×${x.factor}  ${x.reason} (${x.tasks} tasks)`), ...warnings]
+    ...items.map(({ knowledgeId, factor, reason, tasks, evidence: e }) => {
+      const label = `${knowledgeId}  ×${factor}  ${reason} (${tasks} tasks)`
+      if (!e) return label
+      const quality = `${e.regressedTasks} regressed tasks, ${e.improvedPairs} improved pairs, ${e.bothPassedTasks} double-pass tasks`
+      const cost = e.metric ? `, ${e.metric} saved ${e.grossSaved} total / ${e.medianSaved} median` : ''
+      return `${label}  ${quality}${cost}`
+    }), ...warnings]
   out({ scope, mode, items, warnings }, flags.json, lines.join('\n'))
 }

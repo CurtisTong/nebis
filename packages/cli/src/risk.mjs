@@ -25,6 +25,13 @@ export const DEFAULTS = {
   RECALL_MAX_TOKENS: 320,
   RECALL_SESSION_BYTES: 2048,
   RECALL_MIN_SCORE: 2,
+  RECALL_TASK_TYPE: 'auto',
+  RECALL_TASK_BUDGETS: {
+    'simple-qa': { limit: 1, maxBytes: 384, maxTokens: 96 },
+    bugfix: { limit: 3, maxBytes: 768, maxTokens: 192 },
+    'complex-dev': {},
+    default: {},
+  },
   CONTEXT_TOKENS: 200000,
   SKILL_DESC_BUDGET_PCT: 1,
   // 5%, not 10%. The renderer caps `nebis-memory` at MAX_MEMORY_ENTRIES x
@@ -58,6 +65,16 @@ export const DEFAULTS = {
   PUBLISH_ALLOW_SKILLS: false,
   PUBLISH_DENY_PROJECTS: [],
   PUBLISH_SLUG_PREFIX: 'nebis',
+}
+
+export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
+
+function validRecallBudgets(budgets) {
+  const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  return object(budgets) && Object.entries(budgets).every(([type, budget]) =>
+    Object.hasOwn(DEFAULTS.RECALL_TASK_BUDGETS, type) && object(budget) &&
+    Object.entries(budget).every(([key, value]) => ['limit', 'maxBytes', 'maxTokens'].includes(key) &&
+      Number.isSafeInteger(value) && value >= 0 && (key !== 'limit' || value <= 50)))
 }
 
 const RISK_TABLE = [
@@ -618,6 +635,12 @@ export function checkConfigValues(raw = {}) {
   }
   if ('RECALL_LIMIT' in raw && (!Number.isSafeInteger(raw.RECALL_LIMIT) || raw.RECALL_LIMIT < 1 || raw.RECALL_LIMIT > 50)) {
     bad('RECALL_LIMIT', 'must be an integer from 1 to 50')
+  }
+  if ('RECALL_TASK_TYPE' in raw && !recallTaskTypes.includes(raw.RECALL_TASK_TYPE)) {
+    bad('RECALL_TASK_TYPE', `must be one of ${recallTaskTypes.join(', ')}`)
+  }
+  if ('RECALL_TASK_BUDGETS' in raw && !validRecallBudgets(raw.RECALL_TASK_BUDGETS)) {
+    bad('RECALL_TASK_BUDGETS', 'expected task types with non-negative integer limit (0–50), maxBytes or maxTokens')
   }
   if ('VERSION_RETENTION' in raw) {
     const value = Number(raw.VERSION_RETENTION)
