@@ -37,6 +37,21 @@ nebis doctor
 - 在没有 `memoryId` 和匹配的 `baseHash` 的情况下 amend/retire 记忆
 - 把损坏的计数器/批次/提案当作空存储库
 
+## 自动召回与同类错误复发
+
+```bash
+nebis adapters --apply --tool zcode --auto-recall
+nebis adapters --apply --tool zcode --auto-recall --write
+nebis doctor
+nebis recurrence p-20261214-001 --days 7 --json
+```
+
+第一条只预览，第二条在用户配置安装任务事件。先核对命令路径，使用稳定安装的 CLI，移动安装后重新接线。若选择 `--scope project`，请在预览和写入时都带上它，并在 ZCode 中审核工作区钩子。卸载用 `nebis adapters --uninstall --tool zcode --write`，作用域须与安装一致。安装不会授予信任。避免在同一项目同时安装两层。
+
+`UserPromptSubmit` 在提交任务时查询当前作用域，命中时以 `additionalContext` 返回最多 3 条、合计不超过 2048 字节的参考资料。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
+
+将示例 ID 换成已合并或已回滚的本地提案。`recurrence` 默认比较合并前后各 7 天，必要时根据已过时间、回滚或替换时间对称缩短窗口。在相同项目、宿主及来源中精确匹配可核对的 S1 或明确 S2 引用。同一会话只算一次，后窗排除前窗出现的会话。`observed` 表示再次观测到，`not-observed` 表示有对照但未发现相同引用，`insufficient-data` 表示证据不足。措辞变化可能导致漏匹配，结果不能证明修改的因果效果。
+
 ## 任务开始前检索，完成后看趋势
 
 ```bash
@@ -63,6 +78,7 @@ init                    为某个作用域创建存储库
 hook --tool <id>        翻译原生工具钩子负载并将其入队
 record                  从 stdin 读取规范化记录，入队，判定是否触发
 recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
+recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
 reflect --compact       只显示可学习记录和批次摘要
 reflect                 显示持久反思批次（到期则创建一个）

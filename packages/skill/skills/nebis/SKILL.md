@@ -13,6 +13,12 @@ The kernel (`nebis` CLI) is **inert**: no network of its own, no model calls, no
 
 `recall` 不会写入使用日志。确实参考了某条记忆，且项目启用了使用记录时，用命中的作用域和 ID 执行 `nebis usage memory <id> --scope <project|user>`。技能只在打开正文后计入读取，宿主已自动记录时不要重复上报。`case` 仅供历史参考，`truncated: true` 时先核对对应存储的 `memory.jsonl`。不可将正文或用户原话拼接成 shell 命令。
 
+## 任务前召回与采纳后复查
+
+用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code`。当前库命中时，宿主会将最多 3 条、合计不超过 2048 字节的本地资料交给模型。已提供相关上下文时避免重复检索。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
+
+用户要判断某条提案是否减少了重复错误时，运行只读命令 `nebis recurrence <id> --days 7 --json`。报告实际窗口、匹配会话数及分母，并注明缺失或歧义证据。`observed` 表示新会话出现了相同引用，`not-observed` 仅表示当前样本未发现，`insufficient-data` 表示无法判断。不要从摘要还原原文，也不要仅凭未复发推断因果收益。
+
 ## The loop
 
 ```

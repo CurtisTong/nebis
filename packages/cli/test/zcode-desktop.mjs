@@ -1,0 +1,114 @@
+// 可选真机验证。传入本机 ZCode 的 Resources 目录，仅使用临时配置和回环模型替身。
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const resources = process.argv[2]
+if (!resources || !path.isAbsolute(resources)) throw new Error('Pass the installed ZCode Resources directory')
+const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+const host = path.join(resources, 'glm', 'zcode.cjs')
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-desktop-')))
+const cwd = path.join(root, 'project')
+const home = path.join(root, 'home')
+const provider = path.join(root, 'provider.json')
+fs.mkdirSync(cwd)
+fs.mkdirSync(home)
+const marker = `page-orders-${randomUUID()}`
+let sawRecall = false
+let requestedRead = false
+let sawReadResult = false
+const server = http.createServer(async (req, res) => {
+  if (!req.url.endsWith('/chat/completions')) return res.writeHead(404).end()
+  let body = ''
+  for await (const chunk of req) body += chunk
+  const input = JSON.parse(body)
+  if (JSON.stringify(input.messages).includes(marker)) sawRecall = true
+  if (input.messages.some((message) => message.role === 'tool')) sawReadResult = true
+  const read = input.tools?.find((tool) => tool.function?.name === 'Read')
+  const call = read && !requestedRead
+  const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'probe', type: 'function', function: {
+    name: 'Read', arguments: JSON.stringify({ file_path: path.join(cwd, 'missing.txt') }),
+  } }] } : { role: 'assistant', content: 'done' }
+  if (call) requestedRead = true
+  const chunk = (data, reason) => ({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: input.model,
+    choices: [{ index: 0, delta: data, finish_reason: reason }] })
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  res.write(`data: ${JSON.stringify(chunk(delta, null))}\n\n`)
+  res.end(`data: ${JSON.stringify(chunk({}, call ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`)
+})
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+try {
+  const base = `http://127.0.0.1:${server.address().port}`
+  const env = {
+    HOME: home, USERPROFILE: home, TMPDIR: root, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    TERM: 'dumb', NO_COLOR: '1', ZCODE_DATA_BASE_DIR: home, ZCODE_BASE_URL: base,
+    ZCODE_MODEL_TELEMETRY_ENABLED: 'false', ZCODE_MODEL_RETRY_MAX_RETRIES: '0',
+    ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path.join(resources, 'config', 'provider', 'zcode-builtin.json'),
+    ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: provider,
+  }
+  const providerId = 'local-test'
+  const modelId = 'fixture'
+  fs.writeFileSync(provider, JSON.stringify({ schemaVersion: 1, config: {
+    defaultModelSelection: { providerId, modelId },
+    providerConfigRules: { providerRules: [{ providerId, enabled: true, providerName: 'Local test', config: {
+      group: 'standard-personal', access: { type: 'api-key', apiKey: randomUUID() },
+      api: { type: 'openai-chat-completions', baseUrl: `${base}/v1` }, personalModelIds: [modelId],
+    } }] },
+    modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+  } }))
+  const options = { cwd, env, timeout: 30000, encoding: 'utf8' }
+  const nebis = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args, '--json'], options))
+  const zcode = async (...args) => (await promisify(execFile)(process.execPath, [host, ...args], options)).stdout
+  console.log(`ZCode runtime ${(await zcode('--version')).trim()}`)
+  nebis('init')
+  const hooks = ['adapters', '--tool', 'zcode', '--write']
+  nebis(...hooks, '--apply', '--scope', 'project', '--auto-recall')
+  const review = JSON.parse(await zcode('hooks', 'trust', 'review', '--workspace', cwd, '--json'))
+  assert.deepEqual(review.items.map((item) => item.event).sort(), ['PostToolUseFailure', 'Stop', 'UserPromptSubmit'])
+  nebis(...hooks, '--uninstall', '--scope', 'project')
+  nebis(...hooks, '--apply', '--scope', 'user', '--auto-recall')
+  fs.writeFileSync(path.join(cwd, '.nebis/memory.jsonl'), JSON.stringify({ id: 'm-orders', status: 'merged', claim: `订单导出 ${marker}` }) + '\n')
+  const prompt = (...args) => zcode('--surface', 'desktop', '--mode', 'guarded', '--cwd', cwd, ...args)
+  await prompt('--prompt', '订单导出')
+  const queue = path.join(cwd, '.nebis/queue')
+  const rows = () => fs.readdirSync(queue).filter((file) => file.endsWith('.jsonl')).flatMap((f) =>
+    fs.readFileSync(path.join(queue, f), 'utf8').split('\n').filter(Boolean).map(JSON.parse))
+  const first = rows()
+  console.log({ sawRecall, requestedRead, sawReadResult, records: first.length })
+  assert(sawRecall && requestedRead && sawReadResult)
+  assert(first.some((row) => row.signals.some((s) => s.type === 'S1' && /^Read:failure#[a-f0-9]{16}$/.test(s.refs[0]))))
+  assert(first.some((row) => row.signals.length === 0))
+  const id = 'p-20261214-001'
+  fs.writeFileSync(path.join(cwd, 'proposal.json'), JSON.stringify({
+    id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'medium',
+    claim: '本项目的订单示例文件可能不存在。', evidence: [{ session: first[0].session, step: 1, signal: 'S1' }],
+  }))
+  nebis('propose', '--file', 'proposal.json')
+  nebis('proposal', 'accept', id)
+  await prompt('--resume', first[0].session, '--prompt', '错了，订单导出应该分页')
+  const records = rows()
+  assert(records.some((row) => row.signals.some((s) => s.type === 'S2' && s.categories.explicit === 1)))
+  assert(!JSON.stringify(records).includes('订单导出'))
+  assert.equal(nebis('status').counter.n, 1)
+  requestedRead = false
+  await prompt('--prompt', '再检查一次订单导出')
+  const recurrence = nebis('recurrence', id)
+  assert.equal(recurrence.status, 'observed', JSON.stringify(recurrence))
+  assert.equal(recurrence.after.matchedSessions, 1)
+  console.log('recurrence', recurrence.status, recurrence.after)
+  const captured = rows()
+  nebis(...hooks, '--uninstall', '--scope', 'user')
+  await prompt('--prompt', '新的任务')
+  assert.deepEqual(rows(), captured)
+  console.log('ZCode desktop hook lifecycle ok')
+} finally {
+  server.close()
+  server.closeAllConnections()
+  fs.rmSync(root, { recursive: true, force: true })
+}

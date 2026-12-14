@@ -8696,6 +8696,7 @@ check('every --json shape matches the documented contract', () => {
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    recurrence: () => run(['recurrence', 'p-20261205-400', '--json'], { cwd: dir }),
     outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
     recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
     reflect: () => run(['reflect', '--json'], { cwd: dir }),

@@ -109,9 +109,8 @@ export const BUILTIN_ADAPTERS = [
     },
     notes: [
       'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
-      'user config verified on ZCode 0.18.0; workspace hooks require review in Settings',
-      'ZCode 4.x desktop removes the CLI and moves hooks into plugins: this config path does not run there',
-      'transcript_path holds only the last assistant message: no tool results, so no S1/S2',
+      'Stop alone only sees the final reply. Use --apply --tool zcode --auto-recall for prompt context, explicit corrections and tool failures.',
+      'ZCode 4.2.0 desktop surface verified with a local model stub. Review project hooks in Settings before use.',
     ],
   },
 ]
@@ -291,9 +290,8 @@ export const VERIFICATION = {
     levels: { schema: true, runtime: true, events: false, e2e: false },
     verifiedOn: 'ZCode 0.18.0 (real `zcode -p` Stop payload recorded)',
     gaps: [
-      'version: verified on the ZCode 0.18 CLI (`zcode -p`). ZCode 4.x desktop has no CLI and takes hooks from a plugin\'s `hooks/hooks.json`, not from `~/.zcode/cli/config.json` (it reads that file for `storage.dir`), so the wired entry never runs there — configure Stop in Settings → Hooks instead',
-      'events: its transcript_path holds only the last assistant message, so no tool result reaches the kernel and a ZCode session can never raise S1/S2',
-      'e2e: a record is written, but it can never carry a learnable signal',
+      'events: Stop alone lacks tool results and corrections. Opt into UserPromptSubmit and PostToolUseFailure with --auto-recall.',
+      'e2e: the legacy Stop-only configuration cannot capture learnable failures by itself',
     ],
   },
   'deepseek-harness': {
@@ -371,7 +369,21 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   // What the kernel measured wins; a third-party manifest may declare its own.
   // Absent both, the honest answer is "nothing verified" — a tier alone reads as
   // a promise the kernel has not checked.
-  const measured = VERIFICATION[adapter.id] ?? null
+  // 完整事件组合已在桌面运行时验证。只有 Stop 的旧安装仍按原有能力报告。
+  const desktop = adapter.id === 'zcode' && files.some((file) => {
+    const hooks = readJsonIf(file)?.hooks
+    return hooks?.enabled === true && ['UserPromptSubmit', 'PostToolUseFailure', 'Stop'].every((name) => {
+      const groups = hooks.events?.[name]
+      return Array.isArray(groups) && groups.some((group) => group?.enabled !== false && !group?.matcher &&
+        Array.isArray(group?.hooks) && group.hooks.some((h) => h?.type === 'command' && h.enabled !== false &&
+          /nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+hook\s+--tool\s+zcode\b/.test(h.command)))
+    })
+  })
+  const measured = desktop ? {
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn: 'ZCode 4.2.0 (0.18.4 desktop surface, isolated user hooks and loopback model stub)',
+    gaps: ['Project hooks require a separate trust review. Verification describes this event combination, not local activation.'],
+  } : VERIFICATION[adapter.id] ?? null
   const declared = measured ? measured.levels : adapter.verification
   const verification = {
     schema: declared?.schema === true,

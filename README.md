@@ -336,7 +336,7 @@ means "not verified" — never "broken":
 | Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332 — real `claude -p` SessionEnd, native transcript |
 | Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0 — `hooks/list` parses the entry and the rollout shapes; a *trusted* run was never exercised here |
 | Cursor | · | · | · | · | nothing — no install was available; the schema follows the vendor docs |
-| ZCode | ✓ | ✓ | · | · | 0.18.0 — a real `Stop` payload recorded; its transcript carries only the last assistant message, so no tool result can reach the kernel |
+| ZCode | ✓ | ✓ | · | · | Stop-only configuration. See the separate 4.2.0 task hook verification below. |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 — `{ id, setup }` + `event.subscribe` + `session.context`, `metadata.exit`, a real run recorded S1/S2. The 1.x `server()` path is kept but was not re-measured |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 — the plugin recorded a real turn on `session/event` |
 
@@ -646,6 +646,7 @@ init                    create the store for a scope (default: project)
 hook --tool <id>        translate a native tool hook payload from stdin and queue it
 record                  read a normalized record on stdin, queue it, decide trigger
 recall <text…>          search local memory and skill descriptions (default 3 hits)
+recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
 reflect                 show the durable reflection batch (creates one if due)
@@ -700,6 +701,21 @@ pull [text…]            read the team brain: excerpts for a query, or --list f
 Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written. `publish` exits `1` while a job is retryable, and `3` when it needs a person — a policy refusal, a conflict with the team's existing page, or an unsupported withdraw; `provider doctor` exits `1` when any check fails.
 
 ## Consumption
+
+### Automatic recall and recurring errors
+
+```bash
+nebis adapters --apply --tool zcode --auto-recall
+nebis adapters --apply --tool zcode --auto-recall --write
+nebis doctor
+nebis recurrence p-20261214-001 --days 7 --json
+```
+
+Preview first, then write to the user configuration. Check the pinned CLI path and rewire if the installation moves. For a single repository, add `--scope project` to both commands and review the workspace hooks in ZCode. Uninstall with `nebis adapters --uninstall --tool zcode --write` in the same scope. Installation does not grant trust. Avoid wiring both scopes for one repository.
+
+On `UserPromptSubmit`, the hook searches the active store. It returns up to three complete references within 2048 bytes as `additionalContext`, or stays silent on a miss. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
+
+Replace the example ID with a locally merged or rolled-back proposal. `recurrence` compares seven days on each side of adoption by default, shortening both windows for elapsed time, rollback or replacement. It matches specific S1 or explicit S2 references in the same project, host and source. Each session counts once, and sessions in the earlier window do not count again after adoption. `observed` means a match recurred, `not-observed` means comparable sessions yielded no match, and `insufficient-data` indicates inadequate evidence. Reworded failures may escape exact matching. These counts cannot establish causality.
 
 ### Find guidance before work and compare observed sessions
 
@@ -1064,7 +1080,7 @@ prevents.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
 - A correction is counted once by its text. Claude re-sends the prompt history in `api-request-blob` entries, so the same "不对，重做" appears several times in one transcript.
 - A correction has to follow an agent action. The opening message of a session is the request, and "don't touch the shared DTO, only the current module" was being filed as the user correcting work that had not happened yet — a false S2 in the data every later reflection reads. The Claude and generic transcript readers, and both plugin summarisers, now require an assistant turn or a tool result before the message; the DSH plugin counts a turn after the session has already finished one, since its event slice starts at the turn boundary. A session whose first message is all the user ever said produces no S2, which is the conservative direction: a missed correction costs one observation, a fabricated one teaches the loop a rule nobody asked for.
-- A transcript with no user turn and no tool output is also `unknown`. ZCode's `transcript_path` holds nothing but the assistant's final message, so a ZCode session counts toward `N_TASKS` but can never raise S1/S2 — the hook has no failure data to read.
+- Stop alone may only see the final assistant reply and reports `unknown`. Additional ZCode task events supply failure and correction evidence.
 
 ### Corrupt and unreadable files
 
@@ -1391,26 +1407,11 @@ module needs an app restart, which this session cannot do. The fake-kernel tests
 (`packages/cli/test/plugins.mjs`) now feed the measured event shapes, not invented
 ones.
 
-### ZCode: 0.18.0 was real, 4.1.2 is not checked
+### ZCode desktop surface verification
 
-The adapter's note says the user config was verified on ZCode 0.18.0, and this
-machine holds real evidence of that: `~/.zcode/security/workspace-hook-trust-v1.json`
-records a granted workspace-hook trust with `appVersionAtGrant: "0.18.0"` and
-`sourcePathAtGrant: ".zcode/config.json"` — the project-scope shape the adapter
-writes. But the installed app is now **4.1.2**. Its bundle still ships the same
-trust machinery (`workspaceHook`, `hookDeclarationDigest`, `PreToolUse`,
-`.zcode/config.json`) and still has no `SessionEnd` event, which is why the tier is
-`T0*`; the project-scope shape therefore looks unchanged. What is *not* checked on
-4.x is the user-scope path: `~/.zcode/cli/config.json` does not exist on this
-install, and the bundle never spells that path out literally — which is not proof
-it is wrong, because the app could assemble it from parts. Until a 4.x workspace is
-wired and its hook fires, treat user-scope wiring as verified against 0.18.0 only.
+The 0.18.4 runtime bundled with ZCode 4.2.0 ran in desktop mode. The isolated test uses a temporary home, user hooks and a loopback model stub. It checks context in the model request, a missing-file read (S1), a correction after resuming (S2), recurrence in a new session and uninstall. Workspace declarations are inspected through trust review without granting trust. This test does not evaluate the graphical interface or real model quality.
 
-On the development machine the project-scope hook is written into this
-repository's `.zcode/config.json` (git-ignored: it carries an absolute
-`--command` naming this machine). ZCode 4.1.2 has not been opened on this
-workspace and the hook is not trusted in Settings yet, so it has not fired:
-writing the file proves the schema the adapter emits, not that 4.x runs it.
+To reproduce on macOS, run `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`. It requires an installed host and runs separately from `npm test`.
 
 ### npm: a scope and six trusted publishers
 

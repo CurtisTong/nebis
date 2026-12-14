@@ -368,6 +368,12 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
   },
+  recurrence: {
+    required: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
+    allowed: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
+    probes: [['status', 'enum:observed|not-observed|insufficient-data'], ['fingerprints', 'array'],
+      ['before.sessions', 'number'], ['after.rate', 'number|null']],
+  },
   outcomes: {
     required: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
     allowed: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],

@@ -40,6 +40,21 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 - amend/retire memory without a `memoryId` and a matching `baseHash`
 - treat a corrupt counter/batch/proposal as an empty store
 
+## Automatic recall and recurring errors
+
+```bash
+nebis adapters --apply --tool zcode --auto-recall
+nebis adapters --apply --tool zcode --auto-recall --write
+nebis doctor
+nebis recurrence p-20261214-001 --days 7 --json
+```
+
+Preview first, then write to the user configuration. Check the pinned CLI path and rewire if the installation moves. For a single repository, add `--scope project` to both commands and review the workspace hooks in ZCode. Uninstall with `nebis adapters --uninstall --tool zcode --write` in the same scope. Installation does not grant trust. Avoid wiring both scopes for one repository.
+
+On `UserPromptSubmit`, the hook searches the active store. It returns up to three complete references within 2048 bytes as `additionalContext`, or stays silent on a miss. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
+
+Replace the example ID with a locally merged or rolled-back proposal. `recurrence` compares seven days on each side of adoption by default, shortening both windows for elapsed time, rollback or replacement. It matches specific S1 or explicit S2 references in the same project, host and source. Each session counts once, and sessions in the earlier window do not count again after adoption. `observed` means a match recurred, `not-observed` means comparable sessions yielded no match, and `insufficient-data` indicates inadequate evidence. Reworded failures may escape exact matching. These counts cannot establish causality.
+
 ## Find guidance before work and compare observed sessions
 
 ```bash
@@ -66,6 +81,7 @@ init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
 recall <text…>          search local memory and skill descriptions (default 3 hits)
+recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
 reflect                 show the durable reflection batch (creates one if due)

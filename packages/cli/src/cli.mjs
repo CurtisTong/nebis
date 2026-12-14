@@ -23,7 +23,8 @@ import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
 import { cmdOutcomes } from './outcomes.mjs'
-import { cmdRecall } from './recall.mjs'
+import { cmdRecall, promptContext } from './recall.mjs'
+import { cmdRecurrence } from './recurrence.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
 import { cmdReport } from './report.mjs'
@@ -64,6 +65,7 @@ Usage: nebis <command> [options]
   usage [skill|memory|proposal] <name>  record that a merged item was read
   usage skill <name…> --any-scope  record skill reads in whichever store holds each skill (adapters)
   audit                   report merged items older than the T+7 window without usage
+  recurrence <id>         compare matching signals before and after a proposal was applied
   outcomes                compare observed sessions across two windows (default 7 days each)
   analytics               what the loop produced: records, batches, proposals, skill reads, replay
   report                  the loop as one funnel, and the gate's refusals by kind (read-only)
@@ -93,6 +95,7 @@ Usage: nebis <command> [options]
 
 Options:
   --scope <project|user>  which state root to act on
+  --auto-recall           with adapters --apply --tool zcode|claude-code: add task hooks
   --apply                 with adapters: plan hook wiring
   --write                 with --apply: actually write (default is dry run)
   --uninstall             remove the nebis hook entries instead of adding them
@@ -113,7 +116,7 @@ Options:
   --list                  with pull: the team's most recently updated pages instead of a search
   --limit <n>             with recall: top matches (1..50, default 3)
                           with pull: how many hits or pages to ask for (1..50, default 10)
-  --days <n>              with analytics, report or outcomes: window length in days
+  --days <n>              with analytics, report, outcomes or recurrence: window length in days
   --write                 with report: write a self-contained HTML copy into reports/ and print its path
   --locale <en|zh>        with report, trace or explain: the language the sentences are
                           written in (default: the environment, then English)
@@ -491,6 +494,18 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     return skip('payload-not-json')
   }
 
+  const event = raw?.hook_event_name ?? raw?.hookEventName
+  const submitted = event === 'UserPromptSubmit' && ['zcode', 'claude-code'].includes(tool)
+  if (submitted) {
+    // stdout 属于宿主协议；--json 仅用于离线诊断，不能把查询内容也写进去。
+    if (!flags.json) {
+      const additionalContext = promptContext(raw.prompt, scope, cwd)
+      if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }) + '\n')
+    }
+    // Claude 的 SessionEnd 已采集纠正。ZCode 只在同一会话确有工作记录时采集。
+    if (tool !== 'zcode') return flags.json ? out({ queued: false, reason: 'prompt-only' }, true) : undefined
+  }
+
   let translated
   try {
     translated = translateHook(raw, { tool, cwd })
@@ -498,6 +513,13 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     return skip('translation-failed', err.message)
   }
 
+  if (submitted && (!translated || !readQueueSince(scope, 0, { cwd, onError: () => {} }).some((row) =>
+    row.tool === tool && row.source === 'native-hook' && row.session === translated.session &&
+    (scope === 'project' || row.cwd === translated.cwd)))) {
+    if (flags.json) out({ queued: false, reason: 'prompt-only' }, true)
+    return
+  }
+  if (!translated) return skip('unsupported-event')
   let record
   try {
     record = normalize(translated, { tool, cwd, source: 'native-hook' })
@@ -529,6 +551,9 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
 
 function cmdAdapters(flags, cwd) {
   const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
+  if (flags['auto-recall'] && (!flags.apply || flags.uninstall || !['zcode', 'claude-code'].includes(flags.tool))) {
+    die('--auto-recall requires adapters --apply --tool zcode or --tool claude-code', 2)
+  }
 
   if (flags.apply || flags.uninstall) {
     const selected = flags.tool
@@ -550,7 +575,7 @@ function cmdAdapters(flags, cwd) {
     const plans = selected.map((a) =>
       flags.uninstall
         ? planUnwiring(a, { cwd: planCwd, home, scope })
-        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, kernelRoot: KERNEL_ROOT }),
+        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, autoRecall: flags['auto-recall'], kernelRoot: KERNEL_ROOT }),
     )
     const results = plans.map((plan) =>
       // `--uninstall` takes its own backups back out: it says "remove what nebis put
@@ -2242,7 +2267,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2275,6 +2300,7 @@ export async function main(argv = process.argv.slice(2)) {
         uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
+        'auto-recall': { type: 'boolean', default: false },
         compact: { type: 'boolean', default: false },
         done: { type: 'boolean', default: false },
         cancel: { type: 'boolean', default: false },
@@ -2339,10 +2365,13 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 async function dispatch(command, flags, args, cwd) {
+  if (flags['auto-recall'] && command !== 'adapters') die('--auto-recall is for adapters --apply', 2)
   if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
     die('--compact is only for opening or reading a reflection batch', 2)
   }
   switch (command) {
+    case 'recurrence':
+      return cmdRecurrence(flags, args, cwd)
     case 'outcomes':
       return cmdOutcomes(flags, cwd)
     case 'recall':

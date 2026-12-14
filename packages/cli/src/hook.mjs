@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 
-import { shortSessionId } from './util.mjs'
+import { sha256, shortSessionId } from './util.mjs'
 
 /**
  * Native hook payload -> normalized record.
@@ -449,12 +449,34 @@ function transcriptPathOf(raw) {
   )
 }
 
+// 提交提示和工具失败直接来自宿主事件，不从事件携带的转录或工具参数再次推断。
+function zcodeSignal(raw, base) {
+  const digest = (value) => sha256(normalizeCorrection(value)).slice(0, 16)
+  const event = raw.hook_event_name ?? raw.hookEventName
+  if (event === 'UserPromptSubmit') {
+    const prompt = raw.prompt
+    if (!looksLikeCorrection(prompt) || correctionCategory(prompt) !== 'explicit') return null
+    const detail = prompt.replace(/不对|错了|还是不行|重做|\b(?:wrong|redo)\b/gi, '')
+    const refs = (detail.match(/\p{L}/gu) ?? []).length >= 4 ? [`explicit#${digest(prompt)}`] : []
+    return { ...base, outcome: 'partial', signals: makeSignals(0, 1, [], refs, { explicit: 1 }) }
+  }
+  if (raw.is_interrupt === true || raw.isInterrupt === true) return { ...base, outcome: 'aborted', signals: [] }
+  const name = raw.tool_name ?? raw.toolName
+  const tool = typeof name === 'string' && /^[\w.-]{1,80}$/.test(name) ? name : 'tool'
+  const error = typeof raw.error === 'string' ? raw.error.trim() : ''
+  const ref = error ? `${tool}:failure#${digest(error)}` : `${tool}:failure`
+  return { ...base, outcome: 'partial', signals: makeSignals(1, 0, [ref], []) }
+}
+
 export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('hook payload must be a JSON object')
   }
 
   const base = baseRecord(raw, cwd)
+  if (tool === 'zcode' && ['UserPromptSubmit', 'PostToolUseFailure'].includes(raw.hook_event_name ?? raw.hookEventName)) {
+    return zcodeSignal(raw, base)
+  }
   const transcriptPath = transcriptPathOf(raw)
 
   if (tool !== 'claude-code') {

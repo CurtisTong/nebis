@@ -139,6 +139,46 @@ function repointCommand(value, command) {
   return changed ? updated : null
 }
 
+// 任务钩子与原有结束事件独立安装。卸载时保留同一组内的第三方处理器。
+function taskEvents(events, names, command = null) {
+  let changed = false
+  for (const name of names) {
+    const groups = events?.[name] ?? []
+    if (!Array.isArray(groups)) throw new Error(`invalid ${name} hook groups`)
+    const next = []
+    let found = false
+    for (const group of groups) {
+      if (!Array.isArray(group?.hooks)) {
+        next.push(group)
+        continue
+      }
+      const hooks = group.hooks.filter((handler) => {
+        if (handler?.type !== 'command' || !MARK_RE.test(handler.command)) return true
+        if (!command) return false
+        if (group.matcher) return true
+        found = true
+        if (handler.command !== command) {
+          handler.command = command
+          changed = true
+        }
+        return true
+      })
+      if (hooks.length === group.hooks.length) next.push(group)
+      else {
+        changed = true
+        if (hooks.length) next.push({ ...group, hooks })
+      }
+    }
+    if (command && !found) {
+      next.push({ hooks: [{ type: 'command', command, timeout: 3 }] })
+      changed = true
+    }
+    if (next.length) events[name] = next
+    else if (groups.length) delete events[name]
+  }
+  return changed
+}
+
 function mergeClaude(config, command, { explicit = false } = {}) {
   const cfg = clone(config)
   cfg.hooks ??= {}
@@ -223,30 +263,14 @@ function mergeCursor(config, command, { explicit = false } = {}) {
 
 /* ----------------------------------------------------- merge: unwire */
 
-function unwireClaude(config) {
+function unwireClaude(config, names = ['SessionEnd', 'UserPromptSubmit']) {
   const cfg = clone(config)
-  if (!Array.isArray(cfg.hooks?.SessionEnd)) return { cfg, changed: false }
-  const kept = cfg.hooks.SessionEnd.filter((e) => !owns(e))
-  const changed = kept.length !== cfg.hooks.SessionEnd.length
-  if (!changed) return { cfg, changed: false }
-  if (kept.length > 0) cfg.hooks.SessionEnd = kept
-  else delete cfg.hooks.SessionEnd
-  // `hooks` is left in place even when empty. Deleting it would tidy a file that
-  // was `{"theme":"dark"}`, but it would also drop a `hooks: {}` the user wrote —
-  // and "uninstall restores your config exactly" is the stronger promise. ZCode is
-  // the exception below, because nebis puts `enabled: true` *into* that object and
-  // has to take its value back out.
-  return { cfg, changed: true }
+  return { cfg, changed: taskEvents(cfg.hooks, names) }
 }
 
 function unwireZcode(config) {
   const cfg = clone(config)
-  if (!Array.isArray(cfg.hooks?.events?.Stop)) return { cfg, changed: false }
-  const kept = cfg.hooks.events.Stop.filter((e) => !owns(e))
-  const changed = kept.length !== cfg.hooks.events.Stop.length
-  if (!changed) return { cfg, changed: false }
-  if (kept.length > 0) cfg.hooks.events.Stop = kept
-  else delete cfg.hooks.events.Stop
+  if (!taskEvents(cfg.hooks?.events, ['Stop', 'UserPromptSubmit', 'PostToolUseFailure'])) return { cfg, changed: false }
   // If nebis was the only config-file hook source, restore a pristine wrapper
   // instead of leaving hooks.enabled:true behind.
   const remaining = Object.keys(cfg.hooks.events ?? {}).filter(
@@ -261,7 +285,7 @@ function unwireZcode(config) {
 }
 
 function unwireCodex(config) {
-  return unwireClaude(config)
+  return unwireClaude(config, ['SessionEnd'])
 }
 
 function unwireCursor(config) {
@@ -369,6 +393,7 @@ export function planWiring(
     cwd = process.cwd(),
     home = process.env.HOME,
     command,
+    autoRecall = false,
     scope = 'user',
     env = process.env,
     verifyPath = true,
@@ -419,11 +444,23 @@ export function planWiring(
 
   // A hook whose command cannot be resolved never fires, so refuse before
   // writing one. When it does resolve, write the absolute path.
+  // 固定正在安装的内核，避免桌面进程的 PATH 命中旧版本。
+  if (autoRecall && !command && kernelRoot) {
+    command = `${quoteCommand(process.execPath)} ${quoteCommand(path.join(kernelRoot, 'bin', 'nebis.mjs'))} hook --tool ${adapter.id}`
+  }
   const resolved = command ? null : resolveOnPath('nebis', env)
-  const cmd = hookCommand(adapter.id, command, resolved)
+  let cmd = hookCommand(adapter.id, command, resolved)
+  if (autoRecall && (!['zcode', 'claude-code'].includes(adapter.id) || !MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`))) {
+    return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
+  }
+  if (autoRecall && scope === 'project') cmd += ' --scope project'
   // `explicit` is what separates "re-point the entry the user asked for" from
   // "this run resolved a default" — only the first may rewrite an existing command.
-  const { cfg, changed } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
+  const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
+  const taskHooks = autoRecall && (adapter.id === 'zcode'
+    ? taskEvents(cfg.hooks.events, ['UserPromptSubmit', 'PostToolUseFailure'], cmd)
+    : taskEvents(cfg.hooks, ['UserPromptSubmit'], cmd))
+  const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
 
   if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
     return {
@@ -464,13 +501,14 @@ export function planWiring(
     action: changed ? (exists ? 'update' : 'create') : 'unchanged',
     verified: strategy.verified,
     documented: strategy.documented,
-    needsTrust: Boolean(strategy.needsTrust),
+    needsTrust: Boolean(strategy.needsTrust) || (adapter.id === 'zcode' && scope === 'project'),
     // `note` is one field, and two different things can be wrong with the same
     // override — a bare path *and* a path that does not exist are both common. They
     // were computed independently and the second overwrote the first, so only one
     // of the two problems was ever visible.
     note: (() => {
       const problems = []
+      if (autoRecall) problems.push(`UserPromptSubmit will return up to 3 local matches${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
       if (commandLooksInert(command)) {
         problems.push(
           `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +
@@ -738,7 +776,9 @@ export function formatPlan(plan) {
         ? '  (schema documented, not run here)'
         : '  (unverified schema)'
   const trust = plan.needsTrust
-    ? '\n                   run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change'
+    ? plan.id === 'zcode'
+      ? '\n                   review workspace hook trust in ZCode Settings before use'
+      : '\n                   run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change'
     : ''
   // A note is a warning about the command itself, so it has to be visible in the
   // text view too — not only in --json.
