@@ -580,7 +580,12 @@ These keys are enforced:
 | `REPLAY_RETENTION_DAYS` | replay run window (default 90) |
 | `BATCH_RETENTION_DAYS` | closed batch window |
 | `REPORT_RETENTION_DAYS` | `reports/` window; the kernel writes no reports, but prunes files a tool puts there |
-| `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180) |
+| `RECALL_LIMIT` | automatic context entries per injection (default 3, 1–50) |
+| `RECALL_MAX_BYTES` | hard byte cap for one injected context, header included (default 1024) |
+| `RECALL_MAX_TOKENS` | estimated-token cap for one injection, header included (default 320) |
+| `RECALL_SESSION_BYTES` | bytes already injected in this session before staying silent (default 2048) |
+| `RECALL_MIN_SCORE` | minimum match score for automatic injection (default 2; manual `recall` ignores it) |
+| `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180); also bounds recall-exposure history |
 
 Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time. `schedule --emit cron` and `schedule --emit launchd --job audit` only print templates.
 
@@ -649,6 +654,8 @@ recall <text…>          search local memory and skill descriptions (default 3 
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
 impact --examples       print editable paired task data as JSON
+effects                 exposure, matched reads and later S1/S2 per knowledge version
+insights                gaps, skill health, knowledge effects and paired costs in one view
 impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
@@ -750,6 +757,16 @@ nebis outcomes --days 7 --tool opencode
 `doctor` keeps all records in `queueByTool`. Only `native-hook` and `plugin` sources contribute to adapter `recorded`, `lastSeen` and `live`. Manual and unattributed rows cannot confirm activation. OpenCode 2.x tracks turn deltas in memory. The 1.x adapter retains its original totals.
 
 `outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
+
+The automatic budgets, de-duplication and exposure log are covered by the `RECALL_*` settings above. `nebis effects` lists injection, matched reads and later signals per version; `nebis insights` combines them with gaps, skill health and paired costs into one action list. Both accept `--json` and neither writes to the store.
+
+`nebis recall --preview -- "task words"` renders the automatic context without writing exposure, so a budget can be checked before enabling it. Automatic injection skips matches below `RECALL_MIN_SCORE`, claims the task already states, entries already injected or read in the same virtual session, and near-duplicate claims that differ only in punctuation. The header, the estimated-token figure and the byte cap all count what the host receives. None of these limits apply to a manual `recall`.
+
+`nebis effects` reports, per knowledge version, how often a reference was injected, how many matched sessions actually opened the skill body, and how many of those sessions later contained S1 or explicit S2. Exposure is written to `stats/recalls/<day>.jsonl` with a hashed session, a hashed project, the versioned identifier and byte counts only — never prompts, claims or raw session IDs. `gc` prunes it with `USAGE_RETENTION_DAYS`. Exposure is not a read, and a later signal is an association rather than proof that the knowledge helped or hurt.
+
+`nebis insights [--days 30] [--impact pairs.json]` is the one read-only view over gaps, skill health, knowledge effects, trend windows and up to three recent recurrence checks. It returns ranked next actions with the evidence behind each, reports missing coverage instead of zeros, and never writes to the store. Attaching `--impact` adds a paired-cost summary when a private file is available.
+
+`impact` also accepts optional `round`, `difficulty` (`standard` or `hard`) and `knowledgeIds` per pair. Repeating the same `taskId` with different `round` values turns one observation into a repeated measurement: the report keeps independent-task counts separate from pair counts, uses a median per task, and marks a task whose rounds disagree. Each `knowledgeIds` entry may pin a version with `@` plus 12 lowercase hex characters; exactly one identifier per round enables per-knowledge attribution, several are reported only as joint exposure, and an absent field is unknown rather than unexposed. Group savings exclude the batch overhead, which is still subtracted once in the global `netSaved`.
 
 `analytics` counts merge events by time in `proposals.mergedInWindow`. `replay.window` excludes unscored baselines, execution errors and parse failures. Cumulative buckets and verdicts remain available. Ledger reports `not-carried` for missing window metrics.
 

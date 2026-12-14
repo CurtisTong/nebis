@@ -20,6 +20,11 @@ export const DEFAULTS = {
   AUTO_MERGE_MEMORY_ADD: false,
   MIN_CONFIDENCE: 'medium',
   MAX_SKILLS: 15,
+  RECALL_LIMIT: 3,
+  RECALL_MAX_BYTES: 1024,
+  RECALL_MAX_TOKENS: 320,
+  RECALL_SESSION_BYTES: 2048,
+  RECALL_MIN_SCORE: 2,
   CONTEXT_TOKENS: 200000,
   SKILL_DESC_BUDGET_PCT: 1,
   // 5%, not 10%. The renderer caps `nebis-memory` at MAX_MEMORY_ENTRIES x
@@ -607,6 +612,12 @@ export function checkConfigValues(raw = {}) {
     'AUTO_MERGE_ROLLBACK_DAYS',
   ]) {
     atLeastOne(key)
+  }
+  for (const key of ['RECALL_MAX_BYTES', 'RECALL_MAX_TOKENS', 'RECALL_SESSION_BYTES', 'RECALL_MIN_SCORE']) {
+    if (key in raw && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) bad(key, 'must be a non-negative integer')
+  }
+  if ('RECALL_LIMIT' in raw && (!Number.isSafeInteger(raw.RECALL_LIMIT) || raw.RECALL_LIMIT < 1 || raw.RECALL_LIMIT > 50)) {
+    bad('RECALL_LIMIT', 'must be an integer from 1 to 50')
   }
   if ('VERSION_RETENTION' in raw) {
     const value = Number(raw.VERSION_RETENTION)

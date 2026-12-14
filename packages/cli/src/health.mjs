@@ -178,13 +178,7 @@ function summarize({ name, sessions, failed, corrected, flagged, last, since }, 
     correctionRate: rate(corrected), lastReadAt, status, priority, reasons }
 }
 
-export function cmdHealth(flags, args, cwd) {
-  if (args.length || flags.write || flags.rollback) die('health is read-only and takes no positional arguments', 2)
-  if (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) die('health --scope must be project or user', 2)
-  const days = Number(flags.days ?? 30)
-  assertDays(days, 'health')
-  const scope = resolvedScope(flags, cwd)
-  const now = Date.now()
+export function buildHealth(scope, cwd, { days = 30, now = Date.now() } = {}) {
   const start = now - days * day
   const window = { days, start: iso(start), end: iso(now) }
   const paths = layout(scope, { cwd })
@@ -197,6 +191,17 @@ export function cmdHealth(flags, args, cwd) {
   const skills = [...items.values()].map((item) => summarize(item, start, now, incomplete || retention < Math.max(days, 30)))
   skills.sort((a, b) => Number(b.priority === 'review') - Number(a.priority === 'review') || a.name.localeCompare(b.name))
   const note = 'Same-session associations only. Signals do not establish causation. Retained reads may span versions without write history. Missing reads do not prove non-use.'
+  return { scope, window, skills, excluded, warnings: [...warnings], note }
+}
+
+export function cmdHealth(flags, args, cwd) {
+  if (args.length || flags.write || flags.rollback) die('health is read-only and takes no positional arguments', 2)
+  if (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) die('health --scope must be project or user', 2)
+  const days = Number(flags.days ?? 30)
+  assertDays(days, 'health')
+  const scope = resolvedScope(flags, cwd)
+  const report = buildHealth(scope, cwd, { days })
+  const { skills, excluded, warnings, note } = report
   const lines = [`Skill health (${scope}, last ${days}d) · ${excluded} excluded`]
   const rate = (n) => n === null ? 'n/a' : `${Number((n * 100).toFixed(2))}%`
   for (const s of skills) {
@@ -204,5 +209,5 @@ export function cmdHealth(flags, args, cwd) {
       `  ${s.status} · last recorded read ${s.lastReadAt ?? 'n/a'} · ${s.reasons.join(' ')}`)
   }
   if (!skills.length) lines.push('No eligible skills found.')
-  out({ scope, window, skills, excluded, warnings: [...warnings], note }, flags.json, [...lines, ...warnings, note].join('\n'))
+  out(report, flags.json, [...lines, ...warnings, note].join('\n'))
 }

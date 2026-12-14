@@ -342,7 +342,12 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 | `REPLAY_RETENTION_DAYS` | 回放运行窗口（默认 90） |
 | `BATCH_RETENTION_DAYS` | 已关闭批次的窗口 |
 | `REPORT_RETENTION_DAYS` | `reports/` 窗口；内核不写报告，但会清理工具放在那里的文件 |
-| `USAGE_RETENTION_DAYS` | `nebis usage` 日志窗口（默认 180） |
+| `RECALL_LIMIT` | 每次自动注入的条目上限（默认 3，1–50） |
+| `RECALL_MAX_BYTES` | 单次注入的硬字节上限，含提示头（默认 1024） |
+| `RECALL_MAX_TOKENS` | 单次注入的估算 Token 上限，含提示头（默认 320） |
+| `RECALL_SESSION_BYTES` | 同一会话已注入的字节达到该值后不再注入（默认 2048） |
+| `RECALL_MIN_SCORE` | 自动注入的最低匹配分（默认 2；手动 `recall` 不受限） |
+| `USAGE_RETENTION_DAYS` | `nebis usage` 日志窗口（默认 180）；同时限制召回曝光历史 |
 
 调度模板绑定工作目录和 `--scope`，默认只运行 `audit`。只有 `schedule --rollback` 才生成自动回滚命令。已安装的定时任务不会自动更新。`export --write` 会清理已降级为按需加载的受管链接，技能预算按覆盖后的常驻描述和索引估算。`exit` 回放可用 `input: "artifact-stdin"` 将两侧快照交给同一检查器，并校验每次标准输出的 SHA-256 回执。 `schedule --emit cron` 和 `schedule --emit launchd --job audit` 只打印模板。
 
@@ -388,6 +393,8 @@ recall <text…>          本地查找相关有效记忆和技能描述（默认
 gaps                    查找至少两个会话中出现的同类错误（默认近 30 天）
 health                  根据技能读取、失败和纠正记录安排复查（默认近 30 天）
 impact --examples       输出可编辑的配对评估 JSON 示例
+effects                 每版知识的曝光、实际读取和后续 S1/S2（只读）
+insights                汇总重复问题、技能风险、知识效果和配对成本（只读）
 impact --file <path>    核对同任务两组结果和扣除维护开销后的差额
 recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
@@ -489,6 +496,14 @@ nebis outcomes --days 7 --tool opencode
 `doctor` 的 `queueByTool` 保留所有入队数。只有 `native-hook` 和 `plugin` 来源计入宿主的 `recorded`、`lastSeen` 和 `live`，手动上报及无来源的旧记录不证明接入成功。OpenCode 2.x 在插件进程中按轮次记录增量，1.x 保留原汇总方式。
 
 `outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
+
+`nebis recall --preview -- "任务关键词"` 只渲染自动注入的内容，不写曝光记录，便于启用前核对预算。自动注入会跳过低于 `RECALL_MIN_SCORE` 的弱匹配、任务里已经写出的要求、同一虚拟会话中已注入或已读取的版本，以及只差标点的近似主张。提示头、估算 Token 和字节上限都按宿主实际收到的内容计算，这些限制都不作用于手动 `recall`。
+
+`nebis effects` 按版本只读列出注入次数、匹配会话中真正打开技能正文的数量，以及这些会话随后出现 S1 或明确 S2 的数量。曝光写入 `stats/recalls/<日期>.jsonl`，只含摘要后的会话、摘要后的项目、带版本的标识和字节数，不保存提示、主张或原始会话 ID；`gc` 按 `USAGE_RETENTION_DAYS` 清理。曝光不等于读取，后续信号只是关联。
+
+`nebis insights [--days 30] [--impact pairs.json]` 是唯一只读汇总入口，覆盖重复问题、技能健康、知识效果、趋势窗口及最近至多三个提案的复发检查，按优先级给出下一步动作与证据，缺少数据时明确报告而不是当作零，且从不写入存储库。
+
+`impact` 的每个 pair 还可带 `round`、`difficulty`（`standard` 或 `hard`）和 `knowledgeIds`。同一 `taskId` 用不同 `round` 重复才是重复测量：报告把独立任务数与配对轮数分开，先按任务取中位数，并标出各轮结论不一致的任务。`knowledgeIds` 每项可用 `@` 加 12 位小写十六进制固定版本；每轮恰好一个标识才做单条知识归因，多个只报共同曝光，缺字段表示未知而非未曝光。分组节省不扣维护费，整批开销仍只从全局 `netSaved` 扣一次。
 
 `analytics` 的 `proposals.mergedInWindow` 按合并时间计数，`replay.window` 排除未评分基线、执行或解析失败。原有累计状态桶和回放判定仍保留。Ledger 缺少窗口字段时标记 `not-carried`。
 

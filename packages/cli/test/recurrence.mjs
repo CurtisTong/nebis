@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { buildRecurrence, readRecurrenceSnapshot } from '../src/recurrence.mjs'
 
 const id = 'p-20260910-001'
 const at = (days) => new Date(Date.UTC(2026, 8, 10) + days * 86400000).toISOString()
@@ -45,8 +46,32 @@ function sandbox(t, scope = 'project') {
     assert.doesNotMatch(result.stdout + result.stderr, /private|ENOENT|不对|nebis-recurrence-/i)
     return flags.json === false ? result.stdout : JSON.parse(result.stdout)
   }
-  return { store, proposal, record, run }
+  return { cwd, home, store, proposal, record, run }
 }
+
+test('共用提案历史和队列时独立截取窗口，保留读取警告且不再访问原目录', (t) => {
+  const { cwd, home, store, proposal, record, run } = sandbox(t)
+  t.mock.method(os, 'homedir', () => home)
+  const other = 'p-20260914-002'
+  proposal()
+  proposal({ id: other, target: 'another', appliedAt: at(4), rolledBackAt: at(6) }, 'rolled_back')
+  record('private-seed', -1, [s1('PrivateError(EACCES)')])
+  record('later', 1)
+  record('private-seed', 2)
+  record('later', 5)
+  record('end', 6)
+  fs.writeFileSync(path.join(store, 'queue', 'bad.jsonl'), 'broken\n')
+  const now = Date.parse(at(10))
+  const reports = [run(), run({}, [other])]
+  assert.equal(reports[1].after.matchedSessions, 1)
+  assert.match(reports[1].warnings.join(' '), /unreadable/i)
+  assert.deepEqual(buildRecurrence('project', cwd, id, { now }), reports[0])
+  const snapshot = readRecurrenceSnapshot('project', cwd)
+  for (const dir of ['queue', 'proposals']) fs.renameSync(path.join(store, dir), path.join(store, `${dir}-old`))
+  const build = (key) => buildRecurrence('project', cwd, key, { now, ...snapshot })
+  assert.deepEqual([build(id), build(other)], reports)
+  assert.throws(() => build('p-20260910-099'), /one local merged or rolled-back proposal/)
+})
 
 test('仅比较证据所属项目和宿主，重试、跨窗口的旧会话及无关引用不增加复发数', (t) => {
   const { store, proposal, record, run } = sandbox(t)

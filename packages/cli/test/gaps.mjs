@@ -6,6 +6,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { summarizeTurn } from '../../dsh/index.js'
+import { buildGaps } from '../src/gaps.mjs'
+import { buildOutcomes } from '../src/outcomes.mjs'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const failure = (ref = 'ExampleError(ENOENT)') => ({ type: 'S1', name: 'tool_error', refs: [ref] })
@@ -34,7 +36,8 @@ function sandbox(t) {
 }
 
 test('DSH 参数错误按不同会话计数，宿主注入和用户明确纠正分开', (t) => {
-  const { run } = sandbox(t)
+  const { cwd, home, run } = sandbox(t)
+  t.mock.method(os, 'homedir', () => home)
   const error = { type: 'tool/result', data: { error: { name: 'ToolArgsError', code: 'INVALID_ARGS' } } }
   const message = (kind) => ({ type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text: '不对，改一下这里' }] } })
   const capture = (sessionId, events) => run(['record', '--source', 'plugin'], 0, summarizeTurn({ sessionId, events }))
@@ -45,7 +48,10 @@ test('DSH 参数错误按不同会话计数，宿主注入和用户明确纠正�
   assert.equal(gaps.total, 1)
   assert.equal(gaps.groups[0].signal, 'S1')
   assert.equal(gaps.groups[0].sessions, 2)
-  assert.equal(run(['outcomes']).tools[0].current.correctedSessions, 1)
+  const outcomes = run(['outcomes'])
+  assert.equal(outcomes.tools[0].current.correctedSessions, 1)
+  assert.deepEqual(buildGaps('project', cwd, { now: Date.parse(gaps.window.end) }), gaps)
+  assert.deepEqual(buildOutcomes('project', cwd, { now: Date.parse(outcomes.window.end) }), outcomes)
 })
 
 test('跨会话重复信号自动出现在精简批次，历史查询只读并能找到已有提案', (t) => {

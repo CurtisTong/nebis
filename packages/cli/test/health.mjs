@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { buildHealth } from '../src/health.mjs'
 
 const at = (days) => new Date(Date.UTC(2026, 10, 1) - days * 86400000).toISOString()
 const failure = { type: 'S1', refs: ['private-error'] }
@@ -48,11 +49,12 @@ function sandbox(t, scope = 'project') {
     assert.doesNotMatch(result.stdout + result.stderr, /private|重做|nebis-health-|SKILL\.md|\.jsonl/)
     return flags.json === false ? result.stdout : JSON.parse(result.stdout)
   }
-  return { store, skill, append, host, usage, run }
+  return { cwd, home, store, skill, append, host, usage, run }
 }
 
 test('跨轮关联，宿主和 usage 的重复读取只计一次，优先复查多个不同会话中的信号', (t) => {
-  const { store, skill, host, usage, run } = sandbox(t)
+  const { cwd, home, store, skill, host, usage, run } = sandbox(t)
+  t.mock.method(os, 'homedir', () => home)
   skill('demo')
   skill('other')
   host('private-a', ['demo', 'demo', 'private-external'], [], { ts: at(3) })
@@ -66,6 +68,7 @@ test('跨轮关联，宿主和 usage 的重复读取只计一次，优先复查�
   const snapshot = () => fs.readdirSync(store, { recursive: true }).map((file) => [file, fs.statSync(path.join(store, file)).mtimeMs])
   const before = snapshot()
   const report = run({ scope: undefined })
+  assert.deepEqual(buildHealth('project', cwd, { now: Date.parse(at(0)) }), report)
   assert.deepEqual(Object.keys(report).sort(), ['excluded', 'note', 'scope', 'skills', 'warnings', 'window'])
   assert.equal(report.scope, 'project')
   assert.deepEqual(report.window, { days: 30, start: at(30), end: at(0) })

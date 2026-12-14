@@ -20,11 +20,7 @@ function summary(group) {
 }
 
 // 每个窗口独立计算。长会话可以横跨两个窗口，窗口内的重试只计一次。
-export function cmdOutcomes(flags, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const days = Number(flags.days ?? 7)
-  if (!Number.isInteger(days) || days < 1 || days > 3650) die('outcomes --days must be an integer from 1 to 3650', 2)
-  const now = Date.now()
+export function buildOutcomes(scope, cwd, { days = 7, now = Date.now(), tool } = {}) {
   const width = days * 86400000
   const start = now - 2 * width
   const retentionDays = loadConfig(cwd).QUEUE_RETENTION_DAYS
@@ -34,7 +30,7 @@ export function cmdOutcomes(flags, cwd) {
   const groups = new Map()
   let excluded = 0
   for (const row of rows) {
-    if (flags.tool && row.tool !== flags.tool) continue
+    if (tool && row.tool !== tool) continue
     const ts = Date.parse(row.ts)
     if (!['plugin', 'native-hook'].includes(row.source) || !Number.isFinite(ts) || ts > now ||
         typeof row.tool !== 'string' || !row.session || !Array.isArray(row.signals)) {
@@ -62,6 +58,15 @@ export function cmdOutcomes(flags, cwd) {
   })
   const window = { days, previousStart: new Date(start).toISOString(), currentStart: new Date(now - width).toISOString(), end: new Date(now).toISOString() }
   const note = 'Observed sessions only. Capture coverage and task mix can change. These signals do not measure time saved.'
+  return { scope, window, tools, excluded, warnings, note }
+}
+
+export function cmdOutcomes(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const days = Number(flags.days ?? 7)
+  if (!Number.isInteger(days) || days < 1 || days > 3650) die('outcomes --days must be an integer from 1 to 3650', 2)
+  const report = buildOutcomes(scope, cwd, { days, tool: flags.tool })
+  const { tools, excluded, warnings, note } = report
   const ratio = (n, total) => total ? `${n}/${total}` : 'n/a'
   const lines = [`${scope} · previous ${days}d → current ${days}d · ${excluded} excluded`]
   for (const { tool, previous, current } of tools) {
@@ -69,5 +74,5 @@ export function cmdOutcomes(flags, cwd) {
     lines.push(`${oneLine(tool)}  ${render(previous)} → ${render(current)}`)
   }
   if (!tools.length) lines.push('No observed sessions in either window.')
-  out({ scope, window, tools, excluded, warnings, note }, flags.json, [...lines, ...warnings, note].join('\n'))
+  out(report, flags.json, [...lines, ...warnings, note].join('\n'))
 }

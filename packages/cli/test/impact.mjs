@@ -4,12 +4,18 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { analyzeImpact } from '../src/impact.mjs'
 
 const file = 'private-input.json'
 
-function sandbox(t) {
+function tempDir(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-impact-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+function sandbox(t) {
+  const root = tempDir(t)
   const cwd = path.join(root, 'private-project')
   const home = path.join(root, 'private-home')
   for (const dir of [cwd, home]) fs.mkdirSync(dir)
@@ -127,6 +133,137 @@ test('示例可直接编辑和回读，报告保留示例标记', (t) => {
   assert.equal(report.source, 'example')
   assert.ok(report.warnings.some((w) => /example/i.test(w)))
   assert.match(run(data, { json: false }), /example/i)
+})
+
+test('同一任务多轮只占一个样本，先在任务内取中位，费用按整批实测扣一次', (t) => {
+  const run = sandbox(t)
+  const repeated = [1, 2, 3].map((round) => ({ ...pair(1), round, difficulty: 'hard', knowledgeIds: ['memory:m-1'] }))
+  const report = run(input(...repeated))
+  assert.equal(report.status, 'insufficient')
+  assert.match(report.warnings.join(' '), /distinct tasks/i)
+  assert.equal(report.pairs, 3)
+  assert.equal(report.humanMinutes.netSaved, 4.5)
+  assert.equal(report.tokens.netSaved, 50)
+  const { overall, byDifficulty, byKnowledge } = report.breakdown
+  assert.equal(overall.tasks, 1)
+  assert.equal(overall.bothPassedTasks, 1)
+  assert.equal(overall.repeatedTasks, 1)
+  assert.equal(overall.alwaysBothPassedRepeatedTasks, 1)
+  assert.equal(overall.tokens.consistentSavingsTasks, 1)
+  assert.equal(overall.tokens.grossSaved, 150)
+  assert.equal(overall.tokens.medianSaved, 50)
+  assert.deepEqual(byDifficulty.hard, overall)
+  assert.equal(byDifficulty.standard.tasks, 0)
+  assert.equal(byDifficulty.standard.tokens.medianSaved, null)
+  assert.deepEqual(byKnowledge.single, [{ knowledgeId: 'memory:m-1', ...overall }])
+  assert.doesNotMatch(JSON.stringify(report.breakdown), /"(?:netSaved|overhead)"/)
+
+  const mixed = input(...repeated, pair(2, {}, { tokens: 500 }), pair(3, {}, { tokens: 600 }))
+  const batch = run(mixed)
+  assert.equal(batch.status, 'observed')
+  assert.equal(batch.breakdown.overall.tokens.medianSaved, -100)
+  assert.equal(batch.breakdown.overall.tokens.grossSaved, -150)
+  assert.equal(batch.tokens.netSaved, -250)
+  assert.equal(batch.breakdown.byDifficulty.standard.tokens.medianSaved, -150)
+  assert.equal(batch.breakdown.byKnowledge.unknown.pairs, 2)
+  assert.deepEqual(run(input(...mixed.pairs.reverse())), batch)
+})
+
+test('质量退化优先，按实际曝光拆组，共同曝光和缺失标注不归入单条知识', (t) => {
+  const run = sandbox(t)
+  const fail = { passed: false, tokens: 0 }
+  const data = input(
+    { ...pair(1), knowledgeIds: ['skill:lint'] },
+    { ...pair(1, {}, fail), round: 2, difficulty: 'standard', knowledgeIds: ['skill:lint'] },
+    { ...pair(1, fail), round: 3, knowledgeIds: ['memory:m-2'] },
+    { ...pair(2), difficulty: 'hard', knowledgeIds: ['skill:lint', 'memory:m-hidden'] },
+    { ...pair(3, fail, fail), difficulty: 'hard', knowledgeIds: [] },
+    pair(4),
+  )
+  const report = run(data)
+  const { overall, byDifficulty, byKnowledge } = report.breakdown
+  assert.equal(report.status, 'quality_regression')
+  assert.equal(report.quality.deltaPassed, 0)
+  assert.equal(report.tokens.netSaved, 50)
+  assert.equal(overall.tasks, 4)
+  assert.equal(overall.bothPassedTasks, 3)
+  assert.equal(overall.regressedTasks, 1)
+  assert.equal(overall.alwaysBothPassedRepeatedTasks, 0)
+  assert.equal(overall.tokens.consistentSavingsTasks, 0)
+  assert.equal(byDifficulty.standard.status, 'quality_regression')
+  assert.equal(byDifficulty.hard.status, 'insufficient')
+  assert.equal(byDifficulty.hard.quality.bothFailed, 1)
+  const { single, joint, unexposed, unknown } = byKnowledge
+  assert.deepEqual(single.map((s) => s.knowledgeId), ['memory:m-2', 'skill:lint'])
+  assert.equal(single[0].quality.improved, 1)
+  assert.equal(single[0].tokens.grossSaved, null)
+  assert.equal(single[1].status, 'quality_regression')
+  assert.equal(single[1].tasks, 1)
+  assert.equal(single[1].pairs, 2)
+  assert.equal(single[1].quality.regressed, 1)
+  assert.equal(single[1].tokens.grossSaved, 50)
+  assert.equal(joint.pairs, 1)
+  assert.equal(joint.tokens.grossSaved, 50)
+  assert.equal(unexposed.quality.bothFailed, 1)
+  assert.equal(unexposed.humanMinutes.grossSaved, null)
+  assert.equal(unknown.pairs, 1)
+  const text = run(data, { json: false })
+  assert.match(text, /skill:lint.*quality_regression/)
+  assert.match(text, /hard.*2 tasks/i)
+  assert.match(text, /joint.*1 task/i)
+  assert.doesNotMatch(JSON.stringify(report) + text, /m-hidden/)
+})
+
+test('分析接口与命令一致，按完整标识区分同条知识的不同版本与未标版本', (t) => {
+  const cwd = tempDir(t)
+  const target = path.join(cwd, file)
+  const first = 'memory:m-order@0123456789ab'
+  const second = 'memory:m-order@abcdef012345'
+  const skill = 'skill:orders@0123456789ab'
+  const data = input(
+    { ...pair(1), knowledgeIds: [first] },
+    { ...pair(1, {}, { tokens: 500 }), round: 2, knowledgeIds: [first] },
+    { ...pair(1), round: 3, knowledgeIds: [second] },
+    { ...pair(2), knowledgeIds: ['memory:m-order'] },
+    { ...pair(3), knowledgeIds: [skill] },
+    { ...pair(4), knowledgeIds: [first, second] },
+  )
+  fs.writeFileSync(target, JSON.stringify(data))
+  const report = analyzeImpact(cwd, file)
+  assert.deepEqual(report, sandbox(t)(data))
+  const { single, joint } = report.breakdown.byKnowledge
+  assert.deepEqual(single.map((group) => group.knowledgeId), ['memory:m-order', first, second, skill])
+  assert.equal(single[1].quality.bothPassed, 2)
+  assert.equal(single[1].bothPassedTasks, 1)
+  assert.equal(single[1].tokens.medianSaved, -25)
+  assert.equal(single[1].tokens.consistentSavingsTasks, 0)
+  assert.equal(single[2].pairs, 1)
+  assert.equal(joint.pairs, 1)
+  assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), data)
+
+  for (const id of ['skill:lint@', 'skill:lint@0123456789AB', 'memory:m@123', 'memory:m@0123456789ab@0123456789ab',
+    'memory:sk-private', 'memory:ghp_private', 'memory:m@private']) {
+    fs.writeFileSync(target, JSON.stringify(input({ ...pair(1), knowledgeIds: [id] })))
+    assert.throws(() => analyzeImpact(cwd, file), (error) => {
+      assert.equal(error.code, 2)
+      assert.match(error.message, /knowledgeIds/)
+      assert.doesNotMatch(error.message, /private/)
+      return true
+    })
+  }
+})
+
+test('拒绝轮次冲突、跨轮条件变化及不安全或重复的曝光标识', (t) => {
+  const run = sandbox(t)
+  const second = { ...pair(1), taskId: ' private-1 ', round: 2 }
+  for (const invalid of [
+    ...[0, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER + 1].map((round) => ({ ...second, round })),
+    { ...second, round: 1 }, { ...second, difficulty: 'hard' }, { ...second, difficulty: null },
+    { ...second, difficulty: 'private' }, { ...second, 'private-extra': 1 },
+    ...[{ model: 'private-other' }, { acceptance: 'private-other' }].map((fields) => ({ ...pair(1, fields, fields), round: 2 })),
+    ...[null, 'skill:lint', [null], ['memory:'], ['skill:../private'], ['memory:private\ntext'],
+      ['private'], ['skill:lint', 'skill:lint']].map((knowledgeIds) => ({ ...second, knowledgeIds })),
+  ]) run(input(pair(1), invalid), {}, 2)
 })
 
 test('拒绝重复、空数据、不可比和不完整记录，包括失败配对', (t) => {

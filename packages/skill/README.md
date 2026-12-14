@@ -15,6 +15,8 @@ The skill guides the agent through these tasks.
 - **outcomes** compares observed failures and explicit corrections by tool across two windows.
 - **gaps** finds recurring signals and related proposals across sessions.
 - **health** prioritizes skills using recorded reads, failures and corrections.
+- **effects** reports exposure, matched reads and later signals per knowledge version.
+- **insights** combines gaps, skill health, knowledge effects and paired costs in one read-only list.
 - **impact** compares local paired task results after review overhead.
 - **reflect** uses `nebis reflect --compact --json` to turn a queued failure into at most three proposals, each with
   evidence pointing at a real session and step

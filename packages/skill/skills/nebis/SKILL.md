@@ -332,3 +332,11 @@ resolved `builtin/defaults.json` < `~/.nebis/config.json` <
 `MAX_PROPOSALS_PER_BATCH` and `MAX_SKILLS` are enforced. **Promotion to user is mechanical, not a judgement call**: `nebis promote --projects <rootA>,<rootB> --write` counts distinct project roots with the same exact claim and moves it to user scope. Dry run is the default; the kernel never asks a model.
 
 Never write outside the store. Tool directories (`~/.claude`, `~/.codex`, …) are export targets owned by adapters.
+
+## 知识预算、效果与统一诊断
+
+自动召回默认每次 3 条、单次 1024 字节和约 320 Token，同一会话累计 2048 字节后静默；弱匹配、任务已写出的要求、同会话已注入或读取的版本以及只差标点的近似主张会被跳过。`nebis recall --preview -- "任务关键词"` 只渲染不写曝光，用于启用前核对。`RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` 可调整；手动 `recall` 不受这些限制。
+
+`nebis effects --json` 分开报告注入、匹配会话中的真实读取和后续 S1/明确 S2。曝光不是读取，后续信号只是关联。`nebis insights [--impact <file>] --json` 是唯一只读汇总入口：重复问题、技能健康、知识效果、趋势与复发检查，按证据给出下一步动作，缺少数据时明确报告。不要据此自动删除或退役知识。
+
+`impact` 的同一 `taskId` 用不同 `round` 重复才是重复测量；`difficulty` 区分标准与困难任务，`knowledgeIds` 每轮恰好一个时做单条知识归因，多个只报共同曝光。困难任务整组未通过时，先核对验收是否依赖未公开的接口约定，再决定是否继续增加知识。

@@ -31,7 +31,7 @@ function endOfVersion(scope, cwd, proposal, history, rolledBack, start) {
   return end
 }
 
-function compare(rows, project, evidence, start, end, warnings) {
+function compare(rows, project, evidence, start, width, warnings) {
   const cited = new Map()
   for (const item of evidence) {
     if (known(item?.session) && ['S1', 'S2'].includes(item.signal)) {
@@ -41,8 +41,8 @@ function compare(rows, project, evidence, start, end, warnings) {
   const events = []
   const old = new Set()
   for (const row of rows) {
-    const ts = time(row.ts)
-    if (!Number.isFinite(ts) || ts >= end || isFixture(row)) continue
+    const ts = time(row?.ts)
+    if (!Number.isFinite(ts) || ts < start - width || ts >= start + width || isFixture(row)) continue
     const source = origin(row, project)
     if (!source) continue
     const session = JSON.stringify([source, row.session])
@@ -86,24 +86,44 @@ function compare(rows, project, evidence, start, end, warnings) {
   return { fingerprints, before: sample(true), after: sample(false) }
 }
 
-export function cmdRecurrence(flags, args, cwd) {
-  const [proposalId] = args
-  if (args.length !== 1 || !PROPOSAL_ID.test(proposalId)) die('recurrence needs one proposal id (p-YYYYMMDD-NNN)', 2)
-  const days = Number(flags.days ?? 7)
-  if (!Number.isInteger(days) || days < 1 || days > 3650) die('recurrence --days must be an integer from 1 to 3650', 2)
-  const scope = resolvedScope(flags, cwd)
+function readHistory(scope, cwd) {
+  let incomplete = false
+  const opts = { cwd, onError: () => { incomplete = true } }
+  const rolledBack = listProposals(scope, 'rolled_back', opts)
+  const merged = listProposals(scope, 'merged', opts)
+  return { merged, rolledBack, incomplete }
+}
+
+function readRows(scope, cwd, since) {
+  let queueIncomplete = false
+  try {
+    const rows = readQueueSince(scope, since, { cwd, onError: () => { queueIncomplete = true } })
+    return { rows, queueIncomplete }
+  } catch {
+    return { rows: [], queueIncomplete: true }
+  }
+}
+
+// 多个提案共用原始记录和读取异常标记，各自按实际生效期截取对称窗口。
+export function readRecurrenceSnapshot(scope, cwd) {
+  return { history: readHistory(scope, cwd), ...readRows(scope, cwd, -Infinity) }
+}
+
+class ProposalLookupError extends Error {}
+
+export function buildRecurrence(scope, cwd, proposalId, {
+  days = 7, now = Date.now(), history = readHistory(scope, cwd), rows, queueIncomplete = false,
+} = {}) {
   const warnings = new Set()
-  const opts = { cwd, onError: () => warnings.add('Unreadable proposal history may hide a replacement.') }
-  const rolled = listProposals(scope, 'rolled_back', opts)
-  const history = [...listProposals(scope, 'merged', opts), ...rolled]
-  const found = history.filter((p) => p.id === proposalId)
-  if (found.length !== 1 || isFixture(found[0])) die('recurrence needs one local merged or rolled-back proposal', 2)
+  if (history.incomplete) warnings.add('Unreadable proposal history may hide a replacement.')
+  const proposals = [...history.merged, ...history.rolledBack]
+  const found = proposals.filter((p) => p.id === proposalId)
+  if (found.length !== 1 || isFixture(found[0])) throw new ProposalLookupError('recurrence needs one local merged or rolled-back proposal')
   const [proposal] = found
   const start = time(proposal.appliedAt)
-  const now = Date.now()
   let until = NaN
   try {
-    until = endOfVersion(scope, cwd, proposal, history, rolled.includes(proposal), start)
+    until = endOfVersion(scope, cwd, proposal, proposals, history.rolledBack.includes(proposal), start)
   } catch {
     warnings.add('Could not verify the current version of the merged artifact.')
   }
@@ -117,26 +137,36 @@ export function cmdRecurrence(flags, args, cwd) {
   } else {
     window = { days, beforeStart: iso(start - width), appliedAt: iso(start), afterEnd: iso(start + width) }
     if (start - width < now - loadConfig(cwd).QUEUE_RETENTION_DAYS * day) warnings.add('The comparison exceeds queue retention.')
-    const onError = () => warnings.add('Skipped unreadable queue data.')
-    let rows = []
-    try {
-      rows = readQueueSince(scope, start - width, { cwd, onError })
-    } catch {
-      // 合法 JSON 也可能是 null，存储层无法对这类记录按时间排序。
-      onError()
-    }
+    const queue = rows === undefined ? readRows(scope, cwd, start - width) : { rows, queueIncomplete }
+    if (queue.queueIncomplete) warnings.add('Skipped unreadable queue data.')
     const project = scope === 'project' ? discoverProjectRoot(cwd) : null
-    samples = compare(rows, project, Array.isArray(proposal.evidence) ? proposal.evidence : [], start, start + width, warnings)
+    samples = compare(queue.rows, project, Array.isArray(proposal.evidence) ? proposal.evidence : [], start, width, warnings)
     if (samples.after.matchedSessions) status = 'observed'
     else if (!samples.after.sessions) warnings.add('No comparable new host sessions after the merge.')
     else if (!warnings.size) status = 'not-observed'
     if (width < days * day) warnings.add(until <= now ? 'Both windows shortened at rollback or replacement.' : 'Both windows shortened to elapsed time.')
   }
   const note = 'Exact normalized references within the same project, host and source. New sessions only after merge. Coverage varies and absence does not prove a fix.'
-  const report = { scope, proposalId, status, window, ...samples, warnings: [...warnings], note }
+  return { scope, proposalId, status, window, ...samples, warnings: [...warnings], note }
+}
+
+export function cmdRecurrence(flags, args, cwd) {
+  const [proposalId] = args
+  if (args.length !== 1 || !PROPOSAL_ID.test(proposalId)) die('recurrence needs one proposal id (p-YYYYMMDD-NNN)', 2)
+  const days = Number(flags.days ?? 7)
+  if (!Number.isInteger(days) || days < 1 || days > 3650) die('recurrence --days must be an integer from 1 to 3650', 2)
+  const scope = resolvedScope(flags, cwd)
+  let report
+  try {
+    report = buildRecurrence(scope, cwd, proposalId, { days })
+  } catch (err) {
+    if (err instanceof ProposalLookupError) die(err.message, 2)
+    throw err
+  }
+  const { status, window, before, after, fingerprints, warnings, note } = report
   const count = (s) => s.rate === null ? 'n/a' : `${s.matchedSessions}/${s.sessions}`
-  const lines = [`${scope} ${proposalId}  ${status}`, `Matched sessions before ${count(samples.before)} → after ${count(samples.after)}`]
+  const lines = [`${scope} ${proposalId}  ${status}`, `Matched sessions before ${count(before)} → after ${count(after)}`]
   if (window) lines.push(`${window.beforeStart} → ${window.appliedAt} → ${window.afterEnd}`)
-  for (const f of samples.fingerprints) lines.push(`${f.signal} ${f.source} ${f.hash}`)
+  for (const f of fingerprints) lines.push(`${f.signal} ${f.source} ${f.hash}`)
   out(report, flags.json, [...lines, ...warnings, note].join('\n'))
 }

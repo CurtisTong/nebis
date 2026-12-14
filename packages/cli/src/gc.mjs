@@ -258,6 +258,11 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
     unreadable.push({ file: err.file, bucket: err.bucket, message: err.message })
   }
 
+  const recallDir = path.join(paths.stats, 'recalls')
+  const recalls = readdir(recallDir, warnings)
+    .filter((entry) => entry.isFile() && QUEUE_FILE.test(entry.name) &&
+      Date.parse(entry.name.slice(0, 10)) + DAY_MS <= now - usageDays * DAY_MS)
+    .map((entry) => path.join(recallDir, entry.name))
   const queue = []
   try {
     for (const entry of fs.readdirSync(paths.queue, { withFileTypes: true })) {
@@ -369,7 +374,7 @@ export function planGc(scope, { cwd = process.cwd(), home, config = {}, now = Da
   return {
     scope,
     paths,
-    plans: { queue, versions, replayRuns, batches, reports },
+    plans: { queue, versions, replayRuns, batches, reports, recalls },
     // The counts that survive the files they describe. `report` reads this file
     // to say anything at all about a window older than retention.
     stats: { file: path.join(paths.stats, 'daily.jsonl'), rows: statsRows },

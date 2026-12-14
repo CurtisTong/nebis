@@ -398,6 +398,21 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
     probes: [['window.days', 'number'], ['tools', 'array'], ['excluded', 'number']],
   },
+  insights: {
+    required: ['scope', 'window', 'counts', 'suggestions', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'counts', 'suggestions', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
+    probes: [['counts.suggestions', 'number'], ['suggestions', 'array'], ['impact', 'object|null']],
+  },
+  effects: {
+    required: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
+    probes: [['items', 'array'], ['fixedBytes', 'number'], ['window.days', 'number']],
+  },
+  'recall --preview': {
+    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'warnings'],
+    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'warnings'],
+    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number']],
+  },
   recall: {
     required: ['hits', 'limit', 'warnings'],
     allowed: ['hits', 'limit', 'warnings'],
