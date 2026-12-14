@@ -8696,6 +8696,14 @@ check('every --json shape matches the documented contract', () => {
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    gaps: () => run(['gaps', '--json'], { cwd: dir }),
+    health: () => run(['health', '--json'], { cwd: dir }),
+    impact: () => {
+      const file = path.join(dir, 'impact.json')
+      fs.writeFileSync(file, run(['impact', '--examples'], { cwd: dir }).stdout)
+      return run(['impact', '--file', file, '--json'], { cwd: dir })
+    },
+    'impact --examples': () => run(['impact', '--examples', '--json'], { cwd: dir }),
     recurrence: () => run(['recurrence', 'p-20261205-400', '--json'], { cwd: dir }),
     outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
     recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
@@ -11547,6 +11555,11 @@ process.exit(r.status ?? 1)
   if (!/needs an image/.test(noImage.stderr)) throw new Error(`no image said: ${noImage.stderr}`)
 })
 
+// 各用例有独立临时目录。固定循环三种得分，避免并发进程的 PID 恰好同余导致零方差。
+function varyingScore(base) {
+  return `n=0; if [ -f .score-index ]; then read n < .score-index; fi; echo $((n+1)) > .score-index; echo $((${base}+n%3))`
+}
+
 check('a store can require isolation, and then a host run is refused', () => {
   const dir = path.join(sandbox, 'replayisolation')
   fs.mkdirSync(dir)
@@ -11562,7 +11575,7 @@ check('a store can require isolation, and then a host run is refused', () => {
       runs: 3,
       score: { type: 'number' },
       baseline: { cmd: 'echo 1' },
-      candidate: { cmd: 'echo $((9 + $$ % 3))', artifact: '.nebis/replay/candidates/isolated.md' },
+      candidate: { cmd: varyingScore(9), artifact: '.nebis/replay/candidates/isolated.md' },
     }),
   )
   const hostRun = JSON.parse(run(['replay', 'run', 'rt-host', '--json'], { cwd: dir }).stdout)
@@ -11634,7 +11647,7 @@ check('a run pins the task card it executed', () => {
         runs: 3,
         score: { type: 'number' },
         baseline: { cmd: 'echo 1' },
-        candidate: { cmd: 'echo $((9 + $$ % 3))' },
+        candidate: { cmd: varyingScore(9) },
         ...extra,
       }),
     )
@@ -11706,7 +11719,7 @@ check('a run cannot carry a body it did not measure', () => {
       baseline: { cmd: 'echo 1' },
       // Noise on the candidate, so the verdict really is "improved" and the
       // binding check is the thing that refuses the proposal.
-      candidate: { cmd: 'echo $((9 + $$ % 3))', artifact: '.nebis/replay/candidates/measured.md' },
+      candidate: { cmd: varyingScore(9), artifact: '.nebis/replay/candidates/measured.md' },
     }),
   )
   const mismatchRun = JSON.parse(run(['replay', 'run', 'rt-mm', '--json'], { cwd: dir }).stdout)
@@ -11876,7 +11889,7 @@ check('a number printed by a failing command is not a measurement', () => {
         runs: 3,
         score: { type: 'number', ...extra },
         baseline: { cmd: 'echo 2' },
-        candidate: { cmd: 'echo $((100 + $$ % 5)); exit 1' },
+        candidate: { cmd: `${varyingScore(100)}; exit 1` },
       }),
     )
   task('rt-fail', {})
@@ -11893,11 +11906,7 @@ check('a number printed by a failing command is not a measurement', () => {
   task('rt-allow', { allow_nonzero_exit: true })
   const allowed = JSON.parse(run(['replay', 'run', 'rt-allow', '--json'], { cwd: dir }).stdout)
   if (allowed.verdict !== 'improved') throw new Error(`opt-in verdict=${allowed.verdict}`)
-  // `>= 100`, not `> 100`: the command prints `100 + $$ % 5`, so a run whose
-  // three PIDs all land on a multiple of five scores exactly 100 and a `> 100`
-  // assertion failed about once in 125 suites. The verdict assertion above is
-  // what pins the behaviour; this one only pins that the number was scored.
-  if (!(allowed.candidate.mean >= 100)) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
+  if (allowed.candidate.mean !== 101) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
 })
 
 check('a number task that never prints a number is flagged, not silently tied', () => {

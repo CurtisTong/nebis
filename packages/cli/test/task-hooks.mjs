@@ -89,6 +89,32 @@ test('中断不计工具错误，禁用的钩子和手动命令不被改写', (t
   assert.deepEqual(fs.readdirSync(dir), ['config.json'])
 })
 
+test('只把成功读取的受管技能正文关联到当前会话，不采集普通文件或工具返回内容', (t) => {
+  const { cwd, run, file, rows, event } = sandbox(t)
+  const own = file('skills/orders')
+  const other = path.join(cwd, 'other/orders')
+  for (const dir of [own, other]) {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: orders\ndescription: Order export\n---\nprivate-text')
+  }
+  run(['export', '--tool', 'agents', '--write'])
+  const payload = (file_path) => ({ tool_name: 'Read', tool_input: { file_path }, tool_response: 'private-text' })
+  event('PostToolUse', payload(path.join(other, 'SKILL.md')))
+  event('PostToolUse', payload('README.md'))
+  event('PostToolUse', { ...payload(path.join(own, 'SKILL.md')), tool_name: 'Write' })
+  event('PostToolUse', { ...payload(path.join(own, 'SKILL.md')), tool_response: { is_error: true } })
+  assert(!fs.existsSync(file('usage.jsonl')))
+  for (const tool of ['zcode', 'claude-code']) {
+    event('PostToolUse', { ...payload('.agents/skills/orders/SKILL.md'), session_id: tool }, tool)
+  }
+  const log = fs.readFileSync(file('usage.jsonl'), 'utf8')
+  assert.doesNotMatch(log, /private-text|SKILL.md|\.agents/)
+  assert.deepEqual(log.trim().split('\n').map((line) => JSON.parse(line).session), ['zcode', 'claude-code'])
+  assert.equal(rows().length, 0)
+  event('Stop', { session_id: 'zcode' })
+  assert.equal(JSON.parse(run(['health', '--json'])).skills[0].sessions, 1)
+})
+
 test('显式安装任务事件后可重入和卸载，保留其他钩子', (t) => {
   const { run, cwd } = sandbox(t)
   for (const tool of ['zcode', 'claude-code']) {
@@ -107,6 +133,7 @@ test('显式安装任务事件后可重入和卸载，保留其他钩子', (t) =
     const active = inspect().hooks
     const hooks = active.events ?? active
     assert.equal(hooks.UserPromptSubmit.length, 2)
+    assert.equal(hooks.PostToolUse[0].matcher, '^Read$')
     if (tool === 'zcode') {
       assert.equal(JSON.parse(run(['doctor', '--json'])).adapters.find((row) => row.id === tool).verified, 4)
       assert.equal(hooks.Stop.length, 1)

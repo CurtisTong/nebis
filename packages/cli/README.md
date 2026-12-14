@@ -40,6 +40,21 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 - amend/retire memory without a `memoryId` and a matching `baseHash`
 - treat a corrupt counter/batch/proposal as an empty store
 
+## Investigate repeated signals and measure costs
+
+```bash
+nebis gaps --days 30 --limit 10
+nebis health --days 30 --json
+nebis impact --examples
+nebis impact --file pairs.json --json
+```
+
+`gaps` groups concrete S1 and explicit S2 references by project, host and source. It counts distinct observed sessions, ignoring retries, host markup and vague references. Use `--tool` to filter a host and `--limit` for 1–50 groups. `nebis gaps --show <hash>` also returns up to three local session IDs and dates for `nebis trace <session> --kind session`. Keep these IDs private. `investigate` suggests checking evidence, `review` points to pending proposals, and `recurrence` points to merged proposals. Shared evidence alone cannot identify a root cause. `reflect --compact --json` lists up to three `repeated` groups in the snapshot. Each zero-based `recordIndexes` entry points into the returned `records` array.
+
+`health` associates current skills with retained host sessions and session-linked reads in one store. Two distinct sessions with S1 or explicit S2 prompt review. Same-session signals alone cannot establish causation. A last recorded read outside the window at least 30 days ago can be `stale` if history is available. Check coverage when evidence is missing. Reapply `--auto-recall` after preview to add the `PostToolUse` matcher for `Read`. Only a successful read resolving to a managed `SKILL.md` in the active store counts. Suggestions, ordinary files, failed reads and generated indexes are excluded. No skills are edited or retired.
+
+Save `impact --examples` output to a private file outside version control. Replace all values and use `source` of `real` only for measured tasks. For each unique `taskId`, compare `baseline` and `candidate` under identical starting conditions, `model` and `acceptance`. Record `passed`, `corrections`, `humanMinutes` and `tokens`. Put additional review and maintenance minutes and tokens in `overhead` once per batch. Quality covers every pair. Corrections and cost deltas cover pairs passing both runs. Net savings subtract the entire overhead. Any regression takes priority, fewer than three double passes give insufficient evidence, and no double passes means unknown savings. Results depend on the supplied data and cannot establish causality.
+
 ## Automatic recall and recurring errors
 
 ```bash
@@ -81,6 +96,10 @@ init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
 recall <text…>          search local memory and skill descriptions (default 3 hits)
+gaps                    find repeated signals across sessions (default 30 days)
+health                  prioritize skills for review (default 30 days)
+impact --examples       print editable paired task data as JSON
+impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch

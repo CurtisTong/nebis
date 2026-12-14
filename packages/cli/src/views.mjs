@@ -405,7 +405,10 @@ export function summarizeQueue(records) {
       if (signal?.type === 'S2') {
         entry.corrections += 1
         const refs = Array.isArray(signal?.refs) ? signal.refs : []
-        if (refs.some(isHostInjectedRef)) hostInjected += 1
+        if (refs.some(isHostInjectedRef)) {
+          hostInjected += 1
+          if (refs.every(isHostInjectedRef)) continue
+        }
       }
       for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
         if (kind in corrections && Number.isFinite(count)) corrections[kind] += count

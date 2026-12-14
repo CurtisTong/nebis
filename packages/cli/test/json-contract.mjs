@@ -368,6 +368,25 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
   },
+  gaps: {
+    required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
+    probes: [['total', 'number'], ['groups', 'array'], ['window.days', 'number']],
+  },
+  health: {
+    required: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
+    probes: [['skills', 'array'], ['excluded', 'number'], ['window.days', 'number']],
+  },
+  impact: {
+    required: ['source', 'status', 'pairs', 'quality', 'corrections', 'humanMinutes', 'tokens', 'warnings', 'note'],
+    allowed: ['source', 'status', 'pairs', 'quality', 'corrections', 'humanMinutes', 'tokens', 'warnings', 'note'],
+    probes: [['quality.bothPassed', 'number'], ['tokens.netSaved', 'number|null'], ['humanMinutes.netSaved', 'number|null']],
+  },
+  'impact --examples': {
+    required: ['source', 'overhead', 'pairs'], allowed: ['source', 'overhead', 'pairs'],
+    probes: [['source', 'enum:example'], ['pairs', 'array']],
+  },
   recurrence: {
     required: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
     allowed: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
@@ -386,7 +405,7 @@ export const JSON_CONTRACT = {
   },
   reflect: {
     required: ['due', 'records'],
-    allowed: ['due', 'records', 'batch', 'counter', 'reason'],
+    allowed: ['due', 'records', 'batch', 'counter', 'reason', 'repeated'],
   },
   // `skipped` carries a `reason` per claim: a claim only one project holds, or one
   // already decided in the user store. Without it `nothing to promote.` covered

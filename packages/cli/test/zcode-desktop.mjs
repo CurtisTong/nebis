@@ -21,7 +21,8 @@ fs.mkdirSync(cwd)
 fs.mkdirSync(home)
 const marker = `page-orders-${randomUUID()}`
 let sawRecall = false
-let requestedRead = false
+const skillFile = path.join(cwd, '.nebis/skills/orders/SKILL.md')
+let requestedRead = 0
 let sawReadResult = false
 const server = http.createServer(async (req, res) => {
   if (!req.url.endsWith('/chat/completions')) return res.writeHead(404).end()
@@ -31,11 +32,11 @@ const server = http.createServer(async (req, res) => {
   if (JSON.stringify(input.messages).includes(marker)) sawRecall = true
   if (input.messages.some((message) => message.role === 'tool')) sawReadResult = true
   const read = input.tools?.find((tool) => tool.function?.name === 'Read')
-  const call = read && !requestedRead
-  const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'probe', type: 'function', function: {
-    name: 'Read', arguments: JSON.stringify({ file_path: path.join(cwd, 'missing.txt') }),
+  const call = read && requestedRead < 2
+  const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: `probe-${requestedRead}`, type: 'function', function: {
+    name: 'Read', arguments: JSON.stringify({ file_path: requestedRead === 0 ? skillFile : path.join(cwd, 'missing.txt') }),
   } }] } : { role: 'assistant', content: 'done' }
-  if (call) requestedRead = true
+  if (call) requestedRead++
   const chunk = (data, reason) => ({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: input.model,
     choices: [{ index: 0, delta: data, finish_reason: reason }] })
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -70,10 +71,12 @@ try {
   const hooks = ['adapters', '--tool', 'zcode', '--write']
   nebis(...hooks, '--apply', '--scope', 'project', '--auto-recall')
   const review = JSON.parse(await zcode('hooks', 'trust', 'review', '--workspace', cwd, '--json'))
-  assert.deepEqual(review.items.map((item) => item.event).sort(), ['PostToolUseFailure', 'Stop', 'UserPromptSubmit'])
+  assert.deepEqual(review.items.map((item) => item.event).sort(), ['PostToolUse', 'PostToolUseFailure', 'Stop', 'UserPromptSubmit'])
   nebis(...hooks, '--uninstall', '--scope', 'project')
   nebis(...hooks, '--apply', '--scope', 'user', '--auto-recall')
   fs.writeFileSync(path.join(cwd, '.nebis/memory.jsonl'), JSON.stringify({ id: 'm-orders', status: 'merged', claim: `订单导出 ${marker}` }) + '\n')
+  fs.mkdirSync(path.dirname(skillFile), { recursive: true })
+  fs.writeFileSync(skillFile, '---\nname: orders\ndescription: 订单导出\ntier: domain\n---\n分页读取。\n')
   const prompt = (...args) => zcode('--surface', 'desktop', '--mode', 'guarded', '--cwd', cwd, ...args)
   await prompt('--prompt', '订单导出')
   const queue = path.join(cwd, '.nebis/queue')
@@ -96,12 +99,22 @@ try {
   assert(records.some((row) => row.signals.some((s) => s.type === 'S2' && s.categories.explicit === 1)))
   assert(!JSON.stringify(records).includes('订单导出'))
   assert.equal(nebis('status').counter.n, 1)
-  requestedRead = false
+  requestedRead = 0
   await prompt('--prompt', '再检查一次订单导出')
   const recurrence = nebis('recurrence', id)
   assert.equal(recurrence.status, 'observed', JSON.stringify(recurrence))
   assert.equal(recurrence.after.matchedSessions, 1)
   console.log('recurrence', recurrence.status, recurrence.after)
+  const health = nebis('health').skills.find((skill) => skill.name === 'orders')
+  assert.equal(health.sessions, 2)
+  assert.equal(health.failedSessions, 2)
+  assert.equal(health.correctedSessions, 1)
+  assert.equal(health.priority, 'review')
+  const gaps = nebis('gaps')
+  assert.equal(gaps.total, 1)
+  assert.equal(gaps.groups[0].hash, recurrence.fingerprints[0].hash)
+  assert.equal(gaps.groups[0].next, 'recurrence')
+  console.log('health', health.priority, 'sessions', health.sessions, 'gaps', gaps.total)
   const captured = rows()
   nebis(...hooks, '--uninstall', '--scope', 'user')
   await prompt('--prompt', '新的任务')

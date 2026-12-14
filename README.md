@@ -646,6 +646,10 @@ init                    create the store for a scope (default: project)
 hook --tool <id>        translate a native tool hook payload from stdin and queue it
 record                  read a normalized record on stdin, queue it, decide trigger
 recall <text…>          search local memory and skill descriptions (default 3 hits)
+gaps                    find repeated signals across sessions (default 30 days)
+health                  prioritize skills for review (default 30 days)
+impact --examples       print editable paired task data as JSON
+impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
@@ -701,6 +705,21 @@ pull [text…]            read the team brain: excerpts for a query, or --list f
 Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written. `publish` exits `1` while a job is retryable, and `3` when it needs a person — a policy refusal, a conflict with the team's existing page, or an unsupported withdraw; `provider doctor` exits `1` when any check fails.
 
 ## Consumption
+
+### Investigate repeated signals and measure costs
+
+```bash
+nebis gaps --days 30 --limit 10
+nebis health --days 30 --json
+nebis impact --examples
+nebis impact --file pairs.json --json
+```
+
+`gaps` groups concrete S1 and explicit S2 references by project, host and source. It counts distinct observed sessions, ignoring retries, host markup and vague references. Use `--tool` to filter a host and `--limit` for 1–50 groups. `nebis gaps --show <hash>` also returns up to three local session IDs and dates for `nebis trace <session> --kind session`. Keep these IDs private. `investigate` suggests checking evidence, `review` points to pending proposals, and `recurrence` points to merged proposals. Shared evidence alone cannot identify a root cause. `reflect --compact --json` lists up to three `repeated` groups in the snapshot. Each zero-based `recordIndexes` entry points into the returned `records` array.
+
+`health` associates current skills with retained host sessions and session-linked reads in one store. Two distinct sessions with S1 or explicit S2 prompt review. Same-session signals alone cannot establish causation. A last recorded read outside the window at least 30 days ago can be `stale` if history is available. Check coverage when evidence is missing. Reapply `--auto-recall` after preview to add the `PostToolUse` matcher for `Read`. Only a successful read resolving to a managed `SKILL.md` in the active store counts. Suggestions, ordinary files, failed reads and generated indexes are excluded. No skills are edited or retired.
+
+Save `impact --examples` output to a private file outside version control. Replace all values and use `source` of `real` only for measured tasks. For each unique `taskId`, compare `baseline` and `candidate` under identical starting conditions, `model` and `acceptance`. Record `passed`, `corrections`, `humanMinutes` and `tokens`. Put additional review and maintenance minutes and tokens in `overhead` once per batch. Quality covers every pair. Corrections and cost deltas cover pairs passing both runs. Net savings subtract the entire overhead. Any regression takes priority, fewer than three double passes give insufficient evidence, and no double passes means unknown savings. Results depend on the supplied data and cannot establish causality.
 
 ### Automatic recall and recurring errors
 

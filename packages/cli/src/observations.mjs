@@ -1,0 +1,67 @@
+import path from 'node:path'
+import { correctionCategory } from './hook.mjs'
+import { sha256 } from './util.mjs'
+import { isHostInjectedRef } from './views.mjs'
+
+const known = (value) => typeof value === 'string' && value.trim() !== '' && value !== 'unknown'
+
+// 用户库中的项目短名可能重复。只从记录还原根目录，不访问记录里的路径。
+export function projectOf(row, project) {
+  if (!known(row.project)) return null
+  if (project) return [project, path.basename(project)].includes(row.project) ? project : null
+  if (path.isAbsolute(row.project)) return path.normalize(row.project)
+  if (!known(row.cwd) || !path.isAbsolute(row.cwd)) return null
+  let root = path.normalize(row.cwd)
+  while (path.basename(root) !== row.project) {
+    if (path.dirname(root) === root) return null
+    root = path.dirname(root)
+  }
+  return root
+}
+
+export function origin(row, project) {
+  if (!['plugin', 'native-hook'].includes(row?.source) || !known(row.tool) || !known(row.session)) return null
+  if (!Array.isArray(row.signals)) return null
+  const root = projectOf(row, project)
+  return root ? JSON.stringify([root, row.tool, row.source]) : null
+}
+
+export function isExplicitCorrection(signal) {
+  const count = signal?.categories?.explicit
+  if (signal?.type !== 'S2' || !Number.isSafeInteger(count) || count <= 0) return false
+  const refs = Array.isArray(signal.refs) ? signal.refs.filter((ref) => typeof ref === 'string') : []
+  if (!refs.some((ref) => isHostInjectedRef(ref.trim()))) return true
+  return refs.some((ref) => !isHostInjectedRef(ref.trim()) &&
+    (correctionCategory(ref) === 'explicit' || /^explicit#[0-9a-f]{16}$/.test(ref)))
+}
+
+// 只接受带具体错误码或具名工具退出码的 S1。行号、通用工具名及裸退出码不能区分事件。
+function specific(signal, ref) {
+  if (signal.type === 'S1') {
+    if (ref.includes('#')) return /^[\w.-]+:failure#[0-9a-f]{16}$/.test(ref)
+    if (/^[\w.-]+Error\([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+(?:, exit -?\d+)?\)$/.test(ref)) return true
+    return /\b(?:(?!ERROR\b|EXIT\b)E[A-Z0-9_]{3,}|[A-Z]{2,}\d{3,})\b/.test(ref) ||
+      /^(?!tool\()[\w.-]+\((?:error, )?exit -?\d+\)$/i.test(ref)
+  }
+  // 同一 S2 可能包含偏好和纠错，汇总的 explicit 数量不能替每个 ref 背书。
+  if (!isExplicitCorrection(signal) || isHostInjectedRef(ref)) return false
+  if (/^explicit#[0-9a-f]{16}$/.test(ref)) return true
+  if (correctionCategory(ref) !== 'explicit') return false
+  const detail = ref.replace(/不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\b(?:wrong|redo|that'?s not|not what|please|this|is|it|again|i asked)\b/gi, '')
+  return (detail.match(/\p{L}/gu) ?? []).length >= 4
+}
+
+export function fingerprintsFor(row, source) {
+  const result = []
+  for (const signal of row.signals) {
+    if (!Array.isArray(signal?.refs)) continue
+    for (const raw of signal.refs) {
+      if (typeof raw !== 'string') continue
+      const ref = raw.trim().replace(/\s+/g, ' ')
+      if (!specific(signal, ref)) continue
+      const hash = sha256(JSON.stringify([source, signal.type, ref])).slice(0, 16)
+      result.push({ signal: signal.type, hash, source: row.source })
+    }
+  }
+  return result
+}

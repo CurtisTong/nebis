@@ -385,6 +385,10 @@ init                      为某个作用域创建存储库（默认：project�
 hook --tool <id>          从 stdin 读取原生工具的钩子负载，转换后入队
 record                    从 stdin 读取规范化记录，入队，判定是否触发
 recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
+gaps                    查找至少两个会话中出现的同类错误（默认近 30 天）
+health                  根据技能读取、失败和纠正记录安排复查（默认近 30 天）
+impact --examples       输出可编辑的配对评估 JSON 示例
+impact --file <path>    核对同任务两组结果和扣除维护开销后的差额
 recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
 reflect --compact       只显示可学习记录和批次摘要
@@ -440,6 +444,21 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。`publish` 在任务仍可重试时以 `1` 退出，在需要人介入时以 `3` 退出——策略拒绝、与团队已有页面冲突、或不支持撤回；`provider doctor` 在任一检查失败时以 `1` 退出。
 
 ## 消费
+
+### 从重复问题到收益评估
+
+```bash
+nebis gaps --days 30 --limit 10
+nebis health --days 30 --json
+nebis impact --examples
+nebis impact --file pairs.json --json
+```
+
+`gaps` 只读历史队列。按项目、宿主、来源及具体引用归组，同一会话重试只计一次。只统计可信来源的 S1 和明确纠正 S2，排除没有具体引用的信号及宿主注入。用 `--tool` 筛选宿主，`--limit` 取 1 到 50 组。默认只展示指纹和计数。`nebis gaps --show <hash>` 额外返回最多三个本地会话 ID 及时间，便于 `nebis trace <session> --kind session` 核查。不要把会话 ID 直接发布到团队库。`investigate` 表示核对证据，`review` 表示已有待审提案，`recurrence` 表示可以检查关联的已合并提案。共用证据不代表同一根因。`reflect --compact --json` 会从当前快照列出最多三组 `repeated`，其中 `recordIndexes` 从零开始，指向本次返回的 `records`。
+
+`health` 关联当前库的技能、带会话 ID 的读取和宿主记录。至少两个不同会话出现 S1 或明确 S2 时建议复查。两个事件在同一会话发生只说明有关联。窗口外至少 30 天没有新读取记录且历史可查时标记 `stale`，缺少可用历史时先检查采集。`--auto-recall` 新增匹配 `Read` 的 `PostToolUse` 钩子，核对当前库 `SKILL.md` 的真实路径后才记录读取。旧接线需重新预览和应用。仅召回描述、工具失败、普通文件和自动生成的索引不计入。此分析不会自动修改或退役技能。
+
+`impact --examples` 输出示例。将它保存到仓库外的私有 JSON 文件，替换全部示例值，只对真实记录标记 `source` 为 `real`。每个唯一 `taskId` 需要同一初始条件下的 `baseline` 和 `candidate`，两侧使用相同 `model` 与 `acceptance`。记录实际验收结果 `passed`、人工纠正数 `corrections`、人工分钟 `humanMinutes` 和 `tokens`。`overhead` 填整批额外复盘和维护的分钟与 Token，不要重复计费。质量对比覆盖全部任务。纠正与成本只对两侧均通过的任务求差，再扣除全部额外开销。质量退化优先提示，双通过不足三对标记样本不足，无双通过时差额为空。结果依赖输入真实性，不能证明因果关系。
 
 ### 自动召回与同类错误复发
 

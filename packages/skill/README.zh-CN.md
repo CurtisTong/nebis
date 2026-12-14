@@ -13,6 +13,9 @@ npx skills add CurtisTong/nebis
 
 - **recall** 在任务前查找有效记忆和技能描述，只打开相关正文。
 - **outcomes** 按宿主比较两个窗口中的失败和明确纠正。
+- **gaps** 从不同会话找出重复信号并提示已有提案。
+- **health** 根据真实读取及关联的失败和纠正安排技能复查。
+- **impact** 对比本地配对任务的验收结果，分别扣除人工和 Token 开销。
 - **reflect** 使用 `nebis reflect --compact --json` 把一次入队的失败转化为至多三个提案，每个提案的证据都指向真实的
   会话与步骤
 - **review**：把待处理的提案分批，并决定接受 / 改写 / 拒绝

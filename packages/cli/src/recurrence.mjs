@@ -1,10 +1,8 @@
-import path from 'node:path'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { correctionCategory } from './hook.mjs'
+import { fingerprintsFor, origin } from './observations.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { listProposals, readMemory, readQueueSince } from './store.mjs'
-import { sha256 } from './util.mjs'
 import { PROPOSAL_ID } from './validate.mjs'
 import { mergedLiveState } from './views.mjs'
 
@@ -31,55 +29,6 @@ function endOfVersion(scope, cwd, proposal, history, rolledBack, start) {
     if (entry?.status !== 'merged') return NaN
   }
   return end
-}
-
-// 用户队列只存项目短名。用记录中的 cwd 还原根目录，不访问记录所指的文件系统。
-function origin(row, project) {
-  if (!['plugin', 'native-hook'].includes(row.source) || !known(row.tool) || !known(row.session)) return null
-  if (!Array.isArray(row.signals) || !known(row.project)) return null
-  let root = project
-  if (project) {
-    if (row.project !== path.basename(project) && row.project !== project) return null
-  } else if (path.isAbsolute(row.project)) root = row.project
-  else {
-    if (!known(row.cwd) || !path.isAbsolute(row.cwd)) return null
-    root = path.normalize(row.cwd)
-    while (path.basename(root) !== row.project) {
-      if (path.dirname(root) === root) return null
-      root = path.dirname(root)
-    }
-  }
-  return JSON.stringify([root, row.tool, row.source])
-}
-
-// 只接受带具体错误码或具名工具退出码的 S1。行号、通用工具名及裸退出码不能区分事件。
-function specific(signal, ref) {
-  if (signal.type === 'S1') {
-    if (ref.includes('#')) return /^[\w.-]+:failure#[0-9a-f]{16}$/.test(ref)
-    return /\b(?:(?!ERROR\b|EXIT\b)E[A-Z0-9_]{3,}|[A-Z]{2,}\d{3,})\b/.test(ref) ||
-      /^(?!tool\()[\w.-]+\((?:error, )?exit -?\d+\)$/i.test(ref)
-  }
-  // 同一 S2 可能包含偏好和纠错，汇总的 explicit 数量不能替每个 ref 背书。
-  if (signal.type !== 'S2' || !(signal.categories?.explicit > 0)) return false
-  if (/^explicit#[0-9a-f]{16}$/.test(ref)) return true
-  if (correctionCategory(ref) !== 'explicit') return false
-  const detail = ref.replace(/不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\b(?:wrong|redo|that'?s not|not what|please|this|is|it|again|i asked)\b/gi, '')
-  return (detail.match(/\p{L}/gu) ?? []).length >= 4
-}
-
-function fingerprintsFor(row, source) {
-  const result = []
-  for (const signal of row.signals) {
-    if (!Array.isArray(signal?.refs)) continue
-    for (const raw of signal.refs) {
-      if (typeof raw !== 'string') continue
-      const ref = raw.trim().replace(/\s+/g, ' ')
-      if (!specific(signal, ref)) continue
-      const hash = sha256(JSON.stringify([source, signal.type, ref])).slice(0, 16)
-      result.push({ signal: signal.type, hash, source: row.source })
-    }
-  }
-  return result
 }
 
 function compare(rows, project, evidence, start, end, warnings) {

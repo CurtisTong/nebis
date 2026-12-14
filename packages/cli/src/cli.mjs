@@ -14,14 +14,17 @@ import { activeMemory, confidenceWordOf, dayOf, lifecycleOf } from './lifecycle.
 import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
-import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
+import { SKILL_NAME, ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
 import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, summarizeBatch, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
-import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
+import { appendJsonl, exists, nowIso, oneLine, readJson, shortSessionId, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
+import { cmdGaps, repeatedInBatch } from './gaps.mjs'
+import { cmdHealth } from './health.mjs'
+import { cmdImpact } from './impact.mjs'
 import { cmdOutcomes } from './outcomes.mjs'
 import { cmdRecall, promptContext } from './recall.mjs'
 import { cmdRecurrence } from './recurrence.mjs'
@@ -65,6 +68,10 @@ Usage: nebis <command> [options]
   usage [skill|memory|proposal] <name>  record that a merged item was read
   usage skill <name…> --any-scope  record skill reads in whichever store holds each skill (adapters)
   audit                   report merged items older than the T+7 window without usage
+  gaps                    find repeated failure and correction evidence (default 30 days)
+  health                  prioritize skills for review using session evidence (default 30 days)
+  impact --file <path>    compare paired task quality, human minutes and tokens offline
+  impact --examples       print an editable example for paired tasks
   recurrence <id>         compare matching signals before and after a proposal was applied
   outcomes                compare observed sessions across two windows (default 7 days each)
   analytics               what the loop produced: records, batches, proposals, skill reads, replay
@@ -105,18 +112,19 @@ Options:
   --source <id>           with record: native-hook, plugin or agent (default: agent)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
-  --examples              with replay: print the bundled starter cards, write nothing
+  --examples              with replay or impact: print examples without writing files
   --restore <hash>        with versions: restore a 12-char version hash
   --no-probe              with provider doctor: read local files, skip the team query
   --verify                with publish status: ask the team brain whether each page is still there
-  --show <hash>           with versions: print a stored version's body without applying it
+  --show <hash>           with gaps: show up to 3 local session references
+                          with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
   --session <id>          with usage: session id to attach
   --any-scope             with usage skill: record each read in whichever store holds the skill
   --list                  with pull: the team's most recently updated pages instead of a search
-  --limit <n>             with recall: top matches (1..50, default 3)
+  --limit <n>             with recall or gaps: top matches (1..50, defaults 3 and 10)
                           with pull: how many hits or pages to ask for (1..50, default 10)
-  --days <n>              with analytics, report, outcomes or recurrence: window length in days
+  --days <n>              with analytics, report, outcomes, recurrence, health or gaps: window length
   --write                 with report: write a self-contained HTML copy into reports/ and print its path
   --locale <en|zh>        with report, trace or explain: the language the sentences are
                           written in (default: the environment, then English)
@@ -129,7 +137,7 @@ Options:
   --compact               with reflect: return only S1/S2 rows and a batch summary
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
-  --file <path>           with propose: the proposal JSON the agent wrote
+  --file <path>           with propose or impact: read proposal or task-pair JSON
   --force                 override risk and the replay gate (never a hash fence or rule-tampering)
   --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
   --rollback              with audit: roll back the items it reports stale
@@ -470,6 +478,27 @@ async function cmdHook(flags, cwd) {
   }
 }
 
+// PostToolUse 只记录已成功打开、且真实路径属于当前存储的技能正文。命中列表不算读取。
+function observedSkillRead(raw, scope, tool, cwd) {
+  const input = raw.tool_input ?? raw.toolInput
+  const response = raw.tool_response ?? raw.toolResponse
+  const sessionId = raw.session_id ?? raw.sessionId
+  const file = input?.file_path ?? input?.filePath
+  if ((raw.tool_name ?? raw.toolName) !== 'Read' || raw.error || response?.is_error || response?.isError ||
+      typeof sessionId !== 'string' || !sessionId.trim() || typeof file !== 'string' || path.basename(file) !== 'SKILL.md') return false
+  const name = path.basename(path.dirname(file))
+  if (!SKILL_NAME.test(name) || name === INDEX_SKILL || name === MEMORY_SKILL) return false
+  const expected = path.join(layout(scope, { cwd }).skills, name, 'SKILL.md')
+  try {
+    if (!fs.statSync(expected).isFile() || fs.realpathSync(expected) !== fs.realpathSync(path.resolve(cwd, file))) return false
+  } catch {
+    return false
+  }
+  const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, session: shortSessionId(sessionId) }
+  withStoreLock(scope, () => appendUsage(scope, row, { cwd }), { cwd, timeoutMs: 0 })
+  return true
+}
+
 async function hookInner(flags, cwd, skip, scopeChoice) {
   if (scopeChoice.error) return skip(scopeChoice.error)
   const scope = scopeChoice.scope
@@ -495,7 +524,13 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
   }
 
   const event = raw?.hook_event_name ?? raw?.hookEventName
-  const submitted = event === 'UserPromptSubmit' && ['zcode', 'claude-code'].includes(tool)
+  const taskHost = ['zcode', 'claude-code'].includes(tool)
+  if (taskHost && event === 'PostToolUse') {
+    const read = observedSkillRead(raw, scope, tool, cwd)
+    if (flags.json) out({ queued: false, reason: read ? 'skill-read' : 'not-managed-skill' }, true)
+    return
+  }
+  const submitted = event === 'UserPromptSubmit' && taskHost
   if (submitted) {
     // stdout 属于宿主协议；--json 仅用于离线诊断，不能把查询内容也写进去。
     if (!flags.json) {
@@ -2002,8 +2037,10 @@ function cmdReflect(flags, cwd) {
 
   const snapshot = Array.isArray(batch.records) ? batch.records : []
   const records = flags.compact ? snapshot.filter(isLearnable) : snapshot
+  const repeated = flags.compact ? repeatedInBatch(records, scope, cwd) : []
   const text = [
     `reflection batch ${batch.id} — ${records.length}${flags.compact ? `/${snapshot.length}` : ''} record(s), attempt ${batch.attempts}`,
+    ...repeated.map((g) => `  repeated ${g.signal} ${g.hash} in ${g.sessions} sessions (${g.tool})`),
     // `summarize` already collapses its own fields; `tool` and `outcome` are
     // interpolated here too, and a record written before that was true can still
     // hold a newline.
@@ -2014,7 +2051,8 @@ function cmdReflect(flags, cwd) {
     '',
     'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
   ].join('\n')
-  out({ due: true, batch: flags.compact ? summarizeBatch(batch) : batch, records }, flags.json, text)
+  const result = flags.compact ? { batch: summarizeBatch(batch), repeated } : { batch }
+  out({ due: true, ...result, records }, flags.json, text)
   } finally {
     release()
   }
@@ -2271,6 +2309,7 @@ function assertNoRepeatedFlags(argv) {
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
+      if (name === '--file' && argv.includes('impact')) die('--file was given twice', 2)
       die(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`, 2)
     }
     seen.set(name, value)
@@ -2370,6 +2409,12 @@ async function dispatch(command, flags, args, cwd) {
     die('--compact is only for opening or reading a reflection batch', 2)
   }
   switch (command) {
+    case 'gaps':
+      return cmdGaps(flags, args, cwd)
+    case 'health':
+      return cmdHealth(flags, args, cwd)
+    case 'impact':
+      return cmdImpact(flags, args, cwd)
     case 'recurrence':
       return cmdRecurrence(flags, args, cwd)
     case 'outcomes':

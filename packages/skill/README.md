@@ -13,6 +13,9 @@ The skill guides the agent through these tasks.
 
 - **recall** searches active memory and skill descriptions before work. Only open relevant results.
 - **outcomes** compares observed failures and explicit corrections by tool across two windows.
+- **gaps** finds recurring signals and related proposals across sessions.
+- **health** prioritizes skills using recorded reads, failures and corrections.
+- **impact** compares local paired task results after review overhead.
 - **reflect** uses `nebis reflect --compact --json` to turn a queued failure into at most three proposals, each with
   evidence pointing at a real session and step
 - **review**: batch the pending proposals and decide accept / rewrite / reject

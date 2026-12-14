@@ -845,8 +845,12 @@ export function readQueueSince(scope, sinceMs, opts = {}) {
       continue
     }
     for (const record of rows) {
-      const ts = new Date(record.ts).getTime()
-      if (Number.isFinite(ts) && ts >= sinceMs) records.push(record)
+      const ts = new Date(record?.ts).getTime()
+      if (!Number.isFinite(ts)) {
+        opts.onError?.({ file: full, message: 'invalid queue timestamp' })
+        continue
+      }
+      if (ts >= sinceMs) records.push(record)
     }
   }
   return records.sort((a, b) => String(a.ts).localeCompare(String(b.ts)))

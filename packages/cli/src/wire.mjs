@@ -143,6 +143,7 @@ function repointCommand(value, command) {
 function taskEvents(events, names, command = null) {
   let changed = false
   for (const name of names) {
+    const matcher = name === 'PostToolUse' ? '^Read$' : undefined
     const groups = events?.[name] ?? []
     if (!Array.isArray(groups)) throw new Error(`invalid ${name} hook groups`)
     const next = []
@@ -154,8 +155,9 @@ function taskEvents(events, names, command = null) {
       }
       const hooks = group.hooks.filter((handler) => {
         if (handler?.type !== 'command' || !MARK_RE.test(handler.command)) return true
+        if (matcher && group.matcher !== matcher) return true
         if (!command) return false
-        if (group.matcher) return true
+        if (!matcher && group.matcher) return true
         found = true
         if (handler.command !== command) {
           handler.command = command
@@ -170,7 +172,7 @@ function taskEvents(events, names, command = null) {
       }
     }
     if (command && !found) {
-      next.push({ hooks: [{ type: 'command', command, timeout: 3 }] })
+      next.push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout: 3 }] })
       changed = true
     }
     if (next.length) events[name] = next
@@ -263,14 +265,14 @@ function mergeCursor(config, command, { explicit = false } = {}) {
 
 /* ----------------------------------------------------- merge: unwire */
 
-function unwireClaude(config, names = ['SessionEnd', 'UserPromptSubmit']) {
+function unwireClaude(config, names = ['SessionEnd', 'UserPromptSubmit', 'PostToolUse']) {
   const cfg = clone(config)
   return { cfg, changed: taskEvents(cfg.hooks, names) }
 }
 
 function unwireZcode(config) {
   const cfg = clone(config)
-  if (!taskEvents(cfg.hooks?.events, ['Stop', 'UserPromptSubmit', 'PostToolUseFailure'])) return { cfg, changed: false }
+  if (!taskEvents(cfg.hooks?.events, ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'])) return { cfg, changed: false }
   // If nebis was the only config-file hook source, restore a pristine wrapper
   // instead of leaving hooks.enabled:true behind.
   const remaining = Object.keys(cfg.hooks.events ?? {}).filter(
@@ -458,8 +460,8 @@ export function planWiring(
   // "this run resolved a default" — only the first may rewrite an existing command.
   const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
   const taskHooks = autoRecall && (adapter.id === 'zcode'
-    ? taskEvents(cfg.hooks.events, ['UserPromptSubmit', 'PostToolUseFailure'], cmd)
-    : taskEvents(cfg.hooks, ['UserPromptSubmit'], cmd))
+    ? taskEvents(cfg.hooks.events, ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'], cmd)
+    : taskEvents(cfg.hooks, ['UserPromptSubmit', 'PostToolUse'], cmd))
   const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
 
   if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
@@ -508,7 +510,7 @@ export function planWiring(
     // of the two problems was ever visible.
     note: (() => {
       const problems = []
-      if (autoRecall) problems.push(`UserPromptSubmit will return up to 3 local matches${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
+      if (autoRecall) problems.push(`Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
       if (commandLooksInert(command)) {
         problems.push(
           `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +

@@ -1,4 +1,5 @@
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { isExplicitCorrection } from './observations.mjs'
 import { readQueueSince } from './store.mjs'
 import { oneLine } from './text.mjs'
 
@@ -47,7 +48,7 @@ export function cmdOutcomes(flags, cwd) {
     bucket.records++
     for (const signal of row.signals) {
       if (signal?.type === 'S1') bucket.failures.add(key)
-      if (signal?.type === 'S2' && signal.categories?.explicit > 0) bucket.corrections.add(key)
+      if (isExplicitCorrection(signal)) bucket.corrections.add(key)
     }
     const count = row.tokens?.in + row.tokens?.out
     if (Number.isSafeInteger(count) && count > 0) {

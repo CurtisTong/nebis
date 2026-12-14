@@ -19,6 +19,12 @@ The kernel (`nebis` CLI) is **inert**: no network of its own, no model calls, no
 
 用户要判断某条提案是否减少了重复错误时，运行只读命令 `nebis recurrence <id> --days 7 --json`。报告实际窗口、匹配会话数及分母，并注明缺失或歧义证据。`observed` 表示新会话出现了相同引用，`not-observed` 仅表示当前样本未发现，`insufficient-data` 表示无法判断。不要从摘要还原原文，也不要仅凭未复发推断因果收益。
 
+## 找出重复问题，验证收益
+
+- `nebis gaps --days 30 --json` 查找重复信号。`nebis gaps --show <hash> --json` 只在本地核查会话。先看已有提案，不重复提交。精简复盘的 `repeated[].recordIndexes` 指向该快照顶层 `records[]` 的零基下标，不能拿它当会话中的步骤号。不能将历史查询结果直接补入当前批次。
+- `nebis health --json` 先看 `review` 并检查会话证据和当前正文。`check-coverage` 先核对是否采集了读取。相关性不能证明技能出错，无读取记录也不能直接退役。已安装 `PostToolUse` 读取钩子时不要重复上报。
+- `nebis impact --file <path> --json` 比较经过授权的本地配对数据。先报告质量变化与双通过分母，再分别报告扣除维护开销后的分钟和 Token。示例只能验证格式。无真实数据时用 `nebis impact --examples` 展示模板，不填猜测值。
+
 ## The loop
 
 ```
