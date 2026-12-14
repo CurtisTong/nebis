@@ -1954,6 +1954,76 @@ check('a merge with no readable timestamp is reported, not exempted', () => {
   if (!text.includes('age=unknown')) throw new Error('audit row prints a bogus age')
 })
 
+check('a memory claim counts as read when the skill carrying it was read', () => {
+  // Nothing writes a `kind:'memory'` usage row: the generated skill tells the
+  // agent to record `usage skill nebis-memory`, and the adapters only ever write
+  // `kind:'skill'`. So a merged claim used to stay `used=false` for ever, and
+  // `audit --rollback` retired rules that had been read all along.
+  const dir = path.join(sandbox, 'auditmemread')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const merged = path.join(dir, '.nebis', 'proposals', 'merged')
+  // Real merges, not hand-written proposal files: `mergedLiveState` follows the
+  // `memoryId` into `memory.jsonl`, so a fabricated proposal with no row behind
+  // it is reported superseded and never reaches the branch under test.
+  for (const [id, claim] of [
+    ['p-20261201-931', 'The build needs Node 20 or later in this repository.'],
+    ['p-20261201-932', 'Prefer the workspace test script over running each suite.'],
+  ]) {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'memory',
+        action: 'add',
+        target: 'memory.jsonl',
+        confidence: 'high',
+        kind: 'rule',
+        claim,
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+    run(['proposal', 'accept', id, '--force'], { cwd: dir })
+  }
+  // Long past the T+7 window, so only the read can keep it out of the rollback.
+  const appliedAt = new Date(Date.now() - 30 * 86400000).toISOString()
+  for (const name of fs.readdirSync(merged)) {
+    const file = path.join(merged, name)
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), appliedAt }))
+  }
+  const usageFile = path.join(dir, '.nebis', 'usage.jsonl')
+  fs.writeFileSync(
+    usageFile,
+    `${JSON.stringify({ ts: new Date().toISOString(), scope: 'project', kind: 'skill', name: 'nebis-memory', session: null })}\n`,
+  )
+
+  const report = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  for (const row of report.rows) {
+    if (row.used) throw new Error(`${row.id} claims a direct read of the claim; only the skill was read`)
+    if (!row.usedViaMemorySkill) throw new Error(`${row.id} ignores the read of nebis-memory`)
+    if (row.stale) throw new Error(`${row.id} went stale although its skill was read`)
+  }
+  const text = run(['audit'], { cwd: dir }).stdout
+  if (!text.includes('(via nebis-memory)')) throw new Error('audit row does not say which read carried it')
+
+  // The escape hatch still exists, and it is a stronger statement than "via".
+  const one = report.rows[0]
+  run(['usage', 'proposal', one.id], { cwd: dir })
+  const after = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  const readRow = after.rows.find((row) => row.id === one.id)
+  if (!readRow?.used) throw new Error('a direct proposal read did not register as used')
+
+  // And a claim nobody read is still rolled back: the new signal must not be a
+  // blanket exemption.
+  fs.writeFileSync(usageFile, '')
+  run(['audit', '--rollback'], { cwd: dir })
+  const closed = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
+  const stillOpen = closed.rows.filter((row) => !row.rolledBack && !row.retired)
+  if (stillOpen.length > 1) throw new Error(`an unread claim survived the rollback: ${JSON.stringify(stillOpen)}`)
+})
+
 check('a junk timestamp is not rendered into the generated skill', () => {
   const dir = path.join(sandbox, 'junkts')
   fs.mkdirSync(dir)
@@ -9512,7 +9582,7 @@ check('SKILL.md and README describe the commands that exist', () => {
       // Prose that happens to follow the word: "nebis could", "nebis entries".
       .filter((word) => word.length > 3)
       .filter((word) => !commands.has(word))
-      .filter((word) => !['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into'].includes(word))
+      .filter((word) => !['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into', 'records'].includes(word))
     if (missingCommands.length > 0) {
       throw new Error(`${label} names commands that do not exist: ${missingCommands.join(', ')}`)
     }
@@ -11256,7 +11326,16 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
   )
   const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
   if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} ${JSON.stringify(proposed.escalate)}`)
-  run(['proposal', 'accept', 'p-20261226-300'], { cwd: dir })
+  // `exit 1` → `exit 0` is the vacuous shape the README warns about: the
+  // baseline never scored, so the sweep says the comparison had nothing on one
+  // side. This card is deliberately that shape (it is testing the exit verdict,
+  // not a measurement), so it needs the human override — and the override is
+  // recorded, which is the point.
+  const refused = run(['proposal', 'accept', 'p-20261226-300'], { cwd: dir, expectExit: 3 })
+  if (!/replay-baseline-unmeasured/.test(refused.stderr)) {
+    throw new Error(`a baseline that never scored was accepted: ${refused.stderr}`)
+  }
+  run(['proposal', 'accept', 'p-20261226-300', '--force'], { cwd: dir })
   if (!fs.existsSync(path.join(dir, '.nebis', 'skills', 'fix-build', 'SKILL.md'))) throw new Error('skill not written')
 })
 
@@ -11998,6 +12077,41 @@ check('an amend records hashes, rollback restores, and versions --restore works'
 
   run(['versions', 'maven-jdk8', '--restore', merged.afterHash, '--json'], { cwd: work })
   if (!fs.readFileSync(skillFile, 'utf8').includes('(v2)')) throw new Error('versions --restore failed')
+})
+
+check('a memory rollback takes the claim out of the generated skill too', () => {
+  // `nebis-memory` is a rendering of `memory.jsonl`, and only `export --write`
+  // rebuilds it — so a rollback used to leave the retired claim in the one file
+  // the agent actually reads. The rollback decides the claim is out; the file
+  // has to agree before the command is over.
+  const dir = path.join(sandbox, 'memoryskillrollback')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const claimText = 'Prefer the workspace test script over running each suite.'
+  const file = path.join(dir, 'keep.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-021',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      kind: 'rule',
+      claim: claimText,
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  run(['proposal', 'accept', 'p-20261201-021', '--force'], { cwd: dir })
+  run(['export', '--write', '--tool', 'agents'], { cwd: dir })
+  const skillFile = path.join(dir, '.nebis', 'skills', 'nebis-memory', 'SKILL.md')
+  if (!fs.readFileSync(skillFile, 'utf8').includes(claimText)) {
+    throw new Error('the claim never reached the generated skill, so the rollback proves nothing')
+  }
+  run(['proposal', 'rollback', 'p-20261201-021'], { cwd: dir })
+  const after = fs.existsSync(skillFile) ? fs.readFileSync(skillFile, 'utf8') : ''
+  if (after.includes(claimText)) throw new Error('a rolled-back claim is still rendered into nebis-memory')
 })
 
 check('a memory rollback marks the merged entry rolled_back', () => {
@@ -14812,10 +14926,88 @@ check('a card that asks for a smallest effect is held to it', () => {
   run(['proposal', 'accept', 'p-20261201-920', '--force'], { cwd: dir })
 })
 
+check('a card whose baseline never scored does not pass the gate', () => {
+  // The shape the README warns about, and the one this repo's own only skill was
+  // adopted on: the baseline command reads a file that does not exist yet
+  // (`cannot read …` → exit 1, 0/3), the candidate reads the answer (3/3). The
+  // delta is a fact about the file, not about the change. The run still records
+  // `improved` — the comparison did happen — and the run says `baselineUnscored`
+  // so the gate can refuse it instead of trusting the verdict.
+  const dir = path.join(sandbox, 'baselineunscored')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const body = '---\nname: vacuous-probe\ndescription: x\n---\nreadme three words\n'
+  fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'vacuous-probe.md'), body)
+  fs.writeFileSync(path.join(dir, 'check.mjs'), [
+    "import fs from 'node:fs'",
+    'let body = \'\'',
+    'try { body = fs.readFileSync(process.argv[2], \'utf8\') } catch { console.log(\'cannot read\'); process.exit(1) }',
+    "console.log('3/3'); process.exit(0)",
+    '',
+  ].join('\n'))
+  writeTask(dir, {
+    id: 'rt-vacuous',
+    target: 'vacuous-probe',
+    runs: 3,
+    score: { type: 'exit' },
+    // The live skill, which does not exist yet — exactly the real card's mistake.
+    baseline: { cmd: 'node check.mjs .nebis/skills/vacuous-probe/SKILL.md' },
+    candidate: { cmd: 'node check.mjs .nebis/replay/candidates/vacuous-probe.md', artifact: '.nebis/replay/candidates/vacuous-probe.md' },
+  })
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json'], { cwd: dir }).stdout)
+  if (recorded.verdict !== 'improved') throw new Error(`verdict=${recorded.verdict}`)
+  if (recorded.baselineUnscored !== true) throw new Error(`baselineUnscored not recorded: ${JSON.stringify(recorded)}`)
+
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 'vacuous-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const file = path.join(dir, 'p.json')
+  // Evidence on an observed session, so the refusal under test is the gate's and
+  // not the risk table's `evidence-not-observed`.
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      ...skillProposal('p-20261201-955', 'vacuous-probe', body, recorded.id),
+      evidence: [{ session: 'vacuous-s', step: 1, signal: 'S1' }],
+    }),
+  )
+  run(['propose', '--file', file], { cwd: dir })
+  const refused = run(['proposal', 'accept', 'p-20261201-955'], { cwd: dir, expectExit: 3 })
+  if (!/replay-baseline-unmeasured\(0\/3 passes\)/.test(refused.stderr)) {
+    throw new Error(`a vacuous baseline cleared the gate: ${refused.stderr}`)
+  }
+  // `--force` still admits it, and the override is recorded — the same rule the
+  // other measurement-shaped refusals follow.
+  run(['proposal', 'accept', 'p-20261201-955', '--force'], { cwd: dir })
+  const merged = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'proposals', 'merged', 'p-20261201-955.json'), 'utf8'))
+  if (!merged.forced) throw new Error('the forced merge was not recorded as forced')
+  if (!(merged.overrode ?? []).some((reason) => /gate:replay-baseline-unmeasured/.test(reason))) {
+    throw new Error(`the override does not name the rule it crossed: ${JSON.stringify(merged.overrode)}`)
+  }
+})
+
 check('proposal show says a card measures nothing when both commands are the same', () => {
   const dir = path.join(sandbox, 'samecommand')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  // A card that names an artifact and runs the same command for both sides is
+  // refused before the replay starts: it is measuring one file with one program
+  // twice, and calling the difference a measurement. That is a fact about the
+  // card, so `replay run` says it rather than producing numbers.
+  writeTask(dir, {
+    id: 'rt-same',
+    target: 'sameprobe',
+    runs: 5,
+    score: { type: 'number' },
+    baseline: { cmd: 'echo 10' },
+    candidate: { cmd: 'echo 10', artifact: '.nebis/replay/candidates/sameprobe.md' },
+  })
+  const refused = run(['replay', 'run', 'rt-same', '--json'], { cwd: dir, expectExit: 2 })
+  if (!/same command/.test(refused.stderr)) throw new Error(`a tautological card was not refused: ${refused.stderr}`)
+  // A card with no artifact is not claiming to measure a body, so it still runs;
+  // `proposal show` keeps the shape hint for the runs an older kernel recorded.
   writeTask(dir, {
     id: 'rt-same',
     target: 'sameprobe',
@@ -14824,7 +15016,26 @@ check('proposal show says a card measures nothing when both commands are the sam
     baseline: { cmd: 'echo 10' },
     candidate: { cmd: 'echo 10' },
   })
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-same', '--json'], { cwd: dir }).stdout)
+  // A run recorded by a kernel that predates the refusal, written by hand so the
+  // hint still has a shape to describe.
+  const runsDir = path.join(dir, '.nebis', 'replay', 'runs')
+  fs.mkdirSync(runsDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(runsDir, 'r-same-command01.json'),
+    JSON.stringify({
+      id: 'r-same-command01',
+      task: 'rt-same',
+      target: 'sameprobe',
+      verdict: 'improved',
+      runs: 5,
+      delta: 0,
+      sigma: 0,
+      candidateHash: null,
+      baseline: { cmd: 'echo 10' },
+      candidate: { cmd: 'echo 10' },
+    }),
+  )
+  const recorded = { id: 'r-same-command01' }
   const body = '---\nname: sameprobe\ndescription: x\n---\nb\n'
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-921', 'sameprobe', body, recorded.id)))
