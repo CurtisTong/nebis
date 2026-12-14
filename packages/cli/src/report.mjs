@@ -54,7 +54,7 @@ import {
 } from './store.mjs'
 import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.mjs'
 import { writeReport } from './report-html.mjs'
-import { observedSessions, skillDescriptionUsage, summarizeQueue } from './views.mjs'
+import { observedSessions, skillDescriptionSources, summarizeQueue } from './views.mjs'
 
 export const REPORT_FORMAT = 'nebis.report'
 export const REPORT_FORMAT_VERSION = 1
@@ -301,11 +301,7 @@ function vetoOf(scope, proposal, { cwd, config, usageBase }) {
  * calls. That is the point: there is one definition of "would this pass".
  */
 export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), config = {} } = {}) {
-  const usageBase = {
-    ...(skillDescriptionUsage(scope, cwd, config) ?? {}),
-    ...observedSessions(scope, cwd),
-  }
-  return vetoOf(scope, proposal, { cwd, config, usageBase })
+  return vetoOf(scope, proposal, { cwd, config })
 }
 
 /**
@@ -431,6 +427,7 @@ export function buildReport(
 
   // Gate: what the human step did, grouped by the kind of no.
   const rejected = proposals.rejected.filter((proposal) => {
+    if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'rejected')
     return !Number.isFinite(when) || when >= sinceMs
   })
@@ -560,18 +557,16 @@ export function buildReport(
   // panel makes. So it is built on first use, not unconditionally: the answer is
   // identical, and the common case stays cheap enough to ask again in a second.
   let usageBase = null
-  const usageFor = () => {
-    usageBase ??= {
-      ...(skillDescriptionUsage(scope, cwd, config) ?? {}),
-      ...observedSessions(scope, cwd),
-    }
+  const usageFor = (proposal) => {
+    usageBase ??= observedSessions(scope, cwd)
+    if (proposal.scope === 'skill') usageBase.skillSources ??= skillDescriptionSources(cwd, config, { home })
     return usageBase
   }
   const pendingRows = []
   for (const proposal of proposals.pending) {
     let veto = null
     try {
-      veto = vetoOf(scope, proposal, { cwd, config, usageBase: usageFor() })
+      veto = vetoOf(scope, proposal, { cwd, config, usageBase: usageFor(proposal) })
     } catch (err) {
       // `veto: null` means "nothing refuses it". An exception means "the kernel
       // could not judge it", which is a third answer: counting it as `wouldPass`

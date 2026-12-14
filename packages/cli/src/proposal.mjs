@@ -283,7 +283,7 @@ export function cmdProposal(flags, args, cwd) {
     // two commands are the same string. It measures nothing about the change, and
     // saying so is a fact about the card, not a guess about whether the commands
     // read the artifact.
-    if (measured && typeof measured.baseline === 'string' && measured.baseline === measured.candidate) {
+    if (measured && measured.input !== 'artifact-stdin' && typeof measured.baseline === 'string' && measured.baseline === measured.candidate) {
       notes.push('baseline and candidate are the same command — this run measures nothing about the change')
     }
     // Counted live rather than read back from the proposal: the field stored at
@@ -344,6 +344,7 @@ export function cmdProposal(flags, args, cwd) {
           ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +
             `${measured.task ? `  (card ${oneLine(measured.task)}, ${measured.score ?? '?'}, ${measured.runs ?? '?'} runs)` : ''}`
           : null,
+        ...(measured?.input === 'artifact-stdin' ? ['input: distinct artifact snapshots on stdin'] : []),
         ...notes.map((note) => `note: ${note}`),
         found.forced
           ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
@@ -747,11 +748,7 @@ export function cmdPropose(flags, args, cwd) {
     die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
   }
 
-  const usage = {
-    ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
-    ...observedSessions(scope, cwd),
-  }
-  if (proposal.scope === 'skill' && proposal.action === 'add' && !existing) usage.skills += 1
+  const usage = proposalUsage(scope, proposal, cwd, config)
   let risk
   try {
     risk = classify(proposal, config, usage)
@@ -820,6 +817,13 @@ export function skillFence(proposal, currentSkill) {
   return null
 }
 
+function proposalUsage(scope, proposal, cwd, config, usage) {
+  const observations = usage ?? observedSessions(scope, cwd)
+  if (proposal.scope !== 'skill') return observations
+  const budget = skillDescriptionUsage(scope, cwd, config, { proposal, sources: usage?.skillSources })
+  return { ...observations, ...budget }
+}
+
 /**
  * What `proposal accept` would decide about one pending proposal, without doing it.
  *
@@ -845,10 +849,8 @@ export function skillFence(proposal, currentSkill) {
  * settling one they are what `moveProposal` will stamp, because both derive
  * from the same sentence.
  *
- * `usage` is the budget and observation object `classify` reads. `report`
- * evaluates every pending proposal against one shared object (it is expensive
- * and the answer is the same for all of them) and passes it in; `accept` does
- * not, and pays for its own.
+ * `report` 共享会话与技能快照，依次计算每份提案生效后的预算。
+ * `accept` 则在判定时读取最新快照。
  *
  * Throws what reading the store throws. A caller that must not fail (`report`)
  * catches it and says the kernel could not judge the proposal.
@@ -911,15 +913,8 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
       4,
     )
   }
-  // 6. Risk, with the budget a fresh `add` would land in.
-  const counted =
-    usage === null
-      ? {
-          ...(proposal.scope === 'skill' ? skillDescriptionUsage(scope, cwd, config) : {}),
-          ...observedSessions(scope, cwd),
-        }
-      : { ...usage }
-  if (proposal.scope === 'skill' && proposal.action === 'add' && !currentSkill) counted.skills = (counted.skills ?? 0) + 1
+  // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
+  const counted = proposalUsage(scope, proposal, cwd, config, usage)
   let risk
   try {
     risk = classify(proposal, config, counted)
@@ -1223,6 +1218,7 @@ export function measuredCommands(scope, proposal, { cwd } = {}) {
   if (baseline === null && candidate === null) return null
   return {
     task: typeof run.task === 'string' ? run.task : null,
+    ...(run.input === 'artifact-stdin' ? { input: run.input } : {}),
     score: typeof run.score === 'string' ? run.score : null,
     runs: Number.isInteger(run.runs) ? run.runs : null,
     baseline,

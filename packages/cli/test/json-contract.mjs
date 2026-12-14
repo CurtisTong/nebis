@@ -368,6 +368,16 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
   },
+  outcomes: {
+    required: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
+    probes: [['window.days', 'number'], ['tools', 'array'], ['excluded', 'number']],
+  },
+  recall: {
+    required: ['hits', 'limit', 'warnings'],
+    allowed: ['hits', 'limit', 'warnings'],
+    probes: [['hits', 'array'], ['limit', 'number'], ['warnings', 'array']],
+  },
   reflect: {
     required: ['due', 'records'],
     allowed: ['due', 'records', 'batch', 'counter', 'reason'],

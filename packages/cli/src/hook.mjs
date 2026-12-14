@@ -21,36 +21,13 @@ import { shortSessionId } from './util.mjs'
  * No network, no model calls, no writes.
  */
 
+// 识别和分类共用规则，避免命中后被归为普通否定。
+const EXPLICIT_CORRECTION = /不对(?!称)|不是这样|不是这个|(?<!不)错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const CHINESE_PREFERENCE = /^以后(?!\s*再(?:说|讲|看|聊|讨论))|(?:以后|往后)[^。\n]{0,12}都|以后(?:不要|别)|不要再/
+
 export const CORRECTION_PATTERNS = [
-  /不对/,
-  /不是这样/,
-  /不是这个/,
-  /重做/,
-  /重新来/,
-  /重新做/,
-  /还是不行/,
-  /又错了?/,
-  /改一下/,
-  /改成/,
-  /以后都/,
-  // A standing instruction phrased the way people actually write it: 以后…都要 /
-  // 往后…都 / 以后别 / 以后不要. Measured: 「后提交前都要跑 npm test…」 was a
-  // real rule the loop never saw, because it matched none of the patterns above.
-  /^\s*以后(?!\s*(再说|再讲|再看|再聊))/,
-  /以后[^。\n]{0,12}都/,
-  /往后[^。\n]{0,12}都/,
-  /以后不要/,
-  /以后别/,
-  /不要再/,
-  /\bwrong\b/i,
-  /\bredo\b/i,
-  /\bthat'?s not\b/i,
-  /\bnot what\b/i,
-  /\balways do\b/i,
-  /\binstead\b/i,
-  /\bno[,.]\s/i,
-  /\bnope\b/i,
-  /\bdon'?t\b/i,
+  EXPLICIT_CORRECTION, CHINESE_PREFERENCE, /改一下/, /改成/,
+  /\balways do\b/i, /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
 
 /** Common false positives from the first version of the heuristic. */
@@ -63,7 +40,7 @@ export const NON_CORRECTION_PATTERNS = [
   /\bdon'?t know\b/i,
 ]
 
-const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
+const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 /** 32 MiB: transcripts can be large; a hook must not block a turn for long. */
@@ -94,8 +71,7 @@ export function looksLikeCorrection(text) {
  * Only the first matching category counts for one message: counting a
  * preference and its wording twice would inflate the evidence.
  */
-const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
-const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
 const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
 const BARE_NEGATION = /^(no|nope|nah)\b/i
 
@@ -104,7 +80,7 @@ export function correctionCategory(text) {
   const trimmed = text.trim()
   if (trimmed === '') return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
-  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
   if (BARE_NEGATION.test(trimmed)) return 'negation'
   return 'negation'

@@ -375,12 +375,27 @@ test('agent rows merge by tool and keep the newest verifiedOn', () => {
   assert.equal(row.verifiedOn, '2026-12-05T00:00:00.000Z')
 })
 
-test('merging one report twice doubles sums but not the skill set', () => {
-  const once = ledgerOf([makeReport()]).ledger
-  const twice = ledgerOf([makeReport(), makeReport()]).ledger
-  assert.equal(twice.team.records.total, once.team.records.total * 2)
-  assert.deepEqual(twice.team.skills.names, once.team.skills.names)
-  assert.equal(twice.team.skills.total, once.team.skills.total)
+test('完整快照重复只计一次，无标签且内容不同的报告保持独立', () => {
+  const report = makeReport()
+  const next = makeReport({ generatedAt: '2026-12-02T00:00:00.000Z' })
+  const { ledger } = ledgerOf([report, makeReport(), next])
+  assert.equal(ledger.team.records.total, 200)
+  assert.equal(ledger.ignored.length, 1)
+  assert.equal(ledger.evidence.find((item) => item.id === 'reach').status, 'not-carried')
+})
+
+test('同一机器和存储只取最新快照，多个存储仍只算一台机器', () => {
+  const machine = { ...makeReport().machine, label: 'agent-a' }
+  const old = makeReport({ machine })
+  const latest = makeReport({ machine, generatedAt: '2026-12-08T00:00:00.000Z' })
+  latest.records.total = 120
+  const other = makeReport({ machine, project: { id: 'bbbbbbbbbbbb', label: null } })
+  for (const reports of [[old, latest, other], [latest, other, old]]) {
+    const { ledger } = ledgerOf(reports)
+    assert.equal(ledger.team.records.total, 220)
+    assert.equal(ledger.ignored.length, 1)
+    assert.equal(ledger.evidence.find((item) => item.id === 'reach').value.machines, 1)
+  }
 })
 
 test('the merge is deterministic regardless of input order', () => {
@@ -538,6 +553,57 @@ test('numeric unions sort numerically and the median is recomputed from them', (
 
 process.stdout.write('\nevidence block\n')
 
+test('30 天没有合并，历史五条不能达标，未评分基线不能充当改善证据', () => {
+  const report = makeReport({ days: 30 })
+  Object.assign(report.proposals, { merged: 5, mergedInWindow: 0 })
+  report.replay.runs = 1
+  report.replay.verdicts.improved = 1
+  report.replay.window = { improved: 0, tie: 0, regressed: 0, baselineUnscored: 1, excluded: 0 }
+  const { ledger } = ledgerOf([report])
+  const closure = ledger.evidence.find((item) => item.id === 'loop-closure')
+  assert.equal(closure.status, 'below')
+  assert.equal(closure.value, 0)
+  assert.equal(ledger.team.proposals.merged, 5)
+  assert.equal(ledger.evidence.find((item) => item.id === 'change-effectiveness').status, 'not-carried')
+})
+
+test('旧版及混合报告保留累计值，缺失的窗口证据不可用', () => {
+  const old = makeReport({ days: 30 })
+  old.proposals.merged = 5
+  old.replay.verdicts.improved = 1
+  const current = makeReport({ days: 30, project: { id: 'bbbbbbbbbbbb', label: null } })
+  current.proposals.mergedInWindow = 6
+  current.replay.window = { improved: 1, tie: 1, regressed: 1, baselineUnscored: 2, excluded: 1 }
+  for (const reports of [[old], [old, current]]) {
+    const { ledger, refusals } = ledgerOf(reports)
+    assert.deepEqual(refusals, [])
+    assert.equal(ledger.team.proposals.merged, 5)
+    for (const id of ['change-effectiveness', 'loop-closure']) {
+      const item = ledger.evidence.find((row) => row.id === id)
+      assert.equal(item.value, null)
+      assert.equal(item.status, 'not-carried')
+    }
+  }
+  const { ledger } = ledgerOf([current])
+  assert.equal(ledger.evidence.find((item) => item.id === 'loop-closure').status, 'met')
+  assert.equal(ledger.evidence.find((item) => item.id === 'change-effectiveness').value, 0.3333)
+})
+
+test('当前技能的存活率仅计算仍存在的名称，跨机器保留最近一次实际读取', () => {
+  const skill = (name, lastRead) => ({ name, merged: 1, reads: 1, lastRead, stale: 0, rolledBack: false, status: 'used' })
+  const recent = '2026-12-01T00:00:00.000Z'
+  const report = makeReport()
+  Object.assign(report.skills, { names: ['current', 'unused'], total: 2, effectiveness: [
+    skill('current', recent), skill('deleted', recent), skill('removed', recent),
+  ] })
+  const newer = makeReport({ generatedAt: '2026-12-07T00:00:00.000Z', project: { id: 'bbbbbbbbbbbb', label: null } })
+  Object.assign(newer.skills, { names: ['current'], total: 1, effectiveness: [skill('current', '2026-01-01T00:00:00.000Z')] })
+  for (const reports of [[report], [report, newer], [newer, report]]) {
+    const { ledger } = ledgerOf(reports)
+    assert.equal(ledger.evidence.find((item) => item.id === 'skill-survival').value, 0.5)
+  }
+})
+
 test('the evidence block says "not carried" where the format has no such field', () => {
   const { ledger } = ledgerOf([makeReport()])
   const byId = new Map(ledger.evidence.map((item) => [item.id, item]))
@@ -557,7 +623,7 @@ test('a single machine cannot claim team reach', () => {
 
 test('three machines on two projects reaches the target', () => {
   const { ledger } = ledgerOf([
-    makeReport(),
+    makeReport({ machine: { platform: 'darwin', arch: 'arm64', node: 'v22', label: 'a' } }),
     makeReport({ machine: { platform: 'linux', arch: 'x64', node: 'v22', label: 'b' } }),
     makeReport({
       machine: { platform: 'linux', arch: 'x64', node: 'v22', label: 'c' },

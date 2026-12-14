@@ -295,7 +295,9 @@ test('the text report names the field every number came from', () => {
     assert.equal(code, 0)
     assert.match(stdout, /records\.learnable \/ records\.total/)
     assert.match(stdout, /union of names, not a sum of machines/)
-    assert.match(stdout, /not measured, not 0 分|回放 0 次时该项未测量/)
+    assert.match(stdout, /proposals\.mergedInWindow × 30 \/ days/)
+    assert.match(stdout, /replay\.window\.improved/)
+    assert.match(stdout, /缺少窗口数据或可比较回放时无法测量/)
   })
 })
 

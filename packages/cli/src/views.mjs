@@ -9,7 +9,9 @@
  */
 
 import path from 'node:path'
+import { INDEX_MARKER, INDEX_SKILL, descriptionOf, indexDescription, tierOf } from './export.mjs'
 import { checkConfigValues } from './risk.mjs'
+import { loadTeam } from './team.mjs'
 import { resolveConfig, resolutionOrder } from './scope.mjs'
 import { listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows } from './store.mjs'
 import { readJson } from './util.mjs'
@@ -61,32 +63,66 @@ export function configValueWarnings(cwd) {
   return warnings
 }
 
-export function skillDescriptionUsage(scope, cwd, config) {
+function descriptionCost(text) {
+  return tierOf(text) === 'core' ? descriptionOf(text, null).length : null
+}
+
+// 报告中的每条提案都基于同一份快照独立预测。null 表示按需加载。
+export function skillDescriptionSources(cwd, config, { home, team = loadTeam({ cwd, home, config }) } = {}) {
+  const layers = {}
+  for (const current of ['project', 'team', 'user', 'builtin']) {
+    if (current === 'team') {
+      if (team.configured) layers.team = new Map(team.skills.map(({ name, text }) => [name, descriptionCost(text)]))
+      continue
+    }
+    const costs = new Map()
+    for (const name of listSkills(current, { cwd, home })) {
+      const skill = readSkill(current, name, { cwd, home })
+      if (!skill || (name === INDEX_SKILL && skill.text.includes(INDEX_MARKER))) continue
+      costs.set(name, descriptionCost(skill.text))
+    }
+    layers[current] = costs
+  }
+  return layers
+}
+
+export function skillDescriptionUsage(scope, cwd, config, { proposal, sources = skillDescriptionSources(cwd, config) } = {}) {
+  const layers = { ...sources }
+  if (proposal?.scope === 'skill') {
+    layers[scope] = new Map(layers[scope]).set(proposal.target, descriptionCost(proposal.patch.after))
+  }
+  const seen = new Set()
+  const byScope = {}
   let chars = 0
-  for (const current of ['project', 'user', 'builtin']) {
-    for (const name of listSkills(current, { cwd })) {
-      // `readSkill` returns {name, file, text, hash}; treating it as a string
-      // made every description measure as zero, so the budget never fired.
-      const text = readSkill(current, name, { cwd })?.text ?? ''
-      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
-      const match = /^description:\s*(.*)$/m.exec(front?.[1] ?? '')
-      chars += (match?.[1] ?? '').trim().length
+  let skills = 0
+  let indexScope = null
+  let entries = 0
+  for (const [current, costs] of Object.entries(layers)) {
+    byScope[current] = 0
+    for (const [name, cost] of costs) {
+      if (seen.has(name)) continue
+      seen.add(name)
+      if (cost === null) {
+        // 团队条目进入项目索引。多个作用域的同名索引也只暴露最高优先级的一份。
+        const owner = current === 'team' ? 'project' : current
+        indexScope ??= owner
+        if (owner === indexScope) entries++
+        continue
+      }
+      byScope[current]++
+      skills++
+      chars += cost
     }
   }
-  const contextTokens = Number(config.CONTEXT_TOKENS) > 0 ? Number(config.CONTEXT_TOKENS) : 200000
-  // What the agent actually loads, not what one store contains: a project skill
-  // shadows a user skill of the same name, so the count is distinct names in
-  // resolution order. Counting only the write scope let MAX_SKILLS be exceeded
-  // in aggregate — 10 project + 10 user skills never tripped a 15 limit.
-  const visible = new Set()
-  const byScope = {}
-  for (const current of ['project', 'user', 'builtin']) {
-    const names = listSkills(current, { cwd })
-    byScope[current] = names.length
-    for (const name of names) visible.add(name)
+  // 用导出器的描述预测首次生成、条目数变化和最后一项升级后的索引成本。
+  if (entries && !seen.has(INDEX_SKILL)) {
+    byScope[indexScope]++
+    skills++
+    chars += indexDescription(entries, indexScope).length
   }
+  const contextTokens = Number(config.CONTEXT_TOKENS) > 0 ? Number(config.CONTEXT_TOKENS) : 200000
   return {
-    skills: visible.size,
+    skills,
     skillsByScope: byScope,
     descChars: chars,
     descPct: (chars / 4 / contextTokens) * 100,

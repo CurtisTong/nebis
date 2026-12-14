@@ -69,7 +69,7 @@ export function renderTeam(ledger) {
       `read ${skills.read ?? 0}  ·  never read ${(skills.neverRead ?? []).length}`,
   )
   lines.push(
-    `  proposals merged ${probes.merged ?? 0} / rejected ${probes.rejected ?? 0} / ` +
+    `  retained proposals merged ${probes.merged ?? 0} / rejected ${probes.rejected ?? 0} / ` +
       `rolled back ${probes.rolled_back ?? 0}  ·  accepted ${pct(probes.acceptRate)}`,
   )
 
@@ -121,7 +121,7 @@ export function renderTeam(ledger) {
         ? 'n/a'
         : typeof item.value === 'object'
           ? Object.entries(item.value)
-              .map(([key, inner]) => `${key}=${inner}`)
+              .map(([key, inner]) => `${key}=${inner ?? 'n/a'}`)
               .join(' ')
           : String(item.value)
     lines.push(`  ${mark} ${pad(item.label, 40)} ${value}`)
@@ -152,7 +152,7 @@ export function renderGroups(ledger) {
     const team = group.analytics ?? {}
     lines.push(
       `project ${group.key.project}  ·  scope ${group.key.scope}  ·  kernel ${group.key.kernel}  ·  ` +
-        `${group.machines.length} machine(s)`,
+        `${group.machines.length} report(s)`,
     )
     for (const machine of group.machines) {
       const warnings = machine.warnings > 0 ? `  ! ${machine.warnings} warning(s), lower bound` : ''

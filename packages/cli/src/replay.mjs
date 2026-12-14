@@ -79,24 +79,26 @@ export function validateReplayTask(task, id) {
       throw new ReplayError(`${label} must be a non-empty string`)
     }
   }
-  // Two identical commands are only a problem when they are what the *card* is
-  // about. A card that names an `artifact` is measuring that body, and running
-  // one program on one input twice calls the difference between the sides a
-  // measurement: the same file is hashed for the candidate and never varied for
-  // the baseline. A card with no artifact (`true`, `exit 0`) is not claiming to
-  // measure a body at all, so it is left to the gate, which refuses a *skill*
-  // proposal whose run names no artifact (`replay-candidate-unbound`).
-  const baselineCmdText = String(task.baseline.cmd ?? '')
-  const candidateCmdText = String(task.candidate?.cmd ?? '')
-  if (task.candidate?.artifact && candidateCmdText !== '' && baselineCmdText === candidateCmdText) {
-    throw new ReplayError(
-      'baseline.cmd and candidate.cmd are the same command — a card like that measures nothing about the change',
-    )
-  }
-
   const type = task.score?.type ?? 'exit'
   if (!['exit', 'number'].includes(type)) {
     throw new ReplayError(`unknown score type: ${type}`)
+  }
+  // 仅此模式由内核替换输入。普通卡仍不能把同一条命令重复执行当作正文对照。
+  if (task.input === 'artifact-stdin') {
+    if (type !== 'exit' || (task.score?.expect !== undefined && task.score.expect !== 0)) {
+      throw new ReplayError('artifact-stdin requires exit scoring with expect 0')
+    }
+    if (typeof task.baseline.artifact !== 'string' || !task.baseline.artifact.trim()) {
+      throw new ReplayError('artifact-stdin needs baseline.artifact')
+    }
+    if (!task.candidate?.artifact) throw new ReplayError('artifact-stdin needs candidate.artifact')
+    if (task.baseline.cmd !== task.candidate.cmd) {
+      throw new ReplayError('artifact-stdin requires identical baseline.cmd and candidate.cmd')
+    }
+  } else if (task.candidate?.artifact && task.baseline.cmd === task.candidate.cmd) {
+    throw new ReplayError(
+      'baseline.cmd and candidate.cmd are the same command — a card like that measures nothing about the change',
+    )
   }
   // A smallest gain worth adopting is a property of the *measurement*, so it
   // lives on the card and travels into the run: a gate that read it from the
@@ -225,8 +227,9 @@ export function resolveExecutor(task = {}, config = {}) {
  *     home is not mounted and a build that cannot write its cache fails for a
  *     reason that has nothing to do with the change under test.
  */
-export function dockerArgs({ cwd, image, network = 'none', envNames = [], extraArgs = [], cmd }) {
+export function dockerArgs({ cwd, image, network = 'none', envNames = [], extraArgs = [], cmd, stdin = false }) {
   const args = ['run', '--rm']
+  if (stdin) args.push('-i')
   // Root-owned files in a mounted repository are a trap: on POSIX, run as the
   // caller. Docker Desktop on macOS ignores the mapping, which is why this is
   // not a correctness requirement.
@@ -432,7 +435,7 @@ export function intervalOf(delta, se, multiplier = 2) {
   return { low: middle - spread, high: middle + spread }
 }
 
-function scoreOf(task, result) {
+function scoreOf(task, result, inputDigest) {
   // A command that never really ran cannot be scored. Without this, an
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
   // clean measurement with sigma 0.
@@ -446,6 +449,17 @@ function scoreOf(task, result) {
   }
   if (result.exit === 126) {
     return { score: 0, parseError: true, runError: 'command-not-runnable(126)' }
+  }
+  if (inputDigest) {
+    // 只接受明确的通过或未通过。回执能核对字节，但不能证明检查器的判定依据。
+    if (result.exit !== 0 && result.exit !== 1) {
+      const runError = result.exit === null ? `terminated-by-signal(${result.signal})` : `checker-exit(${result.exit})`
+      return { score: 0, parseError: true, runError }
+    }
+    if (result.stdout.trim() !== inputDigest) {
+      return { score: 0, parseError: true, runError: 'artifact-digest-mismatch' }
+    }
+    return { score: result.exit === 0 ? 1 : 0, parseError: false, inputHash: inputDigest.slice(0, 12) }
   }
   if (task.score.type === 'number') {
     // A number printed by a command that failed is not a measurement of the
@@ -489,7 +503,7 @@ const SHELL =
     ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c'] }
     : { file: '/bin/sh', args: ['-c'] }
 
-export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = { type: 'local' } }) {
+export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input }) {
   const started = Date.now()
   let result
   const invocation =
@@ -502,6 +516,7 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
             network: executor.network,
             envNames: Object.keys(env),
             extraArgs: executor.args,
+            stdin: input !== undefined,
             cmd,
           }),
         }
@@ -509,6 +524,7 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
   try {
     result = spawnSync(invocation.file, invocation.args, {
       cwd,
+      input,
       timeout: timeoutMs,
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
@@ -560,21 +576,26 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const baselineCmd = task.baseline.cmd
   const candidateCmd = task.candidate?.cmd ?? baselineCmd
 
-  // The body the candidate command is meant to test, resolved against the
-  // project root (the same base as the card's `cwd` fields, so `.nebis/replay/
-  // candidates/<target>.md` means what it looks like). Hashed before anything
-  // runs: the artifact is the *input* under test, and a command that rewrites it
-  // during the replay must not get to decide what the evidence points at.
-  const artifact = task.candidate?.artifact ? path.resolve(base, task.candidate.artifact) : null
-  let candidateHash = null
-  if (artifact !== null) {
+  // 两份正文都在执行前读取，路径相对项目根目录。所有轮次使用同一份字节快照。
+  const paired = task.input === 'artifact-stdin'
+  if (paired && baselineCwd !== candidateCwd) throw new ReplayError('artifact-stdin requires the same cwd')
+  const readArtifact = (side) => {
+    const artifact = path.resolve(base, task[side].artifact)
     let bytes
     try {
+      if (paired && !fs.statSync(artifact).isFile()) throw new Error('not a regular file')
       bytes = fs.readFileSync(artifact)
     } catch (err) {
-      throw new ReplayError(`candidate artifact could not be read: ${artifact} (${err.code ?? err.message})`)
+      throw new ReplayError(`${side} artifact could not be read: ${artifact} (${err.code ?? err.message})`)
     }
-    candidateHash = sha256Bytes(bytes).slice(0, 12)
+    if (paired && !bytes.toString('utf8').trim()) throw new ReplayError(`${side} artifact is empty: ${artifact}`)
+    const digest = sha256Bytes(bytes)
+    return { bytes, digest, hash: digest.slice(0, 12) }
+  }
+  const baseline = paired ? readArtifact('baseline') : null
+  const candidate = task.candidate?.artifact ? readArtifact('candidate') : null
+  if (paired && baseline.hash === candidate.hash) {
+    throw new ReplayError('baseline and candidate artifacts must have different contents')
   }
 
   // What the command may read. Same for both variants on purpose: a comparison
@@ -584,9 +605,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   // and a candidate in a container is not a comparison either.
   const executor = resolveExecutor(task, config)
 
-  const runOne = (cmd, runCwd) => {
-    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor })
-    return { ...command, ...scoreOf(task, command) }
+  const runOne = (cmd, runCwd, artifact) => {
+    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor, input: artifact?.bytes })
+    return { ...command, ...scoreOf(task, command, artifact?.digest) }
   }
 
   // Interleaved, not "all baseline then all candidate": a machine that gets
@@ -596,9 +617,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const candidateResults = []
   const order = []
   for (let i = 0; i < totalRuns; i += 1) {
-    baselineResults.push(runOne(baselineCmd, baselineCwd))
+    baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
     order.push('baseline')
-    candidateResults.push(runOne(candidateCmd, candidateCwd))
+    candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
     order.push('candidate')
   }
 
@@ -624,6 +645,8 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       // which so the reader fixes the task card rather than the harness.
       if (code === 'command-not-found(127)') return 'the shell could not find the command (exit 127)'
       if (code === 'command-not-runnable(126)') return 'the command is not executable (exit 126)'
+      if (code === 'artifact-digest-mismatch') return 'artifact-stdin expects only the SHA-256 digest of stdin on stdout'
+      if (code.startsWith('checker-exit(')) return `${code}: artifact-stdin expects exit 0 or 1`
       if (code.startsWith('non-zero-exit(')) {
         return `the command exited ${code.slice('non-zero-exit('.length, -1)}, and a number printed by a failing run is not a measurement`
       }
@@ -633,10 +656,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       return `could not be executed (${code})`
     }
     const countOf = (codes) => failedRuns.filter((entry) => codes.includes(entry.runError)).length
-    const dead = [...new Set(failedRuns.map((entry) => entry.runError))]
-      .filter((code) => !/^(non-zero-exit|terminated-by-signal)\(/.test(code))
-    const failed = [...new Set(failedRuns.map((entry) => entry.runError))]
-      .filter((code) => /^(non-zero-exit|terminated-by-signal)\(/.test(code))
+    const codes = [...new Set(failedRuns.map((entry) => entry.runError))]
+    const failed = codes.filter((code) => code === 'artifact-digest-mismatch' || /^(non-zero-exit|terminated-by-signal|checker-exit)\(/.test(code))
+    const dead = codes.filter((code) => !failed.includes(code))
     if (dead.length > 0) {
       warnings.push(
         `command-did-not-run(${countOf(dead)}/${totalRuns * 2} runs): ${dead.map(describe).join('; ')}`,
@@ -683,15 +705,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
       : verdictOf(delta, se)
 
-  // A baseline that scored zero on *every* run scored zero in one particular
-  // way: `cannot read <file>`, `command not found`, `exit 127`. The delta then
-  // measures "a file exists", not "the change helps" — the run is a real
-  // execution and the comparison is vacuous, which is the distinction the
-  // `false`/`true` warning in the README cannot make and the kernel must.
-  // Recorded, not refused: a store may legitimately author a body *before* the
-  // card that measures it, and `runError` already says whether the command
-  // failed. The gate reads this and refuses the resulting skill proposal.
+  // 普通卡的零分可能来自缺失文件。标准输入卡有逐次回执，缺失或错误的回执计入命令失败。
   const baselineUnscored =
+    !paired &&
     baselineResults.every((entry) => entry.score === 0) &&
     baselineResults.some((entry) => !entry.runError)
 
@@ -706,7 +722,8 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     cwd: taskCwd,
     // The body the candidate command was pointed at, hashed before the runs.
     // `null` says the card named no artifact, which is a fact the gate reads.
-    candidateHash,
+    candidateHash: candidate?.hash ?? null,
+    ...(paired ? { input: task.input, baselineHash: baseline.hash } : {}),
     // The card that produced these numbers, and the environment they ran in.
     // Name lists only: a value in the record would put an operator's token into
     // a file that gets committed and read by a model.
@@ -723,15 +740,14 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
-    // The baseline never scored. For an `exit` card that means the comparison
-    // had nothing on one side; the gate refuses a skill proposal resting on it.
     ...(baselineUnscored ? { baselineUnscored: true } : {}),
     baseline: {
       cmd: baselineCmd,
       cwd: baselineCwd,
       ...baselineStats,
       results: baselineResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError }) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash }) => ({
+          ...(inputHash ? { inputHash } : {}),
           exit,
           signal,
           timedOut,
@@ -748,7 +764,8 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       cwd: candidateCwd,
       ...candidateStats,
       results: candidateResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError }) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash }) => ({
+          ...(inputHash ? { inputHash } : {}),
           exit,
           signal,
           timedOut,

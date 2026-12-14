@@ -429,7 +429,31 @@ export function runBlocker(run) {
   if (dead) return { label: 'replay-command-did-not-run', warning: dead }
   const failed = warnings.find((w) => typeof w === 'string' && w.startsWith('command-failed('))
   if (failed) return { label: 'replay-command-failed', warning: failed }
+  // 标准输入卡即使基线有得分也要核对。门禁、挑选检查和窗口统计使用同一判据。
+  if (run?.input === 'artifact-stdin') {
+    if (!validArtifactInputs(run)) {
+      return { label: 'replay-baseline-unmeasured', warning: 'artifact-stdin input receipts do not match' }
+    }
+    if (run.targetHash !== null && run.baselineHash !== run.targetHash) {
+      return { label: 'replay-baseline-unmeasured', warning: 'baseline artifact does not match targetHash' }
+    }
+  }
   return null
+}
+
+function validArtifactInputs(run) {
+  const { baseline, candidate, baselineHash, candidateHash, runs } = run
+  if (run.score !== 'exit' || !baseline?.cmd || baseline.cmd !== candidate?.cmd || baseline.cwd !== candidate.cwd) return false
+  if (baselineHash === candidateHash) return false
+  const verified = (side, hash) => {
+    if (typeof hash !== 'string' || !/^[a-f0-9]{12}$/.test(hash)) return false
+    if (!Array.isArray(side.results) || side.results.length !== runs) return false
+    return side.results.every((sample) =>
+      sample?.inputHash === hash && !sample.runError && !sample.timedOut && !sample.parseError &&
+      (sample.exit === 0 || sample.exit === 1) && sample.score === 1 - sample.exit,
+    )
+  }
+  return verified(baseline, baselineHash) && verified(candidate, candidateHash)
 }
 
 /**
@@ -497,12 +521,10 @@ export function passesGate(proposal, config = {}, replayRun = null) {
       }
     }
   }
-  // A baseline that never scored did not measure the change: for an `exit` card
-  // the comparison had nothing on one side, and the usual cause is that the
-  // baseline read a file that did not exist yet (`cannot read …` → exit 1), or
-  // named a command that is not there. The delta is real; it is a fact about the
-  // file, not about the change. `--force` still admits it and records that a
-  // human did, the same as every other measurement-shaped refusal.
+  // 只有新增技能可以在明确记录目标尚不存在时使用独立对照样本。
+  if (replayRun.input === 'artifact-stdin' && replayRun.targetHash === null && proposal.action !== 'add') {
+    return { pass: false, reason: 'replay-baseline-unmeasured(missing targetHash)' }
+  }
   if (replayRun.baselineUnscored === true) {
     return {
       pass: false,

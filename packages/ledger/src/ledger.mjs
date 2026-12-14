@@ -163,6 +163,34 @@ export function checkComparable(reports, { days, scope } = {}) {
   return null
 }
 
+// 已选定 scope 和 days。仅在显式机器标签和原始存储 ID 一致时比较快照时间。
+function selectSnapshots(items, ignored) {
+  const seen = new Set()
+  const latest = new Map()
+  const snapshots = []
+  for (const item of items) {
+    const { file, report } = item
+    const snapshot = JSON.stringify(report)
+    if (seen.has(snapshot)) {
+      ignored.push({ file, reason: 'duplicate report' })
+      continue
+    }
+    seen.add(snapshot)
+    const label = report.machine.label?.trim()
+    const key = label ? JSON.stringify([label, report.project.id]) : null
+    const at = Date.parse(report.generatedAt)
+    if (key && Number.isFinite(at)) latest.set(key, Math.max(at, latest.get(key) ?? -Infinity))
+    snapshots.push({ item, key, at })
+  }
+  const selected = []
+  for (const { item, key, at } of snapshots) {
+    if (key && at < latest.get(key)) {
+      ignored.push({ file: item.file, reason: 'older snapshot of the same labelled machine and store' })
+    } else selected.push(item)
+  }
+  return selected
+}
+
 function machineLabel(report) {
   const label = report?.machine?.label
   if (typeof label === 'string' && label !== '') return label
@@ -211,9 +239,12 @@ export function evidenceBlock(account, { days }) {
 
   const total = records.total ?? 0
   const learnable = records.learnable ?? 0
-  const verdicts = replay.verdicts ?? {}
+  const current = new Set(skills.names ?? [])
+  const fresh = new Set((decay.fresh ?? []).map((row) => row.name).filter((name) => current.has(name)))
+  const survival = current.size ? fresh.size / current.size : null
+  const verdicts = replay.window ?? {}
   const decisive = (verdicts.improved ?? 0) + (verdicts.tie ?? 0) + (verdicts.regressed ?? 0)
-  const months = days > 0 ? days / 30 : 1
+  const monthly = days > 0 && Number.isInteger(proposals.mergedInWindow) ? proposals.mergedInWindow * 30 / days : null
   const verified = agents.filter((row) => (row.verified ?? 0) >= 3).length
 
   return [
@@ -229,48 +260,45 @@ export function evidenceBlock(account, { days }) {
     {
       id: 'loop-closure',
       label: '闭环率（每月合并的提案数）',
-      value: Number(((proposals.merged ?? 0) / months).toFixed(2)),
+      value: monthly === null ? null : Number(monthly.toFixed(2)),
       target: 5,
-      status: (proposals.merged ?? 0) / months >= 5 ? 'met' : 'below',
-      source: 'proposals.merged / (window days ÷ 30)',
-      note: '上报模版的口径是 ≥5 条/月。窗口内合并数除以月数，不是平均月合并数。',
+      status: monthly === null ? 'not-carried' : monthly >= 5 ? 'met' : 'below',
+      source: 'proposals.mergedInWindow × 30 / days',
+      note: '按窗口内的合并事件折算，含后续回滚。缺少窗口计数时无法判断。',
     },
     {
       id: 'change-effectiveness',
-      label: '改动有效性（回放判定为 improved 的占比）',
-      value: decisive === 0 ? null : Number(((verdicts.improved ?? 0) / decisive).toFixed(4)),
+      label: '窗口内可比较回放的改善占比',
+      value: decisive === 0 ? null : Number((verdicts.improved / decisive).toFixed(4)),
       target: null,
       status: decisive === 0 ? 'not-carried' : 'measured',
-      source: 'replay.verdicts.improved / (improved + tie + regressed)',
-      note: '口径要求「每条采纳须有 improved 回放记录」；回放 0 次时该项未测量，不是 0 分。',
+      source: 'replay.window.improved / (improved + tie + regressed)',
+      note: '排除未评分基线及无效回放。缺少窗口数据或可比较回放时无法测量。回放结果不能证明采纳后产生了收益。',
     },
     {
       id: 'skill-survival',
-      label: '沉淀存活率（30 天内被读过的技能占比）',
-      value: (skills.total ?? 0) === 0 ? null : Number(((decay.fresh?.length ?? 0) / skills.total).toFixed(4)),
+      label: '当前技能近 30 天读取占比',
+      value: survival === null ? null : Number(survival.toFixed(4)),
       target: 0.6,
-      status: (skills.total ?? 0) === 0 ? 'not-carried' : (decay.fresh?.length ?? 0) / skills.total >= 0.6 ? 'met' : 'below',
-      source: 'decay.fresh.length / skills.total（技能名按并集计，不按机器累加）',
-      note: '上报模版的口径是 ≥60%。分桶按收集方时钟重算，不合并各机器的分桶。',
+      status: survival === null ? 'not-carried' : survival >= 0.6 ? 'met' : 'below',
+      source: '|decay.fresh ∩ skills.names| / |skills.names|',
+      note: '按收集方时钟和最新读取时间重算，仅统计仍存在的技能名。读取记录无法证明技能有效。',
     },
     {
       id: 'reach',
       label: '覆盖面（机器数 / 项目数 / 适配器数 / 技能数）',
       value: {
-        machines: account.__machines ?? 0,
+        machines: account.__machines ?? null,
         projects: account.__projects ?? 0,
         adapters: agents.length,
         skills: skills.total ?? 0,
       },
       target: { machines: 3, projects: 2 },
-      status:
-        (account.__machines ?? 0) >= 3 && (account.__projects ?? 0) >= 2
-          ? 'met'
-          : (account.__machines ?? 0) > 1
-            ? 'partial'
-            : 'below',
-      source: 'sources[].machine / sources[].project',
-      note: '上报模版是「1 人 → ≥3 人 → 2 个岗位」。机器数是它的可核查代理：一台机器装不出跨团队。',
+      status: account.__machines == null ? 'not-carried'
+        : account.__machines >= 3 && account.__projects >= 2 ? 'met'
+          : account.__machines > 1 ? 'partial' : 'below',
+      source: 'machine.label / project.id (or mapped project)',
+      note: '机器按显式标签去重。多个来源缺少完整标签时机器数未知。标签不能证明实际人数。',
     },
     {
       id: 'trust-verification',
@@ -328,9 +356,10 @@ export function buildLedger({
   // `--days` / `--scope` select rather than merely validate: a caller with a
   // mixed pile of reports wants the account for one window, not an error telling
   // them to go and re-run the kernel.
-  const usable = accepted.filter(
+  const selected = accepted.filter(
     (item) => (days === undefined || item.report.days === days) && (scope === undefined || item.report.scope === scope),
   )
+  const usable = selectSnapshots(selected, ignored)
   if (usable.length === 0) {
     return { error: 'no report matched the requested window and scope', ledger: null, refusals: refusalsOut }
   }
@@ -383,12 +412,13 @@ export function buildLedger({
   const machines = new Set()
   const projects = new Set()
   for (const item of usable) {
-    machines.add(`${machineLabel(item.report)}|${item.report.project?.id ?? ''}`)
+    machines.add(item.report.machine.label?.trim() || null)
     projects.add(projectMap.get(item.report.project?.id) ?? item.report.project?.id ?? 'unknown')
   }
   if (team !== null) {
     // Kept out of the merged body because they are provenance, not analytics.
-    Object.defineProperty(team, '__machines', { value: machines.size, enumerable: false })
+    const count = usable.length > 1 && machines.has(null) ? null : machines.size
+    Object.defineProperty(team, '__machines', { value: count, enumerable: false })
     Object.defineProperty(team, '__projects', { value: projects.size, enumerable: false })
   }
 
@@ -412,8 +442,7 @@ export function buildLedger({
     // Empty is the normal case; a non-empty list is a claim a reviewer can check.
     deviations: DEVIATIONS,
     refusals: refusalsOut,
-    // Files recognised as this collector's own output, listed so that "skipped"
-    // is never confused with "missing".
+    // 区分已识别的账本、重复或较旧的快照和被拒的输入。
     ignored,
   }
   return { error: null, ledger, refusals: refusalsOut }

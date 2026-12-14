@@ -1,12 +1,17 @@
 ---
 name: nebis
-description: Turn repeated mistakes into memory and skill edits without letting the agent grade its own work. Use when a session hit a real failure or a user correction and you want to capture the lesson, when running the periodic reflection batch, when reviewing pending improvement proposals, or when auditing whether the loop is actually firing. Triggers: reflect, proposal, review proposals, 复盘, 自迭代, 提案.
+description: Turn repeated mistakes into memory and skill edits without letting the agent grade its own work. Use nebis to recall local guidance and compare session outcomes. Use when a session hit a real failure or a user correction and you want to capture the lesson, when running the periodic reflection batch, when reviewing pending improvement proposals, or when auditing whether the loop is actually firing. Triggers include reflect, proposal, review proposals, 复盘, 自迭代, 提案.
 license: MIT
 ---
 
 # nebis · reflect, propose, gate, adopt
 
 The kernel (`nebis` CLI) is **inert**: no network of its own, no model calls, no daemon. It moves files and enforces rules. **You** do the thinking, with the credentials you already have. The tool needs no API key and cannot quietly cost money. The one outbound path is explicit: `nebis publish <id> --write` hands a document to the platform's team wrapper, which — not the kernel — talks to the team service.
+
+任务开始前查找相关经验。`nebis recall --json -- "任务关键词"` 默认取 3 条。只查本地有效记忆和技能描述。看来源，按需打开命中的技能文件，核对当前代码。没有命中就继续任务。
+比较纠正和失败趋势。`nebis outcomes --days 7 --json` 按宿主对照相邻两个窗口。报告样本分母、缺失记录和 Token 覆盖，不能把差异直接归因于 nebis。
+
+`recall` 不会写入使用日志。确实参考了某条记忆，且项目启用了使用记录时，用命中的作用域和 ID 执行 `nebis usage memory <id> --scope <project|user>`。技能只在打开正文后计入读取，宿主已自动记录时不要重复上报。`case` 仅供历史参考，`truncated: true` 时先核对对应存储的 `memory.jsonl`。不可将正文或用户原话拼接成 shell 命令。
 
 ## The loop
 
@@ -99,7 +104,7 @@ members).
 Input, and only this:
 
 1. `nebis status --json` → active scope, `reflectionDue`, `batch`
-2. `nebis reflect --json` → **the open batch**; use its `records[]`, not the live queue
+2. `nebis reflect --compact --json` → **the open batch**. Use the learnable `records[]` from this snapshot. Reopen with `nebis reflect --json` for full context.
 3. The target files: `skills/<name>/SKILL.md` and `memory.jsonl`
 4. `references/risk-rules.md` and `references/proposal.schema.json`
 
@@ -202,6 +207,8 @@ at `replay/tasks/<id>.json`:
 - The run records `taskHash`, the card it executed. Editing the card afterwards
   makes that run stale (`replay-task-changed`), so re-run it before proposing.
 - Put the returned id in the proposal: `"replay": { "runId": "r-..." }`.
+
+需要区分真实零通过和基线文件缺失时，使用 `input: "artifact-stdin"`，规则见 `references/risk-rules.md`。两侧共用检查器，先审查它是否真正判断了任务要求。校验输入摘要无法保证检查器使用了正确的标准。
 
 `candidate.artifact` is the file holding the body the candidate command tests.
 The kernel hashes it **before** running anything, and the gate refuses a proposal

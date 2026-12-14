@@ -113,7 +113,7 @@ export function renderLedgerHtml(ledger) {
   const cards = [
     ['records', records.total ?? 0, `${records.learnable ?? 0} learnable (${pct((records.learnable ?? 0) / Math.max(1, records.total ?? 0))})`],
     ['skills', skills.total ?? 0, `${skills.read ?? 0} read · ${neverRead.length} never read`],
-    ['proposals', (proposals.merged ?? 0) + (proposals.rejected ?? 0) + (proposals.rolled_back ?? 0), `merged ${proposals.merged ?? 0} · rejected ${proposals.rejected ?? 0} · rolled back ${proposals.rolled_back ?? 0}`],
+    ['retained proposals', (proposals.merged ?? 0) + (proposals.rejected ?? 0) + (proposals.rolled_back ?? 0), `merged ${proposals.merged ?? 0} · rejected ${proposals.rejected ?? 0} · rolled back ${proposals.rolled_back ?? 0}`],
     ['accept rate', pct(proposals.acceptRate), `S1 ${records.signals?.S1 ?? 0} · S2 ${records.signals?.S2 ?? 0} · S3 ${records.signals?.S3 ?? 0}`],
   ]
   const cardHtml = cards
@@ -155,7 +155,7 @@ export function renderLedgerHtml(ledger) {
         ? 'n/a'
         : typeof item.value === 'object'
           ? Object.entries(item.value)
-              .map(([key, inner]) => `${key}=${inner}`)
+              .map(([key, inner]) => `${key}=${inner ?? 'n/a'}`)
               .join(' ')
           : String(item.value)
     const mark = MARKS[item.status] ?? ''
@@ -178,7 +178,7 @@ export function renderLedgerHtml(ledger) {
       ? ''
       : `<h2>by project, scope and kernel</h2>
   ${table(
-    ['project', 'scope', 'kernel', 'machines', 'records', 'learnable', 'skills'],
+    ['project', 'scope', 'kernel', 'reports', 'records', 'learnable', 'skills'],
     groups.map((group) => [
       esc(group.key?.project),
       esc(group.key?.scope),

@@ -61,6 +61,10 @@ function mergeNode(node, entries, pointer) {
       return entries.reduce((best, item) => Math.max(best, numberOrZero(item.v)), 0)
 
     case 'latest':
+      // 较晚生成的报告可能从未读过该技能，不能覆盖另一台机器的实际读取时间。
+      if (pointer === 'skills.effectiveness[].lastRead') {
+        return entries.reduce((last, { v }) => Date.parse(v) > (last === null ? -Infinity : Date.parse(last)) ? v : last, null)
+      }
       return entries.reduce((best, item) => (isNewer(item, best) ? item : best)).v
 
     case 'union':
@@ -90,6 +94,8 @@ function mergeChildren(node, entries, pointer) {
     const childEntries = entries
       .filter((item) => item.v !== null && typeof item.v === 'object' && key in item.v)
       .map((item) => entry(item.v[key], item.at))
+    // 可选的窗口数据须由全部来源提供，避免旧报告被静默当成零。
+    if (childEntries.length !== entries.length && !node.required?.includes(key)) continue
     if (childEntries.length === 0) continue
     const value = mergeNode(child, childEntries, pointer === '' ? key : `${pointer}.${key}`)
     if (value !== undefined) out[key] = value

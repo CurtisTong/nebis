@@ -476,8 +476,8 @@ check('schedule plans the audit slot and emits a unit without installing it', ()
 
   const plan = JSON.parse(run(['schedule', '--json'], { cwd: dir }).stdout)
   if (!plan.audit || plan.audit.at !== 'FRI 18:00') throw new Error(`audit slot: ${JSON.stringify(plan.audit)}`)
-  if (!/audit --rollback/.test(plan.audit.command)) throw new Error('the weekly slot does not run the rollback')
-  if (!/^audit {3}FRI 18:00 {3}nebis audit --rollback/m.test(run(['schedule'], { cwd: dir }).stdout)) {
+  if (plan.audit.command !== 'nebis audit --scope project') throw new Error('the weekly audit must be read-only by default')
+  if (!/^audit {3}FRI 18:00 {3}nebis audit --scope project/m.test(run(['schedule'], { cwd: dir }).stdout)) {
     throw new Error('the plan text hides the audit slot')
   }
 
@@ -497,16 +497,17 @@ check('schedule plans the audit slot and emits a unit without installing it', ()
   }
   const before = listing()
   const cron = run(['schedule', '--emit', 'cron'], { cwd: dir }).stdout
+  const base = fs.realpathSync(dir).replaceAll("'", "'\\''").replaceAll('%', '\\%')
   for (const line of [
-    '30 6 * * * nebis reflect',
-    '0 18 * * 5 nebis replay',
-    '0 18 * * 5 nebis audit --rollback',
+    `30 6 * * * cd '${base}' && nebis reflect --scope project`,
+    `0 18 * * 5 cd '${base}' && nebis replay --scope project`,
+    `0 18 * * 5 cd '${base}' && nebis audit --scope project`,
   ]) {
     if (!cron.split('\n').includes(line)) throw new Error(`the cron block is missing "${line}":\n${cron}`)
   }
-  const one = run(['schedule', '--emit', 'cron', '--job', 'audit'], { cwd: dir }).stdout
+  const one = run(['schedule', '--emit', 'cron', '--job', 'audit', '--rollback'], { cwd: dir }).stdout
   const commands = one.split('\n').filter((line) => line !== '' && !line.startsWith('#'))
-  if (commands.length !== 1 || !commands[0].endsWith('nebis audit --rollback')) {
+  if (commands.length !== 1 || !commands[0].endsWith('nebis audit --rollback --scope project')) {
     throw new Error(`--job audit emitted ${JSON.stringify(commands)}`)
   }
   // One plist runs one command, so launchd needs a job and carries its calendar.
@@ -4245,7 +4246,7 @@ check('analytics reports what the loop actually produced', () => {
   if (!/records: 2 \(2 learnable\)/.test(text)) throw new Error(`text: ${text}`)
   if (!/batches: 1 closed — 1 productive/.test(text)) throw new Error('the batch line is missing')
   if (!/accepted 50\.0%/.test(text)) throw new Error('the accept rate is not in the text view')
-  if (!/window: counts cover the last \d+d/.test(text)) throw new Error('the window is not stated')
+  if (!/window: last \d+d/.test(text)) throw new Error('the window is not stated')
 
   // Effectiveness: a merged skill that was read is `used`; one merged long ago
   // and never read is `stale`; a rollback marks its target.
@@ -6739,8 +6740,8 @@ check('a redirect is recognised even when lstat calls it a directory', () => {
   // nebis calls its own link a conflict and refuses to remove it.
   const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.mjs'), 'utf8')
   if (!/function isLink\(/.test(source)) throw new Error('no redirect-aware check')
-  if (!/realOrSelf\(dest\) !== path\.resolve\(dest\)/.test(source)) {
-    throw new Error('the redirect check does not compare real and lexical paths')
+  if (!/realOrSelf\(dest\) !== directPath\(dest\)/.test(source)) {
+    throw new Error('the redirect check must resolve the parent without following the last component')
   }
 
   // Behaviour: our own link is unchanged then removed; someone else's directory
@@ -7262,7 +7263,7 @@ check('a pruned queue does not turn a live adapter into "never fired"', () => {
   const day = '2024-01-01'
   fs.writeFileSync(
     path.join(queue, `${day}.jsonl`),
-    JSON.stringify({ ts: `${day}T00:00:00.000Z`, tool: 'claude-code', session: 'old', outcome: 'failed', signals: [] }) + '\n',
+    JSON.stringify({ ts: `${day}T00:00:00.000Z`, tool: 'claude-code', session: 'old', source: 'native-hook', outcome: 'failed', signals: [] }) + '\n',
   )
 
   const before = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
@@ -8695,6 +8696,8 @@ check('every --json shape matches the documented contract', () => {
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
+    recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
     reflect: () => run(['reflect', '--json'], { cwd: dir }),
     promote: () =>
       run(['promote', '--projects', `${promoteA},${promoteB}`, '--json'], {
@@ -13099,7 +13102,7 @@ check('doctor and status see user-scope records', () => {
   )
   const env = { ...process.env, HOME: userHome }
   run(['init', '--scope', 'user'], { cwd: norepo, env })
-  run(['record', '--tool', 'claude-code'], {
+  run(['record', '--tool', 'claude-code', '--source', 'plugin'], {
     cwd: norepo,
     env,
     input: rec([{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }]),

@@ -15,13 +15,15 @@ import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
-import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
+import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, summarizeBatch, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
 import { appendJsonl, exists, nowIso, oneLine, readJson, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
+import { cmdOutcomes } from './outcomes.mjs'
+import { cmdRecall } from './recall.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
 import { cmdReport } from './report.mjs'
@@ -36,6 +38,8 @@ Usage: nebis <command> [options]
   init                    create the store for a scope (default: project)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
+  recall <text…>          find relevant local memory and skill descriptions (read-only)
+  reflect --compact       only learnable records, once, with batch counts
   reflect                 show the durable reflection batch (creates one if due)
   reflect --done          mark the open batch consumed
   reflect --cancel        discard the open batch
@@ -60,6 +64,7 @@ Usage: nebis <command> [options]
   usage [skill|memory|proposal] <name>  record that a merged item was read
   usage skill <name…> --any-scope  record skill reads in whichever store holds each skill (adapters)
   audit                   report merged items older than the T+7 window without usage
+  outcomes                compare observed sessions across two windows (default 7 days each)
   analytics               what the loop produced: records, batches, proposals, skill reads, replay
   report                  the loop as one funnel, and the gate's refusals by kind (read-only)
   trace <id|skill|session>  one causal chain: observation -> proposal -> merge -> reads
@@ -106,16 +111,19 @@ Options:
   --session <id>          with usage: session id to attach
   --any-scope             with usage skill: record each read in whichever store holds the skill
   --list                  with pull: the team's most recently updated pages instead of a search
-  --limit <n>             with pull: how many hits or pages to ask for (1..50, default 10)
-  --days <n>              with analytics or report: window in days (default: USAGE_RETENTION_DAYS)
+  --limit <n>             with recall: top matches (1..50, default 3)
+                          with pull: how many hits or pages to ask for (1..50, default 10)
+  --days <n>              with analytics, report or outcomes: window length in days
   --write                 with report: write a self-contained HTML copy into reports/ and print its path
   --locale <en|zh>        with report, trace or explain: the language the sentences are
                           written in (default: the environment, then English)
   --kind <proposal|skill|session>  with trace: what the ref is, when it is not obvious
   --schema                with analytics: print the report's JSON Schema and exit
   --projects <a,b>        with analytics: also report claims seen in two or more of these stores
+  --rollback              with schedule: opt into rolling back stale items during audit
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
   --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
+  --compact               with reflect: return only S1/S2 rows and a batch summary
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
   --file <path>           with propose: the proposal JSON the agent wrote
@@ -1260,21 +1268,19 @@ function cmdUsage(flags, args, cwd) {
 }
 
 /** The three external jobs, in the order a reader should wire them. */
-function scheduleJobs(config) {
+function scheduleJobs(config, scope, rollback) {
   const daily = String(config.DAILY_BATCH ?? '22:00')
   const weekly = String(config.WEEKLY_REPLAY ?? 'SUN 21:00')
-  return {
+  const jobs = {
     daily: {
       id: 'reflect',
       at: daily,
-      command: 'nebis reflect',
       args: ['reflect'],
       purpose: 'open a reflection batch when the queue has a learnable failure',
     },
     weekly: {
       id: 'replay',
       at: weekly,
-      command: 'nebis replay',
       args: ['replay'],
       purpose: 'review replay tasks/runs; run `replay run <task>` for each',
     },
@@ -1283,11 +1289,15 @@ function scheduleJobs(config) {
     audit: {
       id: 'audit',
       at: weekly,
-      command: 'nebis audit --rollback',
-      args: ['audit', '--rollback'],
-      purpose: 'roll back merged items nobody read within the T+7 window',
+      args: rollback ? ['audit', '--rollback'] : ['audit'],
+      purpose: rollback ? 'roll back stale merged items' : 'report stale merged items without rolling back',
     },
   }
+  for (const job of Object.values(jobs)) {
+    job.args.push('--scope', scope)
+    job.command = `nebis ${job.args.join(' ')}`
+  }
+  return jobs
 }
 
 const SCHEDULE_JOB_IDS = ['reflect', 'replay', 'audit']
@@ -1299,14 +1309,16 @@ const SCHEDULE_JOB_IDS = ['reflect', 'replay', 'audit']
  * another program that will run it: a value `parseSchedule` cannot read is
  * refused here rather than printed as a line cron silently ignores.
  */
-function cronBlock(config, onlyJob = null) {
+function cronBlock(jobs, directory, onlyJob) {
+  // cron 在 shell 解析引号之前处理百分号。
+  const quoted = directory.replaceAll("'", "'\\''").replaceAll('%', '\\%')
   const lines = []
-  for (const job of Object.values(scheduleJobs(config))) {
+  for (const job of Object.values(jobs)) {
     if (onlyJob && job.id !== onlyJob) continue
     const at = parseSchedule(job.at)
     if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
     lines.push(`# nebis: ${oneLine(job.id)} — ${oneLine(job.purpose)}`)
-    lines.push(`${at.minute} ${at.hour} * * ${at.weekday ?? '*'} ${job.command}`)
+    lines.push(`${at.minute} ${at.hour} * * ${at.weekday ?? '*'} cd '${quoted}' && ${job.command}`)
   }
   return lines.join('\n')
 }
@@ -1318,8 +1330,9 @@ function cronBlock(config, onlyJob = null) {
  * ProgramArguments starts with `nebis`, which launchd's minimal PATH may not
  * resolve; the XML comment says so instead of burying a unit that never runs.
  */
-function launchdUnit(config, jobId) {
-  const job = Object.values(scheduleJobs(config)).find((entry) => entry.id === jobId)
+function launchdUnit(jobs, directory, jobId) {
+  const job = Object.values(jobs).find((entry) => entry.id === jobId)
+  const escaped = directory.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   const at = parseSchedule(job.at)
   if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
   const interval = [
@@ -1339,6 +1352,8 @@ function launchdUnit(config, jobId) {
     '<dict>',
     '  <key>Label</key>',
     `  <string>com.nebis.${job.id}</string>`,
+    '  <key>WorkingDirectory</key>',
+    `  <string>${escaped}</string>`,
     '  <key>ProgramArguments</key>',
     '  <array>',
     '    <string>nebis</string>',
@@ -1354,7 +1369,11 @@ function launchdUnit(config, jobId) {
 }
 
 function cmdSchedule(flags, cwd) {
-  const config = loadConfig(cwd)
+  const scope = resolvedScope(flags, cwd)
+  const directory = scope === 'project' ? discoverProjectRoot(cwd) : fs.realpathSync(os.homedir())
+  if (/[\u0000-\u001f\u007f]/.test(directory)) die('cannot schedule in a path containing control characters', 2)
+  if (flags.rollback && flags.job && flags.job !== 'audit') die('--rollback only applies to the audit job', 2)
+  const plan = scheduleJobs(loadConfig(directory), scope, flags.rollback)
 
   // B3: emit the unit, never write it. The kernel's "plain files, no daemon"
   // promise is what makes it safe to wire into six tools; a scheduler file it
@@ -1371,7 +1390,7 @@ function cmdSchedule(flags, cwd) {
     if (emit === 'launchd' && jobId === null) {
       die('--emit launchd needs --job (one plist runs one command)', 2)
     }
-    const unit = emit === 'cron' ? cronBlock(config, jobId) : launchdUnit(config, jobId)
+    const unit = emit === 'cron' ? cronBlock(plan, directory, jobId) : launchdUnit(plan, directory, jobId)
     const note =
       emit === 'cron'
         ? 'stdout only — add these lines with `crontab -e`; the kernel does not write or install them'
@@ -1381,15 +1400,15 @@ function cmdSchedule(flags, cwd) {
   }
   if (flags.job !== undefined) die('--job only applies with --emit cron|launchd', 2)
 
-  const plan = scheduleJobs(config)
+  const options = `--scope ${scope}${flags.rollback ? ' --rollback' : ''}`
   const payload = {
     daily: plan.daily,
     weekly: plan.weekly,
     audit: plan.audit,
-    note: 'the kernel has no daemon; it prints this plan and emits a unit, but never installs one',
+    note: `Working directory ${oneLine(directory)}. The kernel only prints this plan and never installs it.`,
     emit: {
-      cron: 'nebis schedule --emit cron',
-      launchd: 'nebis schedule --emit launchd --job <reflect|replay|audit>',
+      cron: `nebis schedule ${options} --emit cron`,
+      launchd: `nebis schedule ${options} --emit launchd --job ${flags.rollback ? 'audit' : '<reflect|replay|audit>'}`,
     },
   }
   out(
@@ -1956,9 +1975,10 @@ function cmdReflect(flags, cwd) {
   batch.lastAttempt = nowIso()
   writeBatch(scope, batch, { cwd })
 
-  const records = Array.isArray(batch.records) ? batch.records : []
+  const snapshot = Array.isArray(batch.records) ? batch.records : []
+  const records = flags.compact ? snapshot.filter(isLearnable) : snapshot
   const text = [
-    `reflection batch ${batch.id} — ${records.length} record(s), attempt ${batch.attempts}`,
+    `reflection batch ${batch.id} — ${records.length}${flags.compact ? `/${snapshot.length}` : ''} record(s), attempt ${batch.attempts}`,
     // `summarize` already collapses its own fields; `tool` and `outcome` are
     // interpolated here too, and a record written before that was true can still
     // hold a newline.
@@ -1969,7 +1989,7 @@ function cmdReflect(flags, cwd) {
     '',
     'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
   ].join('\n')
-  out({ due: true, batch, records }, flags.json, text)
+  out({ due: true, batch: flags.compact ? summarizeBatch(batch) : batch, records }, flags.json, text)
   } finally {
     release()
   }
@@ -2255,6 +2275,7 @@ export async function main(argv = process.argv.slice(2)) {
         uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
+        compact: { type: 'boolean', default: false },
         done: { type: 'boolean', default: false },
         cancel: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
@@ -2318,7 +2339,14 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 async function dispatch(command, flags, args, cwd) {
+  if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
+    die('--compact is only for opening or reading a reflection batch', 2)
+  }
   switch (command) {
+    case 'outcomes':
+      return cmdOutcomes(flags, cwd)
+    case 'recall':
+      return cmdRecall(flags, args, cwd)
     case 'init':
       return cmdInit(flags, cwd)
     case 'record':

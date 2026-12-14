@@ -28,10 +28,8 @@ nebis-ledger render --from ./reports --out team.html   # 同一份账本，一�
 - 一个人采纳的技能，**别人**到底用没用；
 - 在整个窗口里，Agent 有没有**变强**，跨所有跑过它的人算。
 
-单个 store 无论 loop 多好，都只会报「1 台机器、1 个人」。这不是意外，而是一个层级：
-读不到成员之间的能力基础设施，和个人的记笔记习惯没有区别。analytics schema 里
-`x-nebis-aggregate` 这个关键字就是为此存在的——格式已经承诺了一个 collector。
-这个包就是那个 collector。
+单份报告描述一个存储。计数无法识别使用者，也无法证明采纳后的实际收益。
+ledger 依据 analytics schema 中的 `x-nebis-aggregate` 合并口径一致的数据。
 
 ## 离线的构造方式
 
@@ -128,20 +126,30 @@ ledger 改为计算语义——`names − readNames`——并把这次偏离写�
 | 项目 | 来源 | 缺失时的诚实说法 |
 |---|---|---|
 | 采集覆盖率 | `records.learnable / records.total` | 目标 ≥40% |
-| 闭环率 | `proposals.merged ÷ (days/30)` | 目标 ≥5 条/月 |
-| 改动有效性 | `replay.verdicts.improved / decisive` | 回放 0 次时为 `not-carried`——未测量不等于 0 |
-| 沉淀存活率 | `decay.fresh.length / skills.total` | 目标 ≥60% |
-| 覆盖面 | machines / projects / adapters / skills | 未达 ≥3 台机器、≥2 个项目时是 `below` |
+| 月度闭环 | `proposals.mergedInWindow × 30 / days` | 目标 ≥5 条/月，含后续回滚的合并事件 |
+| 回放改善占比 | `replay.window.improved / (improved + tie + regressed)` | 无可比较回放时为 `not-carried` |
+| 当前技能近 30 天读取占比 | `decay.fresh` 与 `skills.names` 的技能名交集大小除以当前技能数 | 按收集时钟计算，目标 ≥60% |
+| 覆盖面 | 机器 / 项目 / 适配器 / 技能 | 目标 ≥3 台有标签的机器、≥2 个项目 |
 | 可信度 | `agents[].verified ≥ 3`、`warnings[]` | 有 warnings 则为 `lower-bound` |
 | 业务指标 | — | **`not-carried`**：格式刻意不携带业务数据 |
 
-最后两项和前面五项一样重要。一个说不出「这项没测」的收集器，迟早会被用来宣称「这项是零」。
+`proposals.merged` 统计保留文件中仍在合并桶的提案，`replay.verdicts` 保留全部原始结论。
+窗口按 `appliedAt` 统计合并事件，按 `finished` 统计回放。未评分基线单列，执行失败、
+解析失败或结论未知的回放也不参与改善占比计算。回放改善无法证明采纳后的实际收益。
+
+其他必填字段齐全的旧版 v1 报告仍可读取。任一来源缺少窗口字段时，汇总会省略对应字段并把证据标为
+`not-carried`。使用统一的 `--days` 重新采集即可获得窗口数据。
+
+重复采集时，给每台机器设置稳定、唯一的 `NEBIS_MACHINE_LABEL`。ledger 跳过相同报告，
+在选定的作用域和窗口长度内，按显式标签与原始存储 ID 保留最新的有时间戳快照。
+`ignored[]` 列出跳过的文件。多份报告标签不全时，机器数未知。无标签的不同快照都会保留，
+请为每个存储提供一份。标签无法证明实际使用人数。
 
 ## 测试
 
 ```bash
-node packages/ledger/test/merge.mjs   # 24 条：按它防住的失败来测规则
-node packages/ledger/test/cli.mjs     # 15 条：退出码、拒绝、输出形状
+node packages/ledger/test/merge.mjs   # 汇总规则和证据
+node packages/ledger/test/cli.mjs     # 退出码、拒绝、输出形状
 ```
 
 固定数据在测试内部构造，并在使用前按内核自带的 schema 校验一遍，

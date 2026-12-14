@@ -134,7 +134,7 @@
     "days": {
       "type": "integer",
       "minimum": 1,
-      "description": "Length of the window every count in this report covers. Reports with different windows are not merged.",
+      "description": "Window for records, skill usage, proposal events and replay comparisons. State totals and historical cohorts cover retained files.",
       "x-nebis-aggregate": "identity"
     },
     "since": {
@@ -367,6 +367,12 @@
           "type": "integer",
           "description": "proposals marked kind: fixture, counted apart from what the loop learned",
           "x-nebis-aggregate": "sum"
+        },
+        "mergedInWindow": {
+          "type": "integer",
+          "minimum": 0,
+          "x-nebis-aggregate": "sum",
+          "description": "Non-fixture applications dated within the window by appliedAt, including later rollbacks. Omit the aggregate if any source lacks this field."
         }
       },
       "required": [
@@ -379,7 +385,7 @@
         "acceptRate",
         "fixtures"
       ],
-      "description": "What the gate did with what reflection wrote.",
+      "description": "Current proposal buckets across retained files, plus windowed merge events.",
       "x-nebis-aggregate": "merge-children"
     },
     "skills": {
@@ -404,7 +410,7 @@
           "type": "integer",
           "minimum": 0,
           "x-nebis-aggregate": "not-aggregated",
-          "description": "How many skills were read at least once in the window. Per machine: recompute from `readNames` or from effectiveness rows with reads > 0."
+          "description": "Count of current skills read in the window. Recompute from the union of readNames."
         },
         "readNames": {
           "type": "array",
@@ -476,24 +482,26 @@
                 "type": "integer",
                 "minimum": 0,
                 "x-nebis-aggregate": "sum",
-                "description": "Reads after the newest merge that produced this skill."
+                "description": "Retained reads attributed to the newest dated version, up to rollback. For skills without a proposal, all retained reads."
               },
               "lastRead": {
                 "type": [
                   "string",
                   "null"
                 ],
-                "x-nebis-aggregate": "latest"
+                "x-nebis-aggregate": "latest",
+                "description": "Latest attributed read by event timestamp across sources, or null."
               },
               "stale": {
                 "type": "integer",
                 "minimum": 0,
                 "x-nebis-aggregate": "sum",
-                "description": "Merges past the T+7 window with no read after them."
+                "description": "Newest version past the audit window without a read, excluding rolled-back versions."
               },
               "rolledBack": {
                 "type": "boolean",
-                "x-nebis-aggregate": "union"
+                "x-nebis-aggregate": "union",
+                "description": "The newest dated version was rolled back on any contributing machine."
               },
               "status": {
                 "enum": [
@@ -621,7 +629,7 @@
           "medianDaysToFirstRead",
           "stuckRate"
         ],
-        "description": "Skill changes adopted in one month.",
+        "description": "Non-fixture skill applications grouped by UTC month, including subsequent rollbacks. A read belongs to at most one version, before the next application or rollback.",
         "x-nebis-aggregate": "merge-children"
       },
       "description": "Merge cohorts with the same `month`.",
@@ -888,7 +896,7 @@
         "description": "One ISO week (Monday).",
         "x-nebis-aggregate": "merge-children"
       },
-      "description": "Merge rows with the same `week`.",
+      "description": "Up to twelve ISO weeks with events in the window. Merges use appliedAt and rollbacks use rolledBackAt (legacy rollbackAt).",
       "x-nebis-aggregate": "sum-by-key"
     },
     "promotion": {
@@ -1003,6 +1011,46 @@
             "unrecorded"
           ],
           "x-nebis-aggregate": "merge-children"
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "improved": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "tie": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "regressed": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "baselineUnscored": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            },
+            "excluded": {
+              "type": "integer",
+              "minimum": 0,
+              "x-nebis-aggregate": "sum"
+            }
+          },
+          "required": [
+            "improved",
+            "tie",
+            "regressed",
+            "baselineUnscored",
+            "excluded"
+          ],
+          "description": "Runs finished in the window. Unscored baselines are counted separately. Other excluded runs have execution or parsing failures or unknown verdicts. Omit if any source lacks this field. Verdicts do not establish adoption or business impact.",
+          "x-nebis-aggregate": "merge-children"
         }
       },
       "required": [
@@ -1010,7 +1058,7 @@
         "verdicts",
         "executors"
       ],
-      "description": "The evidence the gate consumed.",
+      "description": "Retained runs, raw verdicts and executors, plus separate window counts.",
       "x-nebis-aggregate": "merge-children"
     },
     "memory": {

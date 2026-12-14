@@ -23,7 +23,7 @@ import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
+import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 
 export function cmdDoctor(flags, cwd) {
   const config = loadConfig(cwd)
@@ -52,8 +52,9 @@ export function cmdDoctor(flags, cwd) {
     return found
   })()
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
-  const queueByTool = {}
-  const lastSeenByTool = {}
+  const queueByTool = Object.create(null)
+  const observedByTool = new Map()
+  const lastSeenByTool = Object.create(null)
   // `gc` prunes the queue by `QUEUE_RETENTION_DAYS`, so "no records for this
   // adapter" means "none in the retained window" — not "never fired". Without
   // this, pruning turned every live adapter that had gone quiet into a reported
@@ -64,9 +65,11 @@ export function cmdDoctor(flags, cwd) {
   // queue for both directories counted project records twice and user records
   // never: the exact wrong answer from the one command people use to find out
   // whether the loop is running.
+  const visited = new Set()
   for (const scope of ['project', 'user']) {
     const dir = layout(scope, { cwd }).queue
-    if (!exists(dir)) continue
+    if (visited.has(dir) || !exists(dir)) continue
+    visited.add(dir)
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const date = file.replace(/\.jsonl$/, '')
       let dayRecords
@@ -77,10 +80,14 @@ export function cmdDoctor(flags, cwd) {
         continue
       }
       for (const rec of dayRecords) {
+        if (!rec || typeof rec.tool !== 'string') continue
+        queueByTool[rec.tool] = (queueByTool[rec.tool] ?? 0) + 1
+        // 保留全部入队量，只有宿主路径的记录能证明接入生效。
+        if (rec.source !== 'native-hook' && rec.source !== 'plugin') continue
+        observedByTool.set(rec.tool, (observedByTool.get(rec.tool) ?? 0) + 1)
         if (typeof rec.ts === 'string' && (oldestQueuedAt === null || rec.ts < oldestQueuedAt)) {
           oldestQueuedAt = rec.ts
         }
-        queueByTool[rec.tool] = (queueByTool[rec.tool] ?? 0) + 1
         if (rec.ts && (!lastSeenByTool[rec.tool] || rec.ts > lastSeenByTool[rec.tool])) {
           lastSeenByTool[rec.tool] = rec.ts
         }
@@ -90,21 +97,21 @@ export function cmdDoctor(flags, cwd) {
 
   const rows = reports.map((r) => ({
     ...r,
-    recorded: queueByTool[r.id] ?? 0,
+    recorded: observedByTool.get(r.id) ?? 0,
     lastSeen: lastSeenByTool[r.id] ?? null,
     // A record is direct evidence that the adapter ran; the file check is an
     // inference about configuration. Evidence wins: a tool whose hook file was
     // moved (or installed somewhere this process cannot see) is still live if
     // it produced records, and a missing file is worth reporting next to that
     // fact rather than instead of it.
-    verdict: queueByTool[r.id]
+    verdict: observedByTool.get(r.id)
       ? 'live'
       : r.status === 'configured'
         ? 'configured-never-triggered'
         : r.status,
     // `recorded: 0` only means the queue no longer holds a record, which `gc`
     // can cause. Say so, so the verdict reads as "none in the window".
-    ...(queueByTool[r.id] || r.status !== 'configured'
+    ...(observedByTool.get(r.id) || r.status !== 'configured'
       ? {}
       : {
           note:
@@ -115,7 +122,9 @@ export function cmdDoctor(flags, cwd) {
   }))
 
   const activeScope = defaultWriteScope({ cwd })
-  const budgetUsage = skillDescriptionUsage(activeScope, cwd, config)
+  const budgetUsage = skillDescriptionUsage(activeScope, cwd, config, {
+    sources: skillDescriptionSources(cwd, config, { team }),
+  })
   // `doctor` is the command people run when something is wrong, so a torn
   // memory.jsonl must be one of the things it reports — not the thing that stops
   // it. The budget is computed from what parses and says so.

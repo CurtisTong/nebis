@@ -271,10 +271,7 @@ mean the second kind of answer will be misled, so both are written down here.
 
 **What it does not establish**
 
-- That the measurement means anything. The gate checks that the run hashed *this*
-  body; it cannot check that the commands read it. A card whose baseline is
-  `false` and whose candidate is `true` clears an `exit` gate cleanly and measures
-  nothing at all.
+- Whether a checker tests the intended behavior. Review its logic even if every input digest matches.
 - That a memory claim is safe to follow. A memory `add` needs no replay run: it is
   additive and individually reversible, and is gated on its evidence and lifecycle
   instead. Whatever text a claim carries still reaches every later session through
@@ -288,11 +285,23 @@ mean the second kind of answer will be misled, so both are written down here.
  "candidate":{"cmd":"true","artifact":"body.md"}}
 ```
 
-That card yields `improved`, a `candidateHash` that matches, and a skill proposal
-at `low risk` that `accept` applies without `--force`. **The task card is the trust
-root.** The kernel verifies where a number came from, never whether the number is
-about anything, which is why `proposal show` prints the commands the run executed
-(`measured: baseline `false`  candidate `true``) for the reviewer to judge.
+This card yields `improved`, but the default all-zero baseline blocks adoption with `replay-baseline-unmeasured`. Use the stdin mode below to distinguish a measured zero from a missing input.
+
+Save the card as `.nebis/replay/tasks/rt-check.json` and put `check.mjs` and two distinct nonempty files in the project. For an existing skill, `before.md` must match its current body. Review the script before `nebis replay run rt-check`. Both sides use the same working directory and command. The checker prints only the full digest of its input bytes and exits 0 for pass or 1 for fail. This example tests only the presence of a build command.
+
+```json
+{"id":"rt-check","target":"build-guide","input":"artifact-stdin","runs":3,"score":{"type":"exit"},
+ "baseline":{"cmd":"node check.mjs","artifact":"before.md"},
+ "candidate":{"cmd":"node check.mjs","artifact":"after.md"}}
+```
+
+```js
+import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+const bytes = fs.readFileSync(0)
+process.exitCode = bytes.toString('utf8').includes('npm run build:ci') ? 0 : 1
+console.log(createHash('sha256').update(bytes).digest('hex'))
+```
 
 **What this means in practice**
 
@@ -559,7 +568,7 @@ These keys are enforced:
 | `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
 | `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`, σ pooled from both samples) |
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
-| `MAX_SKILLS` | exceeding it makes a skill add high risk; counts the skills the agent can actually see (distinct names across project/user/builtin, most specific wins) |
+| `MAX_SKILLS` | Count visible descriptions after project, team, user and builtin precedence. On-demand skills count through the index. Projections include a future index and the proposed patch. |
 | `CONTEXT_TOKENS` | nominal context for budget percentages (default 200000) |
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
@@ -573,11 +582,7 @@ These keys are enforced:
 | `REPORT_RETENTION_DAYS` | `reports/` window; the kernel writes no reports, but prunes files a tool puts there |
 | `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180) |
 
-`nebis schedule` prints the `DAILY_BATCH` / `WEEKLY_REPLAY` plan — including the
-weekly `nebis audit --rollback` slot — and `schedule --emit cron` (or `--emit
-launchd --job <reflect|replay|audit>`) prints the unit to stdout. The kernel has no
-daemon, does not fire the plan and never writes the unit. `doctor` reports both the
-description budget and the generated memory-skill budget.
+Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time. `schedule --emit cron` and `schedule --emit launchd --job audit` only print templates.
 
 ## Risk and the gate
 
@@ -640,6 +645,9 @@ without anyone noticing; this is the test that notices.
 init                    create the store for a scope (default: project)
 hook --tool <id>        translate a native tool hook payload from stdin and queue it
 record                  read a normalized record on stdin, queue it, decide trigger
+recall <text…>          search local memory and skill descriptions (default 3 hits)
+outcomes                compare observed sessions in two windows (default 7 days each)
+reflect --compact       show learnable records once and summarize the batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the open batch as consumed
 reflect --cancel        discard the open batch
@@ -692,6 +700,24 @@ pull [text…]            read the team brain: excerpts for a query, or --list f
 Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written. `publish` exits `1` while a job is retryable, and `3` when it needs a person — a policy refusal, a conflict with the team's existing page, or an unsupported withdraw; `provider doctor` exits `1` when any check fails.
 
 ## Consumption
+
+### Find guidance before work and compare observed sessions
+
+```bash
+nebis recall --limit 3 --json -- "order export pagination"
+nebis outcomes --days 7 --tool opencode
+```
+
+`recall` matches active memory and skill descriptions using adjacent Chinese character pairs and English terms. Tags and skill names carry more weight. Choose 1–50 hits with `--limit`. Open relevant `file` paths only and check claims against the current code. Treat cases as history. The query stays local and records no usage. Run `nebis usage memory <id> --scope <project|user>` only after using a claim. Restrict lookup with `--scope project` or `--scope user`. Otherwise skill names resolve in project, configured team directory, user, builtin order. Single-project user memories from other repositories are excluded.
+
+`reflect --compact --json` returns the snapshot size in `batch.records` and one copy of the S1/S2 rows in `records`. With no batch, `due` is false and `records` remains a count. Omit `--compact` to reopen the full snapshot. Both forms can open a batch and count an attempt. Use `status` for a read-only check.
+
+`doctor` keeps all records in `queueByTool`. Only `native-hook` and `plugin` sources contribute to adapter `recorded`, `lastSeen` and `live`. Manual and unattributed rows cannot confirm activation. OpenCode 2.x tracks turn deltas in memory. The 1.x adapter retains its original totals.
+
+`outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
+
+`analytics` counts merge events by time in `proposals.mergedInWindow`. `replay.window` excludes unscored baselines, execution errors and parse failures. Cumulative buckets and verdicts remain available. Ledger reports `not-carried` for missing window metrics.
+
 
 A store is inert until it is exported. `nebis export --write` symlinks every store
 skill into the skill directories of the detected tools, plus the universal
@@ -1094,7 +1120,7 @@ and what the kernel does instead of crossing it.
 ### The gate and what may merge
 
 - **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high` that the cited evidence also earns (four observations with a mechanical signal, or three plus a second repository), low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. A declaration the evidence does not support is skipped as `confidence-not-earned(<derived>)`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
-- **A baseline that never scored is not a comparison.** An `exit` card whose baseline fails every run (`cannot read <file>`, `command not found`, `exit 127`) has nothing on one side: the delta is a fact about the file, not about the change. The run records `baselineUnscored` and still reports its verdict — the comparison did happen — and `proposal accept` refuses the resulting skill proposal with `replay-baseline-unmeasured(0/3 passes)`; `--force` admits it and records the override. The card that got the README's `false`/`true` warning wrong is the example: this repository's own first skill was adopted on a baseline pointed at a body that did not exist yet. A card whose two commands are the *same command* and that names an `artifact` is refused outright by `replay run` (`baseline.cmd and candidate.cmd are the same command`), because one file measured twice by one program is not two sides of anything; a card with no artifact (`true`, `exit 0`) is not claiming to measure a body and is left to `replay-candidate-unbound`.
+- A default all-zero baseline sets `baselineUnscored` and blocks adoption. `artifact-stdin` admits a zero-pass baseline with valid receipts.
 - A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
 - Confidence has two halves, and they are not the same thing. The `confidence` word in a proposal is the author's own label, and the `MIN_CONFIDENCE` threshold reads it: a proposal that writes `high` clears the default bar, so the threshold routes review rather than proving anything. The number `audit` shows is derived from what the claim cites (observations capped at four, whether any was mechanical `S1` rather than a person's correction, and whether the claim was independently seen in two or more repositories) and never reads that word. Where nobody is watching — `AUTO_MERGE_MEMORY_ADD` — the derived word must be `high` as well, and a declaration above what the evidence supports is skipped as `confidence-not-earned(<derived>)`. An attended `accept` still takes the declared word, because a person is reading it.
 - Evidence is checked against what the store actually saw. A proposal citing a session the queue has never observed is escalated (`evidence-not-observed(<session>)`), and one citing a signal that session never produced is escalated too (`evidence-signal-unobserved(s1:S2)`) — the same overclaim one level down — a claim resting on a session that does not exist is invented evidence, not strong evidence. When the queue is empty the kernel cannot vouch either way and stays quiet rather than inventing a verdict; sessions from both scopes count, and rows with an unreadable timestamp still vouch for their session.
@@ -1263,7 +1289,7 @@ and what the kernel does instead of crossing it.
 
 - `DAILY_BATCH` / `WEEKLY_REPLAY` are validated: `schedule` prints them verbatim for a crontab or launchd plist, where `25:99` is a broken entry rather than a typo to absorb. An unusable value falls back to `22:00` / `SUN 21:00` and is reported by `status` and `doctor`.
 - A config value that parses but cannot mean anything (`N_TASKS: 0`, `MIN_CONFIDENCE: "HIGH"`, `BUDGET_RATIO: 5`, `VERSION_RETENTION: -1`) falls back to the builtin default **and is reported**: `status.configWarnings`, `doctor.defects.invalidConfigValues`, and a line naming the file, key and value. Previously `status.config` showed the unusable number while every consumer quietly used the default.
-- `MAX_SKILLS` counts visible skills, not one store. Counting the write scope meant 10 project + 10 user skills never tripped a limit of 15, although the agent loads all of them; the count is now distinct names in resolution order, and `doctor` prints the per-scope breakdown.
+- `MAX_SKILLS` budgets visible descriptions and the index. After changing `core` to `domain` or `case`, preview `remove` and apply `export --write` to clear the old managed link.
 - The description budget actually measures. `skillDescriptionUsage` treated `readSkill`'s `{name, file, text, hash}` as a string, so every description counted as zero and `SKILL_DESC_BUDGET_PCT` could never fire — a gate that read as measured while measuring nothing.
 - **Usage is explicit and T+7 rollback is a command, not a daemon.** Agents must run `nebis usage` after reading a skill/memory — the DSH adapter does it for the skill reads it observes (see Consumption) — and `nebis audit` reports merged items past `AUTO_MERGE_ROLLBACK_DAYS` without usage, which `nebis audit --rollback` rolls back explicitly.
 - **No built-in scheduler.** `nebis schedule` prints the configured plan and can emit a cron block or a launchd plist to stdout, but never writes or installs it; a cron, launchd, or the agent must run them, and there is no daemon.
@@ -1435,10 +1461,7 @@ was never observed is skipped even when the writing is good.
 
 ### B2 — is a T+7 daemon worth having?
 
-**Today:** no daemon, and the middle ground is what shipped instead. `nebis schedule`
-now lists `nebis audit --rollback` on the weekly slot beside reflect and replay, so
-the T+7 audit has a place in the plan a reader wires; `AUTO_MERGE_ROLLBACK_DAYS`
-still sets the window, not a timer, and somebody still has to run the command.
+The weekly job runs `nebis audit` by default. Add `--rollback` to `nebis schedule` to generate a rollback job. `AUTO_MERGE_ROLLBACK_DAYS` sets the window.
 
 **Why not a daemon:** a loop that never runs in the background is the property that
 makes it safe to wire into six tools. A daemon is a process to supervise, and the

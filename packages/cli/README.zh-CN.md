@@ -37,12 +37,34 @@ nebis doctor
 - 在没有 `memoryId` 和匹配的 `baseHash` 的情况下 amend/retire 记忆
 - 把损坏的计数器/批次/提案当作空存储库
 
+## 任务开始前检索，完成后看趋势
+
+```bash
+nebis recall --limit 3 --json -- "订单导出 分页"
+nebis outcomes --days 7 --tool opencode
+```
+
+在任务开始时用简短的模块名、错误名或技术词查询。`recall` 只读本地，按中文相邻双字和英文技术词匹配，记忆标签和技能名权重更高。`--limit` 可设 1 到 50。返回有效记忆和技能入口，按需打开 `file`，结合当前代码判断，历史案例只作参考。查询不调用团队网络服务，也不写使用记录。真实使用后才用 `nebis usage memory <id> --scope <project|user>` 记录。`--scope project` 或 `--scope user` 可限定单库。默认同名技能按项目、已配置的团队目录、用户、内置依次选择。用户库中标有其他项目来源的单项目记忆不会带入当前任务。
+
+`reflect --compact --json` 保留批次摘要和一份 S1/S2 记录。`batch.records` 是快照总数，顶层 `records` 是筛选后的数组。无批次时仍返回 `due: false` 和记录数。省略 `--compact` 可重读完整批次。两种方式都可能打开批次并增加尝试次数，只读探测用 `status`。
+
+`doctor` 的 `queueByTool` 保留所有入队数。只有 `native-hook` 和 `plugin` 来源计入宿主的 `recorded`、`lastSeen` 和 `live`，手动上报及无来源的旧记录不证明接入成功。OpenCode 2.x 在插件进程中按轮次记录增量，1.x 保留原汇总方式。
+
+`outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
+
+`analytics` 的 `proposals.mergedInWindow` 按合并时间计数，`replay.window` 排除未评分基线、执行或解析失败。原有累计状态桶和回放判定仍保留。Ledger 缺少窗口字段时标记 `not-carried`。
+
+调度模板绑定工作目录和 `--scope`，默认只运行 `audit`。只有 `schedule --rollback` 才生成自动回滚命令。已安装的定时任务不会自动更新。`export --write` 会清理已降级为按需加载的受管链接，技能预算按覆盖后的常驻描述和索引估算。`exit` 回放可用 `input: "artifact-stdin"` 将两侧快照交给同一检查器，并校验每次标准输出的 SHA-256 回执。
+
 ## 命令
 
 ```
 init                    为某个作用域创建存储库
 hook --tool <id>        翻译原生工具钩子负载并将其入队
 record                  从 stdin 读取规范化记录，入队，判定是否触发
+recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
+outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
+reflect --compact       只显示可学习记录和批次摘要
 reflect                 显示持久反思批次（到期则创建一个）
 reflect --done          在提案写完后关闭批次
 reflect --cancel        丢弃已打开的批次

@@ -9,9 +9,11 @@
 npx skills add CurtisTong/nebis
 ```
 
-技能是 nebis 中唯一会思考的部分。它教给智能体三件事：
+技能引导智能体按任务选择操作。
 
-- **reflect**：把一次入队的失败转化为至多三个提案，每个提案的证据都指向真实的
+- **recall** 在任务前查找有效记忆和技能描述，只打开相关正文。
+- **outcomes** 按宿主比较两个窗口中的失败和明确纠正。
+- **reflect** 使用 `nebis reflect --compact --json` 把一次入队的失败转化为至多三个提案，每个提案的证据都指向真实的
   会话与步骤
 - **review**：把待处理的提案分批，并决定接受 / 改写 / 拒绝
 - **audit**：检查 `doctor`，并把 `configured-never-triggered` 当作缺陷

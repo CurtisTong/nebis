@@ -185,7 +185,7 @@ Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩
 
 **它没有确立的事**
 
-- 度量本身有意义。闸门检查的是运行哈希了*这个*正文；它无法检查命令是否读过它。基线为 `false`、候选为 `true` 的任务卡能干净地通过 `exit` 闸门，而它什么都没有度量。
+- 检查器的判断有意义。即便能核对候选文件的摘要，仍需审阅检查器是否真正检查了所需行为。
 - 记忆主张可以放心遵循。memory `add` 不需要任何 replay 运行：它是追加式的、可单独回滚，因此改为按证据与生命周期把关。但主张里的任何文本仍会通过生成的 `nebis-memory` 技能到达之后的每一次会话。
 - 主张是真的。证据表明发生过一次失败，而不是所提规则修好了它。
 
@@ -195,7 +195,23 @@ Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩
  "candidate":{"cmd":"true","artifact":"body.md"}}
 ```
 
-这张卡会得到 `improved`、一个匹配的 `candidateHash`，以及一个 `low risk` 且 `accept` 无需 `--force` 即可应用的技能提案。**任务卡就是信任根。** 内核验证数字从哪里来，从不验证这个数字是否关于任何东西；正因如此，`proposal show` 会打印该运行执行过的命令（`measured: baseline `false`  candidate `true``）供审阅者判断。
+这张卡会得到 `improved`，但默认基线全部未通过，`accept` 将以 `replay-baseline-unmeasured` 拒绝。要核验真实零通过，使用下方的标准输入模式。
+
+在项目中准备 `check.mjs` 和两份不同的非空正文，把卡放入 `.nebis/replay/tasks/rt-check.json`。已安装技能的 `before.md` 须与当前正文相同。检查脚本后执行 `nebis replay run rt-check`。两侧共用工作目录和命令。检查器只输出所收字节的完整摘要，退出 0 表示通过，1 表示未通过。这里仅验证文本是否含构建命令。
+
+```json
+{"id":"rt-check","target":"build-guide","input":"artifact-stdin","runs":3,"score":{"type":"exit"},
+ "baseline":{"cmd":"node check.mjs","artifact":"before.md"},
+ "candidate":{"cmd":"node check.mjs","artifact":"after.md"}}
+```
+
+```js
+import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+const bytes = fs.readFileSync(0)
+process.exitCode = bytes.toString('utf8').includes('npm run build:ci') ? 0 : 1
+console.log(createHash('sha256').update(bytes).digest('hex'))
+```
 
 **实践上这意味着什么**
 
@@ -314,7 +330,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 | `MIN_CONFIDENCE` | 低于该值时，提案会被升级为高风险 |
 | `SIGMA_MULTIPLIER` | 回放闸门阈值（`candidate - baseline > k·σ`，σ 由两个样本合并估计） |
 | `MAX_PROPOSALS_PER_BATCH` | `propose` 时的待处理提案上限 |
-| `MAX_SKILLS` | 超过该值会使新增技能成为高风险；统计的是智能体实际能看到的技能（跨 project/user/builtin 去重后的名称，最具体者优先） |
+| `MAX_SKILLS` | 按项目、团队、用户、内置的优先级去重。按需技能只计索引，尚未生成的索引和待采纳补丁也会预估 |
 | `CONTEXT_TOKENS` | 用于计算预算百分比的标称上下文（默认 200000） |
 | `SKILL_DESC_BUDGET_PCT` | 描述预算，按每个技能的 frontmatter 计量；超出即升级为高风险 |
 | `BUDGET_RATIO` | 生成的记忆技能预算；`doctor` 会报告该比例，以及该预算到底能否达到 |
@@ -328,7 +344,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 | `REPORT_RETENTION_DAYS` | `reports/` 窗口；内核不写报告，但会清理工具放在那里的文件 |
 | `USAGE_RETENTION_DAYS` | `nebis usage` 日志窗口（默认 180） |
 
-`nebis schedule` 会打印 `DAILY_BATCH` / `WEEKLY_REPLAY` 计划——其中包括每周的 `nebis audit --rollback` 时段——而 `schedule --emit cron`（或 `--emit launchd --job <reflect|replay|audit>`）会把该单元打印到 stdout。内核没有守护进程，不会触发该计划，也从不写入该单元。`doctor` 会同时报告描述预算与生成的记忆技能预算。
+调度模板绑定工作目录和 `--scope`，默认只运行 `audit`。只有 `schedule --rollback` 才生成自动回滚命令。已安装的定时任务不会自动更新。`export --write` 会清理已降级为按需加载的受管链接，技能预算按覆盖后的常驻描述和索引估算。`exit` 回放可用 `input: "artifact-stdin"` 将两侧快照交给同一检查器，并校验每次标准输出的 SHA-256 回执。 `schedule --emit cron` 和 `schedule --emit launchd --job audit` 只打印模板。
 
 ## 风险与闸门
 
@@ -368,6 +384,9 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 init                      为某个作用域创建存储库（默认：project）
 hook --tool <id>          从 stdin 读取原生工具的钩子负载，转换后入队
 record                    从 stdin 读取规范化记录，入队，判定是否触发
+recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
+outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
+reflect --compact       只显示可学习记录和批次摘要
 reflect                   显示持久反思批次（到期则创建一个）
 reflect --done            关闭已打开的批次，视为已消费
 reflect --cancel          丢弃已打开的批次
@@ -420,6 +439,24 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。`publish` 在任务仍可重试时以 `1` 退出，在需要人介入时以 `3` 退出——策略拒绝、与团队已有页面冲突、或不支持撤回；`provider doctor` 在任一检查失败时以 `1` 退出。
 
 ## 消费
+
+### 任务开始前检索，完成后看趋势
+
+```bash
+nebis recall --limit 3 --json -- "订单导出 分页"
+nebis outcomes --days 7 --tool opencode
+```
+
+在任务开始时用简短的模块名、错误名或技术词查询。`recall` 只读本地，按中文相邻双字和英文技术词匹配，记忆标签和技能名权重更高。`--limit` 可设 1 到 50。返回有效记忆和技能入口，按需打开 `file`，结合当前代码判断，历史案例只作参考。查询不调用团队网络服务，也不写使用记录。真实使用后才用 `nebis usage memory <id> --scope <project|user>` 记录。`--scope project` 或 `--scope user` 可限定单库。默认同名技能按项目、已配置的团队目录、用户、内置依次选择。用户库中标有其他项目来源的单项目记忆不会带入当前任务。
+
+`reflect --compact --json` 保留批次摘要和一份 S1/S2 记录。`batch.records` 是快照总数，顶层 `records` 是筛选后的数组。无批次时仍返回 `due: false` 和记录数。省略 `--compact` 可重读完整批次。两种方式都可能打开批次并增加尝试次数，只读探测用 `status`。
+
+`doctor` 的 `queueByTool` 保留所有入队数。只有 `native-hook` 和 `plugin` 来源计入宿主的 `recorded`、`lastSeen` 和 `live`，手动上报及无来源的旧记录不证明接入成功。OpenCode 2.x 在插件进程中按轮次记录增量，1.x 保留原汇总方式。
+
+`outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
+
+`analytics` 的 `proposals.mergedInWindow` 按合并时间计数，`replay.window` 排除未评分基线、执行或解析失败。原有累计状态桶和回放判定仍保留。Ledger 缺少窗口字段时标记 `not-carried`。
+
 
 存储库在导出之前是惰性的。`nebis export --write` 会把存储库中的每个技能符号链接到已检测到的工具的技能目录中，外加通用的 `.agents/skills`，并把合并后的记忆渲染为一个生成的 `nebis-memory` 技能。它会像任何手写的技能一样被发现。
 
@@ -672,7 +709,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 ### 闸门与什么可以被合并
 
 - **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，每一次采纳都是显式的 `proposal accept`；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high` 且被引用的证据同样撑得起（四个观察且带机械信号，或三个观察加第二个仓库）的记忆 `add`，并且低风险、无升级、每个被引用的会话都被观察到过 —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。证据撑不起的声明会被跳过并记为 `confidence-not-earned(<推导值>)`。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
-- **一次都没得分的基线不是一次对比。** 一张 `exit` 卡片如果基线每一轮都失败（`cannot read <file>`、`command not found`、`exit 127`），那这个对比的另一边就是空的：差值是关于文件的，不是关于改动的。运行会记录 `baselineUnscored`，并照常给出判定（对比确实发生了），而 `proposal accept` 会以 `replay-baseline-unmeasured(0/3 passes)` 拒绝由此得出的技能提案；`--force` 可以让它通过，并把这个覆盖记下来。README 里那条 `false`/`true` 警告说的正是这个形状，而本仓库的第一个技能就是在基线指向一份当时还不存在的正文时被采纳的。若一张卡片的两条命令**是同一条命令**、又声明了 `artifact`，`replay run` 会直接拒绝（`baseline.cmd and candidate.cmd are the same command`）：同一个文件被同一个程序测两遍，不是任何东西的两边；没声明 `artifact` 的卡片（`true`、`exit 0`）并没有声称在测某个正文，留给 `replay-candidate-unbound` 处理。
+- 普通卡的全零基线会标记 `baselineUnscored`，采纳时拒绝。`artifact-stdin` 允许有有效回执的零通过基线。
 - 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
 - 置信度有两半，而且它们不是同一件事。提案里的 `confidence` 词是作者自己贴的标签，`MIN_CONFIDENCE` 阈值读的就是它：写下 `high` 的提案就能越过默认门槛，所以这个阈值只是决定走哪条复核路径，而不是证明什么。`audit` 显示的数字由主张引用的东西推导（观察最多算四条、其中是否有机械信号 `S1` 而非人的纠正、该主张是否在两个及以上仓库里被独立看到过），并且从不读那个词。在没有人看着的地方——`AUTO_MERGE_MEMORY_ADD`——推导出的词也必须是 `high`，声明高于证据所能支撑的会被跳过并记为 `confidence-not-earned(<推导值>)`。有人参与的 `accept` 仍然接受声明的词，因为那正是有人在读。
 - 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
@@ -841,7 +878,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 
 - `DAILY_BATCH` / `WEEKLY_REPLAY` 会被校验：`schedule` 会把它们逐字打印到 crontab 或 launchd plist 里，在那里 `25:99` 是一条坏条目，而不是可以消化掉的笔误。不可用的值会回退到 `22:00` / `SUN 21:00`，并由 `status` 和 `doctor` 报告。
 - 能解析但毫无意义的配置值（`N_TASKS: 0`、`MIN_CONFIDENCE: "HIGH"`、`BUDGET_RATIO: 5`、`VERSION_RETENTION: -1`）会回退到内置默认值**并被报告**：`status.configWarnings`、`doctor.defects.invalidConfigValues`，以及一行点名文件、键和值。此前 `status.config` 显示那个不可用的数字，而每个使用方都悄悄用默认值。
-- `MAX_SKILLS` 数的是可见技能，而不是某一个存储库。按写入作用域计数意味着 10 个项目技能加 10 个用户技能永远触发不了 15 的上限，尽管智能体会把它们全部加载；现在计数按解析顺序去重后的名字，`doctor` 会打印按作用域的明细。
+- `MAX_SKILLS` 按常驻描述和索引估算。技能从 `core` 改成 `domain` 或 `case` 后，重新运行 `export --write` 会清理原受管链接，预览中显示 `remove`。
 - 描述预算现在真的在度量。`skillDescriptionUsage` 过去把 `readSkill` 的 `{name, file, text, hash}` 当成字符串，于是每个描述都计为零，`SKILL_DESC_BUDGET_PCT` 永远无法触发 —— 一道看起来在被度量、实际什么都没度量的闸门。
 - **使用记录是显式的，T+7 回滚是一条命令，而不是守护进程。** 智能体读过技能/记忆之后必须运行 `nebis usage`——DSH 适配器会为它观察到的技能读取自己记录（见「消费」）——`nebis audit` 会报告超过 `AUTO_MERGE_ROLLBACK_DAYS` 且无使用记录的已合并项，`nebis audit --rollback` 则显式回滚它们。
 - **没有内置调度器。** `nebis schedule` 会打印配置好的计划，并能把 cron 块或 launchd plist 输出到 stdout，但从不写入或安装它；必须由 cron、launchd 或智能体去执行，而且没有守护进程。
@@ -936,7 +973,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 ### B2 — T+7 守护进程值得拥有吗？
 
-**当前：**没有守护进程，实际交付的是中间方案。`nebis schedule` 现在把 `nebis audit --rollback` 列在每周槽位上，与 reflect 和 replay 并列，于是 T+7 审计在读者要接线的计划里有了位置；`AUTO_MERGE_ROLLBACK_DAYS` 仍然只设定窗口，而不是定时器，命令仍然得有人来运行。
+`nebis schedule` 默认列出只读审计。要生成自动回滚模板需显式加 `--rollback`。`AUTO_MERGE_ROLLBACK_DAYS` 只设定窗口。
 
 **为什么不做成守护进程：**一个从不在后台运行的循环，正是让它能被安全接入六个工具的性质。守护进程是一个需要监管的进程，而它将要执行的回滚，恰恰是会移除某个智能体可能已经依赖的东西的那一个动作。代价真实存在且已被点名：如果没有人把每周那一行接上，陈旧的合并就不会被任何人报告。
 

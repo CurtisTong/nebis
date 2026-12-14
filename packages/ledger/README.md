@@ -33,11 +33,9 @@ properties of a person or a machine:
 - is a skill that one member adopted **used by anyone else**;
 - did the agent get **better over the window**, across everyone who ran it.
 
-A single store reports `1 machine, 1 person` no matter how good the loop is. That
-is a level, not an accident: capability infrastructure that cannot be read across
-members is indistinguishable from a personal note-taking habit. The
-`x-nebis-aggregate` keyword already exists in the analytics schema for exactly
-this reason — the format promises a collector. This package is that collector.
+A report describes one store. Its counters do not identify people or prove that
+an adopted change improved real work. The ledger uses `x-nebis-aggregate` from
+the analytics schema to combine comparable observations.
 
 ## Offline by construction
 
@@ -152,21 +150,36 @@ from:
 | Item | Source | Honest when absent |
 |---|---|---|
 | 采集覆盖率 | `records.learnable / records.total` | target ≥40% |
-| 闭环率 | `proposals.merged ÷ (days/30)` | target ≥5/month |
-| 改动有效性 | `replay.verdicts.improved / decisive` | `not-carried` at 0 replay runs — unmeasured is not 0 |
-| 沉淀存活率 | `decay.fresh.length / skills.total` | target ≥60% |
-| 覆盖面 | machines / projects / adapters / skills | `below` until ≥3 machines and ≥2 projects |
+| Monthly merges | `proposals.mergedInWindow × 30 / days` | target ≥5/month, including changes later rolled back |
+| Replay improvement share | `replay.window.improved / (improved + tie + regressed)` | `not-carried` without comparable runs |
+| Recent use | distinct `decay.fresh` names in `skills.names` divided by current skill count | target ≥60%, measured at collection time |
+| Reach | machines / projects / adapters / skills | target ≥3 labelled machines and ≥2 projects |
 | 可信度 | `agents[].verified ≥ 3`, `warnings[]` | `lower-bound` if warnings |
 | 业务指标 | — | **`not-carried`**: the format deliberately carries no business data |
 
-The last two matter as much as the first five. A collector whose output cannot say
-"this was not measured" gets used to say "this is zero".
+`proposals.merged` counts retained proposals still in the merged bucket.
+`replay.verdicts` includes all retained raw verdicts. The window uses `appliedAt`
+for merges and `finished` for replays. It separates unscored baselines and excludes
+execution failures, parse errors and unknown verdicts from comparisons. Improvement
+on a replay does not establish a benefit after adoption.
+
+The ledger still reads v1 reports that predate the two window fields. All other
+required fields must be present. When any input lacks a window field, the ledger
+omits that aggregate and marks its evidence `not-carried`. Generate fresh reports
+with the same `--days` to measure it.
+
+For repeated collections, assign a stable, unique `NEBIS_MACHINE_LABEL` per machine.
+The ledger skips identical reports and retains the newest dated snapshot per label
+and original store ID within the selected scope and window length. `ignored[]` lists
+skipped files. With multiple sources and incomplete labels, machine count is unknown.
+Different unlabelled snapshots are kept, so supply one per store. Labels do not
+identify people.
 
 ## Tests
 
 ```bash
-node packages/ledger/test/merge.mjs   # 24: the rules, by the failure they prevent
-node packages/ledger/test/cli.mjs     # 15: exit codes, refusals, output shape
+node packages/ledger/test/merge.mjs   # aggregation and evidence
+node packages/ledger/test/cli.mjs     # exit codes, refusals, output shape
 ```
 
 Fixtures are built in the test and validated against the shipped schema before

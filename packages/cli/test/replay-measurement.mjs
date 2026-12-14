@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { dockerArgs, runReplay, validateReplayTask } from '../src/replay.mjs'
+import { passesGate, runBlocker } from '../src/risk.mjs'
+
+const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-measurement-'))
+const home = path.join(root, 'home')
+const cwd = path.join(root, 'project')
+const env = { ...process.env, HOME: home, USERPROFILE: home }
+delete env.DSH_PROFILE_DIR
+delete env.NEBIS_TEAM_DIR
+const file = (name) => path.join(cwd, name)
+const put = (name, value) => fs.writeFileSync(file(name), typeof value === 'string' ? value : JSON.stringify(value))
+const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+function invoke(args, { status = 0, input } = {}) {
+  const result = spawnSync(process.execPath, [cli, ...args, '--json'], { cwd, env, encoding: 'utf8', input })
+  assert.equal(result.status, status, `${args.join(' ')}\n${result.stderr}\n${result.stdout}`)
+  return status ? result.stderr : JSON.parse(result.stdout)
+}
+
+const before = '---\nname: probe\ndescription: 检查步骤\n---\n读取输入。\n'
+const after = before + '核对结果。\n'
+const cmd = 'node check.mjs'
+const task = {
+  id: 'rt-probe', target: 'probe', input: 'artifact-stdin', score: { type: 'exit' },
+  baseline: { cmd, artifact: 'before file.md' }, candidate: { cmd, artifact: 'after.md' },
+}
+const validate = (changes = {}) => validateReplayTask({ ...task, ...changes }, task.id)
+const run = (changes = {}) => runReplay(validate(changes), { cwd, parentEnv: env })
+const proposal = { scope: 'skill', action: 'add', target: task.target, replay: { candidateVerified: true } }
+const check = `import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+const bytes = fs.readFileSync(0)
+process.exitCode = bytes.toString().includes('核对结果。') ? 0 : 1
+console.log(createHash('sha256').update(bytes).digest('hex'))
+`
+try {
+  fs.mkdirSync(home)
+  fs.mkdirSync(cwd)
+  invoke(['init'])
+  put(task.baseline.artifact, before)
+  put(task.candidate.artifact, after)
+  put('check.mjs', check)
+
+  // 旧卡的缺失文件、额外布尔值以及仅声明基线路径都不能解释零分。
+  const legacy = run({
+    input: undefined, baselineMeasured: true,
+    baseline: { artifact: task.baseline.artifact, cmd: `node -e "require('fs').readFileSync('missing.md')"` },
+    candidate: { ...task.candidate, cmd: 'node -e "process.exit(0)"' },
+  })
+  assert.equal(legacy.verdict, 'improved')
+  assert.equal(legacy.baselineUnscored, true)
+  assert.match(passesGate(proposal, {}, { ...legacy, baselineMeasured: true }).reason, /replay-baseline-unmeasured/)
+  assert.throws(() => validate({ input: undefined }), /same command/)
+
+  // 真实 0/3 → 3/3 可以通过。运行文件和正式合并都应绑定同一份候选正文。
+  const writeTask = (card) => put(`.nebis/replay/tasks/${card.id}.json`, card)
+  writeTask(task)
+  put('check.mjs', check.replace('console.log', "if (process.exitCode) throw new Error('检查器异常')\nconsole.log"))
+  const broken = invoke(['replay', 'run', task.id])
+  assert.equal(broken.baseline.results[0].exit, 1)
+  assert.equal(runBlocker(broken)?.label, 'replay-command-failed')
+  put('check.mjs', check)
+  const measured = invoke(['replay', 'run', task.id])
+  assert.deepEqual(measured.passes, { baseline: 0, candidate: 3 })
+  assert.equal(measured.input, task.input)
+  assert.ok(!measured.baselineUnscored)
+  assert.equal(runBlocker(measured), null)
+  assert.equal(measured.baselineHash, hash(before))
+  assert.equal(measured.candidateHash, hash(after))
+  assert.equal(measured.targetHash, null)
+  assert.deepEqual(invoke(['replay', 'show', measured.id]), measured)
+  assert.equal(passesGate(proposal, {}, measured).pass, true)
+  const amend = { ...proposal, action: 'amend' }
+  assert.equal(passesGate(amend, {}, measured).pass, false)
+  assert.equal(passesGate(amend, {}, { ...measured, targetHash: hash(before) }).pass, true)
+  for (const changes of [
+    { targetHash: hash('unrelated') }, { targetHash: undefined }, { baselineHash: hash(after) }, { baselineHash: null },
+    { candidate: { ...measured.candidate, cmd: 'other' } },
+    { baseline: { ...measured.baseline, results: [] } },
+  ]) {
+    const invalid = { ...measured, ...changes }
+    assert.equal(runBlocker(invalid)?.label, 'replay-baseline-unmeasured')
+    assert.equal(passesGate(proposal, {}, invalid).pass, false)
+  }
+
+  assert.throws(() => validate({ score: { type: 'number' } }), /exit/)
+  assert.throws(() => validate({ score: { type: 'exit', expect: 1 } }), /expect/)
+  assert.throws(() => validate({ baseline: { cmd } }), /baseline.artifact/)
+  assert.throws(() => validate({ candidate: { cmd } }), /candidate.artifact/)
+  assert.throws(() => validate({ candidate: { ...task.candidate, cmd: 'other' } }), /cmd/)
+  assert.throws(() => run({ candidate: { ...task.candidate, cwd: '..' } }), /cwd/)
+  for (const side of ['baseline', 'candidate']) {
+    assert.throws(() => run({ [side]: { cmd, artifact: 'missing.md' } }), new RegExp(`${side} artifact`))
+  }
+  put('copy.md', before)
+  assert.throws(() => run({ candidate: { cmd, artifact: 'copy.md' } }), /same|differ/)
+  put('empty.md', '  \n')
+  assert.throws(() => run({ baseline: { cmd, artifact: 'empty.md' } }), /empty/)
+
+  // 读错、漏读或检查器报错的结果不能拿来通过门禁，也不计入重复挑选。
+  for (const script of [
+    check.replace('console.log', 'console.error'),
+    check.replace('update(bytes)', "update('wrong')"),
+    check.replace('0 : 1', '0 : 2'),
+  ]) {
+    put('check.mjs', script)
+    const invalid = { ...run(), targetHash: null }
+    assert.equal(runBlocker(invalid)?.label, 'replay-command-failed')
+    assert.equal(passesGate(proposal, {}, invalid).pass, false)
+  }
+  // 两份快照均在第一次执行前读取，不能让基线命令改写后续候选输入。
+  put('check.mjs', check + `fs.writeFileSync('after.md', 'changed')\n`)
+  const snapshot = run()
+  assert.equal(snapshot.candidateHash, hash(after))
+  assert.equal(snapshot.passes.candidate, 3)
+  put(task.candidate.artifact, after)
+  put('check.mjs', check)
+  const docker = { cwd, image: 'node:22', cmd }
+  assert.ok(dockerArgs({ ...docker, stdin: true }).includes('-i'))
+  assert.ok(!dockerArgs(docker).includes('-i'))
+
+  invoke(['record', '--source', 'plugin'], { input: JSON.stringify({ tool: 'claude-code', session: 'probe-s', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }) })
+  const propose = (id, runId) => {
+    put('proposal.json', {
+      id, scope: 'skill', action: 'add', target: task.target, confidence: 'high', claim: '核对结果',
+      evidence: [{ session: 'probe-s', step: 1, signal: 'S1' }], patch: { after }, replay: { runId },
+    })
+    return invoke(['propose', '--file', 'proposal.json'])
+  }
+  const second = invoke(['replay', 'run', task.id])
+  const repeated = propose('p-20261201-001', second.id)
+  assert.ok(repeated.escalate.includes('run-selected(2/2)'))
+  const id = 'p-20261201-002'
+  propose(id, measured.id)
+  const shown = invoke(['proposal', 'show', id])
+  assert.equal(shown.measured.input, task.input)
+  assert.ok(!shown.notes?.some((note) => note.includes('same command')))
+  writeTask({ ...task, baseline: { cmd, artifact: 'copy.md' } })
+  assert.match(invoke(['proposal', 'accept', id], { status: 3 }), /replay-task-changed/)
+  assert.ok(!fs.existsSync(file('.nebis/skills/probe/SKILL.md')))
+  writeTask(task)
+  invoke(['proposal', 'accept', id])
+  assert.equal(fs.readFileSync(file('.nebis/skills/probe/SKILL.md'), 'utf8'), after)
+  const stale = invoke(['replay', 'run', task.id])
+  assert.equal(stale.targetHash, hash(after))
+  assert.match(runBlocker(stale).warning, /targetHash/)
+  console.log('replay measurement ok')
+} finally {
+  fs.rmSync(root, { recursive: true, force: true })
+}

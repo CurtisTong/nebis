@@ -168,6 +168,8 @@ candidate hash comes from `candidate.artifact` in the task card, read before the
 commands run; a card that names no artifact still produces a usable run, but that
 run cannot carry a skill proposal — there is nothing to compare the patch to.
 
+可选的 `input: "artifact-stdin"` 只用于 `exit` 卡。两侧使用同一命令和工作目录，分别声明 `baseline.artifact` 与 `candidate.artifact`。两份正文须非空且不同。已有技能的基线须匹配目标哈希。内核把预读快照逐轮送入标准输入，检查器只在 stdout 返回输入原始字节的 SHA-256 十六进制摘要。退出 0 表示通过，1 表示未通过。回执不符、其他退出码或执行异常都不能作为有效测量。只有各轮回执有效，才允许此模式的全零通过基线参与采纳。摘要证明收到的字节，检查器的判断逻辑仍需审阅。
+
 A gain means different things by card:
 
 - `score.type: "exit"` — a pass/fail card. The verdict is the pass counts: a
@@ -221,7 +223,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
   body than `patch.after`
 - `replay-task-changed(<task>)`: the card was edited after the run recorded it
 - `replay-not-isolated(executor=…)`: the store requires a sandboxed run
-- `replay-baseline-unmeasured(0/<runs> passes)`: the baseline scored zero on
+- `replay-baseline-unmeasured(0/<runs> passes)`: a legacy baseline scored zero on
   every run, so the comparison had nothing on one side. The usual cause is a
   baseline command pointed at a file that did not exist yet (`cannot read …`
   → exit 1): the delta is then a fact about the file, not about the change

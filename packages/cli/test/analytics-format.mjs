@@ -11,6 +11,7 @@
  *      machines' skill counts; the `x-nebis-aggregate` keyword says what to do,
  *      and a field without one would be a field every collector guesses at.
  */
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -192,7 +193,9 @@ check('the schema is shipped and every node carries a merge rule', () => {
         if (child['x-nebis-aggregate'] === undefined) missing.push(`${at}.${key}`)
         else if (!RULES.has(child['x-nebis-aggregate'])) unknown.push(`${at}.${key}=${child['x-nebis-aggregate']}`)
         walk(child, `${at}.${key}`)
-        if (node.required && !node.required.includes(key)) missing.push(`${at}.${key} is not in required`)
+        // v1 旧报告缺少这两个字段。新版本输出由下方窗口测试单独校验。
+        const optional = ['$.proposals.mergedInWindow', '$.replay.window'].includes(`${at}.${key}`)
+        if (node.required && !node.required.includes(key) && !optional) missing.push(`${at}.${key} is not in required`)
       }
       if (node.additionalProperties !== false) missing.push(`${at} allows undocumented keys`)
     }
@@ -266,6 +269,66 @@ check('a populated report matches the schema, every section non-empty', () => {
   }
 })
 
+function sampleReport(name, { merged = [], rolledBack = [], runs = [], reads = [] }) {
+  const cwd = path.join(sandbox, name)
+  fs.mkdirSync(cwd)
+  run(['init', '--json'], { cwd })
+  const store = path.join(cwd, '.nebis')
+  for (const [folder, rows] of [['proposals/merged', merged], ['proposals/rolled_back', rolledBack], ['replay/runs', runs]]) {
+    fs.mkdirSync(path.join(store, folder), { recursive: true })
+    rows.forEach((row, index) => fs.writeFileSync(path.join(store, folder, `${index}.json`), JSON.stringify(row)))
+  }
+  for (const row of reads) fs.appendFileSync(path.join(store, 'usage.jsonl'), JSON.stringify({ kind: 'skill', ...row }) + '\n')
+  const report = JSON.parse(run(['analytics', '--days', '30', '--json'], { cwd }))
+  assert.deepEqual(validate(report, schema), [])
+  return report
+}
+
+check('窗口按合并事件计数，历史、未来、无时间及演练记录不贡献月度闭环', () => {
+  const report = sampleReport('window', {
+    merged: [31, 40, 50, 60, 70].map((days) => ({ appliedAt: iso(days) })),
+    rolledBack: [{ appliedAt: iso(40), rolledBackAt: iso(1) }, { appliedAt: iso(42) }],
+  })
+  assert.equal(report.proposals.merged, 5)
+  assert.equal(report.proposals.mergedInWindow, 0)
+  assert.equal(report.trend.length, 1)
+  assert.equal(report.trend[0].rollbacks, 1)
+  assert.equal(report.trend[0].merges, 0)
+  const events = sampleReport('events', {
+    merged: [{ appliedAt: iso(-1) }, {}, { appliedAt: iso(2), kind: 'fixture', scope: 'skill', target: 'test' }],
+    rolledBack: [{ appliedAt: iso(14), rolledBackAt: iso(1) }, { appliedAt: iso(2), rolledBackAt: iso(1), kind: 'fixture' }],
+  })
+  assert.equal(events.proposals.mergedInWindow, 1)
+  assert.equal(events.proposals.fixtures, 2)
+  assert.deepEqual(events.cohorts, [])
+  assert.deepEqual(events.trend.map(({ merges, rollbacks }) => [merges, rollbacks]), [[1, 0], [0, 1]])
+})
+
+check('原始 improved 保留，未评分基线、执行失败和过期回放不算窗口内可比较结果', () => {
+  const good = { finished: iso(1), baseline: { mean: 1 }, candidate: { mean: 2 }, verdict: 'improved' }
+  const { replay } = sampleReport('replay', { runs: [
+    good, { ...good, baselineUnscored: true }, { ...good, warnings: ['command-did-not-run(127)'] },
+    { ...good, input: 'artifact-stdin' }, { ...good, parseErrors: 1 },
+    { ...good, verdict: 'tie' }, { ...good, finished: iso(40) }, { ...good, finished: null }, { ...good, finished: iso(-1) },
+  ] })
+  assert.equal(replay.verdicts.improved, 8)
+  assert.equal(replay.runs, 9)
+  assert.deepEqual(replay.window, { improved: 1, tie: 1, regressed: 0, baselineUnscored: 1, excluded: 3 })
+})
+
+check('同名技能的读取只归属当时的版本，回滚归属自身的合并月', () => {
+  const version = (days) => ({ target: 'example', scope: 'skill', appliedAt: iso(days) })
+  const { skills, cohorts } = sampleReport('versions', {
+    merged: [version(3), version(100)],
+    rolledBack: [{ ...version(55), rolledBackAt: iso(50) }],
+    reads: [54, 1].map((days) => ({ name: 'example', ts: iso(days) })),
+  })
+  assert.equal(skills.effectiveness[0].reads, 1)
+  assert.equal(skills.effectiveness[0].status, 'used')
+  assert.deepEqual(cohorts.map(({ readAfter, rolledBack }) => [readAfter, rolledBack]), [[0, 0], [1, 1], [1, 0]])
+  assert.equal(cohorts[1].stillLive, 0)
+})
+
 check('the report says which store, machine and kernel produced it', () => {
   const dir = populatedStore()
   const env = { ...process.env, NEBIS_MACHINE_LABEL: 'build-agent-1' }
@@ -337,6 +400,9 @@ check('the merge rules say what to do with each kind of value', () => {
   const expectations = [
     ['records.total', 'sum'],
     ['proposals.acceptRate', 'ratio'],
+    ['proposals.mergedInWindow', 'sum'],
+    ['replay.window.improved', 'sum'],
+    ['replay.window.excluded', 'sum'],
     ['skills.total', 'not-aggregated'],
     ['skills.names', 'union'],
     ['skills.readNames', 'union'],

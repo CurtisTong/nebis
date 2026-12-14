@@ -2,8 +2,7 @@
 /**
  * nebis adapter for opencode.
  *
- * opencode exposes no end-of-turn hook. The nearest thing is the `session.idle`
- * event, so this adapter listens for it and emits one record per idle session.
+ * 2.x 按执行结束事件记录，空闲事件兜底。1.x 保留空闲事件入口。
  *
  * Drop this file in `.opencode/plugin/nebis.js` (project scope) or
  * `~/.config/opencode/plugin/nebis.js` (user scope).
@@ -31,30 +30,30 @@
  */
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 // Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated
 // rather than imported because this package ships on its own, so a drift here is
 // invisible to the kernel: the same user message would count as S2 evidence on
 // one host and not on another. `plugins.mjs` runs a shared corpus through all
 // three implementations and fails on any disagreement.
+// 识别和分类共用规则，避免命中后被归为普通否定。
+const EXPLICIT_CORRECTION = /不对(?!称)|不是这样|不是这个|(?<!不)错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const CHINESE_PREFERENCE = /^以后(?!\s*再(?:说|讲|看|聊|讨论))|(?:以后|往后)[^。\n]{0,12}都|以后(?:不要|别)|不要再/
+
 const CORRECTION_PATTERNS = [
-  /不对/, /不是这样/, /不是这个/, /重做/, /重新来/, /重新做/, /还是不行/, /又错了?/,
-  /改一下/, /改成/, /以后都/, /不要再/,
-  /^\s*以后(?!\s*(再说|再讲|再看|再聊))/, /以后[^。\n]{0,12}都/,
-  /往后[^。\n]{0,12}都/, /以后不要/, /以后别/,
-  /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
-  /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
+  EXPLICIT_CORRECTION, CHINESE_PREFERENCE, /改一下/, /改成/,
+  /\balways do\b/i, /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
 const NON_CORRECTION_PATTERNS = [
   /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
   /\bdon'?t know\b/i,
 ]
-const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
+const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
 
 // The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
 // than imported because this package ships on its own.
-const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
-const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
 const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
 const BARE_NEGATION = /^(no|nope|nah)\b/i
 
@@ -63,7 +62,7 @@ function correctionCategory(text) {
   const trimmed = text.trim()
   if (trimmed === '') return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
-  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
   if (BARE_NEGATION.test(trimmed)) return 'negation'
   return 'negation'
@@ -181,7 +180,7 @@ function normalizeMessage(message) {
   return { role: message.info?.role ?? message.role, tokens: message.info?.tokens, parts }
 }
 
-function summarize(messages, sessionId) {
+function summarize(messages, sessionId, sawAgentAction = false) {
   let toolErrors = 0
   let corrections = 0
   let tokensIn = 0
@@ -194,13 +193,11 @@ function summarize(messages, sessionId) {
   // What the user objected to, not only that they did.
   const correctionRefs = []
   const correctionCategories = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
-  // Messages arrive in order. A user message before anything the agent did is
-  // the request that starts the session, not a correction of work that has not
-  // happened — the same rule the Claude transcript reader applies.
-  let sawAgentAction = false
+  let hasMessages = false
 
   for (const raw of messages ?? []) {
     const { role, tokens: usage, parts } = normalizeMessage(raw)
+    if (role === 'assistant' || role === 'user') hasMessages = true
     // opencode reports usage per assistant message; summing it is the only way
     // the kernel ever learns what a session cost.
     if (usage) {
@@ -253,7 +250,7 @@ function summarize(messages, sessionId) {
   return {
     tool: 'opencode',
     session: String(sessionId ?? 'unknown'),
-    outcome: toolErrors > 0 ? 'partial' : 'success',
+    outcome: toolErrors > 0 ? 'partial' : hasMessages ? 'success' : 'unknown',
     signals,
     tokens: { in: tokensIn, out: tokensOut },
   }
@@ -341,7 +338,7 @@ async function listContextMessages(ctx, sessionID) {
     if (Array.isArray(result)) return result
     if (Array.isArray(result?.data)) return result.data
   } catch {
-    /* no messages is a no-op, not an error */
+    /* 没有可用上下文，交给汇总器标记为 unknown。 */
   }
   return []
 }
@@ -361,7 +358,7 @@ async function listV1Messages(client, sessionID) {
       if (Array.isArray(result)) return result
       if (Array.isArray(result?.data)) return result.data
     } catch {
-      /* no messages is a no-op, not an error */
+      /* 没有可用上下文，交给汇总器标记为 unknown。 */
     }
     return []
   }
@@ -383,8 +380,48 @@ const TURN_EVENTS = [
 ]
 const EXECUTION_START = 'session.execution.started'
 
-async function recordIdle({ command, commandArgs, sessionID, messages, cwd }) {
-  const record = summarize(messages, sessionID)
+// 仅保留边界消息的标识或摘要，避免缓存整个会话或工具输出。
+function messageKey(message) {
+  const id = message?.id ?? message?.info?.id
+  return id ?? createHash('sha256').update(JSON.stringify(message ?? null)).digest('hex')
+}
+
+function hasAgentAction(message) {
+  const { role, parts } = normalizeMessage(message)
+  return role === 'assistant' || parts.some((part) => part?.type === 'tool')
+}
+
+function currentTurn(messages, state) {
+  if (!messages.length) {
+    state.gap = true
+    return []
+  }
+  // 无消息 ID 时，两个不同请求可能得到相同的回复，因此还要核对请求。
+  const { length, lastKey, requestIndex, requestKey } = state
+  const continues = length && messages.length >= length && messageKey(messages[length - 1]) === lastKey &&
+    (requestIndex < 0 || messageKey(messages[requestIndex]) === requestKey)
+  const latest = messages.findLastIndex((message) => {
+    const { role, parts } = normalizeMessage(message)
+    return role === 'user' && parts.some((part) => part?.type === 'text' && !isInjectedBlock(part.text))
+  })
+  // 首次接入、上下文压缩或上轮读取失败时，跳过最近一次请求之前的历史。
+  let start = continues ? length : 0
+  if (!continues || state.gap) start = Math.max(start, latest)
+  if (start > 0) state.sawAgentAction ||= messages.slice(0, start).some(hasAgentAction)
+  state.gap = false
+  state.length = messages.length
+  state.lastKey = messageKey(messages.at(-1))
+  state.requestIndex = latest
+  state.requestKey = latest < 0 ? null : messageKey(messages[latest])
+  return messages.slice(start)
+}
+
+async function recordTurn({ command, commandArgs, sessionID, messages, cwd, state, eventType }) {
+  const turn = state ? currentTurn(messages, state) : messages
+  const record = summarize(turn, sessionID, state?.sawAgentAction)
+  if (eventType === 'session.execution.failed') record.outcome = 'failed'
+  if (eventType === 'session.execution.interrupted') record.outcome = 'aborted'
+  if (state) state.sawAgentAction ||= turn.some(hasAgentAction)
   await emit(record, command, commandArgs, cwd)
 }
 
@@ -427,14 +464,11 @@ const nebisPlugin = {
   async setup(ctx) {
     const { command, commandArgs } = resolveCommand(ctx?.options)
     const controller = new AbortController()
-    // Sessions whose current turn has already produced a record. `idle` and the
-    // execution end describe the same turn, so whichever arrives second is a
-    // no-op; a new execution start clears the entry. Time-bounded so a
-    // long-running server does not accumulate one entry per session forever.
-    const recordedAt = new Map()
+    // 新一轮只重置结束事件的去重标志，保留上一轮的消息边界。
+    const sessions = new Map()
     const RECORD_WINDOW_MS = 10 * 60_000
     const prune = (now) => {
-      for (const [id, at] of recordedAt) if (now - at > RECORD_WINDOW_MS) recordedAt.delete(id)
+      for (const [id, state] of sessions) if (now - state.at > RECORD_WINDOW_MS) sessions.delete(id)
     }
 
     void (async () => {
@@ -445,23 +479,28 @@ const nebisPlugin = {
           if (!sessionID) continue
           const now = Date.now()
           prune(now)
+          const state = sessions.get(sessionID) ?? {}
           if (event.type === EXECUTION_START) {
-            recordedAt.delete(sessionID)
+            state.recorded = false
+            state.at = now
             continue
           }
-          if (!TURN_EVENTS.includes(event.type)) continue
-          if (recordedAt.has(sessionID)) continue
-          recordedAt.set(sessionID, now)
+          if (!TURN_EVENTS.includes(event.type) || state.recorded) continue
           try {
             const session = await readSession(ctx, sessionID)
             // A subagent session is work inside the parent turn, and a session
             // from another location belongs to that location's plugin instance.
             if (session?.parentID) continue
             if (session && !sameDirectory(session.location?.directory, ctx.location?.directory)) continue
-            await recordIdle({
+            state.recorded = true
+            state.at = now
+            sessions.set(sessionID, state)
+            await recordTurn({
               command,
               commandArgs,
               sessionID,
+              state,
+              eventType: event.type,
               messages: await listContextMessages(ctx, sessionID),
               cwd: session?.location?.directory ?? ctx.location?.directory,
             })
@@ -485,7 +524,8 @@ const nebisPlugin = {
         if (event?.type !== 'session.idle') return
         try {
           const sessionID = event.data?.sessionID ?? event.properties?.sessionID
-          await recordIdle({
+          if (!sessionID) return
+          await recordTurn({
             command,
             commandArgs,
             sessionID,

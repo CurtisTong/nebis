@@ -31,7 +31,7 @@ schema change fails CI: the format cannot drift silently in either direction.
 | `machine` | `{ platform, arch, node, label }` — `label` is `NEBIS_MACHINE_LABEL` if set, never a hostname |
 | `project` | `{ id, label }` — `id` is a hash of the **store root**, `label` is the project directory name (`null` for a user-scope report) |
 | `scope` | `project` or `user` |
-| `days`, `since` | the window every count covers |
+| `days`, `since` | window length and start for records, skill usage, merge events and replay comparisons |
 
 A collector's worked example, because this is the field most likely to be
 misread:
@@ -56,6 +56,35 @@ project.
 readable. It is never a hostname: a hostname is an asset tag, not a measurement,
 and it is the one field in this document that identifies a person.
 
+## Windows, history and attribution
+
+- `proposals.merged`, `rejected`, `rolled_back`, `pending` and `acceptRate` reflect
+  retained state. `proposals.mergedInWindow` counts non-fixture applications by
+  `appliedAt`, including later rollbacks. Monthly volume is this count × 30 / `days`.
+  `trend` shows up to twelve weeks of events. Rollbacks use `rolledBackAt` (legacy
+  `rollbackAt`). A missing decision timestamp contributes no dated event.
+- `replay.runs`, `verdicts` and `executors` cover retained runs. `replay.window`
+  groups runs by `finished`. Compare `improved / (improved + tie + regressed)`
+  within that object only. `baselineUnscored` counts unscored baselines. `excluded`
+  counts other runs with execution or parse errors or unknown verdicts. A replay
+  result alone cannot prove adoption or business impact.
+- Both window fields are optional for historical v1 inputs. If any source lacks a
+  field, omit its aggregate and report `not-carried` for that measure. Zero
+  comparable runs also means `not-carried`.
+- `cohorts` group non-fixture skill applications by UTC month, including changes
+  later rolled back. Each read belongs to at most one version from application
+  until the next application or rollback, exclusive. `skills.effectiveness` shows
+  reads for the newest dated version. Handwritten skills use all retained reads.
+  These time intervals cannot prove which body a reader saw after a manual edit.
+- For recent use, intersect distinct `decay.fresh` names with `skills.names` and
+  divide by the number of current names. A missing denominator means `not-carried`.
+  The collector uses the latest actual `lastRead` across machines.
+- Keep one snapshot per store. The ledger skips identical reports and selects the
+  latest dated snapshot per explicit `machine.label` and original `project.id`
+  within one scope and window length. Use stable, unique labels. With multiple
+  sources and missing labels, machine count is unknown. Different unlabelled
+  snapshots remain separate.
+
 ## Merge rules
 
 Every node in the schema carries `x-nebis-aggregate`. It is not documentation —
@@ -70,7 +99,7 @@ every collector would guess at, which is why CI requires them.
 | `sum-by-key` | group the array's items by the item's key field, then add the numeric fields |
 | `union` | set union: two machines naming one skill is one skill |
 | `max` | take the largest value (used where the value is a property of the kernel, not of the count) |
-| `latest` | take the value from the report with the newest `generatedAt` |
+| `latest` | take the value from the report with the newest `generatedAt`, except `skills.effectiveness[].lastRead` which takes the latest event time |
 | `ratio` | **recompute** from the summed parts. Never average a rate: the mean of two machines' accept rates is not the accept rate. |
 | `derived` | recompute by the rule in the field's description; the per-machine value is a hint, not an input |
 | `not-aggregated` | per-machine, or machine-local paths. Summing it is meaningless; a collector may display it per machine and nothing more |
@@ -84,11 +113,9 @@ every collector would guess at, which is why CI requires them.
 2. **Counts that are not counts of work.** `skills.total` and `skills.read` are
    `not-aggregated`: the same skill on ten machines is one skill, and ten is not
    the answer. The set is `skills.names[]` (rule `union`): union it and take the
-   length. `skills.readNames[]` and `skills.neverRead[]` are the same idea for
-   "used" and "never used", and after a union they are still a partition —
-   `read` is `readNames.length`, and a name in neither list was never read
-   anywhere but also never counted, which cannot happen for a valid report. Never
-   reconstruct the set from the counts: the counts are what breaks.
+   length. `read` is the length of the union of
+   `skills.readNames[]`. Recompute `neverRead` as `names − readNames` to keep
+   the partition when a skill was read on only one machine.
 3. **Clocks.** `decay` buckets (`≤30d`, `31–90d`, `>90d`) are relative to each
    machine's clock and its last run. Recompute them from the merged
    `skills.effectiveness[].lastRead`; merging the lists mixes machines that ran

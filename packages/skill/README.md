@@ -9,10 +9,11 @@ The `nebis` skill, packaged for the Agent Skills ecosystem
 npx skills add CurtisTong/nebis
 ```
 
-The skill is the only part of nebis that thinks. It teaches the agent three
-things:
+The skill guides the agent through these tasks.
 
-- **reflect**: turn a queued failure into at most three proposals, each with
+- **recall** searches active memory and skill descriptions before work. Only open relevant results.
+- **outcomes** compares observed failures and explicit corrections by tool across two windows.
+- **reflect** uses `nebis reflect --compact --json` to turn a queued failure into at most three proposals, each with
   evidence pointing at a real session and step
 - **review**: batch the pending proposals and decide accept / rewrite / reject
 - **audit**: check `doctor` and treat `configured-never-triggered` as a defect

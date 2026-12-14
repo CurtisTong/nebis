@@ -10,11 +10,19 @@ opencode 不提供阻塞式的轮次结束钩子。一轮以 `session.execution.
 无头模式 `opencode run` 只发出执行生命周期事件，不会发出 `session.idle`，所以单靠
 `session.idle` 不够。
 
-助手消息带有 `tokens`，因此对本适配器来说，记录里的 `tokens.in` / `tokens.out`
-是真实的——`nebis status` 会把它们加总起来。
+OpenCode 2.x 返回累计上下文。适配器在内存中为每个会话保留消息边界，每轮只统计新增的工具失败、
+用户纠正和助手消息的 `tokens.in` / `tokens.out`。只要助手此前有过动作，新一轮开头的纠正也能识别。
+首次接入或消息边界失效时，适配器从能识别的最近一条用户请求开始统计。
+
+执行失败记为 `failed`，中断记为 `aborted`，即使读不到上下文也保留这两个状态。其他情况下，
+工具失败记为 `partial`，消息缺失、不可读或为空时记为 `unknown`。1.x 空闲钩子保留原有的
+全会话汇总方式，读取失败同样记为 `unknown`。
+
+CLI 和两个插件都把“错了，应该用 pnpm”归为明确纠正，把“以后提交前都要跑 npm test”归为长期偏好。
+单独出现的“不对称加密”和“以后再讨论这个”不触发信号。
 
 同一个默认导出同时服务两代插件 API。在 opencode 2.x 上是 `{ id: "nebis", setup }`：
-`setup` 用 `event.subscribe({ types: ["session.idle"] })` 订阅（负载在 `data.sessionID`），
+`setup` 用 `event.subscribe({ types: [...] })` 订阅执行开始、结束和空闲事件（负载在 `data.sessionID`），
 并用 `session.context({ sessionID })` 读取消息——2.x 的记录是扁平的：用户消息是
 `{ type: "user", text }`，助手消息是 `{ type: "assistant", content, tokens }`。
 在 opencode 1.x 上它还提供 `server()`，返回旧的 `event` 钩子，并用

@@ -40,12 +40,34 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 - amend/retire memory without a `memoryId` and a matching `baseHash`
 - treat a corrupt counter/batch/proposal as an empty store
 
+## Find guidance before work and compare observed sessions
+
+```bash
+nebis recall --limit 3 --json -- "order export pagination"
+nebis outcomes --days 7 --tool opencode
+```
+
+`recall` matches active memory and skill descriptions using adjacent Chinese character pairs and English terms. Tags and skill names carry more weight. Choose 1–50 hits with `--limit`. Open relevant `file` paths only and check claims against the current code. Treat cases as history. The query stays local and records no usage. Run `nebis usage memory <id> --scope <project|user>` only after using a claim. Restrict lookup with `--scope project` or `--scope user`. Otherwise skill names resolve in project, configured team directory, user, builtin order. Single-project user memories from other repositories are excluded.
+
+`reflect --compact --json` returns the snapshot size in `batch.records` and one copy of the S1/S2 rows in `records`. With no batch, `due` is false and `records` remains a count. Omit `--compact` to reopen the full snapshot. Both forms can open a batch and count an attempt. Use `status` for a read-only check.
+
+`doctor` keeps all records in `queueByTool`. Only `native-hook` and `plugin` sources contribute to adapter `recorded`, `lastSeen` and `live`. Manual and unattributed rows cannot confirm activation. OpenCode 2.x tracks turn deltas in memory. The 1.x adapter retains its original totals.
+
+`outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
+
+`analytics` counts merge events by time in `proposals.mergedInWindow`. `replay.window` excludes unscored baselines, execution errors and parse failures. Cumulative buckets and verdicts remain available. Ledger reports `not-carried` for missing window metrics.
+
+Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time.
+
 ## Commands
 
 ```
 init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
+recall <text…>          search local memory and skill descriptions (default 3 hits)
+outcomes                compare observed sessions in two windows (default 7 days each)
+reflect --compact       show learnable records once and summarize the batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the batch after the proposals are written
 reflect --cancel        discard the open batch

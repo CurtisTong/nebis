@@ -39,6 +39,13 @@ cost: a misconfigured install (`nebis` off PATH, a read-only store, a wrong
 stderr line per failure, carrying the child's exit status and its last stderr
 line.
 
+## Chinese feedback
+
+After an agent action, `错了，应该用 pnpm` and `这次你算错了` count as explicit
+corrections (S2). `以后提交前都要跑 npm test` and `以后别直接改 shared DTO` count
+as standing preferences. `不对称加密` and `以后再讨论这个` alone raise no signal.
+The CLI and OpenCode adapter use the same rules.
+
 ## Which skills a turn read
 
 The plugin also answers the consumption half of the loop. Two event shapes mean

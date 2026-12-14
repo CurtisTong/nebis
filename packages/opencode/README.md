@@ -11,8 +11,20 @@ per turn, and emits one record per turn — including clean ones — so `N_TASKS
 counts tasks. A headless `opencode run` emits only the execution lifecycle, which
 is why `session.idle` alone was not enough.
 
-Assistant messages carry `tokens`, so the record's `tokens.in` / `tokens.out`
-are real for this adapter — `nebis status` adds them up.
+OpenCode 2.x returns cumulative context. The adapter keeps a per-session message
+boundary in memory and counts only new tool failures, user corrections and
+assistant `tokens.in` / `tokens.out`. A correction at the start of a later turn
+still counts if the assistant acted earlier. On first observation or when the
+boundary is lost, the adapter starts at the latest user request it can identify.
+
+An execution failure records `failed` and an interruption records `aborted`,
+even if context is unavailable. Otherwise a tool failure gives `partial` and
+missing, unreadable or empty messages give `unknown`. The 1.x idle hook keeps
+its original full-session summary and also reports unreadable context as `unknown`.
+
+The CLI and both plugins classify `错了，应该用 pnpm` as an explicit correction
+and `以后提交前都要跑 npm test` as a standing preference. `不对称加密` and
+`以后再讨论这个` alone raise no signal.
 
 One default export serves both plugin APIs. On opencode 2.x it is
 `{ id: "nebis", setup }`: `setup` subscribes with

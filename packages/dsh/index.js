@@ -344,24 +344,23 @@ function correctionRef(text) {
 // invisible to the kernel: the same user message would count as S2 evidence on
 // one host and not on another. `plugins.mjs` runs a shared corpus through all
 // three implementations and fails on any disagreement.
+// 识别和分类共用规则，避免命中后被归为普通否定。
+const EXPLICIT_CORRECTION = /不对(?!称)|不是这样|不是这个|(?<!不)错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
+const CHINESE_PREFERENCE = /^以后(?!\s*再(?:说|讲|看|聊|讨论))|(?:以后|往后)[^。\n]{0,12}都|以后(?:不要|别)|不要再/
+
 const CORRECTION_PATTERNS = [
-  /不对/, /不是这样/, /不是这个/, /重做/, /重新来/, /重新做/, /还是不行/, /又错了?/,
-  /改一下/, /改成/, /以后都/, /不要再/,
-  /^\s*以后(?!\s*(再说|再讲|再看|再聊))/, /以后[^。\n]{0,12}都/,
-  /往后[^。\n]{0,12}都/, /以后不要/, /以后别/,
-  /\bwrong\b/i, /\bredo\b/i, /\bthat'?s not\b/i, /\bnot what\b/i, /\balways do\b/i,
-  /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
+  EXPLICIT_CORRECTION, CHINESE_PREFERENCE, /改一下/, /改成/,
+  /\balways do\b/i, /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
 ]
 const NON_CORRECTION_PATTERNS = [
   /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
   /\bdon'?t know\b/i,
 ]
-const STRONG_CORRECTION = /重做|重新|不对|错了|wrong|redo|instead/i
+const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
 
 // The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
 // than imported because this package ships on its own.
-const EXPLICIT_CORRECTION = /不对|不是这样|不是这个|错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
-const STANDING_PREFERENCE = /以后都|以后就|不要再|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
+const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
 const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
 const BARE_NEGATION = /^(no|nope|nah)\b/i
 
@@ -370,7 +369,7 @@ export function correctionCategory(text) {
   const trimmed = text.trim()
   if (trimmed === '') return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
-  if (STANDING_PREFERENCE.test(trimmed)) return 'preference'
+  if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
   if (BARE_NEGATION.test(trimmed)) return 'negation'
   return 'negation'

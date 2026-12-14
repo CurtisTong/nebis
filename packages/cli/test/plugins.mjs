@@ -535,6 +535,31 @@ check('both adapters classify what kind of correction they saw', () => {
   if (ocS2?.categories?.preference !== 1) throw new Error(`opencode categories=${JSON.stringify(ocS2?.categories)}`)
 })
 
+for (const [text, expected] of [
+  ['错了，应该用 pnpm', 'explicit'],
+  ['这次你算错了', 'explicit'],
+  ['不对称加密', null],
+  ['已经很不错了', null],
+  ['以后再讨论这个', null],
+  ['以后提交前都要跑 npm test', 'preference'],
+  ['以后别直接改 shared DTO', 'preference'],
+  ['往后这种构建都用 Maven 3.6.3', 'preference'],
+  ['以后每天 9 点发日报', 'preference'],
+  ['改成不对称加密', 'instruction'],
+  ['不对，以后别这样改', 'explicit'],
+]) {
+  check(`中文纠正「${text}」应为 ${expected ?? '无信号'}`, () => {
+    for (const [name, detect, classify] of [
+      ['kernel', kernelCorrection, kernelCategory],
+      ['dsh', dshCorrection, dshCategory],
+      ['opencode', opencodeCorrection, opencodeCategory],
+    ]) {
+      const actual = detect(text) ? classify(text) : null
+      if (actual !== expected) throw new Error(`${name}: ${actual}`)
+    }
+  })
+}
+
 check('the kernel and both adapters agree on every correction', () => {
   // The three implementations are duplicated rather than shared, because each
   // adapter ships as its own package. That makes drift invisible: a message the
@@ -978,6 +1003,128 @@ await checkAsync('opencode 2.x records one turn once, from whichever end signal 
   }
 })
 
+// 按事件顺序返回累计上下文，等事件流消费完再核对实际发给内核的记录。
+async function captureV2Turns(turns) {
+  const { dir, script, capture } = captureCommand()
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  let cleanup
+  try {
+    fs.writeFileSync(script, `#!/bin/sh\n{ cat; printf '\\n'; } >> ${JSON.stringify(capture)}\n`)
+    let snapshot
+    let finished = false
+    function* events() {
+      for (const [end, messages, sessionID = 'ses-turn'] of turns) {
+        snapshot = messages
+        const data = { sessionID }
+        yield { type: 'session.execution.started', data }
+        yield { type: `session.execution.${end}`, data }
+        yield { type: 'session.idle', data }
+      }
+      finished = true
+    }
+    cleanup = await nebisPlugin.setup(v2Context({
+      events: events(),
+      context: async () => {
+        if (snapshot instanceof Error) throw snapshot
+        return snapshot
+      },
+    }))
+    await waitFor(() => finished)
+    const records = fs.readFileSync(capture, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    if (records.length !== turns.length) throw new Error(`记录数=${records.length}`)
+    return records
+  } finally {
+    cleanup?.()
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+await checkAsync('opencode 2.x 只统计本轮失败、纠正和 token，保留前轮助手动作', async () => {
+  const first = [
+    { type: 'user', text: '改一下测试' },
+    { type: 'assistant', content: [{ type: 'tool', name: 'bash', state: { status: 'error' } }], tokens: { input: 100, output: 20 } },
+  ]
+  const second = [
+    ...first,
+    { type: 'user', text: '不是这样' },
+    { type: 'assistant', tokens: { input: 10, output: 3 } },
+    { type: 'assistant', tokens: { input: 7, output: 2 } },
+  ]
+  const third = [...second, { type: 'user', text: '继续' }, { type: 'assistant', tokens: { input: 9, output: 1 } }]
+  const [a, other, b, c, retry] = await captureV2Turns([
+    ['succeeded', first],
+    ['succeeded', first, 'ses-other'],
+    ['succeeded', { data: second }],
+    ['succeeded', third],
+    ['failed', third],
+  ])
+  for (const record of [a, other]) {
+    if (record.outcome !== 'partial' || record.signals.length !== 1 || record.signals[0].count !== 1 || record.signals[0].type !== 'S1') {
+      throw new Error(JSON.stringify(record))
+    }
+  }
+  if (b.outcome !== 'success' || b.tokens.in !== 17 || b.tokens.out !== 5 || b.signals.length !== 1 || b.signals[0].categories?.explicit !== 1) {
+    throw new Error(`第二轮=${JSON.stringify(b)}`)
+  }
+  if (c.signals.length || c.tokens.in !== 9 || c.tokens.out !== 1) throw new Error(`第三轮=${JSON.stringify(c)}`)
+  if (retry.signals.length || retry.tokens.in || retry.tokens.out || retry.outcome !== 'failed') throw new Error(JSON.stringify(retry))
+})
+
+await checkAsync('opencode 2.x 失败和中断优先于工具状态，读取失败或空上下文时结果未知', async () => {
+  const error = [{ type: 'assistant', content: [{ type: 'tool', name: 'bash', state: { status: 'error' } }] }]
+  const records = await captureV2Turns([
+    ['failed', error],
+    ['interrupted', [{ type: 'assistant', content: [] }]],
+    ['failed', new Error('不可读')],
+    ['interrupted', null],
+    ['succeeded', new Error('不可读')],
+    ['succeeded', { data: {} }],
+    ['succeeded', []],
+  ])
+  const outcomes = records.map((r) => r.outcome).join(',')
+  if (outcomes !== 'failed,aborted,failed,aborted,unknown,unknown,unknown') throw new Error(outcomes)
+  if (records[0].signals[0]?.type !== 'S1' || records.slice(1).some((r) => r.signals.length)) throw new Error('执行状态改变了工具失败证据')
+})
+
+await checkAsync('opencode 2.x 中途接入和读取恢复后不把旧轮失败记在本轮', async () => {
+  const failed = [
+    { type: 'user', text: '运行测试' },
+    { type: 'assistant', content: [{ type: 'tool', name: 'bash', state: { status: 'error' } }], tokens: { input: 50 } },
+  ]
+  const latest = [
+    { type: 'user', text: '这次你算错了' },
+    { type: 'assistant', tokens: { input: 12 } },
+    { type: 'user', text: '<skill_content>wrong</skill_content>' },
+    { type: 'assistant', tokens: { input: 8 } },
+  ]
+  const resumed = [...failed, ...latest]
+  const [a, , b] = await captureV2Turns([
+    ['succeeded', resumed],
+    ['failed', new Error('不可读')],
+    ['succeeded', [...resumed, ...failed, ...latest]],
+  ])
+  for (const record of [a, b]) {
+    if (record.outcome !== 'success' || record.tokens.in !== 20 || record.signals.length !== 1 || record.signals[0].categories?.explicit !== 1) {
+      throw new Error(JSON.stringify(record))
+    }
+  }
+})
+
+await checkAsync('opencode 2.x 上下文缩短或替换后仍能记录新消息', async () => {
+  // 两轮最后一条消息相同，只有用户请求变了。
+  const old = [{ type: 'user', text: '开始' }, { type: 'assistant', tokens: { input: 20 } }]
+  const next = [{ type: 'user', text: '不是这样' }, { type: 'assistant', tokens: { input: 20 } }]
+  const [, b, c] = await captureV2Turns([
+    ['succeeded', old],
+    ['succeeded', next],
+    ['succeeded', [{ type: 'assistant', tokens: { input: 7 } }]],
+  ])
+  if (b.tokens.in !== 20 || b.signals[0]?.categories?.explicit !== 1 || c.tokens.in !== 7) throw new Error(JSON.stringify([b, c]))
+})
+
 await checkAsync('opencode 2.x skips a subagent session', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-plugin-child-'))
   const script = path.join(dir, 'count.sh')
@@ -1125,6 +1272,28 @@ await checkAsync('opencode 1.x server() still records on session.idle', async ()
   } finally {
     if (previous === undefined) delete process.env.NEBIS_CMD
     else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('opencode 1.x 兼容旧版会话参数，两次读取均失败时记录 unknown', async () => {
+  const { dir, script, capture } = captureCommand()
+  try {
+    const hooks = await nebisPlugin.server({
+      client: { session: {
+        messages: async (id) => {
+          if (id !== 'legacy') throw new Error('不可读')
+          return [{ info: { role: 'assistant', tokens: { input: 12 } }, parts: [] }]
+        },
+      } },
+    }, { command: script })
+    for (const sessionID of ['legacy', 'unreadable']) {
+      await hooks.event({ event: { type: 'session.idle', properties: { sessionID } } })
+      const record = JSON.parse(fs.readFileSync(capture, 'utf8'))
+      const expected = sessionID === 'legacy' ? 'success' : 'unknown'
+      if (record.session !== sessionID || record.outcome !== expected) throw new Error(JSON.stringify(record))
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

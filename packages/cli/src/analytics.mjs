@@ -18,6 +18,7 @@ import { exists, nowIso, oneLine, sha256, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { mergedLiveState, summarizeQueue } from './views.mjs'
 import { isLearnable } from './record.mjs'
+import { runBlocker } from './risk.mjs'
 
 // One number, checked against the shipped schema by a test: a report that
 // announces a version the schema does not describe is worse than unversioned.
@@ -44,11 +45,13 @@ export function cmdAnalytics(flags, cwd) {
   const config = loadConfig(cwd)
   const configuredWindow = Number(config.USAGE_RETENTION_DAYS) > 0 ? Number(config.USAGE_RETENTION_DAYS) : 180
   const days = Number(flags.days) > 0 ? Math.min(3650, Math.floor(Number(flags.days))) : configuredWindow
-  const sinceMs = Date.now() - days * 86400000
+  const now = Date.now()
+  const dayMs = 86400000
+  const sinceMs = now - days * dayMs
   const sinceIso = new Date(sinceMs).toISOString()
   const inWindow = (value) => {
     const when = typeof value === 'string' ? Date.parse(value) : NaN
-    return Number.isFinite(when) && when >= sinceMs
+    return Number.isFinite(when) && when >= sinceMs && when <= now
   }
   const warnings = []
 
@@ -101,8 +104,8 @@ export function cmdAnalytics(flags, cwd) {
   const proposalRows = {}
   for (const bucket of buckets) {
     const rows = listProposals(scope, bucket, { cwd, onError: (err) => warnings.push(err) })
-    proposalRows[bucket] = rows
     const real = rows.filter((proposal) => !isFixture(proposal))
+    proposalRows[bucket] = real
     proposals[bucket] = real.length
     proposals.fixtures += rows.length - real.length
     for (const proposal of real) {
@@ -111,6 +114,10 @@ export function cmdAnalytics(flags, cwd) {
       proposals.byRisk[risk] += 1
     }
   }
+  // 回滚不会抹掉曾经的合并事件。保留各状态桶，另按事件时间统计窗口。
+  const applied = [...proposalRows.merged, ...proposalRows.rolled_back]
+  const windowMerges = applied.filter((proposal) => inWindow(proposal.appliedAt))
+  proposals.mergedInWindow = windowMerges.length
   const decided = proposals.merged + proposals.rejected + proposals.rolled_back
   proposals.acceptRate = decided === 0 ? null : Number((proposals.merged / decided).toFixed(3))
 
@@ -156,62 +163,58 @@ export function cmdAnalytics(flags, cwd) {
   // read" and "was it read after its merge" are not — a read from last year is
   // still the last read. `usage` stays windowed for the counts that say so;
   // everything about a skill's life uses every row the log still holds.
-  const usageAll = usageRows.filter((row) => typeof row?.ts === 'string')
   const usageBySkill = new Map()
-  for (const row of usageAll) {
-    if (row?.kind !== 'skill') continue
-    const list = usageBySkill.get(String(row.name ?? '')) ?? []
+  for (const row of usageRows) {
+    if (row?.kind !== 'skill' || typeof row.ts !== 'string') continue
+    const when = Date.parse(row.ts)
+    if (!Number.isFinite(when) || when > now) continue
+    const name = String(row.name ?? '')
+    const list = usageBySkill.get(name) ?? []
     list.push(row)
-    usageBySkill.set(String(row.name ?? ''), list)
+    usageBySkill.set(name, list)
   }
-  const rolledBackTargets = new Set(
-    proposalRows.rolled_back.filter((p) => p?.scope === 'skill' && typeof p.target === 'string').map((p) => p.target),
-  )
-  const mergedSkills = proposalRows.merged.filter((p) => p?.scope === 'skill' && typeof p.target === 'string')
-  const effectiveness = new Map()
-  for (const proposal of mergedSkills) {
-    const target = proposal.target
-    const entry = effectiveness.get(target) ?? {
-      name: target,
-      merged: 0,
-      reads: 0,
-      lastRead: null,
-      stale: 0,
-      rolledBack: rolledBackTargets.has(target),
-    }
-    entry.merged += 1
-    const applied = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
-    const after = (usageBySkill.get(target) ?? []).filter((row) => {
-      const when = Date.parse(row.ts)
-      if (!Number.isFinite(when)) return false
-      // A read before the merge says nothing about the body this merge wrote.
-      return !Number.isFinite(applied) || when >= applied
-    })
-    entry.reads += after.length
-    for (const row of after) {
-      if (!entry.lastRead || String(row.ts) > entry.lastRead) entry.lastRead = row.ts
-    }
-    if (Number.isFinite(applied) && after.length === 0) {
-      const ageDays = (Date.now() - applied) / 86400000
-      if (ageDays >= auditWindowDays) entry.stale += 1
-    }
-    effectiveness.set(target, entry)
+  const rolledBack = new Set(proposalRows.rolled_back)
+  const versions = new Map()
+  for (const proposal of applied) {
+    if (proposal.scope !== 'skill' || typeof proposal.target !== 'string') continue
+    const list = versions.get(proposal.target) ?? []
+    list.push(proposal)
+    versions.set(proposal.target, list)
   }
-  // A skill that exists but was never merged (a hand-written one) still matters:
-  // it is loaded, and nothing says whether it earns its context.
-  for (const name of known) {
-    if (effectiveness.has(name)) continue
-    const after = usageBySkill.get(name) ?? []
-    effectiveness.set(name, {
+  const readsByVersion = new Map()
+  const effectiveness = []
+  for (const name of new Set([...known, ...versions.keys()])) {
+    const history = versions.get(name) ?? []
+    const dated = history
+      .filter((p) => typeof p.appliedAt === 'string' && Date.parse(p.appliedAt) <= now)
+      .sort((a, b) => Date.parse(a.appliedAt) - Date.parse(b.appliedAt))
+    const reads = (usageBySkill.get(name) ?? []).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+    // 一条读取最多归给一个版本。下一次合并或本次回滚即结束归属，时间不明时不猜测。
+    let cursor = 0
+    for (const [index, proposal] of dated.entries()) {
+      const start = Date.parse(proposal.appliedAt)
+      const next = dated[index + 1]
+      let end = next ? Date.parse(next.appliedAt) : Infinity
+      if (rolledBack.has(proposal)) end = Math.min(end, Date.parse(proposal.rolledBackAt ?? proposal.rollbackAt ?? ''))
+      while (cursor < reads.length && Date.parse(reads[cursor].ts) < start) cursor++
+      const first = cursor
+      while (cursor < reads.length && Date.parse(reads[cursor].ts) < end) cursor++
+      readsByVersion.set(proposal, reads.slice(first, cursor))
+    }
+    const latest = dated.at(-1)
+    const after = history.length === 0 ? reads : (readsByVersion.get(latest) ?? [])
+    const reverted = rolledBack.has(latest)
+    const stale = latest && !reverted && !after.length && now - Date.parse(latest.appliedAt) >= auditWindowDays * dayMs
+    effectiveness.push({
       name,
-      merged: 0,
+      merged: history.filter((p) => !rolledBack.has(p)).length,
       reads: after.length,
-      lastRead: after.length > 0 ? after.map((row) => String(row.ts)).sort().slice(-1)[0] : null,
-      stale: 0,
-      rolledBack: false,
+      lastRead: after.at(-1)?.ts ?? null,
+      stale: stale ? 1 : 0,
+      rolledBack: reverted,
     })
   }
-  skills.effectiveness = [...effectiveness.values()]
+  skills.effectiveness = effectiveness
     .map((entry) => ({
       ...entry,
       // One word a reader can act on; the counts stay beside it.
@@ -235,13 +238,10 @@ export function cmdAnalytics(flags, cwd) {
   // when they are settled files, and the queue by `QUEUE_RETENTION_DAYS`. The
   // window is stated so a gap reads as "not retained" rather than "nothing
   // happened".
-  const now = Date.now()
-  const dayMs = 86400000
   const cohorts = (() => {
     const buckets = new Map()
-    for (const proposal of mergedSkills) {
-      const appliedMs = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
-      if (!Number.isFinite(appliedMs)) continue
+    for (const [proposal, after] of readsByVersion) {
+      const appliedMs = Date.parse(proposal.appliedAt)
       // The month of the merge, not of the read: a cohort is a set of changes
       // adopted together, and the question is what became of them.
       const month = new Date(appliedMs).toISOString().slice(0, 7)
@@ -249,20 +249,16 @@ export function cmdAnalytics(flags, cwd) {
         buckets.get(month) ??
         { month, merged: 0, readAfter: 0, rolledBack: 0, stillLive: 0, replaced: 0, missing: 0, daysToFirstRead: [] }
       bucket.merged += 1
-      const liveState = mergedLiveState(scope, proposal, { cwd, memory: new Map() })
-      if (liveState === 'live') bucket.stillLive += 1
-      else if (liveState === 'replaced') bucket.replaced += 1
-      else if (liveState === 'missing') bucket.missing += 1
-      if (rolledBackTargets.has(proposal.target)) bucket.rolledBack += 1
-      const reads = usageBySkill.get(proposal.target) ?? []
-      // A read only counts as a response to *this* merge when it is not older.
-      const after = reads
-        .map((row) => Date.parse(row.ts))
-        .filter((when) => Number.isFinite(when) && when >= appliedMs)
-        .sort((a, b) => a - b)
+      if (rolledBack.has(proposal)) bucket.rolledBack += 1
+      else {
+        const liveState = mergedLiveState(scope, proposal, { cwd, memory: new Map() })
+        if (liveState === 'live') bucket.stillLive += 1
+        else if (liveState === 'replaced') bucket.replaced += 1
+        else if (liveState === 'missing') bucket.missing += 1
+      }
       if (after.length > 0) {
         bucket.readAfter += 1
-        bucket.daysToFirstRead.push(Number(((after[0] - appliedMs) / dayMs).toFixed(2)))
+        bucket.daysToFirstRead.push(Number(((Date.parse(after[0].ts) - appliedMs) / dayMs).toFixed(2)))
       }
       buckets.set(month, bucket)
     }
@@ -387,12 +383,14 @@ export function cmdAnalytics(flags, cwd) {
     }
     if (learnable) bucket.learnable += 1
   }
-  for (const proposal of proposalRows.merged) {
+  for (const proposal of windowMerges) {
     const bucket = bucketFor(weekOf(proposal?.appliedAt))
     if (bucket) bucket.merges += 1
   }
   for (const proposal of proposalRows.rolled_back) {
-    const bucket = bucketFor(weekOf(proposal?.rollbackAt ?? proposal?.appliedAt))
+    const at = proposal.rolledBackAt ?? proposal.rollbackAt
+    if (!inWindow(at)) continue
+    const bucket = bucketFor(weekOf(at))
     if (bucket) bucket.rollbacks += 1
   }
   const trend = [...trendMap.values()].sort((a, b) => a.week.localeCompare(b.week)).slice(-12)
@@ -439,9 +437,16 @@ export function cmdAnalytics(flags, cwd) {
   // Replay: the evidence the gate consumed.
   const runs = listReplayRuns(scope, { cwd, onError: (err) => warnings.push(err) })
   const verdicts = { improved: 0, tie: 0, regressed: 0 }
+  const replayWindow = { ...verdicts, baselineUnscored: 0, excluded: 0 }
   const executors = { local: 0, docker: 0, unrecorded: 0 }
   for (const run of runs) {
-    if (run?.verdict in verdicts) verdicts[run.verdict] += 1
+    const knownVerdict = Object.hasOwn(verdicts, run?.verdict)
+    if (knownVerdict) verdicts[run.verdict] += 1
+    if (inWindow(run?.finished)) {
+      if (run.baselineUnscored === true) replayWindow.baselineUnscored += 1
+      else if (!knownVerdict || runBlocker(run) || run.parseErrors > 0) replayWindow.excluded += 1
+      else replayWindow[run.verdict] += 1
+    }
     const type = run?.executor?.type
     if (type === 'docker') executors.docker += 1
     else if (type === 'local') executors.local += 1
@@ -493,7 +498,7 @@ export function cmdAnalytics(flags, cwd) {
     agents,
     trend,
     promotion,
-    replay: { runs: runs.length, verdicts, executors },
+    replay: { runs: runs.length, verdicts, executors, window: replayWindow },
     memory,
     warnings: warnings.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted`),
   }
@@ -510,12 +515,13 @@ export function cmdAnalytics(flags, cwd) {
     ),
     '',
     `batches: ${batches.closed} closed — ${batches.productive} productive, ${batches.empty} empty${batches.undecided > 0 ? `, ${batches.undecided} without a verdict` : ''}`,
-    `proposals: ${proposals.merged} merged, ${proposals.rejected} rejected, ${proposals.rolled_back} rolled back, ${proposals.pending} pending` +
+    `proposals (retained): ${proposals.merged} merged, ${proposals.rejected} rejected, ${proposals.rolled_back} rolled back, ${proposals.pending} pending` +
       `${proposals.forced > 0 ? ` (${proposals.forced} forced)` : ''}` +
       `${proposals.acceptRate === null ? '' : ` — accepted ${(proposals.acceptRate * 100).toFixed(1)}%`}` +
       // Never silently dropped from the totals: a reader who expects 7 filed
       // proposals to appear as 7 must see where the other 4 went.
       `${proposals.fixtures > 0 ? `  ·  ${proposals.fixtures} fixture(s) not counted (kind: fixture)` : ''}`,
+    `merge events in window: ${proposals.mergedInWindow}`,
     `skills: ${skills.read}/${skills.total} read in the window` +
       (skills.top.length > 0 ? ` — most: ${skills.top.map((entry) => `${entry.name} (${entry.reads})`).join(', ')}` : ''),
     ...(skills.neverRead.length > 0 ? [`  never read: ${skills.neverRead.join(', ')}`] : []),
@@ -538,7 +544,7 @@ export function cmdAnalytics(flags, cwd) {
     ...(cohorts.length > 0
       ? [
           '',
-          `cohorts (by month of merge — did what we adopted keep working? reads are bounded by what the usage log still holds):`,
+          `cohorts (by month of merge, based on retained reads and current skill bodies):`,
           ...cohorts.map(
             (cohort) =>
               `  ${cohort.month}  merged ${String(cohort.merged).padStart(2)}  read ${`${Math.round(cohort.readRate * 100)}%`.padStart(4)}` +
@@ -576,11 +582,13 @@ export function cmdAnalytics(flags, cwd) {
         ]
       : []),
     '',
-    `replay: ${report.replay.runs} run(s) — ${verdicts.improved} improved, ${verdicts.tie} tie, ${verdicts.regressed} regressed` +
+    `replay (retained, raw verdicts): ${report.replay.runs} run(s) — ${verdicts.improved} improved, ${verdicts.tie} tie, ${verdicts.regressed} regressed` +
       ` — ${executors.docker} sandboxed, ${executors.local} host${executors.unrecorded > 0 ? `, ${executors.unrecorded} unrecorded` : ''}`,
+    `replay in window: ${replayWindow.improved} improved, ${replayWindow.tie} tie, ${replayWindow.regressed} regressed` +
+      ` — ${replayWindow.baselineUnscored} unscored baseline, ${replayWindow.excluded} other excluded`,
     `memory: ${memory.active} active, ${memory.scheduled} scheduled, ${memory.expired} expired, ${memory.retired + memory.rolled_back + memory.superseded} history`,
     '',
-    `window: counts cover the last ${days}d of retained files; pruned records are not included`,
+    `window: last ${days}d for records, skill usage, merge events and replay comparisons. Totals reflect retained files.`,
     ...(report.warnings.length > 0 ? ['', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((item) => `  ${item}`)] : []),
   ]
   out(report, flags.json, lines.join('\n'))
