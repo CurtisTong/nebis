@@ -438,7 +438,10 @@
 | 2 | `@nebis/ledger` 自己的 README 仍写"Not in the publish set yet … the root README's package table have not been updated for it"，但根 README 已列出该包并写明七个包一起发布 | `packages/ledger/README.md:183-185` vs `README.md:1486`、`README.md:1493` | 读者会以为 ledger 没进发布流程 |
 | 3 | `assertCoverage()` 在声明 `const problems` **之前**就调用 `problems.push(...)`（TDZ），只在 schema 变更到特定形态时才会触发 | `packages/ledger/src/rules.mjs:184` vs `:190` | 潜在的 `ReferenceError`；今天不触发（该 override 指向的字段是 `union` 不是 computed） |
 
-**处置建议**：第 1、2 条是文档事实错误，应当在下一轮直接改正（改动很小）；第 3 条是代码缺陷，要么把 `const problems` 上移，要么把 push 改成收集到数组后统一判断。
+**处置结果（2026-12-14，全部已修，提交 `9e7bb5e`）**：
+1. opencode 版本 —— 中英 README 三处改为 **2.5.0**（本机 `opencode --version` = 2.5.0，与 `VERIFICATION` 表一致），并注明 1.x 路径保留但不再重测。
+2. ledger 发布集 —— 中英 README 的「未进发布集」改为「与其他包一起发布」，与根 README 的七包齐发一致。
+3. `assertCoverage` TDZ —— `const problems` 上移。用一个会走该分支的 schema 验证：修复前是 `ReferenceError`，修复后是 `Ledger does not cover the analytics format — override for a pointer the schema does not have`。
 
 ---
 
@@ -497,6 +500,27 @@
 - 2026-12-14 决定：**维持推断式** `(via nebis-memory)`。它已经防住了本轮的核心问题（误删被读过的规则）；再往精确走，换来的只是区分度，代价是持续的上下文成本。等主张数上到 20+ 再回头看。
 
 `docs/loop-visibility.zh-CN.md:110` 更早就把这个盲区记成"记忆条目级读取不存在"。本轮让它不再造成**数据损失**，但没有消除这个盲区本身。
+
+### 3.4.6 Q7 结案：注入文本不再被当成用户纠正（已验证，强相关）
+
+`444f08e` 修的是：DSH 把所有上下文块都通过 `user/message` 投给模型，于是 `Round 2/256 continue working`、`<goal_complete>`、已加载技能的正文，全都成了「用户纠正」，而记录的 `source` 是 `plugin`——**闸门会把它当证据**。
+
+修复提交于 12-11 10:55，但 DSH 进程 12-09 08:42 就启动了，插件在启动时加载，所以文件改对了、跑的还是旧代码。一个独立现象确认了这一点：修复当天早上仍有 S2 引用 `<goal_complete>`。
+
+**DSH 在 12-14 09:19:40 重启（晚于修复 3 天）后，数据如下：**
+
+| | 修复前 | 重启后 |
+|---|---|---|
+| DSH 记录数 | 670 | 14 |
+| DSH **S2** | **104** | **0** |
+| S2 的 refs 内容 | `<goal_round>` ×7、`<goal_complete>` ×2、`<skill_content>`、`Background subagent …` | — |
+| S1（机械失败） | 正常 | 正常，且带 refs：`["ToolArgsError(INVALID_ARGS)"]` |
+
+那 14 条横跨 `01:33`–`03:04`，期间本会话一路挂着数十个 `goal_round` 注入块，**没有一条被误判成纠正**；同时 S1 照常记录、带指针。**过滤器是过滤，不是静音。**
+
+**诚实的边界**：S2 = 0 有两种解释——修复生效，或这 14 轮里人真的没纠正过。本会话注入块密集却零触发，且修复前同类场景必然触发，所以我判**修复生效**；但严格说这是**相关性，不是对照实验**。要钉死还缺一次人为的、会被分类成 `explicit` 的真实纠正。
+
+**旧的脏数据怎么办**：不删。队列是审计轨迹，不是工作区。`analytics` 现在把 `refs` 指向宿主标记的 S2 单独计数并写明（`11 host-injected, not counted above`），人写的纠正仍然照常计入。修法见提交 `c5a57ea`。
 
 ---
 
