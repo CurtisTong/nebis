@@ -9,6 +9,12 @@
 通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness
 ——但层级不同：能采集什么、以及哪些在真实宿主上验证过，见[能力层级](#能力层级)。
 
+**适合：** 使用编码智能体、希望把重复失败记录下来并审阅为技能或记忆提案的团队。
+**它不是：** 自主智能体、模型或通用团队知识库。nebis 在本地记录证据，并由操作者明确决定是否采纳。
+
+最短上手路径：初始化项目存储、接入一个受支持的宿主、检查 `doctor`，积累真实会话后运行
+`reflect`，审阅提案再决定是否采纳。设置步骤见[安装](#安装)，如何逐步启用整条流程见[采用路径](#采用路径)。
+
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor
 ```
@@ -65,10 +71,12 @@ session ends ──▶ nebis hook ──▶ queue + counter
 |---|---|---|---|
 | observe | `init` 与接线，让 `nebis hook` 采集；不跑 `nebis reflect` | 只入队记录，不生成提案 | 先看代理会提什么 |
 | suggest | `nebis reflect` 与 `nebis propose`；读 `proposal list`，不跑 `nebis proposal accept` | 生成提案与风险标签，不合并任何东西 | 先审一批再决定是否信任 |
-| enforce（默认） | 加上 `nebis proposal accept` 与 `nebis export --write` | 过闸门、合并、导出 | 正常使用 |
+| enforce（默认） | 运行 `nebis proposal accept --all` 并确认一次 | 逐项过闸门、合并、导出 | 只需最终审阅确认 |
 | strict | 同 enforce，但高风险采纳只在读完正文后 `--force` 手动放行 | 不额外拒绝任何东西；每一次技能变更都有人签字 | 不信任任何自我修改的团队 |
 
-配置里唯一的自动开关是 `AUTO_MERGE_MEMORY_ADD`（默认 `false`），而提案改不动它：`config.json` 受 `rule-tampering` 拒绝保护，代理无法把自己往上一档挪。
+想一次审阅并最终确认，可在交互式终端运行 `nebis proposal accept --all`。命令会展示当前通过闸门的提案，只询问一次；确认后逐项通过原有闸门，再统一导出。未通过闸门的提案会保留待处理。若中途采纳失败，此前成功项会保留审计记录并导出，尚未处理的合格提案可修复问题后重跑命令；若导出失败，则运行 `nebis export --write` 重试。两种失败都会以非零状态退出。
+
+可选配置 `AUTO_MERGE_MEMORY_ADD`（默认 `false`）是另一种无人确认模式，只适用于少数记忆新增。若要求每项变更都等最终确认，请保持 `false`。提案无法修改此配置：`config.json` 受 `rule-tampering` 保护。
 
 ## 安装
 
@@ -341,7 +349,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 技能正文受哈希围栏保护。`propose` 记录当前的 `baseHash`；`accept` 会拒绝针对已有技能的 `add`，以及基准已变动的 `amend`，因此人工编辑不会被悄悄覆盖。`proposal rollback <id>` 恢复先前的正文，`versions <skill> --restore <hash>` 可恢复任一已存储的版本。
 
-记忆的修改与退役属于高风险，必须指明 `memoryId`；内核会记录记忆的 `baseHash`，并拒绝陈旧的哈希。回滚会恢复被取代或已退役的条目，并把替代条目标记为 `rolled_back`；请重新运行 `nebis export --write` 以刷新 `nebis-memory`。
+记忆的修改与退役属于高风险，必须指明 `memoryId`；内核会记录记忆的 `baseHash`，并拒绝陈旧的哈希。回滚会恢复被取代或已退役的条目，并把替代条目标记为 `rolled_back`。`nebis-memory` 是 `memory.jsonl` 的渲染结果，所以一次把主张留在那个文件里的回滚，并没有把它从 agent 的上下文里拿走：只要存储库已经有该文件，**`proposal rollback` 与 `audit --rollback` 会自己重建**生成技能，并说明（`nebis-memory rebuilt`）。从未导出过的存储库不在此列 —— 回滚不负责创建导出。回滚看不到的其他东西（例如工具技能目录里的链接）仍需 `nebis export --write`。
 
 ### 失败时的 `--json`
 
@@ -664,6 +672,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 ### 闸门与什么可以被合并
 
 - **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，每一次采纳都是显式的 `proposal accept`；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high` 且被引用的证据同样撑得起（四个观察且带机械信号，或三个观察加第二个仓库）的记忆 `add`，并且低风险、无升级、每个被引用的会话都被观察到过 —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。证据撑不起的声明会被跳过并记为 `confidence-not-earned(<推导值>)`。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
+- **一次都没得分的基线不是一次对比。** 一张 `exit` 卡片如果基线每一轮都失败（`cannot read <file>`、`command not found`、`exit 127`），那这个对比的另一边就是空的：差值是关于文件的，不是关于改动的。运行会记录 `baselineUnscored`，并照常给出判定（对比确实发生了），而 `proposal accept` 会以 `replay-baseline-unmeasured(0/3 passes)` 拒绝由此得出的技能提案；`--force` 可以让它通过，并把这个覆盖记下来。README 里那条 `false`/`true` 警告说的正是这个形状，而本仓库的第一个技能就是在基线指向一份当时还不存在的正文时被采纳的。若一张卡片的两条命令**是同一条命令**、又声明了 `artifact`，`replay run` 会直接拒绝（`baseline.cmd and candidate.cmd are the same command`）：同一个文件被同一个程序测两遍，不是任何东西的两边；没声明 `artifact` 的卡片（`true`、`exit 0`）并没有声称在测某个正文，留给 `replay-candidate-unbound` 处理。
 - 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
 - 置信度有两半，而且它们不是同一件事。提案里的 `confidence` 词是作者自己贴的标签，`MIN_CONFIDENCE` 阈值读的就是它：写下 `high` 的提案就能越过默认门槛，所以这个阈值只是决定走哪条复核路径，而不是证明什么。`audit` 显示的数字由主张引用的东西推导（观察最多算四条、其中是否有机械信号 `S1` 而非人的纠正、该主张是否在两个及以上仓库里被独立看到过），并且从不读那个词。在没有人看着的地方——`AUTO_MERGE_MEMORY_ADD`——推导出的词也必须是 `high`，声明高于证据所能支撑的会被跳过并记为 `confidence-not-earned(<推导值>)`。有人参与的 `accept` 仍然接受声明的词，因为那正是有人在读。
 - 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
@@ -812,6 +821,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 - `doctor` 以一句结论开头 —— `problems: 5 — unusable skill 2, unparsable config 1, unreadable proposal 1, kernel not on PATH 1`，或 `problems: none`。一个已知适配器如果它的包没装在这台机器上，那是**可用性，不是故障**，所以它单独占一行（`adapters: 4/6 available (deepseek-harness, opencode not installed)`）且不计入总数：把它算进去会让每次全新安装都读出 `problems: 2`，一个恒定的偏移，教读者去忽略那个正是为了被注意而存在的数字。一个组内条目自带 `count` 的按求和而不是按条数计：`pendingInOtherScopes` 每个作用域一条，所以用户存储库里等着三个提案读作 3，而不是读作“1”。这些警告排在两张表和一页适配器注释的下面，所以回答“有没有哪里不对？”需要滚动。同样的计数在 `--json` 里作为 `problems` 存在，且由同一个对象构造，所以两种视图不会漂移。
 - `doctor` 不会依据被清理的证据就说某个适配器“从未触发”。`recorded` 数的是队列记录，而 `gc` 按 `QUEUE_RETENTION_DAYS` 清理队列，所以一个几个月前触发过的适配器看起来与一个从未触发过的完全相同 —— 而 `problems` 总数还把它算进去了。现在该行带一条注释（`no records in the retained queue window (30d); it may have fired before the window`），警告读作“已配置，但队列中没有它触发过的记录”，摘要分组则是 `adapter with no records in the window`。
 - `audit` 不会把被清理的证据误当成没有证据。`gc` 按 `USAGE_RETENTION_DAYS` 丢弃使用记录，而 `appliedAt` 早于该时间范围的行再也无法证明自己被读过 —— 它于是被报成 `used=false` 和 `STALE`，而 `--rollback` 会退役一条确实有人读过的规则。这类行现在标记为 `usageTruncated`，永远不会被判为陈旧，这与不可读的使用日志已经得到的克制相同，只是按行施加。
+- **合并后的记忆主张，在被承载它的技能读取时就算被读过。** 循环里没有任何地方写 `kind:'memory'` 的使用行 —— 生成的技能让 agent 记录 `usage skill nebis-memory`，而两个适配器也只写 `kind:'skill'` —— 于是每一条记忆主张的 `used` 永远是 `false`，T+7 审计会退役那些一直被读的规则。`audit` 现在也把合并之后对 `nebis-memory` 的读取算进来，并**分开报告**（`usedViaMemorySkill`、`used=false (via nebis-memory)`）：读文件是比读主张更弱的证据，两者不该是同一个词。直接的 `usage memory <id>` 或 `usage proposal <id>` 仍然单独把 `used` 置真。
 - `audit` 覆盖没有已合并提案对应的记忆主张 —— 被晋升的主张和直接写进存储库的条目。它们会记录 `usage memory <id>`，却没有任何东西去读，于是一条已经到达机器上每个智能体的规则反而豁免于那个专门清理未读规则的审计。`--rollback` 会退役这样一条主张（`retireMemory`，保留其哈希围栏），而不是去回滚一个并不存在的提案；文本视图会在 id 旁边显示主张本身，因为对复核者来说光有 id 说明不了什么。
 - `doctor` 会把不在 PATH 上的内核（`defects.kernelNotOnPath`）计入它的结论。`nebis` 不在 PATH 上意味着每个接好的钩子都会静默失败 —— 循环什么都记录不下来，永远如此 —— 然而结论过去只统计缺失的插件，于是一个什么都干不成的配置读出来是 `problems: 2`，说的却是些根本没安装的工具。页眉早就说了这一点，而人们真正会读的那行结论却没有。
 - `audit` 对**记忆**合并也施加同样的三种状态。一条被后来的修正取代的主张过去会被报成 `STALE`，而 `--rollback` 会报错 `no merged memory entry carries this proposal id` —— 回滚的恰恰是取代它的那个改动，而那次修正正是 T+7 审计所要求的。对于被取代/已退役的主张，`liveState` 是 `replaced`；行不存在时是 `missing`；两种情况 `used` 都是 `null`、`stale` 都是 false。

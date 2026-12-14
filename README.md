@@ -2,8 +2,6 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**English** | [简体中文](README.zh-CN.md)
-
 Turns repeated agent failures into memory and skill edits, and refuses to adopt a
 change it cannot measure.
 
@@ -11,6 +9,16 @@ Works with Claude Code, Codex CLI, Cursor, ZCode, opencode and DeepSeek Harness
 through a single neutral store — but not at the same level: the six differ in
 what they can capture and in what has actually been verified on a real host. See
 [Capability tiers](#capability-tiers).
+
+**For:** teams using coding agents that want recurring failures captured and
+reviewed as proposed skill or memory changes. **Not:** an autonomous agent,
+model, or general-purpose team wiki. nebis records evidence locally and leaves
+adoption under explicit operator control.
+
+The shortest path is: initialize a project store, wire one supported host,
+inspect `doctor`, collect real sessions, then run `reflect` and review proposals
+before accepting them. See [Install](#install) for setup and
+[Adoption paths](#adoption-paths) for how much of the loop to enable.
 
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor
@@ -94,12 +102,22 @@ is how far down the loop a team runs it. These are habits, not settings:
 |---|---|---|---|
 | observe | `init` and wiring; let `nebis hook` capture, and do not run `nebis reflect` | queues records, files no proposals | seeing what your agents would propose |
 | suggest | `nebis reflect` and `nebis propose`; read `proposal list`, do not run `nebis proposal accept` | generates proposals and risk labels, merges nothing | reviewing a first batch before trusting it |
-| enforce (default) | add `nebis proposal accept` and `nebis export --write` | gates, merges, exports | normal use |
+| enforce (default) | run `nebis proposal accept --all` and confirm once | gates each eligible proposal, merges, exports | normal use with one final review |
 | strict | as enforce, and re-run a high-risk accept with `--force` only after reading the body | refuses nothing extra; a human signs every skill change | teams that trust no self-modification |
 
-The one switch in the config is `AUTO_MERGE_MEMORY_ADD` (default `false`), and a
-proposal cannot change it: `config.json` is protected by the `rule-tampering`
-refusal, so the agent cannot move itself up a level.
+For one final review instead of accepting proposals one by one, run
+`nebis proposal accept --all` in an interactive terminal. It shows the currently
+eligible proposals, asks once, applies each through the normal gate, then exports
+once. Items that fail the gate are withheld. If an apply fails midway, earlier
+successful items remain audited and are exported; unprocessed eligible items
+remain pending. If export itself fails, retry `nebis export --write`. The command
+exits nonzero on either failure so scripts cannot mistake a partial batch for
+success.
+
+The optional `AUTO_MERGE_MEMORY_ADD` setting (default `false`) is a separate,
+unattended mode for a narrow class of memory additions. Leave it `false` when
+every change must wait for the final human confirmation. A proposal cannot change
+this setting: `config.json` is protected by the `rule-tampering` refusal.
 
 ## Install
 
@@ -585,8 +603,13 @@ and `versions <skill> --restore <hash>` restores any stored version.
 
 Memory amend/retire are high risk and must name a `memoryId`; the kernel records a
 memory `baseHash` and rejects a stale one. Rollback restores the superseded/retired
-entry and marks the replacement `rolled_back`; re-run `nebis export --write` to
-refresh `nebis-memory`.
+entry and marks the replacement `rolled_back`. `nebis-memory` is a rendering of
+`memory.jsonl`, so a rollback that leaves the claim in that file has not taken it out
+of the agent's context: **`proposal rollback` and `audit --rollback` rebuild the
+generated skill themselves** whenever the store already has one, and say so
+(`nebis-memory rebuilt`). A store that never exported is left alone — a rollback does
+not create an export. Run `nebis export --write` for anything else the rollback
+cannot see, such as the links in a tool's skill directory.
 
 ### `--json` on failure
 
@@ -1071,6 +1094,7 @@ and what the kernel does instead of crossing it.
 ### The gate and what may merge
 
 - **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high` that the cited evidence also earns (four observations with a mechanical signal, or three plus a second repository), low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. A declaration the evidence does not support is skipped as `confidence-not-earned(<derived>)`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
+- **A baseline that never scored is not a comparison.** An `exit` card whose baseline fails every run (`cannot read <file>`, `command not found`, `exit 127`) has nothing on one side: the delta is a fact about the file, not about the change. The run records `baselineUnscored` and still reports its verdict — the comparison did happen — and `proposal accept` refuses the resulting skill proposal with `replay-baseline-unmeasured(0/3 passes)`; `--force` admits it and records the override. The card that got the README's `false`/`true` warning wrong is the example: this repository's own first skill was adopted on a baseline pointed at a body that did not exist yet. A card whose two commands are the *same command* and that names an `artifact` is refused outright by `replay run` (`baseline.cmd and candidate.cmd are the same command`), because one file measured twice by one program is not two sides of anything; a card with no artifact (`true`, `exit 0`) is not claiming to measure a body and is left to `replay-candidate-unbound`.
 - A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
 - Confidence has two halves, and they are not the same thing. The `confidence` word in a proposal is the author's own label, and the `MIN_CONFIDENCE` threshold reads it: a proposal that writes `high` clears the default bar, so the threshold routes review rather than proving anything. The number `audit` shows is derived from what the claim cites (observations capped at four, whether any was mechanical `S1` rather than a person's correction, and whether the claim was independently seen in two or more repositories) and never reads that word. Where nobody is watching — `AUTO_MERGE_MEMORY_ADD` — the derived word must be `high` as well, and a declaration above what the evidence supports is skipped as `confidence-not-earned(<derived>)`. An attended `accept` still takes the declared word, because a person is reading it.
 - Evidence is checked against what the store actually saw. A proposal citing a session the queue has never observed is escalated (`evidence-not-observed(<session>)`), and one citing a signal that session never produced is escalated too (`evidence-signal-unobserved(s1:S2)`) — the same overclaim one level down — a claim resting on a session that does not exist is invented evidence, not strong evidence. When the queue is empty the kernel cannot vouch either way and stays quiet rather than inventing a verdict; sessions from both scopes count, and rows with an unreadable timestamp still vouch for their session.
@@ -1219,6 +1243,7 @@ and what the kernel does instead of crossing it.
 - `doctor` opens with a verdict — `problems: 5 — unusable skill 2, unparsable config 1, unreadable proposal 1, kernel not on PATH 1`, or `problems: none`. A known adapter whose package is not installed on this machine is **availability, not a fault**, so it gets its own line (`adapters: 4/6 available (deepseek-harness, opencode not installed)`) and stays out of the count: counting it made every fresh install read `problems: 2`, a constant offset that teaches the reader to ignore the number that exists to be noticed. A group whose entries carry their own `count` is summed rather than counted: `pendingInOtherScopes` is one entry per scope, so three proposals waiting in the user store read as 3, not as "1". The warnings sit below two tables and a page of adapter notes, so answering "is anything wrong?" needed a scroll. The same counts are in `--json` as `problems`, built from one object, so the two views cannot drift.
 - `doctor` does not call an adapter "never triggered" on pruned evidence. `recorded` counts queue records, and `gc` prunes the queue by `QUEUE_RETENTION_DAYS`, so an adapter that fired months ago looked identical to one that never fired — and the `problems` total counted it. The row now carries a note (`no records in the retained queue window (30d); it may have fired before the window`), the warning reads "configured, but the queue holds no record of it firing", and the summary group is `adapter with no records in the window`.
 - `audit` does not mistake pruned evidence for no evidence. `gc` drops usage records by `USAGE_RETENTION_DAYS`, and a row whose `appliedAt` is older than that horizon can no longer prove it was read — it was then reported `used=false` and `STALE`, and `--rollback` would retire a rule somebody had actually read. Such rows are marked `usageTruncated` and never called stale, the same restraint an unreadable usage log already got, applied per row.
+- **A merged memory claim is read when the skill carrying it is read.** Nothing in the loop writes a `kind:'memory'` usage row — the generated skill tells the agent to record `usage skill nebis-memory`, and both adapters only ever write `kind:'skill'` — so `used` was `false` for every memory claim for ever, and the T+7 audit retired rules that had been read all along. `audit` now also counts a read of `nebis-memory` after the merge, and reports it apart (`usedViaMemorySkill`, `used=false (via nebis-memory)`): a read of the file is weaker evidence than a read of the claim, and the two must not be the same word. A direct `usage memory <id>` or `usage proposal <id>` still sets `used` on its own.
 - `audit` covers memory claims that no merged proposal accounts for — promoted claims and entries written into the store directly. `usage memory <id>` was recorded for them and nothing read it, so a rule that reached every agent on the machine was exempt from the audit that exists to prune unread rules. `--rollback` retires such a claim (`retireMemory`, keeping its hash fence) instead of rolling back a proposal that does not exist, and the text view shows the claim beside its id because the id alone means nothing to a reviewer.
 - `doctor` counts a kernel that is not on PATH (`defects.kernelNotOnPath`) in its verdict. `nebis` missing from PATH means every wired hook fails silently — the loop records nothing, ever — yet the verdict counted only missing plugins, so a setup where nothing could work read as `problems: 2` about tools that were simply not installed. The header already said it; the verdict line, which is what people read, did not.
 - `audit` applies the same three states to **memory** merges. A claim superseded by a later amend was reported `STALE` and `--rollback` errored with `no merged memory entry carries this proposal id` — a rollback of the very change that replaced it, and the amend was exactly what the T+7 audit asks for. `liveState` is `replaced` for a superseded/retired claim and `missing` when the row is gone; `used` is `null` and `stale` false in both.
