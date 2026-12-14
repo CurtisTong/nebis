@@ -398,9 +398,35 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
     probes: [['window.days', 'number'], ['tools', 'array'], ['excluded', 'number']],
   },
+  improve: {
+    required: ['scope', 'window', 'suggestions', 'warnings', 'note'], allowed: ['scope', 'window', 'suggestions', 'warnings', 'note'],
+    probes: [['suggestions', 'array']],
+  },
+  lessons: {
+    required: ['cases', 'interfaceOnly', 'lessons', 'note'], allowed: ['cases', 'interfaceOnly', 'lessons', 'note'],
+    probes: [['cases', 'number'], ['lessons', 'array']],
+  },
+  setup: {
+    required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
+    allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
+    probes: [['wiring.status', 'string'], ['wiring.verified', 'boolean'], ['suggestions', 'array']],
+  },
+  preflight: {
+    required: ['ok', 'errors', 'dispatch'], allowed: ['ok', 'errors', 'dispatch'],
+    probes: [['ok', 'boolean'], ['errors', 'array'], ['dispatch', 'array']],
+  },
+  'preflight --examples': { required: ['acceptance', 'tasks'], allowed: ['acceptance', 'tasks'] },
+  ranking: {
+    required: ['scope', 'mode', 'items', 'warnings'], allowed: ['scope', 'mode', 'items', 'warnings'],
+    probes: [['items', 'array'], ['mode', 'enum:active|saved|preview']],
+  },
+  conflicts: {
+    required: ['scope', 'total', 'items', 'warnings', 'note'], allowed: ['scope', 'total', 'items', 'warnings', 'note'],
+    probes: [['items', 'array'], ['total', 'number']],
+  },
   insights: {
-    required: ['scope', 'window', 'counts', 'suggestions', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'counts', 'suggestions', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
+    required: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'coverage', 'warnings', 'note'],
     probes: [['counts.suggestions', 'number'], ['suggestions', 'array'], ['impact', 'object|null']],
   },
   effects: {

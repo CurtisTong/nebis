@@ -174,7 +174,7 @@ function summarize({ name, sessions, failed, corrected, flagged, last, since }, 
     priority = 'review'
     reasons.push(`S1 or explicit S2 in ${flagged} distinct sessions. Review the tasks and reproduce recurring issues before editing.`)
   } else reasons.push('Fewer than two sessions with S1 or explicit S2. Collect more observations before editing.')
-  return { name, sessions, failedSessions: failed, failureRate: rate(failed), correctedSessions: corrected,
+  return { name, sessions, flaggedSessions: flagged, failedSessions: failed, failureRate: rate(failed), correctedSessions: corrected,
     correctionRate: rate(corrected), lastReadAt, status, priority, reasons }
 }
 

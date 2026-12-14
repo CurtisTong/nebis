@@ -12,9 +12,13 @@ const directory = (scope, cwd) => path.join(layout(scope, { cwd }).stats, 'recal
 export const versionedId = /^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
 
 // 只保存会话与所在项目的摘要，不保存提示、正文、原始会话 ID 或机器路径。
+export function projectDigest(cwd) {
+  return digest(findProjectRoot(cwd) ?? path.resolve(cwd))
+}
+
 export function exposureKey(tool, session, cwd) {
   if (!tool || typeof session !== 'string' || !session.trim()) return null
-  return { tool, session: digest(shortSessionId(session)), project: digest(findProjectRoot(cwd) ?? path.resolve(cwd)) }
+  return { tool, session: digest(shortSessionId(session)), project: projectDigest(cwd) }
 }
 
 export function appendExposure(scope, cwd, key, selected, now, headerBytes = 0) {
@@ -51,14 +55,30 @@ export function exposureWindow(scope, cwd, start, now, warnings) {
       warnings.add('Skipped an unreadable day of recall history.')
     }
   }
-  return rows
+  return rows.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
 }
 
 export function sessionHistory(scope, cwd, key, now, warnings) {
-  const items = key ? exposureWindow(scope, cwd, now - day, now, warnings)
-    .filter((r) => r.session === key.session && r.project === key.project && r.tool === key.tool)
-    .flatMap((r) => r.items) : []
-  return { seen: new Set(items.map((i) => i.knowledgeId)), bytes: items.reduce((n, i) => n + i.bytes, 0) }
+  const start = now - day
+  const seen = new Set()
+  let bytes = 0
+  for (const event of exposureWindow(scope, cwd, start, now, warnings)) {
+    if (sessionKey(event) !== sessionKey(key)) continue
+    bytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
+    for (const item of event.items) {
+      bytes += item.bytes
+      seen.add(item.knowledgeId)
+    }
+  }
+  for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })) {
+    if (read?.scope !== scope || typeof read.session !== 'string' || digest(read.session) !== key.session ||
+        (read.tool && read.tool !== key.tool) || (read.projectHash && read.projectHash !== key.project) ||
+        (scope === 'user' && !read.projectHash) || isFixture(read)) continue
+    const at = Date.parse(read.ts)
+    const id = `${read.kind}:${read.name}@${read.version}`
+    if (at >= start && at <= now && versionedId.test(id)) seen.add(id)
+  }
+  return { seen, bytes }
 }
 
 const sessionKey = (r) => JSON.stringify([r.tool, r.project, r.session])
@@ -106,20 +126,31 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
     }
     for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })) {
       if (read?.scope !== scope || typeof read.session !== 'string' || !['skill', 'memory'].includes(read.kind) || isFixture(read)) continue
-      const matches = ids.get(digest(read.session))?.filter((s) => !read.tool || s.tool === read.tool)
+      const matches = ids.get(digest(read.session))?.filter((s) => (!read.tool || s.tool === read.tool) &&
+        (!read.projectHash || s.project === read.projectHash) && (scope !== 'user' || read.projectHash))
       if (matches?.length === 1 && Date.parse(read.ts) <= now) matches[0].reads.push(read)
     }
   }
   const items = []
   for (const { first, ...item } of groups.values()) {
     const [name, version] = item.knowledgeId.split('@')
-    const stats = { sessions: first.size, readSessions: 0, observedSessions: 0, failedSessions: 0, correctedSessions: 0, coExposedSessions: 0 }
+    const stats = { sessions: first.size, readSessions: 0, observedSessions: 0, failedSessions: 0, correctedSessions: 0, coExposedSessions: 0,
+      postReadSessions: 0, postReadFlaggedSessions: 0 }
     for (const [key, at] of first) {
       const session = sessions.get(key)
-      const matching = session.reads.filter((r) => `${r.kind}:${r.name}` === name && Date.parse(r.ts) >= at && r.version === version)
-      if (matching.length) stats.readSessions++
       const replaced = [...session.versions].find(([id, ts]) => id.startsWith(name + '@') && ts > at)
-      const later = session.events.filter((e) => Date.parse(e.ts) > at && (!replaced || Date.parse(e.ts) < replaced[1]))
+      const until = replaced?.[1] ?? Infinity
+      let firstRead = Infinity
+      for (const read of session.reads) {
+        if (`${read.kind}:${read.name}` !== name || read.version !== version) continue
+        const ts = Date.parse(read.ts)
+        if (ts >= at && ts < until) firstRead = Math.min(firstRead, ts)
+      }
+      if (Number.isFinite(firstRead)) stats.readSessions++
+      const later = session.events.filter((e) => Date.parse(e.ts) > at && Date.parse(e.ts) < until)
+      const afterRead = later.filter((e) => Date.parse(e.ts) > firstRead)
+      if (afterRead.length) stats.postReadSessions++
+      if (afterRead.some((e) => e.signals.some((s) => s?.type === 'S1' || isExplicitCorrection(s)))) stats.postReadFlaggedSessions++
       if (later.length) stats.observedSessions++
       if (later.some((e) => e.signals.some((s) => s?.type === 'S1'))) stats.failedSessions++
       if (later.some((e) => e.signals.some(isExplicitCorrection))) stats.correctedSessions++
@@ -128,5 +159,5 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
     items.push({ ...item, ...stats })
   }
   items.sort((a, b) => b.bytes - a.bytes || a.knowledgeId.localeCompare(b.knowledgeId))
-  return { scope, window, items, fixedBytes, warnings: [...warnings], note: 'Hook output is exposure. fixedBytes is the per-injection prompt header, not attributable to one entry. Reads require a matching session and version. Later signals are associations only. Estimated tokens are not billed usage.' }
+  return { scope, window, items, fixedBytes, warnings: [...warnings], note: 'Exposure counts hook output. fixedBytes totals all headers. S1 and S2 follow exposure, postRead counts require a matching read first. Associations do not establish causality. Tokens are estimates.' }
 }

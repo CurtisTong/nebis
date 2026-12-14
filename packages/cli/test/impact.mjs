@@ -169,6 +169,19 @@ test('同一任务多轮只占一个样本，先在任务内取中位，费用�
   assert.deepEqual(run(input(...mixed.pairs.reverse())), batch)
 })
 
+test('失败轮的消耗保留在全量统计，不能计入双通过净收益', (t) => {
+  const run = sandbox(t)
+  const failed = { ...pair(1, { passed: false, tokens: 1100 }, { passed: false, tokens: 800 }), difficulty: 'hard' }
+  const report = run(input(failed, pair(2)))
+  const { overall, byDifficulty } = report.breakdown
+  assert.equal(report.tokens.netSaved, -50)
+  assert.deepEqual(overall.allRuns.tokens, { baseline: 1500, candidate: 1150 })
+  assert.deepEqual(byDifficulty.hard.allRuns.tokens, { baseline: 1100, candidate: 800 })
+  assert.equal(byDifficulty.hard.tokens.grossSaved, null)
+  assert.match(run(input(failed, pair(2)), { json: false }), /1500.*1150/)
+  run(input(failed, pair(2, { tokens: Number.MAX_SAFE_INTEGER })), {}, 2)
+})
+
 test('质量退化优先，按实际曝光拆组，共同曝光和缺失标注不归入单条知识', (t) => {
   const run = sandbox(t)
   const fail = { passed: false, tokens: 0 }
@@ -251,6 +264,94 @@ test('分析接口与命令一致，按完整标识区分同条知识的不同�
       return true
     })
   }
+})
+
+test('项目范围独立于曝光，分组保留失败成本，未标注项目时不推断范围', (t) => {
+  const run = sandbox(t)
+  const projects = { sourceProject: 'private-A', targetProject: 'private-B' }
+  const knowledgeIds = ['memory:m@0123456789ab']
+  const legacy = run(input({ ...pair(1), knowledgeIds })).breakdown
+  assert.deepEqual(legacy.transfer.unknown, legacy.overall)
+  assert.equal(legacy.transfer.crossProject.pairs, 0)
+  assert.deepEqual(legacy.transfer.portability, [])
+
+  const data = input(
+    { ...pair(1), ...projects },
+    { ...pair(1, {}, { passed: false, tokens: 30 }), ...projects, round: 2, knowledgeIds: [] },
+    { ...pair(2), ...projects, knowledgeIds: ['memory:m'] },
+    { ...pair(3), ...projects, knowledgeIds: [...knowledgeIds, 'skill:lint'] },
+    { ...pair(4), ...projects, targetProject: projects.sourceProject, knowledgeIds },
+    { ...pair(5), knowledgeIds },
+  )
+  const { crossProject, local, unknown, portability } = run(data).breakdown.transfer
+  assert.equal(crossProject.tasks, 3)
+  assert.equal(crossProject.pairs, 4)
+  assert.equal(crossProject.bothPassedTasks, 3)
+  assert.equal(crossProject.quality.regressed, 1)
+  assert.equal(crossProject.tokens.grossSaved, 150)
+  assert.deepEqual(crossProject.allRuns.tokens, { baseline: 1600, candidate: 1080 })
+  assert.equal(local.tasks, 1)
+  assert.equal(unknown.tasks, 1)
+  assert.deepEqual(portability, [])
+  assert.equal(run(input({ ...pair(1), ...projects })).breakdown.transfer.crossProject.tasks, 1)
+})
+
+test('可移植性按单条版本和目标项目汇总，多来源和重复轮次不增加目标数', (t) => {
+  const run = sandbox(t)
+  const first = 'memory:m@0123456789ab'
+  const second = 'memory:m@abcdef012345'
+  const transfer = (target, id, candidate = {}, baseline = {}) => ({
+    ...pair(`${target}-${id}`, baseline, candidate), knowledgeIds: [first],
+    sourceProject: id === 1 ? 'private-src1' : 'private-src2', targetProject: `private-${target}`,
+  })
+  const data = input(
+    ...[1, 2, 3].flatMap((id) => [
+      transfer('saved', id), transfer('costly', id, { tokens: 500 }),
+      transfer('flat', id, { corrections: 2, tokens: 400, humanMinutes: 10.5 }),
+      transfer('improved', id, {}, { passed: false }),
+      { ...transfer('small', 1), round: id },
+    ]),
+    transfer('regressed', 1, { passed: false }),
+    { ...transfer('saved', 4), knowledgeIds: [second] },
+  )
+  const report = run(data)
+  const [a, b] = report.breakdown.transfer.portability
+  assert.equal(a.knowledgeId, first)
+  assert.equal(a.sourceProjects, 2)
+  assert.equal(a.targetProjects, 6)
+  assert.equal(a.positiveTargets, 2)
+  assert.equal(a.negativeTargets, 2)
+  assert.equal(a.neutralTargets, 1)
+  assert.equal(a.insufficientTargets, 1)
+  const small = a.targets.find((target) => target.outcome === 'insufficient')
+  assert.equal(small.tasks, 1)
+  assert.equal(small.pairs, 3)
+  assert.equal(a.targets.find((target) => target.quality.regressed).outcome, 'negative')
+  assert.equal(a.targets.find((target) => target.tokens.medianSaved === -100).outcome, 'negative')
+  assert.equal(b.knowledgeId, second)
+  assert.equal(b.targetProjects, 1)
+  assert.equal(b.insufficientTargets, 1)
+  assert.deepEqual(run(input(...data.pairs.reverse())), report)
+  const text = run(data, { json: false })
+  assert.match(text, /Cross-project.*tasks/i)
+  assert.match(text, /memory:m@0123456789ab.*6 targets.*2 positive.*2 negative.*1 insufficient/i)
+})
+
+test('项目必须成对提供匿名短代号，同任务跨轮不可增删或变更项目', (t) => {
+  const run = sandbox(t)
+  const projects = { sourceProject: 'private-src', targetProject: 'private-dst' }
+  const first = { ...pair(1), ...projects }
+  for (const value of [undefined, null, 42, '', ' private', 'private/dir', 'private\\dir', 'private.repo',
+    'private\n', 'private@site', 'p'.repeat(33), 'sk-private', 'ghp_private', 'github_pat_private', 'AKIAprivate']) {
+    for (const field of ['sourceProject', 'targetProject']) {
+      assert.match(run(input({ ...first, [field]: value }), {}, 2).error, /project/i)
+    }
+  }
+  const next = { ...pair(1), taskId: ' private-1 ', round: 2 }
+  for (const fields of [{}, { ...projects, sourceProject: 'other' }, { ...projects, targetProject: 'other' }]) {
+    run(input(first, { ...next, ...fields }), {}, 2)
+  }
+  run(input(pair(1), { ...next, ...projects }), {}, 2)
 })
 
 test('拒绝轮次冲突、跨轮条件变化及不安全或重复的曝光标识', (t) => {

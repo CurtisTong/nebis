@@ -8698,6 +8698,18 @@ check('every --json shape matches the documented contract', () => {
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
     effects: () => run(['effects', '--json'], { cwd: dir }),
+    setup: () => run(['setup', '--tool', 'zcode', '--json'], { cwd: dir }),
+    preflight: () => run(['preflight', '--file', 'absent.json', '--json'], { cwd: dir, expectExit: 1 }),
+    'preflight --examples': () => run(['preflight', '--examples', '--json'], { cwd: dir }),
+    improve: () => run(['improve', '--json'], { cwd: dir }),
+    lessons: () => {
+      const file = path.join(dir, 'checks.json')
+      const row = (ok) => ({ checks: { sample: { ok } } })
+      fs.writeFileSync(file, JSON.stringify({ measurements: { Xpre: row(false), Xgold: row(true), Xb1: row(false), Xc1: row(true) } }))
+      return run(['lessons', '--file', file, '--json'], { cwd: dir })
+    },
+    ranking: () => run(['ranking', '--json'], { cwd: dir }),
+    conflicts: () => run(['conflicts', '--json'], { cwd: dir }),
     insights: () => run(['insights', '--json'], { cwd: dir }),
     'recall --preview': () => run(['recall', '--preview', 'contract', '--json'], { cwd: dir }),
     health: () => run(['health', '--json'], { cwd: dir }),

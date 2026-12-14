@@ -40,6 +40,32 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 - amend/retire memory without a `memoryId` and a matching `baseHash`
 - treat a corrupt counter/batch/proposal as an empty store
 
+## Setup, transfer and review
+
+```bash
+nebis setup --tool zcode
+nebis setup --tool zcode --write
+nebis conflicts --json
+nebis improve --days 30 --json
+nebis preflight --examples
+nebis preflight --file manifest.json --json
+nebis lessons --file checks.json --json
+nebis ranking --file pairs.json --json
+nebis insights --impact pairs.json --locale en --html --write
+```
+
+`setup` previews project wiring by default. Choose `zcode` or `claude-code` and optionally `--scope user`. After reviewing what the selected model may receive, use `--write` to initialize the store, wire hooks and verify files. Preview again after moving or upgrading the CLI. The command backs up changed configurations and repairs missing events or outdated paths. Disabled or unsafe configurations exit 3. It never grants trust, downloads upgrades or exports every skill. Check `activity.lastSeenAt` for actual host activity.
+
+`conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
+
+Keep the acceptance file outside the task folders. `preflight` resolves paths relative to the manifest. Each independent arm must contain identical `task.txt`, target source and optional `prior.txt`. A candidate can have a separate `context` file or an exact `append` suffix. Set SHA-256 `hashes` for the source, reference and original prompt to detect identical changes to both arms. Any failure exits 1 and returns empty `dispatch`. Use only the returned absolute paths and recheck after changes. No code runs. File isolation and full acceptance-file matches do not detect semantic leakage.
+
+`lessons` takes a `measurements` object. For topic `X` include a failing `Xpre`, a passing `Xgold`, and paired `Xb1`, `Xc1` rows. Each has the same boolean `checks`, such as `{"cache":{"restored":true}}`. Optional `requirements` keyed by `X.cache` can supply a reviewed business requirement. Drafts are review aids and cannot establish proposal evidence.
+
+Annotate task pairs with both anonymous `sourceProject` and `targetProject` codes to populate `impact` → `breakdown.transfer`. Different codes indicate a cross-project trial. Missing codes stay unknown. Only cross-project rounds declaring exactly one versioned item contribute to per-target portability estimates. One target or one improvement cannot establish general usefulness.
+
+`ranking` shows active weights. Preview measured pairs with `--file`. Only single, versioned items in `source: real` data with at least three independent tasks can be reweighted. Regressions and consistent cost increases receive ×0.75. Quality gains or savings supported by both totals and medians receive ×1.25. This never overrides relevance thresholds or budgets. `ranking --file pairs.json --write` replaces the local weights for that scope. They expire after 30 days and apply only to the measured version. `ranking --uninstall --write` clears them. `insights --html` prints standalone HTML. Add `--write` to save it under `reports/` and `--json` to get its path. Review metrics and identifiers before sharing.
+
 ## Investigate repeated signals and measure costs
 
 ```bash
@@ -53,7 +79,7 @@ nebis impact --file pairs.json --json
 
 `health` associates current skills with retained host sessions and session-linked reads in one store. Two distinct sessions with S1 or explicit S2 prompt review. Same-session signals alone cannot establish causation. A last recorded read outside the window at least 30 days ago can be `stale` if history is available. Check coverage when evidence is missing. Reapply `--auto-recall` after preview to add the `PostToolUse` matcher for `Read`. Only a successful read resolving to a managed `SKILL.md` in the active store counts. Suggestions, ordinary files, failed reads and generated indexes are excluded. No skills are edited or retired.
 
-Save `impact --examples` output to a private file outside version control. Replace all values and use `source` of `real` only for measured tasks. For each unique `taskId`, compare `baseline` and `candidate` under identical starting conditions, `model` and `acceptance`. Record `passed`, `corrections`, `humanMinutes` and `tokens`. Put additional review and maintenance minutes and tokens in `overhead` once per batch. Quality covers every pair. Corrections and cost deltas cover pairs passing both runs. Net savings subtract the entire overhead. Any regression takes priority, fewer than three double passes give insufficient evidence, and no double passes means unknown savings. Results depend on the supplied data and cannot establish causality.
+Save `impact --examples` output to a private file outside version control. Replace all values and use `source` of `real` only for measured tasks. Use a unique combination of `taskId` and `round`. Compare `baseline` and `candidate` under identical starting conditions, `model` and `acceptance`. Record `passed`, `corrections`, `humanMinutes` and `tokens`. Put additional review and maintenance minutes and tokens in `overhead` once per batch. Quality covers every pair. Corrections and cost deltas cover pairs passing both runs. Net savings subtract the entire overhead. Any regression takes priority, fewer than three distinct tasks with a double pass give insufficient evidence, and no double passes means unknown savings. Results depend on the supplied data and cannot establish causality.
 
 ## Automatic recall and recurring errors
 
@@ -66,7 +92,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 Preview first, then write to the user configuration. Check the pinned CLI path and rewire if the installation moves. For a single repository, add `--scope project` to both commands and review the workspace hooks in ZCode. Uninstall with `nebis adapters --uninstall --tool zcode --write` in the same scope. Installation does not grant trust. Avoid wiring both scopes for one repository.
 
-On `UserPromptSubmit`, the hook searches the active store. It returns up to three complete references within 2048 bytes as `additionalContext`, or stays silent on a miss. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
+On `UserPromptSubmit`, the hook searches the active store. The default is up to three complete references in `additionalContext`, limited to 1024 bytes and about 320 estimated tokens per prompt. Each project, tool and session has a rolling 24-hour budget of 2048 bytes by default. Every header counts against both byte limits. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
 
 Replace the example ID with a locally merged or rolled-back proposal. `recurrence` compares seven days on each side of adoption by default, shortening both windows for elapsed time, rollback or replacement. It matches specific S1 or explicit S2 references in the same project, host and source. Each session counts once, and sessions in the earlier window do not count again after adoption. `observed` means a match recurred, `not-observed` means comparable sessions yielded no match, and `insufficient-data` indicates inadequate evidence. Reworded failures may escape exact matching. These counts cannot establish causality.
 
@@ -85,6 +111,10 @@ nebis outcomes --days 7 --tool opencode
 
 `outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
 
+Use `nebis recall --preview --tool zcode --session <id> -- "order export"` to preview a specific session without recording another exposure. Omit the session to preview a fresh one. In `nebis effects --json`, `fixedBytes` sums all headers. `failedSessions` and `correctedSessions` follow exposure. `postReadSessions` counts sessions with observations after a matching version was read. `postReadFlaggedSessions` counts each such session with a failure or explicit correction once.
+
+`nebis insights --impact pairs.json` summarizes quality, coverage and costs. Annotate pairs with `round`, `difficulty` or `knowledgeIds` to see `breakdown.overall.allRuns` in the impact report. It includes failed attempts on both sides. `tokens.netSaved` compares double passes and subtracts maintenance once. The raw difference in consumption cannot establish savings.
+
 `analytics` counts merge events by time in `proposals.mergedInWindow`. `replay.window` excludes unscored baselines, execution errors and parse failures. Cumulative buckets and verdicts remain available. Ledger reports `not-carried` for missing window metrics.
 
 Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time.
@@ -95,6 +125,13 @@ Schedule templates pin the working directory and `--scope`. Audit is read-only u
 init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
+setup --tool <id>        preview installation or upgrade, add --write to initialize and wire
+preflight --file <path>  check dispatch folders and acceptance hashes, --examples shows input
+ranking [--file <path>]  inspect or preview measured weights, add --write to save
+conflicts                find incompatible rules and source locations
+improve [skill]          draft improvements for repeated post-read signals
+lessons --file <path>    extract review drafts from controlled behavior checks
+insights --html          render an offline report, add --write to save it
 recall <text…>          search local memory and skill descriptions (default 3 hits)
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)

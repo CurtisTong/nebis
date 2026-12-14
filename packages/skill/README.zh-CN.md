@@ -11,6 +11,8 @@ npx skills add CurtisTong/nebis
 
 技能引导智能体按任务选择操作。
 
+- **setup** 预览安装和升级，**preflight** 在派发前校验两臂。
+- **conflicts**、**improve** 与 **lessons** 用于人工复核，**ranking** 预览收益权重。
 - **recall** 在任务前查找有效记忆和技能描述，只打开相关正文。
 - **outcomes** 按宿主比较两个窗口中的失败和明确纠正。
 - **gaps** 从不同会话找出重复信号并提示已有提案。

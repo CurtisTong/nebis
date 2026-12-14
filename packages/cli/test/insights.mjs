@@ -51,7 +51,7 @@ test('统一诊断汇总重复问题、技能风险、召回效果和配对成�
   assert.equal(fs.readdirSync(store, { recursive: true }).length, before)
   assert.equal(report.impact.status, 'observed')
   assert(report.suggestions.some((item) => item.kind === 'gap' && item.action === 'investigate'))
-  assert(report.suggestions.some((item) => item.kind === 'skill' && item.action === 'review-skill'))
+  assert.match(report.suggestions.find((item) => item.action === 'review-skill').why, /2 of 2/)
   assert(report.suggestions.some((item) => item.kind === 'impact' && item.action === 'review-cost'))
   assert(report.counts.gaps >= 1 && report.counts.reviewSkills >= 1)
   assert.doesNotMatch(JSON.stringify(report), /insight|nebis-insights-|OrdersError/)
@@ -61,4 +61,46 @@ test('统一诊断汇总重复问题、技能风险、召回效果和配对成�
   assert.deepEqual(emptyReport.suggestions.filter((item) => item.kind !== 'coverage'), [])
   assert.equal(empty.json(['insights', '--impact', path.join(empty.store, 'missing.json')]).impact, null)
   for (const args of [['x'], ['--days', '0'], ['--write'], ['--rollback']]) empty.run(['insights', ...args], { status: 2 })
+})
+
+
+test('困难任务没有双通过不等于两组都失败，空成本不显示零节省，示例不作为收益证据', (t) => {
+  const { store, json } = sandbox(t)
+  const input = json(['impact', '--examples'])
+  const file = path.join(store, 'trial.json')
+  const inspect = () => {
+    fs.writeFileSync(file, JSON.stringify(input))
+    return json(['insights', '--impact', file])
+  }
+  assert(!inspect().suggestions.some((item) => item.kind === 'impact' && item.action !== 'replace-example'))
+  input.source = 'real'
+  Object.assign(input.pairs[0], { difficulty: 'hard', round: 1 })
+  input.pairs[0].baseline.passed = false
+  const report = inspect()
+  assert(!report.suggestions.some((item) => item.action === 'check-acceptance'))
+  assert.doesNotMatch(JSON.stringify(report.suggestions), /0-token saving/)
+  input.pairs[0].candidate.passed = false
+  assert(inspect().suggestions.some((item) => item.action === 'check-acceptance'))
+})
+
+
+test('HTML 可离线查看，转义不可信数据，显式保存不覆盖历史报告', (t) => {
+  const { store, json, run } = sandbox(t)
+  const queue = path.join(store, 'queue', '2026-01-01.jsonl')
+  fs.writeFileSync(queue, JSON.stringify({ ts: new Date().toISOString(), source: 'native-hook', session: 'sample', tool: '<script>bad()</script>', signals: [] }) + '\n')
+  const file = path.join(store, 'impact.json')
+  fs.writeFileSync(file, JSON.stringify(json(['impact', '--examples'])))
+  const args = ['insights', '--html', '--impact', file, '--locale', 'zh']
+  const html = run(args)
+  assert.match(html, /示例数据/)
+  assert.match(html, /Content-Security-Policy/)
+  assert.doesNotMatch(html, /<script|<iframe|https?:\/\//i)
+  assert(!fs.existsSync(path.join(store, 'reports')))
+  const first = json([...args, '--write'])
+  const second = json([...args, '--write'])
+  assert.notEqual(first.written.path, second.written.path)
+  assert.equal(fs.statSync(first.written.path).size, first.written.bytes)
+  assert.match(fs.readFileSync(second.written.path, 'utf8'), /AI 使用效果/)
+  run(['insights', '--html', '--json'], { status: 2 })
+  run(['insights', '--html', '--impact', 'missing.json'], { status: 2 })
 })

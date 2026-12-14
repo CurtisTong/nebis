@@ -99,3 +99,114 @@ test('曝光、真实读取、同会话反馈分开计量，日志不保存正�
   assert(!fs.existsSync(stale))
   assert.equal(query('effects').items.length, 1)
 })
+
+
+test('滚动预算计入每次提示头，预览可指定会话，选择前跳过超长和已读版本', (t) => {
+  const { memory, hook, query, config } = lab(t)
+  memory('订单导出必须分页', '财务结账需要复核')
+  const preview = (text) => query('recall', '--preview', '--session', 'private-session', '--tool', 'zcode', text)
+  const a = preview('订单导出')
+  const b = preview('财务结账')
+  config({ RECALL_SESSION_BYTES: a.bytes + b.bytes - 1 })
+  assert.equal(Buffer.byteLength(hook('订单导出')), a.bytes)
+  assert.equal(preview('财务结账').bytes, 0)
+  assert.equal(hook('财务结账'), '')
+  config({ RECALL_LIMIT: 1 })
+  memory('订单导出分页成功', '订单导出分页文件' + '长'.repeat(450))
+  assert.match(hook('订单导出分页', 'fresh'), /分页成功/)
+  query('usage', 'memory', 'm-0', '--session', 'read-only')
+  assert.equal(hook('订单导出分页', 'read-only'), '')
+  memory('订单导出分页版本二')
+  assert.match(hook('订单导出分页', 'read-only'), /版本二/)
+})
+
+test('语义不同的运算符不应去重，已陈述的短规则不再回灌', (t) => {
+  const { memory, hook, query } = lab(t)
+  memory('订单数量 > 0', '订单数量 < 0')
+  assert.equal(query('recall', '订单数量').hits.length, 2)
+  memory('订单需要分页')
+  assert.equal(hook('请按订单需要分页来做'), '')
+})
+
+test('明确读取前的失败不可当作读取后的反馈，多类信号在同会话只算一次', (t) => {
+  const { hook, memory, query, run } = lab(t)
+  memory('订单导出需要复核')
+  hook('订单导出')
+  const fail = () => run(['hook', '--tool', 'zcode'], { hook_event_name: 'PostToolUseFailure', tool_name: 'Read', error: 'broken', session_id: 'private-session' })
+  fail()
+  query('usage', 'memory', 'm-0', '--session', 'private-session')
+  const row = () => query('effects').items[0]
+  assert.equal(row().readSessions, 1)
+  assert.equal(row().postReadFlaggedSessions, 0)
+  fail()
+  hook('不对，应该按新的要求处理')
+  assert.equal(row().postReadFlaggedSessions, 1)
+  assert.equal(row().postReadSessions, 1)
+})
+
+
+test('任务里写出技能主题仍需给入口，实际打开后按当前正文版本跳过', (t) => {
+  const { file, hook, run, query } = lab(t)
+  const dir = file('skills/orders')
+  fs.mkdirSync(dir, { recursive: true })
+  const body = path.join(dir, 'SKILL.md')
+  const write = (revision) => fs.writeFileSync(body, `---\nname: orders\ndescription: 订单导出\ntier: domain\n---\n${revision}`)
+  write('第一版')
+  assert.match(hook('订单导出'), /orders\/SKILL.md/)
+  run(['hook', '--tool', 'zcode'], { hook_event_name: 'PostToolUse', tool_name: 'Read', session_id: 'private-session', tool_input: { file_path: body } })
+  assert.equal(query('effects').items[0].readSessions, 1)
+  assert.equal(hook('订单导出'), '')
+  write('第二版')
+  assert.match(hook('订单导出'), /orders\/SKILL.md/)
+  assert.equal(query('effects').items.length, 2)
+})
+
+
+test('单条版本实测只影响相近候选，预览、撤销和样本不足均不污染存量', (t) => {
+  const { query, run, file, memory, hook, config } = lab(t)
+  memory('订单导出使用游标', '订单导出使用分页')
+  const text = '订单导出'
+  const preview = () => query('recall', '--preview', text).selected
+  const id = preview()[1].knowledgeId
+  const pair = (taskId) => {
+    const common = { model: 'private', passed: true, acceptance: 'check', humanMinutes: 0, corrections: 0 }
+    return { taskId, knowledgeIds: [id], baseline: { ...common, tokens: 200 }, candidate: { ...common, tokens: 120 } }
+  }
+  const path = file('pairs.json')
+  const data = { source: 'example', overhead: { tokens: 1, humanMinutes: 0 }, pairs: ['a','b','c'].map(pair) }
+  const save = () => fs.writeFileSync(path, JSON.stringify(data))
+  const args = ['ranking', '--file', path]
+  save()
+  run([...args, '--write', '--json'], undefined, 2)
+  data.source = 'real'
+  save()
+  assert.equal(query(...args).items[0].reason, 'lower-cost')
+  assert.equal(query('ranking').items.length, 0)
+  query(...args, '--write')
+  assert.equal(preview()[0].knowledgeId, id)
+  assert.equal(query('recall', text).hits[0].id, 'm-0')
+  config({ RECALL_LIMIT: 1 })
+  assert.match(hook(text), /游标/)
+  assert.doesNotMatch(fs.readFileSync(file('stats/recall-ranking.json'), 'utf8'), /private|订单|check/)
+  data.pairs = data.pairs.map((item, index) => ({ ...item, taskId: 'a', round: index + 1 }))
+  save()
+  run([...args, '--write', '--json'], undefined, 3)
+  assert.equal(preview()[0].knowledgeId, id)
+  memory('订单导出使用分片', '订单导出使用分页')
+  assert.doesNotMatch(hook(text, 'new'), /分片/)
+  assert.equal(query(...args).items[0].reason, 'version-mismatch')
+  query('ranking', '--uninstall', '--write')
+  assert.deepEqual(query('ranking').items, [])
+})
+
+test('冲突的规则不自动注入，不妨碍其他候选和人工核对', (t) => {
+  const { query, memory, hook } = lab(t)
+  memory('本项目使用 JDK 8', '本项目使用 JDK 17', '构建环境需要检查依赖')
+  const text = '本项目使用 JDK 构建环境'
+  const prompt = hook(text)
+  assert.doesNotMatch(prompt, /JDK/)
+  assert.match(prompt, /检查依赖/)
+  assert.equal(query('conflicts').total, 1)
+  assert.equal(query('insights').counts.conflicts, 1)
+  assert.equal(query('recall', text).hits.length, 3)
+})

@@ -73,7 +73,7 @@ test('跨轮关联，宿主和 usage 的重复读取只计一次，优先复查�
   assert.equal(report.scope, 'project')
   assert.deepEqual(report.window, { days: 30, start: at(30), end: at(0) })
   const [demo, other] = report.skills
-  assert.deepEqual(demo, { name: 'demo', sessions: 3, failedSessions: 2, failureRate: 0.6667,
+  assert.deepEqual(demo, { name: 'demo', sessions: 3, flaggedSessions: 2, failedSessions: 2, failureRate: 0.6667,
     correctedSessions: 1, correctionRate: 0.3333, lastReadAt: at(1), status: 'observed', priority: 'review', reasons: demo.reasons })
   assert.ok(demo.reasons.length)
   assert.equal(other.priority, 'monitor')

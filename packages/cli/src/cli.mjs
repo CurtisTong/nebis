@@ -22,18 +22,23 @@ import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
-import { buildEffects, exposureKey } from './exposure.mjs'
+import { buildEffects, exposureKey, projectDigest } from './exposure.mjs'
 import { cmdGaps, repeatedInBatch } from './gaps.mjs'
-import { assertDays } from './report.mjs'
 import { cmdHealth } from './health.mjs'
 import { cmdInsights } from './insights.mjs'
+import { cmdImprove } from './improve.mjs'
+import { cmdLessons } from './lessons.mjs'
 import { cmdImpact } from './impact.mjs'
 import { cmdOutcomes } from './outcomes.mjs'
+import { cmdSetup } from './setup.mjs'
+import { cmdPreflight } from './preflight.mjs'
+import { cmdRanking } from './ranking.mjs'
+import { cmdConflicts } from './conflicts.mjs'
 import { cmdRecall, promptContext } from './recall.mjs'
 import { cmdRecurrence } from './recurrence.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
 import { cmdAnalytics } from './analytics.mjs'
-import { cmdReport } from './report.mjs'
+import { assertDays, cmdReport } from './report.mjs'
 import { cmdExplain } from './explain.mjs'
 import { cmdTrace } from './trace.mjs'
 import { configErrors, observedSessions } from './views.mjs'
@@ -45,6 +50,12 @@ Usage: nebis <command> [options]
   init                    create the store for a scope (default: project)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
+  setup --tool <id>       preview install or upgrade for zcode or claude-code (project by default)
+  setup --tool <id> --write  initialize storage and apply the reviewed hooks
+  preflight --file <path> verify paired directories and acceptance hashes before dispatch
+  preflight --examples    print an editable evaluation manifest
+  ranking [--file <path>] preview evidence weights, --write applies, --uninstall --write clears
+  conflicts               check active rules for incompatible requirements (read-only)
   recall <text…>          find relevant local memory and skill descriptions (read-only)
   reflect --compact       only learnable records, once, with batch counts
   reflect                 show the durable reflection batch (creates one if due)
@@ -73,6 +84,8 @@ Usage: nebis <command> [options]
   audit                   report merged items older than the T+7 window without usage
   gaps                    find repeated failure and correction evidence (default 30 days)
   health                  prioritize skills for review using session evidence (default 30 days)
+  improve [skill]         suggest edits and checks for repeated post-read failures
+  lessons --file <path>   distill review drafts from paired acceptance checks
   impact --file <path>    compare paired task quality, human minutes and tokens offline
   impact --examples       print an editable example for paired tasks
   effects                 observational exposure, reads and later signals per knowledge version
@@ -117,7 +130,7 @@ Options:
   --source <id>           with record: native-hook, plugin or agent (default: agent)
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
-  --examples              with replay or impact: print examples without writing files
+  --examples              with preflight, replay or impact: print examples without writing files
   --restore <hash>        with versions: restore a 12-char version hash
   --no-probe              with provider doctor: read local files, skip the team query
   --verify                with publish status: ask the team brain whether each page is still there
@@ -128,12 +141,13 @@ Options:
   --any-scope             with usage skill: record each read in whichever store holds the skill
   --list                  with pull: the team's most recently updated pages instead of a search
   --preview               with recall: render the automatic context without writing exposure
+  --html                  with insights: render offline HTML (add --write to save a copy)
   --impact <path>         with insights: attach one local paired-task file (read-only)
   --limit <n>             with recall or gaps: top matches (1..50, defaults 3 and 10)
                           with pull: how many hits or pages to ask for (1..50, default 10)
   --days <n>              with analytics, report, outcomes, recurrence, health, gaps or effects: window
   --write                 with report: write a self-contained HTML copy into reports/ and print its path
-  --locale <en|zh>        with report, trace or explain: the language the sentences are
+  --locale <en|zh>        with insights, report, trace or explain: the language the sentences are
                           written in (default: the environment, then English)
   --kind <proposal|skill|session>  with trace: what the ref is, when it is not obvious
   --schema                with analytics: print the report's JSON Schema and exit
@@ -144,7 +158,7 @@ Options:
   --compact               with reflect: return only S1/S2 rows and a batch summary
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
-  --file <path>           with propose or impact: read proposal or task-pair JSON
+  --file <path>           read local input for propose, preflight, ranking, lessons or impact
   --force                 override risk and the replay gate (never a hash fence or rule-tampering)
   --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
   --rollback              with audit: roll back the items it reports stale
@@ -503,7 +517,7 @@ function observedSkillRead(raw, scope, tool, cwd) {
   }
   // 版本绑定到实际打开过的正文，供曝光和读取归因核对。
   const version = sha256(fs.readFileSync(expected, 'utf8')).slice(0, 12)
-  const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId) }
+  const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
   withStoreLock(scope, () => appendUsage(scope, row, { cwd }), { cwd, timeoutMs: 0 })
   return true
 }
@@ -1154,7 +1168,7 @@ function elsewhereFor(kind, name, scope, cwd) {
  */
 function usageSession(flags) {
   if (typeof flags.session !== 'string') return null
-  const value = oneLine(flags.session, 128)
+  const value = shortSessionId(oneLine(flags.session))
   return value === '' ? null : value
 }
 
@@ -1208,7 +1222,10 @@ function usageAnyScope(flags, names, scope, cwd) {
     const release = acquireStoreLock(target, { cwd })
     try {
       for (const name of list) {
-        const record = { ts: nowIso(), scope: target, kind: 'skill', name, session }
+        const skill = readSkill(target, name, { cwd })
+        if (!skill) { unknown.push(name); continue }
+        const record = { ts: nowIso(), scope: target, kind: 'skill', name, session,
+          version: skill.hash.slice(0, 12), projectHash: projectDigest(cwd) }
         appendUsage(target, record, { cwd })
         recorded.push(record)
       }
@@ -1292,6 +1309,7 @@ function cmdUsage(flags, args, cwd) {
       const other = elsewhereFor(kind, name, scope, cwd)
       die(other ? `${message} in ${scope} scope; it is in ${other} — re-run with --scope ${other}` : `${message}`, 2)
     }
+    let version
     if (kind === 'skill') {
       // `readSkill` validates the name and throws; unmapped, that reached the
       // crash path — `usage skill ../../x` exited 1 while `usage memory ../../x`
@@ -1302,7 +1320,9 @@ function cmdUsage(flags, args, cwd) {
         if (err instanceof ValidationError) die(err.message, 2)
         throw err
       }
-      if (!readSkill(scope, name, { cwd })) missing(`no skill ${name}`)
+      const skill = readSkill(scope, name, { cwd })
+      if (!skill) missing(`no skill ${name}`)
+      version = skill.hash.slice(0, 12)
     }
     if (kind === 'memory') {
       const problems = []
@@ -1315,23 +1335,19 @@ function cmdUsage(flags, args, cwd) {
           3,
         )
       }
-      if (!entries.some((entry) => entry.id === name && entry.status === 'merged')) {
-        missing(`no merged memory entry ${name}`)
-      }
+      const memory = entries.find((entry) => entry?.id === name && entry.status === 'merged')
+      if (!memory) missing(`no merged memory entry ${name}`)
+      version = memoryHash(memory)
     }
     if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === name)) {
       missing(`no merged proposal ${name}`)
     }
-    const memory = kind === 'memory' ? readMemory(scope, { cwd }).find((entry) => entry.id === name && entry.status === 'merged') : null
+    const session = usageSession(flags)
     const record = {
-      ts: nowIso(),
-      scope,
-      kind,
-      name,
-      ...(flags.session ? { session: oneLine(flags.session, 128) } : {}),
-      // 只在能确定版本时写入，供曝光与读取归因核对。
-      ...(kind === 'memory' && memory ? { version: memoryHash(memory) } : {}),
-      ...(kind === 'skill' && readSkill(scope, name, { cwd }) ? { version: sha256(readSkill(scope, name, { cwd }).text).slice(0, 12) } : {}),
+      ts: nowIso(), scope, kind, name, session,
+      ...(session ? { projectHash: projectDigest(cwd) } : {}),
+      ...(session && flags.tool ? { tool: oneLine(flags.tool, 64) } : {}),
+      ...(version ? { version } : {}),
     }
     appendUsage(scope, record, { cwd })
     out(record, flags.json, `${kind}:${name} used`)
@@ -1499,14 +1515,14 @@ function cmdSchedule(flags, cwd) {
   )
 }
 
-function cmdEffects(flags, cwd) {
-  if (flags.write) die('effects is read-only; nothing writes to it', 2)
+function cmdEffects(flags, args, cwd) {
+  if (args.length || flags.write || flags.rollback) die('effects is read-only; nothing writes to it', 2)
   const scope = resolvedScope(flags, cwd)
   assertDays(Number(flags.days ?? 30), 'effects')
   const report = buildEffects(scope, cwd, { days: Number(flags.days ?? 30) })
   const lines = [`Knowledge exposure (${scope}, last ${report.window.days}d)`]
   for (const row of report.items) {
-    lines.push(`${row.knowledgeId}  exposed ${row.exposures}  ${row.bytes}B  reads ${row.readSessions}/${row.sessions}  observed ${row.observedSessions}  S1 ${row.failedSessions}  corrected ${row.correctedSessions}`)
+    lines.push(`${row.knowledgeId}  exposed ${row.exposures}  ${row.bytes}B  reads ${row.readSessions}/${row.sessions}  observed ${row.observedSessions}  S1 ${row.failedSessions}  corrected ${row.correctedSessions}  after read ${row.postReadFlaggedSessions}/${row.postReadSessions}`)
   }
   if (!report.items.length) lines.push('No retained exposure.')
   out(report, flags.json, [...lines, ...report.warnings, report.note].join('\n'))
@@ -2331,7 +2347,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--preview', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--preview', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2367,6 +2383,7 @@ export async function main(argv = process.argv.slice(2)) {
         force: { type: 'boolean', default: false },
         'auto-recall': { type: 'boolean', default: false },
         preview: { type: 'boolean', default: false },
+        html: { type: 'boolean', default: false },
         impact: { type: 'string' },
         compact: { type: 'boolean', default: false },
         done: { type: 'boolean', default: false },
@@ -2432,6 +2449,7 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 async function dispatch(command, flags, args, cwd) {
+  if (flags.html && command !== 'insights') die('--html is only for insights', 2)
   if (flags.impact !== undefined && command !== 'insights') die('--impact is only for insights', 2)
   if (flags.preview && command !== 'recall') die('--preview is only for recall', 2)
   if (flags['auto-recall'] && command !== 'adapters') die('--auto-recall is for adapters --apply', 2)
@@ -2439,14 +2457,26 @@ async function dispatch(command, flags, args, cwd) {
     die('--compact is only for opening or reading a reflection batch', 2)
   }
   switch (command) {
+    case 'setup':
+      return cmdSetup(flags, args, cwd)
+    case 'preflight':
+      return cmdPreflight(flags, args, cwd)
+    case 'ranking':
+      return cmdRanking(flags, args, cwd)
+    case 'conflicts':
+      return cmdConflicts(flags, args, cwd)
     case 'insights':
       return cmdInsights(flags, args, cwd)
     case 'effects':
-      return cmdEffects(flags, cwd)
+      return cmdEffects(flags, args, cwd)
     case 'gaps':
       return cmdGaps(flags, args, cwd)
     case 'health':
       return cmdHealth(flags, args, cwd)
+    case 'improve':
+      return cmdImprove(flags, args, cwd)
+    case 'lessons':
+      return cmdLessons(flags, args, cwd)
     case 'impact':
       return cmdImpact(flags, args, cwd)
     case 'recurrence':

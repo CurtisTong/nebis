@@ -69,7 +69,12 @@ function checkRun(run, label) {
   checkCosts(run, label)
 }
 
-const annotations = ['round', 'difficulty', 'knowledgeIds']
+const annotations = ['round', 'difficulty', 'knowledgeIds', 'sourceProject', 'targetProject']
+
+function validProject(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(id) &&
+    !/^(?:sk-|gh[pousr]_|github_pat_|AKIA|ASIA|glpat-|xox[baprs]-)/i.test(id)
+}
 
 function validKnowledgeId(id) {
   // 报告只展示受限的单条标识，禁止路径、正文、控制字符和常见密钥格式。
@@ -105,9 +110,17 @@ function validate(data) {
     if (model !== candidate.model || acceptance !== candidate.acceptance) {
       invalid(`${label} requires identical model and acceptance for both runs`)
     }
+    const { sourceProject, targetProject } = pair
+    if ((sourceProject !== undefined || targetProject !== undefined) &&
+        (!validProject(sourceProject) || !validProject(targetProject))) {
+      invalid(`${label} requires sourceProject and targetProject together as anonymous codes of 1–32 letters, digits, underscores or hyphens starting with a letter or digit`)
+    }
     const id = taskId.trim()
-    const task = tasks.get(id) ?? { model, acceptance, difficulty, rounds: new Set() }
+    const task = tasks.get(id) ?? { model, acceptance, difficulty, sourceProject, targetProject, rounds: new Set() }
     if (task.rounds.has(round)) invalid(`${label} has a duplicate taskId and round`)
+    if (task.sourceProject !== sourceProject || task.targetProject !== targetProject) {
+      invalid(`${label} requires identical sourceProject and targetProject across rounds`)
+    }
     if (task.model !== model || task.acceptance !== acceptance || task.difficulty !== difficulty) {
       invalid(`${label} requires identical model, acceptance and difficulty across rounds`)
     }
@@ -154,6 +167,16 @@ function summarize(pairs) {
   const comparable = tasks.map((rounds) => rounds.filter(bothPass)).filter((rounds) => rounds.length)
   const status = regressed ? 'quality_regression' : comparable.length < 3 ? 'insufficient' : 'observed'
 
+  // 全部尝试的消耗只用于对账。失败轮可能提前终止，不能把差额解释为节省。
+  function spent(key) {
+    const total = (arm) => {
+      const value = pairs.reduce((sum, pair) => sum + pair[arm][key], 0)
+      if (value > Number.MAX_SAFE_INTEGER) invalid(`${key} total exceeds the safe numeric range`)
+      return key === 'humanMinutes' ? minutes(value) : value
+    }
+    return { baseline: total('baseline'), candidate: total('candidate') }
+  }
+
   // 双通过轮次计入实际总额。中位数先在任务内计算，每项独立任务只贡献一个值。
   function metric(key) {
     const round = key === 'humanMinutes' ? minutes : (value) => value
@@ -172,10 +195,52 @@ function summarize(pairs) {
     }
   }
   return {
+    allRuns: { tokens: spent('tokens'), humanMinutes: spent('humanMinutes'), corrections: spent('corrections') },
     tasks: tasks.length, pairs: pairs.length, bothPassedTasks: comparable.length,
     repeatedTasks: repeated.length, alwaysBothPassedRepeatedTasks: alwaysPassed.length,
     regressedTasks: tasks.filter((rounds) => rounds.some(regresses)).length,
     status, quality, corrections: metric('corrections'), humanMinutes: metric('humanMinutes'), tokens: metric('tokens'),
+  }
+}
+
+function targetOutcome({ quality, tasks, bothPassedTasks, tokens, humanMinutes, corrections }) {
+  if (quality.regressed) return 'negative'
+  if (tasks < 3) return 'insufficient'
+  if (quality.improved) return 'positive'
+  if (bothPassedTasks < 3) return 'insufficient'
+  const metrics = [tokens, humanMinutes, corrections]
+  if (metrics.some((m) => m.grossSaved < 0 && m.medianSaved < 0)) return 'negative'
+  if (metrics.every((m) => m.grossSaved >= 0 && m.medianSaved >= 0) &&
+      metrics.some((m) => m.medianSaved > 0)) return 'positive'
+  return 'neutral'
+}
+
+function transferBreakdown(pairs) {
+  const scopes = groupBy(pairs, ({ sourceProject, targetProject }) => {
+    if (sourceProject === undefined) return 'unknown'
+    return sourceProject === targetProject ? 'local' : 'crossProject'
+  })
+  const crossProject = scopes.get('crossProject') ?? []
+  // 范围统计保留全部配对。只有已校验的单条带版本曝光才可归因到具体版本。
+  const single = crossProject.filter(({ knowledgeIds }) => knowledgeIds?.length === 1 && knowledgeIds[0].includes('@'))
+  const versions = groupBy(single, (pair) => pair.knowledgeIds[0])
+  const portability = [...versions.keys()].sort().map((knowledgeId) => {
+    const samples = versions.get(knowledgeId)
+    const byTarget = groupBy(samples, (pair) => pair.targetProject)
+    const targets = [...byTarget.keys()].sort().map((id) => {
+      const group = summarize(byTarget.get(id))
+      return { outcome: targetOutcome(group), ...group }
+    })
+    const count = (outcome) => targets.filter((target) => target.outcome === outcome).length
+    return {
+      knowledgeId, sourceProjects: new Set(samples.map((pair) => pair.sourceProject)).size,
+      targetProjects: targets.length, positiveTargets: count('positive'), negativeTargets: count('negative'),
+      insufficientTargets: count('insufficient'), neutralTargets: count('neutral'), targets,
+    }
+  })
+  return {
+    crossProject: summarize(crossProject), local: summarize(scopes.get('local') ?? []),
+    unknown: summarize(scopes.get('unknown') ?? []), portability,
   }
 }
 
@@ -189,6 +254,7 @@ function breakdown(pairs, overall) {
   const single = [...exposure.keys()].filter((id) => id.includes(':')).sort()
   return {
     overall,
+    transfer: transferBreakdown(pairs),
     byDifficulty: {
       standard: summarize(difficulty.get('standard') ?? []), hard: summarize(difficulty.get('hard') ?? []),
     },
@@ -210,7 +276,7 @@ function compare({ source, pairs, overhead }) {
     const { baseline, candidate, grossSaved } = overall[key]
     const totals = { pairs: quality.bothPassed, baseline, candidate }
     if (key === 'corrections') return { ...totals, reduction: grossSaved }
-    if (candidate + overhead[key] > Number.MAX_SAFE_INTEGER) invalid(`${key} total exceeds the safe numeric range`)
+    if (overall.allRuns[key].candidate + overhead[key] > Number.MAX_SAFE_INTEGER) invalid(`${key} total exceeds the safe numeric range`)
     const net = baseline - candidate - overhead[key]
     const netSaved = key === 'humanMinutes' ? minutes(net) : net
     return { ...totals, overhead: overhead[key], netSaved: quality.bothPassed ? netSaved : null }
@@ -224,6 +290,9 @@ function compare({ source, pairs, overhead }) {
     : 'Insufficient sample for a trend. Fewer than 3 pairs passed both runs.')
   let note = 'Caller declares the same task, starting conditions, model and acceptance checks per pair. Only double passes count toward reductions. Net savings subtract all review and maintenance overhead. These observations do not establish causality.'
   if (annotated) note += ' Group savings exclude overhead. Medians use one median per task. Consistent savings require double passes and positive savings in every repeated round. Joint exposure is indivisible. Missing knowledgeIds mean unknown exposure.'
+  if (pairs.some((pair) => pair.sourceProject !== undefined)) {
+    note += ' Project groups count all pairs by declared scope. Only cross-project pairs with one versioned knowledge ID count toward portability. Each target counts once per version across sources. Regressions take priority. Quality gains require 3 distinct tasks and cost trends require 3 distinct double-pass tasks.'
+  }
   return {
     source, status, pairs: pairs.length, quality, corrections: metric('corrections'),
     humanMinutes: metric('humanMinutes'), tokens: metric('tokens'), warnings, note,
@@ -231,7 +300,7 @@ function compare({ source, pairs, overhead }) {
   }
 }
 
-function formatBreakdown({ overall, byDifficulty, byKnowledge }) {
+function formatBreakdown({ overall, byDifficulty, byKnowledge, transfer }) {
   const saved = (m) => `${m.grossSaved ?? 'n/a'} / ${m.medianSaved ?? 'n/a'} / ${m.consistentSavingsTasks}`
   const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`
   function row(label, group) {
@@ -240,6 +309,7 @@ function formatBreakdown({ overall, byDifficulty, byKnowledge }) {
     return [
       `${label}  ${group.status}  ${count(tasks, 'task')}, ${count(pairs, 'pair')}, ${count(group.bothPassedTasks, 'double-pass task')}`,
       `  Improved ${quality.improved}, regressed ${quality.regressed}, both failed ${quality.bothFailed}`,
+      `  All attempts before maintenance: tokens ${group.allRuns.tokens.baseline} → ${group.allRuns.tokens.candidate}, minutes ${group.allRuns.humanMinutes.baseline} → ${group.allRuns.humanMinutes.candidate}`,
       ...(repeatedTasks ? [`  ${alwaysBothPassedRepeatedTasks}/${repeatedTasks} repeated tasks passed both runs every round`] : []),
       `  Corrections ${saved(group.corrections)}, minutes ${saved(group.humanMinutes)}, tokens ${saved(group.tokens)}`,
     ].join('\n')
@@ -250,6 +320,13 @@ function formatBreakdown({ overall, byDifficulty, byKnowledge }) {
     ...Object.entries(byDifficulty).map(([name, group]) => row(name, group)),
     ...byKnowledge.single.map((group) => row(group.knowledgeId, group)),
     ...['joint', 'unexposed', 'unknown'].map((name) => row(name, byKnowledge[name])),
+    ...(transfer.crossProject.pairs || transfer.local.pairs ? [
+      row('Cross-project', transfer.crossProject), row('Local', transfer.local), row('Unknown scope', transfer.unknown),
+      ...transfer.portability.flatMap((item) => [
+        `${item.knowledgeId}  ${count(item.sourceProjects, 'source')}, ${count(item.targetProjects, 'target')}, ${item.positiveTargets} positive, ${item.negativeTargets} negative, ${item.insufficientTargets} insufficient, ${item.neutralTargets} neutral`,
+        ...item.targets.map((target, i) => row(`Target ${i + 1} ${target.outcome}`, target)),
+      ]),
+    ] : []),
   ]
 }
 

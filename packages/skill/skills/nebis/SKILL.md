@@ -26,7 +26,7 @@ license: MIT
 
 ## 任务前召回与采纳后复查
 
-用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code`。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一会话累计 2048 字节后保持静默；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview -- "任务关键词"` 在启用前查看实际注入内容，它不写曝光。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
+用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code`。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
 
 判断召回是否值得保留时，用 `nebis effects --json` 分开看注入、真实读取和后续 S1/S2。曝光不是读取，后续信号只是关联。读取其余问题、技能风险与配对成本时，用只读的 `nebis insights --json`，不要据此自动删除或退役知识。
 
@@ -36,7 +36,14 @@ license: MIT
 
 - `nebis gaps --days 30 --json` 查找重复信号。`nebis gaps --show <hash> --json` 只在本地核查会话。先看已有提案，不重复提交。精简复盘的 `repeated[].recordIndexes` 指向该快照顶层 `records[]` 的零基下标，不能拿它当会话中的步骤号。不能将历史查询结果直接补入当前批次。
 - `nebis health --json` 先看 `review` 并检查会话证据和当前正文。`check-coverage` 先核对是否采集了读取。相关性不能证明技能出错，无读取记录也不能直接退役。已安装 `PostToolUse` 读取钩子时不要重复上报。
-- `nebis impact --file <path> --json` 比较经过授权的本地配对数据。先报告质量变化与双通过分母，再分别报告扣除维护开销后的分钟和 Token。示例只能验证格式。无真实数据时用 `nebis impact --examples` 展示模板，不填猜测值。
+- `nebis impact --file <path> --json` 比较经过授权的本地配对数据。先报告质量变化与双通过分母，再分别报告扣除维护开销后的分钟和 Token。有 `breakdown` 时同时列出 `overall.allRuns` 的全量开销，单独说明失败轮，不能把提前失败产生的差额算成节省。示例只能验证格式。无真实数据时用 `nebis impact --examples` 展示模板，不填猜测值。
+
+## 评测派发与规则复核
+
+- 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code`。默认项目作用域。只在明确授权后加 `--write`，不要自动授信。
+- 批量评测在派发前运行 `nebis preflight --file manifest.json --json`。用已冻结的哈希锁定任务和源码，要求 `ok` 为真。只用 `dispatch` 中对应轮次和组别的绝对目录，拒绝后不得猜路径或沿用旧目录。跨项目复用时在配对中同时声明 `sourceProject`、`targetProject` 和实际版本化 `knowledgeIds`。
+- `nebis conflicts --json` 查看冲突位置，`nebis improve --json` 定位读取后重复失败的技能步骤，`nebis lessons --file checks.json --json` 从正反对照检查中整理困难场景。核实草稿再按正常提案流程处理。
+- `nebis ranking --file pairs.json --json` 仅预览收益权重。明确确认后才能使用 `--write` 替换，`nebis ranking --uninstall --write` 清空权重。生成本地可视化报告用 `nebis insights --impact pairs.json --html --write --locale zh`，不自动分享。
 
 ## The loop
 

@@ -345,7 +345,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 | `RECALL_LIMIT` | 每次自动注入的条目上限（默认 3，1–50） |
 | `RECALL_MAX_BYTES` | 单次注入的硬字节上限，含提示头（默认 1024） |
 | `RECALL_MAX_TOKENS` | 单次注入的估算 Token 上限，含提示头（默认 320） |
-| `RECALL_SESSION_BYTES` | 同一会话已注入的字节达到该值后不再注入（默认 2048） |
+| `RECALL_SESSION_BYTES` | 同项目、宿主和会话过去 24 小时的累计字节上限，含每次提示头（默认 2048） |
 | `RECALL_MIN_SCORE` | 自动注入的最低匹配分（默认 2；手动 `recall` 不受限） |
 | `USAGE_RETENTION_DAYS` | `nebis usage` 日志窗口（默认 180）；同时限制召回曝光历史 |
 
@@ -389,6 +389,13 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 init                      为某个作用域创建存储库（默认：project）
 hook --tool <id>          从 stdin 读取原生工具的钩子负载，转换后入队
 record                    从 stdin 读取规范化记录，入队，判定是否触发
+setup --tool <id>        预览安装及旧路径迁移，--write 初始化并接线
+preflight --file <path>  校验派发目录与验收哈希，--examples 输出示例
+ranking [--file <path>]  查看或预览配对收益权重，--write 保存
+conflicts                列出当前规则冲突候选及位置
+improve [skill]          针对真实读取后的重复问题生成只读改进建议
+lessons --file <path>    从有正反对照的验收记录提炼经验草稿
+insights --html          输出离线效果报告，加 --write 保存到当前库
 recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
 gaps                    查找至少两个会话中出现的同类错误（默认近 30 天）
 health                  根据技能读取、失败和纠正记录安排复查（默认近 30 天）
@@ -452,6 +459,32 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 
 ## 消费
 
+### 安装、复用与复查
+
+```bash
+nebis setup --tool zcode
+nebis setup --tool zcode --write
+nebis conflicts --json
+nebis improve --days 30 --json
+nebis preflight --examples
+nebis preflight --file manifest.json --json
+nebis lessons --file checks.json --json
+nebis ranking --file pairs.json --json
+nebis insights --impact pairs.json --locale zh --html --write
+```
+
+`setup` 默认预览当前项目，可选 `--scope user`，须明确选择 `zcode` 或 `claude-code`。确认资料可以送给所选模型后，加 `--write` 一次完成初始化、接线与磁盘复检。升级 CLI 或移动安装后重新预览，可修复缺失事件和旧路径。有变更时保留原配置备份。禁用、配置无效或无法安全迁移时退出 3。不会代授信、联网升级包或自动导出全部技能。用 `activity.lastSeenAt` 核对宿主是否曾经触发，配置验证本身不能证明已触发。
+
+`conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
+
+先将原始验收文件放在派发目录外。`preflight` 按清单文件所在目录解析路径。两臂须为独立目录，各含相同的 `task.txt`、目标源码和可选的 `prior.txt`。候选臂可额外指定 `context` 文件或在 `task.txt` 末尾逐字附加 `append`。用 `hashes` 固定源码、资料和任务原文的 SHA-256，防止两边同时被改。任一组不通过退出 1，`dispatch` 为空。只使用通过后返回的绝对路径派发，发生改动后重新检查。不会执行任务或验收脚本，只检查文件结构、完整验收文本泄漏和指定哈希，不能判断语义泄漏。
+
+`lessons` 读取 `measurements` 对象。每个主题如 `X` 需要 `Xpre`、`Xgold`、`Xb1`、`Xc1`，依次为缺陷版、参考修复版和两臂。每行 `checks` 形如 `{"cache":{"restored":true}}`，各行断言必须一致。缺陷版至少一项失败，参考版全过。可用 `requirements` 的 `X.cache` 提供已核对的业务口径。草稿只用于复查，不能直接当成提案证据。
+
+`impact` 配对可同时声明匿名的 `sourceProject`、`targetProject`。不同代号表示跨项目，未声明时不推测。`breakdown.transfer` 对同项目、跨项目和未知分别报告。可移植性只分析实际声明单条版本化知识的跨项目轮次，按目标项目分别核算，不合并不同版本。单一目标或单次改善无法说明普遍收益。
+
+`ranking` 不带文件查看当前权重。仅接受 `source: real`、单条且带版本标识的证据，至少三个独立任务才可能调整。退化和稳定增耗降至 0.75 倍，质量改善或成本总量与中位数共同支持的节省升至 1.25 倍。不会突破匹配阈值或注入预算。`ranking --file pairs.json --write` 替换当前作用域本机的权重快照，30 天后失效，版本变更即不再匹配。`ranking --uninstall --write` 清空权重。`insights --html` 只输出 HTML，加 `--write` 才保存至 `reports/`，可同时加 `--json` 获取保存位置。报告带有业务指标和匿名知识标识，分享前检查。
+
 ### 从重复问题到收益评估
 
 ```bash
@@ -465,7 +498,7 @@ nebis impact --file pairs.json --json
 
 `health` 关联当前库的技能、带会话 ID 的读取和宿主记录。至少两个不同会话出现 S1 或明确 S2 时建议复查。两个事件在同一会话发生只说明有关联。窗口外至少 30 天没有新读取记录且历史可查时标记 `stale`，缺少可用历史时先检查采集。`--auto-recall` 新增匹配 `Read` 的 `PostToolUse` 钩子，核对当前库 `SKILL.md` 的真实路径后才记录读取。旧接线需重新预览和应用。仅召回描述、工具失败、普通文件和自动生成的索引不计入。此分析不会自动修改或退役技能。
 
-`impact --examples` 输出示例。将它保存到仓库外的私有 JSON 文件，替换全部示例值，只对真实记录标记 `source` 为 `real`。每个唯一 `taskId` 需要同一初始条件下的 `baseline` 和 `candidate`，两侧使用相同 `model` 与 `acceptance`。记录实际验收结果 `passed`、人工纠正数 `corrections`、人工分钟 `humanMinutes` 和 `tokens`。`overhead` 填整批额外复盘和维护的分钟与 Token，不要重复计费。质量对比覆盖全部任务。纠正与成本只对两侧均通过的任务求差，再扣除全部额外开销。质量退化优先提示，双通过不足三对标记样本不足，无双通过时差额为空。结果依赖输入真实性，不能证明因果关系。
+`impact --examples` 输出示例。将它保存到仓库外的私有 JSON 文件，替换全部示例值，只对真实记录标记 `source` 为 `real`。每组 `taskId` 和 `round` 须唯一。同一任务需要同一初始条件下的 `baseline` 和 `candidate`，两侧使用相同 `model` 与 `acceptance`。记录实际验收结果 `passed`、人工纠正数 `corrections`、人工分钟 `humanMinutes` 和 `tokens`。`overhead` 填整批额外复盘和维护的分钟与 Token，不要重复计费。质量对比覆盖全部任务。纠正与成本只对两侧均通过的任务求差，再扣除全部额外开销。质量退化优先提示，双通过的独立任务不足三项标记样本不足，无双通过时差额为空。结果依赖输入真实性，不能证明因果关系。
 
 ### 自动召回与同类错误复发
 
@@ -478,7 +511,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 第一条只预览，第二条在用户配置安装任务事件。先核对命令路径，使用稳定安装的 CLI，移动安装后重新接线。若选择 `--scope project`，请在预览和写入时都带上它，并在 ZCode 中审核工作区钩子。卸载用 `nebis adapters --uninstall --tool zcode --write`，作用域须与安装一致。安装不会授予信任。避免在同一项目同时安装两层。
 
-`UserPromptSubmit` 在提交任务时查询当前作用域，命中时以 `additionalContext` 返回最多 3 条、合计不超过 2048 字节的参考资料。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
+`UserPromptSubmit` 在提交任务时查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
 
 将示例 ID 换成已合并或已回滚的本地提案。`recurrence` 默认比较合并前后各 7 天，必要时根据已过时间、回滚或替换时间对称缩短窗口。在相同项目、宿主及来源中精确匹配可核对的 S1 或明确 S2 引用。同一会话只算一次，后窗排除前窗出现的会话。`observed` 表示再次观测到，`not-observed` 表示有对照但未发现相同引用，`insufficient-data` 表示证据不足。措辞变化可能导致漏匹配，结果不能证明修改的因果效果。
 
@@ -497,13 +530,17 @@ nebis outcomes --days 7 --tool opencode
 
 `outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
 
-`nebis recall --preview -- "任务关键词"` 只渲染自动注入的内容，不写曝光记录，便于启用前核对预算。自动注入会跳过低于 `RECALL_MIN_SCORE` 的弱匹配、任务里已经写出的要求、同一虚拟会话中已注入或已读取的版本，以及只差标点的近似主张。提示头、估算 Token 和字节上限都按宿主实际收到的内容计算，这些限制都不作用于手动 `recall`。
+`nebis recall --preview -- "任务关键词"` 只渲染自动注入的内容，不写曝光记录，便于启用前核对预算。自动注入会跳过低于 `RECALL_MIN_SCORE` 的弱匹配、任务里已经写出的要求、同一会话近 24 小时内已注入或已记录读取的版本，以及只差标点的近似主张。提示头、估算 Token 和字节上限都按宿主实际收到的内容计算，这些限制都不作用于手动 `recall`。
 
 `nebis effects` 按版本只读列出注入次数、匹配会话中真正打开技能正文的数量，以及这些会话随后出现 S1 或明确 S2 的数量。曝光写入 `stats/recalls/<日期>.jsonl`，只含摘要后的会话、摘要后的项目、带版本的标识和字节数，不保存提示、主张或原始会话 ID；`gc` 按 `USAGE_RETENTION_DAYS` 清理。曝光不等于读取，后续信号只是关联。
 
 `nebis insights [--days 30] [--impact pairs.json]` 是唯一只读汇总入口，覆盖重复问题、技能健康、知识效果、趋势窗口及最近至多三个提案的复发检查，按优先级给出下一步动作与证据，缺少数据时明确报告而不是当作零，且从不写入存储库。
 
 `impact` 的每个 pair 还可带 `round`、`difficulty`（`standard` 或 `hard`）和 `knowledgeIds`。同一 `taskId` 用不同 `round` 重复才是重复测量：报告把独立任务数与配对轮数分开，先按任务取中位数，并标出各轮结论不一致的任务。`knowledgeIds` 每项可用 `@` 加 12 位小写十六进制固定版本；每轮恰好一个标识才做单条知识归因，多个只报共同曝光，缺字段表示未知而非未曝光。分组节省不扣维护费，整批开销仍只从全局 `netSaved` 扣一次。
+
+`nebis recall --preview --tool zcode --session <id> -- "订单导出"` 只读预览指定会话的剩余额度和筛选结果。省略会话 ID 时按新会话预览。`nebis effects --json` 中的 `fixedBytes` 是所有提示头的总字节数。`failedSessions` 和 `correctedSessions` 按曝光后统计，`postReadSessions` 只统计同版本实际读取后还有观测的会话，`postReadFlaggedSessions` 对其中发生失败或明确纠正的会话去重。
+
+`nebis insights --impact pairs.json` 汇总质量、样本覆盖和成本。带 `round`、`difficulty` 或 `knowledgeIds` 的配对报告还会通过 `breakdown.overall.allRuns` 列出两组所有尝试的开销，包括失败轮。`tokens.netSaved` 只比较双通过轮并扣一次维护成本。全量消耗差不能直接解释为节省。
 
 `analytics` 的 `proposals.mergedInWindow` 按合并时间计数，`replay.window` 排除未评分基线、执行或解析失败。原有累计状态桶和回放判定仍保留。Ledger 缺少窗口字段时标记 `not-carried`。
 

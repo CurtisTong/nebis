@@ -11,6 +11,8 @@ npx skills add CurtisTong/nebis
 
 The skill guides the agent through these tasks.
 
+- **setup** previews wiring and upgrades. **preflight** checks both arms before dispatch.
+- **conflicts**, **improve** and **lessons** guide review. **ranking** previews measured weights.
 - **recall** searches active memory and skill descriptions before work. Only open relevant results.
 - **outcomes** compares observed failures and explicit corrections by tool across two windows.
 - **gaps** finds recurring signals and related proposals across sessions.
