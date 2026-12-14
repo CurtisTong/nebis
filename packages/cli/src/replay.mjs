@@ -79,6 +79,21 @@ export function validateReplayTask(task, id) {
       throw new ReplayError(`${label} must be a non-empty string`)
     }
   }
+  // Two identical commands are only a problem when they are what the *card* is
+  // about. A card that names an `artifact` is measuring that body, and running
+  // one program on one input twice calls the difference between the sides a
+  // measurement: the same file is hashed for the candidate and never varied for
+  // the baseline. A card with no artifact (`true`, `exit 0`) is not claiming to
+  // measure a body at all, so it is left to the gate, which refuses a *skill*
+  // proposal whose run names no artifact (`replay-candidate-unbound`).
+  const baselineCmdText = String(task.baseline.cmd ?? '')
+  const candidateCmdText = String(task.candidate?.cmd ?? '')
+  if (task.candidate?.artifact && candidateCmdText !== '' && baselineCmdText === candidateCmdText) {
+    throw new ReplayError(
+      'baseline.cmd and candidate.cmd are the same command — a card like that measures nothing about the change',
+    )
+  }
+
   const type = task.score?.type ?? 'exit'
   if (!['exit', 'number'].includes(type)) {
     throw new ReplayError(`unknown score type: ${type}`)
@@ -668,6 +683,18 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
       : verdictOf(delta, se)
 
+  // A baseline that scored zero on *every* run scored zero in one particular
+  // way: `cannot read <file>`, `command not found`, `exit 127`. The delta then
+  // measures "a file exists", not "the change helps" — the run is a real
+  // execution and the comparison is vacuous, which is the distinction the
+  // `false`/`true` warning in the README cannot make and the kernel must.
+  // Recorded, not refused: a store may legitimately author a body *before* the
+  // card that measures it, and `runError` already says whether the command
+  // failed. The gate reads this and refuses the resulting skill proposal.
+  const baselineUnscored =
+    baselineResults.every((entry) => entry.score === 0) &&
+    baselineResults.some((entry) => !entry.runError)
+
   return {
     runs: totalRuns,
     score: task.score.type,
@@ -696,6 +723,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
+    // The baseline never scored. For an `exit` card that means the comparison
+    // had nothing on one side; the gate refuses a skill proposal resting on it.
+    ...(baselineUnscored ? { baselineUnscored: true } : {}),
     baseline: {
       cmd: baselineCmd,
       cwd: baselineCwd,

@@ -17,6 +17,37 @@ import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
+import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
+
+/**
+ * Rebuild the generated `nebis-memory` after a change that the file renders.
+ *
+ * `nebis-memory` is a rendering of `memory.jsonl`, and only `export --write`
+ * rebuilds it, so every command that changes which claims are live leaves a file
+ * that says something the store no longer does. For a rollback that is the wrong
+ * direction: the point is to take the claim out of the agent's context, and the
+ * agent reads the file.
+ *
+ * Returns `null` when the export cannot be refreshed (an unreadable
+ * `memory.jsonl`, or a `nebis-memory` that nebis did not write), so the caller
+ * reports the rollback as done and the refresh as outstanding rather than
+ * failing a rollback that already happened. Never throws: the store change is
+ * committed by the time this runs.
+ */
+function refreshMemorySkill(scope, cwd) {
+  try {
+    // Only keep an *existing* rendering honest. A store that never exported has
+    // no `nebis-memory` for a rollback to invalidate, and creating one here would
+    // be a rollback doing an export's job — it also made `export` report
+    // `unchanged` afterwards, because the file was already current.
+    if (readSkill(scope, MEMORY_SKILL, { cwd, home: os.homedir() }) === null) return null
+    const result = generateMemorySkill(scope, { cwd, home: os.homedir() })
+    if (result?.error) return null
+    return { written: Boolean(result?.written), removed: Boolean(result?.removed) }
+  } catch {
+    return null
+  }
+}
 
 export function cmdProposal(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
@@ -449,10 +480,28 @@ export function cmdProposal(flags, args, cwd) {
       if (done && done.bucket !== 'merged') die(`${id} is already ${done.bucket}; nothing to roll back`, 4)
       die(result.error, 3)
     }
+    // A rolled-back memory claim is still in `nebis-memory` until the generated
+    // skill is rebuilt, because that file is a rendering of `memory.jsonl` and
+    // nothing keeps the two in step. The rollback's whole purpose is to take the
+    // claim out of the agent's context, so it is not finished until the file the
+    // agent actually reads has stopped carrying it. `export --write` is the only
+    // thing that rebuilds it; calling it here is the same step, made atomic with
+    // the decision that invalidated it.
+    const refreshed = refreshMemorySkill(scope, cwd)
     out(
-      { id, rolledBack: true, beforeHash: result.beforeHash, afterHash: result.afterHash },
+      {
+        id,
+        rolledBack: true,
+        beforeHash: result.beforeHash,
+        afterHash: result.afterHash,
+        ...(refreshed === null ? {} : { memorySkill: refreshed }),
+      },
       flags.json,
-      `${id} rolled back${result.beforeHash ? ` to ${result.beforeHash}` : ''}`,
+      `${id} rolled back${result.beforeHash ? ` to ${result.beforeHash}` : ''}` +
+        (refreshed === null
+          ? ''
+          : `\n${refreshed.removed ? 'nebis-memory removed (no active claims left)' : 'nebis-memory rebuilt'}` +
+            (refreshed.written ? '' : ' (already current)')),
     )
     return
   }

@@ -497,6 +497,18 @@ export function passesGate(proposal, config = {}, replayRun = null) {
       }
     }
   }
+  // A baseline that never scored did not measure the change: for an `exit` card
+  // the comparison had nothing on one side, and the usual cause is that the
+  // baseline read a file that did not exist yet (`cannot read …` → exit 1), or
+  // named a command that is not there. The delta is real; it is a fact about the
+  // file, not about the change. `--force` still admits it and records that a
+  // human did, the same as every other measurement-shaped refusal.
+  if (replayRun.baselineUnscored === true) {
+    return {
+      pass: false,
+      reason: `replay-baseline-unmeasured(${replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'})`,
+    }
+  }
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)
   if (!(runs >= 3)) return { pass: false, reason: `replay-too-few-runs(${runs})` }

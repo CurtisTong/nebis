@@ -14,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { inspectAll, verificationBadge } from './adapters.mjs'
 import { applyGc } from './gc.mjs'
-import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
+import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
 import { isLearnable } from './record.mjs'
 import { activeMemory, confidenceOf, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
@@ -1070,6 +1070,23 @@ export function cmdAudit(flags, cwd) {
       const when = Date.parse(record.ts)
       return Number.isFinite(when) && when >= appliedMs
     })
+    // The generated `nebis-memory` skill carries every live claim, so reading it
+    // is a read of the claim. Nothing writes a `kind:'memory'` usage row — the
+    // skill tells the agent to record `usage skill nebis-memory`, and both
+    // adapters only ever write `kind:'skill'` — so a merged claim used to stay
+    // `used=false` for ever and the T+7 audit retired rules that had been read
+    // all along. A read of the file is weaker evidence than a read of the claim
+    // itself, so the two are reported apart instead of being merged into `used`.
+    const usedViaMemorySkill =
+      proposal.scope === 'memory' &&
+      typeof proposal.memoryId === 'string' &&
+      usage.some((record) => {
+        if (record.kind !== 'skill' || record.name !== MEMORY_SKILL) return false
+        if (appliedMs === null) return true
+        const when = Date.parse(record.ts)
+        return Number.isFinite(when) && when >= appliedMs
+      })
+    const read = used || usedViaMemorySkill
     return {
       id: proposal.id,
       scope: proposal.scope,
@@ -1079,8 +1096,11 @@ export function cmdAudit(flags, cwd) {
       // `null` when the merged body is gone: a read of the replacement says
       // nothing about this merge, so neither `true` nor `false` is honest.
       used: superseded ? null : used,
+      // Same `null` rule: a superseded claim is not on the rendered file any
+      // more, so a read of it says nothing about this merge either.
+      usedViaMemorySkill: superseded ? null : usedViaMemorySkill,
       // Their absence past the retention horizon says nothing.
-      usageTruncated: !used && olderThanUsageHorizon(proposal.appliedAt),
+      usageTruncated: !read && olderThanUsageHorizon(proposal.appliedAt),
       // A forced merge is the one a reviewer should revisit: it went in
       // against a rule, not on its own evidence.
       forced: Boolean(proposal.forced),
@@ -1108,10 +1128,10 @@ export function cmdAudit(flags, cwd) {
         // Explicit rather than relying on `!null`: a superseded row is history.
         (!superseded &&
           usageProblems.length === 0 &&
-          !(!used && olderThanUsageHorizon(proposal.appliedAt)) &&
+          !(!read && olderThanUsageHorizon(proposal.appliedAt)) &&
           ageDays !== null &&
           ageDays >= windowDays &&
-          !used),
+          !read),
     }
   })
   // Memory claims that no merged proposal accounts for — promoted ones, and
@@ -1163,6 +1183,7 @@ export function cmdAudit(flags, cwd) {
     })
   rows.push(...standalone)
 
+  let memorySkillRefreshed = null
   if (flags.rollback) {
     const release = acquireStoreLock(scope, { cwd })
     try {
@@ -1188,6 +1209,21 @@ export function cmdAudit(flags, cwd) {
         row.rolledBack = result.ok
         if (!result.ok) row.rollbackError = result.error
       }
+      // Same rule as `proposal rollback`: a claim the audit just retired is still
+      // rendered into `nebis-memory` until the file is rebuilt, and the audit's
+      // job is to take unread rules out of the agent's context. Rebuilding once
+      // after the loop keeps this a single write instead of one per item.
+      if (
+        rows.some((row) => row.stale && (row.rolledBack || row.retired)) &&
+        readSkill(scope, MEMORY_SKILL, { cwd, home }) !== null
+      ) {
+        try {
+          const rebuilt = generateMemorySkill(scope, { cwd })
+          memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
+        } catch {
+          memorySkillRefreshed = null
+        }
+      }
     } finally {
       release()
     }
@@ -1197,9 +1233,12 @@ export function cmdAudit(flags, cwd) {
   const undated = rows.filter((row) => row.ageUnknown)
   const text = [
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
+    ...(memorySkillRefreshed === null || !rows.some((row) => row.rolledBack || row.retired)
+      ? []
+      : [memorySkillRefreshed ? '  nebis-memory rebuilt from what is still active' : '  nebis-memory is already current']),
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.usedViaMemorySkill ? ' (via nebis-memory)' : ''}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),

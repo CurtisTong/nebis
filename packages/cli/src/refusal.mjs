@@ -121,6 +121,10 @@ export const REFUSAL_ADVICE = {
     en: 'the task card changed after the run, so the numbers describe a task that no longer exists',
     zh: '任务卡在这次运行之后被改过，所以这些数字描述的是一个已经不存在的任务',
   },
+  'replay-baseline-unmeasured': {
+    en: 'the baseline never scored, so the comparison had nothing on the other side; measure against the real pre-change state',
+    zh: '基线一次都没得分，所以这个对比的另一边是空的；请对着改动前的真实状态去测',
+  },
   'replay-not-isolated': {
     en: 'this store requires the run to execute in an isolated sandbox',
     zh: '本存储库要求这次运行在隔离沙箱里执行',
@@ -243,6 +247,7 @@ const RULES = [
   [/^replay-regressed/i, 'replay-regressed', 'quality'],
   [/^below-noise-floor/i, 'below-noise-floor', 'quality'],
   [/^below-min-effect/i, 'below-min-effect', 'quality'],
+  [/^replay-baseline-unmeasured/i, 'replay-baseline-unmeasured', 'quality'],
   [/^replay-not-improved/i, 'replay-not-improved', 'quality'],
   [/^replay-too-few-runs/i, 'replay-too-few-runs', 'quality'],
   [/^replay-noise-floor-not-measured/i, 'replay-noise-floor-not-measured', 'quality'],
