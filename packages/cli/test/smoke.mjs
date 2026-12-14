@@ -14926,6 +14926,64 @@ check('a card that asks for a smallest effect is held to it', () => {
   run(['proposal', 'accept', 'p-20261201-920', '--force'], { cwd: dir })
 })
 
+check('a fixture proposal is counted apart from what the loop learned', () => {
+  // A maintainer filing `no-project root test` to exercise the kernel made the
+  // one store report two merges and three rollbacks, most of them probes. The
+  // mark is explicit (`kind: 'fixture'`) because the store cannot tell a real
+  // claim from a test one, and sniffing short session ids would also catch this
+  // suite — every check here cites `session: 's'`.
+  const dir = path.join(sandbox, 'fixtures')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = (name) => path.join(dir, name)
+  const write = (name, proposal) => {
+    fs.writeFileSync(file(name), JSON.stringify(proposal))
+    return run(['propose', '--file', file(name)], { cwd: dir })
+  }
+  write('real.json', {
+    id: 'p-20261201-701',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    kind: 'rule',
+    claim: 'The workspace test script is the one CI runs.',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  })
+  write('probe.json', {
+    id: 'p-20261201-702',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    kind: 'fixture',
+    claim: 'no-project root test',
+    evidence: [{ session: 's', step: 1, signal: 'S1' }],
+  })
+  run(['proposal', 'accept', 'p-20261201-701', '--force'], { cwd: dir })
+  run(['proposal', 'rollback', 'p-20261201-701'], { cwd: dir })
+
+  const analytics = run(['analytics', '--json'], { cwd: dir }).stdout
+  const a = JSON.parse(analytics)
+  if (a.proposals.fixtures !== 1) throw new Error(`analytics.fixtures=${a.proposals.fixtures}`)
+  // The real proposal was accepted and then rolled back, so it is the one
+  // rollback the totals should carry; the fixture must be in neither count.
+  if (a.proposals.merged !== 0 || a.proposals.rolled_back !== 1) {
+    throw new Error(`the totals do not match the real proposal alone: ${JSON.stringify(a.proposals)}`)
+  }
+  const text = run(['analytics'], { cwd: dir }).stdout
+  if (!/1 fixture\(s\) not counted/.test(text)) throw new Error(`analytics text hides the fixture: ${text}`)
+
+  // The funnel is the place a reader judges the gate, so it excludes them too —
+  // and names the count so the totals still reconcile.
+  const report = JSON.parse(run(['report', '--json'], { cwd: dir }).stdout)
+  if (report.gate.fixtures !== 1) throw new Error(`report.gate.fixtures=${report.gate.fixtures}`)
+  if (report.gate.filed !== 1) throw new Error(`report.gate.filed=${report.gate.filed}`)
+  if (!/1 fixture\(s\) not counted/.test(run(['report'], { cwd: dir }).stdout)) {
+    throw new Error('report text does not name the fixture')
+  }
+})
+
 check('a card whose baseline never scored does not pass the gate', () => {
   // The shape the README warns about, and the one this repo's own only skill was
   // adopted on: the baseline command reads a file that does not exist yet

@@ -94,12 +94,12 @@ process.stdout.write('\ntrap 1 — rates are recomputed, never averaged\n')
 test('acceptRate is merged/decided over the summed counts, not the mean of two rates', () => {
   const a = makeReport({
     machine: { platform: 'darwin', arch: 'arm64', node: 'v22.0.0', label: 'a' },
-    proposals: { pending: 0, merged: 1, rejected: 0, rolled_back: 0, forced: 0, byRisk: { low: 1, high: 0 }, acceptRate: 1 },
+    proposals: { pending: 0, merged: 1, rejected: 0, rolled_back: 0, forced: 0, byRisk: { low: 1, high: 0 }, acceptRate: 1, fixtures: 0 },
   })
   const b = makeReport({
     machine: { platform: 'linux', arch: 'x64', node: 'v22.0.0', label: 'b' },
     project: { id: 'bbbbbbbbbbbb', label: null },
-    proposals: { pending: 0, merged: 1, rejected: 9, rolled_back: 0, forced: 0, byRisk: { low: 10, high: 0 }, acceptRate: 0.1 },
+    proposals: { pending: 0, merged: 1, rejected: 9, rolled_back: 0, forced: 0, byRisk: { low: 10, high: 0 }, acceptRate: 0.1, fixtures: 0 },
   })
   const { error, ledger } = ledgerOf([a, b])
   assert.equal(error, null)

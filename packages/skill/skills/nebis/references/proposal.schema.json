@@ -58,7 +58,7 @@
     "kind": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,23}$",
-      "description": "rendered as [kind] in the generated memory skill"
+      "description": "rendered as [kind] in the generated memory skill. The value `fixture` marks a proposal filed to exercise the kernel; `analytics` and `report` count it apart from what the loop learned."
     },
     "tags": {
       "type": "array",

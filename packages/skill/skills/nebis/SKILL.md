@@ -136,6 +136,14 @@ Proposal shape (short form; full schema in `references/proposal.schema.json`):
 }
 ```
 
+`kind` is the label the generated skill renders as `[kind]` (`build`, `gotcha`,
+`rule`, …). The one reserved value is `fixture`: a proposal filed to exercise the
+kernel rather than to record something the loop learned. `analytics` and `report`
+count those apart and say so, because a store whose history includes test
+proposals otherwise reports merges and rollbacks that never happened to real
+work. Marking is explicit — the kernel cannot tell a test claim from a real one,
+and guessing from a short session id would also catch its own smoke checks.
+
 A memory claim may carry a life: `tags` (up to 8 slugs), `validFrom` and
 `validUntil` (days, `YYYY-MM-DD`; `null` means no bound). Only an active claim is
 rendered into `nebis-memory`; an expired or not-yet-valid one is kept in the

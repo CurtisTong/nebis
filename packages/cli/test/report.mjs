@@ -900,7 +900,11 @@ check('the nested shapes a renderer depends on are pinned', () => {
   // The fixture has no open batch: the field is present and null, so a renderer
   // can read it without asking whether this kernel writes it.
   assert(report.reflection.batch === null, `reflection.batch=${JSON.stringify(report.reflection.batch)}`)
-  expectKeys(report.gate, 'filed,merged,pending,recent,rejected,rolledBack', 'gate')
+  // `fixtures` is beside the four buckets, not inside them: a proposal filed to
+  // exercise the kernel is counted so the totals reconcile, and excluded from
+  // every verdict above it.
+  expectKeys(report.gate, 'filed,fixtures,merged,pending,recent,rejected,rolledBack', 'gate')
+  assert(typeof report.gate.fixtures === 'number', `gate.fixtures=${JSON.stringify(report.gate.fixtures)}`)
   expectKeys(report.gate.recent, 'more,rows', 'gate.recent')
   expectKeys(
     report.gate.recent.rows[0],

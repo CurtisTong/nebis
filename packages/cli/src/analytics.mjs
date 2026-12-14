@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { VERIFICATION } from './adapters.mjs'
-import { lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
+import { isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { discoverProjectRoot, shouldPromote } from './scope.mjs'
 import { layout, listProposals, listSkills, droppedTurns, readMemory, readQueueSince, readUsage, listReplayRuns } from './store.mjs'
 import { exists, nowIso, oneLine, sha256, readJsonl } from './util.mjs'
@@ -84,13 +84,28 @@ export function cmdAnalytics(flags, cwd) {
 
   // Proposals: what the gate did with what reflection wrote.
   const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
-  const proposals = { pending: 0, merged: 0, rejected: 0, rolled_back: 0, forced: 0, byRisk: { low: 0, high: 0 } }
+  const proposals = {
+    pending: 0,
+    merged: 0,
+    rejected: 0,
+    rolled_back: 0,
+    forced: 0,
+    byRisk: { low: 0, high: 0 },
+    // A proposal a maintainer filed to exercise the kernel is not a measurement
+    // of what the loop learned. Counting it made the one store that had them
+    // report two merges and three rollbacks of which most were `no-project root
+    // test`. They are still listed, and counted here under a name that says
+    // what they are, so the totals can be read either way.
+    fixtures: 0,
+  }
   const proposalRows = {}
   for (const bucket of buckets) {
     const rows = listProposals(scope, bucket, { cwd, onError: (err) => warnings.push(err) })
     proposalRows[bucket] = rows
-    proposals[bucket] = rows.length
-    for (const proposal of rows) {
+    const real = rows.filter((proposal) => !isFixture(proposal))
+    proposals[bucket] = real.length
+    proposals.fixtures += rows.length - real.length
+    for (const proposal of real) {
       if (proposal?.forced === true) proposals.forced += 1
       const risk = proposal?.risk === 'high' ? 'high' : 'low'
       proposals.byRisk[risk] += 1
@@ -497,7 +512,10 @@ export function cmdAnalytics(flags, cwd) {
     `batches: ${batches.closed} closed — ${batches.productive} productive, ${batches.empty} empty${batches.undecided > 0 ? `, ${batches.undecided} without a verdict` : ''}`,
     `proposals: ${proposals.merged} merged, ${proposals.rejected} rejected, ${proposals.rolled_back} rolled back, ${proposals.pending} pending` +
       `${proposals.forced > 0 ? ` (${proposals.forced} forced)` : ''}` +
-      `${proposals.acceptRate === null ? '' : ` — accepted ${(proposals.acceptRate * 100).toFixed(1)}%`}`,
+      `${proposals.acceptRate === null ? '' : ` — accepted ${(proposals.acceptRate * 100).toFixed(1)}%`}` +
+      // Never silently dropped from the totals: a reader who expects 7 filed
+      // proposals to appear as 7 must see where the other 4 went.
+      `${proposals.fixtures > 0 ? `  ·  ${proposals.fixtures} fixture(s) not counted (kind: fixture)` : ''}`,
     `skills: ${skills.read}/${skills.total} read in the window` +
       (skills.top.length > 0 ? ` — most: ${skills.top.map((entry) => `${entry.name} (${entry.reads})`).join(', ')}` : ''),
     ...(skills.neverRead.length > 0 ? [`  never read: ${skills.neverRead.join(', ')}`] : []),

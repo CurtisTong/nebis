@@ -132,3 +132,16 @@ export function supersedesOf(entry) {
 export function lifecycleRank(state) {
   return ['active', 'scheduled', 'expired', 'retired', 'rolled_back', 'superseded', 'proposed', 'unreadable'].indexOf(state)
 }
+
+/**
+ * A proposal a maintainer filed to exercise the kernel, not one the loop learned.
+ *
+ * The mark is `kind: 'fixture'`, the same field the generated skill renders as
+ * `[fixture]`, so it survives accept and rollback and stays visible in the
+ * store. It is deliberately explicit: the store cannot tell a real claim from a
+ * test one, and guessing from a short session id would also catch the kernel's
+ * own smoke checks — every one of them cites `session: 's'`.
+ */
+export function isFixture(proposal) {
+  return proposal?.kind === 'fixture'
+}

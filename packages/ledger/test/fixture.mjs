@@ -46,6 +46,9 @@ export function makeReport(overrides = {}) {
       forced: 0,
       byRisk: { low: 0, high: 0 },
       acceptRate: null,
+      // Proposals a maintainer filed to exercise the kernel. Summed across
+      // machines like the other counts, and excluded from the gate's totals.
+      fixtures: 0,
     },
     skills: {
       names: [],

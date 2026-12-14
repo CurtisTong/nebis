@@ -362,6 +362,11 @@
           "maximum": 1,
           "description": "merged / (merged + rejected + rolled_back). Recompute from the summed counts; never average the rates.",
           "x-nebis-aggregate": "ratio"
+        },
+        "fixtures": {
+          "type": "integer",
+          "description": "proposals marked kind: fixture, counted apart from what the loop learned",
+          "x-nebis-aggregate": "sum"
         }
       },
       "required": [
@@ -371,7 +376,8 @@
         "rolled_back",
         "forced",
         "byRisk",
-        "acceptRate"
+        "acceptRate",
+        "fixtures"
       ],
       "description": "What the gate did with what reflection wrote.",
       "x-nebis-aggregate": "merge-children"

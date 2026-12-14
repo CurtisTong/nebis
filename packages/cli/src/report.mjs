@@ -34,7 +34,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { confidenceWordOf, lifecycleSummary } from './lifecycle.mjs'
+import { confidenceWordOf, isFixture, lifecycleSummary } from './lifecycle.mjs'
 import { judgeProposal } from './proposal.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { adviceFor, categoryLabel, categoryOf, refusalOfProposal, toneOf } from './refusal.mjs'
@@ -381,6 +381,7 @@ export function buildReport(
   // timestamp must not silently drop work out of the funnel — and `decidedWhen`
   // governs the other three counts.
   const filed = PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]).filter((proposal) => {
+    if (isFixture(proposal)) return false
     const when = filedWhen(proposal)
     return !Number.isFinite(when) || when >= sinceMs
   })
@@ -470,7 +471,14 @@ export function buildReport(
   }
 
   // Merged and rolled back: the gate's two other endings.
+  //
+  // A `kind: fixture` proposal is one a maintainer filed to exercise the kernel.
+  // Counting it made the gate line say "3 rolled back" for a store whose three
+  // rollbacks were two `no-project root test` probes and one real claim — the
+  // funnel is the one place a reader looks to judge the gate, so it cannot carry
+  // the maintainer's own test data. They are counted apart and named.
   const merged = proposals.merged.filter((proposal) => {
+    if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'merged')
     return !Number.isFinite(when) || when >= sinceMs
   })
@@ -479,9 +487,15 @@ export function buildReport(
     (proposal) => Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge'),
   ).length
   const rolledBack = proposals.rolled_back.filter((proposal) => {
+    if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'rolled_back')
     return !Number.isFinite(when) || when >= sinceMs
   })
+  const fixtures = PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]).filter((proposal) => {
+    if (!isFixture(proposal)) return false
+    const when = filedWhen(proposal)
+    return !Number.isFinite(when) || when >= sinceMs
+  }).length
   const decided = merged.length + rejected.length + rolledBack.length
 
   // What the gate decided, newest first. The counts above say how many; a
@@ -670,6 +684,9 @@ export function buildReport(
     },
     gate: {
       filed: filed.length,
+      // Filed by a maintainer to exercise the kernel; counted so the numbers can
+      // be reconciled, excluded from every gate verdict above.
+      fixtures,
       merged: {
         total: merged.length,
         forced,
@@ -751,7 +768,10 @@ export function formatReport(report) {
       `  ·  ${reflection.proposalsFiled} proposals filed`,
     `gate         ${gate.filed} filed  ·  ${gate.merged.total} merged (${rate(gate.merged.acceptRate)})` +
       `${gate.merged.forced > 0 ? `  ·  forced ${gate.merged.forced}` : ''}` +
-      `  ·  ${gate.rejected.total} rejected  ·  ${gate.rolledBack.total} rolled back`,
+      `  ·  ${gate.rejected.total} rejected  ·  ${gate.rolledBack.total} rolled back` +
+      // Named, not dropped: a store with test proposals must say how many it
+      // left out, or a reader comparing counts finds a gap with no explanation.
+      `${(gate.fixtures ?? 0) > 0 ? `  ·  ${gate.fixtures} fixture(s) not counted` : ''}`,
     `             pending ${gate.pending.total}  ·  would pass now ${gate.pending.wouldPass}` +
       `${gate.pending.refused > 0 ? `  ·  refused ${gate.pending.refused}` : ''}` +
       `${gate.pending.outsideWindow > 0 ? `  ·  ${gate.pending.outsideWindow} filed before this window` : ''}` +
