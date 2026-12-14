@@ -13,7 +13,7 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 | Add a skill | **low** | accepted without `--force` if the replay gate passes |
 | Change an existing skill's body | **high** | human review |
 | Retire or delete a skill | **high** | human review |
-| Any preset, prompt, tool or model-routing change | **high** | human review, and only with replay readings |
+| Edit `nebis-memory` (generated from merged memory) | **forbidden** | rejected by the validator; change memory entries instead |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
 | A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
 | A memory claim with `validUntil` in the past | **stale, not refused** | `audit` reports it and `audit --rollback` retires it; it is never rendered into `nebis-memory` |
@@ -32,7 +32,6 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 Thresholds are resolved from `builtin/defaults.json`, then user, then project
 config: `N_TASKS`, `MIN_CONFIDENCE`, `SIGMA_MULTIPLIER`,
 `MAX_PROPOSALS_PER_BATCH`, `MAX_SKILLS`.
-| Edit `nebis-memory` (generated from merged memory) | **forbidden** | rejected by the validator; change memory entries instead |
 
 ## Escalation to high (any one is enough)
 
@@ -277,7 +276,7 @@ amend or retire is high) rather than by a noise floor.
 all of these hold:
 
 - `scope: memory`, `action: add` (never amend, retire, or any skill change);
-- `confidence: high` (not merely at or above `MIN_CONFIDENCE`);
+- 提案声明 `confidence: high`，且内核根据证据计算的置信度也达到 `high`。仅自报高置信度会被跳过，原因见 `confidence-not-earned`。
 - `classify` returns low risk with no escalations (so no duplicate, revival,
   shadowing, budget or evidence overclaim);
 - every cited session appears in the retained queue (an empty queue observes
@@ -293,9 +292,9 @@ with the user's permissions; with `executor: {type: "docker", image: "…"}` it 
 inside a container: `docker run --rm --network none -v <cwd>:<cwd> -w <cwd>`,
 as the caller's uid, with the environment passed by name and the image last.
 Either way the commands are user-written: review the card before running it.
-`REPLAY_REQUIRE_ISOLATION: true` makes the store refuse a host-measured run.
+`REPLAY_REQUIRE_ISOLATION: true` 在提案评估和接受时检查测量环境。执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
 
-## Rollback audit (within 7 days of a merge)
+## Rollback audit (T+7 by default)
 
 `doctor` checks machine-local ignores with `git check-ignore`, so a project store
 whose `.nebis/.gitignore` is overridden by a later rule (`gitignoreIneffective`)
