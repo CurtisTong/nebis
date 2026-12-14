@@ -8,6 +8,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { createInterface } from 'node:readline/promises'
 import { replayTaskHash, validateReplayTask } from './replay.mjs'
 import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
@@ -18,6 +20,85 @@ import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
+
+async function acceptAllInteractively(scope, cwd, config, flags) {
+  if (flags.json) die('proposal accept --all is interactive and does not support --json', 2)
+  if (flags.force) die('proposal accept --all never overrides the risk or replay gate; accept a reviewed proposal individually with --force', 2)
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    die('proposal accept --all requires an interactive terminal; review with `proposal list` and accept individual ids instead', 2)
+  }
+  const pending = listProposals(scope, 'pending', { cwd })
+  const eligible = []
+  const withheld = []
+  for (const proposal of pending) {
+    const decision = judgeProposal(scope, proposal, { cwd, config })
+    if (decision.merge) eligible.push({ proposal, decision })
+    else withheld.push({ id: proposal.id, kind: `${proposal.scope}/${proposal.action}`, target: proposal.target, reason: decision.reason })
+  }
+  if (eligible.length === 0) {
+    out({ storeScope: scope, eligible: [], withheld }, flags.json, 'No pending proposals currently pass the adoption gate.')
+    return
+  }
+  process.stdout.write(`\n${eligible.length} proposal(s) will be applied in ${scope} scope and exported:\n`)
+  for (const { proposal, decision } of eligible) {
+    process.stdout.write(`  ${proposal.id}  ${proposal.scope}/${proposal.action}  ${proposal.target}  ${oneLine(proposal.claim)}\n`)
+    process.stdout.write(`    risk: ${decision.risk?.risk ?? proposal.risk ?? 'unknown'}${decision.risk?.escalate?.length ? ` (${decision.risk.escalate.join(', ')})` : ''}\n`)
+    const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
+    for (const item of evidence) {
+      process.stdout.write(`    evidence: ${oneLine(item.session, 100)} / ${oneLine(item.step, 100)} / ${oneLine(item.signal, 100)}\n`)
+    }
+    if (proposal.scope === 'skill' && proposal.patch?.after) {
+      process.stdout.write(`    proposed skill body (sha256 ${sha256(proposal.patch.after).slice(0, 12)}):\n`)
+      for (const line of proposal.patch.after.split(/\r?\n/)) process.stdout.write(`      ${oneLine(line, 500)}\n`)
+    } else if (proposal.scope === 'memory') {
+      process.stdout.write(`    memory claim: ${oneLine(proposal.claim, 500)}\n`)
+      if (proposal.action === 'amend') process.stdout.write(`    replaces: ${proposal.target}\n`)
+    }
+  }
+  if (withheld.length) {
+    process.stdout.write(`\n${withheld.length} proposal(s) withheld because they do not pass the gate:\n`)
+    for (const item of withheld) process.stdout.write(`  ${item.id}  ${item.kind}  ${item.target}  ${oneLine(item.reason, 240)}\n`)
+  }
+  const prompt = createInterface({ input: process.stdin, output: process.stdout })
+  let answer
+  try {
+    answer = await prompt.question('\nApply these proposals and export the resulting skills and memory? [y/N] ')
+  } finally {
+    prompt.close()
+  }
+  if (!/^y(es)?$/i.test(answer.trim())) {
+    out({ storeScope: scope, confirmed: false, applied: [], withheld }, flags.json, 'No changes applied.')
+    return
+  }
+  const cli = process.argv[1]
+  const applied = []
+  const failed = []
+  for (const { proposal } of eligible) {
+    const result = spawnSync(process.execPath, [cli, '--scope', scope, 'proposal', 'accept', proposal.id], {
+      cwd,
+      stdio: 'inherit',
+    })
+    if (result.status === 0) applied.push(proposal.id)
+    else {
+      failed.push({ id: proposal.id, status: result.status ?? 1 })
+      break
+    }
+  }
+  let exported = false
+  if (applied.length) {
+    const result = spawnSync(process.execPath, [cli, '--scope', scope, 'export', '--write'], { cwd, stdio: 'inherit' })
+    exported = result.status === 0
+    if (!exported) failed.push({ id: 'export', status: result.status ?? 1 })
+  }
+  const result = { storeScope: scope, confirmed: true, applied, failed, withheld, exported }
+  const recovery = failed.length
+    ? failed[0].id === 'export'
+      ? '; proposals are merged, retry with `nebis export --write`'
+      : '; fix the failure and rerun `nebis proposal accept --all` for the still-pending proposals'
+    : ''
+  out(result, false, `${applied.length}/${eligible.length} proposal(s) applied${exported ? ' and exported' : ''}${recovery}.`)
+  if (failed.length) process.exit(2)
+}
 
 /**
  * Rebuild the generated `nebis-memory` after a change that the file renders.
@@ -54,6 +135,14 @@ export function cmdProposal(flags, args, cwd) {
   const config = loadConfig(cwd)
   const action = args[0] ?? 'list'
   const id = args[1]
+
+  // One attended decision for the current set of proposals that independently
+  // pass the ordinary gate. Each write still goes through `accept <id>` in a
+  // fresh process, preserving its lock, hash fences, and audit record.
+  if (action === 'accept' && flags.all) {
+    if (id !== undefined) die('proposal accept --all cannot be combined with a proposal id', 2)
+    return acceptAllInteractively(scope, cwd, config, flags)
+  }
 
   if (action === 'list') {
     const broken = []

@@ -69,6 +69,7 @@ Usage: nebis <command> [options]
   proposal list           pending, merged, rejected and rolled-back proposals
   proposal show <id>      show one proposal for review
   proposal accept <id>    apply a pending proposal (low risk only, gate enforced)
+  proposal accept --all   review eligible proposals, confirm once, apply and export (interactive; no --force)
   proposal reject <id>    reject with a reason
   proposal rollback <id>  roll back an applied proposal
   skills                  list skills across scopes
