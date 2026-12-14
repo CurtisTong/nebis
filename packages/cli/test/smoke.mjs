@@ -2980,6 +2980,37 @@ check('export works when the tool directory is itself a symlink', () => {
   if (fs.existsSync(link)) throw new Error('the link was not removed')
 })
 
+check('a config action cannot deadlock the pending ceiling either', () => {
+  // `config` is a schema-legal action the kernel never applies: the memory branch
+  // of `accept` handles add/amend/retire and dies on everything else. A filed one
+  // therefore held a pending slot for ever — the same deadlock the preset refusal
+  // exists to prevent, reached by another route, and `--force` could not clear it
+  // either because the failure is not a risk decision.
+  const dir = path.join(sandbox, 'configdead')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  const file = path.join(dir, 'config.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261201-596',
+      scope: 'memory',
+      action: 'config',
+      target: 'whatever',
+      confidence: 'high',
+      claim: 'change a setting',
+      evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }),
+  )
+  const refused = run(['propose', '--file', file, '--json'], { cwd: dir, expectExit: 3 })
+  if (!/never applies a config change/.test(refused.stderr)) {
+    throw new Error(`a config proposal was accepted: ${refused.stderr}`)
+  }
+  if (fs.readdirSync(path.join(dir, '.nebis', 'proposals', 'pending')).length !== 0) {
+    throw new Error('a refused config proposal still took a pending slot')
+  }
+})
+
 check('a preset proposal cannot deadlock the pending ceiling', () => {
   const dir = path.join(sandbox, 'presetdead')
   fs.mkdirSync(dir)

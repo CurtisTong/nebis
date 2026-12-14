@@ -631,6 +631,19 @@ export function cmdPropose(flags, args, cwd) {
     )
   }
 
+  // `config` is an action the schema allows and the kernel never applies: the
+  // memory branch of `accept` handles add/amend/retire and dies on anything
+  // else. A filed one therefore held a pending slot for ever — the same
+  // deadlock the preset refusal above exists to prevent, reached by another
+  // route. Refused with the same shape rather than left to fail at accept,
+  // because `--force` cannot clear it either.
+  if (proposal.action === 'config') {
+    die(
+      'the kernel never applies a config change: edit config.json yourself, or file a memory add/amend/retire',
+      3,
+    )
+  }
+
   if (touchesProtected(proposal)) {
     die('rule-tampering: proposals may not modify risk rules, thresholds or budgets', 3)
   }

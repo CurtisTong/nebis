@@ -35,7 +35,8 @@
         "amend",
         "retire",
         "config"
-      ]
+      ],
+      "description": "`config` is accepted by this schema and refused by `propose`: the kernel never applies a config change, so filing one would only hold a pending slot for ever. It stays in the enum because a proposal file written against an older kernel may still carry it, and such a file must get the refusal message rather than a shape error."
     },
     "target": {
       "type": "string",

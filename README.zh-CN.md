@@ -226,7 +226,7 @@ Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩
 | Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0——`hooks/list` 能解析该条目与 rollout 结构；此处从未执行过一次*受信任*的运行 |
 | Cursor | · | · | · | · | 无——当时没有可用的安装；schema 依照厂商文档 |
 | ZCode | ✓ | ✓ | · | · | 0.18.0——记录到了真实的 `Stop` 负载；其转录文本只携带最后一条助手消息，因此任何工具结果都无法抵达内核 |
-| opencode | ✓ | ✓ | ✓ | ✓ | 1.19.6——`session.messages` 结构、`metadata.exit`，一次真实运行记录了 S1/S2 |
+| opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0——`{ id, setup }` + `event.subscribe` + `session.context`、`metadata.exit`，一次真实运行记录了 S1/S2。1.x 的 `server()` 路径保留，但没有重测 |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5——插件在 `session/event` 上记录了一次真实轮次 |
 
 - **schema**：该工具解析了本内核写入的配置。
@@ -653,7 +653,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 - `adapters --apply` 会把 opencode 插件作为一个文件安装（`.opencode/plugin/nebis.js` 或 `~/.config/opencode/plugin/nebis.js`），并把解析后的内核路径固化进去。重复应用是幂等的，`--uninstall` 只移除带有 `nebis-plugin` 标记的文件，该路径上手写的文件则原样保留。
 - Claude Code 2.1.332 曾用一个真实的 `claude -p` 项目 `SessionEnd` 钩子跑通：钩子以真实会话 id 记录下 `tool=claude-code`，随后 `adapters --uninstall` 将其移除。伪造钩子的端到端测试仍留在冒烟测试套件中。
 - Codex 自带的 `codex app-server` 的 `hooks/list` 方法，是不消耗模型轮次就能确认接线的最省事办法：它返回解析后的事件、handler 类型、超时、来源和信任状态。它没有提供授予信任的方式 —— 那条路要走交互式的 `/hooks` 流程。
-- `@nebis/opencode` 曾在 opencode 1.19.6 上跑过。促成了代码修改的真实发现：`Plugin` 是异步的，`session.messages` 接受 `{ path: { id } }` 并返回 `{ data: [{ info, parts }] }`，而非零的 bash 退出是 `status: "completed"` 加 `metadata.exit`，不是 `"error"`。
+- `@nebis/opencode` 曾在 opencode 1.19.6 上跑过，并在 2.5.0 上重测（`{ id, setup }`、`event.subscribe`、`session.context`）；1.x 的 `server()` 路径保留，但不再重测。促成了代码修改的真实发现：`Plugin` 是异步的，`session.messages` 接受 `{ path: { id } }` 并返回 `{ data: [{ info, parts }] }`，而非零的 bash 退出是 `status: "completed"` 加 `metadata.exit`，不是 `"error"`。
 
 ### 各个视图报告什么
 
@@ -745,6 +745,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 - `usage` 会说明它的计数覆盖哪个窗口：`counts cover the last 180d; older records are pruned by gc`，而空日志读作 `no usage recorded in the retained window (30d)`，而不是“没有使用记录”。`gc` 会清理这份日志，所以在那个专门负责报告使用记录的命令里说一句干巴巴的“没有记录”，与审计行犯的是同一个把被清理的证据当作没有证据的错误。
 - 失败的 rollback 会说明原因。我自己早先的改动把任何出现在 `merged/` 里的提案都当成“已定论”，于是一次找不到所存版本的回滚会报 `already merged; nothing to roll back` 并以 `4` 退出 —— 调用方被告知无事可做，而真正的原因是版本缺失。`merged` 是回滚*之前*的正常状态，所以它不再被算作已定论。
 - `nebis --help` 会列出调度器接受的每一条命令，以及 `parseArgs` 接受的每一个选项（`--force`、`--reason`、`--rollback` 和 `--file` 过去全都不在，而各种消息还一直让人用 `--force`）。`propose` —— 提交每一份提案的命令，也就是循环的中段 —— 竟然缺在人们唯一会去找它的地方。现在有测试解析调度器的各个分支，并要求每一个都出现在帮助输出里。
+- **`config` 是 schema 允许、但内核在 `propose` 阶段就拒绝的一个动作。** `accept` 的记忆分支只处理 `add`/`amend`/`retire`；`config` 过去能被干净地提交，然后在 accept 时死在 `unknown memory action: config`，永久占住一个 pending 槽位，`--force` 和重试都清不掉。现在它在读文件时就被拒绝，形状与预设拒绝相同——因为它们是同一个错误：一个永远无法合并的提案不该占用上限。枚举里保留这个词，是为了让针对旧内核写下的文件得到这条消息，而不是一个形状错误。
 - `2` 与 `3` 之间的界线在于*坏值来自哪里*：畸形的命令行值是一次坏的调用（`2`），文件里的畸形值则由某条规则拒绝（`3`）。`versions --restore zzzz` 过去给 `3`，而同一个哈希走 `--show zzzz` 却给 `2`；`usage skill ../../x` 会走到崩溃路径（`1`），而 `usage memory ../../x` 给 `2`。现在格式在参数侧就校验，因此 `3` 那一档只会看到不可用的内容。`promote --projects /nope/a,/nope/b` 过去也把两个不存在的路径算进“至少两个根”，跳过两者并以退出码 0 规划一次空的晋升；现在点名一个没有 `.nebis` 的根会按名字被拒绝。
 - 伪造的 `--scope` 在每条命令里都是退出码 `2`，包括那四条从不解析作用域的命令（`doctor`、`skills`、`adapters`、`schedule` —— 它们过去会像类型正确一样照常运行）。在解析之后统一校验一次；`hook` 仍是例外，原因与它从不以非零码退出相同。`adapters --tool <unknown>` 也是退出码 `2`：列出时过去忽略该参数、打印全部六行，而 `adapters --apply --tool <unknown>` 对同一个值却拒绝。
 - `proposal show/accept/reject/rollback` 会指出持有该 id 的作用域（`no proposal p-… in project scope; it is pending in user — re-run with --scope user`）。一次查找服务这四个命令，所以提示不会在它们之间走样，而一个到处都不存在的 id 仍然只得到朴素的消息。
@@ -858,7 +859,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 
 ### 在真实宿主上验证过——或没有
 
-- **`@nebis/opencode` 在 opencode 1.19.6 上验证过，`@nebis/dsh` 在 DeepSeek Harness 0.2.2-rc.5 上验证过。** 一个真实的 `opencode run` 会话记录下 `tool=opencode`，S1 来自 `metadata.exit`，S2 来自一次纠正。一个真实的 DSH 轮次通过插件记录下 `tool=deepseek-harness`；事件形状随后又对照已安装的应用做了修正（见“在真实宿主上验证”）—— 适配器不再读 `agent/turn-stopping`，它的负载里既没有会话也没有事件。
+- **`@nebis/opencode` 在 opencode 2.5.0 上验证过（1.x 路径在 1.19.6 上），`@nebis/dsh` 在 DeepSeek Harness 0.2.2-rc.5 上验证过。** 一个真实的 `opencode run` 会话记录下 `tool=opencode`，S1 来自 `metadata.exit`，S2 来自一次纠正。一个真实的 DSH 轮次通过插件记录下 `tool=deepseek-harness`；事件形状随后又对照已安装的应用做了修正（见“在真实宿主上验证”）—— 适配器不再读 `agent/turn-stopping`，它的负载里既没有会话也没有事件。
 - **Codex 会解析钩子，但在获得信任之前拒绝运行它，它的转录文本现在也能读懂了。** Codex 0.172.0 会读取写下的 `~/.codex/hooks.json`，并报告 `eventName: sessionEnd`、`handlerType: command`、`timeoutSec: 3`、`enabled: true`，没有警告或错误，另外还有 `trustStatus: untrusted`。在一次真实的、已登录的 `codex exec` 下，一个标记钩子什么都没写，所以未受信任的非托管钩子根本不会运行 —— 接线会打印一条提醒让你打开 `/hooks`，而信任绑定在命令哈希上，所以 `--command` 变更后需要重新授予信任。Codex 把 `SessionEnd` 钳制在 3 秒，这就是接线请求 3 秒的原因。Codex 的转录文本把用户文本放在 `payload.content` 里、置于 `input_text` 块中，并把失败的命令报告为工具输出字符串中的 `exit_code`，所以转换器现在读这个形状：一次真实的 rollout 能产出 S1、S2 和该会话的 token 总量。Cursor 那种扁平的 `hooks.sessionEnd[{command}]` 加 `version: 1` 仍然只是文档层面。两者都标记为 `(schema documented, not run here)`。
 - **ZCode 的工作区钩子需要复核。** `nebis adapters --apply --scope project --tool zcode` 会写入 `.zcode/config.json`，但 ZCode 只有在设置里信任了该工作区钩子之后才会运行它。用户作用域的 `~/.zcode/cli/config.json` 不需要复核。
 - **Windows 未经验证。** Windows 分支 —— shell 选择（`cmd.exe`）、用 junction 代替符号链接、重命名重试、`CommandLineToArgvW` 引号规则、重定向识别 —— 都写好了，但从未执行过：开发机是 macOS。在 `npm test` 在那边通过之前，请把 Windows 当作不受支持；具体步骤见 [Windows：写过，从未执行过](#windows写过从未执行过)。

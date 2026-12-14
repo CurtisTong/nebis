@@ -177,6 +177,10 @@ export function assertCoverage(schema) {
     seen.add(pointer)
     if (typeof COMPUTED[pointer] !== 'function') missing.push(`${pointer} (${rule})`)
   })
+  // Declared before the first push: the override loop below reported into it,
+  // and the `const` used to come after, so any schema that reached one of those
+  // branches threw a ReferenceError instead of the message it had just built.
+  const problems = []
   // An override must name a real pointer, and must not be a computed one: two
   // opinions about one field is a bug, not a fallback.
   for (const pointer of Object.keys(OVERRIDES)) {
@@ -187,7 +191,6 @@ export function assertCoverage(schema) {
     }
   }
   const stale = Object.keys(COMPUTED).filter((pointer) => !seen.has(pointer))
-  const problems = []
   if (missing.length > 0) problems.push(`no implementation for: ${missing.join(', ')}`)
   if (stale.length > 0) problems.push(`implementation for a pointer the schema does not have: ${stale.join(', ')}`)
   if (problems.length > 0) {

@@ -69,6 +69,22 @@ function correctionCategory(text) {
   return 'negation'
 }
 
+/**
+ * A host-injected block, recognised by its own markup.
+ *
+ * DSH has a structural guard before this one (`source.kind === 'user'`); opencode
+ * publishes no equivalent field, and the five user messages in this machine's
+ * `opencode.db` are all prose a person typed, so there was nothing to measure a
+ * kind check against. What is left is the markup: a loaded skill arrives as the
+ * skill's own markdown, and fed to the heuristics below that markdown reads as
+ * the user objecting ("wrong", "instead", "改成"). This is the same fallback DSH
+ * keeps for captures that carry no `source`.
+ */
+function isInjectedBlock(text) {
+  const value = String(text ?? '').trimStart()
+  return /^<skill_(content|resources)\b/i.test(value)
+}
+
 function looksLikeCorrection(text) {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
@@ -200,7 +216,9 @@ function summarize(messages, sessionId) {
           errorRefs.push(toolErrorRef(part))
         }
       }
-      if (part?.type === 'text' && role === 'user' && sawAgentAction && looksLikeCorrection(part.text)) {
+      // Injected blocks are skipped before the heuristic runs, exactly where DSH
+      // does it: the guard belongs to the reader, not to the pattern list.
+      if (part?.type === 'text' && role === 'user' && sawAgentAction && !isInjectedBlock(part.text) && looksLikeCorrection(part.text)) {
         corrections += 1
         const ref = correctionRef(part.text)
         if (ref !== '') correctionRefs.push(ref)

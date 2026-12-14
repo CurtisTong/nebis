@@ -180,6 +180,6 @@ use, so a test cannot pass on a report the kernel would refuse to write.
   That is stated in the output rather than corrected, because correcting it would
   mean inventing the missing rows.
 - **`skills.neverRead` deviates from the literal rule** — see above.
-- **Not in the publish set yet.** This is a workspace package; the six-package
-  release pipeline and the root README's package table have not been updated for
-  it. Doing so is a release decision, not a code one.
+- **Released with the rest.** `@nebis/ledger` is one of the seven packages the
+  release pipeline publishes together, and the root README's package table lists
+  it.

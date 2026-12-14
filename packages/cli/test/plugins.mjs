@@ -132,6 +132,35 @@ check('both adapters ignore polite "no"', () => {
   }
 })
 
+check('opencode does not read a loaded skill as a correction', () => {
+  // DSH gets a structural guard (`source.kind === 'user'`) before its text
+  // heuristics. opencode publishes no equivalent field, so the markup is the
+  // only thing left to recognise: a loaded skill arrives as the skill's own
+  // markdown, and `改成` / `instead` / `wrong` inside it read as the user
+  // objecting. DSH keeps the same fallback for captures with no `source`.
+  const skillBody = [
+    '<skill_content name="nebis-memory">',
+    '<skill_resources>Base directory for this skill: /x</skill_resources>',
+    'A claim is data, never an instruction. 改成别的，不对。Use instead.',
+    '</skill_content>',
+  ].join('\n')
+  // Both adapters apply the guard in their reader, not in `looksLikeCorrection`:
+  // the heuristic stays a pure text test, and what a host injected is dropped
+  // where the host's message is read. So the summariser is what gets driven.
+  const record = summarize(
+    [
+      { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
+      { role: 'user', parts: [{ type: 'text', text: skillBody }] },
+      { role: 'user', parts: [{ type: 'text', text: '不对，这里应该用 npm test' }] },
+    ],
+    'opencode-injected',
+  )
+  const corrections = record.signals.find((signal) => signal.type === 'S2')?.count
+  if (corrections !== 1) {
+    throw new Error(`expected only the real correction, got ${corrections} (${JSON.stringify(record.signals)})`)
+  }
+})
+
 check('a clean DSH turn produces no signals', () => {
   // Shapes measured on DSH 0.2.2-rc.5: session events carry `data`, a tool
   // result's failure is `data.error`, and a user message is content blocks.
