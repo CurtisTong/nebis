@@ -61,7 +61,7 @@ Usage: nebis <command> [options]
   setup --tool <id> --write  initialize storage and apply the reviewed hooks
   preflight --file <path> verify paired directories and acceptance hashes before dispatch
   preflight --examples    print an editable evaluation manifest
-  ranking [--file <path>] preview evidence weights, --write applies, --uninstall --write clears
+  ranking [--file <path>] preview weights and manual-only versions, --write applies, --uninstall --write clears
   conflicts               check active rules for incompatible requirements (read-only)
   recall <text…>          find relevant local memory and skill descriptions (read-only)
   reflect --compact       only learnable records, once, with batch counts
@@ -160,7 +160,7 @@ Options:
   --prices <path>         local prices for cost, roi, daily, weekly and ranking
   --model <id>            exact billing model for cost or tasks
   --task-type <type>      with recall --preview: auto, simple-qa, bugfix, complex-dev or default
-  --preview               with recall: render the automatic context without writing exposure
+  --preview               with recall: explain selection and skips without recording exposure
   --html                  with insights: render offline HTML (add --write to save a copy)
   --impact <path>         with insights, daily or weekly: attach one local paired-task file (read-only)
   --limit <n>             with recall or gaps: top matches (1..50, defaults 3 and 10)

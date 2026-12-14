@@ -5,6 +5,7 @@ import { detectConflicts } from './conflicts.mjs'
 import { rankingFor } from './ranking.mjs'
 import { DEFAULTS, recallTaskTypes } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
+import { chineseText } from './locale.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { exposureKey, sessionHistory, appendExposure, versionedId } from './exposure.mjs'
 import { layout, listSkills, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
@@ -15,9 +16,15 @@ import { exists, sha256 } from './util.mjs'
 const common = new Set(['the', 'for', 'and', 'with', 'this', 'please', '修复', '一下', '帮我', '问题', '如何'])
 
 // 中文采用相邻双字，技术名按词匹配，避免 npm 匹配到 pnpm。
-function terms(text) {
+function terms(text, automatic = false) {
   const words = new Set()
-  for (const word of text.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? []) {
+  let normalized = text.normalize('NFKC')
+  // 问句和操作用语不能给自动召回凑分。保留 CAN、FIX 等全大写技术缩写。
+  if (automatic) normalized = normalized
+    .replace(/为什么|是什么|什么是|什么意思|怎么|如何|请问|解释一下|帮我|修复|排查一下/gu, ' ')
+    .replace(/\b(?:what|why|how|is|are|do|does|can|could|you|to|explain|fix|please)\b/gi,
+      (word) => word === word.toUpperCase() ? word : ' ')
+  for (const word of normalized.toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? []) {
     if (/^\p{Script=Han}/u.test(word)) {
       const chars = [...word]
       for (let i = 1; i < chars.length; i++) words.add(chars[i - 1] + chars[i])
@@ -41,7 +48,7 @@ function rank(query, title, text) {
 }
 
 function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen } = {}) {
-  const query = terms(text)
+  const query = terms(text, Boolean(documents))
   if (!query.size) return { hits: [], warnings: [] }
   const project = findProjectRoot(cwd)
   const candidates = []
@@ -101,11 +108,13 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen } 
   }
   for (const hit of candidates) {
     const prior = weights.get(hit.scope)?.get(`${hit.kind}:${hit.id}@${hit.version}`)
-    if (prior) hit.ranking = { factor: prior.factor, reason: prior.reason, tasks: prior.tasks }
+    if (prior) {
+      hit.ranking = { factor: prior.factor, reason: prior.reason, tasks: prior.tasks }
+      if (prior.manualOnly) hit.ranking.manualOnly = true
+    }
   }
   const weighted = (hit) => hit.score * (hit.ranking?.factor ?? 1)
-  const hits = knownClaims.size ? candidates.filter((hit) => hit.kind !== 'memory' || !knownClaims.has(claimKey(hit.text))) : candidates
-  return { hits: hits.sort((a, b) => weighted(b) - weighted(a)).slice(0, limit), warnings }
+  return { hits: candidates.sort((a, b) => weighted(b) - weighted(a)).slice(0, limit), warnings, knownClaims }
 }
 
 // 只在本轮 additionalContext 中使用固定提示头，诊断、会话和计量信息留在预览中。
@@ -142,9 +151,12 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const history = key ? sessionHistory(scope, cwd, key, now, warnings) : { seen: new Set(), bytes: 0 }
   const policy = recallPolicy(task, config, history.bytes, flags)
   const { limit, maxBytes, maxTokens, remainingSessionBytes, minScore } = policy
-  const empty = { text: null, selected: [], bytes: 0, headerBytes: 0, estimatedTokens: 0, policy }
-  if (!task || /^(?:\/|<system-reminder>|<skill_content>)/.test(task) ||
-      !limit || remainingSessionBytes <= 0 || maxBytes <= 0 || maxTokens <= 0) return empty
+  const skipped = {}
+  const empty = (reason) => ({ text: null, selected: [], bytes: 0, headerBytes: 0, estimatedTokens: 0, policy,
+    decision: { action: 'skip', reason, skipped } })
+  if (!task || /^(?:\/|<system-reminder>|<skill_content>)/.test(task)) return empty('ignored-prompt')
+  if (!limit || maxBytes <= 0 || maxTokens <= 0) return empty('disabled')
+  if (remainingSessionBytes <= 0) return empty('session-budget')
   // 与当前任务逐字或近乎逐字相同的主张不再回灌，标点和空白不算差异。
   const stated = claimKey(task)
   const bare = (text) => {
@@ -160,27 +172,39 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const chosen = []
   const headerBytes = Buffer.byteLength(header)
   let bytes = headerBytes
+  function skipReason(hit, knowledgeId) {
+    if (blocked.has(`${hit.kind}:${hit.id}`)) return 'conflict'
+    if (hit.score < minScore) return 'low-score'
+    if (hit.truncated || !versionedId.test(knowledgeId)) return 'unusable'
+    // 技能描述只说明主题，和提问相同也可能需要正文入口。
+    if (hit.kind === 'memory' && bare(hit.text)) return 'stated'
+    if (history.seen.has(knowledgeId) || (hit.kind === 'memory' && result.knownClaims.has(claimKey(hit.text)))) return 'seen'
+    if (hit.ranking?.manualOnly) return 'manual-only'
+  }
   for (const hit of result.hits) {
     if (chosen.length === limit) break
-    if (blocked.has(`${hit.kind}:${hit.id}`)) {
-      warnings.add('Conflicting guidance withheld. Review nebis conflicts.')
+    const knowledgeId = `${hit.kind}:${hit.id}@${hit.version}`
+    const reason = skipReason(hit, knowledgeId)
+    if (reason) {
+      skipped[reason] = (skipped[reason] ?? 0) + 1
+      if (reason === 'conflict') warnings.add('Conflicting guidance withheld. Review nebis conflicts.')
       continue
     }
-    // 技能描述只说明主题，和提问相同也可能需要正文入口。
-    if (hit.score < minScore || hit.truncated || (hit.kind === 'memory' && bare(hit.text))) continue
-    const knowledgeId = `${hit.kind}:${hit.id}@${hit.version}`
-    if (!versionedId.test(knowledgeId) || history.seen.has(knowledgeId)) continue
     const item = { scope, kind: hit.tier ?? hit.kind, id: hit.id, text: hit.text }
     if (hit.kind === 'skill') item.file = `${scope === 'user' ? '~/' : ''}.nebis/skills/${hit.id}/SKILL.md`
     const line = JSON.stringify(item)
     const rowBytes = Buffer.byteLength(line) + 1
-    if (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens) continue
+    if (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens) {
+      skipped.budget = (skipped.budget ?? 0) + 1
+      continue
+    }
     bytes += rowBytes
     lines.push(line)
     chosen.push({ knowledgeId, bytes: rowBytes, estimatedTokens: estimate(rowBytes), score: hit.score, scope, ...(hit.ranking ? { ranking: hit.ranking } : {}) })
   }
-  if (!chosen.length) return empty
-  return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy }
+  if (!chosen.length) return empty(result.hits.length ? 'filtered' : 'no-match')
+  return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy,
+    decision: { action: 'inject', reason: 'selected', skipped } }
 }
 
 export function promptContext(prompt, scope, cwd, config = {}, key = null, now = Date.now()) {
@@ -199,6 +223,12 @@ export function promptContext(prompt, scope, cwd, config = {}, key = null, now =
   }, { cwd, timeoutMs: 0 })
 }
 
+const reasonZh = {
+  selected: '已选择', 'no-match': '无主题匹配', filtered: '候选均已跳过', 'ignored-prompt': '忽略此类输入',
+  disabled: '预算已关闭', 'session-budget': '会话预算已用尽', conflict: '规则冲突', 'low-score': '匹配分不足',
+  unusable: '内容不完整或版本无效', stated: '已在任务中说明', seen: '会话已见', 'manual-only': '仅手动检索', budget: '超出预算',
+}
+
 export function cmdRecall(flags, args, cwd) {
   const text = args.join(' ').trim()
   if (!text || text.length > 1000) die('recall needs a task description of 1..1000 characters', 2)
@@ -215,9 +245,14 @@ export function cmdRecall(flags, args, cwd) {
     const warnings = new Set()
     const output = selectContext(text, scope, cwd, loadConfig(cwd), key, Date.now(), warnings, flags)
     const { policy: p, bytes, estimatedTokens, headerBytes } = output
-    const lines = [output.text ?? 'No automatic context for this query.',
-      `${p.placement} · ${p.taskType} (${p.source}) · ${output.selected.length}/${p.limit} items · min score ${p.minScore}`,
-      `${bytes}/${p.maxBytes} bytes (${headerBytes} header) · ~${estimatedTokens}/${p.maxTokens} tokens (${p.tokenEstimate}) · ${p.remainingSessionBytes}/${p.sessionBytes} session bytes available`,
+    const zh = chineseText(flags)
+    const label = (key) => zh ? reasonZh[key] : key
+    const { reason, skipped } = output.decision
+    const lines = [output.text ?? (zh ? '本次不自动注入。' : 'No automatic context for this query.'),
+      [label(reason), ...Object.entries(skipped).map(([key, n]) => `${label(key)} ×${n}`)].join(' · '),
+      zh ? `${p.placement} · ${p.taskType} (${p.source}) · 已选 ${output.selected.length}/${p.limit} 条 · 最低分 ${p.minScore}` : `${p.placement} · ${p.taskType} (${p.source}) · ${output.selected.length}/${p.limit} items · min score ${p.minScore}`,
+      zh ? `${bytes}/${p.maxBytes} 字节（提示头 ${headerBytes}） · 约 ${estimatedTokens}/${p.maxTokens} Token · 会话剩余 ${p.remainingSessionBytes}/${p.sessionBytes} 字节` :
+        `${bytes}/${p.maxBytes} bytes (${headerBytes} header) · ~${estimatedTokens}/${p.maxTokens} tokens (${p.tokenEstimate}) · ${p.remainingSessionBytes}/${p.sessionBytes} session bytes available`,
       ...warnings]
     return out({ ...output, limit: p.limit, warnings: [...warnings] }, flags.json, lines.join('\n'))
   }

@@ -412,3 +412,119 @@ test('明确指定价格时按金额降权，模拟或漏价不能改变本地�
   assert.equal(item.factor, 0.9)
   assert.deepEqual(query('ranking').items, [item])
 })
+
+test('自动匹配不靠问句和操作用语凑分，保留主题、技能标签和手动查询', (t) => {
+  const { memory, file, query, hook } = lab(t)
+  memory('What is a cursor? How to fix invoice exports.', '为什么订单导出需要分页？', '如何解释发票校验是什么？')
+  for (const text of ['What is DNS?', 'How to fix Redis?', '为什么网络断开？', '解释一下域名是什么？']) {
+    assert.equal(hook(text), '')
+    assert.equal(query('recall', '--preview', text).decision.action, 'skip')
+    assert(query('recall', text).hits.length > 0)
+  }
+  assert(!fs.existsSync(file('stats/recalls')))
+  assert.match(hook('为什么订单导出变慢？'), /分页/)
+  assert.match(hook('How to fix invoice exports?', 'english'), /cursor/)
+  fs.writeFileSync(file('memory.jsonl'), JSON.stringify({ id: 'm-tag', status: 'merged', tags: ['redis'], claim: '缓存键按租户隔离' }) + '\n')
+  assert.match(hook('What is Redis?', 'tag'), /缓存键/)
+  fs.writeFileSync(file('memory.jsonl'), JSON.stringify({ id: 'm-bus', status: 'merged', tags: ['CAN'], claim: '总线报文使用扩展帧' }) + '\n')
+  assert.match(hook('What is CAN?', 'acronym'), /总线报文/)
+  assert.equal(hook('Can you explain DNS?', 'question'), '')
+})
+
+test('持续负收益的单一候选可仅保留手动检索，预览、撤销、过期和版本变化可逆', (t) => {
+  const { memory, file, query, hook } = lab(t)
+  memory('订单导出要分页')
+  const preview = () => query('recall', '--preview', '订单导出')
+  const id = preview().selected[0].knowledgeId
+  const baseline = { model: 'm', acceptance: 'same', passed: true, corrections: 1, humanMinutes: 1, tokens: 10 }
+  const pair = (i, patch = {}) => ({ taskId: `t-${i}`, knowledgeIds: [id], baseline, candidate: { ...baseline, tokens: 20, ...patch } })
+  const rank = (pairs, ...args) => {
+    fs.writeFileSync(file('pairs.json'), JSON.stringify({ source: 'real', overhead: { tokens: 0, humanMinutes: 0 }, pairs }))
+    return query('ranking', '--file', file('pairs.json'), ...args).items[0]
+  }
+  const four = [1, 2, 3, 4].map((i) => pair(i))
+  for (const other of [{ ...pair(1), round: 2 }, pair(5, { tokens: 9 }), pair(5, { corrections: 0 }), pair(5, { humanMinutes: 0 })]) {
+    assert(!rank([...four, other], '--write').manualOnly)
+    assert.equal(preview().selected.length, 1)
+  }
+  const losses = [...four, pair(5)]
+  assert.equal(rank(losses).manualOnly, true)
+  assert.equal(preview().selected.length, 1)
+  rank(losses, '--write')
+  assert.equal(hook('订单导出'), '')
+  assert.equal(hook('订单导出', 'other', 'claude-code'), '')
+  assert(!fs.existsSync(file('stats/recalls')))
+  assert.equal(preview().decision.skipped['manual-only'], 1)
+  assert.equal(preview().text, null)
+  assert.equal(query('recall', '订单导出').hits[0].ranking.manualOnly, true)
+  const snapshot = file('stats/recall-ranking.json')
+  const saved = JSON.parse(fs.readFileSync(snapshot))
+  fs.writeFileSync(snapshot, JSON.stringify({ ...saved, created: '2000-01-01T00:00:00Z' }))
+  assert.equal(preview().selected.length, 1)
+  rank(losses, '--write')
+  memory('订单导出要分页', '订单导出按游标查询')
+  assert.equal(preview().selected.length, 1)
+  assert.match(preview().text, /游标/)
+  memory('订单导出要归档')
+  assert.match(preview().text, /归档/)
+  memory('订单导出要分页')
+  query('ranking', '--uninstall', '--write')
+  assert.match(hook('订单导出'), /分页/)
+  assert.equal(rank(losses.map((_, i) => pair(i, { passed: false })), '--write').manualOnly, true)
+  assert.equal(preview().text, null)
+})
+
+test('预览解释预算、复述、低分、已见和无匹配，不把原因写进注入或曝光', (t) => {
+  const { memory, file, query, hook, config } = lab(t)
+  memory('订单导出需复核')
+  const preview = (text) => query('recall', '--preview', '--session', 'private-session', text)
+  assert.equal(preview('天气').decision.reason, 'no-match')
+  assert.equal(preview('订单').decision.skipped['low-score'], 1)
+  assert.equal(preview('订单导出需复核').decision.skipped.stated, 1)
+  config({ RECALL_MAX_BYTES: 5 })
+  assert.equal(preview('订单导出').decision.skipped.budget, 1)
+  config({ RECALL_SESSION_BYTES: 0 })
+  assert.equal(preview('订单导出').decision.reason, 'session-budget')
+  config({})
+  const planned = preview('订单导出')
+  assert.equal(planned.decision.action, 'inject')
+  assert.equal(hook('订单导出'), planned.text)
+  assert.equal(preview('订单导出').decision.skipped.seen, 1)
+  assert.doesNotMatch(planned.text, /decision|skipped|score|private/)
+  const dir = file('stats/recalls')
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8'), /decision|skipped|订单导出|private/)
+})
+
+
+test('金额暂停要求同一有效价格，混合费率、证据不全和异常快照只保留保守行为', (t) => {
+  const { query, memory, file } = lab(t)
+  memory('订单导出需分页')
+  const preview = () => query('recall', '--preview', '订单导出')
+  const id = preview().selected[0].knowledgeId
+  const arm = (input, cacheRead, ts) => ({ model: 'm', passed: true, humanMinutes: 0, corrections: 0,
+    acceptance: 'check', tokens: input + cacheRead, billing: { provider: 'demo', model: 'm', input, cacheRead, cacheWrite: 0, output: 0, ts } })
+  const pairs = ['a', 'b', 'c', 'd', 'e'].map((taskId, i) => ({ taskId, knowledgeIds: [id],
+    baseline: arm(0, 100, '2026-01-01'), candidate: arm(60, 0, i === 4 ? '2026-02-01' : '2026-01-01') }))
+  const rate = { provider: 'demo', model: 'm', input: 1, cacheRead: 0.1, cacheWrite: 1, output: 1, effectiveFrom: '2026-01-01', currency: 'USD' }
+  const rank = (prices, ...flags) => {
+    fs.writeFileSync(file('rates.json'), JSON.stringify({ prices }))
+    fs.writeFileSync(file('pairs.json'), JSON.stringify({ source: 'real', pairs, overhead: { tokens: 0, humanMinutes: 0 } }))
+    return query('ranking', '--file', file('pairs.json'), '--prices', file('rates.json'), ...flags).items[0]
+  }
+  assert(!rank([rate, { ...rate, effectiveFrom: '2026-02-01' }], '--write').manualOnly)
+  assert.equal(preview().selected.length, 1)
+  assert.equal(rank([rate], '--write').manualOnly, true)
+  assert.equal(preview().selected.length, 0)
+  const path = file('stats/recall-ranking.json')
+  const saved = JSON.parse(fs.readFileSync(path))
+  delete saved.items[0].manualOnly
+  fs.writeFileSync(path, JSON.stringify(saved))
+  assert.equal(preview().selected.length, 1)
+  saved.items[0].manualOnly = true
+  saved.items[0].tasks = 8
+  fs.writeFileSync(path, JSON.stringify(saved))
+  assert.equal(preview().selected.length, 1)
+  assert.match(preview().warnings[0], /unreadable ranking/)
+  delete pairs[0].candidate.billing
+  assert(!rank([rate]).manualOnly)
+})

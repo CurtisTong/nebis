@@ -2,7 +2,7 @@ import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { versionedId } from './exposure.mjs'
 import { compareImpact, loadImpactInput } from './impact.mjs'
-import { loadPrices } from './cost.mjs'
+import { loadPrices, quoteUnits } from './cost.mjs'
 import { pricePairs } from './savings.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { layout, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
@@ -59,9 +59,27 @@ function factor(reason, evidence) {
   return 1
 }
 
+// 只有同一版本的所有独立任务、所有轮次均呈现相同负向证据时才暂停自动注入。
+function shouldPause(reason, group, pairs, prices) {
+  if (group.tasks < strongEvidence) return false
+  if (reason === 'regressed') return group.quality.regressed === group.pairs
+  if (reason !== 'higher-cost' || group.quality.bothPassed !== group.pairs) return false
+  if (prices && (group.money.status !== 'priced' || group.money.versions.length !== 1)) return false
+  const amount = ({ billing }) => quoteUnits({ ts: billing.ts, billing }, prices).units
+  return pairs.every(({ baseline, candidate }) =>
+    candidate.corrections >= baseline.corrections && candidate.humanMinutes >= baseline.humanMinutes &&
+    (prices ? amount(candidate) > amount(baseline) : candidate.tokens > baseline.tokens))
+}
+
 function validItem(row, legacy) {
   if (!versionedId.test(row?.knowledgeId) || !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
   const { reason, evidence, tasks } = row
+  if (row.manualOnly !== undefined) {
+    if (row.manualOnly !== true || legacy || row.factor !== 0.75 || !evidence) return false
+    const allRegressed = reason === 'regressed' && evidence.regressedTasks === tasks && evidence.bothPassedTasks === 0
+    const allCostlier = reason === 'higher-cost' && evidence.bothPassedTasks === tasks && ['tokens', 'money'].includes(evidence.metric)
+    if (!allRegressed && !allCostlier) return false
+  }
   if (legacy) return (['regressed', 'higher-cost'].includes(reason) && row.factor === 0.75) ||
     (['improved', 'lower-cost'].includes(reason) && row.factor === 1.25)
   if (!evidence || row.factor === 1 || row.factor !== factor(reason, evidence)) return false
@@ -116,12 +134,19 @@ export function cmdRanking(flags, args, cwd) {
   const current = [...rankingFor(scope, cwd, warnings).values()]
   let items = current
   if (flags.file !== undefined) {
-    let impact
+    let impact, prices
+    const byVersion = new Map()
     try {
       const data = loadImpactInput(cwd, flags.file)
       impact = compareImpact(data)
+      for (const pair of data.pairs) {
+        if (pair.knowledgeIds?.length !== 1) continue
+        const [id] = pair.knowledgeIds
+        if (!byVersion.has(id)) byVersion.set(id, [])
+        byVersion.get(id).push(pair)
+      }
       if (flags.prices !== undefined) {
-        const prices = loadPrices(scope, cwd, flags.prices)
+        prices = loadPrices(scope, cwd, flags.prices)
         if (prices.basis === 'scenario') {
           if (flags.write) die('Scenario prices are for preview only.', 2)
           warnings.push('Scenario prices. Preview only.')
@@ -129,7 +154,7 @@ export function cmdRanking(flags, args, cwd) {
         impact.money = pricePairs(data, prices)
         if (impact.money.status === 'unknown') warnings.push(`Incomplete pricing: ${impact.money.reason}.`)
         for (const group of impact.breakdown?.byKnowledge.single ?? []) {
-          const pairs = data.pairs.filter((p) => p.knowledgeIds?.length === 1 && p.knowledgeIds[0] === group.knowledgeId)
+          const pairs = byVersion.get(group.knowledgeId)
           group.money = pricePairs({ pairs, overhead: { tokens: 0 } }, prices)
         }
       }
@@ -143,7 +168,9 @@ export function cmdRanking(flags, args, cwd) {
       const version = kind === 'skill' ? readSkill(scope, id, { cwd })?.hash.slice(0, 12) : versions.get(id)
       const evidence = evidenceFor(group)
       const reason = hash && version !== hash ? 'version-mismatch' : evaluate(group, impact, evidence)
-      return { knowledgeId, tasks, reason, factor: factor(reason, evidence), evidence }
+      const item = { knowledgeId, tasks, reason, factor: factor(reason, evidence), evidence }
+      if (shouldPause(reason, group, byVersion.get(knowledgeId), prices)) item.manualOnly = true
+      return item
     })
     if (!items.length) warnings.push('No single-knowledge comparisons in this file.')
   }
@@ -159,8 +186,8 @@ export function cmdRanking(flags, args, cwd) {
   }
   const mode = flags.write ? 'saved' : flags.file || flags.uninstall ? 'preview' : 'active'
   const lines = [`Ranking (${scope}, ${mode}) · ${eligible.length} weighted versions`,
-    ...items.map(({ knowledgeId, factor, reason, tasks, evidence: e }) => {
-      const label = `${knowledgeId}  ×${factor}  ${reason} (${tasks} tasks)`
+    ...items.map(({ knowledgeId, factor, reason, tasks, evidence: e, manualOnly }) => {
+      const label = `${knowledgeId}  ×${factor}  ${reason} (${tasks} tasks)${manualOnly ? ' · manual-only' : ''}`
       if (!e) return label
       const quality = `${e.regressedTasks} regressed tasks, ${e.improvedPairs} improved pairs, ${e.bothPassedTasks} double-pass tasks`
       const cost = e.metric ? `, ${e.metric} saved ${e.grossSaved} total / ${e.medianSaved} median` : ''

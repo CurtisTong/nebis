@@ -476,9 +476,10 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['fixedBytes', 'number'], ['window.days', 'number']],
   },
   'recall --preview': {
-    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'warnings'],
-    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'warnings'],
-    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number']],
+    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'warnings'],
+    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'warnings'],
+    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'],
+      ['decision.action', 'enum:inject|skip'], ['decision.reason', 'string'], ['decision.skipped', 'object']],
   },
   recall: {
     required: ['hits', 'limit', 'warnings'],

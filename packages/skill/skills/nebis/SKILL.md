@@ -28,7 +28,7 @@ license: MIT
 
 用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code`。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
 
-用 `nebis recall --preview --task-type bugfix -- "修复订单导出"` 检查 `policy`、提示头和剩余预算。`--task-type` 仅限预览，覆盖 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 按 `limit`、`maxBytes`、`maxTokens` 收紧全局预算。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 为 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局上限。
+用 `nebis recall --preview --task-type bugfix -- "修复订单导出"` 检查 `policy`、提示头和剩余预算。加 `--json` 可查 `decision.action`、`reason` 和已检查候选的 `skipped` 分类计数。通用问句可能不触发自动召回，可手动 `recall` 核对。`--task-type` 仅限预览，覆盖 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 按 `limit`、`maxBytes`、`maxTokens` 收紧全局预算。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 为 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局上限。
 
 判断召回是否值得保留时，用 `nebis effects --json` 分开看注入、真实读取和后续 S1/S2。曝光不是读取，后续信号只是关联。读取其余问题、技能风险与配对成本时，用只读的 `nebis insights --json`，不要据此自动删除或退役知识。
 
@@ -50,7 +50,7 @@ license: MIT
 - 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。
 - 批量评测在派发前运行 `nebis preflight --file manifest.json --json`。用已冻结的哈希锁定任务和源码，要求 `ok` 为真。只用 `dispatch` 中对应轮次和组别的绝对目录，拒绝后不得猜路径或沿用旧目录。跨项目复用时在配对中同时声明 `sourceProject`、`targetProject` 和实际版本化 `knowledgeIds`。
 - `nebis conflicts --json` 查看冲突位置，`nebis improve --json` 定位读取后重复失败的技能步骤，`nebis lessons --file checks.json --json` 从正反对照检查中整理困难场景。核实草稿再按正常提案流程处理。
-- `nebis ranking --file pairs.json --json` 仅预览收益权重。仅用真实、单条版本化知识且至少三个独立任务的证据。退化与改善并存或仅一个任务退化时不调权。无改善且至少两个任务退化，或质量持平且至少三个双通过任务的同一指标总节省和任务中位数均为负时降至 0.9 倍。对应退化或双通过任务达到五个时降至 0.75 倍。显式加 `--prices prices.json` 可用金额代替 Token，仍看人工分钟和纠正次数。明确确认后才能使用 `--write` 替换，`nebis ranking --uninstall --write` 清空权重。生成本地可视化报告用 `nebis insights --impact pairs.json --html --write --locale zh`，不自动分享。
+- `nebis ranking --file pairs.json --json` 仅预览收益权重。仅用真实、单条版本化知识且至少三个独立任务的证据。退化与改善并存或仅一个任务退化时不调权。无改善且至少两个任务退化，或质量持平且至少三个双通过任务的同一指标总节省和任务中位数均为负时降至 0.9 倍。对应退化或双通过任务达到五个时降至 0.75 倍。显式加 `--prices prices.json` 可用金额代替 Token，仍看人工分钟和纠正次数。若预览显示 `manualOnly: true`，写入后该版本仅供手动检索。至少五项独立任务每轮都退化，或每轮双通过且资源增耗、人工分钟和纠正次数均未减少时才暂停。明确确认后才能使用 `--write` 替换，`nebis ranking --uninstall --write` 清空权重。生成本地可视化报告用 `nebis insights --impact pairs.json --html --write --locale zh`，不自动分享。
 
 ## The loop
 
