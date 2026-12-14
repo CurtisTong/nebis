@@ -357,10 +357,33 @@ export function observedSessions(scope, cwd) {
  * it is a turn the loop received and could not read, which is not the same as a
  * clean turn.
  */
+/**
+ * A correction whose `refs` pointer is text the host injected.
+ *
+ * DSH delivered every context block through `user/message` until 444f08e, so a
+ * `Round 2/256 continue working` was recorded as the user objecting — and the
+ * record's `source` was `plugin`, which the gate treats as evidence. The adapter
+ * no longer does that, but the rows it already wrote are history: the queue is an
+ * audit trail, not a workspace, so they are not rewritten. They are counted
+ * apart instead, and a correction that points at host markup is not a correction
+ * a person made.
+ *
+ * Matched on the markup rather than on the date of the fix, because a capture
+ * from an older plugin carries the same shape and the point is the content.
+ */
+const HOST_INJECTED_REF = /^<(goal_round|goal_complete|skill_content|skill_resources|subagent-settled|tool-jobs|user-approval|schedule)\b/i
+
+export function isHostInjectedRef(ref) {
+  return typeof ref === 'string' && (HOST_INJECTED_REF.test(ref) || ref.startsWith('Background subagent '))
+}
+
 export function summarizeQueue(records) {
   const signals = { S1: 0, S2: 0, S3: 0 }
   const corrections = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
   const byTool = new Map()
+  // A correction the host wrote, not a person. Summed here so `analytics` can
+  // report it beside the real ones instead of inflating them.
+  let hostInjected = 0
   let learnable = 0
   let malformed = 0
   for (const record of Array.isArray(records) ? records : []) {
@@ -379,7 +402,11 @@ export function summarizeQueue(records) {
     for (const signal of record.signals) {
       if (signal?.type in signals) signals[signal.type] += 1
       if (signal?.type === 'S1' || signal?.type === 'S2') learnableRecord = true
-      if (signal?.type === 'S2') entry.corrections += 1
+      if (signal?.type === 'S2') {
+        entry.corrections += 1
+        const refs = Array.isArray(signal?.refs) ? signal.refs : []
+        if (refs.some(isHostInjectedRef)) hostInjected += 1
+      }
       for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
         if (kind in corrections && Number.isFinite(count)) corrections[kind] += count
       }
@@ -393,6 +420,7 @@ export function summarizeQueue(records) {
     malformed,
     signals,
     corrections,
+    hostInjected,
     byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
   }
 }

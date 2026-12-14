@@ -35,6 +35,8 @@ export function makeReport(overrides = {}) {
       learnable: 10,
       signals: { S1: 8, S2: 2, S3: 0 },
       corrections: { explicit: 1, instruction: 1, preference: 0, negation: 0 },
+      // S2 signals whose pointer is host markup, counted beside the real ones.
+      hostInjectedCorrections: 0,
       byTool: [{ tool: 'deepseek-harness', records: 100, failed: 8, corrections: 2 }],
     },
     batches: { closed: 1, productive: 1, empty: 0, undecided: 0 },

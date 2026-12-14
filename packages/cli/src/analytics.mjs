@@ -65,6 +65,7 @@ export function cmdAnalytics(flags, cwd) {
   const byTool = new Map(window.byTool.map((entry) => [entry.tool, entry]))
   const signals = window.signals
   const correctionKinds = window.corrections
+  const hostInjectedCorrections = window.hostInjected
   const learnableRecords = window.learnable
 
   // Batches: closed and what came out of them.
@@ -488,6 +489,10 @@ export function cmdAnalytics(flags, cwd) {
       learnable: learnableRecords,
       signals,
       corrections: correctionKinds,
+      // S2 signals whose pointer is host markup, not a person's words. The
+      // adapter stopped writing them at 444f08e; the rows already in the queue
+      // are history and are counted here rather than rewritten or dropped.
+      hostInjectedCorrections,
       byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
     },
     batches,
@@ -508,7 +513,8 @@ export function cmdAnalytics(flags, cwd) {
     '',
     `records: ${report.records.total} (${report.records.learnable} learnable)` +
       (Object.values(correctionKinds).some((count) => count > 0)
-        ? ` — corrections: ${Object.entries(correctionKinds).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(', ')}`
+        ? ` — corrections: ${Object.entries(correctionKinds).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(', ')}` +
+          `${hostInjectedCorrections > 0 ? `  ·  ${hostInjectedCorrections} host-injected, not counted above` : ''}`
         : ''),
     ...report.records.byTool.map(
       (entry) => `  ${entry.tool.padEnd(18)} ${String(entry.records).padStart(4)}  failed ${entry.failed}  corrections ${entry.corrections}`,

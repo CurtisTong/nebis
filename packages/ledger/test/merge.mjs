@@ -118,6 +118,8 @@ test('learnableRate follows the summed records, so a quiet machine cannot outvot
       learnable: 100,
       signals: { S1: 100, S2: 0, S3: 0 },
       corrections: { explicit: 0, instruction: 0, preference: 0, negation: 0 },
+      // S2 signals whose pointer is host markup, counted beside the real ones.
+      hostInjectedCorrections: 0,
       byTool: [{ tool: 'deepseek-harness', records: 1000, failed: 100, corrections: 0 }],
     },
     agents: [
@@ -143,6 +145,7 @@ test('learnableRate follows the summed records, so a quiet machine cannot outvot
       learnable: 1,
       signals: { S1: 1, S2: 0, S3: 0 },
       corrections: { explicit: 0, instruction: 0, preference: 0, negation: 0 },
+      hostInjectedCorrections: 0,
       byTool: [{ tool: 'deepseek-harness', records: 1, failed: 1, corrections: 0 }],
     },
     agents: [
