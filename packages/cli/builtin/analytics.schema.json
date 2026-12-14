@@ -257,6 +257,11 @@
           },
           "description": "Merge rows with the same `tool`.",
           "x-nebis-aggregate": "sum-by-key"
+        },
+        "hostInjectedCorrections": {
+          "type": "integer",
+          "x-nebis-aggregate": "sum",
+          "description": "S2 signals whose pointer is host markup rather than a person's words. Counted beside corrections, never summed with them."
         }
       },
       "required": [
@@ -264,7 +269,8 @@
         "learnable",
         "signals",
         "corrections",
-        "byTool"
+        "byTool",
+        "hostInjectedCorrections"
       ],
       "description": "What was captured.",
       "x-nebis-aggregate": "merge-children"

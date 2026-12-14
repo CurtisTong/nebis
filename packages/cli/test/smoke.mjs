@@ -14957,6 +14957,53 @@ check('a card that asks for a smallest effect is held to it', () => {
   run(['proposal', 'accept', 'p-20261201-920', '--force'], { cwd: dir })
 })
 
+check('a correction the host wrote is counted apart from one a person made', () => {
+  // Until 444f08e DSH delivered every context block as a `user/message`, so a
+  // `Round 2/256 continue working` was recorded as the user objecting, under a
+  // `source: plugin` record the gate treats as evidence. The adapter stopped
+  // writing them; the rows already in the queue are an audit trail and are not
+  // rewritten, so they are counted beside the real corrections instead.
+  const dir = path.join(sandbox, 'hostinjected')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['init', '--scope', 'user', '--json'], { cwd: dir })
+  const queueDay = path.join(dir, '.nebis', 'queue', `${new Date().toISOString().slice(0, 10)}.jsonl`)
+  fs.mkdirSync(path.dirname(queueDay), { recursive: true })
+  const row = (session, refs, categories) =>
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      source: 'plugin',
+      tool: 'deepseek-harness',
+      session,
+      outcome: 'success',
+      signals: [{ type: 'S2', name: 'user_correction', count: 1, refs, categories }],
+    })
+  fs.writeFileSync(
+    queueDay,
+    [
+      row('host-1', ['<goal_round> Objective: "x" Round: 2/256 Continue working'], { instruction: 1 }),
+      row('host-2', ['<goal_complete> Objective: "y"'], { instruction: 1 }),
+      row('host-3', ['<skill_content name="nebis-memory">'], { instruction: 1 }),
+      row('host-4', ['Background subagent review finished and will do no further work'], {}),
+      // A real correction: the pointer is what the person typed.
+      row('real-1', ['不对，这里应该用 npm test'], { explicit: 1 }),
+    ].join('\n') + '\n',
+  )
+
+  const a = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
+  if (a.records.hostInjectedCorrections !== 4) {
+    throw new Error(`hostInjectedCorrections=${a.records.hostInjectedCorrections}`)
+  }
+  // Four of the five are the host's; the person's own correction is still counted
+  // as a correction, not swept away with them.
+  if (a.records.signals.S2 !== 5) throw new Error(`signals.S2=${a.records.signals.S2}`)
+  if (a.records.corrections.explicit !== 1) throw new Error(`explicit=${a.records.corrections.explicit}`)
+  const text = run(['analytics'], { cwd: dir }).stdout
+  if (!/4 host-injected, not counted above/.test(text)) {
+    throw new Error(`analytics text hides the host-injected count: ${text}`)
+  }
+})
+
 check('a fixture proposal is counted apart from what the loop learned', () => {
   // A maintainer filing `no-project root test` to exercise the kernel made the
   // one store report two merges and three rollbacks, most of them probes. The
