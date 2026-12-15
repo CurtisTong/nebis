@@ -20,7 +20,7 @@ inspect `doctor`, collect real sessions, then run `reflect` and review proposals
 before accepting them. See [Install](#install) for setup and
 [Adoption paths](#adoption-paths) for how much of the loop to enable.
 
-**0.2.0 is in release preparation and remains unpublished.** The npm install commands below fetch the published release. To evaluate this version, [pack locally](#install), install all seven tarballs outside the repository, verify that the CLI and proxy both report `0.2.0`, then run `nebis demo --locale zh`. The demo records, recalls, reflects, proposes, replays and reports in a temporary project and home, then cleans up.
+To check a fresh install, confirm that the CLI and the proxy entry point report the same `nebis --version`, then run `nebis demo --locale zh`. The demo records, recalls, reflects, proposes, replays and reports in a temporary project and home, then cleans up.
 
 ```bash
 npx @nebis/nebis init && npx @nebis/nebis doctor

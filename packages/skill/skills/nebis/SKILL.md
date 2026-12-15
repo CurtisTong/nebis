@@ -46,7 +46,7 @@ license: MIT
 
 ## 评测派发与规则复核
 
-- 0.2.0 正在准备发布，尚未发布。验收前先在仓库外安装本地打包产物并核对 `nebis --version`。用 `nebis demo --locale zh` 在临时项目和主目录演练全流程，示例不能证明真实收益。
+- 验收安装先核对 CLI 与代理入口的 `nebis --version` 一致，再用 `nebis demo --locale zh` 在临时项目和主目录演练全流程，示例不能证明真实收益。
 - 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。
 - 批量评测在派发前运行 `nebis preflight --file manifest.json --json`。用已冻结的哈希锁定任务和源码，要求 `ok` 为真。只用 `dispatch` 中对应轮次和组别的绝对目录，拒绝后不得猜路径或沿用旧目录。跨项目复用时在配对中同时声明 `sourceProject`、`targetProject` 和实际版本化 `knowledgeIds`。
 - `nebis conflicts --json` 查看冲突位置，`nebis improve --json` 定位读取后重复失败的技能步骤，`nebis lessons --file checks.json --json` 从正反对照检查中整理困难场景。核实草稿再按正常提案流程处理。
