@@ -65,8 +65,8 @@ export const JSON_CONTRACT = {
     probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ['actions', 'array']],
   },
   knowledge: {
-    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'warnings', 'note'],
+    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
     probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array']],
   },
   'feedback --pending': {
@@ -454,6 +454,16 @@ export const JSON_CONTRACT = {
     required: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
     allowed: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
     probes: [['skills', 'array'], ['excluded', 'number'], ['window.days', 'number']],
+  },
+  pilot: {
+    required: ['source', 'status', 'recommendation', 'reasons', 'coverage', 'quality', 'humanMinutes', 'money', 'tokens'],
+    allowed: ['source', 'status', 'recommendation', 'reasons', 'thresholds', 'coverage', 'quality', 'firstPass', 'acceptance',
+      'recurrence', 'humanMinutes', 'money', 'tokens', 'audit', 'note'],
+    probes: [['coverage.tasks', 'number'], ['humanMinutes.withoutBestNet', 'number|null'], ['recommendation', 'enum:keep_current|consider_candidate']],
+  },
+  'pilot --examples': {
+    required: ['source', 'pairs', 'overhead'], allowed: ['source', 'pairs', 'overhead', 'audit'],
+    probes: [['source', 'enum:example'], ['pairs', 'array']],
   },
   impact: {
     required: ['source', 'status', 'pairs', 'quality', 'corrections', 'humanMinutes', 'tokens', 'warnings', 'note'],

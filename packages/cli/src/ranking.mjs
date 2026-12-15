@@ -1,16 +1,36 @@
+import fs from 'node:fs'
 import path from 'node:path'
+import { discoverProjectRoot } from './scope.mjs'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { versionedId } from './exposure.mjs'
 import { compareImpact, loadImpactInput } from './impact.mjs'
 import { loadPrices, quoteUnits } from './cost.mjs'
 import { pricePairs } from './savings.mjs'
-import { activeMemory, isFixture } from './lifecycle.mjs'
+import { versionLookup } from './govern-policy.mjs'
 import { recallTaskTypes } from './risk.mjs'
-import { layout, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
-import { exists, readJson, writeJsonAtomic } from './util.mjs'
+import { layout, withStoreLock } from './store.mjs'
+import { exists, readJson, sha256, writeJsonAtomic } from './util.mjs'
+
+const dependencyFiles = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock',
+  'bun.lock', 'bun.lockb', 'pyproject.toml', 'requirements.txt', 'poetry.lock', 'uv.lock', 'go.mod', 'go.sum',
+  'Cargo.toml', 'Cargo.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile', 'Gemfile.lock', 'composer.lock']
+
+// 仅核对项目根目录的依赖清单，不跟随链接，也不把清单正文写进快照。
+export function dependencyFingerprint(cwd) {
+  const root = discoverProjectRoot(cwd)
+  const entries = []
+  for (const name of dependencyFiles) {
+    const file = path.join(root, name)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) continue
+    if (!stat.isFile()) throw new Error('Cannot verify project dependencies.')
+    entries.push([name, sha256(fs.readFileSync(file))])
+  }
+  return sha256(JSON.stringify(entries))
+}
 
 const lifetime = 30 * 86400000
-const format = 'nebis.ranking.v2'
+const format = 'nebis.ranking.v3'
 const minTasks = 3
 const minRegressedTasks = 2
 const strongEvidence = 5
@@ -44,16 +64,28 @@ function evaluate(group, impact, evidence) {
   // 质量信号混合或只有一个任务退化时，不再用成本变化决定升降。
   if (quality.regressed && quality.improved) return 'inconclusive'
   if (quality.regressed) return evidence.regressedTasks >= minRegressedTasks ? 'regressed' : 'insufficient'
+  // 质量改善优先。仅凭节省升权时，单版本和扣过维护费的整批结果都要经得起移除最佳任务。
   if (quality.improved) return 'improved'
   if (bothPassedTasks < minTasks) return 'insufficient'
-  if (evidence.metric) return 'higher-cost'
-  const expense = group.money ?? tokens
-  const net = (impact.money ?? impact.tokens).netSaved
   if (group.money && (group.money.status !== 'priced' || impact.money.status !== 'priced')) return 'inconclusive'
-  if ([expense, humanMinutes, corrections].every((m) => m.grossSaved >= 0 && m.medianSaved >= 0) &&
-      ((expense.medianSaved > 0 && net > 0 && (!group.money || !group.money.dominated)) ||
-       (humanMinutes.medianSaved > 0 && impact.humanMinutes.netSaved > 0) || corrections.medianSaved > 0)) return 'lower-cost'
-  return 'inconclusive'
+  if (evidence.metric) return 'higher-cost'
+  const overall = impact.breakdown.overall
+  const metrics = [
+    [group.money ?? tokens, impact.money ?? impact.tokens, impact.money ?? overall.tokens.stability],
+    [humanMinutes, impact.humanMinutes, overall.humanMinutes.stability],
+    [corrections, impact.corrections, overall.corrections.stability],
+  ]
+  let saved = false
+  for (const [local, total, distribution] of metrics) {
+    const stats = local.stability ?? local
+    const net = total.netSaved ?? total.reduction
+    const after = (distribution.withoutBestTask ?? distribution.taskWeightedSaved) - (total.overhead ?? 0)
+    const remaining = stats.withoutBestTask ?? stats.taskWeightedSaved
+    const minimum = Math.min(local.grossSaved, local.medianSaved, remaining, net, after)
+    if (!Number.isFinite(minimum) || minimum < 0) return 'inconclusive'
+    if (minimum > 0 && !local.dominated) saved = true
+  }
+  return saved ? 'lower-cost' : 'inconclusive'
 }
 
 function factor(reason, evidence) {
@@ -110,7 +142,10 @@ function readPolicy(scope, cwd, taskType) {
   const data = readJson(fileFor(scope, cwd, taskType), missing)
   if (data === missing) return null
   const legacy = !taskType && data?.format === 'nebis.ranking.v1'
-  if ((!legacy && data?.format !== format) || data.taskType !== taskType || typeof data.created !== 'string' ||
+  const recognized = legacy || data?.format === 'nebis.ranking.v2' ||
+    (data?.format === format && (data.items?.length === 0 ||
+      (typeof data.dependencies === 'string' && /^[a-f0-9]{64}$/.test(data.dependencies))))
+  if (!recognized || data.taskType !== taskType || typeof data.created !== 'string' ||
       !Number.isFinite(Date.parse(data.created)) || !Array.isArray(data.items) ||
       !data.items.every((row) => validItem(row, legacy)) || new Set(data.items.map((row) => row.knowledgeId)).size !== data.items.length) {
     throw new Error('Unrecognized ranking file.')
@@ -128,6 +163,10 @@ function snapshotItems(scope, cwd, taskType, warnings, now) {
       warnings.push(`${label}: ranking is stale. Reassess with fresh task pairs.`)
       return []
     }
+    if (data.format === format && data.items.length && data.dependencies !== dependencyFingerprint(cwd)) {
+      warnings.push(`${label}: project dependencies changed. Reassess with fresh task pairs.`)
+      return []
+    }
     return data.items
   } catch {
     warnings.push(`${label}: unreadable ranking, ignoring this snapshot.`)
@@ -143,15 +182,6 @@ export function rankingFor(scope, cwd, warnings, now = Date.now(), taskType) {
     for (const row of snapshotItems(scope, cwd, taskType, warnings, now)) weights.set(row.knowledgeId, { ...row, taskType })
   }
   return weights
-}
-
-function versionLookup(scope, cwd) {
-  const versions = new Map(activeMemory(readMemory(scope, { cwd })).filter((m) => !isFixture(m)).map((m) => [m.id, memoryHash(m)]))
-  return (knowledgeId) => {
-    const [name, hash] = knowledgeId.split('@')
-    const [kind, id] = name.split(':')
-    return hash === (kind === 'skill' ? readSkill(scope, id, { cwd })?.hash.slice(0, 12) : versions.get(id))
-  }
 }
 
 export function cmdRanking(flags, args, cwd) {
@@ -221,7 +251,8 @@ export function cmdRanking(flags, args, cwd) {
     if (!exists(layout(scope, { cwd }).root)) die('Initialize the store before saving a ranking.', 2)
     withStoreLock(scope, () => {
       readPolicy(scope, cwd, taskType)
-      writeJsonAtomic(fileFor(scope, cwd, taskType), { format, ...target, created: new Date().toISOString(), items: eligible })
+      const dependencies = flags.uninstall ? undefined : dependencyFingerprint(cwd)
+      writeJsonAtomic(fileFor(scope, cwd, taskType), { format, ...target, dependencies, created: new Date().toISOString(), items: eligible })
     }, { cwd })
   }
   const mode = flags.write ? 'saved' : flags.file || flags.uninstall ? 'preview' : 'active'

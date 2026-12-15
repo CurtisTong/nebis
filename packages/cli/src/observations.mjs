@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { correctionCategory } from './hook.mjs'
 import { sha256 } from './util.mjs'
@@ -5,13 +6,33 @@ import { isHostInjectedRef } from './views.mjs'
 
 const known = (value) => typeof value === 'string' && value.trim() !== '' && value !== 'unknown'
 
+// 只核实系统固定的别名，不能用历史记录里的任意路径访问磁盘。
+const aliases = new Set()
+if (process.platform === 'darwin') {
+  for (const name of ['/tmp', '/var']) {
+    try { if (fs.realpathSync(name) === `/private${name}`) aliases.add(name) } catch { /* 保留原路径 */ }
+  }
+}
+
+function hostPath(value) {
+  const normalized = path.normalize(value)
+  const prefix = normalized.match(/^\/(?:tmp|var)(?=\/|$)/)?.[0]
+  return aliases.has(prefix) ? `/private${normalized}` : normalized
+}
+
+export function withinProject(root, directory) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory)) return false
+  const relative = path.relative(hostPath(root), hostPath(directory))
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+}
+
 // 用户库中的项目短名可能重复。只从记录还原根目录，不访问记录里的路径。
 export function projectOf(row, project) {
   if (!known(row.project)) return null
   if (project) return [project, path.basename(project)].includes(row.project) ? project : null
-  if (path.isAbsolute(row.project)) return path.normalize(row.project)
+  if (path.isAbsolute(row.project)) return hostPath(row.project)
   if (!known(row.cwd) || !path.isAbsolute(row.cwd)) return null
-  let root = path.normalize(row.cwd)
+  let root = hostPath(row.cwd)
   while (path.basename(root) !== row.project) {
     if (path.dirname(root) === root) return null
     root = path.dirname(root)

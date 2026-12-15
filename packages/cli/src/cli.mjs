@@ -41,6 +41,7 @@ import { cmdTasks } from './tasks.mjs'
 import { buildMeasuredTasks } from './usage-tasks.mjs'
 import { cmdFeedback } from './feedback.mjs'
 import { cmdToday } from './today.mjs'
+import { evaluatePilot, pilotExample } from './pilot.mjs'
 import { cmdKnowledgeReview } from './knowledge-review.mjs'
 import { recordDecision } from './decisions.mjs'
 import { cmdSync } from './sync.mjs'
@@ -120,6 +121,9 @@ Usage: nebis <command> [options]
   experiment plan|start|stop|report  inspect or manage the project recall study
   roi [--file <path>]     check net savings and sensitivity, or review coverage without pairs
   today                   review outstanding work, recall and experiment progress
+  pilot --file <path>     compare independent weekly strategy pairs offline (--examples for input)
+  knowledge inspect       read selected local versions by IDs from stdin
+  knowledge govern        preview versioned changes from stdin, --write requires reviewToken
   knowledge [--days <n>]  review knowledge versions, recurring issues and skill changes
   daily                   report usage, costs and issues over the last 24 hours
   weekly                  review seven days of outcomes and knowledge evidence
@@ -1621,6 +1625,28 @@ function cmdSchedule(flags, cwd) {
   )
 }
 
+function cmdPilot(flags, args, cwd) {
+  if (args.length || Boolean(flags.examples) === Boolean(flags.file) ||
+      Object.entries(flags).some(([key, v]) => v !== false && v !== undefined && !['json', 'file', 'examples'].includes(key))) {
+    die('Use pilot --examples or pilot --file <path> [--json].', 2)
+  }
+  if (flags.examples) return out(pilotExample(), true)
+  let result
+  try {
+    const file = path.resolve(cwd, flags.file)
+    const stat = fs.lstatSync(file)
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new Error()
+    result = evaluatePilot(JSON.parse(fs.readFileSync(file, 'utf8')))
+  } catch (error) { die(error.code === 2 ? error.message : 'Cannot read pilot manifest.', 2) }
+  const lines = [`${result.source} · ${result.status} · ${result.recommendation}`,
+    `Independent tasks ${result.coverage.tasks}, sessions ${result.coverage.sessions}, both passed ${result.coverage.bothPassed}`,
+    ...['humanMinutes', 'money', 'tokens'].map((unit) => {
+      const row = result[unit]
+      return `${unit}  measured ${row.tasks}  missing ${row.missing}  net ${row.netSaved ?? '—'}  without best ${row.withoutBestNet ?? '—'}`
+    }), result.reasons.join(', '), result.note]
+  out(result, flags.json, lines.filter(Boolean).join('\n'))
+}
+
 function cmdEffects(flags, args, cwd) {
   if (args.length || flags.write || flags.rollback) die('effects is read-only; nothing writes to it', 2)
   const scope = resolvedScope(flags, cwd)
@@ -2625,7 +2651,13 @@ async function dispatch(command, flags, args, cwd) {
   switch (command) {
     case 'today':
       return cmdToday(flags, args, cwd)
+    case 'pilot':
+      return cmdPilot(flags, args, cwd)
     case 'knowledge':
+      if (['govern', 'inspect'].includes(args[0])) {
+        const { cmdGovern } = await import('./governance.mjs')
+        return cmdGovern(flags, args, cwd, readStdin)
+      }
       return cmdKnowledgeReview(flags, args, cwd)
     case 'compare':
       return cmdCompare(flags, args, cwd)

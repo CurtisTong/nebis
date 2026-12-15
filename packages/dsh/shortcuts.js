@@ -211,6 +211,7 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
   const confirmations = new Map()
   const reviews = new Map()
   const decisions = new Map()
+  const governance = new Map()
   const call = async (args) => checked(await run(args))
 
   async function pending() {
@@ -292,10 +293,52 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
       return { scope, taskProject, taskId: review.taskId, status: review.status }
     }),
 
+    governInspect: shortcut(async (ids) => {
+      const data = checked(await runFeedback(['knowledge', 'inspect'], { ids }))
+      if (data.scope !== scope || data.written !== false || !Array.isArray(data.sources) ||
+          data.sources.length !== ids?.length || data.sources.some((row, i) => row.id !== ids[i] || typeof row.text !== 'string')) {
+        refuse('Cannot verify knowledge versions')
+      }
+      return { scope, taskProject, sources: data.sources.map(({ id, text }) => ({ id, text })) }
+    }),
+
+    governPreview: shortcut(async (decision) => {
+      if (!decision || decision.reviewToken !== undefined || !Array.isArray(decision.ids)) refuse('Invalid decision')
+      const preview = checked(await runFeedback(['knowledge', 'govern'], decision))
+      if (preview.scope !== scope || preview.action !== decision.action || preview.written !== false ||
+          JSON.stringify(preview.ids) !== JSON.stringify(decision.ids)) {
+        refuse('Cannot verify governance preview')
+      }
+      const token = randomUUID()
+      if (preview.reviewToken === null && preview.next) return { scope, taskProject, decision, next: preview.next, token: null }
+      if (!matches(reviewPattern, preview.reviewToken)) refuse('Missing governance token')
+      if (governance.size >= 32) governance.delete(governance.keys().next().value)
+      governance.set(token, { decision: { ...decision, reviewToken: preview.reviewToken }, expires: now() + 300000 })
+      return { scope, taskProject, token, decision, next: preview.next ?? null, risk: preview.risk ?? null,
+        restored: decision.action === 'restore' ? preview.after?.map(({ id, text }) => ({ id, text })) : null }
+    }),
+
+    governConfirm: shortcut(async (token) => {
+      const pending = governance.get(token)
+      governance.delete(token)
+      if (!pending || pending.expires <= now()) refuse('Refresh knowledge')
+      const { decision } = pending
+      const saved = checked(await runFeedback(['knowledge', 'govern', '--write'], decision))
+      if (saved.scope !== scope || saved.action !== decision.action || saved.written !== true ||
+          JSON.stringify(saved.ids) !== JSON.stringify(decision.ids)) refuse('Cannot verify knowledge change')
+      return { scope, taskProject, action: saved.action, ids: saved.ids, next: saved.next ?? null, proposalId: saved.proposalId ?? null }
+    }),
+
     knowledge: shortcut(async () => {
-      const data = await call(['knowledge', '--days', '30'])
+      const data = checked(await runFeedback(['knowledge', '--days', '30']))
       if (data.scope !== scope || !Array.isArray(data.versions)) refuse('Cannot verify knowledge scope')
-      return { scope, versions: data.versions.map(versionSummary), incomplete: !!data.warnings?.length }
+      const { items = [], policies = [], history = [] } = data.governance ?? {}
+      return { scope, taskProject, versions: data.versions.map(versionSummary), incomplete: !!data.warnings?.length,
+        governance: data.governance ? {
+          items: items.map(({ kind, ids, action, evidence }) => ({ kind, ids, action, tool: evidence?.tool, sessions: number(evidence?.sessions) })),
+          policies: policies.map(({ id, action, at }) => ({ id, action, at })),
+          history: history.map(({ id, action, at, canRestore }) => ({ id, action, at, canRestore })),
+        } : null }
     }),
 
     today: shortcut(async (locale) => {

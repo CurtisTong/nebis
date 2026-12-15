@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import fs from 'node:fs'
 import os from 'node:os'
 
 import path from 'node:path'
@@ -538,6 +539,38 @@ function cwdOf(session) {
   return typeof cwd === 'string' && cwd !== '' ? cwd : null
 }
 
+export function environmentReader(cwd, selection) {
+  // 只记录摘要。依赖文件未变时复用内容哈希，避免面板轮询反复读取大锁文件。
+  const cache = new Map()
+  const files = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
+    'pyproject.toml', 'requirements.txt', 'poetry.lock', 'uv.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts',
+    'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile.lock', 'composer.lock']
+  return () => {
+    try {
+      const { provider, model } = selection()
+      if (![provider, model].every((item) => typeof item === 'string' && item.trim())) return null
+      const parts = [cwd, provider, model]
+      for (let root = cwd; ; root = path.dirname(root)) {
+        for (const name of files) {
+          const file = path.join(root, name)
+          const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+          if (!stat) continue
+          if (!stat.isFile() || stat.size > 16 * 1024 * 1024) return null
+          const stamp = [stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join('-')
+          if (cache.get(file)?.stamp !== stamp) {
+            const hash = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+            cache.set(file, { stamp, hash })
+          }
+          parts.push([file, cache.get(file).hash])
+        }
+        if (root === os.homedir() || path.dirname(root) === root || fs.existsSync(path.join(root, '.git')) ||
+            fs.existsSync(path.join(root, '.nebis'))) break
+      }
+      return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+    } catch { return null }
+  }
+}
+
 /**
  * The panel's Host half.
  *
@@ -579,8 +612,10 @@ function installPanel(ctx, config, { command, commandArgs, readReceipt }) {
   const ledgerFile = typeof settings.ledger === 'string' && settings.ledger !== '' ? path.resolve(settings.ledger) : null
   // 项目只能提供记录，不能用仓库中的设置替用户开启自动复盘。
   const identity = createHash('sha256').update(JSON.stringify([scope, configuredRoot, command, commandArgs])).digest('hex')
+  let selection = null
   const panel = createPanel({
     scope,
+    environment: environmentReader(taskCwd, () => selection?.currentSelection()),
     stateFile: path.join(os.homedir(), '.dsh', 'nebis', `${identity}.json`),
     root: configuredRoot,
     run,
@@ -627,8 +662,12 @@ function installPanel(ctx, config, { command, commandArgs, readReceipt }) {
   // 缺少模型服务时仍保留审阅、记录、诊断和搜索。
   ctx.inject(['llm', 'agentDefaultModel'], (host) => {
     host.effect(() => {
+      selection = host.agentDefaultModel
       panel.assistant.setModel(createReflector(host))
-      return () => panel.assistant.setModel(null)
+      return () => {
+        selection = null
+        panel.assistant.setModel(null)
+      }
     }, 'nebis: isolated reflection')
   })
   return panel

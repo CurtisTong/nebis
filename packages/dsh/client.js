@@ -94,6 +94,8 @@ window.__ModuleLoader__.load({
         'mode.paused': 'Automation paused',
         'mode.title': 'Review mode',
         'mode.pause': 'Pause automation',
+        'mode.handoff': 'Automation paused for manual review. Check the activity and pending changes.',
+        'mode.environment': 'The model or project dependencies changed or cannot be verified. Re-evaluate new tasks before reauthorizing.',
         'mode.resume': 'Resume automation',
         'mode.switch': 'Switch to manual',
         'mode.enable': 'Confirm and enable',
@@ -151,6 +153,37 @@ window.__ModuleLoader__.load({
         'corr.miss': ' · Check possible missed match',
         'corr.empty': 'No new candidates in the last 30 days.',
         'corr.summary': '{independent} independent tasks · {repeated} repeats among {known} confirmed applicable outcomes · {unverified} unresolved',
+        'quick.governInspect': 'Review sources',
+        'quick.governPreview': 'Review change',
+        'quick.governConfirm': 'Change recorded',
+        'gov.staleReview': 'Check the version, scope and requested change. Refresh before retrying.',
+        'gov.back': 'Back to knowledge',
+        'gov.saved': 'Change recorded',
+        'gov.refresh': 'Check the active version. Review any export changes separately.',
+        'gov.confirmNote': 'Confirm only after checking the versions and scope. Export remains a separate step.',
+        'gov.high': 'High risk. Verify the source text and the versions you can restore.',
+        'gov.confirm': 'Confirm change',
+        'gov.body': 'Edited text',
+        'gov.reason': 'Reason for this change',
+        'gov.preview': 'Preview change',
+        'gov.source': 'Local content for review. Check applicability before merging. The first item is the merge target.',
+        'gov.merge': 'Review merge',
+        'gov.revise': 'Revise',
+        'gov.demote': 'Lower priority',
+        'gov.pause': 'Pause automatic recall',
+        'gov.archive': 'Archive',
+        'gov.resume': 'Remove override',
+        'gov.restore': 'Restore version',
+        'gov.negative': 'Repeated negative evidence',
+        'gov.conflict': 'Possible conflict',
+        'gov.expired': 'Expired',
+        'gov.duplicate': 'Possible duplicate',
+        'gov.stale': 'Check freshness',
+        'gov.uncertain': 'Effect unknown',
+        'gov.inspect': 'Review sources',
+        'gov.sessions': '{n} independent sessions',
+        'gov.more': 'Other suggestions',
+        'gov.history': 'Changes and recovery',
         'quick.knowledge': 'Knowledge impact',
         'quick.unavailable': 'Unable to load. Check the store and your nebis version.',
         'quick.incomplete': 'Some records are incomplete. Counts may be low.',
@@ -645,6 +678,8 @@ window.__ModuleLoader__.load({
         'mode.paused': '自动化已暂停',
         'mode.title': '审阅模式',
         'mode.pause': '暂停自动化',
+        'mode.handoff': '自动化已暂停，请人工核对活动记录与待审变更。',
+        'mode.environment': '模型或项目依赖已变化或无法核实。请用新任务重新评估，再决定是否授权恢复。',
         'mode.resume': '恢复自动化',
         'mode.switch': '切回人工审阅',
         'mode.enable': '确认开启全自动',
@@ -702,6 +737,37 @@ window.__ModuleLoader__.load({
         'corr.miss': ' · 疑似漏匹配',
         'corr.empty': '近 30 天暂无新候选。',
         'corr.summary': '独立任务 {independent} 项 · 适用且有反馈 {known} 项，其中复发 {repeated} 项 · 待核实 {unverified} 项',
+        'quick.governInspect': '核对知识来源',
+        'quick.governPreview': '核对知识变更',
+        'quick.governConfirm': '已记录知识变更',
+        'gov.staleReview': '请检查版本、范围和改动内容，刷新后再试。',
+        'gov.back': '返回知识效果',
+        'gov.saved': '已记录知识变更',
+        'gov.refresh': '请核对生效版本，导出变更需另行预览。',
+        'gov.confirmNote': '核对版本和适用范围后再确认。导出需要另行审阅。',
+        'gov.high': '高风险操作。请核实来源正文和可恢复版本。',
+        'gov.confirm': '确认知识变更',
+        'gov.body': '修订后完整内容',
+        'gov.reason': '改动原因',
+        'gov.preview': '预览知识变更',
+        'gov.source': '以下是本地存储的内容。合并前核实适用条件，第一项为合并目标。',
+        'gov.merge': '审阅合并',
+        'gov.revise': '修订',
+        'gov.demote': '降权',
+        'gov.pause': '暂停自动召回',
+        'gov.archive': '归档',
+        'gov.resume': '恢复原策略',
+        'gov.restore': '恢复旧版',
+        'gov.negative': '多次出现负面证据',
+        'gov.conflict': '疑似冲突',
+        'gov.expired': '已过期',
+        'gov.duplicate': '疑似重复',
+        'gov.stale': '核对时效',
+        'gov.uncertain': '效果不明',
+        'gov.inspect': '查看来源',
+        'gov.sessions': '{n} 个独立会话',
+        'gov.more': '其他治理建议',
+        'gov.history': '变更与恢复',
         'quick.knowledge': '知识效果',
         'quick.unavailable': '无法读取，请检查存储库和 nebis 版本。',
         'quick.incomplete': '部分记录不完整，统计可能偏低。',
@@ -3652,7 +3718,7 @@ window.__ModuleLoader__.load({
         if (state.shortcut?.view === 'undo' || state.shortcut?.view === 'rollback') {
           // 撤销表单会卸载历史列表，因此返回时按提案编号聚焦新挂载的按钮。
           const id = state.shortcut.id
-          const canReturn = state.shortcut.view === 'undo' && state.meta.assistant.history?.some(
+          const canReturn = state.shortcut.view === 'undo' && reviewHistory(state.meta.assistant).some(
             (item) => item.kind === 'merged' && item.id === id && item.canRollback === true,
           )
           if (!canReturn) ownElement('nb-nav-activity')?.focus?.()
@@ -3672,7 +3738,7 @@ window.__ModuleLoader__.load({
         const shortcut = active ?? (op === 'feedbackPreview' && today?.value?.reminder?.taskId === params?.taskId
           ? { view: 'feedbackPreview' } : null)
         if (!meta?.assistant || !shortcut || shortcut.busy) return
-        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm', 'correctionConfirm', 'correctionSuggest'].includes(op)
+        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm', 'correctionConfirm', 'correctionSuggest', 'governConfirm'].includes(op)
         const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
@@ -3702,7 +3768,7 @@ window.__ModuleLoader__.load({
           restoreFocus('shortcut')
           return
         }
-        store.set({ shortcut: result }, { knowledgeChanged: op === 'rollback' })
+        store.set({ shortcut: result }, { knowledgeChanged: ['rollback', 'governConfirm'].includes(op) })
       }
       const show = (view, patch = {}) => {
         const { meta, shortcut } = store.get()
@@ -3934,6 +4000,58 @@ window.__ModuleLoader__.load({
         }))
     }
 
+    function Governance({ t, panel, controls }) {
+      const { view, value, change, reason = '', revisionText } = panel
+      const { run, show, edit } = controls
+      const back = shortcutButton(t('gov.back'), () => show('knowledge'))
+      const actions = (row) => h('div', null, t(`gov.${row.action}`), ' · ', row.ids.join(' + '))
+      if (view === 'governConfirm') return h(React.Fragment, null, h('strong', { role: 'status' },
+        value.proposalId || t('gov.saved')), actions(value), h('p', null, value.next ?? t('gov.refresh')), back)
+      if (view === 'governPreview') return h(React.Fragment, null, actions(value.decision),
+        h('p', null, value.decision.reason), value.decision.text && h('pre', { className: 'nb-code' }, value.decision.text),
+        value.risk === 'high' && h('div', { role: 'alert' }, t('gov.high')),
+        value.restored?.map((row) => h('div', { key: row.id }, row.id, h('pre', { className: 'nb-code' }, row.text))),
+        h('div', { className: 'nb-note' }, value.next ?? t('gov.confirmNote')),
+        h('div', { className: 'nb-quick__row' }, value.token && shortcutButton(t('gov.confirm'), () => run('governConfirm', { token: value.token })), back))
+      const inspect = (ids) => run('governInspect', { ids })
+      const prepare = (action, ids, text) => edit({ change: { action, ids }, revisionText: text, reason: '' })
+      if (change) {
+        const writing = ['revise', 'merge'].includes(change.action)
+        const text = revisionText ?? ''
+        return h(React.Fragment, null, actions(change),
+          writing && h('label', null, t('gov.body'), h('textarea', { className: 'nb-lookup__input', rows: 6, value: text,
+            onChange: (e) => edit({ revisionText: e.target.value }) })),
+          h('label', null, t('gov.reason'), h('input', { className: 'nb-lookup__input', value: reason, maxLength: 300,
+            onChange: (e) => edit({ reason: e.target.value }) })),
+          h('div', { className: 'nb-quick__row' }, shortcutButton(t('gov.preview'), () => run('governPreview', {
+            decision: { ...change, reason: reason.trim(), ...(writing ? { text } : {}) },
+          }), { disabled: !reason.trim() || (writing && !text.trim()) }),
+          shortcutButton(t('act.cancel'), () => edit({ change: null, reason: '', revisionText: null }))))
+      }
+      if (view === 'governInspect') {
+        const { sources } = value
+        const merge = sources.length === 2 && sources[0].id.split(':')[0] === sources[1].id.split(':')[0]
+        return h(React.Fragment, null, h('div', { className: 'nb-note' }, t('gov.source')),
+          sources.map(({ id, text }) => h('div', { key: id }, h('strong', null, id), h('pre', { className: 'nb-code' }, text),
+            h('div', { className: 'nb-quick__row' }, ['revise', 'demote', 'pause', ...(id.startsWith('memory:') ? ['archive'] : [])].map((action) =>
+              shortcutButton(t(`gov.${action}`), () => prepare(action, [id], text), { key: action }))))),
+          h('div', { className: 'nb-quick__row' }, merge && shortcutButton(t('gov.merge'), () => prepare('merge', sources.map((s) => s.id), sources[0].text)), back))
+      }
+      const { items, policies, history } = value.governance
+      const row = (item, index) => h('div', { key: index, className: 'nb-quick__line' },
+        h('strong', null, t(`gov.${item.kind}`)), h('span', null, item.ids.join(' · ')),
+        item.tool, item.sessions && fill(t('gov.sessions'), { n: item.sessions }),
+        shortcutButton(t(`gov.${item.action}`), () => inspect(item.ids.slice(0, 2))))
+      return h(React.Fragment, null,
+        items.length ? row(items[0], 0) : null,
+        items.length > 1 && h('details', null, h('summary', null, `${t('gov.more')} (${items.length - 1})`), items.slice(1).map(row)),
+        policies.length + history.length > 0 && h('details', null, h('summary', null, t('gov.history')),
+          [...policies, ...history].map(({ id, at, action, canRestore }, i) => h('div', { key: i, className: 'nb-quick__line' },
+            formatters.time(at), ' · ', t(`gov.${action}`), ' · ', id,
+            canRestore ? shortcutButton(t('gov.restore'), () => prepare('restore', [id])) :
+              i < policies.length ? shortcutButton(t('gov.resume'), () => prepare('resume', [id])) : null))))
+    }
+
     function KnowledgeImpact({ t, panel, controls }) {
       const { value, query = '', filter = 'all' } = panel
       const search = query.trim().toLowerCase()
@@ -3944,6 +4062,7 @@ window.__ModuleLoader__.load({
       })
       return h(React.Fragment, null,
         h('div', { className: 'nb-note' }, t('impact.note')),
+        value.governance && !query && filter === 'all' ? h(Governance, { t, panel, controls }) : null,
         value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
         h('input', { type: 'search', className: 'nb-lookup__input', placeholder: t('impact.search'), 'aria-label': t('impact.search'),
           value: query, maxLength: 100, onChange: (event) => controls.edit({ query: event.target.value }) }),
@@ -3957,7 +4076,9 @@ window.__ModuleLoader__.load({
           const line = (name) => h('div', null, fill(t(`impact.${name}`), values))
           return h('li', { key: item.knowledgeId }, h('strong', null, item.knowledgeId), ' · ', t(`impact.${item.state}`),
             h('div', null, word(t, `impact.${item.action}`, '—')), line('metrics'), line('tasks'),
-            h('details', null, h('summary', null, t('impact.detail')), line('attribution'), line('signals'), line('cost'),
+            h('details', null, h('summary', null, t('impact.detail')),
+              value.governance && item.state !== 'unverified' ? shortcutButton(t('gov.inspect'), () => controls.run('governInspect', { ids: [item.knowledgeId] })) : null,
+              line('attribution'), line('signals'), line('cost'),
               item.basis && item.currency && item.amount != null ? h('div', null, t(`impact.${item.basis}`), ' · ', item.currency, ' ', item.amount) : null,
               item.rows?.length ? h(React.Fragment, null, h('strong', null, fill(t('impact.related'), { n: item.rows.length })),
                 item.rows.map((task) => h('div', { key: task.taskId }, h(TaskInfo, { t, task }),
@@ -4074,6 +4195,8 @@ window.__ModuleLoader__.load({
           link('preview'))
       } else if (view === 'reflect' && !assistant.available) {
         content = handoff
+      } else if (['governInspect', 'governPreview', 'governConfirm'].includes(view) && value) {
+        content = h(Governance, { t, panel, controls })
       } else if (['corrections', 'correctionPreview', 'correctionConfirm'].includes(view) && value) {
         content = h(CorrectionReview, { t, panel, controls, assistant })
       } else if (view === 'preview' && value) {
@@ -4082,7 +4205,7 @@ window.__ModuleLoader__.load({
         content = h('div', { role: 'status' }, fill(t('quick.applied'), { n: value.applied }))
       }
       const error = panel.errorKey ? t(panel.errorKey) : panel.error
-      const inline = ['search', 'knowledge', 'history', 'corrections', 'correctionPreview', 'correctionConfirm'].includes(view)
+      const inline = ['search', 'knowledge', 'history', 'governInspect', 'governPreview', 'governConfirm', 'corrections', 'correctionPreview', 'correctionConfirm'].includes(view)
       if (view === 'source') return null
       return h(inline ? 'div' : Drawer, inline
         ? { key: view, className: `nb-tool nb-tool--${view}`, id: 'nb-shortcut' }
@@ -4092,6 +4215,7 @@ window.__ModuleLoader__.load({
         busy ? h('div', { role: 'status' }, t('act.busy')) : null,
         error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
           ['doctor', 'preview', 'knowledge', 'pending'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          view.startsWith('govern') ? shortcutButton(t('gov.back'), () => show('knowledge')) : null,
           ['correctionPreview', 'correctionConfirm'].includes(view) ? shortcutButton(t('corr.back'), () => show('corrections')) : null,
           view === 'feedbackPreview' ? shortcutButton(t('task.back'), () => show('pending')) : null,
           view === 'reflect' ? link('doctor') : null) : null,
@@ -4128,9 +4252,15 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function reviewHistory(assistant) {
+      const history = assistant.history ?? []
+      const visible = new Set(history.filter((row) => row.kind === 'merged').map((row) => row.id))
+      return [...history, ...(assistant.reversible ?? []).filter((row) => !visible.has(row.id))]
+    }
+
     function Workspace({ state, t, controls, scopeLabel }) {
       const { page, knowledgeView, shortcut } = state
-      const history = state.meta.assistant.history ?? []
+      const history = reviewHistory(state.meta.assistant)
       const info = page === 'activity' ? 'home.activityNote'
         : knowledgeView === 'source' ? 'home.originNote' : knowledgeView === 'search' ? 'home.findNote' : null
       return h('div', { className: 'nb-workspace' },
@@ -4150,7 +4280,8 @@ window.__ModuleLoader__.load({
 
     function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry }) {
       const { assistant } = state.meta
-      const { mode, phase, history = [], used, dailyLimit, failures, failureLimit } = assistant
+      const { mode, phase, used, dailyLimit, failures, failureLimit } = assistant
+      const history = reviewHistory(assistant)
       const { today, report, shortcut } = state
       const day = today?.value
       const batch = report?.reflection?.batch
@@ -4163,7 +4294,7 @@ window.__ModuleLoader__.load({
       const taskCount = Number.isInteger(day?.pending) && day.pending >= 0 ? day.pending : null
       const busy = Boolean(shortcut?.writing || state.action?.busy)
       const running = phase && phase !== 'idle'
-      const issue = assistant.error || (mode !== 'manual' && !assistant.available)
+      const issue = assistant.handoff || assistant.error || (mode !== 'manual' && !assistant.available)
       const empty = report?.coverage?.queue?.complete === null && !report?.history?.days && !report?.capture?.records && !report?.gate?.filed
       const next = running ? 'progress' : issue ? 'issue' : mode === 'paused' ? 'resume'
         : assistant.needsExport ? 'preview' : total > 0 && pending.rows?.length ? 'review' : taskCount ? 'pending'
@@ -4191,7 +4322,7 @@ window.__ModuleLoader__.load({
           break
         case 'issue':
           title = t('home.problem')
-          description = assistant.error || t('home.unavailable')
+          description = assistant.handoff ? t(assistant.handoff === 'environment' ? 'mode.environment' : 'mode.handoff') : assistant.error || t('home.unavailable')
           button = trigger('mode', t('mode.issue'), true)
           break
         case 'resume':

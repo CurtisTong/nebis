@@ -8812,6 +8812,12 @@ check('every --json shape matches the documented contract', () => {
     insights: () => run(['insights', '--json'], { cwd: dir }),
     'recall --preview': () => run(['recall', '--preview', 'contract', '--json'], { cwd: dir }),
     health: () => run(['health', '--json'], { cwd: dir }),
+    pilot: () => {
+      const file = path.join(dir, 'pilot.json')
+      fs.writeFileSync(file, run(['pilot', '--examples'], { cwd: dir }).stdout)
+      return run(['pilot', '--file', file, '--json'], { cwd: dir })
+    },
+    'pilot --examples': () => run(['pilot', '--examples', '--json'], { cwd: dir }),
     impact: () => {
       const file = path.join(dir, 'impact.json')
       fs.writeFileSync(file, run(['impact', '--examples'], { cwd: dir }).stdout)

@@ -108,6 +108,17 @@ test('过滤合成会话、夹具、弱信号、注入和临时纠正，混合�
   assert.equal(discover().candidates.length, 1)
 })
 
+test('系统临时目录别名仍指向同一项目，其他同名项目不得混入', (t) => {
+  const { cwd, record, discover, sessions } = sandbox(t)
+  const hostPath = process.platform === 'darwin' ? cwd.replace(/^\/private\/(var|tmp)\//, '/$1/') : cwd
+  record('a', -3)
+  record('b', -2, undefined, { cwd: hostPath })
+  record('c', -1, undefined, { cwd: path.join(hostPath, '..', 'other', 'repo') })
+  const { candidates } = discover()
+  assert.equal(candidates.length, 1)
+  assert.deepEqual(sessions(candidates[0]), ['a', 'b'])
+})
+
 test('用户库中同名项目、不同宿主及来源分开，时间窗口包含起止边界，坏文件仅报告通用警告', (t) => {
   const { cwd, record, discover, sessions } = sandbox(t, 'user')
   record('a', -day)

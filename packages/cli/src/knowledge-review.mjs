@@ -2,6 +2,7 @@ import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { adoption } from './daily-evidence.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { buildEffects, exposureWindow, versionedId } from './exposure.mjs'
+import { governanceReview } from './governance.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildImprove } from './improve.mjs'
 import { isFixture, lifecycleOf } from './lifecycle.mjs'
@@ -386,7 +387,8 @@ export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), 
   const versions = versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const priority = priorityItems(scope, days, issues, versions, flows)
-  return { scope, window: gaps.window, issues, versions, workflows: flows, priority, warnings: [...warnings],
+  const governance = governanceReview(scope, cwd, { current, versions, tasks: measured.tasks, groups, warnings, now, days })
+  return { scope, window: gaps.window, issues, versions, workflows: flows, priority, governance, warnings: [...warnings],
     note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
 }
 
@@ -411,6 +413,8 @@ export function cmdKnowledgeReview(flags, args, cwd) {
   if (flags.json) return out(result, true)
   const label = (action) => zh ? knowledgeActionsZh[action] ?? action : action
   const lines = [zh ? `知识复核（${scope === 'project' ? '项目库' : '个人库'}，近 ${days} 天）` : `Knowledge review (${scope}, last ${days}d)`]
+  const first = result.governance.first
+  if (first) lines.push(`${zh ? '优先复核' : 'Review first'} · ${first.kind} · ${first.action} · ${first.ids.join(' + ')}`)
   for (const item of result.priority) lines.push(`- ${label(item.action)}  ${item.command}`)
   for (const i of result.issues) lines.push(`${i.fingerprint}  ${i.signal}  ${i.sessions} ${zh ? '个会话' : 'sessions'}  ${guidance[i.diagnosis][zh ? 2 : 1]}`)
   for (const v of result.versions) {

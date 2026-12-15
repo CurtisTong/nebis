@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Version requirements.** Use 0.4.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.5.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 | Goal | Start here |
 |---|---|
@@ -112,9 +112,17 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.4.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.5.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
+
+**Knowledge governance.** In Knowledge → Knowledge impact, or `governance` in `nebis knowledge --json`, review the leading suggestion before expanding others. Check conflicts, expiry, duplicate claims, overlapping skill descriptions and uncertain effects. Only independent sessions with adoption proof and explicit rejection of that version count as sustained negative evidence. Two suggest lower priority, three suggest a pause and five suggest archiving a memory. These are manual checks. Overlapping descriptions do not prove identical behavior. Reads or corrections following exposure alone cannot change policy.
+
+Send `{"ids":["<full version ID>"]}` on stdin to `nebis knowledge inspect --json` to inspect local content. Preview `nebis knowledge govern --json` with `{"action":"revise","ids":["<full version ID>"],"text":"Complete new text","reason":"Reason for the edit"}`. Review, add `reviewToken` to the same object, then repeat with `--write`. Use two versions of the same kind for `merge`, primary first. Omit `text` for `archive`, `restore`, `demote`, `pause` and `resume`. Memory merges preserve sources. Restore either eligible old ID in `governance.history` to undo the entire merge, newest changes first. Skill edits create pending proposals or return manual guidance for missing sources. Review replay and acceptance separately. Pause a secondary skill separately and use `versions` to inspect or restore prior content. A pause affects automatic recall only. Resume removes the manual override. Preview exports separately.
+
+**Independent pilot.** Generate JSON with `nebis pilot --examples` and review locally with `nebis pilot --file pilot.json --json`. Each file covers one user and week, project, host, model and acceptance standard. Verify fresh tasks, separate sessions and no contamination before entering data. Task `humanMinutes` covers explanations, corrections and repeated operations. Count additional maintenance, rework, paid charges and tokens once in batch `overhead`. Use actual bills in one currency for `paid`. Omit unknown measurements. Never convert tokens to time. Optional `audit` covers first eligible writes on new installations, daily reminders and verified recovery of automatic changes.
+
+Start with `coverage`, response by arm, first pass, final quality and recurrence. `humanMinutes`, `money` and `tokens` each report `netSaved` and `withoutBestNet` on double passes, retaining full overhead. A zero baseline supports absolute differences only. Considering a candidate requires at least three independent double passes, three applicable recurrence responses, complete feedback, no quality loss, 30% lower recurrence, 20% less intervention, at most five weekly maintenance minutes and robust positive savings in all three units. Examples and insufficient evidence keep the current strategy. The report never changes weights. `ranking` has a separate paired file format and prioritizes quality. Cost promotions must survive removal of the best task. Re-evaluate new weight snapshots after dependency changes.
 
 **Repeated corrections and follow-up.** Open Knowledge → Repeated corrections in DSH. The last 30 days are grouped by project, host and independent session. Verify the scope even for equal fingerprints. Pairs among the five latest singleton fingerprints per source can help spot paraphrases, but older matches may be missed. Temporary requests, tool failures and retries in one session cannot establish recurrence. A historical digest cannot recover the original words or their duration. Edit the object, constraint and change manually or explicitly authorize the host model to classify just two summaries you provide. This consumes reflection quota. Manual review remains available offline.
 
@@ -365,6 +373,9 @@ roi [--days 30] [--file pairs.json] [--prices prices.json]  review coverage, net
 daily [--prices prices.json] [--impact pairs.json]  report the last 24 hours
 weekly [--prices prices.json] [--impact pairs.json]  report the last seven days
 stale [--file baseline.json] [--days 30]  flag guidance for review
+pilot --file <path>      compare weekly strategy pairs, --examples prints a manifest
+knowledge inspect        inspect local version IDs supplied on stdin
+knowledge govern         preview a governance decision, confirm with reviewToken and --write
 corrections             review repeated corrections and follow-up tasks
 corrections review      preview a decision from stdin, add reviewToken and --write to save
 patterns [--days 30]     find possible causes across sessions

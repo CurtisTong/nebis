@@ -1,10 +1,9 @@
-import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
 import { loadConfig } from './cli-core.mjs'
 import { isTemporaryCorrection } from './hook.mjs'
 import { isFixture } from './lifecycle.mjs'
-import { fingerprintsFor, origin, projectOf } from './observations.mjs'
+import { fingerprintsFor, origin, projectOf, withinProject } from './observations.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { readQueueSince } from './store.mjs'
 import { buildTasks } from './tasks.mjs'
@@ -34,8 +33,7 @@ function collect(rows, scope, cwd, now, days, warnings) {
         /^(?:unknown$|anon-)/i.test(row.session) || row.session.length > 128 || row.session !== row.session.trim() ||
         /[\x00-\x1f\x7f]/.test(row.session)) continue
     const root = projectOf(row, project)
-    if (row.cwd != null && (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd) ||
-        /^\.\.(?:[/\\]|$)/.test(path.relative(root, row.cwd)))) continue
+    if (row.cwd != null && !withinProject(root, row.cwd)) continue
     const hashes = correctionHashes(row, source)
     if (!hashes.length) continue
     if (!groups.has(source)) groups.set(source, {

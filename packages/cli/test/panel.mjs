@@ -3100,6 +3100,33 @@ await checkAsync('任务验收限制范围和参数，预览后仅能确认一�
   assert(page.render().text.includes('验收已记录') && !(await post(body)).ok, '已确认的预览不得重放')
 })
 
+await checkAsync('知识治理从一个建议进入，检查高风险预览并核对一次性确认', async () => {
+  const ids = ['memory:a@123456789abc', 'memory:b@123456789abc']
+  const writes = []
+  const { page, click, post } = reviewPage({ runFeedback: async (args, input) => {
+    const scope = 'user'
+    if (args[1] === '--days') return { ok: true, value: { scope, versions: [], governance: {
+      items: [{ kind: 'duplicate', ids, action: 'merge' }, { kind: 'uncertain', ids: [ids[0]], action: 'inspect' }] } } }
+    if (args[1] === 'inspect') return { ok: true, value: { scope, sources: ids.map((id) => ({ id, text: '核对订单字段' })), written: false } }
+    if (args.includes('--write')) writes.push(input)
+    return { ok: true, value: { scope, ids, action: 'merge', written: args.includes('--write'), reviewToken: 'd'.repeat(64), risk: 'high' } }
+  } })
+  await click('知识')
+  await click('知识效果')
+  assert(page.render().text.includes('疑似重复') && page.render().text.includes('其他治理建议'), '未突出首条建议')
+  await click('审阅合并')
+  assert(page.render().text.includes('核对订单字段'), '合并前应读取实际来源')
+  await click('审阅合并')
+  assert(page.render().button('预览知识变更').props.disabled, '缺少理由不可提交')
+  page.render().nodes.find((node) => node.type === 'input' && node.props.maxLength === 300).props.onChange({ target: { value: '合并相同约束' } })
+  await click('预览知识变更')
+  assert(page.render().text.includes('高风险') && !writes.length, '遗漏风险或预览发生写入')
+  await click('确认知识变更')
+  assert(writes.length === 1 && writes[0].reviewToken === 'd'.repeat(64), '未使用确认快照')
+  assert(!(await post(page.requests.at(-1).body)).ok && writes.length === 1, '不应复用令牌')
+  assert(!(await post({ op: 'governPreview', decision: {}, cwd: '/tmp' })).ok, '拒绝跨目录操作')
+})
+
 await checkAsync('重复纠正候选不能按指纹直接采纳，忽略需要一次性确认', async () => {
   const id = 'a'.repeat(24)
   const evidence = ['a', 'b'].map((letter) => ({ session: letter.repeat(24), at: '2026-01-01T00:00:00Z', fingerprint: 'e'.repeat(16) }))

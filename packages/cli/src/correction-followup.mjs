@@ -1,8 +1,7 @@
-import path from 'node:path'
 import { loadConfig } from './cli-core.mjs'
 import { activeReviewExperiment } from './experiment.mjs'
 import { exposureWindow } from './exposure.mjs'
-import { fingerprintsFor, origin } from './observations.mjs'
+import { fingerprintsFor, origin, withinProject } from './observations.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { buildTasks } from './tasks.mjs'
 import { sha256 } from './util.mjs'
@@ -70,8 +69,7 @@ export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 
       // 候选与任务报告都对自定义工具名做了脱敏，不能用它筛选原始队列。
       if (task.tool !== rule.tool || group.project !== rule.project || group.source !== rule.source ||
           sessions.has(group.session) || originals.has(task.id) || !(started > at && started >= start)) return
-      if (project && group.rows.some((row) => row.cwd != null && (typeof row.cwd !== 'string' ||
-          !path.isAbsolute(row.cwd) || /^\.\.(?:[/\\]|$)/.test(path.relative(project, row.cwd))))) {
+      if (project && group.rows.some((row) => row.cwd != null && !withinProject(project, row.cwd))) {
         warnings.add('Skipped tasks with conflicting project paths.')
         return
       }

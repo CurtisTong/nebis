@@ -150,6 +150,7 @@ in a long window means "not retained", never "nothing happened".
 
 - DSH 的 `reflection-usage` 回执属于当前库的维护开销。`cost.usage.reflection` 中 `attempts` 为调用次数，`knownTokens` 为已知 Token 小计，`unknownTokens` 为缺失总量的调用次数，`tokens` 仅在完整时有值。`costs` 按币种列出已计价小计。调用不增加任务数或验收分母。复盘费用已经包含在 `accounting` 和两期单位成本中，不得再扣一次。配对附件仍以自身的 `overhead` 为准。该数据不进入 `nebis.analytics` v1 或团队 ledger。
 
+- `pilot` 独立核对单用户、单周、同宿主项目与验收口径。先报覆盖、两组缺失与独立任务数。人工时间、实际费用和 Token 各自去除最佳任务后仍保留整批额外开销，未知不补零。它与日常实验、历史配对和 `nebis.analytics` v1 分开报告。
 - 自 0.3.2 起，`effects.items[].taskEvidence` 与会话统计分开，无法归属的曝光单列，未确认读取保留未知。实验新分配的任务按组预抽样，`reviewSampling` 分列缺失和诊断。旧样本不补抽，跳过不计入明确验收。
 - `today` 汇总近 24 小时和跨日待办，`knowledge` 按版本关联问题、采用凭证和复发。`workflows` 只给下一步复查动作，不执行任务卡。
 - `periodFeedback` 按反馈时间列出补录，避免重复计算旧任务费用。`sessionUsage` 保留无法拆分的 Claude Code 和 Codex 会话数据，结合 `attribution` 识别未知值。`cost.unpriced.incompleteSync` 提示 ZCode 需重新同步报告窗口。

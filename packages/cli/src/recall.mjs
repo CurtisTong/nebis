@@ -4,6 +4,7 @@ import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking.mjs'
+import { manualPolicies } from './govern-policy.mjs'
 import { DEFAULTS, recallSources, recallTaskTypes, semanticGroups } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { chineseText } from './locale.mjs'
@@ -109,6 +110,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const knownClaims = new Set()
   const warnings = []
   const weights = new Map()
+  const policies = new Map()
   for (const scope of scopes) {
     if (scope === 'project' && !project) continue
     const promotedOnly = documents && scopes[0] === 'project' && scope === 'user'
@@ -137,6 +139,13 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
     }
     weights.set(scope, rankingFor(scope, cwd, warnings, now, taskType))
+    if (scope === 'project' || scope === 'user') {
+      try { policies.set(scope, manualPolicies(scope, cwd)) }
+      catch {
+        warnings.push(`${scope}: cannot verify manual policy. Automatic recall paused for this source.`)
+        policies.set(scope, null)
+      }
+    }
     if (promotedOnly) continue
     const team = scope === 'team' ? loadTeam({ cwd, config }) : null
     if (team?.problems.length) warnings.push(`team: ${team.problems.length} problem(s), check nebis doctor`)
@@ -166,8 +175,17 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
     }
   }
   for (const hit of candidates) {
-    const prior = weights.get(hit.scope)?.get(`${hit.kind}:${hit.id}@${hit.version}`)
-    if (prior) {
+    const id = `${hit.kind}:${hit.id}@${hit.version}`
+    const prior = weights.get(hit.scope)?.get(id)
+    const policy = policies.get(hit.scope)
+    const action = policy?.get(id)?.action
+    if (policy === null) {
+      hit.ranking = { source: 'manual', factor: 1, reason: 'unverified', manualOnly: true }
+    } else if (action) {
+      // 人工降权不能解除实测暂停，恢复后仍按当前场景与全局策略选取。
+      hit.ranking = { source: 'manual', factor: 0.75, reason: action }
+      if (action === 'pause' || prior?.manualOnly) hit.ranking.manualOnly = true
+    } else if (prior) {
       hit.ranking = { factor: prior.factor, reason: prior.reason, tasks: prior.tasks }
       if (taskType) hit.ranking.source = prior.taskType ? 'task-type' : 'global'
       if (prior.taskType) hit.ranking.taskType = prior.taskType
@@ -341,9 +359,9 @@ export function cmdRecall(flags, args, cwd) {
         return `[${scope}] ${knowledgeId} · ${score}${groups ? ` (${groups})` : ''}`
       }),
       ...ranked.map(({ knowledgeId, ranking: r }) => {
-        const source = r.taskType ?? (zh ? '全局' : 'global')
-        const tasks = zh ? `${r.tasks} 个任务` : `${r.tasks} tasks`
-        return `${knowledgeId} · ${source} ×${r.factor} · ${r.reason} (${tasks})${r.manualOnly ? ` · ${label('manual-only')}` : ''}`
+        const source = r.source === 'manual' ? (zh ? '人工' : 'manual') : r.taskType ?? (zh ? '全局' : 'global')
+        const tasks = r.tasks === undefined ? '' : ` (${r.tasks} ${zh ? '个任务' : 'tasks'})`
+        return `${knowledgeId} · ${source} ×${r.factor} · ${r.reason}${tasks}${r.manualOnly ? ` · ${label('manual-only')}` : ''}`
       }),
       zh ? `${p.placement} · ${p.taskType} (${p.source}) · 已选 ${output.selected.length}/${p.limit} 条 · 最低分 ${p.minScore}` : `${p.placement} · ${p.taskType} (${p.source}) · ${output.selected.length}/${p.limit} items · min score ${p.minScore}`,
       zh ? `${bytes}/${p.maxBytes} 字节（提示头 ${headerBytes}） · 约 ${estimatedTokens}/${p.maxTokens} Token · 会话剩余 ${p.remainingSessionBytes}/${p.sessionBytes} 字节` :

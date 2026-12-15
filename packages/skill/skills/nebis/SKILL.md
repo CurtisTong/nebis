@@ -8,7 +8,7 @@ license: MIT
 
 ## 先判断用户要做什么
 
-本技能面向 0.4.0 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+本技能面向 0.5.0 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 查询任务经验时直接运行 `nebis recall --json -- "任务关键词"`，不要为了检索打开复盘批次。其他操作先运行 `nebis status --json`，核对 `activeScope` 和 `scopes` 中的路径。项目缺少 `.nebis/` 时常规写入会落到 `user`。用户指定项目或个人范围时，从查询到写入都带上 `--scope project` 或 `--scope user`。提案里的 `scope` 表示变更类型，存储位置看 `storeScope`。
 
@@ -38,6 +38,8 @@ license: MIT
 
 ## 核对任务、验收与实验
 
+- `nebis knowledge --json` 中先核对 `governance.first`。治理时用 `knowledge inspect` 查看本地来源，`knowledge govern` 从标准输入预览，人工核对旧版本与恢复方式后才能带 `reviewToken` 和 `--write`。模型或依赖变化后重新评估，不主动恢复自动化。
+- `nebis pilot --examples` 查看清单，`nebis pilot --file pilot.json --json` 核对独立配对的质量、人时、实付和 Token。只计实测、互斥的时间，分开报告各宿主和去最佳任务结果。
 - `nebis corrections --json` 查独立会话的明确纠正。先由用户核对对象、约束和适用范围，不能从指纹还原原文。`corrections review --json` 从标准输入预览，人工确认后带 `reviewToken` 和 `--write`。代码、配置和提案另审。后续独立任务须分别复查匹配、提供、采用、验收和同类复发。
 - DSH 本轮状态以对应写入回执为准。`feedback --task <id> --skip --review-token <hash>` 预览跳过，确认加 `--write`，不算通过。实验用分组预抽样 `reviewSampling`，单列诊断，按版本核对 `effects` 的 `taskEvidence`。
 - DSH 面板可直接验收任务、查看知识效果与复盘历史。确认前核对任务和宿主目录，旧预览失效后重新读取 `feedback --pending`，不绕过 `--review-token` 校验。未经用户明确授权，不开启自动模式或向外部模型发送验收数据。

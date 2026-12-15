@@ -20,7 +20,7 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **版本要求。** 本节新功能需使用 0.4.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.5.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -442,6 +442,9 @@ roi [--days 30] [--file pairs.json] [--prices prices.json]  查看覆盖率、�
 daily [--prices prices.json] [--impact pairs.json]  查看滚动一天报告
 weekly [--prices prices.json] [--impact pairs.json]  查看滚动七天报告
 stale [--file baseline.json] [--days 30]  列出可能过期的知识
+pilot --file <path>      比较一周独立任务的两种召回策略，--examples 输出样例
+knowledge inspect        按标准输入中的版本标识查看本地正文
+knowledge govern         预览人工治理决定，确认后带 reviewToken 和 --write
 corrections             核对跨会话重复纠正、改进提案及后续任务
 corrections review      从标准输入预览决定，带 reviewToken 和 --write 才保存
 patterns [--days 30]     跨会话查找可能的共同根因
@@ -582,9 +585,17 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.4.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.5.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
+
+**知识治理。** DSH「知识 → 知识效果」和 `nebis knowledge --json` 的 `governance` 优先展示一项建议，其余按需展开。检查冲突、过期、相同记忆、技能描述重叠及证据不足。只有同一版本有采用凭证和明确人工否定的独立会话才计入持续负面线索。2 个会话建议降权，3 个建议暂停，5 个建议归档记忆。阈值仅用于人工复核。技能描述重叠不证明正文等同。读取量和曝光后纠正不能单独改变策略。
+
+向 `nebis knowledge inspect --json` 的标准输入传 `{"ids":["<完整版本标识>"]}` 核对本地正文。向 `nebis knowledge govern --json` 传 `{"action":"revise","ids":["<完整版本标识>"],"text":"修订后的完整正文","reason":"说明依据"}` 预览。核对后在同一对象加入 `reviewToken`，再次执行并加 `--write`。`merge` 需要两个同类版本，第一条为主。`archive`、`restore`、`demote`、`pause`、`resume` 省略 `text`。合并记忆保留来源，用 `governance.history` 中可恢复的任一旧版本撤回整次合并，先撤销更新的变更。技能只形成待审提案，缺来源时保留手工指引，回放和采纳仍须另审。合并后另一技能需另行暂停，旧版可用 `versions` 核对和恢复。`pause` 仅停止自动召回，`resume` 撤销手工覆盖。导出变化另行预览。
+
+**独立试点。** 用 `nebis pilot --examples` 获取 JSON 样例，再用 `nebis pilot --file pilot.json --json` 离线复核。一份清单限一位用户一周、相同项目、宿主、模型和验收标准。新任务和未污染声明由填报者核实，两个策略使用不同会话。任务 `humanMinutes` 只计解释、纠错和重复操作。`overhead` 只填整批额外维护、返工、实付费用和 Token，各计一次。`paid` 使用同币种实际账单。未测量留空，不能用 Token 折算工时。`audit` 可另报新安装首次应写结果、每天提醒数和自动变更恢复核验。
+
+先看 `coverage`、分组应答、首交、最终质量和复发。`humanMinutes`、`money`、`tokens` 分别对双通过任务计算 `netSaved` 和 `withoutBestNet`，去最佳后保留全部开销。基线零时只看绝对差。至少 3 个独立双通过任务、3 个适用复发反馈、完整应答、质量不退化、复发相对减少 30%、人工干预减少 20%、每周维护不超过 5 分钟且三项净收益稳健为正，才建议考虑新策略。证据不足或示例维持现状。此判断不会改权重。`ranking` 的配对文件另有格式，质量优先，成本升权需经去最佳复核。项目依赖变化后新权重快照失效，需重新评估。
 
 **重复纠正与后续复查。** 在 DSH「知识 → 重复纠正」查看近 30 天同项目和宿主的独立会话。相同指纹仅提示核对。不同措辞从每个来源最近五个单次指纹中成对抽查，可能漏掉更早的线索。临时要求、工具失败和同会话重试不能单独触发建议。仅有历史指纹时无法判断原话或当时是否临时。可自行编辑对象、约束、改法，或明确授权宿主模型仅处理本次填写的两条摘要。建议会占用复盘配额，模型不可用时仍可手工处理。
 
