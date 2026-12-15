@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { die, out } from './cli-core.mjs'
 import { chineseText } from './locale.mjs'
+import { recallSummary } from './decisions.mjs'
 import { readSynced } from './sync.mjs'
 import { protectStats } from './store.mjs'
 import { findProjectRoot } from './scope.mjs'
@@ -237,9 +238,15 @@ function costMeasure(rows, currency) {
 }
 
 function summarize(rows, currencies) {
+  const recall = recallSummary(rows.map((row) => row.task))
+  const metrics = Object.fromEntries([...binary, ...numeric].map((field) => [field, measure(rows, field)]))
+  for (const field of ['exposed', 'used']) {
+    const { recordedCoverage, observationCoverage } = recall[field]
+    Object.assign(metrics[field], { recordedCoverage, observationCoverage })
+  }
   return {
     assigned: rows.length, sessions: distinct(rows), matched: rows.filter((row) => row.task).length,
-    ...Object.fromEntries([...binary, ...numeric].map((field) => [field, measure(rows, field)])),
+    ...metrics, recallReasons: recall.reasons, recallSkipped: recall.skipped,
     cost: Object.fromEntries(currencies.map((currency) => [currency, costMeasure(rows, currency)])),
   }
 }
@@ -371,6 +378,13 @@ function report(state, now, tasks) {
   return { ...result, arms, delta, costBasis, strata: stratify(rows), daily, progress, linkage, uncertainty: uncertainty(arms, delta) }
 }
 
+export function experimentProgress(cwd, now) {
+  const state = load(location('project', cwd), now)
+  if (!state) return null
+  const completedDays = Math.floor((cutoffOf(state, now) - Date.parse(state.startedAt)) / DAY)
+  return { status: statusOf(state, now), progress: { completedDays, plannedDays: state.days }, assigned: state.assignments.length }
+}
+
 export function buildExperiment(scope, cwd, { now = Date.now(), tasks = [] } = {}) {
   return report(load(location(scope, cwd), now), now, tasks)
 }
@@ -434,6 +448,11 @@ function format(result, zh) {
     const b = arms.candidate
     lines.push(zh ? `基线组 ${a.assigned} 项、${a.sessions} 个会话，候选组 ${b.assigned} 项、${b.sessions} 个会话` :
       `Baseline ${a.assigned} tasks in ${a.sessions} sessions, candidate ${b.assigned} tasks in ${b.sessions} sessions`)
+    for (const arm of [a, b]) {
+      const label = arm === a ? (zh ? '基线' : 'Baseline') : (zh ? '候选' : 'Candidate')
+      lines.push(zh ? `${label}已记录曝光 ${arm.exposed.positive}/${arm.assigned}，读取 ${arm.used.positive}/${arm.assigned}（全部分组任务，覆盖率下界）` :
+        `${label} recorded exposure ${arm.exposed.positive}/${arm.assigned}, reads ${arm.used.positive}/${arm.assigned} (all assigned tasks, lower bounds)`)
+    }
     lines.push(zh ? `金额依据 ${basisLabels[costBasis]}` : `Cost basis ${basisLabels[costBasis]}`)
     lines.push(zh ? '指标  基线组 / 候选组 / 差值（已知任务数/分组任务数）' : 'Metric  baseline / candidate / delta (known/assigned tasks)')
     const item = (v) => `${v.sessionMean ?? na} (${v.known}/${v.known + v.missing})`

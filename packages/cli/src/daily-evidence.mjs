@@ -38,7 +38,7 @@ export function accounting(tasks, cost) {
 }
 
 // 复发只比较同一项目、宿主、来源和版本的后续独立会话。缺少可比指纹时保留未知。
-export function adoption(tasks, groups) {
+export function adoption(tasks, groups, storeScope) {
   const versions = new Map()
   for (const task of tasks) {
     const group = groups.get(task.id)
@@ -46,12 +46,14 @@ export function adoption(tasks, groups) {
     const events = group.rows.map((row) => ({ time: Date.parse(row.ts), refs: fingerprintsFor(row, source).map((f) => f.hash),
       observed: row.outcome === 'success' || row.signals.length > 0 }))
     for (const id of new Set([...task.knowledgeIds, ...task.readIds, ...task.adoptedIds])) {
-      if (!versions.has(id)) versions.set(id, [])
+      const scope = task.knowledgeSources?.[id] ?? storeScope
+      const key = JSON.stringify([scope, id])
+      if (!versions.has(key)) versions.set(key, { scope, knowledgeId: id, rows: [] })
       const proof = task.feedback.find((row) => row.knowledgeId === id && row.proofHash)
-      versions.get(id).push({ task, source, session: group.session, events, at: proof ? Date.parse(proof.ts) : null })
+      versions.get(key).rows.push({ task, source, session: group.session, events, at: proof ? Date.parse(proof.ts) : null })
     }
   }
-  return [...versions].map(([knowledgeId, rows]) => {
+  return [...versions.values()].map(({ scope, knowledgeId, rows }) => {
     const proofs = rows.filter((r) => r.at !== null && r.task.adoptedIds.includes(knowledgeId))
     const accepted = proofs.filter((r) => r.task.accepted === true)
     const observed = new Set()
@@ -69,7 +71,7 @@ export function adoption(tasks, groups) {
         }
       }
     }
-    return { knowledgeId, exposed: rows.filter((r) => r.task.knowledgeIds.includes(knowledgeId)).length,
+    return { scope, knowledgeId, exposed: rows.filter((r) => r.task.knowledgeIds.includes(knowledgeId)).length,
       read: rows.filter((r) => r.task.readIds.includes(knowledgeId)).length, adopted: proofs.length, accepted: accepted.length,
       followUpSessions: observed.size, recurringSessions: matched.size, recurrenceRate: observed.size ? matched.size / observed.size : null }
   }).sort((a, b) => b.recurringSessions - a.recurringSessions || b.adopted - a.adopted || a.knowledgeId.localeCompare(b.knowledgeId))

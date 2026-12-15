@@ -301,12 +301,14 @@ export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onErr
     // dead handle is the page telling the user it is live while it is frozen.
     if (typeof onError === 'function') onError(err ?? new Error('watcher closed unexpectedly'))
   }
+  let closed = false
   const add = (dir, remaining) => {
-    if (watchers.size >= maxWatchers || seen.has(dir)) return
+    if (closed || watchers.size >= maxWatchers || seen.has(dir)) return
     seen.add(dir)
     let watcher
     try {
       watcher = fs.watch(dir, (event, file) => {
+        if (closed) return
         const name = typeof file === 'string' ? file : String(file ?? '')
         const full = path.join(dir, name)
         if (name === '.lock' || name.endsWith('.lock')) return
@@ -317,7 +319,7 @@ export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onErr
         // a long-lived panel current without re-walking the whole store.
         let isDirectory = false
         try {
-          isDirectory = fs.statSync(full).isDirectory()
+          isDirectory = fs.lstatSync(full).isDirectory()
         } catch {
           isDirectory = false
         }
@@ -329,7 +331,10 @@ export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onErr
     watcher.on('error', (err) => drop(watcher, err))
     watcher.unref?.()
     watchers.add(watcher)
-    if (remaining <= 0) return
+    scan(dir, remaining)
+  }
+  function scan(dir, remaining, reconcile = false) {
+    if (closed || remaining <= 0 || watchers.size >= maxWatchers) return
     let entries = []
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -339,10 +344,20 @@ export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onErr
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
-      add(path.join(dir, entry.name), remaining - 1)
+      const child = path.join(dir, entry.name)
+      if (reconcile && seen.has(child)) scan(child, remaining - 1, true)
+      else {
+        add(child, remaining - 1)
+        if (reconcile) onChange('rename', child)
+      }
+      if (closed || watchers.size >= maxWatchers) break
     }
   }
   add(root, depth)
+  // macOS 可能漏掉监听器启动瞬间创建的目录。只在启动后补查一次，不轮询。
+  const settle = process.platform === 'darwin' && watchers.size > 0 && watchers.size < maxWatchers
+    ? setTimeout(() => scan(root, depth, true), 150) : null
+  settle?.unref()
   return {
     get watching() {
       return watchers.size > 0
@@ -354,6 +369,8 @@ export function watchStore(root, onChange, { maxWatchers = 400, depth = 2, onErr
       return watchers.size >= maxWatchers
     },
     close() {
+      closed = true
+      clearTimeout(settle)
       for (const watcher of watchers) {
         try {
           watcher.close()

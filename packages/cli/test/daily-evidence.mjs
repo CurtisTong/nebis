@@ -28,6 +28,31 @@ function project(t) {
   return { cwd, run, json }
 }
 
+test('今日入口只读，展示未命中、实验进度和待验收，确认后待办消失', (t) => {
+  const { cwd, run, json } = project(t)
+  const snapshot = () => fs.readdirSync(path.join(cwd, '.nebis'), { recursive: true }).sort()
+  assert.equal(json(['today']).tasks.tasks, 0)
+  run(['hook', '--tool', 'zcode'], { hook_event_name: 'UserPromptSubmit', session_id: 'private-session', prompt: 'private-customer' })
+  json(['experiment', 'start', '--write'])
+  const before = snapshot()
+  const report = json(['today'])
+  assert.equal(report.experiment.status, 'active')
+  assert.equal(report.recall.reasons['no-match'], 1)
+  assert.equal(report.recall.exposed.known, 1)
+  assert.equal(report.recall.exposed.positive, 0)
+  assert.equal(report.pending.total, 1)
+  assert.equal(report.actions[0].action, 'review-deliveries')
+  assert.doesNotMatch(JSON.stringify(report), /private-|nebis-daily-/)
+  const text = run(['today', '--locale', 'zh'])
+  assert.match(text, /累计待验收 1/)
+  assert.match(text, /召回实验 进行中/)
+  assert.doesNotMatch(text, /No prices configured|estimate|undefined/)
+  json(['today', '--write'], undefined, 2)
+  assert.deepEqual(snapshot(), before)
+  json(['feedback', '--task', report.pending.recent[0].taskId, '--accepted', '--write'])
+  assert.equal(json(['today']).pending.total, 0)
+})
+
 test('维护和实验开销进入分子，不能增加交付成功分母，缺失明细不估总价', () => {
   const rows = ['delivery', 'delivery', 'maintenance', 'experiment'].map((purpose, i) => ({
     purpose, accepted: i !== 1, amount: i + 1, currency: 'USD', humanMinutes: 1, maintenanceMinutes: 0, tokens: 100,
@@ -43,6 +68,61 @@ test('维护和实验开销进入分子，不能增加交付成功分母，缺�
   assert.equal(accounting(rows, cost).total, null)
 })
 
+test('审批后跨包复用团队技能，技术测试、业务复验与实验分组各自留证', (t) => {
+  const { cwd, run, json } = project(t)
+  const registry = fileURLToPath(new URL('../../registry/bin/nebis-registry.mjs', import.meta.url))
+  const release = ['--from', 'a,b', '--out', 'team', '--id', 'team', '--name', 'Team', '--version-string', 'fixed']
+  const save = (name, data) => fs.writeFileSync(path.join(cwd, name), JSON.stringify(data))
+  const publish = (args, status = 0) => {
+    const home = path.join(cwd, '..', 'home')
+    const res = spawnSync(process.execPath, [registry, ...args, '--json'], { cwd, encoding: 'utf8',
+      env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH } })
+    assert.equal(res.status, status, res.stderr)
+    return JSON.parse(res.stdout)
+  }
+  for (const name of ['a', 'b']) {
+    const dir = path.join(cwd, name, 'skills', 'orders')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: orders\ndescription: 订单导出需要分页\n---\n核验数据完整性。\n')
+  }
+  const { digest } = publish(['plan', ...release]).manifest
+  const review = { schema: 1, digest, decision: 'rejected', reviewer: 'reviewer' }
+  save('review.json', review)
+  const write = ['publish', ...release, '--review', 'review.json', '--write']
+  publish(write, 3)
+  assert.equal(fs.existsSync(path.join(cwd, 'team')), false)
+  save('review.json', { ...review, decision: 'approved' })
+  publish(write)
+  assert.ok(publish(['verify', '--out', 'team', '--expect', digest]).ok)
+  save('receipt.json', publish(['receipt', '--out', 'team', '--consumer', 'app']))
+  assert.equal(publish(['feedback', '--out', 'team', '--from', 'receipt.json']).current, 1)
+  save('.nebis/config.json', { RECALL_SOURCES: ['team'], TEAM_DIR: path.join(cwd, 'team'), RECALL_SEMANTIC_GROUPS: [['订单导出', 'export orders']] })
+  const prompt = 'fix export orders'
+  const preview = JSON.parse(run(['recall', '--preview', '--json', '--', prompt]))
+  assert.equal(preview.selected[0].scope, 'team')
+  const event = { hook_event_name: 'UserPromptSubmit', session_id: 'demo-session', prompt, cwd }
+  assert.match(run(['hook', '--tool', 'codex'], event), /orders/)
+  const [{ taskId }] = json(['feedback', '--pending']).tasks
+  save('checks.json', { taskId, status: 'passed' })
+  json(['feedback', '--task', taskId, '--test-result', 'checks.json', '--write'])
+  assert.equal(json(['today']).pending.total, 1)
+  for (const status of ['--accepted', '--corrected', '--accepted']) json(['feedback', '--task', taskId, status, '--write'])
+  const [task] = json(['tasks']).tasks
+  assert.deepEqual([task.accepted, task.firstPass, task.testResult.status], [true, false, 'passed'])
+  assert.equal(json(['today']).pending.total, 0)
+  assert.equal(json(['daily']).adoption[0].scope, 'team')
+  assert.equal(json(['weekly']).periodFeedback.summary.events, 3)
+  assert.deepEqual(json(['knowledge']).versions, [])
+  json(['experiment', 'start', '--write'])
+  assert.equal(json(['today']).experiment.status, 'active')
+  json(['experiment', 'stop', '--write'])
+  assert.equal(json(['experiment', 'report']).status, 'stopped')
+  const html = run(['insights', '--html', '--days', '90', '--locale', 'zh'])
+  assert.match(html, /月趋势与任务类型/)
+  assert.match(html, /href="#T-/)
+  assert.doesNotMatch(html, /demo-session|<script/)
+})
+
 test('后续复发只比较产物关联后、同一版本的新会话，读过和未验收均不能证明采用成功', () => {
   const id = 'skill:demo@123456789abc'
   const iso = (d) => new Date(Date.UTC(2026, 1, d)).toISOString()
@@ -55,6 +135,11 @@ test('后续复发只比较产物关联后、同一版本的新会话，读过�
   groups.get(3).project = 'other'
   const [result] = adoption(tasks, groups)
   assert.deepEqual([result.adopted, result.accepted, result.followUpSessions, result.recurringSessions], [1, 1, 1, 1])
+  tasks[2].knowledgeSources = { [id]: 'team' }
+  const separated = adoption(tasks, groups, 'project')
+  assert.equal(separated.length, 2)
+  assert.equal(separated.find((row) => row.scope === 'team').adopted, 0)
+  assert.equal(separated.find((row) => row.scope === 'project').recurrenceRate, null)
   tasks[0].accepted = false
   assert.equal(adoption(tasks, groups)[0].recurrenceRate, null)
 })

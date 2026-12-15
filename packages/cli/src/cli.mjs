@@ -37,6 +37,9 @@ import { cmdCost } from './cost.mjs'
 import { cmdTasks } from './tasks.mjs'
 import { buildMeasuredTasks } from './usage-tasks.mjs'
 import { cmdFeedback } from './feedback.mjs'
+import { cmdToday } from './today.mjs'
+import { cmdKnowledgeReview } from './knowledge-review.mjs'
+import { recordDecision } from './decisions.mjs'
 import { cmdSync } from './sync.mjs'
 import { observeTask, turnDigest, explicitTaskKey } from './boundaries.mjs'
 import { assignExperiment, cmdExperiment } from './experiment.mjs'
@@ -63,7 +66,7 @@ Usage: nebis <command> [options]
   init                    create the store for a scope (default: project)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
-  setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode or claude-code (project by default)
+  setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode, claude-code or codex (project by default)
   setup --uninstall       preview removal of managed commands, --write applies it
   setup --tool <id> --write  initialize storage and apply the reviewed hooks
   preflight --file <path> verify paired directories and acceptance hashes before dispatch
@@ -104,9 +107,15 @@ Usage: nebis <command> [options]
   cost --examples         print editable offline prices per million tokens
   sync --tool zcode --db <path>  preview local project usage, --write imports metadata
   tasks [--days <n>]      inspect task boundaries, host usage and explicit acceptance
+  feedback --pending [--sample <percent>]  list deliveries awaiting review
+  feedback --latest --accepted  preview a review and get a pinned task ID
+  feedback --batch <id,id> --accepted  preview several reviews, --write saves them
+  feedback --task <id> --test-result <path>  attach a local test summary
   feedback --accepted|--rejected|--corrected  preview a task review, --write saves it
   experiment plan|start|stop|report  inspect or manage the project recall study
   roi [--file <path>]     check net savings and sensitivity, or review coverage without pairs
+  today                   review outstanding work, recall and experiment progress
+  knowledge [--days <n>]  review knowledge versions, recurring issues and skill changes
   daily                   report usage, costs and issues over the last 24 hours
   weekly                  review seven days of outcomes and knowledge evidence
   stale                   review possibly outdated guidance without changing it
@@ -148,7 +157,7 @@ Usage: nebis <command> [options]
 
 Options:
   --scope <project|user>  which state root to act on
-  --auto-recall           with adapters --apply --tool zcode|claude-code: add task hooks
+  --auto-recall           with adapters --apply --tool zcode|claude-code|codex: add task hooks
   --apply                 with adapters: plan hook wiring
   --write                 with --apply: actually write (default is dry run)
   --uninstall             remove the nebis hook entries instead of adding them
@@ -170,6 +179,11 @@ Options:
   --list                  with pull: the team's most recently updated pages instead of a search
   --db <path>             local ZCode SQLite database for sync
   --task <id>             task digest from tasks for feedback
+  --pending               list tasks awaiting feedback
+  --latest                preview feedback for the latest task
+  --sample <percent>      stable share of pending tasks (1..100)
+  --batch <id,id>         explicit task digests for feedback
+  --test-result <path>    technical test evidence for one task
   --accepted              mark the selected delivery accepted
   --rejected              mark the selected delivery rejected
   --corrected             record an explicit correction
@@ -182,7 +196,7 @@ Options:
   --dir <path>            additional skills directory for a read-only skill audit
   --skill <name>          select a skill for improve
   --draft                 request an evidence-based change draft from improve
-  --prices <path>         local prices for cost, tasks, experiment report, insights, roi, daily, weekly and ranking
+  --prices <path>         local prices for cost, tasks, experiment report, insights, roi, daily, weekly, ranking, today and knowledge
   --model <id>            exact billing model for cost or tasks
   --task-type <type>      with ranking or recall --preview: simple-qa, bugfix, complex-dev or default (auto for preview)
   --preview               with recall: explain selection and skips without recording exposure
@@ -598,7 +612,7 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     if (flags.json) out({ queued: false, reason: read ? 'skill-read' : 'not-managed-skill' }, true)
     return
   }
-  const submitted = event === 'UserPromptSubmit' && taskHost
+  const submitted = event === 'UserPromptSubmit' && (taskHost || ['codex', 'opencode', 'deepseek-harness'].includes(tool))
   if (submitted) {
     // stdout 属于宿主协议；--json 仅用于离线诊断，不能把查询内容也写进去。
     if (!flags.json) {
@@ -607,8 +621,10 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
       const task = observeTask(scope, cwd, { tool, session, now, prompt: raw.prompt,
         taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
       const assignment = task && assignExperiment(scope, cwd, task, now)
-      const rendered = assignment?.arm === 'baseline' ? null :
-        promptContext(raw.prompt, scope, cwd, loadConfig(cwd), exposureKey(tool, session, cwd), now)
+      let decision = assignment?.arm === 'baseline' ? { reason: 'baseline' } : null
+      const rendered = decision ? null : promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
+        exposureKey(tool, session, cwd), now, (result) => { decision = result.decision })
+      recordDecision(scope, cwd, task, now, decision)
       if (rendered) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: rendered.text } }) + '\n')
     }
     // Claude 的 SessionEnd 已采集纠正。ZCode 只在同一会话确有工作记录时采集。
@@ -637,7 +653,7 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     return skip('normalize-failed', err.message)
   }
   record.project = projectLabel(scope, record, cwd)
-  if (taskHost) {
+  if (taskHost || tool === 'codex') {
     if (['Stop', 'SessionEnd', 'PostToolUseFailure'].includes(event)) record.event = event
     const key = exposureKey(tool, raw.session_id ?? raw.sessionId, cwd)
     const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
@@ -668,8 +684,8 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
 
 function cmdAdapters(flags, cwd) {
   const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
-  if (flags['auto-recall'] && (!flags.apply || flags.uninstall || !['zcode', 'claude-code'].includes(flags.tool))) {
-    die('--auto-recall requires adapters --apply --tool zcode or --tool claude-code', 2)
+  if (flags['auto-recall'] && (!flags.apply || flags.uninstall || !['zcode', 'claude-code', 'codex'].includes(flags.tool))) {
+    die('--auto-recall requires adapters --apply --tool zcode, claude-code or codex', 2)
   }
 
   if (flags.apply || flags.uninstall) {
@@ -788,6 +804,7 @@ function cmdAdapters(flags, cwd) {
       verified: detail?.verified ?? 0,
       verifiedOn: detail?.verifiedOn ?? null,
       gaps: detail?.gaps ?? [],
+      autoRecall: detail?.autoRecall,
     }
   })
   out(
@@ -797,7 +814,7 @@ function cmdAdapters(flags, cwd) {
       'id                  tier  mechanism  source    pkg version  s r e 2e',
       ...rows.map(
         (r) =>
-          `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}`,
+          `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
       ),
       '',
       's=schema  r=runtime  e=events  2e=end to end — checks actually performed on this machine',
@@ -2406,7 +2423,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--preview', '--examples', '--accepted', '--rejected', '--corrected', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2447,6 +2464,11 @@ export async function main(argv = process.argv.slice(2)) {
         prices: { type: 'string' },
         db: { type: 'string' },
         task: { type: 'string' },
+        pending: { type: 'boolean' },
+        latest: { type: 'boolean' },
+        sample: { type: 'string' },
+        batch: { type: 'string' },
+        'test-result': { type: 'string' },
         minutes: { type: 'string' },
         purpose: { type: 'string' },
         maintenance: { type: 'string' },
@@ -2526,13 +2548,14 @@ export async function main(argv = process.argv.slice(2)) {
 
 async function dispatch(command, flags, args, cwd) {
   const owners = { db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
+    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)
   }
   if (flags.html && command !== 'insights') die('--html is only for insights', 2)
   if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) die('--impact is only for insights, daily or weekly', 2)
-  if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking', 'tasks', 'experiment', 'insights'].includes(command)) die('unsupported --prices', 2)
+  if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking', 'tasks', 'experiment', 'insights', 'today', 'knowledge'].includes(command)) die('unsupported --prices', 2)
   if (flags.model !== undefined && !['cost', 'tasks'].includes(command)) die('--model is only for cost or tasks', 2)
   if (flags['task-type'] !== undefined && command !== 'ranking' && (command !== 'recall' || !flags.preview)) die('--task-type requires recall --preview or ranking', 2)
   if (flags.preview && command !== 'recall') die('--preview is only for recall', 2)
@@ -2541,6 +2564,10 @@ async function dispatch(command, flags, args, cwd) {
     die('--compact is only for opening or reading a reflection batch', 2)
   }
   switch (command) {
+    case 'today':
+      return cmdToday(flags, args, cwd)
+    case 'knowledge':
+      return cmdKnowledgeReview(flags, args, cwd)
     case 'compare':
       return cmdCompare(flags, args, cwd)
     case 'demo':

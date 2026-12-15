@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,12 +20,19 @@ export class RegistryError extends Error {}
 
 /** Same limits the kernel applies: a team cannot publish what a store refuses. */
 export const MAX_SKILL_BYTES = 256 * 1024
-const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 const CONFLICT_OPEN = /^<{7}(\s|$)/
 const CONFLICT_CLOSE = /^>{7}(\s|$)/
 
 export function skillHash(text) {
   return sha256(String(text))
+}
+
+// 拒绝无效字节，避免解码替换字符让两份不同的正文得到同一摘要。
+export function readSkillText(file) {
+  const bytes = fs.readFileSync(file)
+  if (!isUtf8(bytes)) throw new RegistryError('invalid UTF-8')
+  return bytes.toString('utf8')
 }
 
 function sha256(text) {
@@ -123,7 +131,7 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
       const file = path.join(skillsDir, entry.name, 'SKILL.md')
       let text
       try {
-        text = fs.readFileSync(file, 'utf8')
+        text = readSkillText(file)
       } catch (err) {
         problems.push({ kind: 'unreadable-skill', name: entry.name, detail: err.code ?? err.message })
         continue

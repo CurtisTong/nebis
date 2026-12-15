@@ -60,11 +60,25 @@ Then reference it from `.opencode/plugin/nebis.js` or install it into
 Tier **T1**: no end-of-turn hook exists, so reflection is triggered by the
 idle event or by an external scheduler.
 
-**It never blocks a session.** A broken adapter degrades to "no record": 30
-second timeout, then SIGKILL. That silence has a cost: a misconfigured install
-(`nebis` off PATH, a read-only store) records nothing and says nothing. Set
-`NEBIS_DEBUG=1` to get one stderr line per failure, carrying the child's exit
-status and its last stderr line.
+Recording has a 30-second timeout. Set `NEBIS_DEBUG=1` to see the exit status
+and last stderr line when recording fails.
+
+## Optional recall on OpenCode 1.x
+
+Run `nebis init` in the project. Start OpenCode with
+`NEBIS_OPENCODE_AUTO_RECALL=1 opencode` or set the plugin option
+`autoRecall: true`. An explicit `false` overrides the environment variable.
+Omit both settings to keep recall off. OpenCode 2.x continues to record only.
+Its event subscription has no confirmed way to add context before a request.
+
+The 1.x plugin matches `chat.message` to `experimental.chat.messages.transform`
+by session and message ID. For a main session in the same directory, it sends
+only new user text to the local `nebis hook --tool opencode --source plugin`
+process over stdin. The task summary omits the prompt. Matches are appended
+as synthetic reference text to the model request and may reach the host model.
+The plugin leaves stored messages alone. Unsupported hosts, errors, no matches
+or a 2.5-second lookup timeout leave the request unchanged. This path was
+checked against the 1.18.23 runtime code and isolated fixtures.
 
 Requires `@nebis/cli` on PATH. It is not a dependency; the plugin only spawns
 the command, it never imports the kernel.

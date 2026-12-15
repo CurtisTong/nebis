@@ -8,6 +8,7 @@ import { appendJsonl, readJsonl, sha256, shortSessionId } from './util.mjs'
 
 const day = 86400000
 const digest = (value) => sha256(value).slice(0, 24)
+const sourceId = (item) => item.scope ? `${item.scope}:${item.knowledgeId}` : item.knowledgeId
 const directory = (scope, cwd) => path.join(layout(scope, { cwd }).stats, 'recalls')
 export const versionedId = /^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
 
@@ -23,7 +24,9 @@ export function exposureKey(tool, session, cwd) {
 
 export function appendExposure(scope, cwd, key, selected, now, headerBytes = 0) {
   const ts = new Date(now).toISOString()
-  const items = selected.map(({ knowledgeId, bytes, estimatedTokens }) => ({ knowledgeId, bytes, estimatedTokens }))
+  const items = selected.map(({ knowledgeId, bytes, estimatedTokens, scope: source }) => ({
+    knowledgeId, bytes, estimatedTokens, ...(source && source !== scope ? { scope: source } : {}),
+  }))
   appendJsonl(path.join(directory(scope, cwd), `${ts.slice(0, 10)}.jsonl`), { ts, ...key, headerBytes, items })
 }
 
@@ -42,9 +45,10 @@ export function exposureWindow(scope, cwd, start, now, warnings) {
     try {
       for (const row of readJsonl(path.join(dir, name))) {
         const ts = Date.parse(row?.ts)
-        if (!Number.isFinite(ts) || !['zcode', 'claude-code'].includes(row.tool) ||
+        if (!Number.isFinite(ts) || !['zcode', 'claude-code', 'codex', 'opencode', 'deepseek-harness'].includes(row.tool) ||
             ![row.session, row.project].every((v) => /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) ||
-            !row.items.every((item) => versionedId.test(item?.knowledgeId) && Number.isSafeInteger(item.bytes) &&
+            !row.items.every((item) => versionedId.test(item?.knowledgeId) &&
+              (item.scope === undefined || (scope === 'project' && ['team', 'builtin', 'user'].includes(item.scope))) && Number.isSafeInteger(item.bytes) &&
               item.bytes > 0 && Number.isSafeInteger(item.estimatedTokens) && item.estimatedTokens > 0)) {
           warnings.add('Skipped invalid recall entries.')
           continue
@@ -67,7 +71,7 @@ export function sessionHistory(scope, cwd, key, now, warnings) {
     bytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
     for (const item of event.items) {
       bytes += item.bytes
-      seen.add(item.knowledgeId)
+      seen.add(sourceId(item))
     }
   }
   for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })) {
@@ -103,10 +107,10 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
     }
     fixedBytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
     for (const item of event.items) {
-      const id = item.knowledgeId
+      const id = sourceId(item)
       const versions = sessions.get(key).versions
       versions.set(id, Math.min(versions.get(id) ?? Infinity, Date.parse(event.ts)))
-      if (!groups.has(id)) groups.set(id, { knowledgeId: id, exposures: 0, bytes: 0, estimatedTokens: 0, first: new Map() })
+      if (!groups.has(id)) groups.set(id, { knowledgeId: item.knowledgeId, ...(item.scope ? { scope: item.scope } : {}), exposures: 0, bytes: 0, estimatedTokens: 0, first: new Map() })
       const group = groups.get(id)
       group.exposures++
       group.bytes += item.bytes
@@ -118,7 +122,7 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
     const project = scope === 'project' ? findProjectRoot(cwd) : null
     const records = rows ?? readQueueSince(scope, start, { cwd, onError: () => warnings.add('Incomplete host queue.') })
     for (const row of records) {
-      if (row?.source !== 'native-hook' || typeof row.session !== 'string' || isFixture(row) || !Array.isArray(row.signals)) continue
+      if (row?.source !== (['opencode', 'deepseek-harness'].includes(row?.tool) ? 'plugin' : 'native-hook') || typeof row.session !== 'string' || isFixture(row) || !Array.isArray(row.signals)) continue
       const root = projectOf(row, project) ?? (!row.project && typeof row.cwd === 'string' ? row.cwd : null)
       if (!root || Date.parse(row.ts) > now) continue
       const key = sessionKey({ tool: row.tool, project: digest(root), session: digest(row.session) })
@@ -133,7 +137,7 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
   }
   const items = []
   for (const { first, ...item } of groups.values()) {
-    const [name, version] = item.knowledgeId.split('@')
+    const [name, version] = sourceId(item).split('@')
     const stats = { sessions: first.size, readSessions: 0, observedSessions: 0, failedSessions: 0, correctedSessions: 0, coExposedSessions: 0,
       postReadSessions: 0, postReadFlaggedSessions: 0 }
     for (const [key, at] of first) {
@@ -142,7 +146,7 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
       const until = replaced?.[1] ?? Infinity
       let firstRead = Infinity
       for (const read of session.reads) {
-        if (`${read.kind}:${read.name}` !== name || read.version !== version) continue
+        if (item.scope || `${read.kind}:${read.name}` !== name || read.version !== version) continue
         const ts = Date.parse(read.ts)
         if (ts >= at && ts < until) firstRead = Math.min(firstRead, ts)
       }

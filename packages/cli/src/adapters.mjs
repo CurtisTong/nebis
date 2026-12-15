@@ -40,6 +40,25 @@ import path from 'node:path'
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
 
+// 任务前注入和轮次结束记录分开报告。这里描述可用契约，不推断本机已启用或授信。
+const recallCapabilities = {
+  'claude-code': { event: 'UserPromptSubmit', optIn: 'nebis setup --tool claude-code --write' },
+  zcode: { event: 'UserPromptSubmit', optIn: 'nebis setup --tool zcode --write' },
+  codex: {
+    event: 'UserPromptSubmit', optIn: 'nebis setup --tool codex --write, then trust both hooks in /hooks',
+    gap: 'Codex command schema checked. Prompt injection needs separate /hooks trust and a live session check.',
+  },
+  cursor: { gap: 'No confirmed beforeSubmitPrompt output for model context. Use nebis recall manually.' },
+  opencode: {
+    event: 'experimental.chat.messages.transform (1.x)', optIn: 'NEBIS_OPENCODE_AUTO_RECALL=1',
+    gap: 'OpenCode 1.x only. No confirmed pre-request context injection contract for the 2.x event subscriber.',
+  },
+  'deepseek-harness': {
+    event: 'agent/pre-step', optIn: 'autoRecall: true in @nebis/dsh config',
+    gap: 'Requires the DSH enter decision with user messages. Tested with local middleware fixtures.',
+  },
+}
+
 export const BUILTIN_ADAPTERS = [
   {
     id: 'claude-code',
@@ -407,11 +426,13 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     }
   }
 
+  const recall = Object.hasOwn(recallCapabilities, adapter.id) ? recallCapabilities[adapter.id] : { gap: 'No confirmed task hook.' }
   return {
     id: adapter.id,
     label: adapter.label,
     tier: adapter.tier,
     mechanism: adapter.mechanism,
+    autoRecall: { supported: Boolean(recall.event), event: recall.event ?? null, optIn: recall.optIn ?? null, gap: recall.gap ?? null },
     source: adapter.source,
     packageName: adapter.packageName,
     packageVersion: adapter.packageVersion,

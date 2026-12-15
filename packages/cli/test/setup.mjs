@@ -49,7 +49,7 @@ try {
   fs.mkdirSync(home)
   fs.mkdirSync(cwd, { recursive: true })
   fs.mkdirSync(path.join(repo, '.git'))
-  for (const invalid of [{}, { tool: 'all' }, { tool: 'codex' }, { ...write, all: true }, { ...write, scope: 'team' }]) {
+  for (const invalid of [{}, { tool: 'all' }, { tool: 'cursor' }, { ...write, all: true }, { ...write, scope: 'team' }]) {
     assert.equal(run(invalid, 2).code, 2)
   }
   run(write, 2, home)

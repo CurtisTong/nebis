@@ -29,8 +29,10 @@
  * "no signal", never to a plugin that refuses to load.
  */
 
-import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { promisify } from 'node:util'
 
 // Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated
 // rather than imported because this package ships on its own, so a drift here is
@@ -246,7 +248,7 @@ function summarize(messages, sessionId, sawAgentAction = false, billingStart = 0
       }
       // Injected blocks are skipped before the heuristic runs, exactly where DSH
       // does it: the guard belongs to the reader, not to the pattern list.
-      if (part?.type === 'text' && role === 'user' && sawAgentAction && !isInjectedBlock(part.text) && looksLikeCorrection(part.text)) {
+      if (part?.type === 'text' && !part.synthetic && !part.ignored && role === 'user' && sawAgentAction && !isInjectedBlock(part.text) && looksLikeCorrection(part.text)) {
         corrections += 1
         const ref = correctionRef(part.text)
         if (ref !== '') correctionRefs.push(ref)
@@ -483,6 +485,63 @@ async function readSession(ctx, sessionID) {
   }
 }
 
+// 1.x 的转换器也会收到历史消息。只消费本实例刚收到的消息 ID，正文不进缓存。
+function recallHooks(input, command, commandArgs) {
+  const pending = new Map()
+  return {
+    'chat.message': async (event, output) => {
+      const sessionID = event?.sessionID
+      const message = output?.message
+      if (!sessionID || message?.role !== 'user' || !message.id || message.sessionID !== sessionID) return
+      pending.delete(sessionID)
+      pending.set(sessionID, message.id)
+      if (pending.size > 256) pending.delete(pending.keys().next().value)
+    },
+    'experimental.chat.messages.transform': async (_, request) => {
+      let timer
+      try {
+        const messages = request?.messages
+        if (!Array.isArray(messages) || !messages.length) return
+        const last = messages.at(-1)
+        const { sessionID, id, role } = last.info
+        if (role !== 'user' || !id || pending.get(sessionID) !== id) return
+        pending.delete(sessionID)
+        const prompt = last.parts.filter((p) => p?.type === 'text' && !p.synthetic && !p.ignored &&
+          typeof p.text === 'string' && !isInjectedBlock(p.text)).map((p) => p.text).join('\n').trim()
+        const cwd = input.directory
+        if (!prompt || !cwd || !path.isAbsolute(cwd)) return
+        const controller = new AbortController()
+        const { signal } = controller
+        // 旧客户端可能忽略 signal，宿主查询和本地内核共用一个截止时间。
+        const deadline = new Promise((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            resolve({})
+          }, 2500)
+        })
+        const { data } = await Promise.race([input.client.session.get({ path: { id: sessionID }, signal }), deadline])
+        if (signal.aborted || data?.id !== sessionID || data.parentID || !data.directory || !sameDirectory(data.directory, cwd)) return
+        const args = [...commandArgs, 'hook', '--tool', 'opencode', '--source', 'plugin']
+        const run = promisify(execFile)(command, args, { cwd, signal, timeout: 2500, killSignal: 'SIGKILL', maxBuffer: 65536 })
+        run.child.stdin.on('error', () => {})
+        run.child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionID, turn_id: id, prompt }))
+        const { stdout } = await run
+        if (!stdout || signal.aborted) return
+        const output = JSON.parse(stdout)?.hookSpecificOutput
+        const text = output?.additionalContext
+        if (output?.hookEventName !== 'UserPromptSubmit' || typeof text !== 'string' || !text.trim()) return
+        // 只改送往模型的副本，不把召回内容写回会话或当作下一次纠正。
+        const part = { type: 'text', text, synthetic: true, sessionID, messageID: id, id: `prt_${randomUUID().replaceAll('-', '')}` }
+        messages[messages.length - 1] = { ...last, parts: [...last.parts, part] }
+      } catch {
+        // 消息结构、会话归属或内核响应不确定时直接跳过。
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+  }
+}
+
 /**
  * opencode plugin entry.
  *
@@ -554,7 +613,9 @@ const nebisPlugin = {
   async server(input = {}, options = {}) {
     const { command, commandArgs } = resolveCommand(options)
     const boundaries = new Map()
+    const autoRecall = options.autoRecall === true || (options.autoRecall === undefined && process.env.NEBIS_OPENCODE_AUTO_RECALL === '1')
     return {
+      ...(autoRecall ? recallHooks(input, command, commandArgs) : {}),
       event: async ({ event }) => {
         if (event?.type !== 'session.idle') return
         try {

@@ -37,7 +37,7 @@
 const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unrecorded|unknown'
 const TONE = 'enum:expected|defect|policy|unknown'
 
-const reviewKeys = ['period', 'scope', 'window', 'tasks', 'cost', 'efficiency', 'priority', 'accounting', 'adoption', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
+const reviewKeys = ['period', 'scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'periodFeedback', 'sessionUsage', 'cost', 'efficiency', 'priority', 'accounting', 'adoption', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
 const review = { required: reviewKeys, allowed: reviewKeys, probes: [['tasks.tasks', 'number'], ['cost.coverage', 'object'], ['efficiency.score', 'number|null'], ['priority', 'array'], ['adoption', 'array'], ['paired', 'object|null']] }
 
 const skillAuditKeys = ['scope', 'mode', 'window', 'summary', 'skills', 'overlaps', 'recommendations', 'warnings', 'note']
@@ -59,6 +59,20 @@ export const JSON_CONTRACT = {
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
   roi: review,
+  today: {
+    required: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
+    probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ['actions', 'array']],
+  },
+  knowledge: {
+    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'warnings', 'note'],
+    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array']],
+  },
+  'feedback --pending': {
+    required: ['scope', 'total', 'sample', 'tasks', 'warnings'], allowed: ['scope', 'total', 'sample', 'tasks', 'warnings'],
+    probes: [['total', 'number|null'], ['tasks', 'array']],
+  },
   daily: review,
   weekly: review,
   cost: {
@@ -73,7 +87,7 @@ export const JSON_CONTRACT = {
   },
   tasks: {
     required: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note', 'periodFeedback', 'sessionUsage'],
     probes: [['summary.acceptance.known', 'number']],
   },
   stale: {
@@ -133,7 +147,7 @@ export const JSON_CONTRACT = {
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
     allowed: [
       'id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
-      'verification', 'verified', 'verifiedOn', 'gaps',
+      'verification', 'verified', 'verifiedOn', 'gaps', 'autoRecall',
     ],
   },
   versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },

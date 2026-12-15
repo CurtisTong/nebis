@@ -138,7 +138,7 @@ in a long window means "not retained", never "nothing happened".
 
 ## What it does not carry
 
-`sync`、`feedback`、`experiment` 及 `tasks`、`cost`、`roi`、`daily`、`weekly`、`insights` 的本地数据、价目表和配对附件都不属于 `nebis.analytics` v1，不能交给 ledger 当作该格式合并。`insights --projects` 选择离线看板的明细和分项目汇总来源，不改变 `analytics --projects` 的跨项目统计。以下隐私约束只适用于分析格式。原始队列和使用日志可能包含会话 ID，宿主配置备份可能包含敏感设置，诊断输出可能包含路径。摘要标识仍可跨记录关联。
+`today`、`knowledge`、`sync`、`feedback`、`experiment` 及 `tasks`、`cost`、`roi`、`daily`、`weekly`、`insights` 的本地数据、价目表和配对附件都不属于 `nebis.analytics` v1，不能交给 ledger 当作该格式合并。`insights --projects` 选择离线看板的明细和分项目汇总来源，不改变 `analytics --projects` 的跨项目统计。以下隐私约束只适用于分析格式。原始队列和使用日志可能包含会话 ID，宿主配置备份可能包含敏感设置，诊断输出可能包含路径。摘要标识仍可跨记录关联。
 
 - No claims, no skill bodies, no transcripts. Those live in the store and in the
   team directory; this document is about behaviour, not knowledge.
@@ -147,6 +147,11 @@ in a long window means "not retained", never "nothing happened".
 - No credentials, no session ids, no user names. Nothing here identifies a person.
 
 ## 本地报告的解读
+
+- `today` 汇总近 24 小时和跨日待办，`knowledge` 按版本关联问题、采用凭证和复发。`workflows` 只给下一步复查动作，不执行任务卡。
+- `periodFeedback` 按反馈时间列出补录，避免重复计算旧任务费用。`sessionUsage` 保留无法拆分的 Claude Code 会话数据，结合 `attribution` 识别未知值。`cost.unpriced.incompleteSync` 提示 ZCode 需重新同步报告窗口。
+- `recall.reasons` 按提示计数。实验组中 `exposed`、`used` 的 `recordedCoverage` 是已记录正例占全部分组任务的比例，`observationCoverage` 是已知比例，`rate` 仅以已知任务为分母。无读记录仍为未知。`recallReasons` 区分基线跳过、未命中和按策略过滤。
+- `dashboard.summaries[].monthly` 按 UTC 月列出任务类型和信号复发。异常行与知识使用摘要编号。`breakdown.transfer.projects` 按本批匿名目标列出本地和跨项目配对。分组不分摊共同维护费用。
 
 当前源码的 `daily`、`weekly` 和 `roi` 扩展尚未发布到 npm 0.2.0。用 `nebis roi --days 14 --prices prices.json --json` 比较两个相邻等长窗口。定价覆盖观测用量及另附的整批配对。`estimate` 按实测用量估算，`scenario` 只表示情景金额，实际收费以账单为准。
 

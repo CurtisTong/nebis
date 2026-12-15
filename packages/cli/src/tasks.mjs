@@ -1,6 +1,10 @@
+import fs from 'node:fs'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
-import { die, out, resolvedScope } from './cli-core.mjs'
-import { explicitTaskKey, readBoundaries, readTaskLog, taskDirectory, taskFile, turnDigest } from './boundaries.mjs'
+import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { explicitTaskKey, readBoundaries, readTaskLog, taskDirectory, taskFile, taskKeyFromDigest, turnDigest } from './boundaries.mjs'
+import { attachDecisions } from './decisions.mjs'
+import { readSynced } from './sync.mjs'
+import { readTestResult } from './test-results.mjs'
 import { exposureWindow, versionedId } from './exposure.mjs'
 import { chineseText } from './locale.mjs'
 import { isFixture } from './lifecycle.mjs'
@@ -14,6 +18,8 @@ const knownTools = new Set([...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].map(({ id })
 const validTool = (tool) => typeof tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(tool)
 const digest = (value) => sha256(value).slice(0, 24)
 const key = (project, tool, session) => JSON.stringify([project, tool, session])
+const displayTool = (tool) => knownTools.has(tool) ? tool : `custom-${digest(tool)}`
+const hostSource = (tool) => ['opencode', 'deepseek-harness'].includes(tool) ? 'plugin' : 'native-hook'
 const time = (row) => typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
 const outcomes = ['success', 'partial', 'failed', 'aborted', 'unknown']
 const minutes = (value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
@@ -94,20 +100,128 @@ export function summarize(tasks) {
   }
 }
 
-// 同一会话可多次切回早先的任务。显式关联优先，其余记录落在最近一次提示的时间区间内。
-function taskAt(host, row) {
-  if (!host.timeline.length) return host.legacy
+function linkedTask(host, row) {
   const task = row.taskId ?? row.task_id
   const turn = row.turnId ?? row.turn_id
   const explicit = task == null ? null : host.tasks.get(task) ?? host.tasks.get(explicitTaskKey(host, task))
-  const linked = explicit ?? host.turns.get(turn == null ? row.turn : turnDigest(turn))
+  return explicit ?? host.turns.get(turn == null ? row.turn : turnDigest(turn))
+}
+
+// 同一会话可多次切回早先的任务。显式关联优先，其余记录落在最近一次提示的时间区间内。
+function taskAt(host, row) {
+  if (!host.timeline.length) return host.legacy
+  const linked = linkedTask(host, row)
   const ts = time(row)
   if (linked) return time(linked) <= ts ? linked.id : null
   const index = host.timeline.findLastIndex((item) => time(item) <= ts)
   if (index < 0) return host.legacy
   const last = host.timeline[index]
-  if (index && last.ts === host.timeline[index - 1].ts && last.id !== host.timeline[index - 1].id) return null
+  for (let i = index - 1; i >= 0 && last.ts === host.timeline[i].ts; i--) {
+    if (last.id !== host.timeline[i].id) return null
+  }
   return last.id
+}
+
+function claudeSnapshot(host, row) {
+  if (!host || host.tasks.size < 2 || row.tool !== 'claude-code' || row.source !== 'native-hook') return false
+  if (row.event === 'SessionEnd' || row.claude) return true
+  // 早期记录未写事件名，只有带会话计数且没有直接关联的记录才视作快照。
+  return !row.event && !linkedTask(host, row) && (row.billing || row.tokens?.in || row.tokens?.out || row.signals.some(isExplicitCorrection))
+}
+
+// Claude 的结束事件覆盖完整会话。消息时间、显式任务或轮次才可将分项归回某个任务。
+function messageTask(host, part, end) {
+  if (!part || typeof part !== 'object') return null
+  const ts = time(part)
+  if (part.ts != null && !(ts <= end)) return null
+  const task = part.task && host.tasks.get(taskKeyFromDigest(host, part.task))
+  const turn = part.turn && host.turns.get(part.turn)
+  if (part.task && !task || part.turn && !turn || task && turn && task.id !== turn.id) return null
+  const linked = task ?? turn
+  if (linked) return time(linked) <= (part.ts == null ? end : ts) ? linked.id : null
+  const id = taskAt(host, part)
+  return host.tasks.has(id) ? id : null
+}
+
+// 同模型逐项核对缓存和普通计数。多模型没有合并账单，只能核对未含缓存的原始输入、输出。
+function consistentUsage(row, parts) {
+  if (!Array.isArray(parts) || !parts.length || parts.some((p) => typeof p?.requestId !== 'string' || !p.requestId.trim()) ||
+      new Set(parts.map((p) => p.requestId)).size !== parts.length) return false
+  const bill = billingOf(row.billing)
+  if (!bill) {
+    return ['in', 'out'].every((k) => parts.every((p) => Number.isSafeInteger(p.tokens?.[k]) && p.tokens[k] >= 0) &&
+      parts.reduce((sum, p) => sum + p.tokens[k], 0) === row.tokens?.[k])
+  }
+  const bills = parts.map((p) => billingOf(p.billing))
+  return bills.every((p) => p?.model === bill.model && p.provider === bill.provider) &&
+    ['input', 'cacheRead', 'cacheWrite', 'output'].every((k) => bills.reduce((sum, p) => sum + p[k], 0) === bill[k])
+}
+
+function distributeClaude(host, groups, start, warnings) {
+  const rows = host.snapshots
+  const targets = [...host.tasks.keys()].map((id) => groups.get(id))
+  const prompts = host.timeline.filter((p) => p.correction).length
+  let corrections = 0
+  let matched = new Map()
+  const requests = new Map()
+  let unresolved = false
+  let sessionTokens = null
+  for (const row of rows) {
+    // 顶层验收只有显式关联时才归入任务，不能沿用整份转录的计费或信号。
+    const linked = linkedTask(host, row)
+    if (linked && time(linked) <= time(row) && (typeof row.accepted === 'boolean' || minutes(row.humanMinutes))) {
+      const { ts, accepted, humanMinutes } = row
+      groups.get(linked.id).rows.push({ ts, accepted, humanMinutes, signals: [] })
+    }
+    const count = row.signals.reduce((n, s) => isExplicitCorrection(s) ? Math.max(n, s.categories.explicit) : n, 0)
+    if (count > corrections) {
+      corrections = count
+      matched = new Map()
+      const parts = row.claude?.corrections
+      if (Array.isArray(parts) && parts.length === count) for (const part of parts) {
+        const id = messageTask(host, part, time(row))
+        if (id) matched.set(id, (matched.get(id) ?? 0) + 1)
+      }
+    }
+    const total = reportedTokens([row], warnings)
+    if (total === null) continue
+    const usage = row.claude?.usage
+    const consistent = consistentUsage(row, usage)
+    const measured = consistent ? reportedTokens(usage, warnings) : null
+    sessionTokens = Math.max(sessionTokens ?? 0, measured ?? total)
+    if (measured === null) {
+      unresolved = true
+      continue
+    }
+    for (const part of usage) {
+      const id = messageTask(host, part, time(row))
+      const prior = requests.get(part.requestId)
+      if (!id || (prior && (prior.id !== id || reportedTokens([prior.part, part], warnings) === null))) unresolved = true
+      requests.set(part.requestId, { part, id })
+    }
+  }
+  // 提示已覆盖全量纠正时，不能再用可能有时钟偏差的转录把它记到别的任务。
+  let located = prompts
+  if (corrections > prompts) {
+    for (const [id, n] of matched) {
+      const group = groups.get(id)
+      located += Math.max(0, n - group.prompts.filter((p) => p.correction).length)
+    }
+    if (located <= corrections) {
+      for (const [id, n] of matched) groups.get(id).claudeCorrections = n
+    } else located = prompts
+  }
+  for (const group of targets) {
+    group.claudeUsage = []
+    group.unassignedTokens = unresolved
+    group.unassignedCorrections = located < corrections
+  }
+  if (!unresolved) for (const { id, part } of requests.values()) {
+    if (part.ts === null || time(part) >= start) groups.get(id).claudeUsage.push(part)
+  }
+  if (!unresolved && located >= corrections) return null
+  return { id: host.legacy, tool: host.tool, tokens: unresolved ? sessionTokens : null,
+    corrections: located < corrections ? corrections : null, reason: 'insufficient-message-evidence' }
 }
 
 function evidence(scope, cwd, project, start, now, hosts, groups, warnings) {
@@ -120,9 +234,12 @@ function evidence(scope, cwd, project, start, now, hosts, groups, warnings) {
     if (isFixture(event) || (event.scope != null && event.scope !== scope)) continue
     const host = hosts.get(key(event.project, event.tool, event.session))
     const group = host && groups.get(taskAt(host, event))
-    if (group?.source !== 'native-hook' || !event.items.length) continue
+    if (group?.source !== hostSource(event.tool) || !event.items.length) continue
     group.exposed = true
-    if (group.prompts.length) for (const item of event.items) group.knowledgeIds.add(item.knowledgeId)
+    if (group.prompts.length) for (const item of event.items) {
+      group.knowledgeIds.add(item.knowledgeId)
+      group.knowledgeSources[item.knowledgeId] = item.scope ?? scope
+    }
   }
   // 老版 usage 可能没有工具名。必须先排除歧义，再应用报表筛选条件。
   for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete usage history.') })) {
@@ -157,13 +274,12 @@ export function validFeedback(row) {
       row.knowledgeId !== null && row.evidence !== 'user'))
 }
 
-function manualFeedback(dir, id, since, now, warnings) {
-  if (!dir) return []
+function manualFeedback(dir, id, now, warnings) {
   try {
     const rows = readTaskLog(taskFile(dir, id))
     if (rows.every((row) => validFeedback(row) && Number.isFinite(time(row)) && new Date(time(row)).toISOString() === row.ts &&
         Object.keys(row).every((key) => ['ts', 'status', 'source', 'evidence', 'minutes', 'knowledgeId', 'purpose', 'maintenanceMinutes', 'proofHash'].includes(key)))) {
-      return rows.filter((row) => time(row) >= since && time(row) <= now).sort((a, b) => time(a) - time(b))
+      return rows.filter((row) => time(row) <= now).sort((a, b) => time(a) - time(b))
     }
   } catch { /* 损坏的证据不参与验收。 */ }
   warnings.add('Incomplete manual feedback.')
@@ -175,18 +291,105 @@ function quality(group, feedback) {
     ts, accepted: status === 'corrected' ? null : status === 'accepted', humanMinutes: minutes,
   }))]
   const verdict = (value) => typeof value === 'boolean'
-  const accepted = latest(events, 'accepted', verdict)
+  const reviews = feedback.filter((row) => row.status === 'corrected')
+  const lastCorrection = reviews.length ? time(reviews.at(-1)) : -Infinity
+  const accepted = latest(events.filter((row) => time(row) > lastCorrection), 'accepted', verdict)
   const first = events.reduce((at, row) => verdict(row.accepted) ? Math.min(at, time(row)) : at, Infinity)
   // 提示、转录累计快照、手工报告可能描述同一次纠正，只计有证据的下界。
-  let corrections = Math.max(group.prompts.filter((row) => row.correction).length, feedback.filter((row) => row.status === 'corrected').length)
+  let corrections = Math.max(group.prompts.filter((row) => row.correction).length, reviews.length, group.claudeCorrections ?? 0)
   for (const row of group.rows) {
     for (const signal of row.signals) if (isExplicitCorrection(signal)) corrections = Math.max(corrections, signal.categories.explicit)
   }
-  const firstPass = corrections ? false : latest(events.filter((row) => time(row) === first), 'accepted', verdict)
-  return { accepted, firstPass, corrections, corrected: corrections > 0, humanMinutes: latest(events, 'humanMinutes', minutes), feedback }
+  if (!corrections && group.unassignedCorrections) corrections = null
+  const initial = latest(events.filter((row) => time(row) === first), 'accepted', verdict)
+  const firstPass = corrections || initial === false ? false : corrections === null ? null : initial
+  return { accepted, firstPass, corrections, corrected: corrections === null ? null : corrections > 0,
+    humanMinutes: latest(events, 'humanMinutes', minutes), feedback }
 }
 
-export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synced = [], tool, model, onTask } = {}) {
+// 补录验收按反馈时间入窗。旧会话可能只有队列或同步记录，只读取它的身份，不并入用量。
+function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, project, records, synced, hosts, warnings }) {
+  const entries = []
+  const pending = new Map()
+  const history = new Map()
+  try {
+    if (dir && fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) {
+      if (!/^[a-f0-9]{24}\.jsonl$/.test(name)) continue
+      const id = name.slice(0, -6)
+      const historyRows = manualFeedback(dir, id, now, warnings)
+      const group = groups.get(id)
+      if (group) group.feedback = historyRows
+      const feedback = historyRows.filter((row) => time(row) >= start)
+      if (feedback.length) pending.set(id, feedback)
+    }
+  } catch { warnings.add('Incomplete manual feedback.') }
+  const retention = loadConfig(cwd).QUEUE_RETENTION_DAYS
+  const since = now - retention * 86400000
+  if (since < start && [...pending.keys()].some((id) => !groups.has(id) || model)) {
+    function remember(row, root, session, source) {
+      const identifier = key(root, row.tool, session)
+      const host = hosts.get(identifier)
+      function rememberTask(id, name) {
+        if (!pending.has(id)) return
+        if (!history.has(id)) history.set(id, { tool: row.tool, source, startedAt: time(row), models: new Set() })
+        const task = history.get(id)
+        if (task.source !== source && source !== 'sync') task.source = null
+        task.startedAt = Math.min(task.startedAt, time(row))
+        if (name) task.models.add(name)
+      }
+      if (claudeSnapshot(host, row)) {
+        const parts = row.claude?.usage
+        if (consistentUsage(row, parts)) for (const part of parts) {
+          rememberTask(messageTask(host, part, time(row)), billingOf(part.billing)?.model)
+        }
+      } else {
+        rememberTask(host ? taskAt(host, row) : digest(identifier), source === 'sync' ? row.model : billingOf(row.billing)?.model)
+      }
+    }
+    const onError = () => warnings.add('Incomplete host queue.')
+    try {
+      for (const row of [...records, ...readQueueSince(scope, since, { cwd, onError })]) {
+        if (!(time(row) >= since && time(row) < start) || !origin(row, project) || isFixture(row) || row.session.startsWith('anon-') ||
+            !validTool(row.tool) || (row.scope != null && row.scope !== scope)) continue
+        remember(row, digest(projectOf(row, project)), digest(shortSessionId(row.session)), row.source)
+      }
+    } catch { onError() }
+    const previous = readSynced(scope, cwd, { now, days: retention })
+    for (const warning of previous.warnings) warnings.add(warning)
+    for (const row of [...synced, ...previous.rows]) {
+      if (project && row.project === digest(project) && row.tool === 'zcode' && !isFixture(row) && time(row) >= since && time(row) < start) {
+        remember(row, row.project, row.session, 'sync')
+      }
+    }
+  }
+  for (const [taskId, feedback] of pending) {
+    const previous = history.get(taskId)
+    const group = groups.get(taskId) ?? previous
+    if (!group?.source || (tool && group.tool !== tool)) continue
+    const prompt = group.prompts?.[0]
+    const events = [...(group.rows ?? []), ...(group.synced ?? []), ...(group.claudeUsage ?? [])]
+    if (model) {
+      const models = new Set(previous?.models)
+      for (const event of events) {
+        const name = event.model ?? billingOf(event.billing)?.model
+        if (name) models.add(name)
+      }
+      if (models.size !== 1 || !models.has(model)) continue
+    }
+    const startedAt = prompt?.startedAt ?? new Date(events.reduce((at, r) => Math.min(at, time(r)), previous?.startedAt ?? Infinity)).toISOString()
+    const historical = !events.length && (!prompt || time(group.prompts.at(-1)) < start)
+    for (const row of feedback) if (time(row) >= Date.parse(startedAt)) {
+      entries.push({ taskId, tool: displayTool(group.tool), type: prompt?.type ?? 'default', startedAt, historical, ...row })
+    }
+  }
+  entries.sort((a, b) => a.ts.localeCompare(b.ts) || a.taskId.localeCompare(b.taskId))
+  const unique = (rows) => new Set(rows.map((r) => r.taskId)).size
+  const count = (status) => entries.filter((r) => r.status === status).length
+  return { entries, summary: { events: entries.length, tasks: unique(entries), historicalTasks: unique(entries.filter((r) => r.historical)),
+    accepted: count('accepted'), rejected: count('rejected'), corrected: count('corrected') } }
+}
+
+export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synced = [], tool, model, feedbackModel = model, onTask } = {}) {
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
   const warnings = new Set()
@@ -205,7 +408,7 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     if (!groups.has(id)) {
       const { project, tool, session } = host
       groups.set(id, { project, tool, session, source, rows: [], synced: [], prompts: [], exposed: null, used: null,
-        skills: onTask ? new Set() : null, knowledgeIds: new Set(), readIds: new Set() })
+        skills: onTask ? new Set() : null, knowledgeIds: new Set(), knowledgeSources: {}, readIds: new Set() })
     }
     const group = groups.get(id)
     if (group.source !== source || group.session !== host.session || group.project !== host.project || group.tool !== host.tool) group.source = null
@@ -218,7 +421,7 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     host.timeline.push(row)
     if (!host.tasks.has(row.id)) host.tasks.set(row.id, row)
     if (row.turn) host.turns.set(row.turn, row)
-    groupFor(host, row.id, 'native-hook').prompts.push(row)
+    groupFor(host, row.id, hostSource(row.tool)).prompts.push(row)
   }
   let excluded = 0
   for (const row of records ?? []) {
@@ -230,6 +433,11 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
       continue
     }
     const host = hostFor(digest(projectOf(row, project)), row.tool, digest(shortSessionId(row.session)))
+    if (claudeSnapshot(host, row)) {
+      host.snapshots ??= []
+      host.snapshots.push(row)
+      continue
+    }
     const id = taskAt(host, row)
     if (!id) {
       warnings.add('Skipped ambiguous task events.')
@@ -253,12 +461,23 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     const group = groups.get(id) ?? groupFor(host, id, 'sync')
     group.synced.push(row)
   }
+  const sessionUsage = []
+  for (const host of hosts.values()) {
+    if (!host.snapshots || (tool && host.tool !== tool)) continue
+    const usage = distributeClaude(host, groups, start, warnings)
+    if (usage && (!feedbackModel || host.snapshots.every((row) => billingOf(row.billing)?.model === feedbackModel))) sessionUsage.push(usage)
+  }
+  sessionUsage.sort((a, b) => a.id.localeCompare(b.id))
+  let dir, tests
+  try { dir = taskDirectory(scope, cwd, 'feedback') } catch { warnings.add('Incomplete manual feedback.') }
+  try { tests = taskDirectory(scope, cwd, 'test-results') } catch { warnings.add('Incomplete technical test results.') }
+  const periodFeedback = feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model: feedbackModel, project,
+    records: records ?? [], synced, hosts, warnings })
   for (const [id, group] of groups) {
-    if (!group.rows.length && !group.synced.length && time(group.prompts.at(-1)) < start) groups.delete(id)
+    if (!group.rows.length && !group.synced.length && !group.claudeUsage?.length && time(group.prompts.at(-1)) < start) groups.delete(id)
   }
   if (groups.size) evidence(scope, cwd, project, start, now, hosts, groups, warnings)
-  let dir
-  try { dir = taskDirectory(scope, cwd, 'feedback') } catch { warnings.add('Incomplete manual feedback.') }
+  attachDecisions(scope, cwd, groups, start, now, warnings)
   const tasks = []
   for (const [id, group] of groups) {
     if (tool && group.tool !== tool) continue
@@ -268,8 +487,9 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
       continue
     }
     const events = group.rows
+    const measurements = group.claudeUsage ? [...events, ...group.claudeUsage] : events
     if (model) {
-      const models = new Set(events.map((row) => billingOf(row.billing)?.model).filter(Boolean))
+      const models = new Set(measurements.map((row) => billingOf(row.billing)?.model).filter(Boolean))
       if (!models.has(model)) continue
       if (models.size > 1) {
         warnings.add('Excluded multi-model tasks from the model filter.')
@@ -279,13 +499,19 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     }
     const prompt = group.prompts[0]
     const startedAt = prompt?.startedAt ?? new Date([...events, ...group.synced].reduce((at, row) => Math.min(at, time(row)), Infinity)).toISOString()
-    const feedback = manualFeedback(dir, id, Date.parse(startedAt), now, warnings)
+    const feedback = (group.feedback ?? []).filter((row) => time(row) >= Date.parse(startedAt))
+    const tokens = group.unassignedTokens ? null : reportedTokens(measurements, warnings)
+    const verdict = quality(group, feedback)
+    let testResult = null
+    try { testResult = readTestResult(tests, id, now) } catch { warnings.add('Incomplete technical test results.') }
     tasks.push({
-      id, tool: knownTools.has(group.tool) ? group.tool : `custom-${digest(group.tool)}`,
+      id, tool: displayTool(group.tool), testResult,
       type: prompt?.type ?? 'default', startedAt, turns: group.prompts.length || null,
       failed: events.some((row) => row.signals.some((signal) => signal?.type === 'S1')),
-      ...quality(group, feedback), tokens: reportedTokens(events, warnings),
-      exposed: group.exposed, used: group.used,
+      ...verdict, tokens,
+      attribution: { tokens: group.unassignedTokens ? 'session' : tokens === null ? 'unknown' : 'task',
+        corrections: verdict.corrected === null ? 'session' : 'task' },
+      exposed: group.exposed, used: group.used, recall: group.recall ?? null, knowledgeSources: group.knowledgeSources,
       purpose: latest(feedback, 'purpose', (v) => typeof v === 'string', 'delivery'),
       maintenanceMinutes: latest(feedback, 'maintenanceMinutes', minutes),
       knowledgeIds: [...group.knowledgeIds].sort(), readIds: [...group.readIds].sort(),
@@ -300,7 +526,7 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     tool: name, ...summarize(tasks.filter((task) => task.tool === name)),
   }))
   const note = 'Prompts separate tasks within a host session. Legacy sessions have unknown turns. First pass uses the first explicit verdict and excludes corrected work. Exposure, reading and manual claims do not establish adoption. Execution success does not imply acceptance. Latest explicit acceptance and human minutes are independent. Tokens include cache when reported. Requests count once. Unidentified snapshots use the maximum, except per-turn OpenCode billing. Missing measurements are unknown.'
-  return { scope, window, summary: summarize(tasks), tools, tasks, excluded, warnings: [...warnings].sort(), note }
+  return { scope, window, summary: summarize(tasks), tools, tasks, periodFeedback, sessionUsage, excluded, warnings: [...warnings].sort(), note }
 }
 
 export function cmdTasks(flags, args, cwd, build = buildTasks) {
@@ -316,7 +542,8 @@ export function cmdTasks(flags, args, cwd, build = buildTasks) {
       /\/\/|\.\./.test(flags.model))) die('tasks requires an exact --model identifier', 2)
   const report = build(resolvedScope(flags, cwd), cwd, { days, tool: flags.tool, model: flags.model, pricesFile: flags.prices })
   if (flags.json) return out(report, true)
-  const { scope, summary: s, excluded, warnings, note } = report
+  const { scope, summary: s, excluded, warnings, note, sessionUsage } = report
+  const feedback = report.periodFeedback.summary
   const a = s.acceptance
   const ids = report.tasks.map((task) => `  ${task.id}  ${task.startedAt}  ${task.tool}  ${task.type}`)
   if (chineseText(flags)) return out(report, false, [
@@ -326,7 +553,9 @@ export function cmdTasks(flags, args, cwd, build = buildTasks) {
     `执行成功 ${s.outcomes.success}，部分完成 ${s.outcomes.partial}，失败 ${s.outcomes.failed}，中断 ${s.outcomes.aborted}，未知 ${s.outcomes.unknown}`,
     `明确验收通过 ${a.accepted}，拒绝 ${a.rejected}，未知 ${a.unknown}。执行成功不代表验收通过。`,
     `首次通过 ${s.firstPass.passed}/${s.firstPass.known}，平均轮次 ${s.averageTurns ?? '未知'}（${s.turnTasks} 项），人工反馈 ${s.feedbackTasks} 项`,
-    ...ids, ...warnings,
+    `本期人工反馈 ${feedback.events} 条，涉及 ${feedback.tasks} 项任务，其中历史任务 ${feedback.historicalTasks} 项`,
+    ...sessionUsage.map((r) => `仅可归属会话 ${r.id}  ${[r.tokens != null && `Token ${r.tokens}`, r.corrections != null && `纠正 ${r.corrections} 次`].filter(Boolean).join('，')}`),
+    ...ids, ...warnings.map((w) => w.startsWith('ZCode usage is missing') ? 'ZCode 同步明细未覆盖全部用量，请按报告窗口重新同步。' : w),
   ].join('\n'))
   const lines = [
     `Tasks (${scope}, last ${days}d)  ${s.tasks} observed, ${excluded} records excluded`,
@@ -335,6 +564,8 @@ export function cmdTasks(flags, args, cwd, build = buildTasks) {
     `Execution  ${Object.entries(s.outcomes).map(([name, n]) => `${name} ${n}`).join(', ')}`,
     `Acceptance  ${a.accepted} accepted, ${a.rejected} rejected, ${a.unknown} unknown, coverage ${a.coverage ?? 'n/a'}, rate ${a.rate ?? 'n/a'}`,
     `First pass ${s.firstPass.passed}/${s.firstPass.known}, average turns ${s.averageTurns ?? 'n/a'} (${s.turnTasks} tasks), manual feedback ${s.feedbackTasks} tasks`,
+    `Manual feedback in this period  ${feedback.events} events for ${feedback.tasks} tasks, including ${feedback.historicalTasks} earlier tasks`,
+    ...sessionUsage.map((r) => `Session only ${r.id}  ${[r.tokens != null && `${r.tokens} tokens`, r.corrections != null && `${r.corrections} corrections`].filter(Boolean).join(', ')}`),
     ...ids, ...warnings, note,
   ]
   out(report, false, lines.join('\n'))

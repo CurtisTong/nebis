@@ -751,15 +751,24 @@ await checkAsync('the watcher count is capped, and a directory created later is 
   // write into it is seen — otherwise the first write into a new skill directory
   // was the last event the page would ever receive from it.
   const live = watchStore(store, (event, file) => seen.push(file), { maxWatchers: 50 })
-  fs.mkdirSync(path.join(store, 'versions/fresh-skill'), { recursive: true })
-  await new Promise((resolve) => setTimeout(resolve, 150))
-  fs.writeFileSync(path.join(store, 'versions/fresh-skill', 'aaaaaaaaaaaa.md'), 'v1\n')
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  live.close()
-  assert(
-    seen.some((file) => String(file).includes('fresh-skill')),
-    `a write into a directory created after the walk produced no event: ${seen.join(', ')}`,
-  )
+  const initial = live.watchers
+  const fresh = path.join(store, 'versions/fresh-skill')
+  const file = path.join(fresh, 'aaaaaaaaaaaa.md')
+  const waitFor = async (ready) => {
+    for (let i = 0; i < 100 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  try {
+    fs.mkdirSync(fresh, { recursive: true })
+    await waitFor(() => live.watchers > initial)
+    assert(live.watchers === initial + 1, `新增目录未被监听，监听数 ${initial} → ${live.watchers}`)
+    // 目录事件不能替代文件事件。给新监听器留出启动时间后单独核对文件名。
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    fs.writeFileSync(file, 'v1\n')
+    await waitFor(() => seen.includes(file))
+    assert(seen.includes(file), `新增目录中的文件写入未触发事件: ${seen.join(', ')}`)
+  } finally {
+    live.close()
+  }
 })
 
 check('a panel that cannot register does not stop the recorder', () => {

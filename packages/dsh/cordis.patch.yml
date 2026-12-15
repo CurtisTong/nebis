@@ -21,6 +21,8 @@
         # Count every finished turn, including clean ones, so N_TASKS means
         # tasks rather than only failing turns.
         alwaysRecord: true
+        # 仅显式开启时，首步才会向宿主添加用户存储中的匹配资料，宿主可能将其发给模型。
+        autoRecall: false
         # Record which skills each turn read (`nebis usage skill … --any-scope`,
         # in the session's own directory). Set to false to keep the turn records
         # without a log of what was opened.

@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import os from 'node:os'
 
 import path from 'node:path'
@@ -576,6 +577,44 @@ function installPanel(ctx, config, { command, commandArgs }) {
   return panel
 }
 
+// 只在首步已获准进入时附加消息，保持原始用户输入和其他中间件的决定。
+function installRecall(ctx, sessionState, command, commandArgs) {
+  ctx.inject(['subagents'], (host) => {
+    host.on('agent/pre-step', async (payload, next) => {
+      const decision = await next()
+      try {
+        if (payload?.step !== 1 || payload.signal?.aborted || decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+        const { agent, turn, signal } = payload
+        if (!agent || host.subagents.rootOf(agent) !== agent) return decision
+        const session = sessionIdOf(agent.session)
+        if (!session || decision.messages.some((m) => m?.source?.kind === name)) return decision
+        const state = sessionState(session, agent.session)
+        const cwd = state.cwd ?? cwdOf(agent.session)
+        if (!cwd || !path.isAbsolute(cwd)) return decision
+        const prompt = decision.messages.filter((m) => m?.source?.kind === 'user' && Array.isArray(m.content))
+          .flatMap((m) => m.content.filter((b) => b?.type === 'text' && typeof b.text === 'string' && !isInjectedBlock(b.text)).map((b) => b.text))
+          .join('\n').trim()
+        if (!prompt) return decision
+        state.recallCwd = cwd
+        const args = [...commandArgs, 'hook', '--tool', 'deepseek-harness', '--source', 'plugin', '--scope', 'user']
+        const run = promisify(execFile)(command, args, { cwd, signal, timeout: 2500, killSignal: 'SIGKILL', maxBuffer: 65536 })
+        run.child.stdin.on('error', () => {})
+        run.child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, turn_id: turn, prompt }))
+        const { stdout } = await run
+        if (!stdout || signal?.aborted) return decision
+        const output = JSON.parse(stdout)?.hookSpecificOutput
+        const text = output?.additionalContext
+        if (output?.hookEventName !== 'UserPromptSubmit' || typeof text !== 'string' || !text.trim()) return decision
+        const addition = { id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: name, form: 'recall' } }
+        return { ...decision, messages: [...decision.messages, addition] }
+      } catch {
+        // 宿主版本不匹配或内核超时、失败时保留原始决定。
+        return decision
+      }
+    }, { prepend: true })
+  })
+}
+
 export function apply(ctx, config = {}) {
   const command = config.command ?? 'nebis'
   const commandArgs = Array.isArray(config.commandArgs) ? config.commandArgs.map(String) : []
@@ -586,14 +625,19 @@ export function apply(ctx, config = {}) {
   // Per session, the events since the last `turn/end`. Insertion order is LRU
   // order: re-inserting on write keeps the oldest session at the front.
   const sessions = new Map()
-
-  ctx.on('session/event', (session, event) => {
-    const sessionId = sessionIdOf(session)
-    if (sessionId === null || !event || typeof event.type !== 'string') return
+  const sessionState = (sessionId, session) => {
     const state = sessions.get(sessionId) ?? { sessionId, events: [], reads: createSkillReads(), cwd: cwdOf(session) }
     sessions.delete(sessionId)
     sessions.set(sessionId, state)
     while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
+    return state
+  }
+  if (config.autoRecall === true && typeof ctx.inject === 'function') installRecall(ctx, sessionState, command, commandArgs)
+
+  ctx.on('session/event', (session, event) => {
+    const sessionId = sessionIdOf(session)
+    if (sessionId === null || !event || typeof event.type !== 'string') return
+    const state = sessionState(sessionId, session)
     state.events.push(event)
     if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS)
     // Outside the capped window on purpose: the oldest events of a long turn are
@@ -611,6 +655,8 @@ export function apply(ctx, config = {}) {
     // Turns already finished in this session: a user message that opens the
     // next turn follows one, so it can be feedback rather than a request.
     const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0, skillsUsed }, config)
+    if (state.recallCwd) record.cwd = state.recallCwd
+    delete state.recallCwd
     state.turns = (state.turns ?? 0) + 1
     // 没有纠正或失败的轮次也可能携带真实用量或验收。
     if (record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined) {

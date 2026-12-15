@@ -9,7 +9,7 @@ import { layout, withStoreLock } from './store.mjs'
 import { appendJsonl, sha256 } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
 
-const hosts = ['zcode', 'claude-code']
+const hosts = ['zcode', 'claude-code', 'codex', 'opencode', 'deepseek-harness']
 const types = ['simple-qa', 'bugfix', 'complex-dev', 'default', 'review', 'test']
 const digest = (value) => sha256(value).slice(0, 24)
 const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)
@@ -21,13 +21,16 @@ export function turnDigest(value) {
 }
 
 export function explicitTaskKey(key, taskId) {
-  const external = turnDigest(taskId)
-  return external && digest(JSON.stringify([sessionKey(key), 'task', external]))
+  return taskKeyFromDigest(key, turnDigest(taskId))
+}
+
+export function taskKeyFromDigest(key, external) {
+  return validHash(external) ? digest(JSON.stringify([sessionKey(key), 'task', external])) : null
 }
 
 // 统计文件只允许位于已有库中。目录和文件都不跟随链接，也不在只读查询中建目录。
 export function taskDirectory(scope, cwd, kind) {
-  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback'].includes(kind)) return null
+  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback', 'decisions', 'test-results'].includes(kind)) return null
   const { root, stats } = layout(scope, { cwd })
   const dir = path.join(stats, kind)
   const info = (file) => fs.lstatSync(file, { throwIfNoEntry: false })

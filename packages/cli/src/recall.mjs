@@ -1,9 +1,10 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
-import { detectConflicts } from './conflicts.mjs'
+import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking.mjs'
-import { DEFAULTS, recallTaskTypes } from './risk.mjs'
+import { DEFAULTS, recallSources, recallTaskTypes, semanticGroups } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { chineseText } from './locale.mjs'
 import { findProjectRoot } from './scope.mjs'
@@ -15,16 +16,20 @@ import { exists, sha256 } from './util.mjs'
 
 const common = new Set(['the', 'for', 'and', 'with', 'this', 'please', '修复', '一下', '帮我', '问题', '如何'])
 
-// 中文采用相邻双字，技术名按词匹配，避免 npm 匹配到 pnpm。
-function terms(text, automatic = false) {
-  const words = new Set()
+function normalize(text, automatic = false) {
   let normalized = text.normalize('NFKC')
   // 问句和操作用语不能给自动召回凑分。保留 CAN、FIX 等全大写技术缩写。
   if (automatic) normalized = normalized
     .replace(/为什么|是什么|什么是|什么意思|怎么|如何|请问|解释一下|帮我|修复|排查一下/gu, ' ')
     .replace(/\b(?:what|why|how|is|are|do|does|can|could|you|to|explain|fix|please)\b/gi,
       (word) => word === word.toUpperCase() ? word : ' ')
-  for (const word of normalized.toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? []) {
+  return oneLine(normalized).toLowerCase()
+}
+
+// 中文采用相邻双字，技术名按词匹配，避免 npm 匹配到 pnpm。
+function terms(normalized) {
+  const words = new Set()
+  for (const word of normalized.match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? []) {
     if (/^\p{Script=Han}/u.test(word)) {
       const chars = [...word]
       for (let i = 1; i < chars.length; i++) words.add(chars[i - 1] + chars[i])
@@ -39,17 +44,64 @@ function claimKey(text) {
   return oneLine(text).normalize('NFKC').replace(/[。.!?]+$/u, '').toLowerCase()
 }
 
-function rank(query, title, text) {
-  const labels = terms(title)
-  const body = terms(text)
-  let score = 0
-  for (const word of query) score += labels.has(word) ? 2 : body.has(word) ? 1 : 0
-  return score
+// 同义概念按完整短语匹配，不将配置解释成正则表达式或拆成松散的双字。
+function containsPhrase(text, phrase) {
+  for (let i = text.indexOf(phrase); i !== -1; i = text.indexOf(phrase, i + 1)) {
+    if (/^[a-z0-9]/.test(phrase) && /[a-z0-9]/.test(text[i - 1] ?? '')) continue
+    if (/[a-z0-9]$/.test(phrase) && /[a-z0-9]/.test(text[i + phrase.length] ?? '')) continue
+    return true
+  }
+  return false
 }
 
-function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, taskType } = {}) {
-  const query = terms(text, Boolean(documents))
-  if (!query.size) return { hits: [], warnings: [] }
+function matcher(text, automatic, groups) {
+  const prompt = normalize(text, automatic)
+  const query = terms(prompt)
+  const concepts = groups.map((phrases, i) => ({ index: i + 1, phrases,
+    stated: phrases.filter((phrase) => containsPhrase(prompt, phrase)) })).filter((group) => group.stated.length)
+  if (!query.size && !concepts.length) return null
+  return (title, text) => {
+    const label = normalize(title)
+    const content = normalize(text)
+    const labels = terms(label)
+    const body = terms(content)
+    let lexicalScore = 0
+    for (const word of query) lexicalScore += labels.has(word) ? 2 : body.has(word) ? 1 : 0
+    if (!groups.length) return { score: lexicalScore }
+    const matches = []
+    const present = (phrase) => containsPhrase(label, phrase) || containsPhrase(content, phrase)
+    for (const { index, phrases, stated } of concepts) {
+      // 同一组只补一次分，已按相同短语命中的组不再加分。
+      if (!stated.some(present) && phrases.some(present)) matches.push(index)
+    }
+    const semanticScore = matches.length * 2
+    return { score: lexicalScore + semanticScore, match: { lexicalScore, semanticScore, groups: matches } }
+  }
+}
+
+function promotedMemory(entry) {
+  if (entry.project != null || !Array.isArray(entry.promotedFrom)) return false
+  if (!entry.promotedFrom.every((root) => typeof root === 'string' && root.trim())) return false
+  return new Set(entry.promotedFrom.map((root) => path.resolve(root.trim()))).size >= 2
+}
+
+// 外部目录中的链接不能把授权范围扩展到其他项目或个人技能。
+function withinSkillSource(root, file) {
+  try {
+    const relative = path.relative(path.join(fs.realpathSync(root), 'skills'), fs.realpathSync(file))
+    return !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`)
+  } catch {
+    return false
+  }
+}
+
+function historyId(store, scope, id) {
+  return store === scope ? id : `${scope}:${id}`
+}
+
+function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, taskType, config, groups } = {}) {
+  const rank = matcher(text, Boolean(documents), groups)
+  if (!rank) return { hits: [], warnings: [] }
   const project = findProjectRoot(cwd)
   const candidates = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
@@ -59,7 +111,8 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const weights = new Map()
   for (const scope of scopes) {
     if (scope === 'project' && !project) continue
-    if (scope !== 'team') {
+    const promotedOnly = documents && scopes[0] === 'project' && scope === 'user'
+    if (scope !== 'team' && !(documents && scope === 'builtin')) {
       const rows = readMemory(scope, { cwd, onError: () => warnings.push(`${scope}: unreadable memory`) })
       const active = activeMemory(rows, new Date(now).toISOString().slice(0, 10))
         .filter((entry) => !isFixture(entry) && typeof entry.claim === 'string' && typeof entry.id === 'string')
@@ -69,21 +122,23 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       for (const entry of active) {
         // 用户库也保存未晋升的单项目经验，不能带到无关仓库。
         if (scope === 'user' && entry.project && entry.project !== project) continue
+        if (promotedOnly && !promotedMemory(entry)) continue
         const claim = oneLine(entry.claim)
         const key = claimKey(claim)
-        if (seen?.size && seen.has(`memory:${entry.id}@${memoryHash(entry)}`)) knownClaims.add(key)
+        if (seen?.size && seen.has(historyId(scopes[0], scope, `memory:${entry.id}@${memoryHash(entry)}`))) knownClaims.add(key)
         if (!claim || !key || seenClaims.has(key)) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
-        const score = rank(query, tags.join(' '), claim)
-        if (!score) continue
-        seenClaims.add(key)
-        candidates.push({ kind: 'memory', id: oneLine(entry.id), scope, score, version: memoryHash(entry),
+        const relevance = rank(tags.join(' '), claim)
+        if (relevance.score || (documents && scopes.length > 1)) seenClaims.add(key)
+        if (!relevance.score) continue
+        candidates.push({ kind: 'memory', id: documents ? entry.id : oneLine(entry.id), scope, ...relevance, version: memoryHash(entry),
           text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim, truncated: claim.length > 500 })
       }
     }
     weights.set(scope, rankingFor(scope, cwd, warnings, now, taskType))
-    const team = scope === 'team' ? loadTeam({ cwd, config: loadConfig(cwd) }) : null
+    if (promotedOnly) continue
+    const team = scope === 'team' ? loadTeam({ cwd, config }) : null
     if (team?.problems.length) warnings.push(`team: ${team.problems.length} problem(s), check nebis doctor`)
     const skills = team?.skills ?? listSkills(scope, { cwd }).map((name) => ({
       name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
@@ -94,6 +149,10 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       // 先确定同名技能的来源，不能因某个旧版本更匹配就绕过覆盖关系。
       seenSkills.add(name)
       if (skill.status === 'deprecated') continue
+      if (documents && (team || scope === 'builtin') && !withinSkillSource(team?.root ?? layout(scope, { cwd }).root, file)) {
+        warnings.push(`${scope}: skipped skill outside source directory`)
+        continue
+      }
       if (!team && unusableSkill(file)) {
         warnings.push(`${scope}: unusable skill ${oneLine(name)}`)
         continue
@@ -102,8 +161,8 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (!body) continue
       documents?.push({ kind: 'skill', scope, id: name, text: body })
       const description = descriptionOf(body)
-      const score = rank(query, name, description)
-      if (score) candidates.push({ kind: 'skill', id: name, scope, tier: tierOf(body), version: sha256(body).slice(0, 12), score, text: description, file })
+      const relevance = rank(name, description)
+      if (relevance.score) candidates.push({ kind: 'skill', id: name, scope, tier: tierOf(body), version: sha256(body).slice(0, 12), ...relevance, text: description, file })
     }
   }
   for (const hit of candidates) {
@@ -152,6 +211,10 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const task = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : ''
   const history = key ? sessionHistory(scope, cwd, key, now, warnings) : { seen: new Set(), bytes: 0 }
   const policy = recallPolicy(task, config, history.bytes, flags)
+  const sources = scope === 'project' ? recallSources(config.RECALL_SOURCES) : null
+  const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
+  if (sources?.length && findProjectRoot(cwd)) policy.sources = [scope, ...sources]
+  if (groups.length) policy.semanticGroups = groups.length
   const { limit, maxBytes, maxTokens, remainingSessionBytes, minScore } = policy
   const skipped = {}
   const manualOnly = []
@@ -168,21 +231,23 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     return !key || key === stated || (key.length >= 4 && stated.includes(key))
   }
   const documents = []
-  const result = lookup(task, cwd, [scope], Infinity, { now, documents, seen: history.seen, taskType: policy.taskType })
-  const blocked = new Set(detectConflicts(documents).flatMap((conflict) =>
-    conflict.sources.map((source) => `${source.kind}:${source.id}`)))
+  const result = lookup(task, cwd, policy.sources ?? [scope], Infinity, {
+    now, documents, seen: history.seen, taskType: policy.taskType, config, groups,
+  })
+  const blocked = conflictFilter(documents)
   for (const warning of result.warnings) warnings.add(warning)
   const lines = [header]
   const chosen = []
   const headerBytes = Buffer.byteLength(header)
   let bytes = headerBytes
   function skipReason(hit, knowledgeId) {
-    if (blocked.has(`${hit.kind}:${hit.id}`)) return 'conflict'
+    if (blocked(hit)) return 'conflict'
     if (hit.score < minScore) return 'low-score'
     if (hit.truncated || !versionedId.test(knowledgeId)) return 'unusable'
     // 技能描述只说明主题，和提问相同也可能需要正文入口。
     if (hit.kind === 'memory' && bare(hit.text)) return 'stated'
-    if (history.seen.has(knowledgeId) || (hit.kind === 'memory' && result.knownClaims.has(claimKey(hit.text)))) return 'seen'
+    if (history.seen.has(historyId(scope, hit.scope, knowledgeId)) ||
+        (hit.kind === 'memory' && result.knownClaims.has(claimKey(hit.text)))) return 'seen'
     if (hit.ranking?.manualOnly) return 'manual-only'
   }
   for (const hit of result.hits) {
@@ -191,12 +256,15 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     const reason = skipReason(hit, knowledgeId)
     if (reason) {
       skipped[reason] = (skipped[reason] ?? 0) + 1
-      if (reason === 'manual-only') manualOnly.push({ knowledgeId, ranking: hit.ranking })
+      if (reason === 'manual-only') manualOnly.push({ knowledgeId, scope: hit.scope, ranking: hit.ranking })
       if (reason === 'conflict') warnings.add('Conflicting guidance withheld. Review nebis conflicts.')
       continue
     }
-    const item = { scope, kind: hit.tier ?? hit.kind, id: hit.id, text: hit.text }
-    if (hit.kind === 'skill') item.file = `${scope === 'user' ? '~/' : ''}.nebis/skills/${hit.id}/SKILL.md`
+    const item = { scope: hit.scope, kind: hit.tier ?? hit.kind, id: hit.id, text: hit.text }
+    if (hit.kind === 'skill') {
+      const roots = { project: '.nebis', user: '~/.nebis', team: '$NEBIS_TEAM_DIR', builtin: 'builtin' }
+      item.file = `${roots[hit.scope]}/skills/${hit.id}/SKILL.md`
+    }
     const line = JSON.stringify(item)
     const rowBytes = Buffer.byteLength(line) + 1
     if (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens) {
@@ -205,27 +273,31 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     }
     bytes += rowBytes
     lines.push(line)
-    chosen.push({ knowledgeId, bytes: rowBytes, estimatedTokens: estimate(rowBytes), score: hit.score, scope, ...(hit.ranking ? { ranking: hit.ranking } : {}) })
+    chosen.push({ knowledgeId, bytes: rowBytes, estimatedTokens: estimate(rowBytes), score: hit.score, scope: hit.scope,
+      ...(hit.match ? { match: hit.match } : {}), ...(hit.ranking ? { ranking: hit.ranking } : {}) })
   }
   if (!chosen.length) return empty(result.hits.length ? 'filtered' : 'no-match')
   return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy,
     decision: decision('inject', 'selected') }
 }
 
-export function promptContext(prompt, scope, cwd, config = {}, key = null, now = Date.now()) {
+export function promptContext(prompt, scope, cwd, config = {}, key = null, now = Date.now(), onDecision = null) {
   if (!['project', 'user'].includes(scope)) return null
+  if (key && !exists(layout(scope, { cwd }).root)) return null
   const render = () => {
     const result = selectContext(prompt, scope, cwd, config, key, now, new Set())
-    return result.text ? result : null
-  }
-  if (!key) return render()
-  if (!exists(layout(scope, { cwd }).root)) return null
-  // 同一会话的并发提示不能同时消费最后一笔额度。与 gc 共用非阻塞的存储锁。
-  return withStoreLock(scope, () => {
-    const result = render()
-    if (result) appendExposure(scope, cwd, key, result.selected, now, result.headerBytes)
+    if (key && result.text) appendExposure(scope, cwd, key, result.selected, now, result.headerBytes)
     return result
-  }, { cwd, timeoutMs: 0 })
+  }
+  // 同一会话的并发提示不能同时消费最后一笔额度。与 gc 共用非阻塞的存储锁。
+  const result = key ? withStoreLock(scope, render, { cwd, timeoutMs: 0 }) : render()
+  // 在锁外通知，避免诊断写入竞争存储锁。隔离回调修改、同步异常与异步拒绝。
+  if (onDecision && (key || !result.text)) {
+    try {
+      Promise.resolve(onDecision(structuredClone(result))).catch(() => {})
+    } catch { /* 诊断失败不能改变宿主注入 */ }
+  }
+  return result.text ? result : null
 }
 
 const reasonZh = {
@@ -245,7 +317,8 @@ export function cmdRecall(flags, args, cwd) {
   }
   if (flags.preview) {
     const scope = resolvedScope(flags, cwd)
-    if (flags.tool && !['zcode', 'claude-code'].includes(flags.tool)) die('recall --preview needs zcode or claude-code', 2)
+    const tools = ['zcode', 'claude-code', 'codex', 'opencode', 'deepseek-harness']
+    if (flags.tool && !tools.includes(flags.tool)) die(`recall --preview needs one of ${tools.join(', ')}`, 2)
     const key = exposureKey(flags.tool ?? 'zcode', flags.session, cwd)
     const warnings = new Set()
     const output = selectContext(text, scope, cwd, loadConfig(cwd), key, Date.now(), warnings, flags)
@@ -256,6 +329,13 @@ export function cmdRecall(flags, args, cwd) {
     const ranked = [...output.selected, ...manualOnly].filter((item) => item.ranking)
     const lines = [output.text ?? (zh ? '本次不自动注入。' : 'No automatic context for this query.'),
       [label(reason), ...Object.entries(skipped).map(([key, n]) => `${label(key)} ×${n}`)].join(' · '),
+      ...(p.sources ? [`${zh ? '来源' : 'Sources'} · ${p.sources.join(' > ')}`] : []),
+      ...(p.semanticGroups ? [zh ? `本地语义匹配 · ${p.semanticGroups} 组` : `Local semantic matching · ${p.semanticGroups} groups`] : []),
+      ...output.selected.filter((row) => row.match).map(({ scope, knowledgeId, match: m }) => {
+        const groups = m.groups.map((n) => `#${n}`).join(', ')
+        const score = zh ? `词面 ${m.lexicalScore} + 语义 ${m.semanticScore}` : `lexical ${m.lexicalScore} + semantic ${m.semanticScore}`
+        return `[${scope}] ${knowledgeId} · ${score}${groups ? ` (${groups})` : ''}`
+      }),
       ...ranked.map(({ knowledgeId, ranking: r }) => {
         const source = r.taskType ?? (zh ? '全局' : 'global')
         const tasks = zh ? `${r.tasks} 个任务` : `${r.tasks} tasks`
@@ -268,7 +348,9 @@ export function cmdRecall(flags, args, cwd) {
     return out({ ...output, limit: p.limit, warnings: [...warnings] }, flags.json, lines.join('\n'))
   }
   const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'team', 'user', 'builtin']
-  const { hits, warnings } = lookup(text, cwd, scopes, limit)
+  const config = loadConfig(cwd)
+  const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
+  const { hits, warnings } = lookup(text, cwd, scopes, limit, { config, groups })
   const lines = hits.map((hit) => `[${hit.scope}/${hit.tier ?? hit.kind}] ${hit.id} — ${hit.text}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`)
   if (!hits.length) lines.push('No matching knowledge.')
   out({ hits, limit, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))

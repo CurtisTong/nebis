@@ -31,6 +31,23 @@ import { resolveOnPath } from './util.mjs'
 const MARK_RE = /(?:^|[\s"'=/\\])nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+(?:record|hook)\b/
 const MARK = 'nebis record | nebis hook'
 
+export const setupEvents = {
+  codex: ['SessionEnd', 'UserPromptSubmit'],
+  zcode: ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
+  'claude-code': ['SessionEnd', 'UserPromptSubmit', 'PostToolUse'],
+}
+
+// 仅识别直接调用。包装脚本、管道、跨宿主命令和用户追加的参数均不归 setup 管理。
+export function directCommand(command, tool, scope) {
+  const match = /^(.+?) +(?:hook|record)(?: +--tool +([\w-]+))?(?: +--scope +(user|project))?$/.exec(command)
+  if (!match || (match[2] && match[2] !== tool) || (scope && match[3] && match[3] !== scope)) return false
+  const words = match[1].match(/'[^']*'(?:\\''[^']*')*|"[^"$`]*"|[\p{L}\p{N}_@%+=:,./\\-]+/gu)
+  if (!words || words.join(' ') !== match[1] || words.some((word) => /^['"]?-|^\w+=/.test(word))) return false
+  const names = words.map((word) => word.replace(/^['"]|['"]$/g, '').split(/[/\\]/).at(-1))
+  return (names.length === 1 || (names.length === 2 && /^node(?:\.exe)?$/.test(names[0]))) &&
+    /^nebis(?:\.mjs|\.cmd|\.exe)?$/.test(names.at(-1))
+}
+
 function owns(entry) {
   try {
     return MARK_RE.test(JSON.stringify(entry))
@@ -140,7 +157,7 @@ function repointCommand(value, command) {
 }
 
 // 任务钩子与原有结束事件独立安装。卸载时保留同一组内的第三方处理器。
-function taskEvents(events, names, command = null) {
+function taskEvents(events, names, command = null, tool = null) {
   let changed = false
   for (const name of names) {
     const matcher = name === 'PostToolUse' ? '^Read$' : undefined
@@ -155,6 +172,7 @@ function taskEvents(events, names, command = null) {
       }
       const hooks = group.hooks.filter((handler) => {
         if (handler?.type !== 'command' || !MARK_RE.test(handler.command)) return true
+        if (tool === 'codex' && (group.matcher || !directCommand(handler.command, tool))) return true
         if (matcher && group.matcher !== matcher) return true
         if (!command) return false
         if (!matcher && group.matcher) return true
@@ -287,7 +305,8 @@ function unwireZcode(config) {
 }
 
 function unwireCodex(config) {
-  return unwireClaude(config, ['SessionEnd'])
+  const { cfg, changed } = unwireClaude(config, ['SessionEnd'])
+  return { cfg, changed: taskEvents(cfg.hooks, ['UserPromptSubmit'], null, 'codex') || changed }
 }
 
 function unwireCursor(config) {
@@ -404,6 +423,9 @@ export function planWiring(
 ) {
   const strategy = STRATEGIES[adapter.id]
   const plugin = PLUGIN_INSTALL[adapter.id]
+  if (autoRecall && !Object.hasOwn(setupEvents, adapter.id)) {
+    return { id: adapter.id, label: adapter.label, action: 'error', reason: 'No automatic recall wiring for this host. Check nebis adapters for plugin options.' }
+  }
   if (!strategy && plugin) {
     return planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verifyPath, env })
   }
@@ -452,16 +474,16 @@ export function planWiring(
   }
   const resolved = command ? null : resolveOnPath('nebis', env)
   let cmd = hookCommand(adapter.id, command, resolved)
-  if (autoRecall && (!['zcode', 'claude-code'].includes(adapter.id) || !MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`))) {
+  if (autoRecall && (!MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`) ||
+      (adapter.id === 'codex' && !directCommand(cmd, adapter.id)))) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
   }
   if (autoRecall && scope === 'project') cmd += ' --scope project'
   // `explicit` is what separates "re-point the entry the user asked for" from
   // "this run resolved a default" — only the first may rewrite an existing command.
   const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
-  const taskHooks = autoRecall && (adapter.id === 'zcode'
-    ? taskEvents(cfg.hooks.events, ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'], cmd)
-    : taskEvents(cfg.hooks, ['UserPromptSubmit', 'PostToolUse'], cmd))
+  const taskHooks = autoRecall && taskEvents(adapter.id === 'zcode' ? cfg.hooks.events : cfg.hooks,
+    setupEvents[adapter.id].slice(1), cmd, adapter.id)
   const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
 
   if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
@@ -510,7 +532,8 @@ export function planWiring(
     // of the two problems was ever visible.
     note: (() => {
       const problems = []
-      if (autoRecall) problems.push(`Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
+      if (autoRecall && adapter.id === 'codex') problems.push('Return local matches on UserPromptSubmit. Review both prompt and session hooks in /hooks.')
+      else if (autoRecall) problems.push(`Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
       if (commandLooksInert(command)) {
         problems.push(
           `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +

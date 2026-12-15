@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale zh
 ```
 
-> **未发布功能。** npm 0.2.0 尚不支持 `setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **未发布功能。** npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 | 你想做什么 | 从这里开始 |
 |---|---|
@@ -51,7 +51,7 @@ nebis demo --locale zh
 
 ## 安装、复用与复查
 
-`setup` 默认针对当前项目。使用 Claude Code 时将 `zcode` 换成 `claude-code`。仅检测到一个受支持的宿主时可省略 `--tool`。个人配置用 `--scope user`。
+`setup` 默认针对当前项目。使用 Claude Code 或 Codex CLI 时将 `zcode` 换成 `claude-code` 或 `codex`。仅检测到一个受支持的宿主时可省略 `--tool`。个人配置用 `--scope user`。
 
 1. 运行 `nebis setup --tool zcode --json` 预览。检查 `wiring.privacy` 中的采集事件和发给宿主的资料。接入不会自动同步数据库、启动实验或导出全部技能。
 2. 确认后运行 `nebis setup --tool zcode --write`，初始化存储、配置钩子并复检文件。检查宿主权限，nebis 不会自动授信。
@@ -86,6 +86,45 @@ nebis insights --impact pairs.json --locale zh --html --write
 
 `impact` 配对可同时声明匿名的 `sourceProject`、`targetProject`。不同代号表示跨项目，未声明时不推测。`breakdown.transfer` 对同项目、跨项目和未知分别报告。可移植性只分析实际声明单条版本化知识的跨项目轮次，按目标项目分别核算，不合并不同版本。单一目标或单次改善无法说明普遍收益。
 
+### 每日待办和长期复查
+
+```bash
+nebis today --locale zh
+nebis feedback --pending --sample 20
+nebis feedback --latest --accepted
+nebis feedback --batch 0123456789abcdef01234567,123456789abcdef012345678 --accepted
+nebis feedback --task 0123456789abcdef01234567 --test-result checks.json
+nebis knowledge --days 30 --json
+nebis insights --days 90 --html --locale zh
+```
+
+`today` 只读汇总近 24 小时、跨日待验收、待审提案和实验进度，最多建议三项操作。`--pending` 列出待验收任务，`--sample` 按任务摘要稳定抽取 1–100% 的任务。`--latest` 只预览并给出带固定任务 ID 的写入命令，最近时间并列则要求指定 ID。`--batch` 先检查所有 ID，分钟数按每项分别记录。核对后加 `--write`。再次纠正会让之前通过的任务回到待验收，复验通过也不恢复首次通过。
+
+`--test-result` 读取项目根下不超过 64 KiB 的 JSON，例如 `{"status":"passed"}` 或 `{"status":"failed"}`，也识别带 `success`、`numPassedTests` 和 `numFailedTests` 的 Jest/Vitest 摘要。若提供 `taskId` 必须匹配。只保留摘要、时间、状态与任务 ID，不运行脚本。单独导入测试结果不会判定业务验收。
+
+`tasks`、`daily` 和 `weekly` 用 `periodFeedback` 单列报告期内的人工反馈，包括旧任务补录，不重计旧费用。Claude Code 多任务会话按可核验的时间与请求关联，无法拆分的用量见 `sessionUsage`，任务上的 `attribution` 标出归属。ZCode 在同步后继续产生用量时，未覆盖部分保持未知，重新同步覆盖报告窗口后再看单位交付成本。
+
+`knowledge` 按版本汇总曝光、读取、凭证采纳、后续复发和相关任务成本。`issues` 帮助区分缺少知识、未召回、已注入未读、使用后失败和过期。`workflows` 关联草稿、回放、提案和下一步复查命令。证据不足时保留未知。命令不会改权重、执行回放或自动接受提案。任务成本可能关联多条知识，不可相加作为某条知识的收益。
+
+看板按 UTC 月份和任务类型统计，首尾月可能不完整。复发只计窗口内同项目、同宿主、同来源的相同指纹出现在后续独立会话中，分母为有可比较信号的会话。展开异常任务可跳到匿名任务和关联知识。配对文件的 `breakdown.transfer.projects` 分目标列出同项目与跨项目表现，`T1` 等编号仅在本批有效，与工作区项目编号无关。仅整批净收益扣除维护费。
+
+### 选择召回来源和排查漏召回
+
+`nebis adapters --json` 中的 `autoRecall` 说明宿主能力与开关。Codex CLI 可用 `nebis setup --tool codex` 预览，再按宿主要求在 `/hooks` 中确认信任。OpenCode 1.x 可显式设 `NEBIS_OPENCODE_AUTO_RECALL=1`，DeepSeek Harness 插件配置可设 `autoRecall: true`。OpenCode 2.x 和 Cursor 的自动注入未启用。接入前核对宿主版本和模型可接收的内容。
+
+默认只查询当前库。需要跨库复用时，在受信项目的 `.nebis/config.json` 中按需加入以下字段。两个数组默认均为空。
+
+```json
+{
+  "RECALL_SOURCES": ["team", "user", "builtin"],
+  "RECALL_SEMANTIC_GROUPS": [["导出订单", "export orders"], ["幂等", "idempotency"]]
+}
+```
+
+按项目、团队、用户、内置库的顺序检查，用户库只取由至少两个不同项目晋升的通用记忆。所有来源共用冲突、去重和预算检查。显式同义词组在本地匹配，每组至多加 2 分，最多 64 组，每组 2–12 个短语。用 `recall --preview --json` 查看来源和匹配分数。启用前确认允许将这些资料发送给宿主模型。
+
+`tasks --json` 中的 `recall` 和实验组的 `recallReasons`、`recallSkipped` 显示提示次数及过滤原因。决策日志只保存时间和分类计数。全部提示都有明确跳过记录时才判未曝光。`recordedCoverage` 用已记录正例除以全部任务，`observationCoverage` 表示已知比例，`rate` 仅统计已知样本。读取无记录仍为未知。基线分组主动跳过与未命中分别记录。
+
 ### 导入本地用量与核对任务
 
 **先查看已有任务。** 在项目根目录运行以下只读命令，无需准备数据库、价目表或配对文件。
@@ -106,7 +145,7 @@ nebis sync --tool zcode --db ./usage.db --session root-id --days 7
 
 查询只选会话、请求和轮次表中的指定列。保存标识摘要、时间、经校验的模型与变体、子请求与重试标记、Token 和工具计数，不导入消息正文、提示词、工具输出、配置或原始会话 ID。拒绝链接形式的数据库及其附属文件。数据库须保密，终端历史也可能保留路径和 ID。
 
-ZCode 和 Claude Code 的 `UserPromptSubmit` 钩子记录任务边界，不保存提示正文。显式任务 ID 优先，同轮重试去重。没有 ID 时，新请求开启任务，识别到的继续或纠正沿用前一任务，推断边界需核查。事件先按任务或轮次关联，再按时间归属。没有边界的旧记录按项目、宿主、会话合为一个任务，轮次未知。
+ZCode、Claude Code 和 Codex CLI 的 `UserPromptSubmit` 钩子记录任务边界，不保存提示正文。显式任务 ID 优先，同轮重试去重。没有 ID 时，新请求开启任务，识别到的继续或纠正沿用前一任务，推断边界需核查。事件先按任务或轮次关联，再按时间归属。没有边界的旧记录按项目、宿主、会话合为一个任务，轮次未知。
 
 **记录人工反馈。** 将示例 ID 和分钟数替换为实际值。下例预览一次纠正。
 
@@ -114,7 +153,7 @@ ZCode 和 Claude Code 的 `UserPromptSubmit` 钩子记录任务边界，不保�
 nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
 ```
 
-从 `tasks` 复制当前项目保留任务的完整 24 位十六进制 ID，只有唯一匹配时才能省略 `--task`。`--accepted`、`--rejected`、`--corrected` 三选一，先预览，加 `--write` 才追加。纠正排除首次通过，但不决定验收结果。无纠正时看首次明确判定。仅执行成功时验收仍未知。验收、人工分钟（`--minutes`）与维护分钟（`--maintenance`）分别取最近明确值。分钟非负，实测为零时填零，缺失不能当零。`--purpose` 标注任务费用用途，可选 `delivery`（默认）、`maintenance`、`experiment`。
+从 `tasks` 复制当前项目保留任务的完整 24 位十六进制 ID，只有唯一匹配时才能省略 `--task`。`--accepted`、`--rejected`、`--corrected` 三选一，先预览，加 `--write` 才追加。纠正排除首次通过，已验收的任务需再次确认。无纠正时看首次明确判定。仅执行成功时验收仍未知。验收、人工分钟（`--minutes`）与维护分钟（`--maintenance`）分别取最近明确值。分钟非负，实测为零时填零，缺失不能当零。`--purpose` 标注任务费用用途，可选 `delivery`（默认）、`maintenance`、`experiment`。
 
 **可选绑定验收凭证。** 仅导入历史用量无法补出知识版本。先确认提示钩子记录了任务边界，并在 `tasks --json` 中找到该任务实际曝光或读取的版本。若 `knowledgeIds` 和 `readIds` 都为空，仍可记录人工反馈，请省略 `--proof`。
 
@@ -251,7 +290,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 自动匹配会过滤“为什么”“what is”等通用问句用语，保留 `CAN` 等全大写缩写。`recall --preview --json` 的 `decision.action` 表示注入（`inject`）或跳过（`skip`），`reason` 给出总体原因，`skipped` 按原因统计已检查但未选中的候选。达到条数上限即停止检查。普通 `recall` 仍按原词检索。
 
-`UserPromptSubmit` 在提交任务时查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
+`UserPromptSubmit` 在提交任务时默认查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
 
 将示例 ID 换成已合并或已回滚的本地提案。`recurrence` 默认比较合并前后各 7 天，必要时根据已过时间、回滚或替换时间对称缩短窗口。在相同项目、宿主及来源中精确匹配可核对的 S1 或明确 S2 引用。同一会话只算一次，后窗排除前窗出现的会话。`observed` 表示再次观测到，`not-observed` 表示有对照但未发现相同引用，`insufficient-data` 表示证据不足。措辞变化可能导致漏匹配，结果不能证明修改的因果效果。
 
@@ -289,6 +328,9 @@ setup --uninstall [--tool <id>] [--write]  预览或移除受管钩子
 demo                     在临时库体验完整示例流程
 sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  预览或合并项目用量
 tasks [--days 7] [--prices prices.json]  查看任务边界、用量与验收
+today                     查看今日工作、待办与实验进度
+knowledge [--days <n>]    复查知识版本、反复问题与技能改进
+feedback --pending [--sample <percent>]  查看待验收任务
 feedback [--task <id>] --accepted|--rejected|--corrected [--write]  预览或记录一项判定或纠正
 experiment plan|start|stop|report [--days 14..30]  观察项目召回，启动或停止需加 --write
 cost [--days 7] [--prices prices.json]  按币种估算已记录的成本

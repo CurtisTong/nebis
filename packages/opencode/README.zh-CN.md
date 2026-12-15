@@ -48,7 +48,13 @@ npm i -D @nebis/opencode
 
 层级 **T1**：不存在轮次结束钩子，因此反思由空闲事件或外部调度器触发。
 
-**它从不阻塞会话。** 适配器坏掉时只会退化为“没有记录”：30 秒超时，然后 SIGKILL。这种沉默有代价：装错的安装（`nebis` 不在 PATH、存储库只读）什么也不记录、什么也不说。设置 `NEBIS_DEBUG=1` 可以让每次失败在 stderr 上输出一行，带上子进程的退出状态与最后一行 stderr。
+轮次记录超时为 30 秒。设置 `NEBIS_DEBUG=1` 可在记录失败时查看子进程退出状态和最后一行标准错误。
+
+## OpenCode 1.x 可选的任务前召回
+
+在项目中运行 `nebis init`，然后用 `NEBIS_OPENCODE_AUTO_RECALL=1 opencode` 启动，或在插件选项中设置 `autoRecall: true`。显式指定 `false` 优先于环境变量。两者均省略时默认关闭。OpenCode 2.x 的事件订阅尚未确认有发送请求前附加上下文的接口，仍只记录轮次。
+
+1.x 插件通过会话和消息 ID 关联 `chat.message` 与 `experimental.chat.messages.transform`。仅在同一工作目录的主会话中，插件才会将新用户消息的文本经标准输入交给本地 `nebis hook --tool opencode --source plugin`。任务摘要不保存提示原文。插件只向模型请求追加合成的参考文本，宿主模型可能收到这些内容。插件不改写已存消息。宿主不兼容、无命中、发生错误或查询超过 2.5 秒时，保持原请求。该路径已用 1.18.23 运行时代码和隔离测试核对。
 
 要求 PATH 上有 `@nebis/cli`。它不是依赖项；插件只启动命令，从不 import 内核。
 

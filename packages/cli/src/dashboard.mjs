@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { die } from './cli-core.mjs'
 import { INDEX_MARKER, INDEX_SKILL, descriptionOf, tierOf } from './export.mjs'
+import { fingerprintsFor } from './observations.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { buildMeasuredTasks } from './usage-tasks.mjs'
 import { sha256 } from './util.mjs'
@@ -47,7 +48,7 @@ function projectRoots(cwd, projects, pricesFile) {
       if (!stat(store)?.isDirectory() || findProjectRoot(root) !== root) invalid()
       if (stat(path.join(store, 'usage.jsonl'))?.isFile() === false || stat(path.join(store, 'stats'))?.isDirectory() === false) invalid()
       if (pricesFile === undefined && stat(path.join(store, 'prices.json'))?.isFile() === false) invalid()
-      for (const dir of ['queue', 'stats/recalls']) {
+      for (const dir of ['queue', 'stats/recalls', 'stats/boundaries', 'stats/feedback', 'stats/decisions', 'stats/test-results']) {
         const location = path.join(store, dir)
         const info = stat(location)
         if (!info) continue
@@ -117,6 +118,45 @@ function metrics(rows) {
   }
 }
 
+// 按事件发生月记录复发。同一指纹只在出现于另一个会话后才计作复发。
+function observations(summary, group) {
+  const source = JSON.stringify([group.project, group.tool, group.source])
+  for (const row of group.rows) {
+    for (const { hash } of fingerprintsFor(row, source)) {
+      summary.signals.push({ hash, session: group.session, ts: new Date(row.ts).toISOString() })
+    }
+  }
+}
+
+function monthly(rows, signals) {
+  const months = new Map(groupBy(rows, 'month'))
+  const first = new Map()
+  const counts = new Map()
+  for (const { hash, session, ts } of signals.sort((a, b) => a.ts.localeCompare(b.ts))) {
+    const month = ts.slice(0, 7)
+    if (!months.has(month)) months.set(month, [])
+    if (!counts.has(month)) counts.set(month, { observed: new Set(), repeated: new Set() })
+    const set = counts.get(month)
+    set.observed.add(session)
+    if (!first.has(hash)) first.set(hash, { session, ts })
+    const prior = first.get(hash)
+    if (prior.session !== session && prior.ts < ts) set.repeated.add(session)
+  }
+  return [...months.keys()].sort().map((month) => {
+    const entries = months.get(month)
+    const observed = counts.get(month)?.observed.size ?? 0
+    const repeated = counts.get(month)?.repeated.size ?? 0
+    return { month, ...metrics(entries), signalSessions: observed, recurringSessions: repeated,
+      recurrenceRate: observed ? repeated / observed : null,
+      types: groupBy(entries, 'type').map(([type, tasks]) => ({ type, ...metrics(tasks) })) }
+  })
+}
+
+function knowledgeKey(task, id) {
+  const origin = task.knowledgeSources?.[id]
+  return label('K', origin ? `${origin}:${id}` : id)
+}
+
 function observeKnowledge({ recall, knowledge }, task) {
   const exposed = new Set(task.knowledgeIds)
   const read = new Set(task.readIds)
@@ -125,8 +165,9 @@ function observeKnowledge({ recall, knowledge }, task) {
   if (read.size || task.used) recall.readTasks++
   if (adopted.size) recall.adoptedTasks++
   for (const key of new Set([...exposed, ...read, ...adopted])) {
-    if (!knowledge.has(key)) knowledge.set(key, { id: label('K', key), exposedTasks: 0, readTasks: 0, adoptedTasks: 0, acceptedTasks: 0, flaggedTasks: 0 })
-    const item = knowledge.get(key)
+    const id = knowledgeKey(task, key)
+    if (!knowledge.has(id)) knowledge.set(id, { id, scope: task.knowledgeSources?.[key] ?? null, exposedTasks: 0, readTasks: 0, adoptedTasks: 0, acceptedTasks: 0, flaggedTasks: 0 })
+    const item = knowledge.get(id)
     if (exposed.has(key)) item.exposedTasks++
     if (read.has(key)) item.readTasks++
     if (adopted.has(key)) item.adoptedTasks++
@@ -144,7 +185,7 @@ export function buildDashboard(scope, cwd, { days, now, projects, pricesFile, to
   const warnings = new Set()
   const groups = new Map()
   function register(project) {
-    if (!groups.has(project)) groups.set(project, { project, rows: [], skillContext: null, knowledge: new Map(), recall: { exposedTasks: 0, readTasks: 0, adoptedTasks: 0 } })
+    if (!groups.has(project)) groups.set(project, { project, rows: [], signals: [], skillContext: null, knowledge: new Map(), recall: { exposedTasks: 0, readTasks: 0, adoptedTasks: 0 } })
     return groups.get(project)
   }
   let excluded = 0
@@ -159,20 +200,27 @@ export function buildDashboard(scope, cwd, { days, now, projects, pricesFile, to
       const skills = [...(group.skills ?? [])].filter((name) => SKILL_NAME.test(name)).map((name) => label('S', name)).sort()
       const { tool, tokens, accepted, failed, corrected, turns, firstPass } = task
       const priced = Number.isFinite(task.amount) && /^[A-Z]{3}$/.test(task.currency)
-      const row = { date: new Date(last).toISOString().slice(0, 10), project: summary.project, tool, model, skills, tokens, accepted, failed, corrected,
+      const date = new Date(last).toISOString().slice(0, 10)
+      const ids = new Set([...task.knowledgeIds, ...task.readIds, ...task.adoptedIds])
+      const row = { id: label('T', task.id), date, month: date.slice(0, 7), type: task.type,
+        knowledge: [...ids].map((id) => knowledgeKey(task, id)).sort(),
+        reasons: Object.keys(task.recall?.reasons ?? {}), skipped: Object.keys(task.recall?.skipped ?? {}),
+        project: summary.project, tool, model, skills, tokens, accepted, failed, corrected,
         turns, firstPass, amount: priced ? task.amount : null, currency: priced ? task.currency : null }
       rows.push(row)
       summary.rows.push(row)
       observeKnowledge(summary, task)
+      observations(summary, group)
     } })
     excluded += report.excluded
     for (const warning of report.warnings) warnings.add(warning)
   }
   rows.sort((a, b) => b.date.localeCompare(a.date) || a.project.localeCompare(b.project) || a.tool.localeCompare(b.tool))
-  const summaries = [...groups.values()].map(({ project, rows, recall, knowledge, skillContext, basis }) => ({
+  const summaries = [...groups.values()].map(({ project, rows, recall, knowledge, skillContext, basis, signals }) => ({
     project, basis: basis ?? null, ...metrics(rows), recall, skillContext,
     knowledge: [...knowledge.values()].sort((a, b) => b.flaggedTasks - a.flaggedTasks || a.id.localeCompare(b.id)),
     models: groupBy(rows, 'model').map(([model, group]) => ({ model, ...metrics(group) })),
+    monthly: monthly(rows, signals),
     daily: groupBy(rows, 'date').map(([date, group]) => ({ date, ...metrics(group) })),
   }))
   // 只能在相同计价依据和币种内比较。没有计价记录的项目只留在覆盖率表。

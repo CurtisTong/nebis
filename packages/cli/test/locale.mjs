@@ -154,7 +154,7 @@ check('核心命令的中文显示不改变英文 JSON', () => {
 })
 
 check('错误提示保留退出码和 JSON 英文错误', () => {
-  for (const args of [['status', '--scope', 'bad'], ['setup'], ['setup', '--tool', 'codex']]) {
+  for (const args of [['status', '--scope', 'bad'], ['setup'], ['setup', '--tool', 'cursor']]) {
     const text = runAny([...args, '--locale', 'zh'])
     assert(text.status === 2 && /请/.test(text.stderr), text.stderr)
     const en = runAny([...args, '--json'])

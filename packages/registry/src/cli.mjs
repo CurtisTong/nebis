@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { checkReview, feedback, notices, receipt, verifyRelease } from './governance.mjs'
 import { buildManifest, planPublish, previousGovernance } from './plan.mjs'
 import { applyPlan } from './publish.mjs'
 import { RegistryError, readStore, storeRoot } from './store.mjs'
@@ -22,13 +23,19 @@ Usage: nebis-registry <command> [options]
   plan                    show what would be published, and why the rest is not
   publish                 write the team directory (dry run unless --write)
   status                  show what the directory currently publishes
+  verify                  check the release digest, bodies and governance notices
+  receipt                 print a verified JSON receipt for one consumer
+  feedback                compare local receipts against the verified directory
 
 Options:
-  --from <dirs>           comma-separated store roots (or repositories holding .nebis)
+  --from <paths>          comma-separated stores, or receipt files for feedback
+  --review <file>         require an approved JSON decision for this plan digest
+  --expect <digest>       pin verify, receipt or feedback to a trusted SHA-256
+  --consumer <alias>      consumer alias for a receipt
   --out <dir>             the team directory to write
   --id <id>               stable id for this team source (kept from an existing manifest)
   --name <name>           human name (kept from an existing manifest)
-  --version <v>           version string to stamp; default: the max hash prefix
+  --version-string <v>    version label (default derived from the bodies)
   --min-stores <n>        how many stores must carry the same body (default 2)
   --allow <names>         publish these even from one store (comma-separated)
   --deny <names>          never publish these (comma-separated)
@@ -65,7 +72,11 @@ function parse(argv) {
     else if (arg === '--json') options.json = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--version' || arg === '-v') options.version = true
-    else if (arg === '--from') {
+    else if (['--review', '--expect', '--consumer'].includes(arg)) {
+      if (options[arg.slice(2)] !== undefined) die(`duplicate flag: ${arg}`)
+      options[arg.slice(2)] = take(i, arg)
+      i += 1
+    } else if (arg === '--from') {
       options.from = take(i, '--from')
       i += 1
     } else if (arg === '--out') {
@@ -148,14 +159,60 @@ function main(argv = process.argv.slice(2)) {
     return
   }
   const command = positional[0] ?? 'plan'
+  if (positional.length > 1) die(`unexpected argument: ${positional[1]}`)
+  if (options.review !== undefined && !['plan', 'publish'].includes(command)) die('--review requires plan or publish')
+  if (options.expect !== undefined && !['verify', 'receipt', 'feedback'].includes(command)) die('--expect requires verify, receipt or feedback')
+  if (options.consumer !== undefined && command !== 'receipt') die('--consumer requires receipt')
+  try {
+    execute(command, options)
+  } catch (err) {
+    if (!(err instanceof RegistryError)) throw err
+    if (!options.json) die(err.message, 3)
+    process.stdout.write(`${JSON.stringify({ command, ok: false, error: err.message })}\n`)
+    process.exitCode = 3
+  }
+}
+
+function execute(command, options) {
   const cwd = process.cwd()
+  if (['verify', 'receipt', 'feedback'].includes(command)) {
+    if (!options.out) die('--out is required')
+    if (command === 'receipt' && !options.consumer) die('--consumer is required')
+    const files = names(options.from)
+    if (command === 'feedback' && !files.length) die('--from requires receipt files')
+    const release = verifyRelease(path.resolve(cwd, options.out), options.expect)
+    if (command === 'receipt') {
+      process.stdout.write(`${JSON.stringify(receipt(release, options.consumer), null, 2)}\n`)
+      return
+    }
+    const { id, version, digest } = release
+    const result = {
+      command, ok: true, id, version, digest, notices: notices(release),
+      ...(command === 'feedback' ? feedback(release, files) : {}),
+    }
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+      return
+    }
+    const messages = (rows) => rows.map((n) => `  ${n.name}: ${n.status}${n.reason ? ` — ${n.reason}` : ''}`)
+    const lines = [`verified: ${id} ${version} ${digest}`, ...messages(result.notices)]
+    if (command === 'feedback') {
+      lines.push(`current: ${result.current}, outdated: ${result.outdated}`)
+      for (const item of result.consumers) {
+        lines.push(`${item.consumer}: ${item.current ? 'current' : 'outdated'} ${item.version} ${item.digest}`, ...messages(item.notices))
+      }
+    }
+    process.stdout.write(`${lines.join('\n')}\n`)
+    return
+  }
 
   if (command === 'plan' || command === 'publish') {
     const outDir = options.out ? path.resolve(cwd, options.out) : null
     if (outDir === null) die('--out is required: the team directory to write')
     const previous = previousGovernance(outDir)
-    if (options.id === undefined && !previous?.id) die('--id is required for a new team directory')
-    if (options.name === undefined && !previous?.name) die('--name is required for a new team directory')
+    if (!(options.id ?? previous?.id)?.trim()) die('--id is required for a new team directory')
+    if (!(options.name ?? previous?.name)?.trim()) die('--name is required for a new team directory')
+    if (options.versionString !== undefined && !options.versionString.trim()) die('--version-string must not be empty')
 
     const stores = collect(options, cwd)
     const minStores =
@@ -192,16 +249,19 @@ function main(argv = process.argv.slice(2)) {
       ...identity,
       publishedAt: previous?.publishedAt ?? null,
     })
-    const write = command === 'publish' && options.write
+    // 审批模式下冲突阻止整次发布，不能把未冲突的部分当成已审版本。
+    const blocked = options.review !== undefined && plan.conflicts.length > 0
+    const review = options.review !== undefined && !blocked
+      ? checkReview(options.review, withPreviousStamp.digest)
+      : undefined
+    const write = command === 'publish' && options.write && !blocked
     const dry = applyPlan(plan, withPreviousStamp, { outDir, write: false })
-    const manifest =
-      dry.changed.length === 0
-        ? withPreviousStamp
-        : buildManifest({ ...identity, publishedAt: new Date().toISOString() })
+    const manifest = dry.changed.length === 0
+      ? withPreviousStamp
+      : { ...withPreviousStamp, publishedAt: new Date().toISOString() }
     const applied = applyPlan(plan, manifest, { outDir, write })
-    report({ command, options, plan, manifest, applied, outDir })
-    if (plan.conflicts.length > 0) process.exit(5)
-    if (!write) return
+    report({ command, options, plan, manifest, applied, outDir, review })
+    if (plan.conflicts.length > 0) process.exitCode = 5
     return
   }
 
@@ -232,7 +292,7 @@ function main(argv = process.argv.slice(2)) {
     return
   }
 
-  die(`unknown command: ${command} (expected plan, publish or status)`)
+  die(`unknown command: ${command} (see --help)`)
 }
 
 function simpleHash(text) {
@@ -244,10 +304,16 @@ function simpleHash(text) {
   return hash.toString(36).padStart(7, '0').slice(0, 7)
 }
 
-function report({ command, options, plan, manifest, applied, outDir }) {
-  const verb = command === 'plan' ? 'plan' : options.write ? 'publish (files written)' : 'publish plan (dry run — add --write to apply)'
+function report({ command, options, plan, manifest, applied, outDir, review }) {
+  let verb = 'plan'
+  if (command === 'publish') {
+    verb = applied.write ? 'publish (files written)' : 'publish plan (dry run — add --write to apply)'
+    if (options.write && !applied.write) verb = 'publish blocked by conflicts'
+  }
   const lines = [
     `${verb}`,
+    `digest: ${manifest.digest}`,
+    ...(review ? [`approved by: ${review.reviewer}`] : []),
     `out: ${outDir}`,
     `stores: ${plan.stores.length}`,
     '',
@@ -293,7 +359,8 @@ function report({ command, options, plan, manifest, applied, outDir }) {
       `${JSON.stringify(
         {
           command,
-          dryRun: !(command === 'publish' && options.write),
+          dryRun: !applied.write,
+          review,
           out: outDir,
           publish: plan.publish,
           skipped: plan.skipped,

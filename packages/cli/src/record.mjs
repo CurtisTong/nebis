@@ -100,6 +100,25 @@ export function measurements(raw) {
   return fields
 }
 
+// 转录明细和顶层记录采用相同的白名单；明细中的标识已由钩子摘要。
+function claudeDetails(value) {
+  if (!Array.isArray(value?.usage) || !Array.isArray(value.corrections)) return {}
+  const link = (row) => {
+    const valid = (v) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
+    const stamp = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
+    return { ts: Number.isFinite(stamp) ? new Date(stamp).toISOString() : null,
+      ...(valid(row?.task) && { task: row.task }), ...(valid(row?.turn) && { turn: row.turn }) }
+  }
+  const usage = []
+  for (const row of value.usage) {
+    if (typeof row?.requestId !== 'string' || !/^[a-f0-9]{64}$/.test(row.requestId)) return {}
+    const billing = billingOf(row.billing)
+    const tokens = { in: nonNegativeInt(row.tokens?.in), out: nonNegativeInt(row.tokens?.out) }
+    usage.push({ ...link(row), requestId: row.requestId, tokens, ...(billing && { billing }) })
+  }
+  return { claude: { usage, corrections: value.corrections.map(link) } }
+}
+
 export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source = 'agent' } = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RecordError('record must be a JSON object')
@@ -172,6 +191,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     outcome,
     signals: cleaned,
     ...measurements(raw),
+    ...(adapterTool === 'claude-code' && source === 'native-hook' && claudeDetails(raw.claude)),
     artifacts: {
       skills_used: Array.isArray(raw.artifacts?.skills_used)
         ? raw.artifacts.skills_used.slice(0, 20).map(String)

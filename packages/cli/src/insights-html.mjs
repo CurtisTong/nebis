@@ -55,7 +55,7 @@ export function draftZh(item) {
 const modelName = (model, t) => model === 'mixed' ? t('多模型', 'Mixed') : model ?? t('未知', 'Unknown')
 const money = (currency, amount, t) => Number.isFinite(amount) ? `${currency} ${amount}` : t('未知', 'Unknown')
 
-function projectSummary({ summaries, costRanking = [] }, t, table) {
+function projectSummary({ summaries, rows, costRanking = [] }, t, table) {
   if (!summaries.length) return ''
   const unknown = t('未知', 'Unknown')
   const project = t('项目', 'Project')
@@ -75,11 +75,19 @@ function projectSummary({ summaries, costRanking = [] }, t, table) {
     if (!s.tasks) return ''
     const models = table([t('模型', 'Model'), ...headers], s.models.map((m) => [modelName(m.model, t), ...values(m)]))
     const daily = table([t('日期（UTC）', 'Date (UTC)'), ...headers], s.daily.map((d) => [d.date, ...values(d)]))
+    const monthly = table([t('月份（UTC）', 'Month (UTC)'), t('任务类型', 'Type'), ...headers, t('复发 / 有信号会话', 'Repeated / flagged sessions')],
+      s.monthly.flatMap((m) => [[m.month, t('全部', 'All'), ...values(m), m.signalSessions ? `${m.recurringSessions} / ${m.signalSessions}` : unknown],
+        ...m.types.map((r) => [m.month, r.type, ...values(r), '—'])]))
+    const flagged = rows.filter((r) => r.project === s.project && (r.failed || r.corrected || r.accepted === false))
+    const links = flagged.map((r) => `<li><a href="#${esc(r.id)}">${esc(r.id)}</a> · ${esc(r.date)} · ${esc(r.type)} · ${esc(r.knowledge.join(', ') || unknown)}</li>`).join('')
     const knowledge = s.knowledge.length ? table([t('知识', 'Knowledge'), t('曝光', 'Exposed'), t('读取', 'Read'), t('采用', 'Adopted'), t('关联通过', 'Linked passes'), t('关联异常', 'Linked flags')],
       s.knowledge.map((k) => [k.id, k.exposedTasks, k.readTasks, k.adoptedTasks, k.acceptedTasks, k.flaggedTasks])) : `<p>${t('暂无可关联的知识记录。', 'No matching knowledge records.')}</p>`
     return `<details${summaries.length === 1 ? ' open' : ''}><summary>${esc(s.project)} · ${t('模型分布、日趋势与知识贡献', 'Model distribution, daily trends and knowledge contribution')}</summary>
       <h3>${t('模型分布', 'Model distribution')}</h3>${models}
       <h3>${t('日趋势（UTC）', 'Daily trends (UTC)')}</h3>${daily}
+      <h3>${t('月趋势与任务类型', 'Monthly trends by task type')}</h3>${monthly}
+      <p>${t('按窗口内最后活动月份统计任务。复发按信号发生月计算，同项目、宿主和来源的相同指纹需在此前另一会话出现。首尾月份可能不完整。', 'Tasks use their last active month. Recurrence requires the same project, host, source and fingerprint in an earlier distinct session within the window. Boundary months can be partial.')}</p>
+      ${links ? `<details><summary>${t('定位异常任务及关联知识', 'Inspect flagged tasks and knowledge')} (${flagged.length})</summary><ul>${links}</ul></details>` : ''}
       <h3>${t('知识贡献与负收益线索', 'Knowledge contribution and possible negative effects')}</h3>${knowledge}
       <p>${t('按知识标识和任务去重。关联通过和异常仅统计读取或采用过该知识的任务。异常包括错误、明确纠正或验收拒绝。关联不能证明收益或损失。', 'Each item counts once per task. Linked passes and flags cover tasks with a read or adoption. Flags include errors, explicit corrections or rejected work. These associations cannot establish gains or losses.')}</p></details>`
   }).join('')
@@ -109,7 +117,8 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
     const signals = [row.failed && 'S1', row.corrected && 'S2'].filter(Boolean).join(' + ') || '—'
     const accepted = row.accepted === null ? unknown : row.accepted ? t('通过', 'Yes') : t('未通过', 'No')
     const cells = [...values.map((list) => list.join(', ')), signals, n(row.tokens), money(row.currency, row.amount, t), accepted]
-    return `<tr class="${classes.join(' ')}">${cells.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`
+    const evidence = [row.type, ...row.knowledge, ...row.reasons, ...row.skipped].join(' · ')
+    return `<tr class="${classes.join(' ')}">${cells.map((v) => `<td>${esc(v)}</td>`).join('')}<td id="${esc(row.id)}"><details><summary>${esc(row.id)}</summary>${esc(evidence)}</details></td></tr>`
   }).join('')
   // 每个选项只生成一条隐藏规则，多个条件自然取交集。选择器只含内部编号。
   const rules = []
@@ -120,7 +129,7 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
     }).join('')
     return `<label>${labels[i]}<select name="${fields[i]}"><option value="">${t('全部', 'All')}</option>${choices}</select></label>`
   }).join('')
-  const headers = [...labels, t('信号', 'Signals'), 'Tokens', t('估算费用', 'Estimated cost'), t('验收', 'Accepted')]
+  const headers = [...labels, t('信号', 'Signals'), 'Tokens', t('估算费用', 'Estimated cost'), t('验收', 'Accepted'), t('任务与知识', 'Task and knowledge')]
   const html = `<section id="tasks"><h2>${t('任务筛选', 'Task filters')} · ${projects.length} ${t('个项目', 'projects')}</h2>
     <p>${t('仅筛选下表，项目汇总、建议和配对统计保持不变。每行一个任务，按最后活动的 UTC 日期筛选，仅同步的任务按开始日期筛选。项目按输入顺序编号，个人库项目、模型和已读取技能用摘要标识。', 'Filters affect only this table. Project summaries, advice and paired results stay fixed. Each task uses its last active UTC date or its start date for sync-only tasks. Projects follow input order. Personal-store projects, models and matched skill reads use hashed labels.')}</p>
     <form>${controls}<button type="reset">${t('重置', 'Reset')}</button></form>
@@ -131,7 +140,7 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
 
 const css = `
 #projects h3{margin-top:16px}#projects p{margin:10px 0 16px}#projects td:first-child,#projects th:first-child{min-width:60px;white-space:nowrap}
-#tasks{counter-reset:matched}#tasks tbody tr{counter-increment:matched}.matches:after{content:counter(matched)}
+#tasks tr:has(:target){background:#e0eee8}#tasks td:target{scroll-margin-top:5em}#tasks td:last-child{white-space:normal;min-width:180px}#tasks{counter-reset:matched}#tasks tbody tr{counter-increment:matched}.matches:after{content:counter(matched)}
 #tasks form{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:16px 0}#tasks label{display:grid;gap:4px;flex:1;font-size:13px;color:var(--muted)}
 #tasks select,#tasks button{font:inherit;min-height:36px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:white;color:inherit;cursor:pointer}#tasks button{background:var(--green);color:white}
 
@@ -179,6 +188,9 @@ export function renderInsightsHtml(report, locale = 'en') {
     if (impact.knowledge?.length) sections.push(`<section><h2>${t('单条知识的配对表现', 'Single-item comparisons')}</h2>${table([t('版本', 'Version'), t('独立任务', 'Tasks'), t('双通过 / 配对', 'Both / pairs'), t('Token 毛节省', 'Gross savings'), t('任务中位数', 'Median'), t('证据', 'Evidence')],
       impact.knowledge.map((g) => [g.knowledgeId, g.tasks, `${g.quality.bothPassed} / ${g.pairs}`, delta(g.tokens.grossSaved), delta(g.tokens.medianSaved), zh ? statuses[g.status] : g.status]))}<p>${t('只统计候选组恰好注入一条知识的配对。分组不摊销维护开销，正数表示用量下降。', 'Single exposures only. Positive savings mean lower use before shared maintenance.')}</p></section>`)
     if (transfer?.crossProject.pairs) sections.push(`<section><h2>${t('跨项目复用', 'Cross-project reuse')}</h2>${table([t('范围', 'Scope'), t('独立任务', 'Tasks'), t('通过数', 'Passed'), t('Token 毛节省', 'Gross savings'), t('任务中位数', 'Median')], [transfer.crossProject, transfer.local, transfer.unknown].map((g, i) => [[t('跨项目','Cross-project'),t('同项目','Local'),t('未标注','Unknown')][i], g.tasks, `${g.quality.baselinePassed} → ${g.quality.candidatePassed}`, delta(g.tokens.grossSaved), delta(g.tokens.medianSaved)]).filter((r) => r[1]))}
+      ${table([t('目标', 'Target'), t('来源', 'Source'), t('双通过任务', 'Double-pass tasks'), t('退化', 'Regressed'), t('Token 毛节省', 'Gross tokens saved'), t('人工分钟毛节省', 'Gross minutes saved'), t('减少纠正', 'Corrections avoided')],
+        transfer.projects.flatMap(({ target, local, transferred }) => [local, transferred].map((r, i) => [target, i ? t('跨项目', 'Transferred') : t('本地', 'Local'), `${r.bothPassedTasks}/${r.tasks}`, r.regressedTasks, delta(r.tokens.grossSaved), delta(r.humanMinutes.grossSaved), delta(r.corrections.grossSaved)]).filter((_, i) => [local, transferred][i].tasks)))}
+      <p>${t('目标编号仅在本次配对内有效。维护开销只从整批扣除，不能把分组毛节省作为净收益。', 'Target labels apply only to these pairs. Shared overhead is deducted once for the full batch.')}</p>
       ${transfer.portability.map((g) => `<p>${esc(g.knowledgeId)} · ${t(`目标项目 ${g.targetProjects} 个，正向 ${g.positiveTargets}，负向 ${g.negativeTargets}，中性 ${g.neutralTargets}，样本不足 ${g.insufficientTargets}。`, `${g.targetProjects} targets, ${g.positiveTargets} positive, ${g.negativeTargets} negative, ${g.neutralTargets} neutral, ${g.insufficientTargets} insufficient.`)}</p>`).join('')}</section>`)
   }
   sections.push(`<section><h2>${t('当前存储的观测', 'Active store observations')}</h2><p>${t(`重复问题 ${counts.gaps} 组 · 待复查技能 ${counts.reviewSkills} 个 · 规则冲突 ${counts.conflicts} 组 · 复发检查 ${counts.recurrence} 项`, `${counts.gaps} gaps · ${counts.reviewSkills} skills to review · ${counts.conflicts} conflicts · ${counts.recurrence} recurrence checks`)}</p>

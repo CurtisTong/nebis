@@ -174,6 +174,48 @@ test('真实 CLI 排除实验前已有会话的新任务，基线跳过自动召
   assert.equal(fs.readFileSync(file, 'utf8'), snapshot)
 })
 
+test('完整决策区分未命中、基线和缺证，读取覆盖率以全部分组任务为分母', (t) => {
+  const { cwd, store, stats, file } = sandbox(t)
+  const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+  const cli = (args, payload) => {
+    const p = spawnSync(process.execPath, [bin, ...args], { cwd, input: JSON.stringify(payload), encoding: 'utf8' })
+    assert.equal(p.status, 0, p.stderr)
+    return p.stdout.trim() ? JSON.parse(p.stdout) : null
+  }
+  cli(['init', '--json'])
+  fs.writeFileSync(path.join(store, 'memory.jsonl'), JSON.stringify({ id: 'm-1', claim: '订单导出需分页。', status: 'merged' }) + '\n')
+  cli(['experiment', 'start', '--write', '--json'])
+  let hits = 0
+  for (let i = 0; hits < 10 && i < 128; i++) {
+    const output = cli(['hook', '--tool', 'zcode'], { hook_event_name: 'UserPromptSubmit', cwd,
+      session_id: `private-${i}`, prompt: hits ? '天气预报 private-text' : '订单导出' })
+    if (JSON.parse(fs.readFileSync(file)).assignments.at(-1).arm === 'candidate') {
+      assert.equal(Boolean(output), !hits)
+      hits++
+    }
+  }
+  const report = () => cli(['experiment', 'report', '--json']).arms
+  const { baseline, candidate } = report()
+  assert.equal(candidate.exposed.known, 10)
+  assert.equal(candidate.exposed.rate, 0.1)
+  assert.equal(candidate.exposed.recordedCoverage, 0.1)
+  assert.equal(candidate.used.known, 0)
+  assert.equal(candidate.used.recordedCoverage, 0)
+  assert.equal(candidate.recallReasons['no-match'], 9)
+  assert.equal(baseline.recallReasons.baseline ?? 0, baseline.assigned)
+  const dir = path.join(stats, 'decisions')
+  for (const name of fs.readdirSync(dir)) {
+    const p = path.join(dir, name)
+    const text = fs.readFileSync(p, 'utf8')
+    assert.doesNotMatch(text, /private-|订单|天气|分页/)
+    if (text.includes('no-match')) fs.writeFileSync(p, '{broken')
+  }
+  const partial = report().candidate
+  assert.equal(partial.exposed.known, 1)
+  assert.equal(partial.exposed.missing, 9)
+  assert.equal(partial.exposed.recordedCoverage, 0.1)
+})
+
 test('到期立即停止分配，窗口和每日进度封顶，读取和过期钩子保持内容不变', (t) => {
   const { run, assign, task, file, cwd } = sandbox(t)
   const end = now + 30 * day

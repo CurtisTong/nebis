@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { RegistryError, SKILL_NAME, skillHash } from './store.mjs'
+
 /**
  * What a registry publishes, and why it refuses to publish the rest.
  *
@@ -30,15 +32,28 @@ export const DEFAULT_MIN_STORES = 2
  */
 export function previousGovernance(outDir) {
   const file = path.join(outDir, MANIFEST)
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return null
+  if (!stat.isFile()) throw new RegistryError(`invalid ${MANIFEST}`)
   let parsed
   try {
     parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
   } catch {
-    return null
+    throw new RegistryError(`cannot read ${MANIFEST}`)
   }
-  if (!parsed || typeof parsed !== 'object') return null
-  // Kept even when the manifest is otherwise unusable: the decisions are the
-  // part a human made, and losing them is not recoverable from the stores.
+  // 损坏的治理记录不能当成首次发布，否则可能恢复已撤销的技能。
+  if (!parsed || parsed.schema !== SCHEMA || (parsed.skills !== undefined &&
+      (!parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)))) {
+    throw new RegistryError(`invalid ${MANIFEST}`)
+  }
+  for (const [name, state] of Object.entries(parsed.skills ?? {})) {
+    if (typeof state === 'string') parsed.skills[name] = { status: state }
+    const value = parsed.skills[name]
+    if (!SKILL_NAME.test(name) || !value || typeof value !== 'object' || Array.isArray(value) ||
+        !['published', 'deprecated', 'revoked'].includes(value.status ?? 'published')) {
+      throw new RegistryError(`invalid governance for ${name}`)
+    }
+  }
   return {
     id: typeof parsed.id === 'string' ? parsed.id : null,
     name: typeof parsed.name === 'string' ? parsed.name : null,
@@ -47,7 +62,8 @@ export function previousGovernance(outDir) {
     // Carried so an unchanged republish keeps its timestamp and writes nothing:
     // dropping it here made every run look like a change.
     publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
-    skills: parsed.skills && typeof parsed.skills === 'object' && !Array.isArray(parsed.skills) ? parsed.skills : {},
+    skills: parsed.skills ?? {},
+    digest: parsed.digest ?? null,
   }
 }
 
@@ -183,7 +199,10 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   for (const item of plan.publish) {
     // A previous decision of `deprecated` is a human's judgement about a skill
     // that still exists; keep it rather than resetting to `published`.
-    skills[item.name] = { status: item.previousStatus === 'deprecated' ? 'deprecated' : 'published' }
+    const state = item.previousStatus === 'deprecated'
+      ? previous?.skills?.[item.name] ?? { status: 'deprecated' }
+      : { status: 'published' }
+    skills[item.name] = { ...governanceState(state), sha256: skillHash(item.text) }
   }
   // Revocations outlive the skill. If a revoked name is still in some store the
   // plan skipped it; if it is in no store at all, the decision still has to be
@@ -191,10 +210,10 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   // the next publish must refuse it again.
   for (const [skillName, state] of Object.entries(previous?.skills ?? {})) {
     if (state?.status !== 'revoked') continue
-    if (skills[skillName]) continue
-    skills[skillName] = { status: 'revoked', ...(state.reason ? { reason: state.reason } : {}), ...(state.since ? { since: state.since } : {}) }
+    if (Object.hasOwn(skills, skillName)) continue
+    skills[skillName] = governanceState(state)
   }
-  return {
+  const manifest = {
     schema: SCHEMA,
     id,
     name,
@@ -209,6 +228,36 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
       plan.publish.map((item) => [item.name, { stores: item.stores, evidence: item.evidence }]),
     ),
   }
+  return { ...manifest, digest: releaseDigest(snapshot(manifest)) }
+}
+
+function governanceState({ status, reason, since }) {
+  return {
+    status,
+    ...(typeof reason === 'string' ? { reason } : {}),
+    ...(typeof since === 'string' ? { since } : {}),
+  }
+}
+
+// 对象按键排序，数组保序。发布时间不参与审批，来源路径和治理信息只以摘要进入收据。
+function hashJson(value) {
+  return skillHash(JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
+      : v,
+  ))
+}
+
+export function snapshot(manifest) {
+  const { schema, id, version, digest, publishedAt, ...metadata } = manifest
+  const skills = Object.fromEntries(Object.entries(metadata.skills)
+    .filter(([, state]) => state.status !== 'revoked')
+    .map(([name, state]) => [name, state.sha256]))
+  return { schema, id, version, metadataHash: hashJson(metadata), skills }
+}
+
+export function releaseDigest({ schema, id, version, metadataHash, skills }) {
+  return hashJson({ schema, id, version, metadataHash, skills })
 }
 
 /** A manifest string with sorted keys at the top level, so it diffs cleanly. */

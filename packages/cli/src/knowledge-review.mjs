@@ -1,0 +1,423 @@
+import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { adoption } from './daily-evidence.mjs'
+import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
+import { buildEffects, exposureWindow, versionedId } from './exposure.mjs'
+import { buildGaps } from './gaps.mjs'
+import { buildImprove } from './improve.mjs'
+import { isFixture, lifecycleOf } from './lifecycle.mjs'
+import { resolveLocale } from './locale.mjs'
+import { fingerprintsFor, origin, projectOf } from './observations.mjs'
+import { buildPatterns, genericFailure } from './patterns.mjs'
+import { judgeProposal } from './proposal.mjs'
+import { rankingFor } from './ranking.mjs'
+import { buildRecurrence, readRecurrenceSnapshot } from './recurrence.mjs'
+import { assertDays } from './report.mjs'
+import { recallTaskTypes } from './risk.mjs'
+import { discoverProjectRoot } from './scope.mjs'
+import { buildStale } from './stale.mjs'
+import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, readReplayRun, readSkill, readUsage } from './store.mjs'
+import { summarize } from './tasks.mjs'
+import { buildMeasuredTasks } from './usage-tasks.mjs'
+import { sha256, shortSessionId } from './util.mjs'
+import { PROPOSAL_ID, REPLAY_RUN_ID, REPLAY_TASK_ID, SKILL_NAME } from './validate.mjs'
+import { isHostInjectedRef } from './views.mjs'
+
+const digest = (text) => sha256(text).slice(0, 24)
+const time = (value) => typeof value === 'string' ? Date.parse(value) : NaN
+const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{12}$/.test(value)
+const key = (project, tool, source, session) => JSON.stringify([project, tool, source, session])
+const skillId = (skill, version) => `skill:${skill}@${version}`
+const countBy = (items, test) => items.filter(test).length
+
+// 缺少注入日志不能推断未召回。保留实际注入、可信读取和首次信号的先后顺序。
+function observations(scope, cwd, rows, groups, start, now, warnings) {
+  const project = scope === 'project' ? discoverProjectRoot(cwd) : null
+  const sessions = new Map()
+  function session(id) {
+    if (!sessions.has(id)) sessions.set(id, { exposures: [], reads: [] })
+    return sessions.get(id)
+  }
+  for (const e of exposureWindow(scope, cwd, start, now, warnings)) {
+    if (isFixture(e) || (e.scope && e.scope !== scope)) continue
+    const source = ['opencode', 'deepseek-harness'].includes(e.tool) ? 'plugin' : 'native-hook'
+    const s = session(key(e.project, e.tool, source, e.session))
+    for (const item of e.items) s.exposures.push({ at: time(e.ts), id: item.scope ? null : item.knowledgeId })
+  }
+  const reads = new Map()
+  for (const r of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete usage history.') })) {
+    const at = time(r?.ts)
+    if (!(at >= start && at <= now) || isFixture(r) || r.scope !== scope || typeof r.session !== 'string' ||
+        /^(?:anon-|unknown$|$)/i.test(r.session.trim()) || !['skill', 'memory'].includes(r.kind)) continue
+    const root = r.projectHash ?? (project && digest(project))
+    if (!root || (project && root !== digest(project)) || (r.project && digest(projectOf(r, project) ?? '') !== root)) continue
+    const id = `${r.kind}:${r.name}@${r.version}`
+    const k = key(root, r.tool, r.source, digest(shortSessionId(r.session)))
+    if (!versionedId.test(id) || !r.tool || !['native-hook', 'plugin'].includes(r.source)) {
+      warnings.add('Some reads lack version or host evidence.')
+      continue
+    }
+    session(k).reads.push({ at, id })
+    if (!reads.has(id)) reads.set(id, new Set())
+    reads.get(id).add(k)
+  }
+  const byEvent = new Map()
+  for (const g of groups.values()) for (const row of g.rows) byEvent.set(row, g)
+  const occurrences = new Map()
+  const pointers = new Map()
+  for (const row of rows) {
+    const at = time(row?.ts)
+    const source = origin(row, project)
+    if (!source || !(at >= start && at <= now) || isFixture(row) || (row.scope && row.scope !== scope) ||
+        /^(?:anon-|unknown$)/i.test(row.session.trim())) continue
+    const root = digest(projectOf(row, project))
+    const k = key(root, row.tool, row.source, digest(shortSessionId(row.session)))
+    const s = session(k)
+    const group = byEvent.get(row)
+    const prompts = group?.prompts ?? []
+    const since = time(prompts[0]?.ts) || start
+    const skipped = group?.exposed === false && prompts.length && prompts.every((p) => time(p.ts) < at) &&
+      (group.recall?.reasons?.['no-match'] || group.recall?.reasons?.filtered)
+    for (const signal of row.signals) {
+      if (!Array.isArray(signal?.refs)) continue
+      for (const raw of signal.refs) {
+        if (typeof raw !== 'string') continue
+        const ref = raw.trim().replace(/\s+/g, ' ')
+        const [fp] = fingerprintsFor({ signals: [{ ...signal, refs: [ref] }] }, source)
+        if (!fp) continue
+        const pointer = JSON.stringify([row.session, fp.signal])
+        if (!pointers.has(pointer)) pointers.set(pointer, new Map())
+        const matches = pointers.get(pointer)
+        matches.set(fp.hash, Math.min(at, matches.get(fp.hash) ?? Infinity))
+        if (isHostInjectedRef(ref) || (fp.signal === 'S1' && genericFailure(ref))) continue
+        if (!occurrences.has(fp.hash)) occurrences.set(fp.hash, new Map())
+        const found = occurrences.get(fp.hash)
+        if ((found.get(k)?.at ?? Infinity) <= at) continue
+        const before = (events, ids) => new Set(events.filter((e) => e.at >= since && e.at < at &&
+          (!prompts.length || e.id === null || ids.has(e.id))).map((e) => e.id))
+        const injected = before(s.exposures, group?.knowledgeIds)
+        const read = before(s.reads, group?.readIds)
+        found.set(k, { at, root, injected, read, skipped,
+          ambiguous: !group || injected.has(null) || s.reads.some((e) => e.at === at) || s.exposures.some((e) => e.at === at) })
+      }
+    }
+  }
+  // 提案和记忆只记 session + signal。引用有歧义时不选取任一指纹。
+  function cited(entry, before) {
+    const hashes = new Set()
+    for (const e of Array.isArray(entry.evidence) ? entry.evidence : []) {
+      const matches = pointers.get(JSON.stringify([e?.session, e?.signal]))
+      if (matches?.size !== 1) continue
+      const [hash, at] = matches.entries().next().value
+      if (at <= before) hashes.add(hash)
+    }
+    return hashes
+  }
+  return { reads, occurrences, cited }
+}
+
+function inventory(scope, cwd, now, history, observed, warnings) {
+  const current = new Map()
+  for (const name of listSkills(scope, { cwd })) {
+    if (!SKILL_NAME.test(name) || [INDEX_SKILL, MEMORY_SKILL].includes(name)) continue
+    try {
+      const version = readSkill(scope, name, { cwd }).hash.slice(0, 12)
+      current.set(skillId(name, version), { state: 'active' })
+    } catch { warnings.add('Unreadable skill data.') }
+  }
+  for (const p of history.merged) {
+    if (p.scope !== 'skill' || isFixture(p) || typeof p.patch?.after !== 'string' || sha256(p.patch.after).slice(0, 12) !== p.afterHash) continue
+    const item = current.get(skillId(p.target, p.afterHash))
+    const at = time(p.appliedAt)
+    if (item && at <= now && (!item.at || at > item.at)) Object.assign(item, { at, refs: observed.cited(p, at) })
+  }
+  for (const m of readMemory(scope, { cwd, onError: () => warnings.add('Unreadable memory data.') })) {
+    if (!m || isFixture(m) || (m.scope && m.scope !== scope)) continue
+    const state = lifecycleOf(m, new Date(now).toISOString().slice(0, 10))
+    if (!['active', 'expired'].includes(state)) continue
+    const id = `memory:${m.id}@${memoryHash(m)}`
+    if (!versionedId.test(id) || typeof m.id !== 'string' || typeof m.claim !== 'string') {
+      warnings.add('Invalid memory data.')
+      continue
+    }
+    const at = time(m.ts)
+    current.set(id, { state, at, refs: observed.cited(m, at), memory: m })
+  }
+  return current
+}
+
+const guidance = {
+  'no-knowledge': ['draft-knowledge', 'The local inventory is empty. Verify the repeated case and draft guidance.', '当前库没有知识条目，核实重复问题后起草知识。'],
+  'not-recalled': ['check-recall', 'Related guidance was absent from observed recall. Review triggers and filters.', '已观测的召回未包含关联版本，检查触发词与过滤条件。'],
+  'injected-unread': ['review-description', 'Skill injected with no matching read before the signal. Check the description and read tracking.', '注入技能后到信号出现前未记录匹配读取，核查技能描述和读取记录。'],
+  'post-read-failure': ['review-draft', 'The signal repeated after a matching read. Review the draft and regression checks.', '读取同一版本后信号仍重复，复核修改草稿和回归用例。'],
+  expired: ['review-expiry', 'Related guidance expired. Recheck its applicability.', '关联知识已过期，复核适用条件。'],
+  'insufficient-data': ['check-coverage', 'Verify the original cases, task boundaries and read evidence.', '证据不足，核对原始用例、任务边界和读取记录。'],
+}
+
+function diagnose(group, samples, current, drafts, complete) {
+  const matches = []
+  const linked = [...current.values()].some((item) => item.refs?.has(group.hash))
+  function add(diagnosis, knowledgeId, count) {
+    if (count >= 2) matches.push({ diagnosis, knowledgeId, matchedSessions: count })
+  }
+  for (const [id, item] of current) {
+    const related = item.refs?.has(group.hash)
+    const applicable = samples.filter((s) => !s.ambiguous && s.at > item.at && related &&
+      (!item.memory?.project || (typeof item.memory.project === 'string' && digest(item.memory.project) === s.root)))
+    const during = (s, state) => !item.memory || lifecycleOf(item.memory, new Date(s.at).toISOString().slice(0, 10)) === state
+    if (item.state === 'expired') add('expired', id, countBy(applicable, (s) => during(s, 'expired')))
+    if (drafts.some((d) => skillId(d.skill, d.version) === id && d.fingerprint === group.hash)) {
+      add('post-read-failure', id, countBy(samples, (s) => !s.ambiguous && s.read.has(id)))
+    }
+    if (!complete || item.state !== 'active') continue
+    add('not-recalled', id, countBy(applicable, (s) => during(s, 'active') && (s.skipped || s.injected.size) &&
+      !s.injected.has(id) && !s.read.has(id)))
+    if (id.startsWith('skill:') && (related || !linked)) add('injected-unread', id, countBy(samples, (s) => !s.ambiguous &&
+      s.injected.size === 1 && s.injected.has(id) && !s.read.size && (!related || s.at > item.at)))
+  }
+  if (complete && !current.size && !group.proposals.length && samples.every((s) => !s.ambiguous && !s.injected.size && !s.read.size)) {
+    add('no-knowledge', null, samples.length)
+  }
+  const unique = matches.length === 1 ? matches[0] : { diagnosis: 'insufficient-data', knowledgeId: null, matchedSessions: null }
+  const [action, why] = guidance[unique.diagnosis]
+  return { ...unique, action, why, candidates: matches }
+}
+
+// 仅同一任务恰好关联一个版本时，才汇总该任务的成本、验收和采用凭证。
+function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
+  const singles = new Map()
+  const mixed = new Map()
+  for (const task of measured.tasks) {
+    const ids = new Set([...task.knowledgeIds, ...task.readIds, ...task.adoptedIds])
+    for (const id of ids) {
+      const source = task.knowledgeSources?.[id]
+      if (source !== undefined && source !== scope) continue
+      if (ids.size > 1) mixed.set(id, (mixed.get(id) ?? 0) + 1)
+      else {
+        if (!singles.has(id)) singles.set(id, [])
+        singles.get(id).push(task)
+      }
+    }
+  }
+  const usage = new Map(adoption([...singles.values()].flat(), groups, scope).map((r) => [r.knowledgeId, r]))
+  const impacts = new Map(effects.items.filter((e) => !e.scope).map((e) => [e.knowledgeId, e]))
+  const reasons = new Map(stale.items.map((i) => [i.knowledgeId, i.reasons]))
+  const policies = new Map()
+  const notes = []
+  for (const type of [undefined, ...recallTaskTypes.filter((t) => t !== 'auto')]) {
+    for (const [id, row] of rankingFor(scope, cwd, notes, now, type)) {
+      if (row.taskType !== type || !current.has(id)) continue
+      if (!policies.has(id)) policies.set(id, [])
+      policies.get(id).push({ taskType: type ?? null, reason: row.reason, factor: row.factor, tasks: row.tasks, manualOnly: row.manualOnly === true })
+    }
+  }
+  for (const note of notes) warnings.add(note)
+  const ids = new Set([...current.keys(), ...observed.reads.keys(), ...impacts.keys(), ...singles.keys(), ...mixed.keys()])
+  return [...ids].filter((id) => versionedId.test(id)).sort().map((knowledgeId) => {
+    const tasks = singles.get(knowledgeId) ?? []
+    const summary = summarize(tasks)
+    const total = (field) => tasks.length && tasks.every((t) => Number.isFinite(t[field]))
+      ? Number(tasks.reduce((sum, task) => sum + task[field], 0).toPrecision(12)) : null
+    const currency = tasks.length && tasks.every((t) => t.currency === tasks[0].currency) ? tasks[0].currency : null
+    const ranking = policies.get(knowledgeId) ?? []
+    const state = current.get(knowledgeId)?.state ?? 'unverified'
+    const effect = impacts.get(knowledgeId) ?? null
+    const adopted = usage.get(knowledgeId) ?? null
+    const staleReasons = reasons.get(knowledgeId) ?? []
+    let action = 'collect-more-data'
+    if (state === 'expired') action = 'review-expiry'
+    else if (state === 'unverified') action = 'verify-version'
+    else if (ranking.some((r) => r.reason === 'regressed')) action = 'review-quality'
+    else if (adopted?.recurringSessions) action = 'check-recurrence'
+    else if (drafts.some((d) => skillId(d.skill, d.version) === knowledgeId)) action = 'review-draft'
+    else if (ranking.some((r) => r.reason === 'higher-cost')) action = 'review-cost'
+    else if (ranking.length) action = 'keep-monitoring'
+    else if (staleReasons.includes('inactive')) action = 'check-coverage'
+    else if (!warnings.size && knowledgeId.startsWith('skill:') && effect?.sessions >= 2 && !effect.readSessions && !observed.reads.has(knowledgeId)) action = 'review-description'
+    return { knowledgeId, state, staleReasons, action, ranking, effects: effect, readSessions: observed.reads.get(knowledgeId)?.size ?? 0,
+      adoption: adopted, tasks: { count: tasks.length, mixed: mixed.get(knowledgeId) ?? 0, acceptance: summary.acceptance,
+        firstPass: summary.firstPass, corrected: summary.correctedTasks, failed: summary.failedTasks, tokens: total('tokens'),
+        humanMinutes: total('humanMinutes'), maintenanceMinutes: total('maintenanceMinutes'), basis: measured.summary.basis,
+        currency, amount: currency ? total('amount') : null } }
+  })
+}
+
+// 草稿没有候选正文。未被提案引用的同基线回放仅供比对，不能算作草稿已验证。
+function workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings) {
+  const opts = { cwd, onError: () => warnings.add('Incomplete proposal or replay history.') }
+  const runs = listReplayRuns(scope, opts).filter((r) => !isFixture(r) && typeof r.id === 'string' && REPLAY_RUN_ID.test(r.id) &&
+    typeof r.task === 'string' && REPLAY_TASK_ID.test(r.task) && time(r.finished) <= now)
+  const flows = new Map()
+  function flow(skill, version, fingerprint) {
+    const knowledgeId = skillId(skill, version)
+    const id = digest(JSON.stringify([knowledgeId, fingerprint]))
+    if (!flows.has(id)) flows.set(id, { id, knowledgeId, fingerprint, draft: null, runs: [], proposals: [] })
+    return flows.get(id)
+  }
+  for (const draft of drafts) flow(draft.skill, draft.version, draft.fingerprint).draft = draft
+  const buckets = { pending: listProposals(scope, 'pending', opts), merged: snapshot.history.merged,
+    rejected: listProposals(scope, 'rejected', opts), rolled_back: snapshot.history.rolledBack }
+  const ids = new Set()
+  const duplicate = new Set()
+  for (const { id } of Object.values(buckets).flat()) {
+    if (ids.has(id)) duplicate.add(id)
+    ids.add(id)
+  }
+  if (duplicate.size) warnings.add('Skipped ambiguous proposal IDs.')
+  for (const [bucket, proposals] of Object.entries(buckets)) {
+    for (const p of proposals) {
+      if (p.scope !== 'skill' || isFixture(p) || typeof p.id !== 'string' || !PROPOSAL_ID.test(p.id) || duplicate.has(p.id) ||
+          typeof p.target !== 'string' || !SKILL_NAME.test(p.target) || !validHash(p.baseHash) || !(time(p.ts) <= now) ||
+          (p.appliedAt && !(time(p.appliedAt) <= now))) continue
+      const base = skillId(p.target, p.baseHash)
+      const hashes = [...observed.cited(p, time(p.ts))].filter((hash) => {
+        const samples = [...(observed.occurrences.get(hash)?.values() ?? [])]
+        return issues.some((i) => i.fingerprint === hash) &&
+          countBy(samples, (s) => !s.ambiguous && s.at <= time(p.ts) && s.read.has(base)) >= 2
+      })
+      if (!hashes.length) continue
+      const candidate = typeof p.patch?.after === 'string' ? sha256(p.patch.after).slice(0, 12) : null
+      const runId = typeof p.replay?.runId === 'string' && REPLAY_RUN_ID.test(p.replay.runId) ? p.replay.runId : null
+      let run = null
+      try { if (runId) run = readReplayRun(scope, runId, { cwd }) } catch { opts.onError() }
+      const bound = run && !isFixture(run) && run.id === runId && typeof run.task === 'string' && REPLAY_TASK_ID.test(run.task) &&
+        run.target === p.target && run.targetHash === p.baseHash && candidate && run.candidateHash === candidate &&
+        time(run.finished) <= time(p.ts) && (!p.afterHash || p.afterHash === candidate)
+      const replay = { runId, status: !run ? 'missing' : bound ? 'bound' : 'mismatch',
+        verdict: bound && ['improved', 'tie', 'regressed'].includes(run.verdict) ? run.verdict : null }
+      let gate = null
+      let recurrence = null
+      if (bucket === 'pending') {
+        try {
+          const decision = judgeProposal(scope, structuredClone(p), { cwd, config: loadConfig(cwd) })
+          gate = { allowed: decision.merge, code: decision.code ?? null }
+        } catch { warnings.add('Could not verify a pending proposal.') }
+      }
+      if (['merged', 'rolled_back'].includes(bucket) && candidate && p.afterHash === candidate && p.beforeHash === p.baseHash) {
+        try {
+          const result = buildRecurrence(scope, cwd, p.id, { ...snapshot, days, now })
+          const { status, before, after, window, warnings } = result
+          recurrence = { status, before, after, window, warnings }
+        } catch { warnings.add('Could not verify follow-up evidence.') }
+      }
+      const next = bucket === 'pending' ? (gate?.allowed && bound ? 'review-proposal' : 'inspect-blocker') :
+        bucket === 'merged' ? 'check-recurrence' : 'review-decision'
+      const inspect = next === 'inspect-blocker' ? 'explain' : 'proposal show'
+      const command = next === 'check-recurrence' ? `nebis recurrence ${p.id} --scope ${scope} --days ${days}` : `nebis ${inspect} ${p.id} --scope ${scope}`
+      const link = { id: p.id, bucket, candidate, replay, gate, overridden: Array.isArray(p.overrode) && p.overrode.length > 0, recurrence, next, command }
+      for (const hash of hashes) flow(p.target, p.baseHash, hash).proposals.push(link)
+    }
+  }
+  for (const f of flows.values()) {
+    if (f.draft) f.runs = runs.filter((r) => r.target === f.draft.skill && r.targetHash === f.draft.version &&
+      validHash(r.candidateHash) && time(r.finished) >= time(f.draft.evidence.lastSeen))
+      .map(({ id, task, candidateHash }) => ({ id, task, candidateHash }))
+    const proposal = f.proposals.find((p) => p.bucket === 'pending') ??
+      f.proposals.find((p) => p.recurrence?.status === 'observed') ?? f.proposals.at(-1)
+    f.next = proposal?.next ?? (f.runs.length ? 'inspect-replay' : 'prepare-replay')
+    f.command = proposal?.command ?? `nebis replay ${f.runs.length ? `show ${f.runs.at(-1).id}` : '--examples'} --scope ${scope}`
+  }
+  return [...flows.values()]
+}
+
+function priorityItems(scope, days, issues, versions, workflows) {
+  const items = []
+  for (const f of workflows) {
+    if (!f.draft && !f.proposals.some((p) => p.recurrence?.status === 'observed')) continue
+    items.push({ kind: 'skill', id: f.id, action: f.next, command: f.command,
+      why: f.draft ? 'Review the repeated post-read signal and candidate checks.' : 'A cited signal recurred after merge.',
+      evidence: { knowledgeId: f.knowledgeId, fingerprint: f.fingerprint, proposals: f.proposals.map((p) => p.id) } })
+  }
+  for (const v of versions) {
+    const ranking = v.ranking.find((r) => r.reason === 'regressed') ?? v.ranking.find((r) => r.reason === 'higher-cost')
+    if (v.action === 'review-expiry') items.push({ kind: 'stale', id: v.knowledgeId, action: v.action, why: guidance.expired[1],
+      command: `nebis stale --scope ${scope} --days ${days}`, evidence: { reasons: v.staleReasons } })
+    else if (v.action === 'check-recurrence') items.push({ kind: 'adoption', id: v.knowledgeId, action: v.action,
+      why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis tasks --scope ${scope} --days ${days}` })
+    else if (ranking && ['review-quality', 'review-cost'].includes(v.action)) items.push({ kind: 'ranking', id: v.knowledgeId, action: v.action, evidence: ranking,
+      why: 'Review the paired task evidence before changing this version.',
+      command: `nebis ranking --scope ${scope}${ranking.taskType ? ` --task-type ${ranking.taskType}` : ''}` })
+  }
+  for (const i of issues) {
+    if (['expired', 'post-read-failure'].includes(i.diagnosis)) continue
+    items.push({ kind: 'gap', id: i.fingerprint, action: i.action, why: i.why,
+      evidence: { sessions: i.sessions, matchedSessions: i.matchedSessions, knowledgeId: i.knowledgeId },
+      command: `nebis gaps --show ${i.fingerprint} --scope ${scope} --days ${days}` })
+  }
+  const order = ['review-quality', 'check-recurrence', 'review-expiry', 'inspect-blocker', 'review-proposal', 'inspect-replay',
+    'prepare-replay', 'review-decision', 'review-cost', 'check-recall', 'review-description', 'draft-knowledge', 'check-coverage']
+  return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action)).slice(0, 3)
+}
+
+export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), pricesFile } = {}) {
+  const snapshot = readRecurrenceSnapshot(scope, cwd)
+  const { rows } = snapshot
+  const groups = new Map()
+  const measured = buildMeasuredTasks(scope, cwd, { days, now, rows, pricesFile, onTask: (task, group) => groups.set(task.id, group) })
+  const gaps = buildGaps(scope, cwd, { days, now, limit: Infinity })
+  const patterns = buildPatterns(scope, cwd, { days, now })
+  const improve = buildImprove(scope, cwd, { days, now, draft: true })
+  const effects = buildEffects(scope, cwd, { days, now, rows })
+  const stale = buildStale(scope, cwd, { days, now })
+  const warnings = new Set([...measured.warnings, ...gaps.warnings, ...patterns.warnings, ...effects.warnings, ...stale.warnings])
+  if (snapshot.queueIncomplete || snapshot.history.incomplete) warnings.add('Incomplete host or proposal history.')
+  const observed = observations(scope, cwd, rows, groups, time(gaps.window.start), now, warnings)
+  const current = inventory(scope, cwd, now, snapshot.history, observed, warnings)
+  const issues = []
+  for (const group of gaps.groups) {
+    const samples = [...(observed.occurrences.get(group.hash)?.values() ?? [])]
+    if (samples.length < 2) continue
+    const pattern = patterns.groups.find((p) => p.fingerprints.includes(group.hash))
+    const { hash: fingerprint, signal, firstSeen, lastSeen, proposals } = group
+    issues.push({ fingerprint, signal, firstSeen, lastSeen, sessions: samples.length, proposals,
+      pattern: pattern ? { hash: pattern.hash, category: pattern.category, variants: pattern.variants } : null,
+      ...diagnose(group, samples, current, improve.suggestions, !warnings.size) })
+  }
+  const drafts = improve.suggestions.filter((s) => issues.some((i) => i.fingerprint === s.fingerprint &&
+    i.candidates.some((m) => m.diagnosis === 'post-read-failure' && m.knowledgeId === skillId(s.skill, s.version))))
+  const versions = versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
+  const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
+  const priority = priorityItems(scope, days, issues, versions, flows)
+  return { scope, window: gaps.window, issues, versions, workflows: flows, priority, warnings: [...warnings],
+    note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
+}
+
+export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
+  'review-cost': '核查成本上升', 'review-draft': '复核改进草稿', 'check-coverage': '补充观测证据', 'review-description': '检查技能描述和读取记录',
+  'keep-monitoring': '继续观察', 'verify-version': '确认历史版本', 'collect-more-data': '补充独立样本', 'check-recall': '核查召回条件',
+  'draft-knowledge': '核实问题并起草知识', 'inspect-blocker': '核实阻塞原因', 'review-proposal': '人工审阅提案', 'review-decision': '复核处理结果',
+  'prepare-replay': '查看回放示例，人工检查任务卡和脚本', 'inspect-replay': '核对候选正文和回放结果再准备提案' }
+
+export function cmdKnowledgeReview(flags, args, cwd) {
+  if (args.length || Object.entries(flags).some(([k, v]) => v !== false && v !== undefined && !['json', 'scope', 'locale', 'prices', 'days'].includes(k)) ||
+      (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) || (flags.prices !== undefined && !flags.prices.trim())) {
+    die('knowledge is read-only and accepts --scope project|user, --days, --prices, --locale and --json', 2)
+  }
+  const scope = resolvedScope(flags, cwd)
+  const days = Number(flags.days ?? 30)
+  assertDays(days, 'knowledge')
+  const zh = resolveLocale(flags.locale) === 'zh'
+  let result
+  try { result = buildKnowledgeReview(scope, cwd, { days, pricesFile: flags.prices }) }
+  catch { die(zh ? '无法读取知识复核数据，请检查存储和价格文件。' : 'Cannot read knowledge review data. Check local history and prices.', 2) }
+  if (flags.json) return out(result, true)
+  const label = (action) => zh ? knowledgeActionsZh[action] ?? action : action
+  const lines = [zh ? `知识复核（${scope === 'project' ? '项目库' : '个人库'}，近 ${days} 天）` : `Knowledge review (${scope}, last ${days}d)`]
+  for (const item of result.priority) lines.push(`- ${label(item.action)}  ${item.command}`)
+  for (const i of result.issues) lines.push(`${i.fingerprint}  ${i.signal}  ${i.sessions} ${zh ? '个会话' : 'sessions'}  ${guidance[i.diagnosis][zh ? 2 : 1]}`)
+  for (const v of result.versions) {
+    const { tasks, adoption } = v
+    const basis = zh ? ({ estimate: '估算价', scenario: '情景价' }[tasks.basis] ?? '价格依据未知') : tasks.basis
+    lines.push(`${v.knowledgeId}  ${label(v.action)}  ${zh ? '注入' : 'exposed'} ${v.effects?.sessions ?? 0}  ${zh ? '读取' : 'read'} ${v.readSessions}  ` +
+      `${zh ? '凭证采用' : 'adopted'} ${adoption?.adopted ?? '—'}  ${zh ? '验收通过' : 'accepted'} ${tasks.acceptance.accepted}/${tasks.acceptance.known}  ` +
+      `${zh ? '复发率' : 'recurrence'} ${adoption?.recurrenceRate ?? '—'}  ${basis} ${tasks.currency ?? ''} ${tasks.amount ?? '—'}`)
+    for (const r of v.ranking) lines.push(`  ${r.taskType ?? 'global'}  ${r.reason}  ${r.tasks} ${zh ? '个独立任务' : 'independent tasks'}  ×${r.factor}`)
+  }
+  for (const f of result.workflows) {
+    lines.push(`${f.knowledgeId}  ${f.fingerprint}  ${label(f.next)}  ${f.command}`)
+    if (f.draft) lines.push(`  nebis improve --skill ${f.draft.skill} --draft --scope ${scope} --days ${days}`)
+    for (const p of f.proposals) lines.push(`  ${p.id}  ${p.bucket}  ${p.replay.runId ?? '—'}  ${p.replay.status}  ${p.replay.verdict ?? '—'}  ${p.recurrence?.status ?? '—'}`)
+  }
+  lines.push(...result.warnings, zh ? '只读复核。关联不证明因果，混合版本任务不计入单版本成本。回放哈希匹配仍需经过提案审核。' : result.note)
+  out(result, false, lines.join('\n'))
+}

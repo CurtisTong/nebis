@@ -107,32 +107,45 @@ export function priceRow(row, prices) {
   return quote.priced ? { ...quote, amount: prices.amount(units) } : quote
 }
 
+export const syncWarning = 'ZCode usage is missing from the synced requests. Subtotals are partial. Run nebis sync --tool zcode --db <path> --write for the reporting window.'
+
 // 同会话的累计快照与逐请求记录不能相加。先核对全会话，再按模型过滤。
 function observations(rows, scope, project, start, now, tool, model, synced, usage) {
   const sessions = new Map()
-  // 同一根会话优先采用已同步的逐请求明细，先去重再筛模型，避免重复累计 Stop 快照。
-  const roots = new Set()
-  for (const row of synced) {
+  for (const row of synced.rows) {
     if (tool && tool !== row.tool) continue
-    roots.add(row.session)
     const key = `sync:${row.session}`
-    if (!sessions.has(key)) sessions.set(key, { requests: new Map(), mixed: false })
-    sessions.get(key).requests.set(row.requestId, { row, duplicates: 0, selected: !model || row.model === model })
+    if (!sessions.has(key)) sessions.set(key, { requests: new Map(), through: synced.through?.[row.session] ?? -Infinity })
+    const session = sessions.get(key)
+    if (!row.child) session.through = Math.max(session.through, Date.parse(row.ts))
+    session.requests.set(row.requestId, { row, duplicates: 0, selected: !model || row.model === model })
   }
   for (const row of rows) {
     if (isFixture(row) || (row?.scope && row.scope !== scope) || (tool && row?.tool !== tool) || !origin(row, project)) continue
     const time = Date.parse(row.ts)
     if (!Number.isFinite(time) || time < start || time > now) continue
-    if (roots.size && row.tool === 'zcode' && roots.has(exposureKey('zcode', row.session, project)?.session)) {
-      if (row.billing || row.tokens?.in || row.tokens?.out) usage.replacedSnapshots++
+    const hasUsage = row.billing || row.tokens?.in || row.tokens?.out || row.requestId
+    const signal = !hasUsage && row.tool === 'zcode' && row.source === 'native-hook' && row.outcome === 'partial' && row.signals.length
+    const imported = synced.rows.length && row.tool === 'zcode' && sessions.get(`sync:${exposureKey('zcode', row.session, project)?.session}`)
+    if (imported) {
+      if (signal || (!hasUsage && row.outcome === 'aborted')) continue
+      // 已知请求按 ID 核对。匿名 Stop 可能是累计值，不能把未覆盖的快照再累加到明细。
+      if (row.requestId ? imported.requests.has(row.requestId) : time <= imported.through) {
+        if (hasUsage) usage.replacedSnapshots++
+      } else {
+        const id = `gap:${row.requestId ?? time}`
+        const prior = imported.requests.get(id)
+        if (prior) prior.duplicates++
+        else imported.requests.set(id, { row, duplicates: 0, incompleteSync: true,
+          selected: !model || !row.billing?.model || row.billing.model === model })
+      }
       continue
     }
     const key = JSON.stringify([projectOf(row, project), row.tool, row.session])
     if (!sessions.has(key)) sessions.set(key, { source: row.source, requests: new Map(), mixed: false })
     const session = sessions.get(key)
     // 失败和纠正钩子没有独立的用量。没有 Stop 记录时仍需报告未覆盖的会话。
-    if (row.tool === 'zcode' && row.source === 'native-hook' && row.outcome === 'partial' && row.signals.length &&
-        !row.billing && !row.requestId && !row.tokens?.in && !row.tokens?.out) {
+    if (signal) {
       session.signal = row
       continue
     }
@@ -157,8 +170,8 @@ function observations(rows, scope, project, start, now, tool, model, synced, usa
   return sessions.values()
 }
 
-export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, tool, model, rows, synced, onCharge } = {}) {
-  const prices = loadPrices(scope, cwd, pricesFile)
+export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, tool, model, rows, synced, onCharge,
+  prices = loadPrices(scope, cwd, pricesFile) } = {}) {
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
   const warnings = new Set()
@@ -174,13 +187,13 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   const usage = { syncRequests: 0, childRequests: 0, retryRequests: 0, replacedSnapshots: 0, costs: [] }
   const parts = new Map()
   const fromSync = new Set(imported.rows)
-  for (const { requests, mixed } of observations(records, scope, project, start, now, tool, model, imported.rows, usage)) {
+  for (const { requests, mixed } of observations(records, scope, project, start, now, tool, model, imported, usage)) {
     const ambiguous = mixed || (requests.size > 1 && requests.has(null))
-    for (const { row, duplicates, conflict, selected } of requests.values()) {
+    for (const { row, duplicates, conflict, selected, incompleteSync } of requests.values()) {
       if (!selected) continue
       coverage.observed++
       coverage.duplicates += duplicates
-      const quote = ambiguous || conflict ? unknown('ambiguousUsage') : quoteUnits(row, prices)
+      const quote = incompleteSync ? unknown('incompleteSync') : ambiguous || conflict ? unknown('ambiguousUsage') : quoteUnits(row, prices)
       const sync = fromSync.has(row)
       if (sync) {
         usage.syncRequests++
@@ -219,7 +232,7 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   }
   usage.costs = [...parts].map(([currency, values]) => ({ currency,
     ...Object.fromEntries(Object.entries(values).map(([k, units]) => [k, prices.amount(units)])) }))
-  if (usage.replacedSnapshots) warnings.add('Synced requests replace overlapping ZCode session snapshots. Check sync coverage.')
+  if (unpriced.incompleteSync) warnings.add(syncWarning)
   if (!prices.size) warnings.add('No prices configured. Use cost --examples to prepare prices.json.')
   const status = !coverage.priced ? 'unknown' : coverage.unpriced || warnings.size ? 'partial' : 'complete'
   const subtotals = [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, units]) => ({ currency, amount: prices.amount(units) }))
@@ -252,7 +265,8 @@ export function cmdCost(flags, args, cwd) {
         ...report.usage.costs.map((r) => `${r.currency} · 宿主 ${r.host} · 同步主代理 ${r.main} · 子代理 ${r.child} · 其中重试 ${r.retry}`),
         ...Object.entries(report.unpriced).map(([reason, count]) => `未计价 ${reason} ${count}`),
         '仅统计有明确用量和价格的宿主记录。各币种分列，请以供应商账单为准。',
-        ...warnings.map((w) => w.startsWith('No prices') ? '缺少价格，请用 nebis cost --examples 生成模板。' : w),
+        ...warnings.map((w) => w === syncWarning ? 'ZCode 同步明细未覆盖全部用量，小计仅含已计价部分。请按报告窗口重新执行 nebis sync --tool zcode --db <路径> --write。' :
+          w.startsWith('No prices') ? '缺少价格，请用 nebis cost --examples 生成模板。' : w),
       ].join('\n'))
     }
     const lines = [`Cost (${report.scope}, last ${report.window.days}d) · ${report.basis} · ${status} · priced ${coverage.priced}/${coverage.observed}`,

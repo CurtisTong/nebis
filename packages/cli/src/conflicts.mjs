@@ -102,11 +102,24 @@ function constraint(statement) {
   }
 }
 
+// 报告对标识脱敏，召回在内存中用原始来源判断，以免遮蔽其他库的同名条目。
 export function detectConflicts(documents) {
-  const groups = new Map()
-  for (const { text, kind, scope: level, id } of documents) {
+  return findConflicts(documents, ({ kind, scope, id }, line) => {
     const safeId = /^[a-z0-9][\w-]{0,63}$/i.test(id) && !sensitive.test(id) ? id : `redacted-${sha256(id).slice(0, 12)}`
-    for (const { line, statement } of statements(text, kind)) {
+    return { kind, scope, id: safeId, line }
+  })
+}
+
+export function conflictFilter(documents) {
+  const key = ({ kind, scope, id }) => `${scope}:${kind}:${id}`
+  const blocked = new Set(findConflicts(documents, key).flatMap((item) => item.sources))
+  return (hit) => blocked.has(key(hit))
+}
+
+function findConflicts(documents, sourceOf) {
+  const groups = new Map()
+  for (const doc of documents) {
+    for (const { line, statement } of statements(doc.text, doc.kind)) {
       const rule = constraint(statement)
       if (!rule) continue
       if (!groups.has(rule.key)) groups.set(rule.key, new Map())
@@ -114,7 +127,7 @@ export function detectConflicts(documents) {
       if (!values.has(rule.value)) values.set(rule.value, { required: [], forbidden: [] })
       const bucket = values.get(rule.value)
       const sources = rule.negative ? bucket.forbidden : bucket.required
-      sources.push({ kind, scope: level, id: safeId, line })
+      sources.push(sourceOf(doc, line))
     }
   }
   const items = []

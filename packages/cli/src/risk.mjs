@@ -26,6 +26,8 @@ export const DEFAULTS = {
   RECALL_SESSION_BYTES: 2048,
   RECALL_MIN_SCORE: 2,
   RECALL_TASK_TYPE: 'auto',
+  RECALL_SOURCES: [],
+  RECALL_SEMANTIC_GROUPS: [],
   RECALL_TASK_BUDGETS: {
     'simple-qa': { limit: 1, maxBytes: 384, maxTokens: 96 },
     bugfix: { limit: 3, maxBytes: 768, maxTokens: 192 },
@@ -68,6 +70,33 @@ export const DEFAULTS = {
 }
 
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
+
+// 配置只决定启用哪些来源，同名技能始终按固定优先级遮蔽。
+export function recallSources(value) {
+  const order = ['team', 'user', 'builtin']
+  if (!Array.isArray(value) || value.length > order.length) return null
+  const sources = order.filter((scope) => value.includes(scope))
+  return sources.length === value.length ? sources : null
+}
+
+export function semanticGroups(value) {
+  if (!Array.isArray(value) || value.length > 64) return null
+  const groups = []
+  const seen = new Set()
+  for (const group of value) {
+    if (!Array.isArray(group) || group.length < 2 || group.length > 12) return null
+    const phrases = []
+    for (const term of group) {
+      if (typeof term !== 'string' || term.length > 64 || /[\p{Cc}\p{Cf}]/u.test(term)) return null
+      const phrase = oneLine(term.normalize('NFKC')).toLowerCase()
+      if (phrase.length < 2 || phrase.length > 64 || !/[\p{L}\p{N}]/u.test(phrase) || seen.has(phrase)) return null
+      seen.add(phrase)
+      phrases.push(phrase)
+    }
+    groups.push(phrases)
+  }
+  return groups
+}
 
 function validRecallBudgets(budgets) {
   const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -638,6 +667,12 @@ export function checkConfigValues(raw = {}) {
   }
   if ('RECALL_TASK_TYPE' in raw && !recallTaskTypes.includes(raw.RECALL_TASK_TYPE)) {
     bad('RECALL_TASK_TYPE', `must be one of ${recallTaskTypes.join(', ')}`)
+  }
+  if ('RECALL_SOURCES' in raw && !recallSources(raw.RECALL_SOURCES)) {
+    bad('RECALL_SOURCES', 'expected an array of distinct team, user or builtin sources')
+  }
+  if ('RECALL_SEMANTIC_GROUPS' in raw && !semanticGroups(raw.RECALL_SEMANTIC_GROUPS)) {
+    bad('RECALL_SEMANTIC_GROUPS', 'expected up to 64 groups of 2–12 unique phrases (2–64 characters each)')
   }
   if ('RECALL_TASK_BUDGETS' in raw && !validRecallBudgets(raw.RECALL_TASK_BUDGETS)) {
     bad('RECALL_TASK_BUDGETS', 'expected task types with non-negative integer limit (0–50), maxBytes or maxTokens')

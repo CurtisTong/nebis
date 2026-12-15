@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { exposureKey, projectDigest } from '../src/exposure.mjs'
 import { readSynced } from '../src/sync.mjs'
+import { buildMeasuredTasks } from '../src/usage-tasks.mjs'
 import { sha256 } from '../src/util.mjs'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
@@ -212,6 +213,8 @@ try {
   run({ db: minimal, write: true }, 2)
   assert.equal(fs.readFileSync(file, 'utf8'), beforeError)
   for (const invalid of ['{private-data', JSON.stringify({ ...JSON.parse(beforeError), project: 'private-other' }),
+    JSON.stringify({ ...JSON.parse(beforeError), through: { [rows[0].session]: Date.now() + day } }),
+    JSON.stringify({ ...JSON.parse(beforeError), through: { 'private-other': now } }),
     beforeError.replace('demo/model', 'demo/sk-sensitive')]) {
     fs.writeFileSync(file, invalid)
     assert.equal(readSynced('project', cwd).warnings.length, 1)
@@ -228,6 +231,33 @@ try {
     fs.renameSync(target + '.saved', target)
     assert.equal(fs.readFileSync(file, 'utf8'), beforeError)
   }
+  // 请求在 Stop 前启动。同步覆盖到查询时刻，只能更新本次导入的根会话。
+  const prices = { provider: 'demo', model: 'demo/model', effectiveFrom: '2000-01-01', input: 1, cacheRead: 0, cacheWrite: 0, output: 5, currency: 'USD' }
+  fs.writeFileSync(path.join(root, '.nebis', 'prices.json'), JSON.stringify({ prices: [prices] }))
+  setup(`INSERT INTO session(id,directory) VALUES ('resume',${literal(cwd)});
+    INSERT INTO model_usage VALUES ('a','resume',NULL,NULL,0,'demo/model',NULL,NULL,'ok',${now},10,2,0,0,12,12,0,0,NULL);`)
+  const resume = { session: 'resume', write: true }
+  assert.equal(run(resume).inserted, 1)
+  const stopped = (ts, input) => ({ session: 'resume', ts: new Date(ts).toISOString(), project: path.basename(root),
+    tool: 'zcode', source: 'native-hook', signals: [], outcome: 'success', accepted: true,
+    billing: { provider: 'demo', model: 'demo/model', input, output: 2, cacheRead: 0, cacheWrite: 0 } })
+  const host = [stopped(now + 10, 10)]
+  const measured = () => buildMeasuredTasks('project', cwd, { rows: host }).tasks.find((task) => task.accepted)
+  assert.equal(measured().amount, 0.00002)
+  const started = Date.now()
+  host.push(stopped(started + 1, 20))
+  assert.equal(run(resume).unchanged, 1)
+  assert.equal(measured().amount, null)
+  setup(`INSERT INTO model_usage VALUES ('b','resume',NULL,NULL,0,'demo/model',NULL,NULL,'ok',${started},20,2,0,0,22,22,0,0,NULL);`)
+  assert.equal(run({ ...resume, write: false }).inserted, 1)
+  assert.equal(run({ ...selection, write: true }).unchanged, 5)
+  assert.equal(measured().amount, null)
+  assert.equal(run(resume).inserted, 1)
+  assert.equal(run(resume).unchanged, 2)
+  assert.equal(measured().amount, 0.00005)
+  assert.equal(measured().tokens, 34)
+  assert.equal(measured().requests, 2)
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), secret)
   console.log('sync tests passed')
 } finally {
   fs.rmSync(sandbox, { recursive: true, force: true })

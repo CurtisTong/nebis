@@ -41,12 +41,27 @@ is recorded even when clean. These fields are optional extensions and may be
 absent on DSH. Turn completion never implies acceptance or human time. Request
 IDs and user corrections are sent to the kernel as digests.
 
-**It never blocks a turn.** A broken adapter degrades to "no record", never to
-"the user's turn hangs": 30 second timeout, then SIGKILL. That silence has a
-cost: a misconfigured install (`nebis` off PATH, a read-only store, a wrong
-`command`) records nothing and says nothing. Set `NEBIS_DEBUG=1` to get one
-stderr line per failure, carrying the child's exit status and its last stderr
-line.
+Recording runs asynchronously with a 30-second timeout. Set `NEBIS_DEBUG=1`
+to see the exit status and last stderr line when recording fails.
+
+## Optional recall before a task
+
+Initialize the user store with `nebis init --scope user`. Set `autoRecall: true`
+in the `@nebis/dsh` plugin's `config` in `cordis.patch.yml` and reload the
+profile. Omit the option or set it to `false` to keep recording without recall.
+
+On step 1 the `agent/pre-step` middleware waits for an `enter` decision and
+checks the root agent with `subagents.rootOf`. Only `source.kind: user` text
+travels over stdin to the local `nebis hook --tool deepseek-harness --source plugin
+--scope user` process. The task summary omits the prompt. Turn records include
+the session working directory for attribution. DSH may retain the appended
+`nebis-dsh` reference message and send it to its model. The adapter excludes
+that message from user corrections.
+
+Missing host support, rejected steps, no matches, errors or a 2.5-second
+lookup timeout leave the decision unchanged. The middleware contract was
+checked against the host code and isolated fixtures. The live turn test above
+covers recording only.
 
 ## Chinese feedback
 
@@ -143,6 +158,8 @@ in-memory revision 150 ms after the last change. The browser polls
 report only when it moved. The report is a kernel spawn, so an idle panel costs
 one small JSON response per 1.5 s and no processes; on a 99 000-row store the
 numbers behind it take 0.12 s (no pending proposals) to 0.19 s (20 of them).
+
+On macOS, the plugin checks for new directories once 150 ms after startup to catch directory events missed during watcher initialization. The usual depth and watcher limits apply. Unloading cancels the check and closes the watchers.
 
 The page can apply a proposal, and that is the one thing it writes. Each pending
 row has **review**, **refuse** and **see where it came from**; reviewing opens the

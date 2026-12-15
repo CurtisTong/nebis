@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { MANIFEST, manifestText } from './plan.mjs'
+import { RegistryError } from './store.mjs'
 
 /**
  * Writing the published directory.
@@ -20,19 +21,14 @@ import { MANIFEST, manifestText } from './plan.mjs'
 
 /** Write `text` to `file` unless it already says that. Returns what happened. */
 export function writeIfChanged(file, text) {
-  let current = null
-  try {
-    current = fs.readFileSync(file, 'utf8')
-  } catch {
-    current = null
-  }
-  if (current === text) return { file, action: 'unchanged' }
+  const result = preview(file, text)
+  if (result.action === 'unchanged') return result
   fs.mkdirSync(path.dirname(file), { recursive: true })
   // tmp + rename: a reader must never see a half-written body.
   const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`
-  fs.writeFileSync(tmp, text, 'utf8')
+  fs.writeFileSync(tmp, text, { flag: 'wx' })
   fs.renameSync(tmp, file)
-  return { file, action: current === null ? 'create' : 'update' }
+  return result
 }
 
 /**
@@ -45,6 +41,14 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
   const results = []
   const skillsDir = path.join(outDir, 'skills')
   const wanted = new Map(plan.publish.map((item) => [item.name, item]))
+
+  // 写入和清理前先核对目录，避免沿着链接读写发布目录之外的文件。
+  const checkDirectory = (dir) => {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+    if (stat && !stat.isDirectory()) throw new RegistryError(`invalid output directory: ${dir}`)
+  }
+  checkDirectory(skillsDir)
+  for (const name of wanted.keys()) checkDirectory(path.join(skillsDir, name))
 
   // Bodies first, so the manifest never names a skill whose file is missing.
   for (const item of plan.publish) {
@@ -82,12 +86,8 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
 }
 
 function preview(file, text) {
-  let current = null
-  try {
-    current = fs.readFileSync(file, 'utf8')
-  } catch {
-    current = null
-  }
-  if (current === text) return { file, action: 'unchanged' }
-  return { file, action: current === null ? 'create' : 'update' }
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return { file, action: 'create' }
+  if (!stat.isFile()) throw new RegistryError(`invalid output file: ${file}`)
+  return { file, action: fs.readFileSync(file).equals(Buffer.from(text)) ? 'unchanged' : 'update' }
 }

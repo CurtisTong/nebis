@@ -283,7 +283,10 @@ test('项目范围独立于曝光，分组保留失败成本，未标注项目�
     { ...pair(4), ...projects, targetProject: projects.sourceProject, knowledgeIds },
     { ...pair(5), knowledgeIds },
   )
-  const { crossProject, local, unknown, portability } = run(data).breakdown.transfer
+  const { crossProject, local, unknown, portability, projects: targets } = run(data).breakdown.transfer
+  assert.deepEqual(targets.map(({ target, local, transferred }) => [target, local.tasks, transferred.tasks]), [['T1', 1, 0], ['T2', 0, 3]])
+  assert.equal(targets[1].transferred.tokens.grossSaved, 150)
+  assert.doesNotMatch(JSON.stringify(targets), /private-/)
   assert.equal(crossProject.tasks, 3)
   assert.equal(crossProject.pairs, 4)
   assert.equal(crossProject.bothPassedTasks, 3)

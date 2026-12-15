@@ -282,6 +282,17 @@ function transferBreakdown(pairs) {
     if (sourceProject === undefined) return 'unknown'
     return sourceProject === targetProject ? 'local' : 'crossProject'
   })
+  // 编号只在本次输入内有效，同一目标项目可以对照本地经验和跨项目经验。
+  const projectIds = new Map()
+  const byTarget = groupBy(pairs.filter((pair) => pair.targetProject !== undefined), (pair) => pair.targetProject)
+  const projects = [...byTarget.keys()].sort().map((id, i) => {
+    const rows = byTarget.get(id)
+    const target = `T${i + 1}`
+    projectIds.set(id, target)
+    const local = summarize(rows.filter((pair) => pair.sourceProject === id))
+    const transferred = summarize(rows.filter((pair) => pair.sourceProject !== id))
+    return { target, local, transferred }
+  })
   const crossProject = scopes.get('crossProject') ?? []
   // 范围统计保留全部配对。只有已校验的单条带版本曝光才可归因到具体版本。
   const single = crossProject.filter(({ knowledgeIds }) => knowledgeIds?.length === 1 && knowledgeIds[0].includes('@'))
@@ -291,7 +302,7 @@ function transferBreakdown(pairs) {
     const byTarget = groupBy(samples, (pair) => pair.targetProject)
     const targets = [...byTarget.keys()].sort().map((id) => {
       const group = summarize(byTarget.get(id))
-      return { outcome: targetOutcome(group), ...group }
+      return { target: projectIds.get(id), outcome: targetOutcome(group), ...group }
     })
     const count = (outcome) => targets.filter((target) => target.outcome === outcome).length
     return {
@@ -302,7 +313,7 @@ function transferBreakdown(pairs) {
   })
   return {
     crossProject: summarize(crossProject), local: summarize(scopes.get('local') ?? []),
-    unknown: summarize(scopes.get('unknown') ?? []), portability,
+    unknown: summarize(scopes.get('unknown') ?? []), portability, projects,
   }
 }
 
@@ -398,6 +409,10 @@ function formatBreakdown({ overall, byDifficulty, byKnowledge, transfer }) {
     ...['joint', 'unexposed', 'unknown'].map((name) => row(name, byKnowledge[name])),
     ...(transfer.crossProject.pairs || transfer.local.pairs ? [
       row('Cross-project', transfer.crossProject), row('Local', transfer.local), row('Unknown scope', transfer.unknown),
+      ...transfer.projects.flatMap(({ target, local, transferred }) => [
+        ...(local.tasks ? [row(`${target} local`, local)] : []),
+        ...(transferred.tasks ? [row(`${target} cross-project`, transferred)] : []),
+      ]),
       ...transfer.portability.flatMap((item) => [
         `${item.knowledgeId}  ${count(item.sourceProjects, 'source')}, ${count(item.targetProjects, 'target')}, ${item.positiveTargets} positive, ${item.negativeTargets} negative, ${item.insufficientTargets} insufficient, ${item.neutralTargets} neutral`,
         ...item.targets.map((target, i) => row(`Target ${i + 1} ${target.outcome}`, target)),

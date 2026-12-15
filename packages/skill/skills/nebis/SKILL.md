@@ -28,7 +28,7 @@ license: MIT
 
 ## 任务前召回与采纳后复查
 
-用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code`。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
+用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code` 或 `codex`。用 `nebis adapters --json` 查看各宿主的 `autoRecall` 能力。项目默认只查本库，`RECALL_SOURCES` 显式增加团队、已晋升的用户记忆或内置技能，`RECALL_SEMANTIC_GROUPS` 可定义本地同义词。先核对来源和发送授权。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
 
 用 `nebis recall --preview --task-type bugfix -- "修复订单导出"` 检查 `policy`、提示头和剩余预算。加 `--json` 可查 `decision.action`、`reason` 和已检查候选的 `skipped` 分类计数。通用问句可能不触发自动召回，可手动 `recall` 核对。在 `recall` 中，`--task-type` 需搭配 `--preview`，覆盖 `RECALL_TASK_TYPE`（默认 `auto`）。查看 `ranking.source` 和 `decision.manualOnly` 判断权重来源与暂停自动注入的版本。`RECALL_TASK_BUDGETS` 按 `limit`、`maxBytes`、`maxTokens` 收紧全局预算。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 为 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局上限。
 
@@ -38,9 +38,12 @@ license: MIT
 
 ## 核对任务、验收与实验
 
+- 优先用 `nebis today --locale zh` 查看近 24 小时、跨日待办和实验进度。用 `nebis feedback --pending --sample 20` 稳定抽样，`nebis feedback --latest --accepted` 只预览。核对固定任务 ID 后按授权写入，批量传 `--batch <id,id>`，分钟按每项计算。`--task <id> --test-result checks.json` 独立关联技术报告，不能代替业务验收。
+- 用 `nebis knowledge --days 30 --json` 查看 `issues`、`versions` 和 `workflows`，核对具体版本、指纹、草稿、回放和提案。缺少证据时保留未知，不根据曝光次数自动改规则。先审查任务卡及脚本，再决定是否运行回放。
+
 - 仅在用户要求且指定数据库后，运行 `nebis sync --tool zcode --db <file> [--session <id>] [--write]`。先省略 `--write` 预览。仅项目作用域，只读查询本地 SQLite 指定列，按当前项目根会话纳入子孙请求。每次显式调用重查 `--days` 窗口（默认 7 天），写入时按请求摘要合并，同会话同步用量替代快照，不后台轮询。保留标识摘要、时间、模型与计数，不导入消息、工具正文、原始会话 ID 或配置。不要自动搜索数据库或分享路径、终端历史、原始队列与配置备份。
 - `nebis tasks --days 7 --prices prices.json --json` 查任务边界。ZCode 和 Claude Code 提示钩子优先用任务 ID，同轮去重，缺 ID 时按新请求切分，继续或纠正可能沿用前一任务。核查推断，旧记录无边界时按项目、宿主、会话回退，轮次未知。执行成功不能代替验收。
-- 用当前项目 `tasks` 的完整 24 位任务 ID 预览 `nebis feedback --task <id> --corrected --minutes 8 --maintenance 2 --purpose delivery`。`--accepted`、`--rejected`、`--corrected` 三选一。纠正排除首次通过，不直接决定验收。首次通过看首次判定和纠正，验收、人工与维护分钟分别取最近明确值。分钟非负，缺失不填零。任务用途为 `delivery`（默认）、`maintenance` 或 `experiment`。只在用户明确要求记录时加 `--write`。
+- 用当前项目 `tasks` 的完整 24 位任务 ID 预览 `nebis feedback --task <id> --corrected --minutes 8 --maintenance 2 --purpose delivery`。`--accepted`、`--rejected`、`--corrected` 三选一。纠正后重新等待验收，不再计作首次通过。首次通过看首次判定和纠正，验收、人工与维护分钟分别取最近明确值。分钟非负，缺失不填零。任务用途为 `delivery`（默认）、`maintenance` 或 `experiment`。只在用户明确要求记录时加 `--write`。
 - `nebis feedback --task <id> --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json` 中的版本须来自该任务的 `knowledgeIds` 或 `readIds`。`--evidence` 默认 `user`，核验要求 `test`、`ci` 或 `commit`。清单仅含 `taskId`、`knowledgeId`、`file`、`sha256`，上限 64 KiB。清单和产物都用项目根相对路径，拒绝链接和越界。核对产物完整小写 SHA-256，反馈保留清单摘要。标签或口头主张无法证明采纳，摘要匹配也不能代替测试或证明因果。
 - 项目实验先用 `nebis experiment plan --days 14`，经授权用 `nebis experiment start --days 14 --write` 启动，锁定 14–30 天。提示钩子按类型和工具为符合条件的新会话分组，目标 1:1，同会话不换组。基线跳过自动召回，候选遵循正常策略。每项真实任务只做一次，禁止用旧记录事后分组。用 `nebis experiment report --prices prices.json --json` 报告分母、缺失、基线污染和进度。差值按已知会话等权，候选减基线。金额带价格依据：`estimate` 是本地费率乘实测用量，`scenario` 是假设金额，`unknown` 是没有价目来源，`mixed` 是同币种混用依据；情景金额不能当实测费用，费用差值要求双方依据一致且已知，否则留空。二元指标逐项 95% Hoeffding 区间假设会话独立，排除缺失结果。模型分层属事后分析，反复查看或早停会影响解释。需提前结束时先预览 `nebis experiment stop`，有授权再加 `--write`。
 
@@ -57,7 +60,7 @@ license: MIT
 ## 评测派发与规则复核
 
 - 验收安装先核对 CLI 与代理入口的 `nebis --version` 一致，再用 `nebis demo --locale zh` 在临时项目和主目录演练全流程，示例不能证明真实收益。
-- 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。卸载先在相同作用域预览 `nebis setup --tool zcode --uninstall`，写入只移除受管命令，保留自定义钩子、信任设置、配置备份和存储数据。
+- 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code` 或 `codex`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。卸载先在相同作用域预览 `nebis setup --tool zcode --uninstall`，写入只移除受管命令，保留自定义钩子、信任设置、配置备份和存储数据。
 - 用 `nebis skills audit --dir ./extra-skills`、`nebis skills overlap --dir ./extra-skills`、`nebis skills optimize --dir ./extra-skills` 只读检查常驻描述开销、触发重叠和优化建议。可省略额外目录，外部技能使用情况未知。`nebis improve --skill x --draft` 需要至少两个独立会话在读取当前版本后首次出现相同具体信号。结合来源、定位行与回归检查复核，不直接改技能。
 - `nebis ranking --task-type bugfix --file pairs.json` 针对指定类别预览，先手工选择对应配对，参数本身不筛数据。自动召回按版本优先用类别快照，再回退全局和相关性。按类别卸载也要带同一个 `--task-type`，`auto` 只用于召回预览。
 - 批量评测在派发前运行 `nebis preflight --file manifest.json --json`。用已冻结的哈希锁定任务和源码，要求 `ok` 为真。只用 `dispatch` 中对应轮次和组别的绝对目录，拒绝后不得猜路径或沿用旧目录。跨项目复用时在配对中同时声明 `sourceProject`、`targetProject` 和实际版本化 `knowledgeIds`。

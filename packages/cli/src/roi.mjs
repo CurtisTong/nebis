@@ -8,6 +8,7 @@ import { assertDays } from './report.mjs'
 import { savings, tokenSensitivity } from './savings.mjs'
 import { buildMeasuredTasks } from './usage-tasks.mjs'
 import { accounting, adoption, priorityItems, scoreWindow } from './daily-evidence.mjs'
+import { recallSummary } from './decisions.mjs'
 import { oneLine } from './text.mjs'
 
 export function buildReview(scope, cwd, { period, days, pricesFile, file, now = Date.now() }) {
@@ -20,15 +21,17 @@ export function buildReview(scope, cwd, { period, days, pricesFile, file, now = 
   const comparison = data && { ...compareImpact(data), sensitivity: tokenSensitivity(data) }
   const paired = data && savings(data, loadPrices(scope, cwd, pricesFile), comparison)
   const { gaps, health, effects, outcomes, suggestions, warnings } = buildInsights(scope, cwd, { now, days, comparison, includeDashboard: false })
-  const adopted = adoption(current.tasks, groups)
+  const adopted = adoption(current.tasks, groups, scope)
   const efficiency = scoreWindow(scope, cwd, current, { days, now, pricesFile, basis: cost.basis })
   return { period, scope, window: current.window, tasks: current.summary, cost, paired, gaps, health, effects, outcomes,
+    adoptedTasks: current.tasks.filter((task) => task.adoptedIds.length > 0).length,
+    recall: recallSummary(current.tasks), periodFeedback: current.periodFeedback, sessionUsage: current.sessionUsage,
     accounting: accounting(current.tasks, cost), adoption: adopted, efficiency, priority: priorityItems(scope, cwd, now, suggestions, adopted),
     suggestions, warnings: [...new Set([...current.warnings, ...cost.warnings, ...warnings, ...(paired?.warnings ?? [])])],
     note: 'The rolling window applies to local observations. The entire paired file is evaluated separately. Prices are estimates or scenarios. Net savings cover double passes less one batch overhead. Sensitivity uses one median per task.' }
 }
 
-function warningZh(text) {
+export function warningZh(text) {
   const labels = { tokens: 'Token', money: '金额', humanMinutes: '人工分钟', corrections: '纠正次数' }
   const label = labels[text.split(/[: ]/)[0]]
   if (text.includes('dominated by')) return `${label}的正收益有一半以上来自同一任务。`
@@ -39,7 +42,12 @@ function warningZh(text) {
   if (text.startsWith('Quality regression')) return '出现验收退化，请先复查未通过的交付。'
   if (text.startsWith('No prices')) return '未配置价格，可用 nebis cost --examples 生成模板。'
   if (text.startsWith('Unpriced comparison')) return `无法计算可比金额，请核对价格、币种及用量（${text.split(' ')[2].slice(0, -1)}）。`
+  if (text.startsWith('ZCode usage is missing')) return 'ZCode 同步明细未覆盖全部用量。当前仅有小计，请按报告窗口重新同步。'
   if (text.includes('host queue')) return '宿主记录缺失或无法完整读取。'
+  if (text === 'Incomplete recall decisions.') return '召回决策记录不完整，缺失项保留为未知。'
+  if (text === 'Unreadable recall decisions.') return '无法读取召回决策。'
+  if (text === 'Unable to verify the project experiment.') return '无法核实项目实验状态。'
+  if (text === 'Unreadable pending proposals.') return '部分待审提案无法读取。'
   if (text.includes('retention')) return '统计窗口超出记录保留期限。'
   return text
 }
@@ -57,6 +65,15 @@ function format(report, zh) {
     `${t(cost.basis === 'scenario' ? '情景费用' : '费用估算', cost.basis)} ${cost.coverage.priced}/${cost.coverage.observed} · ${cost.subtotals.map((s) => `${s.currency} ${s.amount}`).join(', ') || value(null)}`,
     t(`重复问题 ${gaps.total} 组，优先复查技能 ${health.map((s) => s.name).join('、') || '暂无'}`, `Recurring issues ${gaps.total}, priority skills ${health.map((s) => s.name).join(', ') || '—'}`),
   ]
+  const { exposed, used } = report.recall
+  lines.push(t(`已记录曝光 ${exposed.positive}/${tasks.tasks}（未知 ${exposed.missing}），读取 ${used.positive}/${tasks.tasks}（未知 ${used.missing}）`,
+    `Recorded exposure ${exposed.positive}/${tasks.tasks} (${exposed.missing} unknown), reads ${used.positive}/${tasks.tasks} (${used.missing} unknown)`))
+  for (const entry of report.periodFeedback.entries.filter((e) => e.historical)) {
+    lines.push(t(`历史任务补录 ${entry.taskId} · ${entry.status} · 人工分钟 ${value(entry.minutes)}`,
+      `Feedback for earlier task ${entry.taskId} · ${entry.status} · human minutes ${value(entry.minutes)}`))
+  }
+  if (report.sessionUsage.length) lines.push(t(`${report.sessionUsage.length} 个会话的用量无法拆分到任务。`,
+    `Usage for ${report.sessionUsage.length} sessions cannot be split by task.`))
   const first = tasks.firstPass
   lines.push(t(`首次通过 ${first.passed}/${first.known}，平均交互 ${value(tasks.averageTurns)} 轮，维护 ${value(accounting.maintenanceMinutes)} 分钟`,
     `First pass ${first.passed}/${first.known}, average turns ${value(tasks.averageTurns)}, maintenance minutes ${value(accounting.maintenanceMinutes)}`),
@@ -64,10 +81,10 @@ function format(report, zh) {
     `${t('效率评分', 'Efficiency score')} ${value(efficiency.score)} · ${t('两期覆盖天数', 'Observed days across both periods')} ${efficiency.coverage.coveredDays}`)
   if (!efficiency.coverage.ready) lines.push(`${t('待补证', 'Missing evidence')} ${efficiency.coverage.pending.join(', ')}`)
   for (const item of report.adoption.slice(0, 5)) {
-    lines.push(`${item.knowledgeId} · ${t('曝光 / 读取 / 凭证采用 / 验收通过', 'exposed / read / artifact-linked / accepted')} ${item.exposed} / ${item.read} / ${item.adopted} / ${item.accepted} · ${t('后续复发', 'recurrence')} ${item.recurringSessions}/${item.followUpSessions}`)
+    lines.push(`${item.scope ?? report.scope}/${item.knowledgeId} · ${t('曝光 / 读取 / 凭证采用 / 验收通过', 'exposed / read / artifact-linked / accepted')} ${item.exposed} / ${item.read} / ${item.adopted} / ${item.accepted} · ${t('后续复发', 'recurrence')} ${item.recurringSessions}/${item.followUpSessions}`)
   }
   for (const row of outcomes.tools) lines.push(`${row.tool} · ${t('上期 → 本期明确纠正率', 'correction rate, previous → current')} ${value(row.previous.correctionRate)} → ${value(row.current.correctionRate)}`)
-  for (const item of effects.items) lines.push(`${item.knowledgeId} · ${t('曝光 / 读取会话', 'exposures / read sessions')} ${item.exposures} / ${item.readSessions}`)
+  for (const item of effects.items) lines.push(`${item.scope ?? report.scope}/${item.knowledgeId} · ${t('曝光 / 读取会话', 'exposures / read sessions')} ${item.exposures} / ${item.readSessions}`)
   if (!paired) lines.push(t('未附配对，日常记录无法确定净收益。', 'No pairs supplied. Observations alone cannot establish savings.'))
   else {
     const { quality, tokens, money, corrections, humanMinutes } = paired

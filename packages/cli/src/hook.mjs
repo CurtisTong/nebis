@@ -245,13 +245,24 @@ function nativeBilling(raw, provider = raw.provider, model = raw.model) {
   })
 }
 
+// 只保留可核对的时间和标识摘要。缺少消息时间时不能借用 SessionEnd 的时间。
+function messageLink(entry) {
+  const hash = (id) => (typeof id === 'string' && id.trim()) || Number.isSafeInteger(id)
+    ? sha256(String(id)).slice(0, 24) : null
+  const stamp = entry.timestamp ?? entry.ts ?? entry.message?.timestamp
+  const parsed = typeof stamp === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/i.test(stamp) ? Date.parse(stamp) : NaN
+  const task = hash(entry.taskId ?? entry.task_id ?? entry.message?.taskId ?? entry.message?.task_id)
+  const turn = hash(entry.turnId ?? entry.turn_id ?? entry.message?.turnId ?? entry.message?.turn_id)
+  return { ts: Number.isFinite(parsed) ? new Date(parsed).toISOString() : null, ...(task && { task }), ...(turn && { turn }) }
+}
+
 // 同一请求可拆成多条助手消息。按请求或消息 ID 取最后一份快照，不按文本或用量猜重复。
 function claudeUsage(entries, acc, provider, incomplete) {
   const calls = new Map()
   const models = new Set()
   let snapshot
   for (const entry of entries) {
-    if (entry.isMeta || entry.isCompactSummary) continue
+    if (entry.isMeta || entry.isCompactSummary || entry.type === 'api-request-blob') continue
     if (entry.type === 'cost-state') {
       snapshot = entry.modelUsage
       for (const model of Object.keys(snapshot ?? {})) models.add(model)
@@ -262,7 +273,7 @@ function claudeUsage(entries, acc, provider, incomplete) {
     const requestId = entry.requestId ?? entry.request_id ?? message.requestId
     const key = requestId || message.id || entry
     models.add(message.model)
-    calls.set(key, { requestId, message })
+    calls.set(key, { requestId, message, entry })
   }
   const messages = [...calls.values()]
   if (!snapshot) {
@@ -271,7 +282,18 @@ function claudeUsage(entries, acc, provider, incomplete) {
       acc.tokens.out += Number(usage?.output_tokens) || 0
     }
   }
-  if (incomplete || models.size !== 1) return {}
+  if (incomplete) return {}
+  acc.usage = messages.map(({ entry, message, requestId }, index) => {
+    const id = requestId || message.id
+    const billing = nativeBilling(message, message.provider ?? provider)
+    return {
+      ...messageLink(entry),
+      requestId: sha256(typeof id === 'string' && id.trim() ? id : `position:${index}`),
+      tokens: { in: message.usage?.input_tokens, out: message.usage?.output_tokens },
+      ...(billing && { billing }),
+    }
+  })
+  if (models.size !== 1) return {}
   const [model] = models
   let billing
   if (messages.length) {
@@ -302,6 +324,7 @@ function payloadUsage(raw) {
 
 function claudeAccumulator(entries) {
   const acc = {
+    explicit: [],
     errors: 0,
     corrections: 0,
     writes: 0,
@@ -320,7 +343,7 @@ function claudeAccumulator(entries) {
     if (!entry || typeof entry !== 'object') return
     // System reminders and compact summaries are injected as user messages.
     // They are not corrections and must not feed S2.
-    if (entry.isMeta === true || entry.isCompactSummary === true) return
+    if (entry.isMeta === true || entry.isCompactSummary === true || entry.type === 'api-request-blob') return
     const ref = `line:${index + 1}`
     let entryErrors = 0
 
@@ -377,15 +400,17 @@ function claudeAccumulator(entries) {
     if ((entry.type === 'user' || entry.message?.role === 'user') && !hadToolResult) {
       // Nothing has run yet: this is the request that starts the session.
       if (!sawAgentAction) return
+      const link = messageLink(entry)
       for (const text of textBlocks(entry)) {
         if (!looksLikeCorrection(text)) continue
-        const key = normalizeCorrection(text)
+        const key = JSON.stringify([link, normalizeCorrection(text)])
         if (seenCorrections.has(key)) continue
         seenCorrections.add(key)
         acc.corrections += 1
         acc.correctionRefs.push(ref)
         const category = correctionCategory(text)
         if (category) acc.correctionCategories[category] += 1
+        if (category === 'explicit') acc.explicit.push(link)
       }
     }
   })
@@ -598,6 +623,9 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   return {
     ...base,
     ...hookMeasurements(raw, usage),
+    ...(!incomplete && (acc.usage?.length || acc.explicit?.length) && {
+      claude: { usage: acc.usage, corrections: acc.explicit },
+    }),
     // A truncated read proves nothing about the part it skipped: a clean tail is
     // not a clean session, so do not claim success from it.
     outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',

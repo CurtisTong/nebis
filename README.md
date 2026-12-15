@@ -20,7 +20,7 @@ The example checker looks for `npm test` in the skill text. Expect `0/3 → 3/3`
 - To find recurring corrections, [investigate repeated signals](#investigate-repeated-signals-and-measure-costs), then [review the evidence and file a proposal](#how-it-works).
 - To evaluate a change, [check task outcomes](#import-local-usage-and-review-tasks) before interpreting [efficiency scores](#reading-the-efficiency-score) or [paired comparisons](#offline-reports-and-task-costs).
 
-> **Unreleased features.** npm 0.2.0 predates `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Unreleased features.** npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 ## Contents
 
@@ -94,7 +94,7 @@ Run `npm i -g @nebis/cli` and check `nebis --version`. From your target project 
 
 | Host | Connection method | Default scope |
 |---|---|---|
-| ZCode, Claude Code | `setup` initializes storage and configures capture and automatic recall | Project |
+| ZCode, Claude Code, Codex CLI | `setup` initializes storage and configures capture and automatic recall | Project |
 | Codex CLI, Cursor | `init` creates storage, then `adapters --apply` configures capture | Project for `init`, user for `adapters`. The example selects project explicitly. |
 | DeepSeek Harness, opencode | Run `nebis init`, then install and register the [DSH](packages/dsh/README.md) or [opencode](packages/opencode/README.md) plugin | Depends on plugin configuration |
 
@@ -393,6 +393,8 @@ The project root is discovered upward from the working directory: the nearest
 store and is never treated as a project marker, so a hook run from a subdirectory
 lands in the repo's store rather than a new one.
 
+For optional digest approval, version checks, receipts and change notices, see the [offline registry guide](packages/registry/README.md). A receipt verifies the received version only.
+
 ### Publishing to a hosted team brain
 
 A team whose knowledge lives behind a hosted service gets an explicit route out:
@@ -567,6 +569,8 @@ These keys are enforced:
 | `RECALL_MAX_TOKENS` | estimated-token cap for one injection, header included (default 320) |
 | `RECALL_SESSION_BYTES` | rolling 24-hour bytes per project, host and session, including every header (default 2048) |
 | `RECALL_MIN_SCORE` | minimum match score for automatic injection (default 2; manual `recall` ignores it) |
+| `RECALL_SOURCES` | Additional sources for project recall, default `[]` |
+| `RECALL_SEMANTIC_GROUPS` | Local synonym groups, default `[]` |
 | `RECALL_TASK_TYPE` | automatic recall classifier, default `auto`, or fix to `simple-qa`, `bugfix`, `complex-dev` or `default` |
 | `RECALL_TASK_BUDGETS` | per-type caps on `limit`, `maxBytes` and `maxTokens`, subject to the remaining session budget |
 | `USAGE_RETENTION_DAYS` | `nebis usage` log window (default 180); also bounds recall-exposure history |
@@ -639,6 +643,9 @@ setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
 demo                     try the full workflow in a temporary store
 sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  preview or merge project usage
 tasks [--days 7] [--prices prices.json]  inspect task boundaries, usage and acceptance
+today                     review daily work, pending reviews and experiment progress
+knowledge [--days <n>]    review guidance versions, recurring issues and skill changes
+feedback --pending [--sample <percent>]  list tasks awaiting review
 feedback [--task <id>] --accepted|--rejected|--corrected [--write]  preview or record one verdict or correction
 experiment plan|start|stop|report [--days 14..30]  study project recall, add --write to start or stop
 cost [--days 7] [--prices prices.json]  estimate observed costs by currency
@@ -724,7 +731,7 @@ Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by
 
 ### Setup, transfer and review
 
-`setup` targets the current project by default. For Claude Code, replace `zcode` with `claude-code`. Omit `--tool` only when exactly one supported host is detected. Use `--scope user` for personal wiring.
+`setup` targets the current project by default. For Claude Code or Codex CLI, replace `zcode` with `claude-code` or `codex`. Omit `--tool` only when exactly one supported host is detected. Use `--scope user` for personal wiring.
 
 1. Preview with `nebis setup --tool zcode --json`. Check `wiring.privacy` for recorded events and context sent to the host. Setup does not sync a database, start an experiment or export all skills.
 2. After review, run `nebis setup --tool zcode --write` to initialize storage, configure hooks and verify files. Check permissions in the host. Setup never grants trust.
@@ -759,6 +766,45 @@ Keep the acceptance file outside the task folders. `preflight` resolves paths re
 
 Annotate task pairs with both anonymous `sourceProject` and `targetProject` codes to populate `impact` → `breakdown.transfer`. Different codes indicate a cross-project trial. Missing codes stay unknown. Only cross-project rounds declaring exactly one versioned item contribute to per-target portability estimates. One target or one improvement cannot establish general usefulness.
 
+### Daily reviews and longer trends
+
+```bash
+nebis today
+nebis feedback --pending --sample 20
+nebis feedback --latest --accepted
+nebis feedback --batch 0123456789abcdef01234567,123456789abcdef012345678 --accepted
+nebis feedback --task 0123456789abcdef01234567 --test-result checks.json
+nebis knowledge --days 30 --json
+nebis insights --days 90 --html
+```
+
+`today` shows the last 24 hours, outstanding reviews and proposals, experiment progress and up to three actions. It is read-only. `--pending` lists tasks awaiting review. `--sample` selects a stable 1–100% share by task digest. `--latest` previews a command with a pinned task ID and refuses ties. `--batch` checks all IDs before writing. Minutes apply to each task. Add `--write` after review. A new correction reopens a previously accepted task. A later pass keeps the original first-pass failure.
+
+`--test-result` accepts a project-relative JSON file up to 64 KiB, such as `{"status":"passed"}` or `{"status":"failed"}`, or a Jest/Vitest summary with `success`, `numPassedTests` and `numFailedTests`. An optional `taskId` must match. Only the digest, time, status and task ID are retained. The CLI runs no scripts. A test receipt alone leaves business acceptance unchanged.
+
+`tasks`, `daily` and `weekly` list feedback received in the window under `periodFeedback`, including late reviews without recounting earlier charges. Claude Code splits multi-task usage by verified timestamps and requests. See `sessionUsage` for unsplittable totals and `attribution` for per-task provenance. If ZCode usage advances after sync, uncovered charges stay unknown. Sync the reporting window again before using cost per accepted delivery.
+
+`knowledge` groups exposures, reads, artifact-linked adoption, recurrence and associated costs by version. `issues` distinguishes missing guidance, missed recall, unread injections, failures after reads and expired guidance when evidence permits. `workflows` links drafts, replay runs, proposals and review commands. No weights change and no replay or approval runs automatically. Shared task costs can overlap across items.
+
+Dashboard trends use UTC months and task types. Boundary months can be partial. Recurrence counts later distinct sessions with a matching fingerprint in the same project, host and source within the window, divided by sessions with comparable signals. Follow flagged tasks to anonymous rows and linked guidance. `breakdown.transfer.projects` compares local and transferred guidance per target. Target labels such as `T1` are local to the paired file and independent of dashboard projects. Only batch net savings deduct shared overhead.
+
+### Recall sources and missed matches
+
+Inspect `autoRecall` in `nebis adapters --json`. Preview Codex CLI wiring with `nebis setup --tool codex` and review trust in `/hooks`. OpenCode 1.x supports `NEBIS_OPENCODE_AUTO_RECALL=1`. DeepSeek Harness accepts `autoRecall: true` in plugin configuration. OpenCode 2.x and Cursor have no automatic injection here. Check the host version and which material its model may receive.
+
+Automatic recall defaults to one store. To opt in, add the desired fields to a trusted project's `.nebis/config.json`. Both arrays default to empty.
+
+```json
+{
+  "RECALL_SOURCES": ["team", "user", "builtin"],
+  "RECALL_SEMANTIC_GROUPS": [["export orders", "导出订单"], ["idempotency", "幂等"]]
+}
+```
+
+Precedence is project, team, user and built-in. The user source supplies only general memories promoted from at least two distinct projects. Sources share a budget, duplicate checks and conflict checks. Local synonym matching adds up to two points per group. Configure up to 64 groups of 2–12 phrases each. Check sources and scores with `recall --preview --json` before enabling delivery to the host model.
+
+Inspect `recall` in `tasks --json` and `recallReasons` and `recallSkipped` in experiment arms. Decision logs store only time and category counts. A task counts as unexposed only when every prompt explicitly skipped injection. `recordedCoverage` divides recorded positives by all tasks, `observationCoverage` measures the known share and `rate` uses known observations only. Missing read evidence stays unknown. Baseline suppression and no matches are tracked separately.
+
 ### Import local usage and review tasks
 
 **Inspect existing tasks first.** Run these read-only commands at the project root. No database, price list or pair file is required.
@@ -779,7 +825,7 @@ nebis sync --tool zcode --db ./usage.db --session root-id --days 7
 
 Only selected session, request and turn columns are queried. Stored rows contain hashed identifiers, time, checked model and variant labels, child and retry flags, token counts and tool counts. No message bodies, prompts, tool output, configuration or raw session IDs are imported. Linked databases and sidecars are rejected. Keep the database private and remember that shell history may retain paths and IDs.
 
-ZCode and Claude Code `UserPromptSubmit` hooks record task boundaries without prompt text. An explicit task ID takes precedence. A repeated turn is deduplicated. Without an ID, a new request starts a task while recognized continuations and corrections stay with the previous task. Check inferred boundaries. Events use task or turn links before timestamps. Older records without boundaries fall back to one task per project, host and session, with unknown turns.
+ZCode, Claude Code and Codex CLI `UserPromptSubmit` hooks record task boundaries without prompt text. An explicit task ID takes precedence. A repeated turn is deduplicated. Without an ID, a new request starts a task while recognized continuations and corrections stay with the previous task. Check inferred boundaries. Events use task or turn links before timestamps. Older records without boundaries fall back to one task per project, host and session, with unknown turns.
 
 **Record manual feedback.** Substitute the task ID and measured minutes. This previews a correction.
 
@@ -787,7 +833,7 @@ ZCode and Claude Code `UserPromptSubmit` hooks record task boundaries without pr
 nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
 ```
 
-Choose a retained task in this project by its full 24-hex `tasks` ID. Omit `--task` only for a unique match. Choose exactly one of `--accepted`, `--rejected` or `--corrected`. Preview first, then add `--write` to append. A correction rules out first pass without deciding acceptance. Otherwise the first explicit verdict determines first pass. Execution success alone leaves acceptance unknown. The latest explicit verdict, human minutes (`--minutes`) and maintenance minutes (`--maintenance`) are independent. Use nonnegative minutes, including zero when measured. Omitted values do not imply zero. `--purpose` labels task costs as `delivery` (default), `maintenance` or `experiment`.
+Choose a retained task in this project by its full 24-hex `tasks` ID. Omit `--task` only for a unique match. Choose exactly one of `--accepted`, `--rejected` or `--corrected`. Preview first, then add `--write` to append. A correction rules out first pass and reopens a reviewed task. Otherwise the first explicit verdict determines first pass. Execution success alone leaves acceptance unknown. The latest explicit verdict, human minutes (`--minutes`) and maintenance minutes (`--maintenance`) are independent. Use nonnegative minutes, including zero when measured. Omitted values do not imply zero. `--purpose` labels task costs as `delivery` (default), `maintenance` or `experiment`.
 
 **Optionally attach proof.** Importing usage alone cannot reconstruct knowledge versions. Check for a prompt hook task boundary and a version actually shown or read in `tasks --json`. If both `knowledgeIds` and `readIds` are empty, record manual feedback without `--proof`.
 
@@ -924,7 +970,7 @@ Preview first, then write to the user configuration. Check the pinned CLI path a
 
 Automatic matching filters common question wording such as “what is” and preserves uppercase acronyms such as `CAN`. In `recall --preview --json`, `decision.action` is `inject` or `skip`, `reason` explains the overall decision, and `skipped` counts inspected candidates by exclusion reason. Inspection stops when the item limit is reached. Manual `recall` still searches the original terms.
 
-On `UserPromptSubmit`, the hook searches the active store. The default is up to three complete references in `additionalContext`, limited to 1024 bytes and about 320 estimated tokens per prompt. Each project, tool and session has a rolling 24-hour budget of 2048 bytes by default. Every header counts against both byte limits. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
+On `UserPromptSubmit`, the hook searches the active store by default. The default is up to three complete references in `additionalContext`, limited to 1024 bytes and about 320 estimated tokens per prompt. Each project, tool and session has a rolling 24-hour budget of 2048 bytes by default. Every header counts against both byte limits. The host sends these references to the selected model. Only enable this for stores appropriate for that model. Retrieval records no usage. `--tool claude-code` also supports automatic recall and retains `SessionEnd` collection. ZCode adds `PostToolUseFailure` and explicit corrections after observed work in the same session. These new signals keep tool names and normalized fingerprints without storing raw commands, errors or prompts. Stop alone lacks this coverage.
 
 Replace the example ID with a locally merged or rolled-back proposal. `recurrence` compares seven days on each side of adoption by default, shortening both windows for elapsed time, rollback or replacement. It matches specific S1 or explicit S2 references in the same project, host and source. Each session counts once, and sessions in the earlier window do not count again after adoption. `observed` means a match recurred, `not-observed` means comparable sessions yielded no match, and `insufficient-data` indicates inadequate evidence. Reworded failures may escape exact matching. These counts cannot establish causality.
 
