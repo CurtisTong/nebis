@@ -147,8 +147,11 @@ export function cmdDoctor(flags, cwd) {
   const visited = new Set()
   for (const scope of ['project', 'user']) {
     const dir = layout(scope, { cwd }).queue
-    if (visited.has(dir) || !exists(dir)) continue
-    visited.add(dir)
+    if (!exists(dir)) continue
+    // 宿主的 HOME 和进程 cwd 可能分别是同一目录的链接路径与真实路径。
+    const physical = fs.realpathSync(dir)
+    if (visited.has(physical)) continue
+    visited.add(physical)
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const date = file.replace(/\.jsonl$/, '')
       let dayRecords

@@ -368,7 +368,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 | `SKILL_DESC_BUDGET_PCT` | 描述预算，按每个技能的 frontmatter 计量；超出即升级为高风险 |
 | `BUDGET_RATIO` | 生成的记忆技能预算；`doctor` 会报告该比例，以及该预算到底能否达到 |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` 的陈旧判定窗口（默认 7）；覆盖已合并提案**以及**没有任何提案负责的记忆主张（含已提升的）。早于 `USAGE_RETENTION_DAYS` 的条目不会因为缺少使用记录而被判为陈旧——证据已被 `gc` 清理 |
-| `AUTO_MERGE_MEMORY_ADD` | 默认 `false`。为 `true` 时，`reflect --done` 可以采纳一条待处理的记忆 `add`，条件是 `confidence: high` **且证据撑得起**（推导出的词也必须是 `high`）、低风险、无升级，且每个被引用的会话都已被观测到；该合并记为一次强制的 `auto-merge`。除此之外没有任何东西会自动合并 |
+| `AUTO_MERGE_MEMORY_ADD` | 默认 `false`。为 `true` 时，`reflect --done` 可以采纳一条待处理的记忆 `add`，条件是 `confidence: high` **且证据撑得起**（推导出的词也必须是 `high`）、低风险、无升级，且每个被引用的会话都已被观测到；该合并记为一次强制的 `auto-merge`。DSH 的 `reflect-submit` 单独按本次授权判断 |
 | `DAILY_BATCH` / `WEEKLY_REPLAY` | `nebis schedule` 打印的时间；`--emit` 还会把它转成 crontab 行或 launchd plist（没有守护进程，内核从不安装该单元） |
 | `QUEUE_RETENTION_DAYS` | `nebis gc` 的队列窗口（默认 90） |
 | `VERSION_RETENTION` | 每个技能保留的版本数（默认 50） |
@@ -462,6 +462,7 @@ impact --file <path>    核对同任务两组结果和扣除维护开销后的�
 recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
 reflect --compact       只显示可学习记录和批次摘要
+reflect-submit          从标准输入提交新增记忆草稿并关闭匹配的批次
 reflect                   显示持久反思批次（到期则创建一个）
 reflect --done            关闭已打开的批次，视为已消费
 reflect --cancel          丢弃已打开的批次
@@ -773,6 +774,10 @@ nebis outcomes --days 7 --tool opencode
 
 `reflect --compact --json` 保留批次摘要和一份 S1/S2 记录。`batch.records` 是快照总数，顶层 `records` 是筛选后的数组。无批次时仍返回 `due: false` 和记录数。省略 `--compact` 可重读完整批次。两种方式都可能打开批次并增加尝试次数，只读探测用 `status`。
 
+宿主可用 `nebis reflect --compact --expect-batch ID [--expect-attempt N] --json` 限定已打开的批次。`N` 是读取前的尝试次数。批次不存在或不匹配时命令失败，不会新开批次或增加次数。先用 `nebis reflect-submit --check --json` 探测支持情况。若旧版 npm 安装不支持，请升级宿主实际调用的 CLI。
+
+`nebis reflect-submit --scope user|project --json` 从标准输入读取 `{batchId, attempt, auto, drafts}`，其中 `batchId` 和 `attempt` 取自本次读取返回的 `batch.id` 和 `batch.attempts`。成功后批次已关闭，无需再执行 `reflect --done`。`auto: false` 留待人工审阅。仅在用户授权后传 `auto: true`，它只尝试合并本次提交中符合条件的新增记忆。普通 `reflect --done` 仍由 `AUTO_MERGE_MEMORY_ADD` 控制。
+
 `doctor` 的 `queueByTool` 保留所有入队数。只有 `native-hook` 和 `plugin` 来源计入宿主的 `recorded`、`lastSeen` 和 `live`，手动上报及无来源的旧记录不证明接入成功。OpenCode 2.x 在插件进程中按轮次记录增量，1.x 保留原汇总方式。
 
 `outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
@@ -916,18 +921,11 @@ nebis outcomes --days 7 --tool opencode
 
 这两个命令都只读、不取锁：它们是另一个人在写的时候，你打开来看的东西。
 
-`@nebis/dsh` 把同一份文档放到了页面上。插件的 Host 半身监视存储库（`fs.watch`，由它自己的
-effect 持有）并把修订号加一；浏览器轮询这个整数，只有它变了才重新取 `report --json`。页面
-显示阶段链、每一条待处理提案以及 `proposal accept` 今天会给它的判定、按“哪种不”分桶的拒绝，
-点开一条待处理提案还能看到它的来路；循环丢掉的东西（被丢弃的轮次、读不了的批次文件、`--force`
-合并）写在它发生的那一格上，记忆按主张处在生命的哪一段列出。它打印的一切都来自
-`report`/`trace`/`proposal show`，所以面板不可能与命令不一致；空转的面板每 1.5 秒只花一个小
-JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅**先打开摘要（主张、会改什么、证据、
-技能提案的回放测量、将写入的正文、将运行的命令），只有那个面板里才有合并的按钮——闸门的代价
-从「没有按钮」变成「要读一遍」。合并走的是内核自己的 `proposal accept`：页面没有 `--force`、
-没有回滚、没有批量批准。结论卡会按循环自己的顺序说出下一步（`nebis reflect` → 裁决 →
-`nebis export --write` → `nebis reflect --done`），只在某一步还开着时出现；存储库里的任何
-东西都能按名字查来路（提案 id、技能名或会话 id）；「最近裁决」列出闸门在这个窗口里裁决了什么。
+[DSH 面板](packages/dsh/README.zh-CN.md) 展示这份报告，按阶段标出漏记、损坏的批次文件和强制合并，列出记忆状态、待审判定、拒绝原因与最近处理。可按提案 ID、技能名或会话 ID 追溯来源。点「审阅」核对主张、变更、证据、回放测量、正文和命令，再用 `proposal accept` 逐条合并。面板不提供 `--force` 或批量批准。宿主用 `fs.watch` 监视存储库。页面可见时通常每 1.5 秒轮询修订号和复盘状态，修订号或语言变化时刷新报告，无法监视时定期刷新。
+
+快捷操作可查看今日概况、检查 DSH、搜索经验和预览导出。默认点击「立即复盘」才发起模型请求。DSH 在独立的无工具上下文中把精简记录发给配置的模型，消耗模型额度。成功提交后批次关闭，提案留待人工审阅。用户确认开启全自动后，插件只接管已打开且未处理的批次，不会为未达阈值的记录新开批次。默认每天最多 3 次，连续失败 2 次暂停，可调整上限、暂停或切回人工。无需额外守护进程。
+
+自动审核未通过的提案交给人工。只有 DSH 的 `nebis-memory` 新建或更新且无冲突时才会自动导出。其他技能、移除和冲突需人工预览处理。操作历史只允许撤销可回滚的新增记忆，须填写理由，撤销后手动更新 DSH。
 
 ## 并发
 
@@ -1042,7 +1040,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 
 ### 闸门与什么可以被合并
 
-- **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，每一次采纳都是显式的 `proposal accept`；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high` 且被引用的证据同样撑得起（四个观察且带机械信号，或三个观察加第二个仓库）的记忆 `add`，并且低风险、无升级、每个被引用的会话都被观察到过 —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。证据撑不起的声明会被跳过并记为 `confidence-not-earned(<推导值>)`。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
+- **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，普通 `reflect --done` 不会自动采纳提案；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high` 且被引用的证据同样撑得起（四个观察且带机械信号，或三个观察加第二个仓库）的记忆 `add`，并且低风险、无升级、每个被引用的会话都被观察到过 —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。证据撑不起的声明会被跳过并记为 `confidence-not-earned(<推导值>)`。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
 - 普通卡的全零基线会标记 `baselineUnscored`，采纳时拒绝。`artifact-stdin` 允许有有效回执的零通过基线。
 - 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
 - 置信度有两半，而且它们不是同一件事。提案里的 `confidence` 词是作者自己贴的标签，`MIN_CONFIDENCE` 阈值读的就是它：写下 `high` 的提案就能越过默认门槛，所以这个阈值只是决定走哪条复核路径，而不是证明什么。`audit` 显示的数字由主张引用的东西推导（观察最多算四条、其中是否有机械信号 `S1` 而非人的纠正、该主张是否在两个及以上仓库里被独立看到过），并且从不读那个词。在没有人看着的地方——`AUTO_MERGE_MEMORY_ADD`——推导出的词也必须是 `high`，声明高于证据所能支撑的会被跳过并记为 `confidence-not-earned(<推导值>)`。有人参与的 `accept` 仍然接受声明的词，因为那正是有人在读。
@@ -1302,7 +1300,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 ### B1 — 低风险变更是否可以不经人直接合并？
 
-**当前：**只支持最窄的版本，且默认关闭。`AUTO_MERGE_MEMORY_ADD: false` 让每一次合并都必须经过 `proposal accept`；设为 `true` 后，`reflect --done` 只有在 `confidence` 为 `high`、`classify` 报告低风险且没有升级、并且每一条被引用的会话都在一个保留队列中被观察到时，才可以采纳一条待处理的记忆 `add`。这类合并会记为 `forced: true` 并带 `overrode: ['auto-merge']`，因此 `audit` 会把它与人工覆盖并列列出；任何条件不满足的候选都保持待处理，并在 `autoMerge.skipped` 中点名，因为沉默会被读成“无事可做”。技能的变更、修订与退役从不自动合并，`--cancel` 也从不采纳任何东西。
+**当前：**只支持最窄的版本，且默认关闭。`AUTO_MERGE_MEMORY_ADD: false` 关闭普通 `reflect --done` 的自动合并；设为 `true` 后，`reflect --done` 只有在 `confidence` 为 `high`、`classify` 报告低风险且没有升级、并且每一条被引用的会话都在一个保留队列中被观察到时，才可以采纳一条待处理的记忆 `add`。这类合并会记为 `forced: true` 并带 `overrode: ['auto-merge']`，因此 `audit` 会把它与人工覆盖并列列出；任何条件不满足的候选都保持待处理，并在 `autoMerge.skipped` 中点名，因为沉默会被读成“无事可做”。技能的变更、修订与退役从不自动合并，`--cancel` 也从不采纳任何东西。
 
 **它仍然无法告诉你的是：**“低风险”是内核做出的分类，而不是关于该主张真伪的既成事实。自动合并的条目会进入此后的每一个会话，而只有稍后的一次 `audit`——还得有人去运行——才会重新审视它。默认值因此保持关闭；条件是对照内核保留下来的队列检查的，而不是对照提案的措辞，所以一条依赖从未被观察到的会话的主张会被跳过，即使文字写得再好也一样。
 

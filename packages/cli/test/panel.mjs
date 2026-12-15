@@ -458,7 +458,7 @@ await checkAsync('the store root is asked of the kernel once, and remembered', a
   assert(missing === 2, 'the retry never happened')
 })
 
-await checkAsync('the plugin registers seven routes, six of them read-only, when a Web carrier exists', async () => {
+await checkAsync('Web 宿主注册八个面板路由，含独立的快捷操作入口', async () => {
   // The registration path itself, with a Cordis-shaped context: `inject` hands the
   // callback a scoped context only when `connection` is present, which is what
   // makes the panel optional for a composition without a browser.
@@ -467,6 +467,10 @@ await checkAsync('the plugin registers seven routes, six of them read-only, when
   const ctx = {
     on() {},
     inject(deps, callback) {
+      if (deps.includes('llm')) {
+        assert(deps.includes('agentDefaultModel'), '复盘需使用宿主所选模型')
+        return () => {}
+      }
       assert(deps.includes('connection'), `the panel does not declare its dependency: ${deps.join(',')}`)
       callback({
         effect(fn, label) {
@@ -488,11 +492,11 @@ await checkAsync('the plugin registers seven routes, six of them read-only, when
   }
   apply(ctx, { command: 'nebis-not-installed-anywhere', panel: { enabled: true } })
 
-  assert(routes.length === 7, `registered ${routes.length} route(s)`)
+  assert(routes.length === 8, `registered ${routes.length} route(s)`)
   const paths = routes.map((route) => route.path).sort()
   assert(
     paths.join(',') ===
-      '/api/nebis/action,/api/nebis/explain,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/team,/api/nebis/trace',
+      '/api/nebis/action,/api/nebis/explain,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/shortcut,/api/nebis/team,/api/nebis/trace',
     JSON.stringify(paths),
   )
   for (const route of routes) {
@@ -2998,6 +3002,49 @@ await checkAsync('the team account is its own section, and is never added to the
   }
 })
 
+await checkAsync('切换模式需单独确认，暂停和切回人工不授权自动执行', async () => {
+  const assistant = { version: 1, mode: 'manual', available: true, scope: 'user', phase: 'idle', dailyLimit: 3, failureLimit: 2, used: 0, failures: 0, history: [] }
+  const page = mountPage({
+    locale: 'zh', report: FIXTURE_REPORT, meta: { assistant },
+    routes: { shortcut: (body) => ({ ok: true, value: { ...assistant, version: page.requests.length + 1, mode: body.mode } }) },
+  })
+  const click = async (label) => {
+    const button = page.render().button(label)
+    assert(button && !button.props.disabled, `缺少可用操作 ${label}`)
+    await button.props.onClick()
+    await settle()
+  }
+  await click('人工审阅')
+  await click('全自动')
+  assert(page.requests.length === 0, '未确认时不应发出请求')
+  assert(page.render().text.includes('模型额度'), '需要提示模型费用')
+  await click('确认开启全自动')
+  assert(page.requests[0].name === 'shortcut' && page.requests[0].body.confirmed === true, '未使用显式授权')
+  await click('全自动')
+  await click('暂停自动化')
+  await click('自动化已暂停')
+  await click('切回人工审阅')
+  assert(page.requests.map(({ body }) => body.mode).join(',') === 'auto,paused,manual', '切换顺序不正确')
+  assert(page.requests.slice(1).every(({ body }) => !body.confirmed), '暂停或退出不应传开启标志')
+  assert(page.render().button('人工审阅'), '没有返回人工模式')
+})
+
+await checkAsync('导出需预览并确认，不能从浏览器传入命令、目录或工具', async () => {
+  const assistant = { version: 1, scope: 'user', mode: 'manual', needsExport: true, available: true, phase: 'idle', history: [] }
+  const page = mountPage({
+    report: FIXTURE_REPORT, meta: { assistant },
+    routes: { shortcut: () => ({ ok: true, value: { tool: 'deepseek-harness', token: 'nonce', changes: [{ action: 'update', skill: 'nebis-memory' }] } }) },
+  })
+  await page.render().button('Preview DSH export').props.onClick()
+  await settle()
+  assert(page.requests.length === 1 && page.requests[0].body.op === 'preview', '预览不应自动确认')
+  const confirm = page.render().button('Confirm DSH export')
+  await Promise.all([confirm.props.onClick(), confirm.props.onClick()])
+  assert(page.requests.length === 2, '重复确认发生了两次写入')
+  const { body } = page.requests[1]
+  assert(body.op === 'apply' && body.token === 'nonce' && Object.keys(body).sort().join(',') === 'locale,op,token', '只允许传入预览令牌与语言')
+})
+
 check('the browser half keeps to the client-plugin rules', () => {
   const source = fs.readFileSync(CLIENT, 'utf8')
   // Claims, targets and reasons come from transcripts. React escapes text; raw
@@ -3007,10 +3054,7 @@ check('the browser half keeps to the client-plugin rules', () => {
   assert(!/https?:\/\//.test(source), 'the bundle carries an absolute URL')
   assert(!/document\.body/.test(source), 'the bundle writes outside its slot')
   assert(!/\beval\(|new Function\(/.test(source), 'the bundle evaluates strings')
-  // Every route the page calls is on this list. There are seven: five read the
-  // store or a document beside it, one reads the proposal a human is about to
-  // approve and the answer to "why is it not moving", and one applies it. An
-  // eighth route would be a page nobody wrote down, so the list is the surface.
+  // 浏览器只能调用已注册的面板接口。
   const allowed = [
     'api/nebis/revision',
     'api/nebis/report',
@@ -3019,13 +3063,14 @@ check('the browser half keeps to the client-plugin rules', () => {
     'api/nebis/explain',
     'api/nebis/team',
     'api/nebis/action',
+    'api/nebis/shortcut',
   ]
   const routes = [...source.matchAll(/request\(([A-Z_]+)/g)].map((match) => match[1])
   assert(routes.length > 0, 'the page never calls the host')
   const constants = [
-    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE) = '([^']+)'/g),
+    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE|SHORTCUT_ROUTE) = '([^']+)'/g),
   ].map((match) => match[1])
-  assert(constants.length === 7, JSON.stringify(constants))
+  assert(constants.length === allowed.length, JSON.stringify(constants))
   for (const route of constants) {
     assert(allowed.includes(route), `unexpected route ${route}`)
   }
@@ -3054,7 +3099,7 @@ check('the adapter JSON names what the plugin does now', () => {
   assert(pkg.dsh?.client?.platform === 'web', 'the package does not declare a web client half')
   assert(Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.length > 0, 'no client activation order declared')
   assert(pkg.exports?.['./client'] === './client.js', 'the client half is not exported')
-  for (const file of ['client.js', 'panel.js']) {
+  for (const file of ['client.js', 'panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js']) {
     assert((pkg.files ?? []).includes(file), `${file} would not be packaged`)
   }
   assert((pkg.files ?? []).includes('locale'), 'locale resources would not be packaged')

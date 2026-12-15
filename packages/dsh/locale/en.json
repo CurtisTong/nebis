@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "nebis panel",
-    "description": "Review pending proposals, check blockers, trace sources or give a reason for refusal. Recent decisions and the four-stage activity overview follow the list.",
+    "description": "Check DSH, search experience, review proposals and preview exports. Reflection sends compact observations to your configured model and uses quota. Start manually or confirm fully automatic mode.",
     "detail": "docs/DETAIL.md"
   }
 }

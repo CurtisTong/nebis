@@ -19,6 +19,7 @@ import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bum
 import { appendJsonl, exists, nowIso, oneLine, readJson, sha256, shortSessionId, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
+import { submissionSkipReason, submitReflection } from './reflect-submit.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
@@ -78,6 +79,7 @@ Usage: nebis <command> [options]
   reflect                 show the durable reflection batch (creates one if due)
   reflect --done          mark the open batch consumed
   reflect --cancel        discard the open batch
+  reflect-submit          submit memory drafts from stdin and close the matching batch
   propose --file <path>   file a proposal written from a reflection batch
   replay                  list replay tasks and recorded runs
   replay --examples       print starter task cards (never writes them)
@@ -215,6 +217,9 @@ Options:
   --emit <cron|launchd>   with schedule: print a unit to stdout (never installs it)
   --job <reflect|replay|audit>  with schedule --emit: which job the unit runs
   --compact               with reflect: return only S1/S2 rows and a batch summary
+  --expect-batch <id>     with reflect --compact: require this open batch
+  --expect-attempt <n>    with --expect-batch: require this attempt count before reading
+  --check                 with reflect-submit: check support without reading or writing
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
   --file <path>           read local input for propose, preflight, ranking, lessons, stale, compare, roi or impact
@@ -250,7 +255,8 @@ function countUnreadableMemory(scope, cwd) {
  * the hook at the same instant the read would have given up, and a kill records
  * nothing — not even the dropped turn that `doctor` reports.
  */
-async function readStdin({ idleMs = 1500, maxMs = 2500 } = {}) {
+async function readStdin({ idleMs = 1500, maxMs = 2500, maxBytes = null } = {}) {
+  let bytes = 0
   if (process.stdin.isTTY) return ''
   const chunks = []
   const started = Date.now()
@@ -266,6 +272,8 @@ async function readStdin({ idleMs = 1500, maxMs = 2500 } = {}) {
   arm()
   try {
     for await (const chunk of process.stdin) {
+      bytes += chunk.length
+      if (maxBytes !== null && bytes > maxBytes) die(`stdin exceeds ${maxBytes} bytes`, 2)
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
       if (Date.now() - started >= maxMs) {
         // A host that keeps writing must not keep the turn. Use what arrived; the
@@ -280,6 +288,7 @@ async function readStdin({ idleMs = 1500, maxMs = 2500 } = {}) {
   } finally {
     if (timer) clearTimeout(timer)
   }
+  if (maxBytes !== null && !process.stdin.readableEnded) die('incomplete stdin', 2)
   return Buffer.concat(chunks).toString('utf8').trim()
 }
 
@@ -1941,18 +1950,19 @@ function cmdExport(flags, cwd) {
  * shape a human override writes — so `audit` lists it with the rule it
  * overrode and `proposal show` says what moved it.
  */
-function autoMergeMemoryAdds(scope, batch, config, cwd) {
-  const result = { enabled: config.AUTO_MERGE_MEMORY_ADD === true, merged: [], skipped: [] }
+function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
+  const enabled = submission ? submission.auto : config.AUTO_MERGE_MEMORY_ADD === true
+  const result = { enabled, merged: [], skipped: [] }
   if (!result.enabled) return result
   const openedAt = Date.parse(batch?.created ?? '')
   if (!Number.isFinite(openedAt)) return result
-  const candidates = listProposals(scope, 'pending', { cwd }).filter((proposal) => {
+  const candidates = submission?.candidates ?? listProposals(scope, 'pending', { cwd }).filter((proposal) => {
     const when = Date.parse(proposal?.ts ?? '')
     return Number.isFinite(when) && when >= openedAt && proposal.scope === 'memory' && proposal.action === 'add'
   })
   if (candidates.length === 0) return result
 
-  const usage = observedSessions(scope, cwd)
+  const usage = submission?.usage ?? observedSessions(scope, cwd)
   const observed = new Set(usage.observedSessions)
   for (const proposal of candidates) {
     const skip = (reason) => result.skipped.push({ id: proposal.id, reason })
@@ -1996,6 +2006,11 @@ function autoMergeMemoryAdds(scope, batch, config, cwd) {
     // merge may not, because nobody is. Checked after the evidence checks so a
     // claim that invented a session is still reported as inventing one, which is
     // the more specific and more useful reason.
+    const blocked = submission && submissionSkipReason(proposal, submission)
+    if (blocked) {
+      skip(blocked)
+      continue
+    }
     const derived = confidenceWordOf(proposal)
     if (derived !== 'high') {
       skip(`confidence-not-earned(${derived})`)
@@ -2091,7 +2106,7 @@ function cmdReflect(flags, cwd) {
     // next: the merge moves one proposal from pending to merged, and both buckets
     // were already counted. `--cancel` never adopts anything.
     const autoMerge =
-      reason === 'done'
+      reason === 'done' && !openBatch.submission
         ? autoMergeMemoryAdds(scope, openBatch, loadConfig(cwd), cwd)
         : { enabled: false, merged: [], skipped: [] }
     const batch = closeBatch(scope, { reason, produced }, { cwd })
@@ -2117,6 +2132,12 @@ function cmdReflect(flags, cwd) {
   }
 
   let batch = readBatch(scope, { cwd })
+  if (flags['expect-batch'] !== undefined) {
+    if (batch?.id !== flags['expect-batch'] || batch.submission) die('expected reflection batch is not open', 3)
+    if (flags['expect-attempt'] !== undefined && (batch.attempts ?? 0) !== Number(flags['expect-attempt'])) {
+      die('reflection attempt changed', 3)
+    }
+  }
   if (batch && (typeof batch.id !== 'string' || !BATCH_ID.test(batch.id))) {
     die('batch.json is corrupt; run `nebis reflect --cancel` to clear it', 2)
   }
@@ -2423,7 +2444,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2484,6 +2505,9 @@ export async function main(argv = process.argv.slice(2)) {
         model: { type: 'string' },
         'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
+        'expect-batch': { type: 'string' },
+        'expect-attempt': { type: 'string' },
+        check: { type: 'boolean' },
         done: { type: 'boolean', default: false },
         cancel: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
@@ -2547,7 +2571,7 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 async function dispatch(command, flags, args, cwd) {
-  const owners = { db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
+  const owners = { check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
@@ -2562,6 +2586,12 @@ async function dispatch(command, flags, args, cwd) {
   if (flags['auto-recall'] && command !== 'adapters') die('--auto-recall is for adapters --apply', 2)
   if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
     die('--compact is only for opening or reading a reflection batch', 2)
+  }
+  if (flags['expect-batch'] !== undefined && (!flags.compact || !BATCH_ID.test(flags['expect-batch']))) {
+    die('--expect-batch requires reflect --compact and a batch id', 2)
+  }
+  if (flags['expect-attempt'] !== undefined && (!flags['expect-batch'] || !/^\d+$/.test(flags['expect-attempt']))) {
+    die('--expect-attempt requires --expect-batch and a nonnegative integer', 2)
   }
   switch (command) {
     case 'today':
@@ -2627,6 +2657,15 @@ async function dispatch(command, flags, args, cwd) {
       return cmdHook(flags, cwd)
     case 'reflect':
       return cmdReflect(flags, cwd)
+    case 'reflect-submit': {
+      const unsupported = Object.keys(flags).some((key) => flags[key] !== false && !['scope', 'json', 'check', 'locale'].includes(key))
+      if (args.length || unsupported) die('unexpected reflect-submit arguments', 2)
+      if (flags.check) return out({ supported: true }, flags.json)
+      if (!flags.scope || !flags.json) die('reflect-submit requires --scope user|project --json', 2)
+      const scope = resolvedScope(flags, cwd)
+      const text = await readStdin({ maxBytes: 65536 })
+      return out(submitReflection(scope, cwd, text, autoMergeMemoryAdds), true)
+    }
     case 'replay':
       return cmdReplay(flags, args, cwd)
     case 'status':

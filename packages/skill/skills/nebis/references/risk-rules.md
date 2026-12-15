@@ -273,6 +273,8 @@ amend or retire is high) rather than by a noise floor.
 
 ## Auto-merge (opt-in)
 
+DSH 的 `reflect-submit` 单独按本次授权判断。`auto: false` 仅提交待审项。用户确认全自动后，`auto: true` 只检查本次提交的新增记忆，除下列置信度与风险要求外，证据还须来自互不重复的已观测会话，来源为 `plugin` 或 `native-hook`。未通过自动审核的提案留待人工审阅。自动导出仅限无冲突的 DSH `nebis-memory` 新建或更新。普通 `reflect --done` 沿用以下配置。
+
 `AUTO_MERGE_MEMORY_ADD` is `false` by default. When an operator sets it to `true`,
 `reflect --done` may adopt a pending memory `add` with no human if — and only if —
 all of these hold:

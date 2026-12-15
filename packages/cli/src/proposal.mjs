@@ -602,6 +602,60 @@ export function cmdProposal(flags, args, cwd) {
   }
 }
 
+export const claimWords = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+export function applyMemoryHistory(proposal, memory) {
+  proposal.baseHash = null
+  // Retiring a claim is a human decision. Re-adding the same words used to
+  // come back as a plain low-risk add, so retirement could be undone by the
+  // next reflection pass without anyone noticing — the same hole `promote`
+  // had with rolled-back claims.
+  const wanted = claimWords(proposal.claim)
+  const existing = memory.filter((entry) => entry && claimWords(entry.claim) === wanted)
+  proposal.revives = existing
+    .filter((entry) => entry.status === 'retired' || entry.status === 'rolled_back')
+    .map((entry) => ({ id: entry.id, status: entry.status }))
+  proposal.duplicates = existing
+    .filter((entry) => entry.status === 'merged')
+    .map((entry) => entry.id)
+}
+
+export function applyRejectionHistory(proposal, config, rejected) {
+  // A target that keeps coming back after being rejected is a loop, not an
+  // insight. Counting it here puts the number in `proposal list` before anyone
+  // re-reads the body; the window is the audit window, because "recently" has to
+  // mean the same thing in both places.
+  //
+  // What counts as "the same thing" depends on the scope. `target` is the skill
+  // name for a skill proposal, so it identifies the subject. For memory it is
+  // the literal string `memory.jsonl` on every proposal, so counting by target
+  // would let three unrelated claims escalate a fourth, brand-new one — and a
+  // memory `add` is the one change that is meant to stay additive and low risk.
+  // There the claim text is the subject.
+  const rejectWindowDays = Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
+  const since = Date.now() - rejectWindowDays * 86400000
+  const wantedClaim = claimWords(proposal.claim)
+  const repeated = rejected.filter((entry) => {
+    if (!entry || entry.scope !== proposal.scope) return false
+    if (proposal.scope === 'skill') {
+      if (entry.target !== proposal.target) return false
+    } else if (claimWords(entry.claim) !== wantedClaim) {
+      return false
+    }
+    const at = Date.parse(entry.rejectedAt ?? entry.ts ?? '')
+    return Number.isFinite(at) && at >= since
+  })
+  if (repeated.length > 0) proposal.repeatRejected = repeated.length
+}
+
+export function checkProposalLimit(config, pending, incoming) {
+  const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
+  const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3
+  if (pending + incoming > maxProposals) {
+    die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
+  }
+}
+
 export function cmdPropose(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
@@ -688,51 +742,11 @@ export function cmdPropose(flags, args, cwd) {
       if (!target) die(`memory entry not found or not merged: ${proposal.memoryId}`, 3)
       proposal.baseHash = memoryHash(target)
     } else if (proposal.action === 'add') {
-      proposal.baseHash = null
-      // Retiring a claim is a human decision. Re-adding the same words used to
-      // come back as a plain low-risk add, so retirement could be undone by the
-      // next reflection pass without anyone noticing — the same hole `promote`
-      // had with rolled-back claims.
-      const words = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
-      const wanted = words(proposal.claim)
-      const existing = readMemory(scope, { cwd }).filter(
-        (entry) => entry && words(entry.claim) === wanted,
-      )
-      proposal.revives = existing
-        .filter((entry) => entry.status === 'retired' || entry.status === 'rolled_back')
-        .map((entry) => ({ id: entry.id, status: entry.status }))
-      proposal.duplicates = existing
-        .filter((entry) => entry.status === 'merged')
-        .map((entry) => entry.id)
+      applyMemoryHistory(proposal, readMemory(scope, { cwd }))
     }
   }
 
-  // A target that keeps coming back after being rejected is a loop, not an
-  // insight. Counting it here puts the number in `proposal list` before anyone
-  // re-reads the body; the window is the audit window, because "recently" has to
-  // mean the same thing in both places.
-  //
-  // What counts as "the same thing" depends on the scope. `target` is the skill
-  // name for a skill proposal, so it identifies the subject. For memory it is
-  // the literal string `memory.jsonl` on every proposal, so counting by target
-  // would let three unrelated claims escalate a fourth, brand-new one — and a
-  // memory `add` is the one change that is meant to stay additive and low risk.
-  // There the claim text is the subject.
-  const rejectWindowDays = Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
-  const since = Date.now() - rejectWindowDays * 86400000
-  const claimWords = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
-  const wantedClaim = claimWords(proposal.claim)
-  const repeated = listProposals(scope, 'rejected', { cwd }).filter((entry) => {
-    if (!entry || entry.scope !== proposal.scope) return false
-    if (proposal.scope === 'skill') {
-      if (entry.target !== proposal.target) return false
-    } else if (claimWords(entry.claim) !== wantedClaim) {
-      return false
-    }
-    const at = Date.parse(entry.rejectedAt ?? entry.ts ?? '')
-    return Number.isFinite(at) && at >= since
-  })
-  if (repeated.length > 0) proposal.repeatRejected = repeated.length
+  applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', { cwd }))
 
   const release = acquireStoreLock(scope, { cwd })
   try {
@@ -742,11 +756,7 @@ export function cmdPropose(flags, args, cwd) {
   }
 
   const pending = listProposals(scope, 'pending', { cwd }).length
-  const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
-  const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3
-  if (pending >= maxProposals) {
-    die(`proposal limit reached (${pending}/${maxProposals} pending); review or reject pending proposals first`, 3)
-  }
+  checkProposalLimit(config, pending, 1)
 
   const usage = proposalUsage(scope, proposal, cwd, config)
   let risk

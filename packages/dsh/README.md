@@ -91,8 +91,39 @@ of what was opened.
 
 ## The panel
 
-Open the panel from the Web UI sidebar. The first screen lists **Pending proposals**,
-including those filed before the reporting window. Each row starts with the
+Open the panel from the Web UI sidebar. **Today** shows progress alongside
+**Check status** and **Search experience**. Open **More** to reflect, view
+activity history or preview a DSH export.
+
+- **Manual review (default).** Click **Reflect now**. The plugin uses
+  `agentDefaultModel` to select the configured model and `llm` to send compact
+  observations in a separate context without tools. This consumes model quota.
+  Observations contain only row numbers, temporary session numbers, signals and
+  filtered error types or feedback categories. The plugin drafts memory additions
+  only. Successful submission closes the batch and leaves proposals for review.
+- **Fully automatic.** Click **Manual review** at the top of the panel, choose
+  **Fully automatic** and confirm. Pause or switch back to manual review at any time. The plugin runs
+  with DSH and needs no separate daemon. It takes over only unprocessed open
+  batches and never opens one on its own below `N_TASKS`. The daily limit is
+  three runs (adjustable from 1 to 20). Automation pauses after two consecutive
+  failures (adjustable from 1 to 5).
+- **Review and export.** Only new memory additions from this submission with
+  independent trusted sessions, declared and derived `high` confidence, low risk
+  and no escalations qualify for automatic merging. Other proposals stay pending.
+  Automatic export can only create or update DSH's `nebis-memory` without
+  conflicts. Preview other skills, removals and conflicts manually. Resolve
+  conflicts and preview again before confirming.
+- **Undo.** The trusted host user's `~/.dsh/nebis/` directory holds settings
+  and the latest 30 activity entries. In **Activity history**, only reversible
+  memory additions offer **Undo memory**. Give a reason and confirm, then
+  manually preview and confirm the export to update DSH.
+
+Model reflection needs both `llm` and `agentDefaultModel` from DSH. Review,
+diagnostics and search remain available without them. Run
+`nebis reflect-submit --check --json` with the CLI used by the host. Upgrade
+that CLI first if an older npm installation lacks the command.
+
+**Pending proposals** include those filed before the reporting window. Each row starts with the
 proposal title and wraps on narrow screens. Select **Review** (**View issue**
 for a blocked proposal) to open the summary, **Source** to trace the proposal,
 or **Refuse** to give a reason.
@@ -101,9 +132,9 @@ or **Refuse** to give a reason.
 They include merges, refusals (with the kernel's code and advice or the
 reviewer's reason) and rollbacks in the reporting window.
 
-The panel shows each next step only while it is open. Run `nebis reflect` for
-a new batch, review pending proposals, run `nebis export --write` after a merge
-here, then `nebis reflect --done` once the batch has been reflected on.
+For terminal reflection, run `nebis reflect` and close the batch with
+`nebis reflect --done` after filing proposals. Review pending items individually.
+After merging, preview and confirm the DSH export here or run `nebis export --write`.
 Every command names the store it acts on (`--scope user` / `--scope project`),
 and a project store says which directory to run it in.
 
@@ -138,13 +169,13 @@ when any were; the kernel version, the revision, the store path, the retention,
 the watcher and the command that prints the same numbers in a terminal sit in
 “technical details”, under a line that says this is one machine's data.
 
-Realtime without a subscription server: the Host half watches the store with
-`fs.watch` — owned by the plugin's effect, so unloading closes it — and bumps an
-in-memory revision 150 ms after the last change. The browser polls
-`api/nebis/revision`, whose whole answer is that integer, and refetches the
-report only when it moved. The report is a kernel spawn, so an idle panel costs
-one small JSON response per 1.5 s and no processes; on a 99 000-row store the
-numbers behind it take 0.12 s (no pending proposals) to 0.19 s (20 of them).
+The host watches the store with `fs.watch` and bumps the revision 150 ms after
+the last change. While visible, the page normally polls `/api/nebis/revision`
+every 1.5 seconds for the revision, watcher and reflection status. It refreshes
+the report on first load, revision or language changes, and periodically if
+watching is unavailable. Shortcuts send same-origin JSON to
+`POST /api/nebis/shortcut`. The only accepted `op` values are `today`, `doctor`,
+`search`, `preview`, `apply`, `settings`, `reflect` and `rollback`.
 
 On macOS, the plugin checks for new directories once 150 ms after startup to catch directory events missed during watcher initialization. The usual depth and watcher limits apply. Unloading cancels the check and closes the watchers.
 
@@ -169,18 +200,16 @@ proposal came from.
 
 What it applies is the kernel's own command: `proposal accept` runs the same risk
 table, replay gate and hash fences the terminal does, and refuses what it
-refuses. The page has no `--force`, no rollback and no bulk approve, so it cannot
-bypass the gate it shows. After a merge the panel closes and the outcome remains
+refuses. The page has no `--force` or bulk approval. After a merge the panel closes and the outcome remains
 visible until dismissed. A warning the
 kernel gave about that merge (“this merge cannot be rolled back”) must not vanish
 with the row, and a plain result leaves the reader on the next row. A write the
 kernel refused after its panel was closed is kept the same way, with the kernel's
 sentence. From the
 keyboard, an opened panel takes focus, Escape closes it, and focus goes back to
-the control that opened it. Every value it prints comes
-from `nebis report --json` / `nebis trace --json` / `nebis proposal show --json`,
-so it cannot disagree with the commands, and a report that comes back in another
-language is not treated as an answer.
+the control that opened it. Reports, traces and proposal summaries come from
+`nebis report --json`, `nebis trace --json` and `nebis proposal show --json`.
+The panel rejects a report returned in the wrong language.
 
 ```yaml
 - id: nebis-dsh
@@ -210,7 +239,5 @@ client half is served from the package on the next page load.
 
 Requires `@nebis/cli` on PATH (or an absolute `command`/`commandArgs`). It is not
 a dependency; the plugin only spawns the command, it never imports the kernel.
-The panel follows the same rule: it spawns `nebis report --json`, it does not
-compute anything itself.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

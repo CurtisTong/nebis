@@ -1,0 +1,131 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { die, loadConfig } from './cli-core.mjs'
+import { applyMemoryHistory, applyRejectionHistory, checkProposalLimit, claimWords } from './proposal.mjs'
+import { isLearnable } from './record.mjs'
+import { classify, RiskError } from './risk.mjs'
+import { BATCH_ID, closeBatch, layout, listProposals, readBatch, readMemory, withStoreLock, writeBatch, writeProposal } from './store.mjs'
+import { today } from './util.mjs'
+import { assertProposalShape, ValidationError } from './validate.mjs'
+import { observedSessions } from './views.mjs'
+
+function exactFields(value, fields, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== fields.length || !fields.every((key) => Object.hasOwn(value, key))) {
+    die(`${label} requires exactly ${fields.join(', ')}`, 3)
+  }
+}
+
+function parseSubmission(text) {
+  let input
+  try {
+    input = JSON.parse(text)
+  } catch {
+    die('reflect-submit expects JSON on stdin', 2)
+  }
+  exactFields(input, ['batchId', 'attempt', 'auto', 'drafts'], 'reflect-submit')
+  const { batchId, attempt, auto, drafts } = input
+  if (typeof batchId !== 'string' || batchId.length > 128 || !BATCH_ID.test(batchId) ||
+      !Number.isSafeInteger(attempt) || attempt < 1 || typeof auto !== 'boolean') {
+    die('invalid batchId, attempt or auto', 3)
+  }
+  if (!Array.isArray(drafts) || drafts.length > 8) die('expected at most 8 drafts', 3)
+  return input
+}
+
+function validateDraft(draft, id, records) {
+  exactFields(draft, ['scope', 'action', 'target', 'claim', 'confidence', 'evidence'], 'draft')
+  if (draft.scope !== 'memory' || draft.action !== 'add' || draft.target !== 'memory.jsonl') {
+    die('only memory additions to memory.jsonl are allowed', 3)
+  }
+  const proposal = { ...draft, id }
+  assertProposalShape(proposal)
+  if (/[\p{Cc}\u2028\u2029]/u.test(draft.claim)) die('claim must be a single line', 3)
+  for (const item of draft.evidence) {
+    exactFields(item, ['session', 'step', 'signal'], 'evidence')
+    // compact 不保存宿主步骤。step 从 1 开始，索引过滤后的原始 records 数组。
+    const row = records[item.step - 1]
+    if (row?.session !== item.session || !row.signals.some((signal) => signal?.type === item.signal)) {
+      die('evidence does not match the compact batch record', 3)
+    }
+  }
+  return proposal
+}
+
+function allocateIds(paths, count) {
+  const dirs = [paths.pending, paths.merged, paths.rejected, paths.rolledBack]
+  const prefix = `p-${today().replaceAll('-', '')}-`
+  const ids = []
+  for (let n = 1; ids.length < count; n++) {
+    if (n > 999) die('proposal ids exhausted for today', 3)
+    const id = prefix + String(n).padStart(3, '0')
+    // 按文件名保留所有已用编号，包括正文损坏或内部 id 不一致的文件。
+    if (!dirs.some((dir) => fs.lstatSync(path.join(dir, `${id}.json`), { throwIfNoEntry: false }))) ids.push(id)
+  }
+  return ids
+}
+
+function prepare(scope, cwd, paths, config, drafts, records, usage) {
+  if (!drafts.length) return []
+  const opts = { cwd, onError: () => die('cannot verify existing proposals', 3) }
+  const pending = listProposals(scope, 'pending', opts)
+  checkProposalLimit(config, pending.length, drafts.length)
+  const claims = new Set(pending.filter((p) => p.scope === 'memory').map((p) => claimWords(p.claim)))
+  const rejected = listProposals(scope, 'rejected', opts)
+  const memory = readMemory(scope, opts)
+  const ids = allocateIds(paths, drafts.length)
+  return drafts.map((draft, index) => {
+    const proposal = validateDraft(draft, ids[index], records)
+    applyMemoryHistory(proposal, memory)
+    const key = claimWords(proposal.claim)
+    if (claims.has(key) || proposal.duplicates.length) die('duplicate memory claim', 3)
+    claims.add(key)
+    applyRejectionHistory(proposal, config, rejected)
+    return { ...proposal, ...classify(proposal, config, usage) }
+  })
+}
+
+export function submissionSkipReason(proposal, { records, usage }) {
+  const sessions = new Set()
+  for (const { step, session, signal } of proposal.evidence) {
+    const { source, signals } = records[step - 1]
+    if (!['plugin', 'native-hook'].includes(source) || !usage.observedSources[session]?.[signal]?.includes(source)) {
+      return 'evidence-untrusted-source'
+    }
+    // 其他行的明确纠正不能为引用行里的弱反馈背书。
+    if (signal === 'S2' && signals.some((s) => s?.type === 'S2' && !s.categories?.explicit &&
+        Object.values(s.categories ?? {}).some((n) => n > 0))) return 'evidence-correction-weak'
+    if (session === 'unknown' || !session.trim() || sessions.has(session)) return 'evidence-not-independent'
+    sessions.add(session)
+  }
+  return null
+}
+
+export function submitReflection(scope, cwd, text, autoMergeMemoryAdds) {
+  const { batchId, attempt, auto, drafts } = parseSubmission(text)
+  return withStoreLock(scope, () => {
+    const batch = readBatch(scope, { cwd })
+    if (batch?.id !== batchId || batch.attempts !== attempt) die('reflection batch or attempt changed', 3)
+    const paths = layout(scope, { cwd })
+    if (batch.submission || fs.existsSync(path.join(paths.batches, `${batch.id}.json`))) {
+      die('reflection submission interrupted, inspect pending proposals before closing manually', 3)
+    }
+    if (!Array.isArray(batch.records) || !Number.isFinite(Date.parse(batch.created))) die('invalid reflection batch', 3)
+    const records = batch.records.filter(isLearnable)
+    const config = loadConfig(cwd)
+    const usage = drafts.length ? observedSessions(scope, cwd) : null
+    let prepared
+    try {
+      prepared = prepare(scope, cwd, paths, config, drafts, records, usage)
+    } catch (err) {
+      if (err instanceof ValidationError || err instanceof RiskError) die(err.message, 3)
+      throw err
+    }
+    // 跨多个文件的写入可能中断。先原子标记批次，再落提案，禁止重试时重复写入或采纳。
+    writeBatch(scope, { ...batch, submission: { attempt, ids: prepared.map((p) => p.id) } }, { cwd })
+    const candidates = prepared.map((proposal) => writeProposal(scope, proposal, { cwd }))
+    const autoMerge = autoMergeMemoryAdds(scope, batch, config, cwd, { auto, candidates, records, usage })
+    closeBatch(scope, { produced: candidates.length }, { cwd })
+    return { closed: true, id: batch.id, proposals: candidates.map(({ id, claim }) => ({ id, claim })), autoMerge }
+  }, { cwd })
+}

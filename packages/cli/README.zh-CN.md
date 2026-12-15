@@ -305,6 +305,12 @@ nebis outcomes --days 7 --tool opencode
 
 `reflect --compact --json` 保留批次摘要和一份 S1/S2 记录。`batch.records` 是快照总数，顶层 `records` 是筛选后的数组。无批次时仍返回 `due: false` 和记录数。省略 `--compact` 可重读完整批次。两种方式都可能打开批次并增加尝试次数，只读探测用 `status`。
 
+宿主可用 `nebis reflect --compact --expect-batch ID [--expect-attempt N] --json` 限定已打开的批次。`N` 是读取前的尝试次数。批次不存在或不匹配时命令失败，不会新开批次或增加次数。先用 `nebis reflect-submit --check --json` 探测支持情况。若旧版 npm 安装不支持，请升级宿主实际调用的 CLI。
+
+`nebis reflect-submit --scope user|project --json` 从标准输入读取 `{batchId, attempt, auto, drafts}`，其中 `batchId` 和 `attempt` 取自本次读取返回的 `batch.id` 和 `batch.attempts`。成功后批次已关闭，无需再执行 `reflect --done`。`auto: false` 留待人工审阅。仅在用户授权后传 `auto: true`，它只尝试合并本次提交中符合条件的新增记忆。普通 `reflect --done` 仍由 `AUTO_MERGE_MEMORY_ADD` 控制。
+
+`drafts` 可为空数组。每条草稿只含 `scope: memory`、`action: add`、`target: memory.jsonl`、`claim`、`confidence` 和 `evidence`。证据 `{session, step, signal}` 中的 `step` 从 1 开始，指向精简结果的 `records`。内核核对批次、尝试次数和证据，分配提案 ID。自动合并要求声明和推导的置信度都为 `high`，风险低、无升级，且每条证据都来自不同的已观测会话，来源为 `plugin` 或 `native-hook`。未通过自动审核的提案保留待审，原因见 `autoMerge.skipped`。若提交中断，先核对待审项，再人工收尾。
+
 `doctor` 的 `queueByTool` 保留所有入队数。只有 `native-hook` 和 `plugin` 来源计入宿主的 `recorded`、`lastSeen` 和 `live`，手动上报及无来源的旧记录不证明接入成功。OpenCode 2.x 在插件进程中按轮次记录增量，1.x 保留原汇总方式。
 
 `outcomes` 比较最近 N 天和前 N 天。每个窗口按宿主、项目、会话去重，计算出现过 S1 或明确 S2 纠正的会话占比。只统计原生钩子及插件来源。跨窗口会话在各自有记录的窗口内计数。Token 是已上报正数之和，附带记录覆盖数，缺失显示未知。采集范围、任务组合和保留时间都会影响趋势，不能据此推算节省工时。
@@ -359,6 +365,7 @@ impact --file <path>    核对同任务两组结果和扣除维护开销后的�
 recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
 reflect --compact       只显示可学习记录和批次摘要
+reflect-submit          从标准输入提交新增记忆草稿并关闭匹配的批次
 reflect                 显示持久反思批次（到期则创建一个）
 reflect --done          在提案写完后关闭批次
 reflect --cancel        丢弃已打开的批次

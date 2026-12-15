@@ -307,6 +307,12 @@ nebis outcomes --days 7 --tool opencode
 
 `reflect --compact --json` returns the snapshot size in `batch.records` and one copy of the S1/S2 rows in `records`. With no batch, `due` is false and `records` remains a count. Omit `--compact` to reopen the full snapshot. Both forms can open a batch and count an attempt. Use `status` for a read-only check.
 
+Hosts can use `nebis reflect --compact --expect-batch ID [--expect-attempt N] --json` to read a specific open batch. `N` is the attempt count before the read. A missing batch or mismatch fails without opening a batch or counting an attempt. Probe support with `nebis reflect-submit --check --json`. If an older npm install lacks this command, upgrade the CLI the host runs.
+
+`nebis reflect-submit --scope user|project --json` reads `{batchId, attempt, auto, drafts}` from stdin. Use `batch.id` and `batch.attempts` returned by the read for `batchId` and `attempt`. Success closes the batch, so omit `reflect --done`. Set `auto: false` for human review. Use `auto: true` only with user consent. It considers only eligible memory additions from this submission. Ordinary `reflect --done` still follows `AUTO_MERGE_MEMORY_ADD`.
+
+`drafts` may be empty. Each draft contains only `scope: memory`, `action: add`, `target: memory.jsonl`, `claim`, `confidence` and `evidence`. Each `{session, step, signal}` uses a one-based `step` into the compact `records` array. The kernel checks the batch, attempt and evidence and assigns proposal IDs. Automatic merges require both declared and derived `high` confidence, low risk, no escalations and evidence from distinct observed sessions with `plugin` or `native-hook` sources. Proposals that miss the automatic checks stay pending with reasons in `autoMerge.skipped`. If submission is interrupted, inspect pending proposals before finishing manually.
+
 `doctor` keeps all records in `queueByTool`. Only `native-hook` and `plugin` sources contribute to adapter `recorded`, `lastSeen` and `live`. Manual and unattributed rows cannot confirm activation. OpenCode 2.x tracks turn deltas in memory. The 1.x adapter retains its original totals.
 
 `outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
@@ -361,6 +367,7 @@ impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
+reflect-submit          file memory additions from stdin and close the matching batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the batch after the proposals are written
 reflect --cancel        discard the open batch

@@ -7491,7 +7491,7 @@ check('batch and run ids do not depend on the clock alone', () => {
 check('help lists every command the dispatcher accepts', () => {
   const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
-  const handled = [...new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))].sort()
+  const handled = [...new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))].sort()
   if (handled.length < 15) throw new Error(`parsed only ${handled.length} commands`)
 
   const help = run(['--help']).stdout
@@ -8755,6 +8755,17 @@ check('every --json shape matches the documented contract', () => {
     outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
     recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
     reflect: () => run(['reflect', '--json'], { cwd: dir }),
+    'reflect-submit --check': () => run(['reflect-submit', '--check', '--json'], { cwd: dir }),
+    'reflect-submit': () => {
+      const cwd = fs.mkdtempSync(path.join(sandbox, 'contract-reflect-'))
+      run(['init'], { cwd })
+      const input = JSON.stringify({ session: 'contract', tool: 'dsh', outcome: 'failed', signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }] })
+      run(['record', '--source', 'plugin'], { cwd, input })
+      const { batch } = JSON.parse(run(['reflect', '--compact', '--json'], { cwd }).stdout)
+      return run(['reflect-submit', '--scope', 'project', '--json'], {
+        cwd, input: JSON.stringify({ batchId: batch.id, attempt: batch.attempts, auto: false, drafts: [] }),
+      })
+    },
     promote: () =>
       run(['promote', '--projects', `${promoteA},${promoteB}`, '--json'], {
         cwd: promoteA,
@@ -8818,7 +8829,7 @@ check('every --json shape matches the documented contract', () => {
 check('every command has a JSON contract entry', () => {
   const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
-  const commands = [...new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))]
+  const commands = [...new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))]
   if (commands.length < 15) throw new Error(`parsed only ${commands.length} commands`)
 
   // `promote` was missing from the first version of the contract: a command can
@@ -9643,7 +9654,7 @@ check('SKILL.md and README describe the commands that exist', () => {
   const root = path.join(REPO, 'packages')
   const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
-  const commands = new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))
+  const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
   const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
   // Hyphenated keys are quoted (`'no-probe'`, `'any-scope'`); the pattern used to
   // match letters only, so a documented hyphenated flag read as one that does not
@@ -9785,7 +9796,7 @@ check('the two READMEs list every command, and --force is described as it behave
   const root = path.join(REPO, 'packages')
   const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
-  const commands = new Set([...body.matchAll(/case '([a-z]+)'/g)].map((match) => match[1]))
+  const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
 
   // The CLI README has its own fenced command table; it fell behind when
   // `versions --show` was added, and a reader of that package's docs would not

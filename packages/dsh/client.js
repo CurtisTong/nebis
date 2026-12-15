@@ -12,24 +12,15 @@ window.__ModuleLoader__.load({
      *    do not share a unit (turns, batches, proposals, skills), so a funnel
      *    that narrows would draw a comparison the data does not support. Each
      *    stage shows its own split instead, and every bar says what it measures.
-     * 3. **The gate keeps its cost.** There is no approve button on a row and
-     *    no bulk approve: reviewing opens the summary first — the claim, what
-     *    it changes, the evidence, what would be written, the command that will
-     *    run — and only that panel has the button that merges. The merge itself
-     *    is the kernel's `proposal accept`, so the risk table, the replay gate
-     *    and the hash fences are the ones that decide, and the page has no
-     *    `--force` and no rollback.
+     * 3. 人工合并前展示提案摘要。自动化须明确授权，不提供强制合并。
+     *    仅操作历史中的新增记忆可以申请撤销，宿主在执行前再次核验。
      * 4. **What the loop loses is on the page.** A dropped turn, a batch that
      *    could not be read, a merge that needed `--force`, a memory claim that
      *    expired and nobody retired: each is a sentence the kernel already
      *    computed, and without them an idle loop and a loop quietly losing work
      *    look exactly alike.
      *
-     * The other properties of the first version are still true: the page polls
-     * one integer and refetches the report only when that integer moved, and
-     * every number it prints came from a JSON document the kernel produced. The
-     * page also stays inside its slot: no second application, no second network
-     * path, no raw HTML.
+     * 轮询同时读取修订号与复盘进度。所有操作走宿主接口，页面不执行命令或原始 HTML。
      */
     const React = require('react')
     const h = React.createElement
@@ -41,6 +32,7 @@ window.__ModuleLoader__.load({
     const EXPLAIN_ROUTE = 'api/nebis/explain'
     const TEAM_ROUTE = 'api/nebis/team'
     const ACTION_ROUTE = 'api/nebis/action'
+    const SHORTCUT_ROUTE = 'api/nebis/shortcut'
     const POLL_MS = 1500
     const POLL_ERROR_MS = 5000
     // A percentage over a handful of rows is noise dressed as a fact: "100% of
@@ -64,6 +56,84 @@ window.__ModuleLoader__.load({
         'tab.label': 'nebis',
         title: 'nebis',
         subtitle: 'Proposal inbox',
+        'mode.manual': 'Manual review',
+        'mode.auto': 'Fully automatic',
+        'mode.paused': 'Automation paused',
+        'mode.title': 'Review mode',
+        'mode.pause': 'Pause automation',
+        'mode.resume': 'Resume automation',
+        'mode.switch': 'Switch to manual',
+        'mode.enable': 'Confirm and enable',
+        'mode.restart': 'Confirm and resume',
+        'mode.save': 'Save limits',
+        'mode.daily': 'Daily review limit (1–20)',
+        'mode.failure': 'Pause after consecutive failures (1–5)',
+        'mode.cost': 'The daily cap covers both automatic and on-demand reviews. Cost depends on the model and record length.',
+        'mode.rules': 'Only low-risk new memories with sufficient evidence can merge automatically. Export is limited to DSH. Other proposals and exceptions go to manual review.',
+        'mode.usage': '{used}/{limit} reviews today · {failures}/{max} consecutive failures',
+        'mode.limit': 'Daily limit reached. The count resets tomorrow.',
+        'mode.unavailable': 'No independent DSH model is available. Start a new DSH session and ask it to run the following review in this scope.',
+        'mode.issue': 'Resolve issue',
+        'mode.recover': 'Check the status and resolve any problems before resuming, or switch to manual review.',
+        'quick.today': 'Today',
+        'quick.tasks': 'Tasks in the last 24 hours · {n}',
+        'quick.batch': 'Records awaiting review · {n}',
+        'quick.progress': 'Next review · {n}/{limit} sessions',
+        'quick.learnable': '{n} learnable',
+        'quick.feedback': '{n} awaiting feedback',
+        'quick.due': 'Review due',
+        'quick.degraded': 'Some figures are unavailable',
+        'quick.review': 'Review next proposal',
+        'quick.search': 'Search experience',
+        'quick.query': 'Search memories and skills',
+        'quick.submit': 'Search',
+        'quick.none': 'No matching experience found.',
+        'quick.doctor': 'Check status',
+        'diagnosis.live': 'Received DSH records',
+        'diagnosis.configured': 'Configured',
+        'diagnosis.configured-never-triggered': 'Configured, no recent records',
+        'diagnosis.present-but-unconfigured': 'Not configured',
+        'diagnosis.plugin-not-installed': 'Plugin not detected in this environment',
+        'diagnosis.plugin-installed-unconfigured': 'Installed, not configured',
+        'diagnosis.absent': 'Not detected',
+        'diagnosis.installation': 'Installation check',
+        'diagnosis.details': 'Diagnostic details',
+        'quick.health': '{recorded} records · Last seen {last} · Version {version}',
+        'quick.more': 'More',
+        'quick.reflect': 'Reflect now',
+        'quick.model': 'Reflection sends condensed records to the model selected in DSH and uses model credits.',
+        'quick.history': 'Activity history',
+        'quick.empty': 'No activity yet.',
+        'quick.undo': 'Undo memory',
+        'quick.reason': 'Why should this new memory be removed?',
+        'quick.confirm': 'Confirm undo',
+        'quick.undone': 'Memory undone. Check the DSH export before your next session.',
+        'quick.stale': 'This memory is no longer eligible for undo.',
+        'quick.failed': 'The operation failed. Check status and try again.',
+        'quick.preview': 'Preview DSH export',
+        'quick.effect': 'Confirmation writes the changes below to DSH only. Future DSH sessions will read the updated skills and memories.',
+        'quick.apply': 'Confirm DSH export',
+        'quick.applied': 'Applied {n} changes to DSH.',
+        'quick.conflict': 'Resolve these conflicts and preview again before exporting.',
+        'quick.unchanged': 'No changes to export.',
+        'quick.memory': 'Memories included {rendered}/{entries} · Omitted {dropped} · Truncated {truncated}',
+        'quick.create': 'Create',
+        'quick.update': 'Update',
+        'quick.remove': 'Remove',
+        'phase.reading': 'Reading records…',
+        'phase.analyzing': 'Analyzing records…',
+        'phase.filing': 'Filing proposals…',
+        'phase.closing': 'Closing batch…',
+        'phase.exporting': 'Exporting to DSH…',
+        'event.review': 'Review',
+        'event.merged': 'Proposal merged',
+        'event.skipped': 'Skipped',
+        'event.exported': 'Exported to DSH',
+        'event.rollback': 'Memory undone',
+        'event.error': 'Error',
+        'event.paused': 'Paused',
+        'event.auto': 'Automation enabled',
+        'event.manual': 'Manual review enabled',
         'state.live': 'Live',
         'state.failed': 'Update failed',
         'state.polling': 'polling',
@@ -376,6 +446,84 @@ window.__ModuleLoader__.load({
         'tab.label': 'nebis',
         title: 'nebis',
         subtitle: '提案收件箱',
+        'mode.manual': '人工审阅',
+        'mode.auto': '全自动',
+        'mode.paused': '自动化已暂停',
+        'mode.title': '审阅模式',
+        'mode.pause': '暂停自动化',
+        'mode.resume': '恢复自动化',
+        'mode.switch': '切回人工审阅',
+        'mode.enable': '确认开启全自动',
+        'mode.restart': '确认恢复自动化',
+        'mode.save': '保存上限',
+        'mode.daily': '每日复盘上限（1–20 次）',
+        'mode.failure': '连续失败后暂停（1–5 次）',
+        'mode.cost': '自动和手动复盘共用每日上限，实际费用取决于模型和记录长度。',
+        'mode.rules': '仅自动合并风险低、证据充分的新增记忆，仅导出到 DSH。其他提案和异常交由人工审阅。',
+        'mode.usage': '今日复盘 {used}/{limit} 次 · 连续失败 {failures}/{max} 次',
+        'mode.limit': '今日已达上限，明天重新计数。',
+        'mode.unavailable': '当前没有可独立运行的 DSH 模型。请新开 DSH 会话，让它在当前作用域执行以下复盘指令。',
+        'mode.issue': '处理问题',
+        'mode.recover': '请检查状态并解决问题后再恢复，也可以切回人工审阅。',
+        'quick.today': '今日概况',
+        'quick.tasks': '近 24 小时 {n} 项任务',
+        'quick.batch': '{n} 条记录待复盘',
+        'quick.progress': '下次复盘进度 {n}/{limit} 个会话',
+        'quick.learnable': '可学习 {n} 条',
+        'quick.feedback': '待反馈 {n} 项',
+        'quick.due': '已到复盘时间',
+        'quick.degraded': '部分数据暂不可用',
+        'quick.review': '审阅下一条',
+        'quick.search': '搜索经验',
+        'quick.query': '搜索记忆和技能',
+        'quick.submit': '搜索',
+        'quick.none': '未找到相关经验。',
+        'quick.doctor': '检查状态',
+        'diagnosis.live': '已收到 DSH 记录',
+        'diagnosis.configured': '已配置',
+        'diagnosis.configured-never-triggered': '已配置，近期未收到记录',
+        'diagnosis.present-but-unconfigured': '尚未配置',
+        'diagnosis.plugin-not-installed': '当前环境未检测到插件',
+        'diagnosis.plugin-installed-unconfigured': '已安装，尚未配置',
+        'diagnosis.absent': '未检测到',
+        'diagnosis.installation': '安装检查',
+        'diagnosis.details': '诊断详情',
+        'quick.health': '已记录 {recorded} 条 · 最近记录 {last} · 版本 {version}',
+        'quick.more': '更多',
+        'quick.reflect': '立即复盘',
+        'quick.model': '复盘会将精简后的记录发送给 DSH 所选模型，消耗模型额度。',
+        'quick.history': '操作历史',
+        'quick.empty': '暂无操作。',
+        'quick.undo': '撤销新增记忆',
+        'quick.reason': '请填写撤销这条新增记忆的理由',
+        'quick.confirm': '确认撤销',
+        'quick.undone': '已撤销记忆。请在下次会话前检查 DSH 导出。',
+        'quick.stale': '这条记忆已不可撤销。',
+        'quick.failed': '操作失败，请检查状态后重试。',
+        'quick.preview': '预览导出到 DSH',
+        'quick.effect': '确认后仅向 DSH 写入以下变更。后续 DSH 会话会读取更新后的技能和记忆。',
+        'quick.apply': '确认导出到 DSH',
+        'quick.applied': '已向 DSH 写入 {n} 项变更。',
+        'quick.conflict': '请先处理以下冲突，再重新预览导出。',
+        'quick.unchanged': '没有需要导出的变更。',
+        'quick.memory': '记忆已纳入 {rendered}/{entries} 条 · 忽略 {dropped} 条 · 截断 {truncated} 条',
+        'quick.create': '新增',
+        'quick.update': '更新',
+        'quick.remove': '删除',
+        'phase.reading': '正在读取记录…',
+        'phase.analyzing': '正在分析记录…',
+        'phase.filing': '正在保存提案…',
+        'phase.closing': '正在关闭批次…',
+        'phase.exporting': '正在导出到 DSH…',
+        'event.review': '复盘',
+        'event.merged': '已合并提案',
+        'event.skipped': '已跳过',
+        'event.exported': '已导出到 DSH',
+        'event.rollback': '已撤销记忆',
+        'event.error': '执行出错',
+        'event.paused': '已暂停',
+        'event.auto': '已开启全自动',
+        'event.manual': '已切回人工审阅',
         'state.live': '实时更新',
         'state.failed': '更新失败',
         'state.polling': '定时更新',
@@ -716,6 +864,22 @@ window.__ModuleLoader__.load({
       '.nb-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#168461);}',
       '.nb-dot--off{background:var(--dsw-alias-state-warn-primary,#d97706);}',
       '.nb-summary{margin:28px 0 16px;}',
+      '.nb-head .nb-mode{margin-right:auto;gap:10px;background:var(--nb-wash);color:var(--nb-accent);font-weight:600;}',
+      '.nb-mode::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);}',
+      '.nb-mode[aria-expanded="true"]::after{transform:translateY(2px) rotate(225deg);}',
+      '.nb-quick{margin:8px 0 0;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-size:var(--dsh-content-font-size-secondary,13px);}',
+      '.nb-quick__row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;}',
+      '.nb-quick__line{display:flex;align-items:center;flex-wrap:wrap;gap:3px 14px;font-variant-numeric:tabular-nums;color:var(--nb-muted);}',
+      '.nb-quick__line strong{color:var(--nb-ink);font-weight:600;}',
+      '.nb-quick__row .nb-btn--primary{background:var(--nb-wash);}',
+      '.nb-quick__panel{margin:5px 0;grid-template-columns:minmax(0,1fr);gap:9px;padding:14px;}',
+      '.nb-quick__panel .nb-summary__line{align-items:baseline;}',
+      '.nb-quick__panel label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}',
+      '.nb-quick__panel input[type="number"]{flex:0 0 5em;}',
+      '.nb-quick__list{display:grid;gap:6px;margin:0;padding:0;list-style:none;max-height: min(36vh,340px);overflow:auto;}',
+      '.nb-quick__list li{padding:6px 0;border-top:1px solid var(--nb-line);}',
+      '.nb-quick__list li:first-child{border:0;}',
+      '@container (max-width:420px){.nb-quick__row{gap:4px;}.nb-quick__row .nb-btn{padding-inline:6px;min-height:36px;}.nb-head .nb-mode{margin-right:0;}}',
       '.nb-summary__title{font-size:clamp(21px,3.2cqi,27px);line-height:1.35;font-weight:650;letter-spacing:-.025em;margin:0;}',
       '.nb-next{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;margin-top:16px;padding:12px 16px;border-radius:8px;background:var(--nb-soft);font-size:13px;color:var(--nb-muted);}',
       '.nb-next__label{font-weight:600;color:var(--nb-ink);}',
@@ -958,6 +1122,8 @@ window.__ModuleLoader__.load({
         phase: 'loading',
         report: null,
         meta: null,
+        today: null,
+        shortcut: null,
         // A failure is either the kernel's own sentence (`error`) or a key for
         // one of this page's (`errorKey`); nothing outside the render has the
         // dictionary, so the key is stored and the render resolves it.
@@ -990,7 +1156,7 @@ window.__ModuleLoader__.load({
       }
       // One opener per kind of panel: a chain opened from inside a summary must
       // not take the summary's own way back.
-      const openers = { action: null, trace: null, chain: null }
+      const openers = { action: null, trace: null, chain: null, shortcut: null }
       const listeners = new Set()
       return {
         get: () => state,
@@ -1076,8 +1242,34 @@ window.__ModuleLoader__.load({
         a.due === b.due &&
         a.scope === b.scope &&
         a.root === b.root &&
-        a.error === b.error
+        a.error === b.error &&
+        JSON.stringify(a.assistant) === JSON.stringify(b.assistant)
       )
+    }
+
+    async function shortcutRequest(op, locale, params = {}) {
+      try {
+        return await request(SHORTCUT_ROUTE, { op, locale, ...params })
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) }
+      }
+    }
+
+    // 由报告刷新触发。无监听器时忽略生成时间，避免每次读到相同报告都再启动一次内核。
+    async function readToday(store, localeOf, revision, force = false) {
+      const { meta, report, today } = store.get()
+      if (!meta?.assistant) return
+      const locale = localeOf()
+      const date = new Date().toDateString()
+      const key = JSON.stringify([date, locale, meta.root, meta.assistant.scope, revision, meta.due,
+        meta.watching === false ? [report?.capture, report?.reflection, report?.gate?.pending?.total] : null])
+      if (!force && today?.key === key) return
+      const loading = { key, date, loading: true }
+      store.set({ today: loading })
+      const answer = await shortcutRequest('today', locale)
+      if (store.get().today !== loading) return
+      if (localeOf() !== locale) return store.set({ today: null })
+      store.set({ today: { key, date, loading: false, ...(answer.ok ? { value: answer.value } : failure(answer, 'quick.failed')) } })
     }
 
     /** A document written for a reader in another language is not an answer. */
@@ -1260,7 +1452,7 @@ window.__ModuleLoader__.load({
      * step that names a command names the one the loop actually runs.
      */
     function Summary(props) {
-      const { report, t, mergedHere, scope, note } = props
+      const { report, t, mergedHere, scope, note, shortcuts, running } = props
       const pending = report.gate?.pending ?? {}
       const total = num(pending.total)
       const oldest = num(pending.oldestDays)
@@ -1273,21 +1465,21 @@ window.__ModuleLoader__.load({
         const [before, after] = fill(t(key), { ...params, cmd: '{cmd}' }).split('{cmd}')
         return h('li', { key, className: 'nb-next__step' }, before, h('code', { className: 'nb-next__cmd' }, withScope(cmd)), after)
       }
-      if (batch !== null && num(batch.attempts) === 0) {
+      if (!shortcuts && batch !== null && num(batch.attempts) === 0) {
         steps.push(step('next.reflect', 'nebis reflect', { n: formatters.count(num(batch.records)) }))
       }
       // Export is the step after a merge, and the page knows about a merge only
       // when it made one itself: nothing in the report says whether the store
       // has been exported since.
-      if (mergedHere === true) steps.push(step('next.export', 'nebis export --write'))
+      if (!shortcuts && mergedHere === true) steps.push(step('next.export', 'nebis export --write'))
       // 结束复盘会释放批次，已经保存的提案仍可继续审阅。
-      if (batch !== null && num(batch.attempts) > 0) {
+      if (!running && batch !== null && num(batch.attempts) > 0) {
 
         const produced = batch.produced
         steps.push(
           typeof produced === 'number' && produced > 0
             ? step('next.close', 'nebis reflect --done', { n: formatters.count(produced) })
-            : typeof produced === 'number'
+            : typeof produced === 'number' && !shortcuts
               ? step('next.closeEmpty', 'nebis reflect --done')
               : step('next.closeUnknown', 'nebis reflect --done'),
         )
@@ -1321,6 +1513,7 @@ window.__ModuleLoader__.load({
             : null,
         ),
         pending.outsideWindow > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: formatters.count(pending.outsideWindow) })) : null,
+        shortcuts,
         next,
       )
     }
@@ -2998,6 +3191,274 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // 同时只展开一项快捷操作。读取可以随时关闭，提交期间防止再次确认。
+    function shortcutControls(store, localeOf, restoreFocus) {
+      const close = () => {
+        if (store.get().shortcut?.writing) return
+        store.set({ shortcut: null })
+        restoreFocus('shortcut')
+      }
+      const edit = (patch) => {
+        const current = store.get().shortcut
+        if (current && !current.busy) store.set({ shortcut: { ...current, error: null, errorKey: null, ...patch } })
+      }
+      const run = async (op, params) => {
+        const { shortcut, meta } = store.get()
+        if (!meta?.assistant || !shortcut || shortcut.busy) return
+        const writing = ['settings', 'reflect', 'apply', 'rollback'].includes(op)
+        const waiting = { ...shortcut, busy: true, writing, error: null, errorKey: null, value: null }
+        store.set({ shortcut: waiting })
+        const answer = await shortcutRequest(op, localeOf(), params)
+        const current = store.get()
+        if (current.shortcut !== waiting) return
+        if (!answer.ok) {
+          store.set({ shortcut: { ...shortcut, value: null, ...failure(answer, 'quick.failed') } })
+          return
+        }
+        const value = answer.value
+        if (op === 'settings' || op === 'reflect') {
+          const assistant = current.meta.assistant.version > value.version ? current.meta.assistant : value
+          store.set({ meta: { ...current.meta, assistant }, shortcut: null })
+          restoreFocus('shortcut')
+          return
+        }
+        store.set({ shortcut: { ...shortcut, view: op, value, error: null, errorKey: null } })
+      }
+      const show = (view, patch = {}) => {
+        const { meta, shortcut } = store.get()
+        if (!meta?.assistant || shortcut?.writing) return
+        store.set({ shortcut: { view, ...patch } })
+        if (view === 'doctor' || view === 'preview') return run(view)
+        if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
+      }
+      const toggle = (view) => (event) => {
+        if (store.get().shortcut?.view === view) return close()
+        store.rememberOpener('shortcut', event?.currentTarget)
+        return show(view)
+      }
+      return { show, toggle, edit, close, run }
+    }
+
+    function shortcutButton(label, onClick, props = {}) {
+      return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
+    }
+
+    function ModeSettings({ assistant, panel, controls, t, scopeLabel, handoff }) {
+      const { show, run, edit } = controls
+      const { mode, available } = assistant
+      const dailyLimit = Number(panel.dailyLimit ?? assistant.dailyLimit ?? 3)
+      const failureLimit = Number(panel.failureLimit ?? assistant.failureLimit ?? 2)
+      const valid = Number.isInteger(dailyLimit) && dailyLimit >= 1 && dailyLimit <= 20 &&
+        Number.isInteger(failureLimit) && failureLimit >= 1 && failureLimit <= 5
+      const setMode = (next) => {
+        const auto = next === 'auto'
+        if (auto && (!available || !valid || (mode !== 'auto' && panel.view !== 'confirm'))) return
+        return run('settings', {
+          mode: next,
+          dailyLimit: auto ? dailyLimit : assistant.dailyLimit ?? 3,
+          failureLimit: auto ? failureLimit : assistant.failureLimit ?? 2,
+          ...(auto ? { confirmed: true } : {}),
+        })
+      }
+      const field = (key, label, value, max) => h('label', null, t(label), h('input', {
+        type: 'number', min: 1, max, step: 1, name: key, className: 'nb-lookup__input',
+        value: panel[key] ?? value, disabled: panel.busy, onChange: (event) => edit({ [key]: event.target.value }),
+      }))
+      const confirm = panel.view === 'confirm'
+      return h(React.Fragment, null,
+        h('strong', null, scopeLabel),
+        assistant.error ? h('div', { className: 'nb-approve__warnings' }, assistant.error,
+          mode !== 'manual' ? t('mode.recover') : null,
+          h('div', { className: 'nb-quick__row' }, shortcutButton(t('quick.doctor'), () => show('doctor')),
+            shortcutButton(t('quick.history'), () => show('history')))) : null,
+        h('div', null, h('span', { id: 'nb-model-note' }, t('quick.model')), ' ', t('mode.rules')),
+        h('div', { className: 'nb-note' }, t('mode.cost')),
+        !available ? handoff : null,
+        available && (confirm || mode === 'auto') ? h('div', { className: 'nb-quick__line' },
+          field('dailyLimit', 'mode.daily', dailyLimit, 20), field('failureLimit', 'mode.failure', failureLimit, 5)) : null,
+        h('div', { className: 'nb-quick__row' },
+          mode === 'auto' ? shortcutButton(t('mode.pause'), () => setMode('paused'), { disabled: panel.busy }) : null,
+          mode !== 'manual' ? shortcutButton(t('mode.switch'), () => setMode('manual'), { disabled: panel.busy }) : null,
+          mode !== 'auto' && !confirm
+            ? shortcutButton(t(mode === 'paused' ? 'mode.resume' : 'mode.auto'), () => show('confirm'), { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: !!panel.busy || !available })
+            : available ? shortcutButton(t(mode === 'auto' ? 'mode.save' : mode === 'paused' ? 'mode.restart' : 'mode.enable'),
+                () => setMode('auto'), { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: panel.busy || !valid }) : null,
+          confirm ? shortcutButton(t('act.cancel'), () => show('mode'), { disabled: panel.busy }) : null,
+        ),
+      )
+    }
+
+    function ExportPreview({ t, value, controls, scopeLabel }) {
+      const { changes = [], conflicts = [], memory, token } = value
+      const ready = value.tool === 'deepseek-harness' && changes.length > 0 && !conflicts.length && typeof token === 'string' && token !== ''
+      const list = (items) => h('ul', { className: 'nb-quick__list' }, items.map((item, index) =>
+        h('li', { key: index }, h('strong', null, word(t, `quick.${item.action}`, item.action)), ' ', item.skill,
+          h('div', { className: 'nb-code' }, item.dest), item.reason ? h('div', { className: 'nb-note' }, item.reason) : null)))
+      return h(React.Fragment, null,
+        h('strong', null, scopeLabel),
+        memory ? h('div', { className: 'nb-note' }, fill(t('quick.memory'), memory)) : null,
+        conflicts.length ? h('div', { className: 'nb-approve__warnings', role: 'alert' }, t('quick.conflict'), list(conflicts)) : null,
+        changes.length ? list(changes) : !conflicts.length ? h('div', null, t('quick.unchanged')) : null,
+        ready ? h(React.Fragment, null,
+          h('div', null, t('quick.effect')),
+          h('div', null, shortcutButton(t('quick.apply'), () => controls.run('apply', { token }), { className: 'nb-btn nb-btn--solid nb-btn--primary' })),
+        ) : null,
+      )
+    }
+
+    function eventText(t, entry) {
+      return [formatters.time(entry.at), word(t, `event.${entry.kind}`, entry.kind), entry.count].filter((v) => v != null).join(' · ')
+    }
+
+    function ShortcutPanel({ state, controls, t, scopeLabel, history }) {
+      const { shortcut: panel, meta, today, report } = state
+      if (!panel) return null
+      const { assistant } = meta
+      const { view, value, busy } = panel
+      const { show, run, edit, close } = controls
+      const modePanel = ['mode', 'confirm'].includes(view)
+      const handoff = h('div', { className: 'nb-note' }, t('mode.unavailable'),
+        h('code', { className: 'nb-code' }, `nebis reflect --scope ${assistant.scope}`),
+        assistant.scope === 'project' ? fill(t('next.inProject'), { label: report?.project?.label || t('next.projectDir') }) : null)
+      const warnings = (lines) => lines?.length ? h('div', { className: 'nb-approve__warnings' },
+        lines.map((line, i) => h('div', { key: i }, line))) : null
+      const link = (key) => shortcutButton(t(`quick.${key}`), () => show(key), { disabled: !!busy })
+      const title = modePanel ? t('mode.title') : t(`quick.${view === 'rollback' ? 'undo' : view === 'apply' ? 'preview' : view}`)
+      let content = null
+      if (modePanel) {
+        content = h(ModeSettings, { assistant, panel, controls, t, scopeLabel, handoff })
+      } else if (view === 'more') {
+        content = h(React.Fragment, null,
+          h('div', { className: 'nb-quick__row' }, link('history'),
+            shortcutButton(t('quick.reflect'), () => show('reflect'), {
+              disabled: assistant.phase !== 'idle' || (assistant.available && assistant.used >= assistant.dailyLimit),
+              'aria-describedby': 'nb-model-note',
+            }),
+            link('preview')),
+          h('div', { className: 'nb-note', id: 'nb-model-note' }, t('quick.model')),
+          warnings(today?.value?.warnings))
+      } else if (view === 'search') {
+        const query = panel.query ?? ''
+        const search = () => query.trim() && run('search', { query: query.trim() })
+        content = h(React.Fragment, null,
+          h('div', { className: 'nb-lookup', role: 'search' },
+            h('input', { className: 'nb-lookup__input', type: 'search', placeholder: t('quick.query'), 'aria-label': t('quick.query'),
+              maxLength: 1000, value: query, disabled: busy, onChange: (event) => edit({ query: event.target.value, value: null }),
+              onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) search() } }),
+            shortcutButton(t('quick.submit'), search, { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: !!busy || !query.trim() })),
+          value ? h('div', { 'aria-live': 'polite' }, warnings(value.warnings),
+            value.hits?.length ? h('ul', { className: 'nb-quick__list' }, value.hits.map((hit, index) =>
+              h('li', { key: index }, h('strong', null, hit.name), ' · ', word(t, `scope.${hit.kind}`, hit.kind),
+                ' · ', word(t, `scope.${hit.scope}`, hit.scope), h('div', null, hit.text)))) : t('quick.none')) : null)
+      } else if (view === 'doctor') {
+        content = h(React.Fragment, null,
+          value ? h('div', { role: 'status' },
+            h('strong', null, word(t, `diagnosis.${value.verdict}`, value.verdict)),
+            value.status !== value.verdict ? h('div', { className: 'nb-note' }, t('diagnosis.installation'), ' · ',
+              word(t, `diagnosis.${value.status}`, value.status)) : null,
+            h('div', { className: 'nb-note' }, fill(t('quick.health'), {
+              recorded: formatters.count(value.recorded), last: formatters.time(value.lastSeen), version: value.version ?? '—',
+            })),
+            value.warnings?.length ? h('details', null, h('summary', null, t('diagnosis.details')), warnings(value.warnings)) : null) : null,
+          warnings(today?.value?.warnings),
+          assistant.mode === 'paused' || assistant.error ? h(React.Fragment, null,
+            h('div', null, t('mode.recover')),
+            h('div', { className: 'nb-quick__row' }, shortcutButton(t('mode.title'), () => show('mode')), link('history'),
+              assistant.needsExport ? link('preview') : null)) : null)
+      } else if (view === 'history') {
+        content = history.length ? h('ol', { className: 'nb-quick__list' }, history.map((entry, index) =>
+          h('li', { key: index },
+            h('div', { className: 'nb-quick__line' }, eventText(t, entry), entry.id ? h('code', null, entry.id) : null,
+              entry.kind === 'merged' && entry.id && entry.canRollback === true
+                ? shortcutButton(t('quick.undo'), () => show('undo', { id: entry.id }), { className: 'nb-btn nb-btn--danger' }) : null),
+            entry.claim ? h('div', null, entry.claim) : null, entry.reason ? h('div', { className: 'nb-note' }, entry.reason) : null))) : t('quick.empty')
+      } else if (view === 'undo') {
+        const match = history.find((entry) => entry.id === panel.id && entry.kind === 'merged' && entry.canRollback === true)
+        const reason = (panel.reason ?? '').trim()
+        content = !match ? t('quick.stale') : h(React.Fragment, null,
+          h('strong', null, match.claim, ' · ', match.id),
+          h('label', { htmlFor: 'nb-undo-reason' }, t('quick.reason')),
+          h('input', { id: 'nb-undo-reason', className: 'nb-lookup__input', value: panel.reason ?? '', maxLength: MAX_REASON,
+            disabled: busy, onChange: (event) => edit({ reason: event.target.value }) }),
+          h('div', { className: 'nb-quick__row' },
+            shortcutButton(t('quick.confirm'), () => reason && run('rollback', { id: panel.id, reason }),
+              { className: 'nb-btn nb-btn--solid nb-btn--danger', disabled: !!busy || !reason }),
+            shortcutButton(t('act.cancel'), () => show('history'), { disabled: busy })))
+      } else if (view === 'rollback') {
+        content = h('div', { className: 'nb-quick__row' },
+          h('div', { className: 'nb-quick__line', role: 'status' }, h('span', null, t('quick.undone')), h('code', null, value.id)),
+          link('preview'))
+      } else if (view === 'reflect' && !assistant.available) {
+        content = handoff
+      } else if (view === 'preview' && value) {
+        content = h(ExportPreview, { t, value, controls, scopeLabel })
+      } else if (view === 'apply') {
+        content = h('div', { role: 'status' }, fill(t('quick.applied'), { n: value.applied }))
+      }
+      const error = panel.errorKey ? t(panel.errorKey) : panel.error
+      return h(Drawer, { key: view, id: 'nb-shortcut', className: 'nb-quick__panel nb-approve', onClose: close },
+        h('div', { className: 'nb-summary__line' }, h('strong', null, title), shortcutButton(t('chain.close'), close, { disabled: panel.writing })),
+        content,
+        busy ? h('div', { role: 'status' }, t('act.busy')) : null,
+        error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
+          ['doctor', 'preview'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          view === 'reflect' ? link('doctor') : null) : null,
+      )
+    }
+
+    function Shortcuts({ state, t, controls, onReview, onRetry }) {
+      const { assistant } = state.meta
+      const { mode, phase, history = [], used, dailyLimit, failures, failureLimit } = assistant
+      const { today, report, shortcut } = state
+      const day = today?.value
+      const inProgress = phase && phase !== 'idle'
+      const problem = assistant.error || (mode !== 'manual' && !assistant.available)
+      const capped = used >= dailyLimit
+      const scopeLabel = [t(`scope.${assistant.scope}`), assistant.scope === 'project' && report?.project?.label].filter(Boolean).join(' · ')
+      // 开批后计数器归零，此时应展示批次记录数，避免把下一轮进度当作当日任务数。
+      const batch = report?.reflection?.batch
+      const hasBatch = Boolean(batch || day?.batch || day?.due)
+      const line = [
+        day?.tasks != null ? fill(t('quick.tasks'), { n: day.tasks }) : null,
+        hasBatch ? (batch?.records != null ? fill(t('quick.batch'), { n: batch.records }) : t('quick.due')) : null,
+        !hasBatch && day?.counter != null && day.threshold != null ? fill(t('quick.progress'), { n: day.counter, limit: day.threshold }) : null,
+        !hasBatch && day?.learnable > 0 ? fill(t('quick.learnable'), { n: day.learnable }) : null,
+        day?.scope === 'project' && day.pending != null ? fill(t('quick.feedback'), { n: day.pending }) : null,
+        day?.degraded ? t('quick.degraded') : null,
+      ].filter(Boolean)
+      const first = report?.gate?.pending?.rows?.find((row) => rowShown(row, state.filter))
+      const canReflect = !capped && (hasBatch || day?.learnable > 0)
+      const primary = inProgress ? 'progress' : problem ? 'issue' : mode === 'paused' ? 'resume' : assistant.needsExport ? 'preview'
+        : first ? 'review' : canReflect ? 'reflect' : 'doctor'
+      const trigger = (view, label, main = false) => shortcutButton(label, controls.toggle(view), {
+        className: main ? 'nb-btn nb-btn--solid nb-btn--primary' : 'nb-btn', disabled: !!shortcut?.writing,
+        'aria-expanded': shortcut?.view === view ? 'true' : 'false', 'aria-controls': shortcut?.view === view ? 'nb-shortcut' : undefined,
+        'aria-describedby': view === 'reflect' ? 'nb-model-note' : undefined,
+      })
+      let action
+      if (primary === 'progress') action = h('strong', { role: 'status' }, word(t, `phase.${phase}`, t('act.busy')))
+      else if (primary === 'issue') action = trigger('mode', t('mode.issue'), true)
+      else if (primary === 'resume') action = trigger('confirm', t('mode.resume'), true)
+      else if (primary === 'review') action = shortcutButton(t('quick.review'), (event) => onReview(first, event?.currentTarget),
+        { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: !!shortcut?.writing || state.action?.busy })
+      else action = trigger(primary, t(`quick.${primary}`), true)
+      return h('div', { className: 'nb-quick' },
+        h('div', { className: 'nb-quick__line' }, h('strong', null, t('quick.today')),
+          ...line.map((item) => h('span', { key: item }, item)),
+          today?.loading ? t('loading') : null,
+          today?.error || today?.errorKey ? h('span', { role: 'alert' }, today.error || t(today.errorKey), shortcutButton(t('act.retry'), onRetry)) : null,
+          history.length && shortcut?.view !== 'history' ? h('span', { title: history[0].claim || history[0].reason }, eventText(t, history[0])) : null),
+        mode !== 'manual' || capped ? h('div', { className: 'nb-quick__line' },
+          fill(t('mode.usage'), { used, limit: dailyLimit, failures, max: failureLimit }), capped ? t('mode.limit') : null) : null,
+        assistant.error ? h('div', { className: 'nb-outcome__warn', role: 'alert' }, formatters.text(assistant.error, 240)) : null,
+        h('div', { className: 'nb-quick__row' }, action, trigger('search', t('quick.search')),
+          primary !== 'doctor' ? trigger('doctor', t('quick.doctor')) : null, trigger('more', t('quick.more'))),
+        primary === 'reflect' && !['more', 'mode', 'confirm'].includes(shortcut?.view)
+          ? h('div', { className: 'nb-note', id: 'nb-model-note' }, t('quick.model')) : null,
+        h(ShortcutPanel, { state, controls, t, scopeLabel, history }),
+      )
+    }
+
     function Panel(props) {
       const { t, store, localeOf } = props
       const state = React.useSyncExternalStore(store.subscribe, store.get, store.get)
@@ -3045,7 +3506,16 @@ window.__ModuleLoader__.load({
             // A poll that says nothing new must not re-render the page: the
             // whole tree would be rebuilt every 1.5 s for an integer that did
             // not move.
-            if (!sameMeta(meta, store.get().meta)) store.set({ meta })
+            if (stopped) return
+            const previous = store.get().meta
+            // 操作回包可能比已发出的轮询更新，不能用旧快照覆盖刚确认的模式。
+            if (meta.assistant && previous?.assistant && current.meta?.assistant !== previous.assistant &&
+                meta.root === previous.root && meta.assistant.scope === previous.assistant.scope &&
+                meta.assistant.version <= previous.assistant.version) meta.assistant = previous.assistant
+            if (!sameMeta(meta, previous)) {
+              const changed = meta.root !== previous?.root || meta.assistant?.scope !== previous?.assistant?.scope
+              store.set({ meta, ...(changed ? { today: null, shortcut: null } : {}) })
+            }
             const now = store.get()
             // Three reasons to refetch: the store moved, the page is cold, or
             // there is no watcher to move the revision at all — the third is
@@ -3116,6 +3586,9 @@ window.__ModuleLoader__.load({
               // It does not clear the banner of a report that is still the old
               // one: that would be a page showing stale numbers as current.
               store.set({ phase: now.report === null ? 'loading' : 'ready', error: null, errorKey: null })
+            }
+            if (!stopped && meta.assistant && (due || now.today?.date !== new Date().toDateString() || meta.due !== previous?.due)) {
+              void readToday(store, localeOf, lastRevision ?? meta.revision)
             }
             schedule(failures > 0 ? POLL_ERROR_MS : POLL_MS)
           } catch (err) {
@@ -3492,6 +3965,17 @@ window.__ModuleLoader__.load({
       const showFilter = filter !== 'all' || pendingRows.length > 4 || (passable > 0 && refusedNow > 0)
       const chain = state.chain
       const recentRows = Array.isArray(report?.gate?.recent?.rows) ? report.gate.recent.rows : []
+      const controls = shortcutControls(store, localeOf, restoreFocus)
+      const shortcuts = meta.assistant ? h(Shortcuts, {
+        t, state, controls,
+        onRetry: () => readToday(store, localeOf, meta.revision, true),
+        onReview: (row, opener) => {
+          store.set({ shortcut: null })
+          if (state.action?.id === row.id && state.action.kind === 'approve') reveal(ownElement(`nb-drawer-${slugOf(row.id)}`))
+          else openAction('approve', row.id, opener)
+        },
+      }) : null
+      const modeOpen = ['mode', 'confirm'].includes(state.shortcut?.view)
 
       return h(
         'div',
@@ -3504,6 +3988,10 @@ window.__ModuleLoader__.load({
             'header',
             { className: 'nb-head' },
             h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t('subtitle'))),
+            meta.assistant ? shortcutButton(t(`mode.${meta.assistant.mode ?? 'manual'}`), modeOpen ? controls.close : controls.toggle('mode'), {
+              className: 'nb-btn nb-mode', 'aria-expanded': modeOpen ? 'true' : 'false', 'aria-controls': modeOpen ? 'nb-shortcut' : undefined,
+              disabled: !!state.shortcut?.writing, title: t('mode.title'),
+            }) : null,
             h(
               'div',
               { className: 'nb-meta', title: meta.error ?? undefined, role: 'status', 'aria-live': 'polite' },
@@ -3524,6 +4012,7 @@ window.__ModuleLoader__.load({
                 report === null ? h('div', { className: 'nb-note' }, t('error.hint')) : null,
               )
             : null,
+          !report ? shortcuts : null,
           state.phase === 'loading' && report === null
             ? h(
                 'div',
@@ -3540,6 +4029,8 @@ window.__ModuleLoader__.load({
                 h(Summary, {
                   report,
                   t,
+                  shortcuts,
+                  running: meta.assistant && meta.assistant.phase !== 'idle',
                   mergedHere: outcomes.some((outcome) => outcome.kind === 'approve' && outcome.failed !== true),
                   scope,
                   note: projectNote,

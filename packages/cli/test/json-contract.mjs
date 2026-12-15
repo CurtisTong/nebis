@@ -517,6 +517,15 @@ export const JSON_CONTRACT = {
     allowed: ['hits', 'limit', 'warnings'],
     probes: [['hits', 'array'], ['limit', 'number'], ['warnings', 'array']],
   },
+  'reflect-submit --check': {
+    required: ['supported'], allowed: ['supported'], probes: [['supported', 'boolean']],
+  },
+  'reflect-submit': {
+    required: ['closed', 'id', 'proposals', 'autoMerge'],
+    allowed: ['closed', 'id', 'proposals', 'autoMerge'],
+    probes: [['closed', 'boolean'], ['id', 'string'], ['proposals', 'array'],
+      ['autoMerge.enabled', 'boolean'], ['autoMerge.merged', 'array'], ['autoMerge.skipped', 'array']],
+  },
   reflect: {
     required: ['due', 'records'],
     allowed: ['due', 'records', 'batch', 'counter', 'reason', 'repeated'],

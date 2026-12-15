@@ -1,19 +1,11 @@
 /**
- * The Host half of the nebis panel: seven routes and one watcher.
- *
- * The panel is a *view* of the store, and the one thing it applies is the
- * kernel's own command: every route here either answers with a revision number
- * or hands back the JSON of a command a person could have typed (`nebis report
- * --json`, `nebis trace --json`, `nebis proposal show --json`, `nebis explain
- * --json`, and — for the one write route — `nebis proposal accept|reject`). No
- * route runs a reflection
- * or writes a file of its own, and the merge a human approves goes through the
- * same risk table, replay gate and hash fences the terminal uses.
+ * 面板只接受固定操作，命令执行和存储范围由宿主绑定。
+ * 复盘由 DSH 独立调用模型，最终写入仍由离线内核检查。
  *
  * Realtime is built out of a counter, not a subscription server. `fs.watch`
  * (owned by the plugin's effect, so unload removes it) bumps an in-memory
- * revision; the browser polls a route whose whole response is an integer and
- * refetches the report only when that integer moved. That keeps the expensive
+ * revision. The browser reads that revision with workflow status and only
+ * refetches the report when needed. That keeps the expensive
  * part — a kernel spawn, ~0.2 s on a 99 000-row store — tied to *changes*
  * rather than to the polling interval, and it means the panel adds no socket, no
  * daemon and no background work to the kernel's story: when DSH is not running,
@@ -29,8 +21,10 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createAssistant } from './assistant.js'
+import { createShortcuts } from './shortcuts.js'
 
-/** Exact routes, relative to the page. One namespace, five verbs. */
+/** 浏览器端共享的路由白名单。 */
 export const PANEL_ROUTES = {
   revision: '/api/nebis/revision',
   report: '/api/nebis/report',
@@ -39,6 +33,7 @@ export const PANEL_ROUTES = {
   explain: '/api/nebis/explain',
   team: '/api/nebis/team',
   action: '/api/nebis/action',
+  shortcut: '/api/nebis/shortcut',
 }
 
 /**
@@ -101,13 +96,7 @@ export function safeProposalId(value) {
   return PROPOSAL_ID.test(trimmed) ? trimmed : null
 }
 
-/**
- * What an action may be.
- *
- * Two, and only two: apply a proposal or refuse it. A page that could roll
- * back a merge would be a page with a delete button in it, and the kernel's
- * `audit --rollback` is the deliberate path for that.
- */
+/** 单条审阅只允许接受或拒绝，撤销在单独的入口核对记录。 */
 export const ACTIONS = ['accept', 'reject']
 
 export function safeAction(value) {
@@ -195,8 +184,9 @@ export function runKernelJson({
   scope = 'user',
   cwd = os.homedir(),
   timeoutMs = 15000,
+  env = process.env,
 } = {}) {
-  return (args) =>
+  return (args, input = null) =>
     new Promise((resolve) => {
       const started = Date.now()
       let stdout = ''
@@ -209,10 +199,17 @@ export function runKernelJson({
       }
       let child
       try {
-        child = spawn(command, [...commandArgs, ...args, '--scope', scope, '--json'], {
-          cwd,
-          stdio: ['ignore', 'pipe', 'pipe'],
+        const separator = args.indexOf('--')
+        const argv = [...args]
+        argv.splice(separator < 0 ? args.length : separator, 0, '--scope', scope, '--json')
+        child = spawn(command, [...commandArgs, ...argv], {
+          cwd, env,
+          stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         })
+        if (input !== null) {
+          child.stdin.on('error', () => {})
+          child.stdin.end(JSON.stringify(input))
+        }
       } catch (err) {
         finish({ ok: false, error: `could not run ${command}: ${err.code ?? err.message}`, code: null })
         return
@@ -424,6 +421,8 @@ export function createPanel({
   watch = watchStore,
   resolveRoot = null,
   debounceMs = 150,
+  stateFile = null,
+  reflector = null,
   now = () => Date.now(),
   // The team account, when one has been produced: an absolute path to a
   // `nebis.ledger` document (`nebis-ledger merge --out`). Null is the normal
@@ -456,6 +455,7 @@ export function createPanel({
     debounce = setTimeout(() => {
       debounce = null
       revision += 1
+      assistant.check()
     }, debounceMs)
     debounce.unref?.()
   }
@@ -535,6 +535,13 @@ export function createPanel({
     }
   }
 
+  const shortcuts = createShortcuts({ run: kernel, scope })
+  const assistant = createAssistant({
+    run: kernel, scope, shortcuts, stateFile, reflector, now,
+    due,
+    changed: () => { revision += 1 },
+  })
+
   const revisionState = () => {
     void ensureRoot()
     return {
@@ -544,6 +551,7 @@ export function createPanel({
       watching: Boolean(watcher?.watching),
       watchers: watcher?.watchers ?? 0,
       due: due(),
+      assistant: assistant.snapshot(),
       error: lastError,
     }
   }
@@ -741,6 +749,7 @@ export function createPanel({
       // The store moved, so the page has something new to show. The watcher will
       // notice on its own; bumping here makes the next poll see it at once.
       revision += 1
+      if (safeAction_ === 'accept') assistant.accepted(safe, result.value, reportCache?.value?.gate?.pending?.rows?.find((row) => row.id === safe))
       return { ok: true, value: result.value, ms: result.ms }
     }
     // A refusal from the kernel is an answer, not a failure of the page: the
@@ -756,6 +765,7 @@ export function createPanel({
       return storeRoot
     },
     revisionState,
+    assistant,
     report,
     trace,
     proposal,
@@ -765,9 +775,11 @@ export function createPanel({
     /** Called by the plugin's effect; the returned function removes the watcher. */
     start() {
       disposed = false
-      void ensureRoot()
+      assistant.start()
+      void Promise.resolve(ensureRoot()).then(() => assistant.check())
       return () => {
         disposed = true
+        assistant.stop()
         if (debounce !== null) clearTimeout(debounce)
         debounce = null
         watcher?.close()
@@ -812,11 +824,30 @@ export function createPanel({
           const answer = await team()
           return json(answer)
         },
+        [PANEL_ROUTES.shortcut]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          if (!/^application\/json(?:\s*;|$)/i.test(request?.headers?.get('content-type') ?? '')) {
+            return json({ ok: false, error: 'JSON required', code: 415 }, 415)
+          }
+          const body = await readBody(request)
+          const locale = safeLocale(body?.locale) ?? 'en'
+          try {
+            switch (body?.op) {
+              case 'today': return json(await shortcuts.today(locale))
+              case 'doctor': return json(await shortcuts.doctor(locale))
+              case 'search': return json(await shortcuts.search(body.query, locale))
+              case 'preview': return json(await shortcuts.preview())
+              case 'apply': return json(await assistant.apply(body.token))
+              case 'rollback': return json(await assistant.rollback(safeProposalId(body.id), safeReason(body.reason), locale))
+              case 'settings': return json(await assistant.configure(body))
+              case 'reflect': return json(await assistant.reflect())
+              default: return json({ ok: false, error: 'unknown shortcut', code: 400 }, 400)
+            }
+          } catch (error) {
+            return json({ ok: false, error: String(error.message ?? error).slice(0, 400) })
+          }
+        },
         [PANEL_ROUTES.action]: async (request) => {
-          // The one route that writes. It is fenced twice: the browser's rules
-          // already refuse a cross-site form post (the route needs a JSON
-          // content type, which needs a preflight the Host does not answer),
-          // and this check refuses an `Origin` that is not this page's own.
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)

@@ -7,6 +7,9 @@
   "files": [
     "index.js",
     "panel.js",
+    "assistant.js",
+    "reflection.js",
+    "shortcuts.js",
     "client.js",
     "cordis.patch.yml",
     "nebis-adapter.json",

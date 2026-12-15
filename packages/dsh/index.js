@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { createPanel, createRootResolver, runKernelJson } from './panel.js'
+import { createReflector } from './reflection.js'
 
 /**
  * nebis adapter for DeepSeek Harness.
@@ -533,8 +534,11 @@ function installPanel(ctx, config, { command, commandArgs }) {
   // not something the panel finds on its own: a page that guessed which ledger was
   // "the team" would show another team's numbers as confidently as this one's.
   const ledgerFile = typeof settings.ledger === 'string' && settings.ledger !== '' ? path.resolve(settings.ledger) : null
+  // 项目只能提供记录，不能用仓库中的设置替用户开启自动复盘。
+  const identity = createHash('sha256').update(JSON.stringify([scope, configuredRoot, command, commandArgs])).digest('hex')
   const panel = createPanel({
     scope,
+    stateFile: path.join(os.homedir(), '.dsh', 'nebis', `${identity}.json`),
     root: configuredRoot,
     run,
     resolveRoot: createRootResolver({ run, scope }),
@@ -573,6 +577,13 @@ function installPanel(ctx, config, { command, commandArgs }) {
         process.stderr.write(`nebis panel: could not start the store watcher: ${err?.code ?? err?.message ?? 'unknown'}\n`)
       }
     }
+  })
+  // 缺少模型服务时仍保留审阅、记录、诊断和搜索。
+  ctx.inject(['llm', 'agentDefaultModel'], (host) => {
+    host.effect(() => {
+      panel.assistant.setModel(createReflector(host))
+      return () => panel.assistant.setModel(null)
+    }, 'nebis: isolated reflection')
   })
   return panel
 }

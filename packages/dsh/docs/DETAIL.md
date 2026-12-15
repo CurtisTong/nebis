@@ -1,12 +1,43 @@
 # nebis panel · what it shows and what it refuses to do
 
-The panel is a page in the DeepSeek Harness Web UI. It answers the one
-question the CLI answers in four different commands: **where in this loop did the
-work stop?**
+Open the panel from the DeepSeek Harness Web UI sidebar to check progress,
+review proposals and update the skills available to DSH.
+
+## Shortcuts and reflection
+
+**Today** shows progress toward the next batch. **Check status** checks DSH
+recording and **Search experience** queries local guidance. **More** opens
+activity history, reflection and DSH export preview.
+
+- **Manual review** is the default. Click **Reflect now** to start. DSH uses
+  `agentDefaultModel` and `llm` to send compact observations to the configured
+  model in a separate context without tools. The request consumes model quota.
+  It includes row numbers, temporary session numbers, signals and filtered error
+  types or feedback categories. The model drafts memory additions only.
+- To enable **Fully automatic**, click the current mode and confirm the change.
+  Pause or switch to manual review at any time. The plugin runs with DSH without
+  a separate daemon. It takes over only unprocessed open batches and never opens
+  one automatically below `N_TASKS`. The default daily limit is 3 runs (1–20).
+  Automation pauses after 2 consecutive failures by default (1–5).
+- Successful submission closes the batch. Manual submissions await review.
+  Automation considers only the new memory additions from that submission.
+  They need distinct observed sessions from trusted sources, declared and
+  derived `high` confidence, low risk and no escalations. Other proposals stay
+  pending. Only conflict-free creation or updates of DSH's `nebis-memory` can
+  be exported automatically. Preview other skills, removals and conflicts
+  manually. Resolve any conflicts before confirming a fresh preview.
+- Settings and the last 30 activity entries live in the trusted host user's
+  `~/.dsh/nebis/` directory. **Activity history** offers **Undo memory** only
+  for reversible memory additions. Enter a reason and confirm, then manually
+  preview and confirm the export to update DSH.
+
+Check the host's CLI with `nebis reflect-submit --check --json`. Upgrade an older
+npm installation if the command is missing. Without model services you can still
+review proposals, check status and search.
 
 ## Screens
 
-**Pending proposals** come first. The first screen shows how many proposals are
+**Pending proposals** shows how many proposals are
 waiting, including any filed before the reporting window, and the oldest wait
 in days. Each row starts with the proposal title and wraps on narrow screens.
 The kernel uses the same checks as `proposal accept` to show the current verdict,
@@ -18,10 +49,10 @@ same button reads **View issue**. **Source**
 shows the cited sessions, whether they remain in the queue, ledger entries,
 what the proposal became and how often it was read. **Refuse** asks for a reason.
 
-The panel shows each step only while it is open. Run `nebis reflect` in a new
-session for an unreviewed batch, decide on pending proposals, run
-`nebis export --write` after a merge here, then `nebis reflect --done` once the
-batch has been reflected on. Closing the batch leaves proposal files intact.
+For terminal reflection, run `nebis reflect` in a new session and close the batch
+with `nebis reflect --done` after filing proposals. Closing the batch leaves
+proposal files intact. After merging, preview and confirm a DSH export here or
+run `nebis export --write`.
 Every command names its store (`--scope user` / `--scope project`). For a project
 store, the panel also shows the working directory.
 
@@ -41,7 +72,7 @@ row opens the proposal's history.
 Each stage flags relevant issues, including dropped turns and their causes,
 unreadable records or batch files, batches with no recorded outcome and skills
 nobody has read. Proposal handling identifies merges with `--force` and shows
-how many of those were automatic (`AUTO_MERGE_MEMORY_ADD`). If retention has
+how many of those were automatic (`auto-merge`). If retention has
 pruned part of the window, a note below the overview marks counts as lower
 bounds. When the queue is empty, the panel gives the kernel's reason. It only
 says the loop never ran if every stage is empty.
@@ -81,13 +112,18 @@ described instead of silently reading as zero.
 
 ## Realtime
 
-The browser polls one integer (`api/nebis/revision`). The Host half watches the
-store with `fs.watch` — owned by the plugin's effect, so unloading closes it — and
-bumps that integer 150 ms after the last change. The report is refetched only when
-the integer moved, and the report is a kernel spawn, so an idle panel costs one
-small JSON response per 1.5 s and no processes. A report that failed is not
-recorded as current, so the page tries again instead of sitting on old numbers;
-a report that comes back in another language is not treated as an answer at all.
+The host watches the store with `fs.watch`, bumps the revision 150 ms after the
+last change and closes the watcher on unload. While visible, the page normally
+polls `/api/nebis/revision` every 1.5 seconds for the revision, watcher and
+reflection status. It refreshes the report on first load, changes to the revision
+or language, and periodically if watching is unavailable. It retries failed
+requests and rejects reports in the wrong language.
+
+The eight fixed POST routes under `/api/nebis/` are `revision`, `report`,
+`trace`, `proposal`, `explain`, `team`, `action` and `shortcut`. Same-origin
+JSON requests to `/api/nebis/shortcut` accept only `today`, `doctor`, `search`,
+`preview`, `apply`, `settings`, `reflect` and `rollback` as `op`. Applying a
+preview requires its single-use token and an unchanged, conflict-free plan.
 
 ## What it can do, and what it refuses to do
 
@@ -113,8 +149,7 @@ a report that comes back in another language is not treated as an answer at all.
   so a warning about that merge ("this merge cannot be rolled back") is still
   readable after the proposal has left the list. A plain result leaves the reader
   where they were, on the next row; a result the kernel warned about takes focus.
-  The outcome also names the step after a merge — `nebis export --write` — because
-  the store is lazy until it is exported and the page does not export. A write
+  Export after a manual merge to update DSH. A write
   the kernel refused after its panel was closed is kept the same way ("was not
   merged", with the kernel's sentence) rather than dropped because nobody was
   looking, and nothing is offered for export when nothing was written.
@@ -133,12 +168,10 @@ a report that comes back in another language is not treated as an answer at all.
   "why this verdict", and the answer replaces the guess rather than adding to it.
 - **It cannot bypass the gate.** The merge is the kernel's `proposal accept`: the
   same risk table, the same replay gate, the same hash fences, and the same
-  refusals. There is no `--force` on the page, no rollback, and no bulk approve.
-- **No second implementation of the numbers.** Every value on the page comes from
-  `nebis report --json` / `nebis trace --json` / `nebis proposal show --json`. The
-  panel cannot disagree with the command because it is not computing anything.
-- **No network of its own.** The kernel stays inert; the only outbound path in this
-  project is still `nebis publish <id> --write`.
+  refusals. There is no `--force` or bulk approval on the page.
+- **Data sources.** Reports, traces and proposal summaries come from
+  `nebis report --json`, `nebis trace --json` and `nebis proposal show --json`.
+  The CLI kernel stays offline. DSH handles model requests for reflection.
 - **Team ledger.** When `panel.ledger` names a
   file, a section reads it and prints the document `nebis-ledger merge` wrote: the
   window, how many reports went in, the team's records/skills/proposals, the weekly

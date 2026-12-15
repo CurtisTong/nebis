@@ -557,7 +557,7 @@ These keys are enforced:
 | `SKILL_DESC_BUDGET_PCT` | description budget, measured from every skill's frontmatter; exceeding it escalates to high |
 | `BUDGET_RATIO` | generated memory-skill budget; `doctor` reports the ratio and whether the budget is reachable at all |
 | `AUTO_MERGE_ROLLBACK_DAYS` | `nebis audit` staleness window (default 7); covers merged proposals **and** memory claims no proposal accounts for (promoted ones included). An item older than `USAGE_RETENTION_DAYS` is never called stale on missing usage — `gc` pruned the evidence |
-| `AUTO_MERGE_MEMORY_ADD` | `false` by default. When `true`, `reflect --done` may adopt a pending memory `add` with `confidence: high` **that the evidence earns** (the derived word must be `high` too), low risk, no escalations and every cited session observed; the merge is recorded as a forced `auto-merge`. Nothing else ever auto-merges |
+| `AUTO_MERGE_MEMORY_ADD` | `false` by default. When `true`, `reflect --done` may adopt a pending memory `add` with `confidence: high` **that the evidence earns** (the derived word must be `high` too), low risk, no escalations and every cited session observed; the merge is recorded as a forced `auto-merge`. DSH uses separate per-submission consent with `reflect-submit` |
 | `DAILY_BATCH` / `WEEKLY_REPLAY` | times printed by `nebis schedule`; also turned into a crontab line or launchd plist by `--emit` (no daemon, and the kernel never installs the unit) |
 | `QUEUE_RETENTION_DAYS` | `nebis gc` queue window (default 90) |
 | `VERSION_RETENTION` | skill versions kept per skill (default 50) |
@@ -674,6 +674,7 @@ impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
+reflect-submit          file memory additions from stdin and close the matching batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the open batch as consumed
 reflect --cancel        discard the open batch
@@ -985,6 +986,10 @@ nebis outcomes --days 7 --tool opencode
 
 `reflect --compact --json` returns the snapshot size in `batch.records` and one copy of the S1/S2 rows in `records`. With no batch, `due` is false and `records` remains a count. Omit `--compact` to reopen the full snapshot. Both forms can open a batch and count an attempt. Use `status` for a read-only check.
 
+Hosts can use `nebis reflect --compact --expect-batch ID [--expect-attempt N] --json` to read a specific open batch. `N` is the attempt count before the read. A missing batch or mismatch fails without opening a batch or counting an attempt. Probe support with `nebis reflect-submit --check --json`. If an older npm install lacks this command, upgrade the CLI the host runs.
+
+`nebis reflect-submit --scope user|project --json` reads `{batchId, attempt, auto, drafts}` from stdin. Use `batch.id` and `batch.attempts` returned by the read for `batchId` and `attempt`. Success closes the batch, so omit `reflect --done`. Set `auto: false` for human review. Use `auto: true` only with user consent. It considers only eligible memory additions from this submission. Ordinary `reflect --done` still follows `AUTO_MERGE_MEMORY_ADD`.
+
 `doctor` keeps all records in `queueByTool`. Only `native-hook` and `plugin` sources contribute to adapter `recorded`, `lastSeen` and `live`. Manual and unattributed rows cannot confirm activation. OpenCode 2.x tracks turn deltas in memory. The 1.x adapter retains its original totals.
 
 `outcomes` compares the last N days with the preceding N days. Each window counts sessions by tool and project, including sessions spanning both windows. Rates count sessions with S1 and explicit S2 signals from hooks and plugins. Token totals include positive reports only, alongside coverage. Missing totals are unknown. Capture coverage, retention and task mix affect the comparison. It cannot establish time saved.
@@ -1240,25 +1245,11 @@ the store says.
 Both commands are read-only and take no lock: they are what a person opens while
 another person is working.
 
-`@nebis/dsh` puts the same document on a page. The plugin's Host half watches the
-store (`fs.watch`, owned by its effect) and bumps a revision; the browser polls
-that integer and refetches `report --json` only when it moved. The page shows the
-loop as a chain of stages, every pending proposal with the verdict `proposal accept`
-would give it today, and — selecting a pending row — that proposal's chain. What the
-loop lost is on the stage it happened to (dropped turns, unreadable batch files,
-merges that needed `--force`), and memory is listed by where each claim is in its
-life. It can also apply one: **review** opens the summary first (the claim, what it
-changes, the evidence, the replay run a skill proposal was measured by, the body
-that would be written, the command that will run) and only that panel has the
-button that merges it, so the gate costs a read rather than a reflex. The merge is
-the kernel's own `proposal accept` — the page has no `--force`, no rollback and no
-bulk approve. Everything it prints comes from `report`/`trace`/`proposal show`, so
-the panel cannot disagree with the command, and an idle panel costs one small JSON
-response per 1.5 s rather than a process. The answer card says what the loop needs
-next, in the loop's own order and only while each step is open (`nebis reflect`,
-decide, `nebis export --write`, `nebis reflect --done`); anything the store holds
-can be traced by name (a proposal id, a skill or a session); and "recent decisions"
-lists what the gate decided in the window.
+The [DSH panel](packages/dsh/README.md) shows the report, including dropped turns, unreadable batches and forced merges by stage, memory status, pending verdicts, refusal reasons and recent decisions. Trace a proposal ID, skill or session. Select **Review** to check the claim, change, evidence, replay measurements, body and command before merging one proposal with `proposal accept`. The panel offers no `--force` or bulk approval. The host watches the store with `fs.watch`. While visible, the page normally polls for the revision and reflection status every 1.5 seconds. It refreshes the report on revision or language changes and periodically when watching is unavailable.
+
+Shortcuts show today's summary, check DSH, search experience and preview exports. By default, click **Reflect now** to send compact observations to the configured DSH model in a separate context without tools. This consumes model quota. Successful submission closes the batch and leaves proposals for human review. Once you confirm fully automatic mode, the plugin takes over only unprocessed open batches. It never opens a batch below the threshold on its own. The defaults are three runs per day and a pause after two consecutive failures. You can adjust the limits, pause or switch back to manual review. No extra daemon is needed.
+
+Proposals that miss the automatic checks stay pending. Only conflict-free creation or updates of DSH's `nebis-memory` can be exported automatically. Preview other skills, removals and conflicts manually. Activity history lets you undo only reversible memory additions. Give a reason and update DSH manually afterwards.
 
 ## Concurrency
 
@@ -1404,7 +1395,7 @@ and what the kernel does instead of crossing it.
 
 ### The gate and what may merge
 
-- **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default) every adoption is an explicit `proposal accept`; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high` that the cited evidence also earns (four observations with a mechanical signal, or three plus a second repository), low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. A declaration the evidence does not support is skipped as `confidence-not-earned(<derived>)`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
+- **Auto-merge is narrow and opt-in.** With `AUTO_MERGE_MEMORY_ADD: false` (the default), ordinary `reflect --done` adopts nothing; when it is `true`, `reflect --done` may adopt only a memory `add` with `confidence: high` that the cited evidence also earns (four observations with a mechanical signal, or three plus a second repository), low risk, no escalations and every cited session observed — recorded as a forced `auto-merge`, found by `audit`. A declaration the evidence does not support is skipped as `confidence-not-earned(<derived>)`. Skills, amends and retire never auto-merge. `nebis audit` reports stale merges but does not delete them.
 - A default all-zero baseline sets `baselineUnscored` and blocks adoption. `artifact-stdin` admits a zero-pass baseline with valid receipts.
 - A number printed by a failing command is not a measurement. `echo 99; exit 1` scored 99 on every run, so a candidate that never succeeded could clear the gate; a `number` run now records `runError: non-zero-exit(N)` (or `terminated-by-signal`), the run says `command-failed(...)`, and the gate refuses it by that name. A card whose metric genuinely survives a non-zero exit opts in with `score.allow_nonzero_exit: true`.
 - Confidence has two halves, and they are not the same thing. The `confidence` word in a proposal is the author's own label, and the `MIN_CONFIDENCE` threshold reads it: a proposal that writes `high` clears the default bar, so the threshold routes review rather than proving anything. The number `audit` shows is derived from what the claim cites (observations capped at four, whether any was mechanical `S1` rather than a person's correction, and whether the claim was independently seen in two or more repositories) and never reads that word. Where nobody is watching — `AUTO_MERGE_MEMORY_ADD` — the derived word must be `high` as well, and a declaration above what the evidence supports is skipped as `confidence-not-earned(<derived>)`. An attended `accept` still takes the declared word, because a person is reading it.
@@ -1714,7 +1705,7 @@ history.
 ### B1 — should a low-risk change merge without a human?
 
 **Today:** only the narrow version, and it is off by default. `AUTO_MERGE_MEMORY_ADD:
-false` keeps every merge behind `proposal accept`; set to `true`, `reflect --done`
+false` disables auto-merge for ordinary `reflect --done`; set to `true`, `reflect --done`
 may adopt a pending memory `add` only when `confidence` is `high`, `classify`
 reports low risk with no escalations, and every cited session was observed in a
 retained queue. The merge is recorded as `forced: true` with
