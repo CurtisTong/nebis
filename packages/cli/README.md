@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Version requirements.** Use 0.3.2 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.4.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 | Goal | Start here |
 |---|---|
@@ -112,9 +112,13 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.3.2 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.4.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
+
+**Repeated corrections and follow-up.** Open Knowledge → Repeated corrections in DSH. The last 30 days are grouped by project, host and independent session. Verify the scope even for equal fingerprints. Pairs among the five latest singleton fingerprints per source can help spot paraphrases, but older matches may be missed. Temporary requests, tool failures and retries in one session cannot establish recurrence. A historical digest cannot recover the original words or their duration. Edit the object, constraint and change manually or explicitly authorize the host model to classify just two summaries you provide. This consumes reflection quota. Manual review remains available offline.
+
+Run `nebis corrections --json` for candidate IDs, evidence and reviewed rules. Send `{"action":"accept","id":"<id>","sameScope":true,"object":"Production config","constraint":"Preserve files","solution":"rule","text":"Keep existing settings"}` on stdin to `nebis corrections review --json`. Check the preview, add the returned `reviewToken` to the same input and repeat with `--write`. An `ignore` decision needs only `action` and `id` at preview. Preferences (`memory`), project rules (`rule`) and skills (`skill`) require separate proposal review. Project rules and skills in user scope, regression tests (`test`) and check tools (`lint`) remain manual actions. For follow-up use `action=check`, `id`, `taskId`, boolean `applicable`, `repeated` and `adopted`. The last two allow `null`. Recurrence uses applicable independent tasks with explicit feedback. Inspect matching, provision, adoption, acceptance, suspected false matches, misses and unresolved tasks separately.
 
 The DSH inbox shows the time and receipt for the current turn. It distinguishes a missing event, a pending write, a configured skip, a failed command and an unconfirmed result. Only a successful command with a matching receipt confirms recording. First observation may differ from first installation. Open the connection check from the inbox to investigate.
 
@@ -361,6 +365,8 @@ roi [--days 30] [--file pairs.json] [--prices prices.json]  review coverage, net
 daily [--prices prices.json] [--impact pairs.json]  report the last 24 hours
 weekly [--prices prices.json] [--impact pairs.json]  report the last seven days
 stale [--file baseline.json] [--days 30]  flag guidance for review
+corrections             review repeated corrections and follow-up tasks
+corrections review      preview a decision from stdin, add reviewToken and --write to save
 patterns [--days 30]     find possible causes across sessions
 compare --file compare.json [--write]  prepare a replay card without running it
 recall --preview --task-type <type> -- <text…>  preview automatic context and limits

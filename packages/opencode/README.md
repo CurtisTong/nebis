@@ -84,3 +84,5 @@ Requires `@nebis/cli` on PATH. It is not a dependency; the plugin only spawns
 the command, it never imports the kernel.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).
+
+Explicit corrections with temporary qualifiers use a `temporary#` digest. `nebis corrections --json` excludes them from lasting suggestions.

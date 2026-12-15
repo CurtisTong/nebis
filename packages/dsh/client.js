@@ -112,6 +112,45 @@ window.__ModuleLoader__.load({
         'quick.pending': 'Review tasks',
         'quick.feedbackPreview': 'Check your decision',
         'quick.feedbackConfirm': 'Decision saved',
+        'quick.corrections': 'Repeated corrections',
+        'quick.correctionPreview': 'Review decision',
+        'quick.correctionConfirm': 'Decision saved',
+        'corr.back': 'Back to corrections',
+        'corr.saved': 'Saved',
+        'corr.accept': 'Review improvement',
+        'corr.ignore': 'Ignore this candidate',
+        'corr.confirm': 'Confirm decision',
+        'corr.check': 'Review follow-up',
+        'corr.applicable': 'Applies',
+        'corr.repeated': 'Repeated',
+        'corr.adopted': 'Adopted',
+        'corr.matched': 'Matched',
+        'corr.provided': 'Provided',
+        'corr.accepted': 'Accepted',
+        'corr.true': 'Yes',
+        'corr.false': 'No',
+        'corr.null': 'Unknown',
+        'corr.memory': 'Preference',
+        'corr.rule': 'Project rule',
+        'corr.skill': 'Skill',
+        'corr.test': 'Regression test',
+        'corr.lint': 'Check tool',
+        'corr.exact': 'Repeated fingerprint',
+        'corr.verify': 'Different fingerprints to check',
+        'corr.caution': 'Check the original sessions. Fingerprints cannot establish meaning. Proposals and code changes need separate review.',
+        'corr.suggest': 'Ask the host for a draft',
+        'corr.context': 'Enter two approved summaries, one per line. Omit secrets.',
+        'corr.authorize': 'Send these two summaries to the host model once',
+        'corr.object': 'Object',
+        'corr.constraint': 'Constraint',
+        'corr.text': 'Suggested change',
+        'corr.same': 'I verified the same project, object and lasting constraint in these sessions.',
+        'corr.more': 'Other candidates',
+        'corr.hit': ' · Fingerprint seen again',
+        'corr.merge': ' · Check possible false match',
+        'corr.miss': ' · Check possible missed match',
+        'corr.empty': 'No new candidates in the last 30 days.',
+        'corr.summary': '{independent} independent tasks · {repeated} repeats among {known} confirmed applicable outcomes · {unverified} unresolved',
         'quick.knowledge': 'Knowledge impact',
         'quick.unavailable': 'Unable to load. Check the store and your nebis version.',
         'quick.incomplete': 'Some records are incomplete. Counts may be low.',
@@ -624,6 +663,45 @@ window.__ModuleLoader__.load({
         'quick.pending': '任务验收',
         'quick.feedbackPreview': '核对验收结果',
         'quick.feedbackConfirm': '验收已记录',
+        'quick.corrections': '重复纠正',
+        'quick.correctionPreview': '核对改进建议',
+        'quick.correctionConfirm': '已记录决定',
+        'corr.back': '返回纠正列表',
+        'corr.saved': '已保存',
+        'corr.accept': '审阅改进',
+        'corr.ignore': '忽略本条',
+        'corr.confirm': '确认决定',
+        'corr.check': '核对复发',
+        'corr.applicable': '规则适用',
+        'corr.repeated': '同类复发',
+        'corr.adopted': '已采用',
+        'corr.matched': '匹配',
+        'corr.provided': '已提供',
+        'corr.accepted': '验收通过',
+        'corr.true': '是',
+        'corr.false': '否',
+        'corr.null': '未知',
+        'corr.memory': '偏好记忆',
+        'corr.rule': '项目规则',
+        'corr.skill': '固定操作技能',
+        'corr.test': '补回归测试',
+        'corr.lint': '检查工具',
+        'corr.exact': '多次出现相同指纹',
+        'corr.verify': '不同指纹待核对',
+        'corr.caution': '请核对原会话，指纹无法证明含义相同。提案、代码和配置变更需另行审阅。',
+        'corr.suggest': '请宿主辅助归类',
+        'corr.context': '填写两条允许发送的摘要，每行一条，请勿包含敏感信息。',
+        'corr.authorize': '仅本次授权发送两条摘要给宿主模型',
+        'corr.object': '适用对象',
+        'corr.constraint': '约束条件',
+        'corr.text': '拟修改内容',
+        'corr.same': '已核实这些会话针对同一项目、对象和长期约束。',
+        'corr.more': '其他候选',
+        'corr.hit': ' · 指纹再现',
+        'corr.merge': ' · 疑似误合并',
+        'corr.miss': ' · 疑似漏匹配',
+        'corr.empty': '近 30 天暂无新候选。',
+        'corr.summary': '独立任务 {independent} 项 · 适用且有反馈 {known} 项，其中复发 {repeated} 项 · 待核实 {unverified} 项',
         'quick.knowledge': '知识效果',
         'quick.unavailable': '无法读取，请检查存储库和 nebis 版本。',
         'quick.incomplete': '部分记录不完整，统计可能偏低。',
@@ -3559,6 +3637,7 @@ window.__ModuleLoader__.load({
         if (page !== state.page) ownElement(`nb-nav-${page}`)?.focus?.()
         store.set({ ...next, savedPanels, shortcut })
         if (key === 'inbox' && shortcut?.view === 'pending' && !shortcut.busy && shortcut.revision !== state.meta.revision) return run('pending')
+        if (key === 'corrections') return run('corrections')
         if (key === 'knowledge' && !shortcut.busy && (!shortcut.value || shortcut.revision !== state.meta.revision)) {
           return run('knowledge')
         }
@@ -3593,7 +3672,7 @@ window.__ModuleLoader__.load({
         const shortcut = active ?? (op === 'feedbackPreview' && today?.value?.reminder?.taskId === params?.taskId
           ? { view: 'feedbackPreview' } : null)
         if (!meta?.assistant || !shortcut || shortcut.busy) return
-        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm'].includes(op)
+        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm', 'correctionConfirm', 'correctionSuggest'].includes(op)
         const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
@@ -3606,6 +3685,10 @@ window.__ModuleLoader__.load({
           const key = Object.keys(current.savedPanels).find((name) => current.savedPanels[name] === waiting)
           if (key) store.set({ savedPanels: { ...current.savedPanels, [key]: result } })
           return
+        }
+        if (op === 'correctionSuggest') {
+          return store.set({ shortcut: answer.ok ? { ...shortcut, draft: answer.value, context: '', sameScope: false, errorKey: null }
+            : { ...shortcut, errorKey: 'quick.unavailable' } })
         }
         if (!answer.ok) return store.set({ shortcut: result })
         const value = answer.value
@@ -3631,7 +3714,7 @@ window.__ModuleLoader__.load({
         const savedPanels = { ...(overlay ? saved(state) : state.savedPanels) }
         if (!overlay) delete savedPanels[slot(state)]
         store.set({ savedPanels, shortcut: { view, ...patch } })
-        if (['doctor', 'preview', 'pending', 'knowledge'].includes(view)) return run(view)
+        if (['doctor', 'preview', 'pending', 'knowledge', 'corrections'].includes(view)) return run(view)
         if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
       }
       const toggle = (view) => (event) => {
@@ -3780,6 +3863,77 @@ window.__ModuleLoader__.load({
         group('task.other', rest.filter((task) => task.reviewKind !== 'diagnostic')))
     }
 
+    function CorrectionReview({ t, panel, controls, assistant }) {
+      const { value, view, selected, draft = {}, context = '', checks = {} } = panel
+      const { edit, run, show } = controls
+      const back = shortcutButton(t('corr.back'), () => show('corrections'))
+      const preview = (decision) => run('correctionPreview', { decision })
+      const button = (key, fn, disabled = false) => shortcutButton(t(`corr.${key}`), fn, { disabled })
+      if (view === 'correctionConfirm') return h(React.Fragment, null,
+        h('div', { role: 'status' }, value.proposalId, ' ', value.next || t('corr.saved')), back)
+      if (view === 'correctionPreview') {
+        const row = value.decision
+        return h(React.Fragment, null, h('strong', null, t(`corr.${row.action}`)),
+          h('code', null, row.taskId || row.id), row.solution && t(`corr.${row.solution}`),
+          row.action === 'check' ? h('div', null, ['applicable', 'repeated', 'adopted'].map((key) =>
+            h('div', { key }, t(`corr.${key}`), ' · ', t(`corr.${row[key]}`)))) : null,
+          h('div', null, row.object), h('div', null, row.constraint), h('div', null, row.text),
+          value.claim && h('div', { className: 'nb-note' }, value.claim), value.next && h('div', null, value.next),
+          h('div', { className: 'nb-quick__row' }, button('confirm', () => run('correctionConfirm', { token: value.token })), back))
+      }
+      const input = (key, maxLength) => h('label', { key }, t(`corr.${key}`), h('input', {
+        className: 'nb-lookup__input', value: draft[key] ?? '', maxLength,
+        onChange: (e) => edit({ draft: { ...draft, [key]: e.target.value }, sameScope: false }),
+      }))
+      const candidate = value.candidates.find((item) => item.id === selected) ?? value.candidates[0]
+      const form = candidate && h(React.Fragment, null,
+        h('strong', null, t(`corr.${candidate.kind}`)),
+        h('div', null, value.taskProject || value.project, ' · ', candidate.tool, ' · ', candidate.source),
+        h('ul', { className: 'nb-quick__list' }, candidate.evidence.map((item) => h('li', { key: item.session },
+          formatters.time(item.at), ' · ', item.taskId || item.session, ' · ', h('code', null, item.fingerprint)))),
+        h('p', { className: 'nb-note' }, t('corr.caution')),
+        assistant.available ? h('details', null, h('summary', null, t('corr.suggest')),
+          h('label', null, t('corr.context'), h('textarea', { value: context, maxLength: 1000, className: 'nb-lookup__input',
+            onChange: (e) => edit({ context: e.target.value }) })),
+          button('authorize', () => run('correctionSuggest', { context, confirmed: true }), context.trim().split('\n').length !== 2)) : null,
+        input('object', 120), input('constraint', 240), input('text', 500),
+        h('div', { className: 'nb-quick__row' }, ['memory', 'rule', 'skill', 'test', 'lint'].map((solution) =>
+          shortcutButton(t(`corr.${solution}`), () => edit({ draft: { ...draft, solution }, sameScope: false }),
+            { key: solution, 'aria-pressed': draft.solution === solution }))),
+        h('label', null, h('input', { type: 'checkbox', checked: !!panel.sameScope,
+          onChange: (e) => edit({ sameScope: e.target.checked }) }), t('corr.same')),
+        h('div', { className: 'nb-quick__row' }, button('accept', () => preview({ action: 'accept', id: candidate.id,
+          object: draft.object, constraint: draft.constraint, text: draft.text, solution: draft.solution, sameScope: true }),
+          !panel.sameScope || !draft.solution || ![draft.object, draft.constraint, draft.text].every((v) => v?.trim())),
+        button('ignore', () => preview({ action: 'ignore', id: candidate.id }))),
+        value.candidates.length > 1 ? h('details', null, h('summary', null, t('corr.more')),
+          value.candidates.filter((item) => item !== candidate).map((item) => shortcutButton(`${item.tool} · ${item.fingerprints.join(' / ')}`,
+            () => edit({ selected: item.id, draft: {}, sameScope: false, context: '' }), { key: item.id }))) : null)
+      function taskReview(rule, task) {
+        const key = `${rule.id}-${task.taskId}`
+        const check = checks[key] ?? { applicable: task.applicable, repeated: task.repeated, adopted: task.adopted }
+        const choose = (field) => h('label', { key: field }, t(`corr.${field}`), h('select', {
+          value: String(check[field]), onChange: (e) => edit({ checks: { ...checks,
+            [key]: { ...check, [field]: e.target.value === 'null' ? null : e.target.value === 'true' } } }),
+        }, [null, true, false].map((v) => h('option', { key: String(v), value: String(v) }, t(`corr.${v}`)))))
+        return h('details', { key }, h('summary', null, formatters.time(task.startedAt), ' · ', task.taskId),
+          h('div', null, ['matched', 'provided', 'adopted', 'accepted'].map((k) => h('div', { key: k },
+            t(`corr.${k}`), ' · ', t(`corr.${task[k] ?? null}`)))),
+          h('div', { className: 'nb-note' }, task.reason, task.fingerprintHit ? t('corr.hit') : '',
+            task.suspectedMerge ? t('corr.merge') : '', task.suspectedMiss ? t('corr.miss') : ''),
+          h('div', { className: 'nb-quick__row' }, ['applicable', 'repeated', 'adopted'].map(choose),
+            button('check', () => preview({ action: 'check', id: rule.id, taskId: task.taskId, applicable: check.applicable,
+              repeated: check.applicable ? check.repeated : null, adopted: check.applicable ? check.adopted : null }), check.applicable == null)))
+      }
+      return h(React.Fragment, null, value.warnings?.length ? t('quick.incomplete') : null,
+        form || t('corr.empty'), value.rules.map((rule) => {
+          const { tasks, summary } = rule.followup
+          return h('details', { key: rule.id }, h('summary', null, rule.object, ' · ', t(`corr.${rule.solution}`)),
+            h('p', null, rule.constraint, ' · ', rule.text), h('div', null, rule.knowledgeId ?? rule.next),
+            h('div', null, fill(t('corr.summary'), summary)), tasks.map((task) => taskReview(rule, task)))
+        }))
+    }
+
     function KnowledgeImpact({ t, panel, controls }) {
       const { value, query = '', filter = 'all' } = panel
       const search = query.trim().toLowerCase()
@@ -3920,13 +4074,15 @@ window.__ModuleLoader__.load({
           link('preview'))
       } else if (view === 'reflect' && !assistant.available) {
         content = handoff
+      } else if (['corrections', 'correctionPreview', 'correctionConfirm'].includes(view) && value) {
+        content = h(CorrectionReview, { t, panel, controls, assistant })
       } else if (view === 'preview' && value) {
         content = h(ExportPreview, { t, value, controls, scopeLabel })
       } else if (view === 'apply') {
         content = h('div', { role: 'status' }, fill(t('quick.applied'), { n: value.applied }))
       }
       const error = panel.errorKey ? t(panel.errorKey) : panel.error
-      const inline = ['search', 'knowledge', 'history'].includes(view)
+      const inline = ['search', 'knowledge', 'history', 'corrections', 'correctionPreview', 'correctionConfirm'].includes(view)
       if (view === 'source') return null
       return h(inline ? 'div' : Drawer, inline
         ? { key: view, className: `nb-tool nb-tool--${view}`, id: 'nb-shortcut' }
@@ -3936,6 +4092,7 @@ window.__ModuleLoader__.load({
         busy ? h('div', { role: 'status' }, t('act.busy')) : null,
         error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
           ['doctor', 'preview', 'knowledge', 'pending'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          ['correctionPreview', 'correctionConfirm'].includes(view) ? shortcutButton(t('corr.back'), () => show('corrections')) : null,
           view === 'feedbackPreview' ? shortcutButton(t('task.back'), () => show('pending')) : null,
           view === 'reflect' ? link('doctor') : null) : null,
       )
@@ -3981,7 +4138,7 @@ window.__ModuleLoader__.load({
           h('h2', { className: 'nb-summary__title' }, t(page === 'activity' ? 'quick.history' : 'nav.knowledge')),
           h('span', { className: 'nb-note' }, scopeLabel)),
         page === 'knowledge' ? h('div', { className: 'nb-segments', role: 'group', 'aria-label': t('nav.browse') },
-          ['search', 'knowledge', 'source'].map((key) => shortcutButton(t(key === 'source' ? 'chain.title' : `quick.${key}`),
+          ['search', 'knowledge', 'corrections', 'source'].map((key) => shortcutButton(t(key === 'source' ? 'chain.title' : `quick.${key}`),
             () => controls.navigate('knowledge', key), { key, 'aria-pressed': knowledgeView === key })),
           knowledgeView === 'knowledge' && shortcut?.view === 'knowledge' && shortcut.value ? shortcutButton(t('home.refresh'), () => controls.run('knowledge'),
             { className: 'nb-btn nb-refresh', disabled: !!shortcut.busy }) : null,
@@ -4094,6 +4251,8 @@ window.__ModuleLoader__.load({
         !shortcut && day?.reminder && !busy ? h(TaskReview, { t, controls, scopeLabel,
           panel: { view: 'pending', value: { taskProject: day.taskProject, tasks: [day.reminder] } } }) : null,
         h('div', { className: 'nb-tools' },
+          day?.corrections > 0 ? shortcutButton(`${t('quick.corrections')} · ${day.corrections}`,
+            () => controls.navigate('knowledge', 'corrections'), { disabled: busy }) : null,
           next !== 'pending' ? trigger('pending', taskCount ? taskLabel : t('quick.pending')) : null,
           trigger('more', t('quick.more')),
           details.length ? h('span', { className: 'nb-context' }, details.join(' · ')) : null),

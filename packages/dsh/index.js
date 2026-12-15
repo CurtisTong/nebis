@@ -372,7 +372,9 @@ function toolErrorRef(data, skill) {
 // 纠正按类别和摘要关联，不把用户原话发往内核。
 function correctionRef(text) {
   const digest = createHash('sha256').update(text.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex')
-  return `${correctionCategory(text)}#${digest.slice(0, 16)}`
+  const kind = correctionCategory(text)
+  const temporary = /这次|这回|这轮|这一次|本次|本轮|临时|暂时|仅限当前|只限当前|\b(?:this (?:time|once|turn|task|session)|for now|temporar(?:y|ily)|one[- ]off|just once)\b/i.test(text)
+  return `${temporary && kind === 'explicit' ? 'temporary' : kind}#${digest.slice(0, 16)}`
 }
 
 function validIdentifier(value) {

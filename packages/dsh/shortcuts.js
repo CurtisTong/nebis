@@ -210,6 +210,7 @@ function dailyReview(dir, now, task) {
 export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, now = Date.now, reminderDir = null }) {
   const confirmations = new Map()
   const reviews = new Map()
+  const decisions = new Map()
   const call = async (args) => checked(await run(args))
 
   async function pending() {
@@ -241,6 +242,33 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
 
   return {
     pending: shortcut(pending),
+
+    corrections: shortcut(async () => {
+      const data = checked(await runFeedback(['corrections']))
+      if (data.scope !== scope || !matches(taskIdPattern, data.project) || !Array.isArray(data.candidates) ||
+          !Array.isArray(data.rules)) refuse('Cannot verify correction scope')
+      return { ...data, taskProject }
+    }),
+
+    correctionPreview: shortcut(async (decision) => {
+      if (!decision || typeof decision !== 'object' || decision.reviewToken !== undefined) refuse('Invalid decision')
+      const preview = checked(await runFeedback(['corrections', 'review'], decision))
+      if (preview.scope !== scope || preview.written !== false || preview.decision?.id !== decision.id ||
+          !matches(reviewPattern, preview.reviewToken)) refuse('Cannot verify correction')
+      const token = randomUUID()
+      if (decisions.size >= 32) decisions.delete(decisions.keys().next().value)
+      decisions.set(token, { decision: { ...decision, reviewToken: preview.reviewToken }, expires: now() + 300000 })
+      return { scope, taskProject, token, decision: preview.decision, next: preview.next, claim: preview.claim }
+    }),
+
+    correctionConfirm: shortcut(async (token) => {
+      const pending = decisions.get(token)
+      decisions.delete(token)
+      if (!pending || pending.expires <= now()) refuse('Refresh the correction')
+      const saved = checked(await runFeedback(['corrections', 'review', '--write'], pending.decision))
+      if (saved.scope !== scope || saved.written !== true || saved.reviewToken !== pending.decision.reviewToken) refuse('Cannot verify decision')
+      return { scope, taskProject, proposalId: saved.proposalId, next: saved.next }
+    }),
 
     feedbackPreview: shortcut(async (taskId, status, reviewToken) => {
       if (!matches(taskIdPattern, taskId) || !matches(reviewPattern, reviewToken) ||
@@ -274,8 +302,9 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
       const flags = language(locale)
       // 仅在验收目录与报告目录不同时单独查询，读取失败不能借用另一目录的计数。
       const separate = scope === 'user' && runFeedback !== run
-      const [status, result, directoryTasks] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
-        separate ? pending().catch(() => null) : null])
+      const [status, result, directoryTasks, directoryReview] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
+        separate ? pending().catch(() => null) : null,
+        separate ? runFeedback(['corrections']).catch(() => null) : null])
       const day = result.ok && result.value?.scope === scope ? result.value : null
       const featured = (separate ? directoryTasks?.tasks : day?.pending?.recent)?.find((task) => task.featured)
       const warnings = day ? strings(day.warnings) : [result.error || 'nebis today unavailable']
@@ -285,6 +314,8 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
         batch: status.batch?.id ?? null, learnable: status.learnableInWindow ?? null,
         tasks: day?.tasks?.tasks ?? null, pending: separate ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
         reminder: dailyReview(reminderDir, now(), featured && reviewSummary(featured)),
+        corrections: separate ? number(directoryReview?.ok && directoryReview.value?.candidates?.length)
+          : number(day?.actions?.find((item) => item.action === 'review-corrections')?.count),
         taskProject, proposals: day?.proposals ?? null,
         reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,

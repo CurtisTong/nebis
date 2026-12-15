@@ -8786,6 +8786,7 @@ check('every --json shape matches the documented contract', () => {
     weekly: () => run(['weekly', '--json'], { cwd: dir }),
     roi: () => run(['roi', '--json'], { cwd: dir }),
     stale: () => run(['stale', '--json'], { cwd: dir }),
+    corrections: () => run(['corrections', '--json'], { cwd: dir }),
     patterns: () => run(['patterns', '--json'], { cwd: dir }),
     demo: () => run(['demo', '--json'], { cwd: dir }),
     'cost --examples': () => run(['cost', '--examples', '--json'], { cwd: dir }),

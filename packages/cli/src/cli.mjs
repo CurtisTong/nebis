@@ -31,6 +31,7 @@ import { cmdImprove } from './improve.mjs'
 import { cmdLessons } from './lessons.mjs'
 import { cmdCompare } from './compare.mjs'
 import { cmdDemo } from './demo.mjs'
+import { cmdCorrections } from './corrections.mjs'
 import { cmdPatterns } from './patterns.mjs'
 import { cmdStale } from './stale.mjs'
 import { cmdReview } from './roi.mjs'
@@ -123,6 +124,8 @@ Usage: nebis <command> [options]
   daily                   report usage, costs and issues over the last 24 hours
   weekly                  review seven days of outcomes and knowledge evidence
   stale                   review possibly outdated guidance without changing it
+  corrections             check repeated explicit corrections and follow-up tasks
+  corrections review      preview a JSON decision from stdin, --write requires reviewToken
   patterns                review likely common causes across sessions
   compare --file <path>   prepare a skill comparison without executing the checker
   demo                    try a complete example in a temporary store
@@ -2628,6 +2631,8 @@ async function dispatch(command, flags, args, cwd) {
       return cmdCompare(flags, args, cwd)
     case 'demo':
       return cmdDemo(flags, args, cwd)
+    case 'corrections':
+      return cmdCorrections(flags, args, cwd, readStdin)
     case 'patterns':
       return cmdPatterns(flags, args, cwd)
     case 'stale':

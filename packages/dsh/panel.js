@@ -837,18 +837,27 @@ export function createPanel({
           const locale = safeLocale(body?.locale) ?? 'en'
           try {
             switch (body?.op) {
+              case 'correctionSuggest':
+                if (body.confirmed !== true || Object.keys(body).some((key) => !['op', 'locale', 'confirmed', 'context'].includes(key))) {
+                  return json({ ok: false, errorKey: 'quick.unavailable' }, 400)
+                }
+                return json(await assistant.suggest({ context: body.context, confirmed: true }))
+              case 'corrections':
+              case 'correctionPreview':
+              case 'correctionConfirm':
               case 'pending':
               case 'knowledge':
               case 'feedbackPreview':
               case 'feedbackConfirm': {
                 const fields = body.op === 'feedbackPreview' ? ['taskId', 'status', 'reviewToken']
-                  : body.op === 'feedbackConfirm' ? ['token'] : []
+                  : body.op === 'correctionPreview' ? ['decision']
+                    : ['feedbackConfirm', 'correctionConfirm'].includes(body.op) ? ['token'] : []
                 if (Object.keys(body).some((key) => !['op', 'locale', ...fields].includes(key)) ||
                     (body.locale != null && !safeLocale(body.locale))) {
                   return json({ ok: false, error: 'Invalid shortcut arguments', code: 400 }, 400)
                 }
                 const answer = await shortcuts[body.op](...fields.map((key) => body[key]))
-                if (answer.ok && body.op === 'feedbackConfirm') revision += 1
+                if (answer.ok && ['feedbackConfirm', 'correctionConfirm'].includes(body.op)) revision += 1
                 // 不把旧内核帮助、文件路径或错误输出传给任务与知识面板。
                 if (!answer.ok) return json({ ok: false, errorKey: fields.length ? 'task.stale' : 'quick.unavailable' })
                 return json(answer)

@@ -59,3 +59,5 @@ npm i -D @nebis/opencode
 要求 PATH 上有 `@nebis/cli`。它不是依赖项；插件只启动命令，从不 import 内核。
 
 MIT。见[主 README](https://github.com/CurtisTong/nebis#readme)。
+
+明确纠正包含临时限定时，引用使用 `temporary#` 摘要。`nebis corrections --json` 不将这些请求用于长期建议。

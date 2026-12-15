@@ -20,7 +20,7 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **版本要求。** 本节新功能需使用 0.3.2 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.4.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -442,6 +442,8 @@ roi [--days 30] [--file pairs.json] [--prices prices.json]  查看覆盖率、�
 daily [--prices prices.json] [--impact pairs.json]  查看滚动一天报告
 weekly [--prices prices.json] [--impact pairs.json]  查看滚动七天报告
 stale [--file baseline.json] [--days 30]  列出可能过期的知识
+corrections             核对跨会话重复纠正、改进提案及后续任务
+corrections review      从标准输入预览决定，带 reviewToken 和 --write 才保存
 patterns [--days 30]     跨会话查找可能的共同根因
 compare --file compare.json [--write]  预备回放卡，不执行检查器
 recall --preview --task-type <type> -- <text…>  预览自动召回内容与预算
@@ -580,9 +582,13 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.3.2 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.4.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
+
+**重复纠正与后续复查。** 在 DSH「知识 → 重复纠正」查看近 30 天同项目和宿主的独立会话。相同指纹仅提示核对。不同措辞从每个来源最近五个单次指纹中成对抽查，可能漏掉更早的线索。临时要求、工具失败和同会话重试不能单独触发建议。仅有历史指纹时无法判断原话或当时是否临时。可自行编辑对象、约束、改法，或明确授权宿主模型仅处理本次填写的两条摘要。建议会占用复盘配额，模型不可用时仍可手工处理。
+
+用 `nebis corrections --json` 查看候选 `id`、证据、已采纳规则和复查结果。将 `{"action":"accept","id":"<id>","sameScope":true,"object":"生产配置","constraint":"不覆盖","solution":"rule","text":"保留现有配置文件"}` 作为标准输入交给 `nebis corrections review --json`。核对后在同一对象中加入返回的 `reviewToken`，再加 `--write`。`ignore` 只需要 `action` 和 `id`。偏好 `memory`、项目规则 `rule` 和技能 `skill` 需另审提案。用户库中的项目规则和技能、补测试 `test`、检查工具 `lint` 保留为人工行动项。复查用 `action=check`，另传 `id`、`taskId`、布尔 `applicable`、`repeated` 和 `adopted`，后两项允许 `null`。复发率仅计已明确反馈的适用独立任务，分开核对匹配、提供、采用和验收。疑似误合并、漏匹配或未核实的任务单列。
 
 DSH 待办按本轮事件显示时间和回执。未收到事件、正在记录、配置跳过、写入失败和无法确认分别显示。只有命令成功且回执匹配才显示已记录。首次观测未必对应新安装，不能据此计算安装成功率。出现异常可从待办打开接入检查。
 

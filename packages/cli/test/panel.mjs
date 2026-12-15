@@ -3100,6 +3100,24 @@ await checkAsync('任务验收限制范围和参数，预览后仅能确认一�
   assert(page.render().text.includes('验收已记录') && !(await post(body)).ok, '已确认的预览不得重放')
 })
 
+await checkAsync('重复纠正候选不能按指纹直接采纳，忽略需要一次性确认', async () => {
+  const id = 'a'.repeat(24)
+  const evidence = ['a', 'b'].map((letter) => ({ session: letter.repeat(24), at: '2026-01-01T00:00:00Z', fingerprint: 'e'.repeat(16) }))
+  const { page, click, post } = reviewPage({ runFeedback: async (args, input) => ({ ok: true,
+    value: args[1] === 'review' ? { scope: 'user', decision: input, written: args.includes('--write'), reviewToken: 'f'.repeat(64) }
+      : { scope: 'user', project: id, candidates: [{ id, kind: 'exact', evidence, tool: 'zcode' }], rules: [] } }) })
+  await click('知识')
+  await click('重复纠正')
+  assert(page.render().text.includes('多次出现相同指纹') && page.render().button('审阅改进').props.disabled, '必须先核对范围')
+  assert(!(await post({ op: 'correctionSuggest', context: 'private' })).ok, '未授权不得发送')
+  await click('忽略本条')
+  await click('确认决定')
+  const { body } = page.requests.at(-1)
+  assert(body.op === 'correctionConfirm' && !(await post(body)).ok, '禁止重放确认')
+  await click('返回纠正列表')
+  assert(page.render().text.includes('多次出现相同指纹'), '应可再次打开候选')
+})
+
 await checkAsync('一张验收卡优先展示，其他任务和诊断分开，跳过需确认', async () => {
   const tasks = [{ ...reviewTask, featured: true, reviewKind: 'sample', sampleProbability: 0.2 },
     { ...reviewTask, taskId: 'c'.repeat(24), reviewKind: 'diagnostic' },

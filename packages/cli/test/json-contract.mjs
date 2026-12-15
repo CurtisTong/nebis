@@ -95,6 +95,11 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
     probes: [['items', 'array']],
   },
+  corrections: {
+    required: ['scope', 'project', 'candidates', 'rules', 'ignored', 'warnings'],
+    allowed: ['scope', 'project', 'candidates', 'rules', 'ignored', 'warnings'],
+    probes: [['candidates', 'array'], ['rules', 'array'], ['ignored', 'number']],
+  },
   patterns: {
     required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
     allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],

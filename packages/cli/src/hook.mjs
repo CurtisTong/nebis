@@ -2,6 +2,7 @@ import fs from 'node:fs'
 
 import { billingOf, hostIdDigest, measurements } from './record.mjs'
 import { sha256, shortSessionId } from './util.mjs'
+import { isHostInjectedRef } from './views.mjs'
 
 /**
  * Native hook payload -> normalized record.
@@ -85,6 +86,11 @@ export function correctionCategory(text) {
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
   if (BARE_NEGATION.test(trimmed)) return 'negation'
   return 'negation'
+}
+
+// 在摘要前标记一次性要求，保留本轮纠正计数，避免把它当作长期约束的证据。
+export function isTemporaryCorrection(text) {
+  return /这次|这回|这轮|这一次|本次|本轮|临时|暂时|仅限当前|只限当前|\b(?:this (?:time|once|turn|task|session)|for now|temporar(?:y|ily)|one[- ]off|just once)\b/i.test(text)
 }
 
 /** Counts per category, for one record's S2 signal. */
@@ -547,8 +553,10 @@ function zcodeSignal(raw, base) {
   if (event === 'UserPromptSubmit') {
     const prompt = raw.prompt
     if (!looksLikeCorrection(prompt) || correctionCategory(prompt) !== 'explicit') return null
+    if (isHostInjectedRef(prompt.trim()) || /^<(?:system-reminder|tool_result|local-command-stdout)\b/i.test(prompt.trim())) return null
     const detail = prompt.replace(/不对|错了|还是不行|重做|\b(?:wrong|redo)\b/gi, '')
-    const refs = (detail.match(/\p{L}/gu) ?? []).length >= 4 ? [`explicit#${digest(prompt)}`] : []
+    const label = isTemporaryCorrection(prompt) ? 'temporary' : 'explicit'
+    const refs = (detail.match(/\p{L}/gu) ?? []).length >= 4 ? [`${label}#${digest(prompt)}`] : []
     return { ...base, outcome: 'partial', signals: makeSignals(0, 1, [], refs, { explicit: 1 }) }
   }
   if (raw.is_interrupt === true || raw.isInterrupt === true) return { ...base, outcome: 'aborted', signals: [] }

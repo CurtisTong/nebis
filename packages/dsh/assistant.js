@@ -208,7 +208,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     changed()
   }
 
-  async function analyze(batch, automatic, background, signal, guard) {
+  async function analyze({ batch, summaries, automatic = false, background = false, signal, guard }) {
     const mode = automatic ? 'auto' : 'manual'
     const trigger = background ? 'background' : 'manual'
     const reflector = model
@@ -216,7 +216,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const invoke = async (call) => {
       const entry = reflector.reportsUsage ? { id: randomUUID(), mode } : null
       if (entry) await reportUsage({ ...entry, outcome: 'started' })
-      let start, drafts
+      let start, result
       let outcome = 'skipped'
       try {
         guard()
@@ -224,11 +224,11 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
         update({ day: dayOf(now()), used: snapshot().used + 1 })
         start = now()
         outcome = 'failed'
-        drafts = await call()
+        result = await call()
         guard()
-        if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
+        if (!summaries && !Array.isArray(result)) throw new Error('Invalid reflection response')
         outcome = 'success'
-        return drafts
+        return result
       } catch (error) {
         refresh()
         if (start !== undefined && (error?.name === 'AbortError' || signal.aborted || !active || (automatic && state.mode !== 'auto'))) {
@@ -238,7 +238,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       } finally {
         refresh()
         const events = start === undefined ? [] : [{ kind: 'reflection', mode, trigger, outcome, tokens: usage.tokens ?? null,
-          durationMs: Math.max(0, now() - start), count: Array.isArray(drafts) ? drafts.length : 0 }]
+          durationMs: Math.max(0, now() - start), count: Array.isArray(result) ? result.length : 0 }]
         // 先保存结算结果，进程退出或命令失败时可用原 UUID 补报，无需再次请求模型。
         const pendingUsage = entry && { ...entry, outcome, ...usage }
         update({ pendingUsage }, ...events)
@@ -251,12 +251,12 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
         }
       }
     }
-    return reflector.reportsUsage
-      ? reflector(batch, { signal, invoke, onUsage: (value) => { usage = value } })
-      : invoke(() => reflector(batch, { signal }))
+    const options = { signal, invoke, onUsage: (value) => { usage = value } }
+    if (summaries) return reflector.suggest(summaries, options)
+    return reflector.reportsUsage ? reflector(batch, options) : invoke(() => reflector(batch, { signal }))
   }
 
-  async function processBatch(automatic, background, signal) {
+  async function processJob(automatic, background, signal, summaries) {
     const authorization = state.authorization
     const guard = () => {
       refresh()
@@ -270,6 +270,15 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       await flushUsage()
       guard()
       if (background || !model) return
+    }
+    // 单次授权只覆盖这两条摘要，不读取复盘批次、不提交或导出提案。
+    if (summaries) {
+      if (snapshot().used >= state.dailyLimit) return
+      setPhase('analyzing')
+      const suggestion = await analyze({ summaries, signal, guard })
+      guard()
+      if (state.pendingUsage) throw new Error(usageError)
+      return ok(suggestion)
     }
     if (automatic && state.pendingExport) {
       await exportChanges(guard)
@@ -302,7 +311,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     }
     update({ error: null, retry })
     setPhase('analyzing')
-    const drafts = await analyze(batch, automatic, background, signal, guard)
+    const drafts = await analyze({ batch, automatic, background, signal, guard })
     guard()
     if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
     setPhase('filing')
@@ -326,13 +335,13 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     if (automatic && state.pendingExport) await exportChanges(guard)
   }
 
-  function startJob(background) {
+  function startJob(background, summaries) {
     if (!active || (!model && !state.pendingUsage) || loadError) return fail(loadError ?? 'DSH model unavailable', 409)
     if (job || writing || configuring) return fail('Another operation is running', 409)
     const release = acquire()
     if (!release) return fail('Another instance is reflecting', 409)
     refresh()
-    const automatic = state.mode === 'auto'
+    const automatic = !summaries && state.mode === 'auto'
     if (loadError || (background && now() < state.retryAfter) || (!state.pendingUsage &&
         (!model || (background && !automatic) || (snapshot().used >= state.dailyLimit && !(automatic && state.pendingExport))))) {
       release()
@@ -343,7 +352,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const timeout = setTimeout(() => controller.abort(new Error('DSH reflection timed out')), 120_000)
     timeout.unref?.()
     setPhase('reading')
-    job = processBatch(automatic, background, signal).catch((error) => {
+    job = processJob(automatic, background, signal, summaries).catch((error) => {
       refresh()
       const reason = signal.aborted ? signal.reason : error
       if (active && reason?.name !== 'AbortError' && (!automatic || state.mode === 'auto')) {
@@ -358,7 +367,22 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       setPhase('idle')
       release()
     })
-    return ok(snapshot())
+    return summaries ? job : ok(snapshot())
+  }
+
+  async function suggest(input) {
+    const unavailable = { ok: false, errorKey: 'quick.unavailable' }
+    if (input?.confirmed !== true || !model?.reportsUsage || typeof model.suggest !== 'function') return unavailable
+    const { context } = input
+    if (typeof context !== 'string' || context.length > 1000 || /[a-f0-9]{16}/i.test(context)) return unavailable
+    const summaries = context.split(/\r?\n/).map((line) => line.trim())
+    if (summaries.length !== 2 || summaries.some((line) => !line || /[\p{Cc}\u2028\u2029]/u.test(line))) return unavailable
+    try {
+      const result = await startJob(false, summaries)
+      return result?.ok ? result : unavailable
+    } catch {
+      return unavailable
+    }
   }
 
   function check() {
@@ -419,7 +443,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       version++
       check()
     },
-    check, snapshot, configure, preview,
+    check, snapshot, configure, preview, suggest,
     reflect: () => startJob(false),
     settled: () => job ?? Promise.resolve(),
     accepted(id, result, row) {
