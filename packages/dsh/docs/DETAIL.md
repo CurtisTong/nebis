@@ -6,81 +6,66 @@ work stop?**
 
 ## Screens
 
-**The answer first** — one card, before anything else: how many proposals are
-waiting for a human, how long the oldest has waited, how many would be refused
-right now, and what the loop needs next. The next steps are the loop's own
-order — reflect, decide, export, close the batch — and each is shown only while
-the kernel's state says it is still open: `nebis reflect` in a new session for
-a batch nobody has reflected on, the proposals below when any are waiting,
-`nebis export --write` after a merge made here, `nebis reflect --done` once a
-batch has been reflected on (closing does not lose a proposal, which is already
-a file). Every command names the store it acts on (`--scope user` /
-`--scope project`), and a project store says which directory to run it in,
-because a bare command run elsewhere acts on another store. With something
-waiting, the card also carries the
-one step from the answer to the work: a control that takes the reader down to
-the table.
+**Pending proposals** come first. The first screen shows how many proposals are
+waiting, including any filed before the reporting window, and the oldest wait
+in days. Each row starts with the proposal title and wraps on narrow screens.
+The kernel uses the same checks as `proposal accept` to show the current verdict,
+diagnostic code and advice. It also computes confidence from the evidence.
+A long or mixed list can be filtered by verdict using the kernel's counts.
 
-**A chain of stages** — capture / reflection / gate / consumption, in the loop's
-order, each card splitting only its own total: captured turns and how many carried
-a learnable signal, the reflection batches and how many produced anything, the gate
-(filed / merged / refused / rolled back) and consumption (skills, how many were read
-at least once, how many never were). The four stages do not share a unit, so this
-is a chain and not a narrowing funnel — a funnel that narrows would draw a
-comparison the data does not support. A bar says what it measures, and its legend
-names every part in the kernel's own counts. A share is printed only when the
-sample is large enough to mean something, and a count of zero is printed
-without a swatch, because the bar has no such part.
+Select **Review** in the row to open the summary. For a blocked proposal, the
+same button reads **View issue**. **Source**
+shows the cited sessions, whether they remain in the queue, ledger entries,
+what the proposal became and how often it was read. **Refuse** asks for a reason.
 
-**What the loop lost** — on the stage it happened to: turns a hook dropped and
-never recorded (with the reasons), records the kernel could not read (a part of
-the capture bar, not a footnote), batch files that could not be read, batches
-with no recorded outcome, proposals merged with `--force` — and, of those, the
-ones the store merged by itself (`AUTO_MERGE_MEMORY_ADD`, which the kernel
-records in the same shape) — and the names of the skills nobody has read. A loop
-that lost nothing says none of it. When retention has already pruned part of the
-window, the caveat that the counts are a lower bound sits under the chain, not
-behind a fold; when the store has no queue at all, the page says which of the
-two kinds of empty that is, in the kernel's own terms, and only calls it a loop
-that never ran when every stage is empty as well.
+The panel shows each step only while it is open. Run `nebis reflect` in a new
+session for an unreviewed batch, decide on pending proposals, run
+`nebis export --write` after a merge here, then `nebis reflect --done` once the
+batch has been reflected on. Closing the batch leaves proposal files intact.
+Every command names its store (`--scope user` / `--scope project`). For a project
+store, the panel also shows the working directory.
+
+**Recent decisions** appear after the list and before **Activity**, newest first.
+They include merges (forced and automatic merges are marked), refusals (with
+the kernel's code and advice or the reviewer's reason) and rollbacks in the
+window. The kernel counts additional decisions beyond the display limit. Each
+row opens the proposal's history.
+
+**Activity** covers four stages, each with its own unit and total.
+
+- **Conversations** — recorded turns and how many carried a signal
+- **Reviews** — reflection batches and how many produced results
+- **Proposals** — filings, merges, refusals and rollbacks
+- **Skill usage** — skills read at least once and those never read
+
+Each stage flags relevant issues, including dropped turns and their causes,
+unreadable records or batch files, batches with no recorded outcome and skills
+nobody has read. Proposal handling identifies merges with `--force` and shows
+how many of those were automatic (`AUTO_MERGE_MEMORY_ADD`). If retention has
+pruned part of the window, a note below the overview marks counts as lower
+bounds. When the queue is empty, the panel gives the kernel's reason. It only
+says the loop never ran if every stage is empty.
 
 **Memory** — the claims by where they are in their life: active, scheduled,
 expired, retired, rolled back, superseded. `expired` and `retired` are kept
 apart: an expired claim passed its own date and nobody retired it (still merged,
 no longer read); a retired one is a person having stopped it.
 
-**Pending** — every proposal waiting for a human, judged by the same two
-predicates `proposal accept` uses, so "would pass" is that command's answer rather
-than an estimate. Each row shows the text the proposal proposes, the verdict it
-would get now, the diagnostic code and the sentence that says what to do about it,
-and the confidence the kernel computed from the evidence. Selecting a row opens its
-**chain** right underneath it — the sessions it cites (and whether the queue still
-holds them), the ledger lines, what it became, and how often it was read. A long
-or mixed list can be narrowed to the proposals that would pass or the ones that
-would be refused, and the counts on that filter are the kernel's. Pending is a
-backlog, so it is drawn beside the chain rather than as a stage in it; with
-nothing pending, neither the backlog card nor the table is drawn.
-
-**Chains** — anything the store holds can be traced, not only what is waiting. A
-lookup box takes a proposal id, a skill name or a session id, and the kernel
+**Source lookup** can trace any stored proposal, skill or session. Enter a
+proposal id, skill name or session id, and the kernel
 decides which it is. A skill's chain is its live body, the copies shadowed here
 and never loaded, every stored version with the proposal that wrote it, and its
 reads; a session's chain is the turns it produced with their signals, the
 batches those turns opened, and the proposals that cite it. Skill names in the
-consumption card, session ids in evidence rows and proposal ids inside a chain
+skill usage section, session ids in evidence rows and proposal ids inside a chain
 are controls that open the chain they name, and a chain opened from another
 chain has a way back: a stack that returns to the chain that was open last, and
 reads it again rather than restoring what it said before. A session shows its
 latest twenty turns with the rest counted, and a lookup that failed can be tried
 again in place.
 
-**Recent decisions** — what the gate decided in the window, newest first, capped
-by the kernel with the rest counted: merged (and whether it was forced or
-automatic), refused (with the code, and the kernel's sentence or the words of
-the person who refused it — whichever is true), rolled
-back. A page that lists only what is still waiting cannot answer "what happened
-to the proposal I filed"; this is the list that can, and every row opens the
-chain of the proposal it names.
+**Technical details** include the kernel version, revision, store path, retention,
+watcher status and the command to reproduce the report in a terminal.
 
 **Refusals** — grouped by *kind of no*: `expected` (measured and did not clear the
 bar — ordinary filtering), `defect` (the evidence or the target does not line up —
@@ -124,19 +109,19 @@ a report that comes back in another language is not treated as an answer at all.
   for a reason, because the reason is stored as the human's own words and shown
   to whoever reads the proposal next.
 - **What a merge said outlives the row.** After the kernel applies a proposal the
-  panel closes and the outcome moves under the summary card until it is dismissed,
+  panel closes and the outcome stays visible until dismissed,
   so a warning about that merge ("this merge cannot be rolled back") is still
-  readable after the proposal has left the table. A plain result leaves the reader
+  readable after the proposal has left the list. A plain result leaves the reader
   where they were, on the next row; a result the kernel warned about takes focus.
   The outcome also names the step after a merge — `nebis export --write` — because
   the store is lazy until it is exported and the page does not export. A write
   the kernel refused after its panel was closed is kept the same way ("was not
   merged", with the kernel's sentence) rather than dropped because nobody was
   looking, and nothing is offered for export when nothing was written.
-- **A document being read is not taken away.** If the proposal leaves the table
+- **A document being read is not taken away.** If the proposal leaves the list
   while its panel is open — another window, or a terminal, decided it — the panel
   stays, is read again, and says what became of the proposal; the button that
-  would act on a decided proposal is gone. Narrowing the table with the filter
+  would act on a decided proposal is gone. Narrowing the list with the filter
   does not hide the row whose panel is open, and a filter whose proposals are
   gone is turned off rather than left to greet the next ones. A reason being
   written is kept by
@@ -154,7 +139,7 @@ a report that comes back in another language is not treated as an answer at all.
   panel cannot disagree with the command because it is not computing anything.
 - **No network of its own.** The kernel stays inert; the only outbound path in this
   project is still `nebis publish <id> --write`.
-- **The team account is the ledger, shown as it is.** When `panel.ledger` names a
+- **Team ledger.** When `panel.ledger` names a
   file, a section reads it and prints the document `nebis-ledger merge` wrote: the
   window, how many reports went in, the team's records/skills/proposals, the weekly
   trend and the evidence block, plus which file it read. It is a file read on

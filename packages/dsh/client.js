@@ -7,10 +7,7 @@ window.__ModuleLoader__.load({
      * Four decisions shape this file, and each one came out of a review rather
      * than out of taste:
      *
-     * 1. **The answer comes first.** A reader who opens this page has one
-     *    question in mind — "is anything waiting for me?" — so the first card
-     *    answers it with numbers the kernel already computed, and the loop is
-     *    the second thing on the page rather than the first.
+     * 1. 首屏先显示待审阅提案，运行统计与历史记录放在操作之后。
      * 2. **The loop is a chain of stages, not a tapering funnel.** The stages
      *    do not share a unit (turns, batches, proposals, skills), so a funnel
      *    that narrows would draw a comparison the data does not support. Each
@@ -66,27 +63,27 @@ window.__ModuleLoader__.load({
       en: {
         'tab.label': 'nebis',
         title: 'nebis',
-        subtitle: 'the memory loop, and what is waiting on you',
-        'state.live': 'live',
+        subtitle: 'Proposal inbox',
+        'state.live': 'Live',
+        'state.failed': 'Update failed',
         'state.polling': 'polling',
         'state.updated': 'updated {t}',
-        window: 'window',
+        window: 'Last {n} days',
         'unit.day': 'day',
         'unit.days': 'days',
 
-        'summary.pending': '{n} proposals are waiting for you',
-        'summary.none': 'nothing is waiting for you',
-        'summary.oldest': 'the oldest has waited {d} {unit}',
-        'summary.refused': '{n} would be refused right now',
-        'summary.passable': '{n} would pass as they are',
-        'summary.clear': 'the gate has no backlog · {merged} merged',
-        'summary.jump': 'go to them',
+        'summary.single': '1 proposal to review',
+        'pending.underDay': 'Under 1 day',
+        'act.reasonReview': 'View issue',
+        'summary.pending': '{n} proposals to review',
+        'summary.none': 'No pending proposals',
+        'summary.oldest': 'Oldest · {d} {unit}',
 
-        'section.flow': 'how the loop is doing',
-        'stage.capture': 'capture',
-        'stage.reflection': 'reflection',
-        'stage.gate': 'gate',
-        'stage.consumption': 'consumption',
+        'section.flow': 'Activity',
+        'stage.capture': 'Conversations',
+        'stage.reflection': 'Reviews',
+        'stage.gate': 'Proposals',
+        'stage.consumption': 'Skill usage',
         'unit.turns': 'turns',
         'unit.batches': 'batches',
         'unit.proposals': 'proposals',
@@ -114,9 +111,7 @@ window.__ModuleLoader__.load({
         'warn.autoMerged': 'of those, {n} automatically (AUTO_MERGE_MEMORY_ADD)',
         'legend.note': 'bar width is a share, not an amount',
         'legend.decided': 'the rate counts every proposal that was decided',
-        'flow.stock': 'a backlog — the window does not clear it; it waits for a person',
-        'flow.stockTitle': '{n} still waiting at the gate',
-        'flow.outside': '{n} of them were filed before this window',
+        'flow.outside': '{n} submitted before this reporting period',
 
         'memory.title': 'memory',
         'memory.active': '{n} active',
@@ -128,14 +123,11 @@ window.__ModuleLoader__.load({
         'memory.proposed': '{n} waiting',
         'memory.note': 'expired: its date passed and nobody retired it · retired: a person stopped it',
 
-        'section.pending': 'waiting for you',
-        'table.caption': 'proposals waiting for a decision, each with the verdict it would get now',
-        'th.verdict': 'if accepted now',
+        'section.pending': 'Pending proposals',
+        'th.verdict': 'Merge check',
         'th.object': 'what it proposes',
-        'th.age': 'waiting',
         'th.id': 'id',
-        'th.action': 'action',
-        'pending.wouldPass': 'would pass',
+        'pending.wouldPass': 'Ready to merge',
         'pending.noClaim': 'no text',
         'scope.skill': 'skill',
         'scope.memory': 'memory',
@@ -181,11 +173,11 @@ window.__ModuleLoader__.load({
         'trace.memory': 'memory',
         'merge.live': 'this body is live',
         'merge.replaced': 'replaced or unknown',
-        'act.review': 'review',
-        'act.reject': 'refuse',
-        'act.trace': 'see where it came from',
+        'act.review': 'Review',
+        'act.reject': 'Refuse',
+        'act.trace': 'Source',
         'act.reading': 'reading the proposal…',
-        'act.title.approve': 'approve {id}',
+        'act.title.approve': 'Review proposal · {id}',
         'act.title.reject': 'refuse {id}',
         'act.claim': 'claim',
         'act.change': 'what it changes',
@@ -225,7 +217,6 @@ window.__ModuleLoader__.load({
         'outcome.notMerged': '{id} was not merged',
         'outcome.notRefused': '{id} was not refused',
 
-        'outcome.export': 'run {cmd} so it is read by the next session',
 
         'section.more': 'more',
         'more.refused': '{n} refused',
@@ -270,7 +261,6 @@ window.__ModuleLoader__.load({
 
         'next.title': 'next',
         'next.reflect': 'run {cmd} in a new session — {n} records are waiting in the open batch',
-        'next.decide': 'decide the {n} proposals below',
         'next.export': 'run {cmd} so what was just merged is read by the next session',
         'next.close': 'run {cmd} to close the batch — it produced {n} proposals',
         'next.closeUnknown': 'run {cmd} to close the batch',
@@ -281,13 +271,13 @@ window.__ModuleLoader__.load({
 
 
         'filter.label': 'show proposals by the verdict they would get now',
-        'filter.all': 'all',
-        'filter.pass': 'would pass',
-        'filter.refused': 'would be refused',
+        'filter.all': 'All',
+        'filter.pass': 'Ready',
+        'filter.refused': 'Blocked',
         'filter.none': 'no proposal matches this filter',
 
-        'chain.title': 'chains',
-        'chain.label': 'find a chain',
+        'chain.title': 'Source lookup',
+        'chain.label': 'Find by',
 
         'chain.hint': 'proposal id, skill name or session id',
         'chain.open': 'look up',
@@ -328,7 +318,7 @@ window.__ModuleLoader__.load({
         'trace.forced': 'forced',
         'trace.autoMerged': 'auto-merged',
 
-        'recent.title': 'recent decisions',
+        'recent.title': 'Recent decisions',
         'recent.more': '{n} more in this window',
         'recent.when': 'decided',
         'recent.decision': 'decision',
@@ -349,7 +339,7 @@ window.__ModuleLoader__.load({
         'why.category': 'kind of no',
         'why.advice': 'what to do',
         'why.settled': 'already decided: this is what happened, not a prediction',
-        'team.title': 'the team account',
+        'team.title': 'Team ledger',
         'team.load': 'read the team ledger',
         'team.reload': 'read it again',
         'team.note': 'a separate document, written by nebis-ledger merge — never added to the numbers above',
@@ -385,31 +375,31 @@ window.__ModuleLoader__.load({
       zh: {
         'tab.label': 'nebis',
         title: 'nebis',
-        subtitle: '记忆闭环 · 等你处理的东西',
+        subtitle: '提案收件箱',
         'state.live': '实时更新',
-        'state.polling': '轮询中',
+        'state.failed': '更新失败',
+        'state.polling': '定时更新',
         'state.updated': '更新于 {t}',
-        window: '窗口',
+        window: '近 {n} 天',
         'unit.day': '天',
         'unit.days': '天',
 
-        'summary.pending': '{n} 条提案在等你处理',
-        'summary.none': '没有提案在等你处理',
-        'summary.oldest': '最老的一条等了 {d} {unit}',
-        'summary.refused': '{n} 条现在会被挡下',
-        'summary.passable': '{n} 条现在就能通过',
-        'summary.clear': '闸门没有积压 · 已合并 {merged} 条',
-        'summary.jump': '去看',
+        'summary.single': '1 条待审阅',
+        'pending.underDay': '不足 1 天',
+        'act.reasonReview': '查看原因',
+        'summary.pending': '{n} 条待审阅',
+        'summary.none': '暂无待审阅提案',
+        'summary.oldest': '最长已等 {d} {unit}',
 
-        'section.flow': '循环跑到哪儿了',
-        'stage.capture': '采集',
-        'stage.reflection': '反思',
-        'stage.gate': '闸门',
-        'stage.consumption': '消费',
+        'section.flow': '运行概况',
+        'stage.capture': '对话记录',
+        'stage.reflection': '复盘批次',
+        'stage.gate': '提案处理',
+        'stage.consumption': '技能使用',
         'unit.turns': '轮对话',
-        'unit.batches': '批反思',
+        'unit.batches': '批',
         'unit.proposals': '条提案',
-        'unit.skills': '条技能',
+        'unit.skills': '项技能',
         'rate.learnable': '{rate} 可学',
         'rate.merged': '{rate} 已合并',
         'rate.read': '{rate} 被读过',
@@ -425,17 +415,15 @@ window.__ModuleLoader__.load({
         'line.read': '{n} 条被读过',
         'line.never': '{n} 条没人读过',
         'flow.more': '另外 {n} 条',
-        'flow.nothing': '还没有记录到任何一轮对话——运行 `nebis doctor` 看接线状态',
+        'flow.nothing': '尚无对话记录。运行 nebis doctor 检查是否已接入。',
         'warn.dropped': '{n} 轮被丢弃、没有记入（{reasons}）',
         'warn.undecided': '没有记录结果的批次：{n} 批',
         'warn.unreadable': '读不了的批次文件：{n} 个',
         'warn.forced': '{n} 条是 --force 合并的',
         'warn.autoMerged': '其中 {n} 条是自动合并的（AUTO_MERGE_MEMORY_ADD）',
-        'legend.note': '条宽表示占比，不是绝对数量',
-        'legend.decided': '这个比例的分母是已裁决的提案',
-        'flow.stock': '这是积压——不随窗口清零，要等一次人工裁决',
-        'flow.stockTitle': '闸门里还压着 {n} 条',
-        'flow.outside': '其中 {n} 条提交于本窗口之前',
+        'legend.note': '色带表示各项内部占比',
+        'legend.decided': '合并率按已处理提案计算',
+        'flow.outside': '其中 {n} 条早于统计周期',
 
         'memory.title': '记忆',
         'memory.active': '{n} 条生效',
@@ -447,15 +435,12 @@ window.__ModuleLoader__.load({
         'memory.proposed': '{n} 条等待中',
         'memory.note': '已过期：到期了但没人停用它 · 已停用：人决定停用',
 
-        'section.pending': '等你处理',
-        'table.caption': '等待裁决的提案，以及每一条现在会得到的判定',
-        'th.verdict': '现在会怎样',
-        'th.object': '它要做什么',
-        'th.age': '等了',
+        'section.pending': '待审阅提案',
+        'th.verdict': '合并检查',
+        'th.object': '提案内容',
         'th.id': '编号',
-        'th.action': '操作',
-        'pending.wouldPass': '可以通过',
-        'pending.noClaim': '没有正文',
+        'pending.wouldPass': '可合并',
+        'pending.noClaim': '暂无正文',
         'scope.skill': '技能',
         'scope.memory': '记忆',
         'scope.preset': '预设',
@@ -479,12 +464,12 @@ window.__ModuleLoader__.load({
         'status.rejected': '已拒绝',
         'status.rolled_back': '已回滚',
         'veto.unreadable': '无法判定',
-        'veto.risk': '风险表挡下',
-        'veto.gate': '回放闸门挡下',
-        'veto.target': '目标已变',
-        'veto.rule': '结构性规则挡下',
+        'veto.risk': '未通过风险检查',
+        'veto.gate': '未通过回放验证',
+        'veto.target': '目标已变更',
+        'veto.rule': '不符合合并规则',
         'trace.close': '收起',
-        'trace.claim': '主张',
+        'trace.claim': '提案内容',
         'trace.risk': '风险',
         'trace.status': '状态',
         'trace.evidence': '证据',
@@ -496,39 +481,39 @@ window.__ModuleLoader__.load({
         'trace.gaps': '缺口',
         'trace.observed': '已被观测',
         'trace.unobserved': '不在保留的队列里',
-        'trace.loading': '正在读取这条链…',
+        'trace.loading': '正在查询来源…',
         'trace.memory': '记忆',
         'merge.live': '这个正文仍是当前生效的',
         'merge.replaced': '已被替换或未知',
         'act.review': '审阅',
         'act.reject': '拒绝',
-        'act.trace': '查看来路',
+        'act.trace': '来源',
         'act.reading': '正在读取提案…',
-        'act.title.approve': '批准 {id}',
+        'act.title.approve': '审阅提案 · {id}',
         'act.title.reject': '拒绝 {id}',
-        'act.claim': '主张',
-        'act.change': '会改什么',
+        'act.claim': '提案内容',
+        'act.change': '变更范围',
         'act.evidence': '证据',
         'act.measured': '回放测过',
         'act.measuredMeta': '{card} · 按 {score} 计分 · 跑了 {runs} 次',
         'act.baseline': '基线',
         'act.candidate': '候选',
         'act.body': '将写入的正文',
-        'act.bodyIsClaim': '就是上面这条主张——它会作为记忆条目写入',
-        'act.bodyRetire': '没有正文——它点名的那条会被标记为停用',
-        'act.none': '没有正文——这次改动不写入新的文字',
+        'act.bodyIsClaim': '将上方内容写入记忆。',
+        'act.bodyRetire': '暂无正文——它点名的那条会被标记为停用',
+        'act.none': '本次改动不写入新内容。',
         'act.command': '将运行的命令',
         'act.warnings': '警告',
         'act.notPending': '这条提案已经不在等待裁决——它现在是{bucket}',
         'act.gone': '这条提案已经不在等待裁决',
-        'act.blocked': '现在合并会被闸门挡下，而这个页面没有 --force——如果它不该留着，就在这里拒绝它',
-        'act.blockedSettle': '合并不会成功：内核会拒绝它，并把它移入 rejected，理由是内核自己的那句话。这个页面没有 --force；在这里还能做的决定，是用你自己的话拒绝它。',
+        'act.blocked': '当前未通过检查。尝试合并时会重新检查，未通过的提案将继续待审。',
+        'act.blockedSettle': '尝试合并会自动拒绝这条提案，因此此处已关闭合并。你也可以填写理由并拒绝。',
         'act.blockedUnknown': '内核无法判定这条提案，所以页面不提供合并。你仍然可以用自己的话拒绝它。',
 
         'act.confirm': '确认并合并',
         'act.cancel': '取消',
-        'act.reason': '你的理由——会以你的话记在提案上，并给下一个读它的人看',
-        'act.reasonNeed': '先写一句理由',
+        'act.reason': '拒绝理由会保存在提案中，其他审阅人可见。',
+        'act.reasonNeed': '请填写拒绝理由',
         'act.confirmReject': '确认拒绝',
         'act.busy': '处理中…',
         'act.refused': '内核拒绝了这次操作',
@@ -544,7 +529,6 @@ window.__ModuleLoader__.load({
         'outcome.notMerged': '{id} 没有合并',
         'outcome.notRefused': '{id} 没有被拒绝',
 
-        'outcome.export': '运行 {cmd}，让它对下一次会话生效',
 
         'section.more': '更多',
         'more.refused': '{n} 条被拒',
@@ -563,7 +547,7 @@ window.__ModuleLoader__.load({
         'tools.corrections': '纠正',
         'section.history': '保留窗口之前',
         'history.none': '还没有清理过，所以没有窗口因保留策略丢失',
-        'line.history': '{from} … {to} · {records} 轮对话 · {learnable} 条可学 · {batches} 批反思（{productive} 批有产出）',
+        'line.history': '{from} … {to} · {records} 轮对话 · {learnable} 条可学 · {batches} 批（{productive} 批有产出）',
         'coverage.lower': '这些数字是下限',
         'coverage.queue': '队列数据从 {d} 起',
         'coverage.usage': '使用记录从 {d} 起',
@@ -588,27 +572,26 @@ window.__ModuleLoader__.load({
         'scope.project': '项目存储库',
 
         'next.title': '下一步',
-        'next.reflect': '在新会话里运行 {cmd}——这个批次里有 {n} 条记录在等',
-        'next.decide': '裁决下面的 {n} 条提案',
-        'next.export': '运行 {cmd}，让刚合并的内容对下一次会话生效',
+        'next.reflect': '在新会话里运行 {cmd}——本批次有 {n} 条记录待复盘',
+        'next.export': '运行 {cmd}，让已合并的内容在下次会话中生效。',
         'next.close': '运行 {cmd} 关闭这个批次——它产出了 {n} 条提案',
         'next.closeUnknown': '运行 {cmd} 关闭这个批次',
-        'next.closeEmpty': '这个批次还没有产出提案：再运行一次 nebis reflect，或用 {cmd} 关掉它',
+        'next.closeEmpty': '本批次暂无提案。可再次运行 nebis reflect，或用 {cmd} 结束复盘',
         'next.unplaced': '有 {n} 条提案的时间读不出来，无法判断是否属于这个批次',
         'next.inProject': '在 {label} 目录里运行——项目命令在别处运行会作用到另一个存储库上',
         'next.projectDir': '项目目录',
 
 
-        'filter.label': '按现在会得到的判定筛选提案',
+        'filter.label': '按合并状态筛选',
         'filter.all': '全部',
-        'filter.pass': '可以通过',
-        'filter.refused': '会被挡下',
-        'filter.none': '没有符合这个筛选的提案',
+        'filter.pass': '可合并',
+        'filter.refused': '暂不可合并',
+        'filter.none': '没有符合条件的提案',
 
-        'chain.title': '来路',
-        'chain.label': '查一条来路',
+        'chain.title': '来源查询',
+        'chain.label': '查询对象',
 
-        'chain.hint': '提案 id、技能名或会话 id',
+        'chain.hint': '提案编号、技能名或会话编号',
         'chain.open': '查看',
         'chain.close': '关闭',
         'chain.back': '返回',
@@ -647,10 +630,10 @@ window.__ModuleLoader__.load({
         'trace.forced': '强制合并',
         'trace.autoMerged': '自动合并',
 
-        'recent.title': '最近裁决',
+        'recent.title': '最近处理',
         'recent.more': '本窗口内另外 {n} 条',
-        'recent.when': '裁决于',
-        'recent.decision': '裁决',
+        'recent.when': '处理时间',
+        'recent.decision': '结果',
 
         'act.kind': '类型',
         'act.tags': '标签',
@@ -658,20 +641,20 @@ window.__ModuleLoader__.load({
         'act.appliesThrough': '到 {d} 为止有效',
         'act.confidence': '置信度',
         'act.declared': '提案声明 {w}',
-        'act.derived': '内核算出 {w}',
+        'act.derived': '根据证据评估为{w}',
         'act.refuseHere': '拒绝这条',
-        'act.why': '为什么这样判',
-        'why.title': '内核会对这一条说什么',
+        'act.why': '查看判定依据',
+        'why.title': '判定依据',
         'why.pass': '风险表和回放闸门都不挡它：proposal accept 会把它写进去',
         'why.refused': '被挡下——下面这句就是内核自己的理由',
         'why.unjudged': '内核判定不了它，所以在任何闸门之前就会拒绝',
-        'why.category': '哪一类不',
-        'why.advice': '可以做什么',
+        'why.category': '问题类型',
+        'why.advice': '建议操作',
         'why.settled': '已经裁决过了：这里是发生过的事，不是预测',
         'team.title': '团队账本',
-        'team.load': '读团队账本',
+        'team.load': '查看团队账本',
         'team.reload': '重新读一遍',
-        'team.note': '这是另一份文档，由 nebis-ledger merge 写出——它从不加进上面的数字里',
+        'team.note': '查看由 nebis-ledger merge 汇总的团队数据。上方概况只统计本机记录。',
         'team.none': '还没有配置团队账本：把 panel.ledger 指向 nebis-ledger merge --out 写出的文件',
         'team.file': '读自',
         'team.window': '窗口 {d} 天，从 {since} 起 · {n} 份报告',
@@ -692,7 +675,7 @@ window.__ModuleLoader__.load({
 
         loading: '正在读取存储库…',
         'error.title': '读不到存储库',
-        'error.stale': '存储库又读不到了——这是上一次读到的报告',
+        'error.stale': '刷新失败，当前显示上次的报告',
         'error.hint': '运行 `nebis doctor` 看接线状态。',
         'error.notJson': '宿主返回的不是 JSON',
         'error.noRevision': '宿主没有回答修订号路由',
@@ -719,35 +702,34 @@ window.__ModuleLoader__.load({
      * that happens to be monospaced, and 11px is too small to review it in.
      */
     const CSS = [
-      '.nb-page{box-sizing:border-box;min-height:100%;overflow-y:auto;padding:calc(var(--dsh-frame-top-clearance,0px) + 14px) 24px 40px;background:var(--dsw-alias-bg-base,#ffffff);color:var(--dsw-alias-label-primary,#1f2328);font-size:var(--dsh-content-font-size,14px);line-height:1.55;font-family:var(--dsw-font-family,system-ui,-apple-system,"Segoe UI",sans-serif);}',
-      '.nb-inner{max-width:1040px;margin:0 auto;}',
-      '.nb-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;padding-bottom:12px;}',
-      '.nb-title{font-size:19px;font-weight:600;margin:0;letter-spacing:-0.01em;}',
-      '.nb-sub{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:var(--dsh-content-font-size-secondary,13px);}',
-      '.nb-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:16px;}',
-      '.nb-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;line-height:20px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);color:var(--dsw-alias-label-secondary,#4b5563);background:var(--dsw-alias-bg-layer-1,#ffffff);}',
-      '.nb-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#16a34a);display:inline-block;}',
+      '.nb-page{box-sizing:border-box;min-height:100%;overflow-y:auto;padding:calc(var(--dsh-frame-top-clearance,0px) + 14px) clamp(16px,3vw,32px) 40px;background:var(--dsw-alias-bg-base,#ffffff);color:var(--dsw-alias-label-primary,#1f2328);font-size:var(--dsh-content-font-size,14px);line-height:1.55;font-family:var(--dsw-font-family,system-ui,-apple-system,"Segoe UI",sans-serif);}',
+      '.nb-page{--nb-ink:var(--dsw-alias-label-primary,#19212e);--nb-muted:var(--dsw-alias-label-secondary,#596477);--nb-line:var(--dsw-alias-border-l1,#e2e6ec);--nb-accent:var(--dsw-alias-brand-primary,#245ec4);--nb-wash:color-mix(in srgb,var(--nb-accent) 8%,transparent);--nb-soft:var(--dsw-alias-bg-layer-2,#f6f8fa);overflow-wrap:anywhere;container-type:inline-size;}',
+      '.nb-page *{box-sizing:border-box;}',
+      '.nb-inner{max-width:960px;margin:0 auto;}',
+      '.nb-head,.nb-summary__line{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;}',
+      '.nb-head{padding:6px 0 16px;border-bottom:1px solid var(--nb-line);}',
+      '.nb-title{display:flex;align-items:center;gap:8px;font-size:19px;letter-spacing:-.035em;font-weight:650;margin:0;}',
+      '.nb-title svg{color:var(--nb-accent);}',
+      '.nb-sub{margin-left:5px;padding-left:13px;border-left:1px solid var(--nb-line);font-size:14px;letter-spacing:normal;font-weight:500;color:var(--nb-muted);}',
+      '.nb-meta,.nb-summary__meta,.nb-period{display:flex;align-items:center;gap:8px;color:var(--nb-muted);font-size:12px;font-variant-numeric:tabular-nums;}',
+      '.nb-meta span:last-child{margin-left:5px;}',
+      '.nb-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#168461);}',
       '.nb-dot--off{background:var(--dsw-alias-state-warn-primary,#d97706);}',
-      '.nb-card{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#ffffff);padding:14px 16px;}',
-      '.nb-summary{border-left:3px solid var(--dsw-alias-brand-primary,#2563eb);}',
-      '.nb-summary--idle{border-left-color:var(--dsw-alias-state-success-primary,#16a34a);}',
-      '.nb-summary__title{font-size:18px;font-weight:600;margin:0 0 4px;letter-spacing:-0.01em;}',
-      '.nb-summary__meta{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);}',
-      '.nb-summary__jump{margin-top:8px;}',
-      '.nb-next{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin-top:10px;padding:7px 10px;border-radius:8px;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-state-warn-label,#b45309);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 9%,transparent);}',
+      '.nb-summary{margin:28px 0 16px;}',
+      '.nb-summary__title{font-size:clamp(21px,3.2cqi,27px);line-height:1.35;font-weight:650;letter-spacing:-.025em;margin:0;}',
+      '.nb-next{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;margin-top:16px;padding:12px 16px;border-radius:8px;background:var(--nb-soft);font-size:13px;color:var(--nb-muted);}',
+      '.nb-next__label{font-weight:600;color:var(--nb-ink);}',
       '.nb-next__cmd{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:max(12px,var(--dsh-code-font-size,11px));color:var(--dsw-alias-label-primary,#1f2328);}',
-      '.nb-next__label{font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--dsw-alias-state-warn-label,#b45309);margin-right:8px;}',
-      '.nb-next__list{display:inline;margin:0;padding:0;list-style:none;}',
-      '.nb-next__step{display:inline;}',
-      '.nb-next__step + .nb-next__step::before{content:" · ";color:var(--dsw-alias-label-tertiary,#6b7280);}',
+      '.nb-next__list{display:grid;gap:6px;margin:0;padding:0;list-style:none;}',
       '.nb-next__note{display:block;margin-top:4px;color:var(--dsw-alias-label-secondary,#4b5563);}',
-      '.nb-outcome__next{color:var(--dsw-alias-label-secondary,#4b5563);overflow-wrap:anywhere;}',
-      '.nb-outcome__next code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:max(12px,var(--dsh-code-font-size,11px));color:var(--dsw-alias-label-primary,#1f2328);}',
       '.nb-stage__skills{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;}',
-      '.nb-filter{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto;}',
+      '.nb-filter{display:flex;flex-wrap:wrap;gap:4px 22px;}',
+      '.nb-filter .nb-btn{padding:6px 1px 10px;border:0;border-radius:0;border-bottom:2px solid transparent;font-variant-numeric:tabular-nums;text-decoration:none;}',
+      '.nb-filter .nb-btn[aria-pressed="true"]{color:var(--nb-accent);border-color:currentColor;font-weight:600;}',
       '.nb-lookup{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}',
       '.nb-lookup__label{font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600;color:var(--dsw-alias-label-secondary,#4b5563);}',
       '.nb-lookup__input{font:inherit;font-size:var(--dsh-content-font-size,14px);flex:1 1 220px;min-width:0;max-width:380px;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-1,#ffffff);color:var(--dsw-alias-label-primary,#1f2328);}',
+      '.nb-lookup__input::placeholder{color:var(--nb-muted);opacity:1;}',
       '.nb-lookup__input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px;}',
       '.nb-chain{margin-top:10px;}',
       '.nb-chain__head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:6px;}',
@@ -755,7 +737,7 @@ window.__ModuleLoader__.load({
       '.nb-chain__spacer{flex:1 1 auto;}',
       '.nb-recent__more{margin:8px 0 0;}',
 
-      '.nb-outcomes{display:grid;gap:8px;margin-top:10px;}',
+      '.nb-outcomes{display:grid;gap:8px;margin:12px 0;}',
       '.nb-outcome{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-radius:10px;font-size:var(--dsh-content-font-size-secondary,13px);border:1px solid color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 8%,transparent);}',
       '.nb-outcome--failed{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 8%,transparent);}',
       '.nb-outcome:focus{outline:none;}',
@@ -765,22 +747,17 @@ window.__ModuleLoader__.load({
       '.nb-outcome__title{font-weight:600;color:var(--dsw-alias-label-primary,#1f2328);overflow-wrap:anywhere;}',
       '.nb-outcome__reason{color:var(--dsw-alias-label-secondary,#4b5563);overflow-wrap:anywhere;}',
       '.nb-outcome__warn{color:var(--dsw-alias-state-warn-label,#b45309);overflow-wrap:anywhere;}',
-      '.nb-section{margin-top:22px;}',
-      // A section can be a jump target, so it can hold focus without a mouse;
-      // the ring is for a reader who got there from the keyboard.
-      '.nb-section:focus{outline:none;}',
-      '.nb-section:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:4px;border-radius:8px;}',
-      '.nb-section__head{display:flex;align-items:baseline;gap:8px;margin-bottom:8px;}',
-      '.nb-section__title{font-size:13px;font-weight:600;margin:0;}',
-      '.nb-section__count{font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);}',
-      '.nb-flow{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;}',
-      '.nb-stage{flex:1 1 210px;min-width:196px;box-sizing:border-box;display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#ffffff);padding:11px 13px 12px;}',
-      '.nb-stage__label{font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);margin:0 0 4px;}',
-      '.nb-stage__value{font-size:23px;font-weight:600;line-height:1.15;font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:5px;}',
+      '.nb-section{margin-top:32px;}',
+      '.nb-section__head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:14px;}',
+      '.nb-section__title{font-size:17px;letter-spacing:-.015em;font-weight:600;margin:0;}',
+      '.nb-flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px 0;padding:20px 0;background:var(--nb-soft);border-radius:12px;}',
+      '.nb-stage{min-width:0;padding:0 18px;}',
+      '.nb-stage + .nb-stage{border-left:1px solid var(--nb-line);}',
+      '.nb-stage__label{font-size:13px;font-weight:500;color:var(--nb-muted);margin:0 0 8px;}',
+      '.nb-stage__value{flex-wrap:wrap;font-size:23px;font-weight:600;line-height:1.15;font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:5px;}',
       '.nb-stage__unit{font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary,#4b5563);}',
       '.nb-stage__sub{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);margin-top:3px;}',
-      '.nb-arrow{align-self:center;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:15px;user-select:none;}',
-      '.nb-bar{display:flex;height:7px;border-radius:999px;overflow:hidden;background:var(--dsw-alias-bg-layer-2,#f6f7f9);margin-top:9px;}',
+      '.nb-bar{display:flex;height:5px;border-radius:3px;overflow:hidden;background:var(--nb-line);margin-top:10px;}',
       '.nb-bar__seg{height:100%;}',
       '.nb-bar__seg--keep{background:var(--dsw-alias-state-success-primary,#16a34a);}',
       '.nb-bar__seg--loss{background:var(--dsw-alias-border-l2,#d1d5db);}',
@@ -792,41 +769,51 @@ window.__ModuleLoader__.load({
       '.nb-legend__note{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px;margin:6px 0 0;}',
       '.nb-stage__warn{display:flex;gap:6px;align-items:baseline;margin-top:6px;font-size:12px;color:var(--dsw-alias-state-warn-label,#b45309);}',
       '.nb-stage__warn::before{content:"";flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-warn-primary,#d97706);transform:translateY(-1px);}',
-      '.nb-memory{margin-top:10px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:12px;padding:10px 13px;background:var(--dsw-alias-bg-layer-1,#ffffff);display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;}',
+      '.nb-memory{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;margin-top:14px;}',
       '.nb-memory__label{font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);}',
       '.nb-memory__value{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;}',
       '.nb-memory__state{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;font-size:12px;line-height:19px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);color:var(--dsw-alias-label-secondary,#4b5563);background:var(--dsw-alias-bg-layer-2,#f6f7f9);}',
       '.nb-memory__state--expired{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 45%,transparent);color:var(--dsw-alias-state-warn-label,#b45309);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 10%,transparent);}',
       '.nb-memory__note{flex:1 1 100%;font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);}',
-      '.nb-stock{margin-top:10px;border:1px dashed var(--dsw-alias-border-l2,#d1d5db);border-radius:12px;padding:10px 13px;background:var(--dsw-alias-bg-layer-1,#ffffff);display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;}',
-      '.nb-stock__value{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;}',
-      '.nb-stock__note{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);}',
-      '.nb-table-wrap{overflow-x:auto;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#ffffff);}',
-      '.nb-table{width:100%;min-width:760px;border-collapse:collapse;font-size:13px;}',
+      '.nb-table{width:100%;border-collapse:collapse;font-size:13px;}',
       '.nb-table--compact{min-width:0;font-size:var(--dsh-content-font-size-secondary,13px);}',
       '.nb-th{text-align:left;font-weight:600;font-size:12px;letter-spacing:0.04em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);padding:9px 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l1,#e5e7eb);white-space:nowrap;}',
       '.nb-th--num,.nb-td--num{text-align:right;font-variant-numeric:tabular-nums;}',
       '.nb-td{padding:11px 12px;border-bottom:1px solid var(--dsw-alias-border-l1,#e5e7eb);vertical-align:top;}',
       '.nb-table tbody tr:last-child .nb-td{border-bottom:none;}',
       '.nb-td--id{white-space:nowrap;}',
-      '.nb-td--actions{white-space:nowrap;}',
-      '.nb-td--drawer{padding:0 12px 12px;}',
-      '.nb-claim{font-weight:600;overflow-wrap:anywhere;}',
-      '.nb-obj{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);margin-top:2px;overflow-wrap:anywhere;}',
+      '.nb-inbox{margin:0;padding:0;border-top:1px solid var(--nb-line);list-style:none;}',
+      '.nb-entry{padding:20px 0;border-bottom:1px solid var(--nb-line);}',
+      '.nb-proposal{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px 14px;align-items:start;}',
+      '.nb-symbol{display:grid;place-items:center;width:34px;height:34px;color:var(--nb-accent);background:var(--nb-wash);border-radius:10px;}',
+      '.nb-symbol--skill{color:color-mix(in srgb,var(--nb-ink) 40%,#ac82f6);background:color-mix(in srgb,#9767ed 12%,transparent);}',
+      '.nb-claim{font-weight:600;overflow-wrap:anywhere;margin:0;}',
+      '.nb-description .nb-claim{font-size:1.08em;line-height:1.5;}',
+      '.nb-obj{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--nb-muted);margin-top:5px;overflow-wrap:anywhere;}',
+      '.nb-state,.nb-issue{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;}',
+      '.nb-state{margin-top:6px;}',
+      '.nb-id{font:12px var(--ds-font-family-code,ui-monospace,monospace);color:var(--dsw-alias-label-tertiary,#687385);}',
+      '.nb-issue .nb-advice,.nb-issue .nb-code{margin:0;}',
+      '.nb-entry .nb-drawer{margin-top:14px;}',
       // `nowrap` is not decoration: a table cell shrinks to min-content, and for
       // CJK that is one character — a badge reading 已拒 / 绝 in a narrow column is
       // the first thing a reader sees and the last thing they can parse.
       '.nb-verdict{display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;line-height:20px;border:1px solid transparent;white-space:nowrap;}',
-      '.nb-verdict--expected{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
+      '.nb-verdict--expected{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#00895c) 78%,var(--nb-ink));border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
       '.nb-verdict--defect{color:var(--dsw-alias-state-error-primary,#dc2626);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 12%,transparent);}',
-      '.nb-verdict--policy{color:var(--dsw-alias-state-warn-primary,#d97706);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
+      '.nb-verdict--policy{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#ac6000) 80%,var(--nb-ink));border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
       '.nb-verdict--unknown{color:var(--dsw-alias-label-secondary,#4b5563);border-color:var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-2,#f6f7f9);}',
+      '.nb-state .nb-verdict{background:transparent;border:0;padding:0;}',
+      '.nb-state .nb-verdict::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;}',
       '.nb-code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:max(12px,var(--dsh-code-font-size,11px));color:var(--dsw-alias-label-tertiary,#6b7280);display:block;margin-top:3px;}',
       '.nb-code--inline{display:inline;margin-top:0;}',
       '.nb-advice{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);margin-top:4px;}',
       '.nb-age{font-variant-numeric:tabular-nums;white-space:nowrap;}',
-      '.nb-actions{display:flex;gap:8px;align-items:center;margin-left:-8px;}',
-      '.nb-btn{font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;color:var(--dsw-alias-label-secondary,#4b5563);background:transparent;border:1px solid transparent;border-radius:8px;padding:3px 8px;min-height:26px;cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-align:left;display:inline-flex;align-items:center;}',
+      '.nb-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px;}',
+      '.nb-btn{font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;color:var(--nb-muted);background:transparent;border:1px solid transparent;border-radius:7px;padding:5px 9px;min-height:32px;max-width:100%;cursor:pointer;text-align:left;display:inline-flex;align-items:center;justify-content:center;}',
+      '.nb-actions .nb-review{min-width:7.7em;padding-inline:12px;background:var(--nb-wash);border-color:color-mix(in srgb,var(--nb-accent) 38%,transparent);color:var(--nb-accent);font-weight:600;}',
+      '.nb-actions .nb-review:hover,.nb-actions .nb-review[aria-expanded="true"]{background:color-mix(in srgb,var(--nb-accent) 16%,transparent);color:var(--nb-accent);}',
+      '.nb-actions .nb-btn:last-child:hover{color:var(--dsw-alias-state-error-primary,#b52a2a);}',
       '.nb-btn:hover{color:var(--dsw-alias-label-primary,#1f2328);background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,0.05));}',
       '.nb-btn[aria-expanded="true"]{color:var(--dsw-alias-label-primary,#1f2328);font-weight:600;}',
       '.nb-btn:focus-visible,.nb-toggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:2px;}',
@@ -839,13 +826,13 @@ window.__ModuleLoader__.load({
       '.nb-btn[disabled]:hover{background:transparent;}',
       // Modifiers come after the base rule: same specificity, later wins.
       '.nb-btn--chip{text-decoration:none;font-size:12px;line-height:18px;min-height:22px;padding:1px 9px;border-radius:999px;border-color:var(--dsw-alias-border-l1,#e5e7eb);color:var(--dsw-alias-label-secondary,#4b5563);}',
-      '.nb-btn--chip[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary,#2563eb);color:var(--dsw-alias-brand-primary,#2563eb);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 10%,transparent);}',
       '.nb-skill--never{border-style:dashed;color:var(--dsw-alias-state-warn-label,#b45309);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 45%,transparent);}',
       '.nb-btn--ref{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:max(12px,var(--dsh-code-font-size,11px));min-height:22px;padding:1px 4px;}',
 
-      '.nb-toggle{display:flex;align-items:center;gap:7px;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600;color:var(--dsw-alias-label-secondary,#4b5563);background:transparent;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:5px 11px;cursor:pointer;}',
-      '.nb-toggle:hover{color:var(--dsw-alias-label-primary,#1f2328);border-color:var(--dsw-alias-border-l2,#d1d5db);}',
-      '.nb-toggle__mark{font-size:10px;color:var(--dsw-alias-label-tertiary,#6b7280);}',
+      '.nb-toggle{display:flex;align-items:center;gap:9px;width:100%;font:inherit;font-weight:500;color:var(--nb-muted);background:transparent;border:none;padding:10px 0;cursor:pointer;text-align:left;}',
+      '.nb-toggle:hover{color:var(--nb-accent);}',
+      '.nb-toggle__mark{order:1;margin-left:auto;font-size:0;border:solid currentColor;border-width:0 1.5px 1.5px 0;width:7px;height:7px;transform:translateX(-4px) rotate(-45deg);}',
+      '.nb-toggle[aria-expanded="true"] .nb-toggle__mark{transform:translateX(-4px) rotate(45deg);}',
       '.nb-toggle__badge{font-weight:400;font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);}',
       '.nb-footer{margin-top:24px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l1,#e5e7eb);}',
       '.nb-panel{margin-top:10px;}',
@@ -871,10 +858,10 @@ window.__ModuleLoader__.load({
       '.nb-refusals__group{margin-bottom:10px;}',
       '.nb-refusals__head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:3px;}',
       '.nb-refusals__row{padding:3px 0;}',
-      '.nb-approve{margin:0;padding:12px 13px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#f6f7f9);display:grid;gap:8px;}',
+      '.nb-approve{margin:0;padding:18px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#f6f7f9);display:grid;gap:8px;}',
       '.nb-approve__title{font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);}',
-      '.nb-approve__claim{font-size:13.5px;font-weight:600;overflow-wrap:anywhere;}',
-      '.nb-approve__row{display:grid;grid-template-columns:132px 1fr;gap:3px 14px;font-size:var(--dsh-content-font-size-secondary,13px);}',
+      '.nb-approve__claim{font-size:15px;font-weight:600;overflow-wrap:anywhere;}',
+      '.nb-approve__row{display:grid;grid-template-columns:132px minmax(0,1fr);gap:3px 14px;font-size:var(--dsh-content-font-size-secondary,13px);}',
       '.nb-approve__key{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px;}',
       '.nb-approve__value{overflow-wrap:anywhere;}',
       '.nb-approve__list{display:grid;gap:3px;}',
@@ -887,7 +874,7 @@ window.__ModuleLoader__.load({
       '.nb-approve__notice{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-secondary,#4b5563);}',
       '.nb-why{margin-top:8px;display:grid;gap:4px;padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-1,#ffffff);font-size:var(--dsh-content-font-size-secondary,13px);}',
       '.nb-why__head{font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#6b7280);}',
-      '.nb-why__row{display:grid;grid-template-columns:132px 1fr;gap:3px 14px;}',
+      '.nb-why__row{display:grid;grid-template-columns:132px minmax(0,1fr);gap:3px 14px;}',
       '.nb-team{margin-top:10px;}',
       '.nb-team__cards{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;}',
       '.nb-team__card{flex:1 1 140px;min-width:130px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:9px;padding:7px 10px;background:var(--dsw-alias-bg-layer-1,#ffffff);}',
@@ -895,14 +882,46 @@ window.__ModuleLoader__.load({
       '.nb-team__card .n{font-size:18px;font-weight:600;}',
       '.nb-team__card .d{font-size:12px;color:var(--dsw-alias-label-secondary,#4b5563);}',
 
-      '.nb-approve__actions{display:flex;gap:10px;align-items:center;padding-top:2px;}',
+      '.nb-approve__actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:2px;}',
       '.nb-textarea{font:inherit;font-size:var(--dsh-content-font-size,14px);width:100%;box-sizing:border-box;padding:7px 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2328);resize:vertical;}',
       '.nb-textarea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px;}',
       '.nb-refuse__meta{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);}',
       '.nb-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}',
-      // Below this width the four stage cards no longer fit on one line, and an
-      // arrow that dangles at the start of a wrapped row points at nothing.
-      '@media (max-width:940px){.nb-arrow{display:none;}}',
+      '@container (max-width:800px){',
+        '.nb-flow{grid-template-columns:repeat(2,minmax(0,1fr));}',
+        '.nb-stage:nth-child(odd){border-left:none;}',
+      '}',
+      '@container (max-width:640px){',
+        '.nb-inner{padding:0 2px;}',
+        '.nb-proposal{grid-template-columns:auto minmax(0,1fr);gap:12px;}',
+        '.nb-actions{grid-column:2;}',
+        '.nb-actions .nb-btn{min-height:36px;}',
+        '.nb-summary{margin-top:20px;}',
+        '.nb-entry{padding:17px 0;}',
+        '.nb-approve__row,.nb-why__row,.nb-kv,.nb-trace__row{grid-template-columns:minmax(0,1fr);}',
+        '.nb-approve{padding:13px;}',
+        '.nb-stage{padding:0 12px;}',
+        '.nb-table--recent,.nb-table--recent tbody,.nb-table--recent td{display:block;}',
+        '.nb-table--recent tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;padding:12px 0;border-top:1px solid var(--nb-line);}',
+        '.nb-table--recent .nb-td{border:0;padding:0;}',
+        '.nb-table--recent .nb-td:nth-child(2){flex-basis:100%;order:-1;}',
+        '.nb-table--recent thead{position:absolute;clip-path:inset(50%);width:1px;overflow:hidden;}',
+        '.nb-td--id{white-space:normal;}',
+        '.nb-meta{flex-wrap:wrap;}',
+        '.nb-section{margin-top:24px;}',
+      '}',
+      '@container (max-width:420px){',
+        '.nb-symbol{display:none;}',
+        '.nb-proposal{grid-template-columns:minmax(0,1fr);}',
+        '.nb-actions{grid-column:auto;}',
+        '.nb-filter{gap:4px 16px;}',
+        '.nb-stage__skills{gap:5px;}',
+        '.nb-th,.nb-td{padding:6px 3px;}',
+      '}',
+      '@container (max-width:310px){',
+        '.nb-flow{grid-template-columns:minmax(0,1fr);}',
+        '.nb-stage + .nb-stage{border:0;}',
+      '}',
     ].join('')
 
     /**
@@ -1140,15 +1159,14 @@ window.__ModuleLoader__.load({
     }
 
     function Section(props) {
-      const { id, title, count, action, children } = props
+      const { title, action, children } = props
       return h(
         'section',
-        { className: 'nb-section', id: id ?? undefined, tabIndex: id ? -1 : undefined },
+        { className: 'nb-section' },
         h(
           'div',
           { className: 'nb-section__head' },
           h('h2', { className: 'nb-section__title' }, title),
-          count === null || count === undefined ? null : h('span', { className: 'nb-section__count' }, String(count)),
           action ?? null,
         ),
         children,
@@ -1242,13 +1260,10 @@ window.__ModuleLoader__.load({
      * step that names a command names the one the loop actually runs.
      */
     function Summary(props) {
-      const { report, t, onJump, mergedHere, scope, note } = props
+      const { report, t, mergedHere, scope, note } = props
       const pending = report.gate?.pending ?? {}
       const total = num(pending.total)
       const oldest = num(pending.oldestDays)
-      const refused = num(pending.refused)
-      const passable = num(pending.wouldPass)
-      const merged = num(report.gate?.merged?.total)
       const batch = report.reflection?.batch ?? null
       const steps = []
       // Every command names the store it acts on. A bare `nebis reflect` run
@@ -1261,14 +1276,11 @@ window.__ModuleLoader__.load({
       if (batch !== null && num(batch.attempts) === 0) {
         steps.push(step('next.reflect', 'nebis reflect', { n: formatters.count(num(batch.records)) }))
       }
-      if (total > 0) steps.push(h('li', { key: 'decide', className: 'nb-next__step' }, fill(t('next.decide'), { n: total })))
       // Export is the step after a merge, and the page knows about a merge only
       // when it made one itself: nothing in the report says whether the store
       // has been exported since.
       if (mergedHere === true) steps.push(step('next.export', 'nebis export --write'))
-      // Closing is the last step of the loop, and a batch left open blocks the
-      // next window. It is listed after the decisions even while proposals
-      // wait: closing does not lose a proposal, which is already a file.
+      // 结束复盘会释放批次，已经保存的提案仍可继续审阅。
       if (batch !== null && num(batch.attempts) > 0) {
 
         const produced = batch.produced
@@ -1296,35 +1308,20 @@ window.__ModuleLoader__.load({
 
             )
           : null
-      if (total === 0) {
-        return h(
-          'div',
-          { className: 'nb-card nb-summary nb-summary--idle' },
-          h('h2', { className: 'nb-summary__title' }, t('summary.none')),
-          h('div', { className: 'nb-summary__meta' }, fill(t('summary.clear'), { merged: formatters.count(merged) })),
-          next,
-        )
-      }
-      const facts = []
-      if (oldest > 0) facts.push(fill(t('summary.oldest'), { d: oldest, unit: oldest === 1 ? t('unit.day') : t('unit.days') }))
-      if (refused > 0) facts.push(fill(t('summary.refused'), { n: refused }))
-      if (passable > 0) facts.push(fill(t('summary.passable'), { n: passable }))
+      const title = total === 0 ? t('summary.none') : total === 1 ? t('summary.single') : fill(t('summary.pending'), { n: formatters.count(total) })
       return h(
         'div',
-        { className: 'nb-card nb-summary' },
-        h('h2', { className: 'nb-summary__title' }, fill(t('summary.pending'), { n: total })),
-        facts.length > 0 ? h('div', { className: 'nb-summary__meta' }, facts.join(' · ')) : null,
+        { className: 'nb-summary' },
+        h(
+          'div',
+          { className: 'nb-summary__line' },
+          h('h2', { className: 'nb-summary__title' }, title),
+          total > 0 && oldest > 0
+            ? h('span', { className: 'nb-summary__meta' }, fill(t('summary.oldest'), { d: oldest, unit: oldest === 1 ? t('unit.day') : t('unit.days') }))
+            : null,
+        ),
+        pending.outsideWindow > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: formatters.count(pending.outsideWindow) })) : null,
         next,
-        // The answer is the first thing on the page and the work is below the
-        // chain; this is the one step between them.
-        typeof onJump === 'function'
-          ? h(
-              'button',
-              { type: 'button', className: 'nb-btn nb-summary__jump', onClick: onJump },
-              t('summary.jump'),
-              h('span', { 'aria-hidden': 'true' }, ' ↓'),
-            )
-          : null,
       )
     }
 
@@ -1338,7 +1335,7 @@ window.__ModuleLoader__.load({
      * here, and it stays until it is dismissed.
      */
     function Outcomes(props) {
-      const { outcomes, t, onDismiss, scope } = props
+      const { outcomes, t, onDismiss } = props
       if (!Array.isArray(outcomes) || outcomes.length === 0) return null
       return h(
         'div',
@@ -1357,9 +1354,6 @@ window.__ModuleLoader__.load({
             : accepted
               ? fill(t('outcome.merged'), { id: outcome.id, risk: word(t, `risk.${value.risk}`, value.risk ?? '—') })
               : fill(t('outcome.rejected'), { id: outcome.id })
-          // A merge is not read by anybody until the store is exported, and the
-          // page does not export: it says which command does.
-          const [exportBefore, exportAfter] = fill(t('outcome.export'), { cmd: '{cmd}' }).split('{cmd}')
           return h(
             'div',
             {
@@ -1380,9 +1374,6 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'nb-outcome__reason' }, fill(t('outcome.reason'), { reason: outcome.reason }))
                   : null,
               warnings.map((warning, index) => h('div', { key: index, className: 'nb-outcome__warn' }, warning)),
-              accepted && !failed
-                ? h('div', { className: 'nb-outcome__next' }, exportBefore, h('code', null, `nebis export --write --scope ${scope}`), exportAfter)
-                : null,
             ),
             h('button', { type: 'button', className: 'nb-btn', onClick: () => onDismiss(outcome.id) }, t('outcome.dismiss')),
           )
@@ -1473,7 +1464,6 @@ window.__ModuleLoader__.load({
       const rejectedTotal = num(rejected.total)
       const rolledTotal = num(rolled.total)
       const pendingTotal = num(pending.total)
-      const outside = num(pending.outsideWindow)
       const skillTotal = num(skills.total)
       const read = num(skills.read)
       const neverRead = Array.isArray(skills.neverRead)
@@ -1626,61 +1616,47 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'nb-flow' },
-          stages.map((stage, index) =>
+          stages.map((stage) =>
             h(
-              React.Fragment,
-              { key: stage.key },
-              index > 0 ? h('span', { className: 'nb-arrow', 'aria-hidden': 'true' }, '→') : null,
+              'div',
+              { key: stage.key, className: 'nb-stage' },
+              h('p', { className: 'nb-stage__label' }, stage.label),
               h(
                 'div',
-                { className: 'nb-stage' },
-                h('p', { className: 'nb-stage__label' }, stage.label),
-                h(
-                  'div',
-                  { className: 'nb-stage__value' },
-                  count(stage.value),
-                  h('span', { className: 'nb-stage__unit' }, stage.unit),
-                ),
-                stage.sub ? h('div', { className: 'nb-stage__sub' }, stage.sub) : null,
-                h(Bar, { segs: stage.segs }),
-                h(Legend, { segs: stage.segs, note: stage.note ?? null }),
-                stage.warns.filter(Boolean).map((line, warnIndex) => h('div', { key: warnIndex, className: 'nb-stage__warn' }, line)),
-                stage.names && stage.names.length > 0 && typeof onChain === 'function'
-                  ? h(
-                      'div',
-                      { className: 'nb-stage__skills' },
-                      stage.names.slice(0, 8).map((name) =>
-                        h(
-                          'button',
-                          {
-                            key: name,
-                            type: 'button',
-                            className: `nb-btn nb-btn--chip${stage.never.has(name) ? ' nb-skill--never' : ''}`,
-                            title: stage.never.has(name) ? t('skill.never') : undefined,
-                            onClick: (event) => onChain(name, event?.currentTarget ?? null),
-                          },
-                          name,
-                        ),
-                      ),
-                      stage.names.length > 8
-                        ? h('span', { className: 'nb-note nb-note--quiet' }, fill(t('flow.more'), { n: stage.names.length - 8 }))
-                        : null,
-                    )
-                  : null,
+                { className: 'nb-stage__value' },
+                count(stage.value),
+                h('span', { className: 'nb-stage__unit' }, stage.unit),
               ),
+              stage.sub ? h('div', { className: 'nb-stage__sub' }, stage.sub) : null,
+              h(Bar, { segs: stage.segs }),
+              h(Legend, { segs: stage.segs, note: stage.note ?? null }),
+              stage.warns.filter(Boolean).map((line, warnIndex) => h('div', { key: warnIndex, className: 'nb-stage__warn' }, line)),
+              stage.names && stage.names.length > 0 && typeof onChain === 'function'
+                ? h(
+                    'div',
+                    { className: 'nb-stage__skills' },
+                    stage.names.slice(0, 8).map((name) =>
+                      h(
+                        'button',
+                        {
+                          key: name,
+                          type: 'button',
+                          className: `nb-btn nb-btn--chip${stage.never.has(name) ? ' nb-skill--never' : ''}`,
+                          title: stage.never.has(name) ? t('skill.never') : undefined,
+                          onClick: (event) => onChain(name, event?.currentTarget ?? null),
+                        },
+                        name,
+                      ),
+                    ),
+                    stage.names.length > 8
+                      ? h('span', { className: 'nb-note nb-note--quiet' }, fill(t('flow.more'), { n: stage.names.length - 8 }))
+                      : null,
+                  )
+                : null,
             ),
           ),
         ),
         h(Memory, { memory: consumption.memory ?? {}, t }),
-        pendingTotal > 0
-          ? h(
-              'div',
-              { className: 'nb-stock' },
-              h('span', { className: 'nb-stock__value' }, fill(t('flow.stockTitle'), { n: count(pendingTotal) })),
-              h('span', { className: 'nb-stock__note' }, t('flow.stock')),
-              outside > 0 ? h('span', { className: 'nb-stock__note' }, fill(t('flow.outside'), { n: outside })) : null,
-            )
-          : null,
         h('p', { className: 'nb-legend__note' }, t('legend.note')),
         caveats.length > 0
           ? h(
@@ -1724,10 +1700,10 @@ window.__ModuleLoader__.load({
       const detail = veto.type === 'unreadable' ? formatters.text(veto.detail, 220) : ''
       return h(
         'div',
-        null,
+        { className: 'nb-issue' },
         h('span', { className: `nb-verdict nb-verdict--${tone}` }, label),
-        h('code', { className: 'nb-code' }, String(veto.code ?? '—')),
         veto.advice ? h('div', { className: 'nb-advice' }, formatters.text(veto.advice, 220)) : null,
+        veto.code ? h('code', { className: 'nb-code' }, String(veto.code)) : null,
         detail !== '' && detail !== String(veto.code) ? h('div', { className: 'nb-advice' }, detail) : null,
       )
     }
@@ -2359,7 +2335,7 @@ window.__ModuleLoader__.load({
         null,
         h(
           'table',
-          { className: 'nb-table nb-table--compact' },
+          { className: 'nb-table nb-table--compact nb-table--recent' },
           h('caption', { className: 'nb-sr-only' }, t('recent.title')),
           h(
             'thead',
@@ -2442,7 +2418,7 @@ window.__ModuleLoader__.load({
             {
               key,
               type: 'button',
-              className: 'nb-btn nb-btn--chip',
+              className: 'nb-btn',
               'aria-pressed': value === key ? 'true' : 'false',
               onClick: () => onChange(key),
             },
@@ -2813,16 +2789,17 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /**
-     * The gate, as a table of things a person can recognise.
-     *
-     * The verdict comes first because it is the only column that answers "what
-     * happens if I say yes". The claim comes next, because a row that shows
-     * only `memory` and `w` cannot be told apart from another one. The id is
-     * last and small: it is an address, not a title. The three controls open
-     * something; none of them acts, which is why none of them is coloured as
-     * the row's primary action.
-     */
+    function ProposalIcon({ scope }) {
+      const path = scope === 'skill'
+        ? 'M8 6 3 12l5 6m8-12 5 6-5 6m-3-14-2 16'
+        : 'M6 3.5h12a1 1 0 0 1 1 1V21l-7-4-7 4V4.5a1 1 0 0 1 1-1ZM9 8h6m-6 4h4'
+      return h('span', { className: `nb-symbol${scope === 'skill' ? ' nb-symbol--skill' : ''}`, 'aria-hidden': 'true' },
+        h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: path }),
+        ),
+      )
+    }
+
     function Pending(props) {
       const {
         rows,
@@ -2852,141 +2829,70 @@ window.__ModuleLoader__.load({
       const visible = rows.filter((row) => rowShown(row, filter) || row?.id === action?.id || row?.id === active)
       if (visible.length === 0) return h('div', { className: 'nb-empty' }, h('span', null, t('filter.none')))
       return h(
-        'table',
-        { className: 'nb-table' },
-        h('caption', { className: 'nb-sr-only' }, t('table.caption')),
-        h(
-          'thead',
-          null,
-          h(
-            'tr',
-            null,
-            h('th', { className: 'nb-th', scope: 'col' }, t('th.verdict')),
-            h('th', { className: 'nb-th', scope: 'col' }, t('th.object')),
-            h('th', { className: 'nb-th', scope: 'col' }, t('th.age')),
-            h('th', { className: 'nb-th', scope: 'col' }, t('th.id')),
-            h('th', { className: 'nb-th', scope: 'col' }, t('th.action')),
-          ),
-        ),
-        h(
-          'tbody',
-          null,
-          visible.map((row) => {
-            const open = active === row.id
-            const acting = action?.id === row.id
-            const reviewing = acting && action.kind === 'approve'
-            const refusing = acting && action.kind === 'reject'
-            const drawerId = `nb-drawer-${slugOf(row.id)}`
-            const claim = typeof row.claim === 'string' && row.claim !== '' ? row.claim : null
-            const object = [word(t, `scope.${row.scope}`, row.scope), word(t, `action.${row.action}`, row.action)]
-              .filter(Boolean)
-              .join(' · ')
-            return h(
-              React.Fragment,
-              { key: String(row.id) },
+        'ul',
+        { className: 'nb-inbox', 'aria-label': t('section.pending') },
+        visible.map((row) => {
+          const open = active === row.id
+          const acting = action?.id === row.id
+          const reviewing = acting && action.kind === 'approve'
+          const refusing = acting && action.kind === 'reject'
+          const drawerId = `nb-drawer-${slugOf(row.id)}`
+          const claim = typeof row.claim === 'string' ? row.claim.trim() : ''
+          const age = Number.isFinite(row.ageDays) && row.ageDays >= 0
+            ? row.ageDays === 0
+              ? t('pending.underDay')
+              : `${row.ageDays} ${row.ageDays === 1 ? t('unit.day') : t('unit.days')}`
+            : null
+          const meta = [
+            word(t, `scope.${row.scope}`, row.scope),
+            word(t, `action.${row.action}`, row.action),
+            claim && row.target,
+            row.risk && word(t, `risk.${row.risk}`, row.risk),
+            row.confidence && word(t, `confidence.${row.confidence}`, row.confidence),
+            age,
+          ].filter(Boolean)
+          const control = (label, expanded, click, primary = false) => h(
+            'button',
+            {
+              type: 'button',
+              id: primary ? `nb-review-${slugOf(row.id)}` : undefined,
+              className: primary ? 'nb-btn nb-review' : 'nb-btn',
+              'aria-expanded': expanded ? 'true' : 'false',
+              'aria-controls': expanded ? drawerId : undefined,
+              onClick: (event) => click(event?.currentTarget ?? null),
+            },
+            t(label),
+          )
+          return h(
+            'li',
+            { key: String(row.id), className: 'nb-entry' },
+            h(
+              'div',
+              { className: 'nb-proposal' },
+              h(ProposalIcon, { scope: row.scope }),
               h(
-                'tr',
-                null,
-                h('td', { className: 'nb-td' }, h(Verdict, { row, t })),
-                h(
-                  'td',
-                  { className: 'nb-td' },
-                  h('div', { className: 'nb-claim', title: claim ?? undefined }, claim ?? t('pending.noClaim')),
-                  h(
-                    'div',
-                    { className: 'nb-obj' },
-                    object,
-                    row.target ? ` · ${row.target}` : '',
-                    row.risk ? ` · ${word(t, `risk.${row.risk}`, row.risk)}` : '',
-                    // What the kernel made of the evidence: a number it
-                    // computed from the observations, not a word the agent typed.
-                    row.confidence ? ` · ${word(t, `confidence.${row.confidence}`, row.confidence)}` : '',
-                  ),
-                ),
-                h(
-                  'td',
-                  { className: 'nb-td nb-age' },
-                  typeof row.ageDays === 'number'
-                    ? `${row.ageDays} ${row.ageDays === 1 ? t('unit.day') : t('unit.days')}`
-                    : '—',
-                ),
-                h(
-                  'td',
-                  { className: 'nb-td nb-td--id' },
-                  h('code', { className: 'nb-code nb-code--inline' }, formatters.text(row.id, 40)),
-                ),
-                h(
-                  'td',
-                  { className: 'nb-td nb-td--actions' },
-                  h(
-                    'div',
-                    { className: 'nb-actions' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        id: `nb-review-${slugOf(row.id)}`,
-                        className: 'nb-btn',
-                        'aria-expanded': reviewing ? 'true' : 'false',
-                        'aria-controls': reviewing ? drawerId : undefined,
-                        onClick: (event) => onAction('approve', row.id, event?.currentTarget ?? null),
-                      },
-                      t('act.review'),
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'nb-btn',
-                        'aria-expanded': refusing ? 'true' : 'false',
-                        'aria-controls': refusing ? drawerId : undefined,
-                        onClick: (event) => onAction('reject', row.id, event?.currentTarget ?? null),
-                      },
-                      t('act.reject'),
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'nb-btn',
-                        'aria-expanded': open ? 'true' : 'false',
-                        'aria-controls': open ? drawerId : undefined,
-                        onClick: (event) => onTrace(row.id, event?.currentTarget ?? null),
-                      },
-                      open ? t('trace.close') : t('act.trace'),
-                    ),
-                  ),
-                ),
+                'div',
+                { className: 'nb-description' },
+                h('h3', { className: 'nb-claim' }, claim || row.target || t('pending.noClaim')),
+                h('div', { className: 'nb-obj' }, meta.join(' · ')),
+                h('div', { className: 'nb-state' }, h(Verdict, { row, t }), h('code', { className: 'nb-id' }, formatters.text(row.id, 40))),
               ),
-              open
-                ? h(
-                    'tr',
-                    null,
-                    h(
-                      'td',
-                      { className: 'nb-td nb-td--drawer', colSpan: 5 },
-                      h(
-                        Drawer,
-                        { id: drawerId, onClose: () => onTrace(row.id, null) },
-                        h(TracePanel, { trace, error: traceError, loading: tracing, t, onChain }),
-                      ),
-                    ),
-                  )
-                : null,
-              acting
-                ? h(
-                    'tr',
-                    null,
-                    h(
-                      'td',
-                      { className: 'nb-td nb-td--drawer', colSpan: 5 },
-                      h(ActionDrawer, { action, row, error, t, onReason, onConfirm, onCancel, onRetry, onRefuse, onChain, why, onWhy }),
-                    ),
-                  )
-                : null,
-            )
-          }),
-        ),
+              h(
+                'div',
+                { className: 'nb-actions' },
+                control(row.veto ? 'act.reasonReview' : 'act.review', reviewing, (el) => onAction('approve', row.id, el), true),
+                control(open ? 'trace.close' : 'act.trace', open, (el) => onTrace(row.id, el)),
+                control('act.reject', refusing, (el) => onAction('reject', row.id, el)),
+              ),
+            ),
+            open ? h(
+              Drawer,
+              { id: drawerId, onClose: () => onTrace(row.id, null) },
+              h(TracePanel, { trace, error: traceError, loading: tracing, t, onChain }),
+            ) : null,
+            acting ? h(ActionDrawer, { action, row, error, t, onReason, onConfirm, onCancel, onRetry, onRefuse, onChain, why, onWhy }) : null,
+          )
+        }),
       )
     }
 
@@ -3586,12 +3492,6 @@ window.__ModuleLoader__.load({
       const showFilter = filter !== 'all' || pendingRows.length > 4 || (passable > 0 && refusedNow > 0)
       const chain = state.chain
       const recentRows = Array.isArray(report?.gate?.recent?.rows) ? report.gate.recent.rows : []
-      const jump = () => {
-        const node = ownElement('nb-pending')
-        if (node === null) return
-        if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        if (typeof node.focus === 'function') node.focus({ preventScroll: true })
-      }
 
       return h(
         'div',
@@ -3603,24 +3503,14 @@ window.__ModuleLoader__.load({
           h(
             'header',
             { className: 'nb-head' },
-            h('h1', { className: 'nb-title' }, t('title')),
-            h('span', { className: 'nb-sub' }, t('subtitle')),
-          ),
-          h(
-            'div',
-            { className: 'nb-meta' },
+            h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t('subtitle'))),
             h(
-              'span',
-              { className: 'nb-chip', title: meta.error ?? undefined, role: 'status', 'aria-live': 'polite' },
-              h('span', { className: live ? 'nb-dot' : 'nb-dot nb-dot--off' }),
-              live ? t('state.live') : t('state.polling'),
+              'div',
+              { className: 'nb-meta', title: meta.error ?? undefined, role: 'status', 'aria-live': 'polite' },
+              h('span', { className: live && !errorText ? 'nb-dot' : 'nb-dot nb-dot--off' }),
+              errorText ? t('state.failed') : live ? t('state.live') : t('state.polling'),
+              report ? h('span', null, fill(t('state.updated'), { t: formatters.time(report.generatedAt) })) : null,
             ),
-            report
-              ? h('span', { className: 'nb-chip' }, `${t('window')} ${formatters.count(report.days)} ${t('unit.days')}`)
-              : null,
-            report
-              ? h('span', { className: 'nb-chip' }, fill(t('state.updated'), { t: formatters.time(report.generatedAt) }))
-              : null,
           ),
           // Why the page is not live, when the Host could not watch the store:
           // "polling" is the fallback, not the whole story.
@@ -3650,56 +3540,42 @@ window.__ModuleLoader__.load({
                 h(Summary, {
                   report,
                   t,
-                  onJump: pendingRows.length > 0 ? jump : null,
                   mergedHere: outcomes.some((outcome) => outcome.kind === 'approve' && outcome.failed !== true),
                   scope,
                   note: projectNote,
                 }),
-                h(Outcomes, { outcomes, t, onDismiss: dismissOutcome, scope }),
-                h(Section, { title: t('section.flow') }, h(Flow, { report, t, onChain: (ref, opener) => chainFrom(ref, opener) })),
-                // Nothing waiting is answered by the first card; an empty table
-                // under it would say the same thing a second time.
+                h(Outcomes, { outcomes, t, onDismiss: dismissOutcome }),
                 pendingRows.length > 0
                   ? h(
-                      Section,
-                      {
-                        id: 'nb-pending',
-                        title: t('section.pending'),
-                        count: pendingRows.length,
-                        action: showFilter
-                          ? h(VerdictFilter, {
-                              t,
-                              value: filter,
-                              counts: { all: num(pending.total), pass: passable, refused: refusedNow },
-                              onChange: setFilter,
-                            })
-                          : null,
-                      },
-                      h(
-                        'div',
-                        { className: 'nb-table-wrap' },
-                        h(Pending, {
-                          rows: pendingRows,
-                          t,
-                          onTrace: openTrace,
-                          onAction: openAction,
-                          active: state.traceFor,
-                          trace: state.trace,
-                          tracing: state.tracing,
-                          traceError,
-                          error: actionError,
-                          action: state.action,
-                          filter,
-                          onReason: setReason,
-                          onConfirm: runAction,
-                          onCancel: closeAction,
-                          onRetry: retryAction,
-                          onRefuse: refuseFromSummary,
-                          onChain: (ref, opener) => chainFrom(ref, opener),
-                          why: state.why,
-                          onWhy: openWhy,
-                        }),
-                      ),
+                      'div',
+                      { className: 'nb-work' },
+                      showFilter ? h(VerdictFilter, {
+                        t,
+                        value: filter,
+                        counts: { all: num(pending.total), pass: passable, refused: refusedNow },
+                        onChange: setFilter,
+                      }) : null,
+                      h(Pending, {
+                        rows: pendingRows,
+                        t,
+                        onTrace: openTrace,
+                        onAction: openAction,
+                        active: state.traceFor,
+                        trace: state.trace,
+                        tracing: state.tracing,
+                        traceError,
+                        error: actionError,
+                        action: state.action,
+                        filter,
+                        onReason: setReason,
+                        onConfirm: runAction,
+                        onCancel: closeAction,
+                        onRetry: retryAction,
+                        onRefuse: refuseFromSummary,
+                        onChain: (ref, opener) => chainFrom(ref, opener),
+                        why: state.why,
+                        onWhy: openWhy,
+                      }),
                     )
                   : null,
                 orphaned
@@ -3722,12 +3598,6 @@ window.__ModuleLoader__.load({
                       }),
                     )
                   : null,
-                // What the gate decided, for a reader who came back to see what
-                // happened. It sits above the lookup because it is the loop's own
-                // history; 来路 is a tool for asking about one thing, and a fold
-                // under it read as part of it in the rendered page.
-                // What the gate decided, for a reader who came back to see what
-                // happened. It starts open only when nothing is waiting.
                 recentRows.length > 0
                   ? h(
                       Collapsible,
@@ -3735,6 +3605,11 @@ window.__ModuleLoader__.load({
                       h(Recent, { recent: report.gate.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
                     )
                   : null,
+                h(
+                  Section,
+                  { title: t('section.flow'), action: h('span', { className: 'nb-period' }, fill(t('window'), { n: formatters.count(report.days) })) },
+                  h(Flow, { report, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
+                ),
                 // Anything the store holds can be traced, not only what is
                 // waiting: this is where a chain is asked for by name.
                 h(

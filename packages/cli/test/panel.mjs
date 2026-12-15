@@ -1128,7 +1128,7 @@ await checkAsync('the page sends only what the action route takes, and never a f
     },
   })
 
-  const review = page.render().button('review')
+  const review = page.render().button('Review')
   assert(review !== undefined, 'the row has no review control')
   await review.props.onClick()
   await settle()
@@ -1173,7 +1173,7 @@ await checkAsync('a refusal is not sent without the human’s own reason', async
     report: oneWaiting(pendingRow({ scope: 'skill' })),
     routes: { action: (body) => ({ ok: true, value: { id: body.id, rejected: true, reason: body.reason } }) },
   })
-  const refuse = page.render().button('refuse')
+  const refuse = page.render().button('Refuse')
   assert(refuse !== undefined, 'the row has no refuse control')
   await refuse.props.onClick()
   await settle()
@@ -1224,7 +1224,7 @@ await checkAsync('what a merge warned about outlives the row it merged', async (
       }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   await page.render().button('confirm and merge').props.onClick()
   await settle()
@@ -1232,7 +1232,7 @@ await checkAsync('what a merge warned about outlives the row it merged', async (
 
   page.store.set({ report: { days: 90, gate: { pending: { total: 0, rows: [] } } } })
   const after = page.render()
-  assert(after.withClass('nb-table').length === 0, 'an empty table is still drawn')
+  assert(after.withClass('nb-inbox').length === 0, 'an empty table is still drawn')
   assert(after.text.includes('this merge cannot be rolled back'), 'the warning vanished with the row')
   assert(after.button('dismiss') !== undefined, 'the outcome cannot be dismissed')
   after.button('dismiss').props.onClick()
@@ -1254,7 +1254,7 @@ await checkAsync('a merge that lands after its panel was closed is still reporte
         }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   const pendingMerge = page.render().button('confirm and merge').props.onClick()
   await settle()
@@ -1314,7 +1314,7 @@ await checkAsync('the summary a human approves carries the verdict, the measurem
       },
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('View issue').props.onClick()
   await settle()
   // A read that failed is not a panel that is still reading.
   let opened = page.render()
@@ -1343,13 +1343,13 @@ await checkAsync('Escape closes an open panel and hands focus back to the contro
   const page = mountPage({ report: oneWaiting() })
   const opener = { isConnected: true, focused: 0, focus() { this.focused += 1 } }
 
-  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await page.render().button('Review').props.onClick({ currentTarget: opener })
   await settle()
   const drawer = page.render().withClass('nb-drawer')[0]
   assert(drawer !== undefined, 'the review control opened no panel')
   assert(drawer.props.tabIndex === -1, 'the panel cannot take keyboard focus')
-  assert(page.render().button('review').props['aria-expanded'] === 'true', 'the control does not say it opened something')
-  assert(page.render().button('refuse').props['aria-expanded'] === 'false', 'a control that opened nothing says it did')
+  assert(page.render().button('Review').props['aria-expanded'] === 'true', 'the control does not say it opened something')
+  assert(page.render().button('Refuse').props['aria-expanded'] === 'false', 'a control that opened nothing says it did')
 
   const event = { key: 'Escape', stopped: false, stopPropagation() { this.stopped = true } }
   drawer.props.onKeyDown(event)
@@ -1359,35 +1359,35 @@ await checkAsync('Escape closes an open panel and hands focus back to the contro
   assert(page.render().withClass('nb-drawer').length === 0, 'the panel is still drawn')
 
   // A key that is not Escape closes nothing.
-  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await page.render().button('Review').props.onClick({ currentTarget: opener })
   await settle()
   page.render().withClass('nb-drawer')[0].props.onKeyDown({ key: 'Enter', stopPropagation() {} })
   assert(page.store.get().action !== null, 'a key that is not Escape closed the panel')
 
   // The same control again closes it; a different one on the same row switches
   // it rather than throwing away the document being read.
-  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await page.render().button('Review').props.onClick({ currentTarget: opener })
   await settle()
   assert(page.store.get().action === null, 'the same control did not close the panel')
-  await page.render().button('review').props.onClick({ currentTarget: opener })
+  await page.render().button('Review').props.onClick({ currentTarget: opener })
   await settle()
-  await page.render().button('refuse').props.onClick({ currentTarget: opener })
+  await page.render().button('Refuse').props.onClick({ currentTarget: opener })
   await settle()
   assert(page.store.get().action?.kind === 'reject', 'refuse closed the review panel instead of switching it')
 })
 
 await checkAsync('a reason being written survives looking at where the proposal came from', async () => {
   const page = mountPage({ report: oneWaiting() })
-  await page.render().button('refuse').props.onClick()
+  await page.render().button('Refuse').props.onClick()
   await settle()
   const reason = 'the evidence does not say what the claim says'
   page.render().nodes.find((node) => node.type === 'textarea').props.onChange({ target: { value: reason } })
 
   // The natural check before refusing: where did this come from?
-  await page.render().button('see where it came from').props.onClick()
+  await page.render().button('Source').props.onClick()
   await settle()
   assert(page.store.get().action === null, 'the chain did not replace the refusal form')
-  await page.render().button('refuse').props.onClick()
+  await page.render().button('Refuse').props.onClick()
   await settle()
   const reopened = page.render().nodes.find((node) => node.type === 'textarea')
   assert(reopened !== undefined, 'the refusal form did not come back')
@@ -1431,7 +1431,7 @@ await checkAsync('a summary being read is not taken away when its row leaves the
   const reads = () => page.requests.filter((entry) => entry.name === 'proposal').length
 
   await settle()
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   assert(page.render().button('confirm and merge') !== undefined, 'the summary did not open')
   assert(reads() === 1, `the summary was read ${reads()} times`)
@@ -1441,7 +1441,7 @@ await checkAsync('a summary being read is not taken away when its row leaves the
   report = { days: 90, gate: { pending: { total: 0, rows: [] } } }
   await tick()
   const after = page.render()
-  assert(after.withClass('nb-table').length === 0, 'the table is still drawn')
+  assert(after.withClass('nb-inbox').length === 0, 'the table is still drawn')
   assert(after.withClass('nb-drawer').length === 1, 'the panel vanished with its row')
   assert(after.text.includes('a claim'), 'the document is no longer on the page')
   assert(
@@ -1472,7 +1472,7 @@ await checkAsync('a refusal form for a row that left cannot be confirmed', async
   page.element.type(page.element.props)
   const cleanup = page.effects[0]()
   await settle()
-  await page.render().button('refuse').props.onClick()
+  await page.render().button('Refuse').props.onClick()
   await settle()
   page.render().nodes.find((node) => node.type === 'textarea').props.onChange({ target: { value: 'not now' } })
   assert(page.render().button('confirm the refusal').props.disabled === false, 'a written reason did not enable the refusal')
@@ -1509,7 +1509,7 @@ await checkAsync('after a merge the reader is left on the next row, unless the k
   const summary = { ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-901', claim: 'a claim', evidence: [] } } }
   const merge = async (value) => {
     const page = mountPage({ report: two, document, routes: { proposal: () => summary, action: () => ({ ok: true, value }) } })
-    await page.render().button('review').props.onClick()
+    await page.render().button('Review').props.onClick()
     await settle()
     await page.render().button('confirm and merge').props.onClick()
     await settle()
@@ -1531,27 +1531,17 @@ await checkAsync('after a merge the reader is left on the next row, unless the k
   assert(warned.render().text.includes('this merge cannot be rolled back'), 'the warning is not on the page')
 })
 
-check('the answer leads to the work', () => {
-  const scrolled = []
-  const focused = []
-  const document = {
-    visibilityState: 'visible',
-    addEventListener() {},
-    removeEventListener() {},
-    getElementById: (id) =>
-      id === 'nb-pending' ? { scrollIntoView: (options) => scrolled.push(options), focus: () => focused.push(id) } : null,
-  }
-  const page = mountPage({ report: oneWaiting(), document })
-  const jump = page.render().button('go to them')
-  assert(jump !== undefined, 'the summary has no way down to the table')
-  jump.props.onClick()
-  assert(scrolled.length === 1 && scrolled[0].block === 'start', `the table was not scrolled to: ${JSON.stringify(scrolled)}`)
-  assert(focused.join(',') === 'nb-pending', 'focus did not move to the table')
-  assert(page.render().withClass('nb-section').some((node) => node.props.id === 'nb-pending'), 'the section has no id to go to')
-
-  // With nothing waiting there is nothing to go to.
-  const idle = mountPage({ report: { days: 90, gate: { pending: { total: 0, rows: [] } } } })
-  assert(idle.render().button('go to them') === undefined, 'a page with nothing waiting offers a jump')
+check('待办直接展示操作，按检查结果区分审阅和查看原因', () => {
+  const row = pendingRow({ ageDays: 0 })
+  const ready = mountPage({ report: oneWaiting(row), locale: 'zh' }).render()
+  assert(ready.text.includes('1 条待审阅') && ready.text.includes('不足 1 天'), ready.text)
+  assert(ready.button('审阅') && ready.button('拒绝') && ready.button('来源'), '缺少行内操作')
+  assert(!ready.button('确认并合并') && !ready.button('去看'), '列表不应直接合并或要求二次跳转')
+  const report = oneWaiting({ ...row, veto: { type: 'target', code: 'base-hash-mismatch', advice: '先核对最新内容' } })
+  report.gate.pending.outsideWindow = 1
+  const blocked = mountPage({ report, locale: 'zh' }).render()
+  assert(blocked.button('查看原因') && !blocked.button('审阅'), '受阻的提案应突出原因')
+  assert(blocked.text.includes('先核对最新内容') && blocked.text.includes('1 条早于统计周期'), blocked.text)
 })
 
 check('the answer says what the loop needs next, and only while it is needed', () => {
@@ -1597,7 +1587,7 @@ check('the answer says what the loop needs next, and only while it is needed', (
     ...loop,
     reflection: { ...loop.reflection, batch: batch({ attempts: 2, lastAttempt: '2026-12-10T07:00:00.000Z', produced: 2 }) },
   })
-  assert(deciding.includes('decide the 2 proposals below'), `proposals waiting: ${deciding}`)
+  assert(deciding.includes('2 proposals to review'), `proposals waiting: ${deciding}`)
   assert(!deciding.includes('run nebis reflect in a new session'), 'a batch that was reflected on is told to reflect again')
   // Closing is the last step of the loop and does not lose a proposal that is
   // already a file, so it is listed even while decisions are still open.
@@ -1606,7 +1596,7 @@ check('the answer says what the loop needs next, and only while it is needed', (
 
   const done = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 2, produced: 3 }) } })
   assert(done.includes('run nebis reflect --done --scope user to close the batch — it produced 3 proposals'), `a batch whose proposals are decided: ${done}`)
-  assert(!done.includes('decide the'), 'nothing is waiting, and the card says to decide')
+  assert(done.includes('No pending proposals'), 'nothing is waiting, and the card says to decide')
 
   const empty = textOf({ ...nothingWaiting, reflection: { ...nothingWaiting.reflection, batch: batch({ attempts: 1, produced: 0 }) } })
   assert(empty.includes('this batch has produced no proposal yet'), `a batch that produced nothing: ${empty}`)
@@ -1657,12 +1647,12 @@ await checkAsync('a merge says what has to happen before it is read', async () =
       action: () => ({ ok: true, value: { id: 'p-20261210-900', applied: true, risk: 'low' } }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   await page.render().button('confirm and merge').props.onClick()
   await settle()
   // The store is lazy until it is exported, and the page does not export.
-  assert(page.render().text.includes('run nebis export --write --scope user so it is read by the next session'), 'the outcome does not name the next step')
+  assert(page.render().text.split('nebis export --write --scope user').length === 2, '合并后应只出现一次导出命令')
 })
 
 await checkAsync('the review summary shows what a memory entry would carry, and what the agent claimed', async () => {
@@ -1691,7 +1681,7 @@ await checkAsync('the review summary shows what a memory entry would carry, and 
       }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   const { text } = page.render()
   // A memory entry is more than its claim: the kind, the tags and the dates it
@@ -1719,7 +1709,7 @@ await checkAsync('a blocked summary offers the refusal, and the kernel still dec
       action: (body) => ({ ok: true, value: { id: body.id, rejected: true, reason: body.reason } }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('View issue').props.onClick()
   await settle()
   let opened = page.render()
   // The page never refuses on its own: the merge is still there to be tried.
@@ -1733,7 +1723,7 @@ await checkAsync('a blocked summary offers the refusal, and the kernel still dec
   const field = opened.nodes.find((node) => node.type === 'textarea')
   assert(field !== undefined, 'the refusal form did not open')
   assert(opened.button('confirm and merge') === undefined, 'the merge is still offered beside the refusal')
-  assert(opened.button('refuse').props['aria-expanded'] === 'true', "the row's refuse control does not say it opened something")
+  assert(opened.button('Refuse').props['aria-expanded'] === 'true', "the row's refuse control does not say it opened something")
   field.props.onChange({ target: { value: 'the evidence is not there' } })
   await page.render().button('confirm the refusal').props.onClick()
   await settle()
@@ -1741,7 +1731,7 @@ await checkAsync('a blocked summary offers the refusal, and the kernel still dec
   assert(acted.body.action === 'reject' && acted.body.reason === 'the evidence is not there', JSON.stringify(acted.body))
 })
 
-check('the table can be narrowed by the verdict, and the counts are the kernel\'s', () => {
+check('the list can be narrowed by the verdict, and the counts are the kernel\'s', () => {
   const veto = { type: 'risk', code: 'replay-run-missing', category: 'evidence', tone: 'defect', detail: '', advice: 'no run' }
   const rows = [
     pendingRow({ id: 'p-20261210-901', claim: 'first', veto: null }),
@@ -1752,30 +1742,30 @@ check('the table can be narrowed by the verdict, and the counts are the kernel\'
   // The filter's own chips: they are pressed-state buttons, and the team control
   // (also a chip) is not one.
   const chips = () => page.render().buttons.filter((button) => button.props['aria-pressed'] !== undefined)
-  assert(chips().map((chip) => chip.label).join('|') === 'all 3|would pass 2|would be refused 1', chips().map((chip) => chip.label).join('|'))
+  assert(chips().map((chip) => chip.label).join('|') === 'All 3|Ready 2|Blocked 1', chips().map((chip) => chip.label).join('|'))
   assert(chips()[0].props['aria-pressed'] === 'true', 'the filter does not say which one is on')
   let view = page.render()
   assert(view.text.includes('first') && view.text.includes('second') && view.text.includes('third'), 'the unfiltered table lost a row')
 
-  view.button('would pass 2').props.onClick()
+  view.button('Ready 2').props.onClick()
   view = page.render()
   assert(view.text.includes('first') && view.text.includes('third') && !view.text.includes('second'), 'the passing proposals are not the ones shown')
-  assert(view.button('would pass 2').props['aria-pressed'] === 'true', 'the filter that is on is not marked')
-  assert(view.button('all 3').props['aria-pressed'] === 'false', 'two filters claim to be on')
+  assert(view.button('Ready 2').props['aria-pressed'] === 'true', 'the filter that is on is not marked')
+  assert(view.button('All 3').props['aria-pressed'] === 'false', 'two filters claim to be on')
 
-  view.button('would be refused 1').props.onClick()
+  view.button('Blocked 1').props.onClick()
   view = page.render()
   assert(view.text.includes('second') && !view.text.includes('first'), 'the refused proposals are not the ones shown')
 
   // A filter with nothing under it is a sentence, not an empty table — and
   // the filter stays on screen, or there would be no way to turn it off.
-  view.button('would pass 2').props.onClick()
+  view.button('Ready 2').props.onClick()
   page.store.set({ report: { days: 90, gate: { pending: { total: 1, wouldPass: 0, refused: 1, rows: [rows[1]] } } } })
   view = page.render()
   assert(view.text.includes('no proposal matches this filter'), `an empty filter shows: ${view.text}`)
-  assert(view.withClass('nb-table').length === 0, 'an empty table is drawn under the filter')
-  assert(view.button('all 1') !== undefined, 'a filter that is on disappeared with its rows')
-  view.button('all 1').props.onClick()
+  assert(view.withClass('nb-inbox').length === 0, 'an empty table is drawn under the filter')
+  assert(view.button('All 1') !== undefined, 'a filter that is on disappeared with its rows')
+  view.button('All 1').props.onClick()
   assert(page.render().text.includes('second'), 'turning the filter off did not bring the row back')
 
   // A short list with one verdict needs no filter.
@@ -1973,7 +1963,7 @@ check('recent decisions show what the gate decided, and every row opens its chai
   }
   const page = mountPage({ open: true, report: { days: 90, gate: { pending: { total: 0, rows: [] }, recent } } })
   const view = page.render()
-  assert(view.nodes.some((node) => node.type === 'caption' && node.children.join('') === 'recent decisions'), 'the table of decisions is missing')
+  assert(view.nodes.some((node) => node.type === 'caption' && node.children.join('') === 'Recent decisions'), 'the table of decisions is missing')
   assert(view.text.includes('a merged claim') && view.text.includes('a refused claim') && view.text.includes('a rolled back claim'), 'a decision is missing')
   assert(view.text.includes('forced') && view.text.includes('not the change I wanted'), `the how and why are missing: ${view.text}`)
   // A person's refusal is their sentence; the badge already says a human decided
@@ -2008,7 +1998,7 @@ check('recent decisions show what the gate decided, and every row opens its chai
 
   // Nothing decided: no fold at all.
   const empty = mountPage({ report: { days: 90, gate: { pending: { total: 0, rows: [] }, recent: { rows: [], more: 0 } } } }).render()
-  assert(!empty.text.includes('recent decisions'), 'a fold with nothing in it is drawn')
+  assert(!empty.text.includes('Recent decisions'), 'a fold with nothing in it is drawn')
 })
 
 await checkAsync('a merge that would settle the proposal is not offered, and the summary says what accept does', async () => {
@@ -2031,7 +2021,7 @@ await checkAsync('a merge that would settle the proposal is not offered, and the
         proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-905', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }),
       },
     })
-    await page.render().button('review').props.onClick()
+    await page.render().button('View issue').props.onClick()
     await settle()
     const opened = page.render()
     // `accept` moves a settling proposal to rejected/ with the kernel's own
@@ -2054,7 +2044,7 @@ await checkAsync('a merge that would settle the proposal is not offered, and the
     report: oneWaiting(pendingRow({ id: 'p-20261210-907', veto: { type: 'target', code: 'base-hash-mismatch', category: 'stale', tone: 'defect', detail: 'x', advice: 'y' } })),
     routes: { proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-907', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'low', evidence: [] } } }) },
   })
-  await older.render().button('review').props.onClick()
+  await older.render().button('View issue').props.onClick()
   await settle()
   assert(older.render().button('confirm and merge') === undefined, 'a target fence from a kernel that states no flag is offered a merge')
   // A risk or gate veto leaves the proposal waiting: the page offers the merge
@@ -2065,7 +2055,7 @@ await checkAsync('a merge that would settle the proposal is not offered, and the
       proposal: () => ({ ok: true, value: { bucket: 'pending', proposal: { id: 'p-20261210-906', claim: 'a claim', scope: 'memory', action: 'add', target: 'w', risk: 'high', evidence: [] } } }),
     },
   })
-  await risk.render().button('review').props.onClick()
+  await risk.render().button('View issue').props.onClick()
   await settle()
   assert(risk.render().button('confirm and merge') !== undefined, 'the page refused on its own for a veto a human could wave through')
 })
@@ -2106,7 +2096,7 @@ await checkAsync('the summary can ask the kernel why, and shows what it answered
       }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('View issue').props.onClick()
   await settle()
   // Not asked for until the reader asks: it is a kernel spawn.
   assert(!page.requests.some((entry) => entry.name === 'explain'), 'the page asked the kernel before the reader did')
@@ -2142,7 +2132,7 @@ await checkAsync('the summary can ask the kernel why, and shows what it answered
       explain: () => ({ ok: false, error: 'no proposal named p-20261210-909' }),
     },
   })
-  await refused.render().button('review').props.onClick()
+  await refused.render().button('View issue').props.onClick()
   await settle()
   await refused.render().button('why this verdict').props.onClick()
   await settle()
@@ -2166,7 +2156,7 @@ await checkAsync('each panel remembers its own opener, and a chain falls back to
   // The chain's own opener is still on the page: closing it returns to that,
   // and the summary's own opener is untouched by it.
   const page = mount()
-  await page.render().button('review').props.onClick({ currentTarget: node('review') })
+  await page.render().button('Review').props.onClick({ currentTarget: node('review') })
   await settle()
   await refOf(page).props.onClick({ currentTarget: node('ref') })
   await settle()
@@ -2180,7 +2170,7 @@ await checkAsync('each panel remembers its own opener, and a chain falls back to
   // in: focus falls back to the control that opened the summary rather than
   // to the body.
   const orphaned = mount()
-  await orphaned.render().button('review').props.onClick({ currentTarget: node('review') })
+  await orphaned.render().button('Review').props.onClick({ currentTarget: node('review') })
   await settle()
   await refOf(orphaned).props.onClick({ currentTarget: node('gone', false) })
   await settle()
@@ -2221,13 +2211,13 @@ await checkAsync('a filter does not take away the document being read, and is dr
     await settle()
   }
   await settle()
-  page.render().button('would be refused 1').props.onClick()
-  await page.render().button('review').props.onClick()
+  page.render().button('Blocked 1').props.onClick()
+  await page.render().button('View issue').props.onClick()
   await settle()
   assert(page.render().button('confirm and merge') !== undefined, 'the summary did not open')
   // The filter now says "would pass". The row is not one of them, and it
   // stays anyway: narrowing a list must not take away a document being read.
-  page.render().button('would pass 1').props.onClick()
+  page.render().button('Ready 1').props.onClick()
   let view = page.render()
   assert(view.text.includes('second') && view.button('confirm and merge') !== undefined, `the open panel was filtered out: ${view.text}`)
   // The store moves and nothing matches the filter: it is turned off rather
@@ -2236,7 +2226,7 @@ await checkAsync('a filter does not take away the document being read, and is dr
   report = { days: 90, gate: { pending: { total: 0, wouldPass: 0, refused: 0, rows: [] } } }
   await tick()
   view = page.render()
-  assert(view.button('would pass 1') === undefined && !view.text.includes('no proposal matches this filter'), `a filter outlived its rows: ${view.text}`)
+  assert(view.button('Ready 1') === undefined && !view.text.includes('no proposal matches this filter'), `a filter outlived its rows: ${view.text}`)
   assert(page.store.get().filter === 'all', `the filter is still ${page.store.get().filter} with nothing left to filter`)
   // …and the next proposals are not greeted by a filter nobody can see.
   revision = 3
@@ -2258,7 +2248,7 @@ await checkAsync('a write the kernel refused after its panel closed is still rep
         }),
     },
   })
-  await page.render().button('review').props.onClick()
+  await page.render().button('Review').props.onClick()
   await settle()
   const sent = page.render().button('confirm and merge').props.onClick()
   // The reader closes the panel while the kernel is deciding.
@@ -2497,10 +2487,7 @@ await checkAsync('a failed report is tried again even when the store is watched'
  * The page's tree against a fixture report, for the tests that only read it.
  *
  * The React stub in this file cannot run a real render, so the page is walked
- * as a tree of elements instead: enough to pin the *order* of the page (the
- * answer first, then the chain, then the table) and the facts it prints. A
- * redesign that quietly moves the table above the summary, or drops the claim,
- * should fail here rather than in someone's eyes.
+ * 按渲染顺序检查摘要、待办和统计，避免操作区再次被统计挤到下方。
  */
 function renderPage(report, meta = {}) {
   const page = mountPage({ report, meta: { revision: 1, watching: true, ...meta } })
@@ -2580,34 +2567,27 @@ const FIXTURE_REPORT = {
   warnings: [],
 }
 
-check('the page answers first: a summary, a chain of stages, and a table of proposals', () => {
+check('首屏依次展示摘要、待审阅列表和运行概况', () => {
   const tree = renderPage(FIXTURE_REPORT)
   const nodes = []
   walk(tree, (node) => nodes.push(node))
   const withClass = (name) => nodes.filter((n) => String(n.props?.className ?? '').split(' ').includes(name))
   const text = nodes.map((n) => n.text ?? '').join(' ')
 
-  // The answer comes before the loop, and the loop before the table.
   const at = (name) => nodes.findIndex((n) => String(n.props?.className ?? '').split(' ').includes(name))
-  const summaryAt = at('nb-summary')
-  const flowAt = at('nb-flow')
-  const tableAt = at('nb-table')
-  assert(summaryAt >= 0, 'the page has no summary card')
-  assert(flowAt > summaryAt, `the summary is not first (summary=${summaryAt} flow=${flowAt})`)
-  assert(tableAt > flowAt, `the table is not after the chain (flow=${flowAt} table=${tableAt})`)
+  assert(at('nb-summary') >= 0 && at('nb-inbox') > at('nb-summary'), '摘要应紧邻待办之前')
+  assert(at('nb-actions') > at('nb-inbox') && at('nb-flow') > at('nb-actions'), '提案操作必须排在运行概况之前')
+  assert(withClass('nb-inbox')[0].type === 'ul' && withClass('nb-entry')[0].type === 'li', '待办应使用语义化列表')
+  assert(at('nb-claim') < at('nb-verdict') && at('nb-verdict') < at('nb-id'), '先展示提案，再展示状态与编号')
+  assert(withClass('nb-id')[0].children.join('') === 'p-20261209-960', '提案编号丢失')
 
   // Four stages, each with its own bar: a chain of stages, not a narrowing funnel.
   assert(withClass('nb-stage').length === 4, `${withClass('nb-stage').length} stages`)
   assert(withClass('nb-bar').length === 4, `${withClass('nb-bar').length} bars`)
 
-  // The table answers "what happens if I say yes" first, and the id is an
-  // address rather than a title.
-  const headers = withClass('nb-th').map((n) => n.children.join(''))
-  assert(headers.join('|') === 'if accepted now|what it proposes|waiting|id|action', headers.join('|'))
-
   // The facts a reader needs are on the page.
-  assert(text.includes('2 proposals are waiting for you'), 'the count waiting is missing')
-  assert(text.includes('the oldest has waited 1 day'), 'the longest wait is missing')
+  assert(text.includes('2 proposals to review'), 'the count waiting is missing')
+  assert(text.includes('Oldest · 1 day'), 'the longest wait is missing')
   assert(text.includes('no-project root test'), 'the proposal text is missing')
   assert(text.includes('blocked by the risk table'), 'the verdict is missing')
   assert(text.includes('the cited session is not in the retained queue'), 'the advice is missing')
@@ -2621,25 +2601,20 @@ check('the page answers first: a summary, a chain of stages, and a table of prop
   // lives in the summary the first of them opens.
   const labels = nodes.filter((n) => n.type === 'button').map((n) => n.children.join(''))
   assert(
-    labels.includes('review') && labels.includes('refuse') && labels.includes('see where it came from'),
+    labels.includes('View issue') && labels.includes('Refuse') && labels.includes('Source'),
     `the row's controls: ${labels.join(', ')}`,
   )
   assert(!labels.includes('confirm and merge'), 'the merge button is on the row')
-  // A backlog is drawn beside the chain, not as a stage in it.
-  assert(withClass('nb-stock').length === 1, `${withClass('nb-stock').length} backlog cards`)
+  assert(!text.includes('go to them'), '不再重复提示跳转到待办')
 
-  // Nothing waiting is answered by the first card. An empty table under it
-  // would say the same thing a second time, and a backlog of zero is not a
-  // backlog.
   const idle = []
   walk(
     renderPage({ ...FIXTURE_REPORT, gate: { ...FIXTURE_REPORT.gate, pending: { total: 0, wouldPass: 0, refused: 0, oldestDays: 0, rows: [] } } }),
     (node) => idle.push(node),
   )
   const idleText = idle.map((n) => n.text ?? '').join(' ')
-  assert(idleText.includes('nothing is waiting for you'), 'the first card does not say nothing is waiting')
-  assert(!idle.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-table')), 'an empty table is drawn')
-  assert(!idle.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-stock')), 'a backlog of zero is drawn')
+  assert(idleText.includes('No pending proposals'), 'the first card does not say nothing is waiting')
+  assert(!idle.some((n) => String(n.props?.className ?? '').split(' ').includes('nb-inbox')), 'an empty table is drawn')
 })
 
 check('what the loop loses is on the page, and a healthy loop is not cluttered with it', () => {
@@ -2862,17 +2837,17 @@ check('both baseline locales define the same keys', () => {
     'stage.gate',
     'pending.wouldPass',
     'trace.evidence',
-    // The three the redrawn page is built on: the answer, the chain, the table.
+    // The three the redrawn page is built on: the answer, the list, the stages.
     'summary.pending',
     'section.flow',
     'section.pending',
-    'th.verdict',
+    'summary.single',
     'th.object',
-    'th.age',
+    'pending.underDay',
     // What the redesign rounds added: the loop's next step, what it lost, what
     // it holds, what a decision did, and the chains behind any of it.
     'next.reflect',
-    'next.decide',
+    'act.reasonReview',
     'next.export',
     'next.close',
     'warn.dropped',
@@ -2884,7 +2859,6 @@ check('both baseline locales define the same keys', () => {
     'act.blocked',
     'act.refuseHere',
     'outcome.merged',
-    'outcome.export',
     'error.language',
     'filter.pass',
     'chain.open',
@@ -3001,7 +2975,7 @@ await checkAsync('the team account is its own section, and is never added to the
     // this machine.
     assert(!page.requests.some((entry) => entry.name === 'team'), 'the page read the ledger before the reader asked')
     const view = page.render()
-    assert(view.text.includes('the team account'), 'the section is missing')
+    assert(view.text.includes('Team ledger'), 'the section is missing')
     assert(view.text.includes('never added to the numbers above'), `the section does not say what it is: ${view.text}`)
     await view.button('read the team ledger').props.onClick()
     await settle()
