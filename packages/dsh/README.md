@@ -39,7 +39,7 @@ For mixed models omit the breakdown. The host can also send `requestId`,
 boolean `accepted` and measured `humanMinutes` independently. A measured turn
 is recorded even when clean. These fields are optional extensions and may be
 absent on DSH. Turn completion never implies acceptance or human time. Request
-IDs and user corrections are sent to the kernel as digests.
+IDs and user corrections are sent to the kernel as digests. Complete turn bills carry `usageKind: "turn"`. The kernel deduplicates known request IDs and counts each anonymous turn separately.
 
 Recording runs asynchronously with a 30-second timeout. Set `NEBIS_DEBUG=1`
 to see the exit status and last stderr line when recording fails.
@@ -133,8 +133,7 @@ The user store filters pending reviews by the plugin startup directory. Set `pan
   conflicts and preview again before confirming.
 - **Undo.** The trusted host user's `~/.dsh/nebis/` directory holds settings
   and the latest 30 activity entries. In **Activity history**, only reversible
-  memory additions offer **Undo memory**. Give a reason and confirm, then
-  manually preview and confirm the export to update DSH.
+  memory additions offer **Undo memory**. Give a reason and confirm. The panel checks for remaining export changes and clears the reminder when none remain.
 
 Model reflection needs both `llm` and `agentDefaultModel` from DSH. Review,
 diagnostics and search remain available without them. Run

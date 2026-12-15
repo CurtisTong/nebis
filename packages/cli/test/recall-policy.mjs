@@ -55,6 +55,41 @@ test('自动召回抑制弱匹配、已知内容、同会话重复和仅标点�
   assert(!fs.existsSync(file('usage.jsonl')))
 })
 
+test('曝光日志损坏时保留前后完整行，无法确认会话额度时暂停自动召回', (t) => {
+  const { hook, memory, file, query } = lab(t)
+  memory('订单导出要分页', '财务结账必须复核')
+  const first = hook('订单导出')
+  assert.match(first, /分页/)
+  const dir = file('stats/recalls')
+  const log = path.join(dir, fs.readdirSync(dir)[0])
+  const row = fs.readFileSync(log, 'utf8')
+  const preview = () => query('recall', '--preview', '--session', 'private-session', '财务结账')
+  const invalid = JSON.parse(row)
+  invalid.items[0].knowledgeId = { toString: null }
+  for (const [broken, count] of [
+    ['{"ts":', 1], ['{private-text\n' + row, 2], ['{}\n', 1], [row.trimEnd(), 2],
+    [JSON.stringify(invalid) + '\n' + row, 2],
+  ]) {
+    const before = row + broken
+    fs.writeFileSync(log, before)
+    const result = preview()
+    assert.equal(result.policy.usedSessionBytes, count * Buffer.byteLength(first))
+    assert.equal(result.policy.remainingSessionBytes, 0)
+    assert.equal(result.decision.reason, 'session-budget')
+    assert(result.warnings.length)
+    assert.doesNotMatch(JSON.stringify(result), /private-text/)
+    assert.equal(query('effects').items[0].exposures, count)
+    assert.equal(hook('订单导出'), '')
+    assert.equal(hook('财务结账', 'another'), '')
+    assert.equal(fs.readFileSync(log, 'utf8'), before)
+  }
+  assert.equal(query('recall', '财务结账').hits.length, 1)
+  fs.writeFileSync(log, row)
+  fs.writeFileSync(path.join(dir, '2000-01-01.jsonl'), '{')
+  assert.equal(hook('订单导出'), '')
+  assert.match(hook('财务结账'), /复核/)
+})
+
 test('硬字节与估算 Token 两种上限均覆盖提示头，多轮共享预算且不截断规则', (t) => {
   const { hook, config, memory, query } = lab(t)
   memory('订单导出要分页', '财务结账必须复核')

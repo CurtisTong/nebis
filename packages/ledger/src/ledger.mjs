@@ -163,14 +163,22 @@ export function checkComparable(reports, { days, scope } = {}) {
   return null
 }
 
+// 递归规范对象键序，保留数组顺序。无机器标签的报告也能按完整内容去重。
+function snapshotKey(report) {
+  return JSON.stringify(report, (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+  })
+}
+
 // 已选定 scope 和 days。仅在显式机器标签和原始存储 ID 一致时比较快照时间。
-function selectSnapshots(items, ignored) {
+function selectSnapshots(items, ignored, refusals) {
   const seen = new Set()
   const latest = new Map()
   const snapshots = []
   for (const item of items) {
     const { file, report } = item
-    const snapshot = JSON.stringify(report)
+    const snapshot = snapshotKey(report)
     if (seen.has(snapshot)) {
       ignored.push({ file, reason: 'duplicate report' })
       continue
@@ -179,13 +187,21 @@ function selectSnapshots(items, ignored) {
     const label = report.machine.label?.trim()
     const key = label ? JSON.stringify([label, report.project.id]) : null
     const at = Date.parse(report.generatedAt)
-    if (key && Number.isFinite(at)) latest.set(key, Math.max(at, latest.get(key) ?? -Infinity))
+    if (key && Number.isFinite(at)) {
+      const current = latest.get(key)
+      if (!current || at > current.at) latest.set(key, { at, conflict: false })
+      else if (at === current.at) current.conflict = true
+    }
     snapshots.push({ item, key, at })
   }
   const selected = []
   for (const { item, key, at } of snapshots) {
-    if (key && at < latest.get(key)) {
+    const current = latest.get(key)
+    if (current && at < current.at) {
       ignored.push({ file: item.file, reason: 'older snapshot of the same labelled machine and store' })
+    } else if (current?.conflict && at === current.at) {
+      // 最新时间相同但内容不同，不能按输入顺序选一份，也不能回退到旧快照。
+      refusals.push({ file: item.file, reason: 'conflicting snapshots of the same labelled machine and store at the latest timestamp' })
     } else selected.push(item)
   }
   return selected
@@ -359,9 +375,12 @@ export function buildLedger({
   const selected = accepted.filter(
     (item) => (days === undefined || item.report.days === days) && (scope === undefined || item.report.scope === scope),
   )
-  const usable = selectSnapshots(selected, ignored)
-  if (usable.length === 0) {
+  if (selected.length === 0) {
     return { error: 'no report matched the requested window and scope', ledger: null, refusals: refusalsOut }
+  }
+  const usable = selectSnapshots(selected, ignored, refusalsOut)
+  if (usable.length === 0) {
+    return { error: 'no usable report after refusing conflicting snapshots', ledger: null, refusals: refusalsOut }
   }
 
   const context = { clock }

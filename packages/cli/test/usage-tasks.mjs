@@ -35,7 +35,11 @@ function lab(t) {
   const billing = { provider: 'demo', model: price.model, input: 10, cacheRead: 100, cacheWrite: 0, output: 2 }
   const request = (n, extra) => ({ ...key, ts: ts(n), requestId: sha256(String(n)), turn: turnDigest(`turn-${n}`),
     child: false, retry: false, model: price.model, variant: 'default', tokens: 112, billing, toolCalls: 2, toolErrors: 0, ...extra })
-  const save = (rows) => fs.writeFileSync(path.join(stats, 'sync-zcode.json'), JSON.stringify({ version: 1, project: key.project, rows }))
+  const save = (rows) => {
+    const end = Math.max(...rows.filter((r) => !r.child).map((r) => Date.parse(r.ts)))
+    const coverage = { [key.session]: [[Date.parse(ts(0)), end]] }
+    fs.writeFileSync(path.join(stats, 'sync-zcode.json'), JSON.stringify({ version: 1, project: key.project, rows, coverage }))
+  }
   const stop = { ts: ts(3), tool: 'zcode', project: 'project', session, billing, signals: [], source: 'native-hook', outcome: 'success' }
   return { cwd, prompt, request, save, stop, now }
 }
@@ -121,6 +125,23 @@ test('续作只影响对应任务，已同步 ID 的重复上报和纯纠正信�
   assert.equal(report.tasks.find((r) => r.id === second.id).amount, null)
   assert.equal(report.summary.pricedTasks, 1)
   assert.doesNotMatch(JSON.stringify(report), /sensitive-session|实现项目模块|turn-1/)
+})
+
+test('插件明确按轮上报时同毫秒也累加，有真实请求 ID 时仍去重', (t) => {
+  const { cwd, stop, now } = lab(t)
+  for (const tool of ['opencode', 'deepseek-harness']) {
+    const turn = { ...stop, tool, source: 'plugin', usageKind: 'turn' }
+    const identified = { ...turn, requestId: sha256('one') }
+    const rows = [turn, { ...turn }, identified, { ...identified }]
+    const cost = buildCost('project', cwd, { rows, now })
+    assert.deepEqual(cost.coverage, { observed: 3, priced: 3, unpriced: 0, duplicates: 1 })
+    assert.equal(cost.subtotals[0].amount, 0.00009)
+    const [task] = buildMeasuredTasks('project', cwd, { rows, now }).tasks
+    assert.deepEqual([task.tokens, task.amount], [336, 0.00009])
+    const simple = { ...turn, billing: undefined, tokens: { in: 3, out: 1 } }
+    const [unpriced] = buildMeasuredTasks('project', cwd, { rows: [simple, { ...simple }], now }).tasks
+    assert.deepEqual([unpriced.tokens, unpriced.amount], [8, null])
+  }
 })
 
 test('Claude 多任务只按能归属的增量请求计价，无法定位时保留会话总量', (t) => {

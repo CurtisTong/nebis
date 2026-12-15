@@ -116,9 +116,8 @@ function observations(rows, scope, project, start, now, tool, model, synced, usa
   for (const row of synced.rows) {
     if (tool && tool !== row.tool) continue
     const key = `sync:${row.session}`
-    if (!sessions.has(key)) sessions.set(key, { requests: new Map(), through: synced.through?.[row.session] ?? -Infinity })
+    if (!sessions.has(key)) sessions.set(key, { requests: new Map(), coverage: synced.coverage?.[row.session] ?? [] })
     const session = sessions.get(key)
-    if (!row.child) session.through = Math.max(session.through, Date.parse(row.ts))
     session.requests.set(row.requestId, { row, duplicates: 0, selected: !model || row.model === model })
   }
   for (const row of rows) {
@@ -131,7 +130,7 @@ function observations(rows, scope, project, start, now, tool, model, synced, usa
     if (imported) {
       if (signal || (!hasUsage && row.outcome === 'aborted')) continue
       // 已知请求按 ID 核对。匿名 Stop 可能是累计值，不能把未覆盖的快照再累加到明细。
-      if (row.requestId ? imported.requests.has(row.requestId) : time <= imported.through) {
+      if (row.requestId ? imported.requests.has(row.requestId) : imported.coverage.some(([from, to]) => from <= time && time <= to)) {
         if (hasUsage) usage.replacedSnapshots++
       } else {
         const id = `gap:${row.requestId ?? time}`
@@ -150,9 +149,11 @@ function observations(rows, scope, project, start, now, tool, model, synced, usa
       session.signal = row
       continue
     }
-    const turn = row.tool === 'opencode' && row.source === 'plugin' && row.billing
-    const id = row.requestId ?? (turn ? `turn:${time}` : null)
-    if (session.source !== row.source || (id !== null && (typeof id !== 'string' || !id.trim()))) session.mixed = true
+    const request = row.requestId ?? row.billing?.requestId
+    if (session.source !== row.source || (request != null && (typeof request !== 'string' || !request.trim()))) session.mixed = true
+    // 新插件的逐轮记录可能同毫秒到达。只有旧版 OpenCode 账单沿用时间去重。
+    const legacyTurn = row.tool === 'opencode' && row.source === 'plugin' && row.billing
+    const id = request ?? (row.usageKind === 'turn' ? Symbol() : legacyTurn ? `turn:${time}` : null)
     const current = session.requests.get(id)
     const selected = !model || row.billing?.model === model
     if (!current) {

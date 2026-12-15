@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { oneLine } from './text.mjs'
 import { resolveOnPath } from './util.mjs'
@@ -46,6 +47,44 @@ export function directCommand(command, tool, scope) {
   const names = words.map((word) => word.replace(/^['"]|['"]$/g, '').split(/[/\\]/).at(-1))
   return (names.length === 1 || (names.length === 2 && /^node(?:\.exe)?$/.test(names[0]))) &&
     /^nebis(?:\.mjs|\.cmd|\.exe)?$/.test(names.at(-1))
+}
+
+// setup 和 adapters 自动固定内核路径时，只允许升级同一宿主、作用域的直接调用。
+function reviewUpgrade(before, after, tool, scope, command) {
+  const groups = (config) => tool === 'zcode' ? config.hooks?.events : config.hooks
+  const current = groups(before)
+  const proposed = groups(after)
+  const staleEvents = []
+  const missingEvents = []
+  for (const name of setupEvents[tool]) {
+    let found = false
+    for (const [i, group] of proposed[name].entries()) {
+      const previous = current?.[name]?.[i]
+      if (previous === undefined) continue
+      if (!Array.isArray(group?.hooks) || group.hooks.some((handler) => !handler)) return { reason: `Invalid ${name} hook group.` }
+      const expected = clone(previous)
+      for (const [j, handler] of group.hooks.entries()) {
+        if (handler.type !== 'command' || handler.command !== command) continue
+        if (name === 'PostToolUse' ? group.matcher !== '^Read$' : group.matcher) continue
+        const old = expected.hooks[j]
+        if (!old) continue
+        if (handler.enabled === false || group.enabled === false) return { reason: `${name} is disabled.`, disabled: true }
+        if (old.command !== command) {
+          if (!directCommand(old.command, tool, scope)) return { reason: `Review the custom ${name} command before upgrading.` }
+          staleEvents.push(name)
+          old.command = command
+        }
+        found = true
+      }
+      // 结束事件的接线器递归查找命令，核对整个分组以保护嵌套的用户字段。
+      if (!isDeepStrictEqual(expected, group)) return { reason: `Review the custom ${name} hook group.` }
+    }
+    if (!found) {
+      if (proposed[name].length === current?.[name]?.length) return { reason: `Review the custom ${name} hook group.` }
+      missingEvents.push(name)
+    }
+  }
+  return { staleEvents, missingEvents }
 }
 
 function owns(entry) {
@@ -468,22 +507,22 @@ export function planWiring(
 
   // A hook whose command cannot be resolved never fires, so refuse before
   // writing one. When it does resolve, write the absolute path.
-  // 固定正在安装的内核，避免桌面进程的 PATH 命中旧版本。
-  if (autoRecall && !command && kernelRoot) {
-    command = `${quoteCommand(process.execPath)} ${quoteCommand(path.join(kernelRoot, 'bin', 'nebis.mjs'))} hook --tool ${adapter.id}`
-  }
-  const resolved = command ? null : resolveOnPath('nebis', env)
-  let cmd = hookCommand(adapter.id, command, resolved)
+  // 固定正在安装的内核，避免桌面进程的 PATH 命中旧版本。只有用户传入的命令可覆盖包装脚本。
+  const pinned = autoRecall && !command && kernelRoot
+    ? `${quoteCommand(process.execPath)} ${quoteCommand(path.join(kernelRoot, 'bin', 'nebis.mjs'))} hook --tool ${adapter.id}`
+    : null
+  const resolved = command || pinned ? null : resolveOnPath('nebis', env)
+  let cmd = hookCommand(adapter.id, command || pinned, resolved)
   if (autoRecall && (!MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`) ||
       (adapter.id === 'codex' && !directCommand(cmd, adapter.id)))) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
   }
   if (autoRecall && scope === 'project') cmd += ' --scope project'
-  // `explicit` is what separates "re-point the entry the user asked for" from
-  // "this run resolved a default" — only the first may rewrite an existing command.
-  const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command) })
+  const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command || pinned) })
   const taskHooks = autoRecall && taskEvents(adapter.id === 'zcode' ? cfg.hooks.events : cfg.hooks,
     setupEvents[adapter.id].slice(1), cmd, adapter.id)
+  const review = autoRecall && !command ? reviewUpgrade(parsed, cfg, adapter.id, scope, cmd) : null
+  if (review?.reason) return { id: adapter.id, label: adapter.label, file, action: 'error', ...review }
   const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
 
   if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
@@ -499,7 +538,7 @@ export function planWiring(
     }
   }
 
-  if (changed && verifyPath && !command && !resolved) {
+  if (changed && verifyPath && !command && !pinned && !resolved) {
     return {
       id: adapter.id,
       label: adapter.label,
@@ -523,6 +562,7 @@ export function planWiring(
     file,
     exists,
     action: changed ? (exists ? 'update' : 'create') : 'unchanged',
+    ...review,
     verified: strategy.verified,
     documented: strategy.documented,
     needsTrust: Boolean(strategy.needsTrust) || (adapter.id === 'zcode' && scope === 'project'),

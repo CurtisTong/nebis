@@ -215,6 +215,8 @@ try {
   for (const invalid of ['{private-data', JSON.stringify({ ...JSON.parse(beforeError), project: 'private-other' }),
     JSON.stringify({ ...JSON.parse(beforeError), through: { [rows[0].session]: Date.now() + day } }),
     JSON.stringify({ ...JSON.parse(beforeError), through: { 'private-other': now } }),
+    ...[null, [], [[now, now - 1]], [[now, now + day]], [[now - 3, now], [now - 1, now]]].map((ranges) =>
+      JSON.stringify({ ...JSON.parse(beforeError), coverage: { [rows[0].session]: ranges } })),
     beforeError.replace('demo/model', 'demo/sk-sensitive')]) {
     fs.writeFileSync(file, invalid)
     assert.equal(readSynced('project', cwd).warnings.length, 1)
@@ -258,6 +260,47 @@ try {
   assert.equal(measured().tokens, 34)
   assert.equal(measured().requests, 2)
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), secret)
+  // 一天的同步不能掩盖周报中更早的匿名 Stop。扩大窗口后才可恢复完整费用。
+  setup(`INSERT INTO session(id,directory) VALUES ('narrow',${literal(cwd)});
+    INSERT INTO model_usage VALUES ('n1','narrow',NULL,NULL,0,'demo/model',NULL,NULL,'ok',${now - 2 * day},10,2,0,0,12,12,0,0,NULL),
+      ('n2','narrow',NULL,NULL,0,'demo/model',NULL,NULL,'ok',${now},20,2,0,0,22,22,0,0,NULL);`)
+  const narrowSync = { session: 'narrow', write: true, days: 1 }
+  const oldStop = { ...stopped(now - 2 * day + 1, 10), session: 'narrow' }
+  const check = (stop, complete) => {
+    let cost
+    const report = buildMeasuredTasks('project', cwd, { rows: [stop], onCost: (result) => { cost = result } })
+    const task = report.tasks.find((r) => r.accepted)
+    assert.equal(cost.unpriced.incompleteSync ?? 0, complete ? 0 : 1)
+    assert.deepEqual([task.tokens, task.amount], complete ? [34, 0.00005] : [null, null])
+  }
+  assert.equal(run(narrowSync).inserted, 1)
+  check(oldStop, false)
+  assert.equal(run({ ...narrowSync, days: 7 }).inserted, 1)
+  check(oldStop, true)
+  const key = exposureKey('zcode', 'narrow', root).session
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const gap = { ...oldStop, ts: new Date(now - day).toISOString() }
+  saved.coverage[key] = [[now - 3 * day, now - 2 * day + 100]]
+  fs.writeFileSync(file, JSON.stringify(saved))
+  check(oldStop, true)
+  check(gap, false)
+  setup(`UPDATE model_usage SET variant='new' WHERE id='n2';`)
+  assert.equal(run(narrowSync).updated, 1)
+  assert.equal(readSynced('project', cwd).coverage[key].length, 2)
+  check({ ...oldStop, ts: new Date(now + 1).toISOString() }, true)
+  check(oldStop, true)
+  check(gap, false)
+  assert.equal(run({ ...narrowSync, days: 7 }).unchanged, 2)
+  check(gap, true)
+  // 只有截止时间的旧文件不能证明起点。按精确请求 ID 仍能安全匹配。
+  saved.rows = JSON.parse(fs.readFileSync(file, 'utf8')).rows
+  delete saved.coverage
+  saved.through = { [key]: now }
+  fs.writeFileSync(file, JSON.stringify(saved))
+  check(oldStop, false)
+  check({ ...oldStop, requestId: sha256('n1') }, true)
+  assert.equal(run({ ...narrowSync, days: 7 }).unchanged, 2)
+  check(oldStop, true)
   console.log('sync tests passed')
 } finally {
   fs.rmSync(sandbox, { recursive: true, force: true })

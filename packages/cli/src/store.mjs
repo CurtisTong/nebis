@@ -628,7 +628,7 @@ export function orphanSkillDirs(scope, opts = {}) {
  * Every write is hash-fenced and leaves a version behind, so a bad proposal
  * is always one command away from being undone.
  */
-export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts = {}) {
+export function writeSkill(scope, name, text, { reason = 'update', memoryIds } = {}, opts = {}) {
   assertSkillBody(text, `${name} body`)
   // The body must be loadable and must name the skill it is stored under — the
   // same rule the proposal path enforces. Restoring a version that predates the
@@ -664,6 +664,7 @@ export function writeSkill(scope, name, text, { reason = 'update' } = {}, opts =
     event: 'skill:write',
     skill: name,
     reason,
+    ...(memoryIds ? { memoryIds } : {}),
     before: beforeBytes === null ? null : sha256Bytes(beforeBytes).slice(0, 12),
     after: sha256(text).slice(0, 12),
   }

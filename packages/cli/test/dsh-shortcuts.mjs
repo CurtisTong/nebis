@@ -131,6 +131,9 @@ try {
     assert.equal(fs.existsSync(generated), false)
   }
   const ready = ok(await actions.preview())
+  const check = ok(await actions.preview({ issueToken: false }))
+  assert.equal(check.token, null)
+  assert.deepEqual(check.changes, ready.changes)
   assert.equal(ok(await actions.apply(ready.token)).applied, 3)
   assert.equal((await actions.apply(ready.token)).ok, false)
   assert.equal(ok(await actions.preview()).token, null)

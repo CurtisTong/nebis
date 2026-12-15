@@ -211,6 +211,10 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const task = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : ''
   const history = key ? sessionHistory(scope, cwd, key, now, warnings) : { seen: new Set(), bytes: 0 }
   const policy = recallPolicy(task, config, history.bytes, flags)
+  if (history.incomplete) {
+    policy.remainingSessionBytes = 0
+    warnings.add('Automatic recall paused. Session budget cannot be verified.')
+  }
   const sources = scope === 'project' ? recallSources(config.RECALL_SOURCES) : null
   const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
   if (sources?.length && findProjectRoot(cwd)) policy.sources = [scope, ...sources]

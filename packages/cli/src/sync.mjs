@@ -139,40 +139,47 @@ function validRow(r, project) {
 
 function load(file, project) {
   const rows = new Map()
-  if (!checkRegular(file)) return { rows, through: {} }
+  if (!checkRegular(file)) return { rows, coverage: {} }
   const data = JSON.parse(fs.readFileSync(file, 'utf8'))
   if (data.version !== 1 || data.project !== project || !Array.isArray(data.rows)) throw new Error('Invalid sync store')
   for (const r of data.rows) {
     if (!validRow(r, project) || rows.has(r.requestId)) throw new Error('Invalid request')
     rows.set(r.requestId, r)
   }
-  // 旧快照没有查询截止时间，读取时按已知请求时间保守判断。
-  const { through = {} } = data
+  // 旧快照的 through 缺少查询起点，只校验格式，不能据此覆盖匿名 Stop。
+  const { through = {}, coverage = {} } = data
   const sessions = new Set([...rows.values()].map((r) => r.session))
+  const now = Date.now()
   if (!through || typeof through !== 'object' || Array.isArray(through) || Object.entries(through).some(([session, at]) =>
-    !sessions.has(session) || count(at) === null || at > Date.now())) throw new Error('Invalid sync coverage')
-  return { rows, through }
+    !sessions.has(session) || count(at) === null || at > now)) throw new Error('Invalid sync coverage')
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) throw new Error('Invalid sync coverage')
+  for (const [session, ranges] of Object.entries(coverage)) {
+    if (!sessions.has(session) || !Array.isArray(ranges) || !ranges.length || ranges.some((range, i) =>
+      !Array.isArray(range) || range.length !== 2 || range.some((at) => count(at) === null || at > now) ||
+      range[0] > range[1] || (i && range[0] <= ranges[i - 1][1]))) throw new Error('Invalid sync coverage')
+  }
+  return { rows, coverage }
 }
 
 export function readSynced(scope, cwd, { now = Date.now(), days = 30 } = {}) {
   if (scope !== 'project' || !findProjectRoot(cwd)) return { rows: [], warnings: [] }
   try {
-    const { rows: saved, through } = load(storage(cwd), projectDigest(cwd))
+    const { rows: saved, coverage } = load(storage(cwd), projectDigest(cwd))
     const rows = [...saved.values()].filter(({ ts }) => Date.parse(ts) >= now - days * day && Date.parse(ts) <= now)
-    return rows.length ? { rows, through, warnings: [] } : { rows, warnings: [] }
+    return rows.length ? { rows, coverage, warnings: [] } : { rows, warnings: [] }
   } catch {
     return { rows: [], warnings: ['Could not verify synced ZCode usage.'] }
   }
 }
 
-function save(file, project, requests, through) {
+function save(file, project, requests, coverage) {
   protectStats(path.dirname(file))
   const rows = [...requests.values()].sort((a, b) => a.ts.localeCompare(b.ts) || a.requestId.localeCompare(b.requestId))
   const tmp = `${file}.${randomUUID()}.tmp`
   const fd = fs.openSync(tmp, 'wx', 0o600)
   try {
     try {
-      fs.writeFileSync(fd, JSON.stringify({ version: 1, project, rows, through }) + '\n')
+      fs.writeFileSync(fd, JSON.stringify({ version: 1, project, rows, coverage }) + '\n')
       fs.fsyncSync(fd)
     } finally {
       fs.closeSync(fd)
@@ -184,26 +191,45 @@ function save(file, project, requests, through) {
   }
 }
 
-function merge(cwd, incoming, write, now) {
+// 只合并相接或重叠的闭区间，避免两次查询之间的空档也被视为已同步。
+function addWindow(ranges, start, end) {
+  const merged = []
+  for (const [from, to] of [...ranges, [start, end]].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1)
+    if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to)
+    else merged.push([from, to])
+  }
+  return merged
+}
+
+function merge(cwd, incoming, write, start, now) {
   const project = projectDigest(cwd)
   const file = storage(cwd, write && incoming.size > 0)
   const update = () => {
-    const { rows: saved, through } = load(file, project)
+    const { rows: saved, coverage } = load(file, project)
     let inserted = 0
     let updated = 0
-    let changed = false
+    const sessions = new Map()
     for (const [id, r] of incoming) {
       const old = saved.get(id)
       if (!validRow(r, project) || (old && old.session !== r.session)) throw new Error('Invalid request')
+      const changed = !isDeepStrictEqual(r, old)
       if (!old) inserted++
-      else if (!isDeepStrictEqual(r, old)) updated++
-      else if (through[r.session] !== undefined) continue
-      // 只推进有新增或更新的根会话，重复导入旧明细不能掩盖后续用量。
-      through[r.session] = now
-      changed = true
+      else if (changed) updated++
+      sessions.set(r.session, changed || sessions.get(r.session) || false)
       saved.set(id, r)
     }
-    if (write && changed) save(file, project, saved, through)
+    let changedCoverage = false
+    for (const [session, changed] of sessions) {
+      const ranges = coverage[session] ?? []
+      // 重查旧明细可补齐历史空档，但不能把已有截止时间推到新 Stop 之后。
+      const end = changed || !ranges.length ? now : Math.min(now, ranges.at(-1)[1])
+      if (end < start) continue
+      const merged = addWindow(ranges, start, end)
+      if (!isDeepStrictEqual(merged, ranges)) changedCoverage = true
+      coverage[session] = merged
+    }
+    if (write && (inserted || updated || changedCoverage)) save(file, project, saved, coverage)
     return { inserted, updated, unchanged: incoming.size - inserted - updated }
   }
   if (!write || !incoming.size) return update()
@@ -248,7 +274,7 @@ export function cmdSync(flags, args, cwd) {
   }
   let changes
   try {
-    changes = merge(cwd, incoming, write, now)
+    changes = merge(cwd, incoming, write, now - days * day, now)
   } catch {
     die(zh ? '无法校验或安全更新项目同步记录' : 'could not verify or safely update project sync data', 1)
   }

@@ -193,8 +193,10 @@ check('the schema is shipped and every node carries a merge rule', () => {
         if (child['x-nebis-aggregate'] === undefined) missing.push(`${at}.${key}`)
         else if (!RULES.has(child['x-nebis-aggregate'])) unknown.push(`${at}.${key}=${child['x-nebis-aggregate']}`)
         walk(child, `${at}.${key}`)
-        // v1 旧报告缺少这两个字段。新版本输出由下方窗口测试单独校验。
-        const optional = ['$.proposals.mergedInWindow', '$.replay.window'].includes(`${at}.${key}`)
+        // 历史 v1 报告缺少这些字段，当前版本仍应输出它们。
+        const optional = [
+          '$.records.hostInjectedCorrections', '$.proposals.fixtures', '$.proposals.mergedInWindow', '$.replay.window',
+        ].includes(`${at}.${key}`)
         if (node.required && !node.required.includes(key) && !optional) missing.push(`${at}.${key} is not in required`)
       }
       if (node.additionalProperties !== false) missing.push(`${at} allows undocumented keys`)
@@ -213,6 +215,14 @@ check('every empty-store report matches the schema', () => {
   const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }))
   const problems = validate(report, schema)
   if (problems.length > 0) throw new Error(problems.slice(0, 4).join(' | '))
+  assert.equal(report.records.hostInjectedCorrections, 0)
+  assert.equal(report.proposals.fixtures, 0)
+  const legacy = structuredClone(report)
+  delete legacy.records.hostInjectedCorrections
+  delete legacy.proposals.fixtures
+  delete legacy.proposals.mergedInWindow
+  delete legacy.replay.window
+  assert.deepEqual(validate(legacy, schema), [])
   if (report.format !== 'nebis.analytics') throw new Error(`format=${report.format}`)
   if (report.formatVersion !== schema.properties.formatVersion.const) {
     throw new Error(`payload says v${report.formatVersion}, schema says v${schema.properties.formatVersion.const}`)

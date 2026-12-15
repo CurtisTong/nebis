@@ -8,7 +8,7 @@ license: MIT
 
 ## 先判断用户要做什么
 
-本技能面向 0.3.0 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+本技能面向 0.3.1 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 查询任务经验时直接运行 `nebis recall --json -- "任务关键词"`，不要为了检索打开复盘批次。其他操作先运行 `nebis status --json`，核对 `activeScope` 和 `scopes` 中的路径。项目缺少 `.nebis/` 时常规写入会落到 `user`。用户指定项目或个人范围时，从查询到写入都带上 `--scope project` 或 `--scope user`。提案里的 `scope` 表示变更类型，存储位置看 `storeScope`。
 
@@ -45,7 +45,7 @@ license: MIT
 - 用 `nebis knowledge --days 30 --json` 查看 `issues`、`versions` 和 `workflows`，核对具体版本、指纹、草稿、回放和提案。缺少证据时保留未知，不根据曝光次数自动改规则。先审查任务卡及脚本，再决定是否运行回放。
 
 - 仅在用户要求且指定数据库后，运行 `nebis sync --tool zcode --db <file> [--session <id>] [--write]`。先省略 `--write` 预览。仅项目作用域，只读查询本地 SQLite 指定列，按当前项目根会话纳入子孙请求。每次显式调用重查 `--days` 窗口（默认 7 天），写入时按请求摘要合并，同会话同步用量替代快照，不后台轮询。保留标识摘要、时间、模型与计数，不导入消息、工具正文、原始会话 ID 或配置。不要自动搜索数据库或分享路径、终端历史、原始队列与配置备份。
-- `nebis tasks --days 7 --prices prices.json --json` 查任务边界。ZCode 和 Claude Code 提示钩子优先用任务 ID，同轮去重，缺 ID 时按新请求切分，继续或纠正可能沿用前一任务。核查推断，旧记录无边界时按项目、宿主、会话回退，轮次未知。执行成功不能代替验收。
+- `nebis tasks --days 7 --prices prices.json --json` 查任务边界。ZCode、Claude Code 和 Codex 提示钩子优先用任务 ID，同轮去重，缺 ID 时按新请求切分，继续或纠正可能沿用前一任务。核查推断，旧记录无边界时按项目、宿主、会话回退，轮次未知。执行成功不能代替验收。
 - 用当前项目 `tasks` 的完整 24 位任务 ID 预览 `nebis feedback --task <id> --corrected --minutes 8 --maintenance 2 --purpose delivery`。`--accepted`、`--rejected`、`--corrected` 三选一。纠正后重新等待验收，不再计作首次通过。首次通过看首次判定和纠正，验收、人工与维护分钟分别取最近明确值。分钟非负，缺失不填零。任务用途为 `delivery`（默认）、`maintenance` 或 `experiment`。只在用户明确要求记录时加 `--write`。
 - `nebis feedback --task <id> --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json` 中的版本须来自该任务的 `knowledgeIds` 或 `readIds`。`--evidence` 默认 `user`，核验要求 `test`、`ci` 或 `commit`。清单仅含 `taskId`、`knowledgeId`、`file`、`sha256`，上限 64 KiB。清单和产物都用项目根相对路径，拒绝链接和越界。核对产物完整小写 SHA-256，反馈保留清单摘要。标签或口头主张无法证明采纳，摘要匹配也不能代替测试或证明因果。
 - 项目实验先用 `nebis experiment plan --days 14`，经授权用 `nebis experiment start --days 14 --write` 启动，锁定 14–30 天。提示钩子按类型和工具为符合条件的新会话分组，目标 1:1，同会话不换组。基线跳过自动召回，候选遵循正常策略。每项真实任务只做一次，禁止用旧记录事后分组。用 `nebis experiment report --prices prices.json --json` 报告分母、缺失、基线污染和进度。差值按已知会话等权，候选减基线。金额带价格依据：`estimate` 是本地费率乘实测用量，`scenario` 是假设金额，`unknown` 是没有价目来源，`mixed` 是同币种混用依据；情景金额不能当实测费用，费用差值要求双方依据一致且已知，否则留空。二元指标逐项 95% Hoeffding 区间假设会话独立，排除缺失结果。模型分层属事后分析，反复查看或早停会影响解释。需提前结束时先预览 `nebis experiment stop`，有授权再加 `--write`。
@@ -329,7 +329,7 @@ success.
 
 Report `configured-never-triggered` as a defect, not a success.
 
-`nebis audit` 列出超过 `AUTO_MERGE_ROLLBACK_DAYS` 且没有使用记录的合并项。优先审查强制合并项及其覆盖的规则。无使用记录不能证明从未使用。只读审计到此停止。用户明确要求回滚后，单项用 `nebis proposal rollback <id>`，整个过期集合用 `nebis audit --rollback`，随后核对结果。正常使用中确实读取了 `nebis-memory` 才按其中标明的作用域记录 `nebis usage skill nebis-memory`。
+`nebis audit` 列出超过 `AUTO_MERGE_ROLLBACK_DAYS` 且没有使用记录的合并项。优先审查强制合并项及其覆盖的规则。`usedViaMemorySkill` 仅覆盖读取版本实际包含的条目。`usageUnknown` 表示使用证据不足，不能据此退役。只读审计到此停止。用户明确要求回滚后，单项用 `nebis proposal rollback <id>`，整个过期集合用 `nebis audit --rollback`，随后核对结果。正常使用中确实读取了 `nebis-memory` 才按其中标明的作用域记录 `nebis usage skill nebis-memory`。
 
 ## Scopes
 

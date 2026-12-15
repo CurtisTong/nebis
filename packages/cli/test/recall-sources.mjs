@@ -214,7 +214,13 @@ test('决策回调仅在已有曝光或未命中时执行，回调异常和篡�
   assert.equal(call('订单导出'), null)
   assert.equal(decisions[2].result.decision.skipped.seen, 1)
   const later = now + 2 * 86400000
-  fs.mkdirSync(path.join(project, 'stats/recalls', `${new Date(later).toISOString().slice(0, 10)}.jsonl`))
-  assert.throws(() => promptContext('订单导出', 'project', cwd, {}, key, later, notify), /EISDIR|EPERM|EACCES/)
-  assert.equal(decisions.length, 3)
+  const log = path.join(project, 'stats/recalls', `${new Date(later).toISOString().slice(0, 10)}.jsonl`)
+  fs.mkdirSync(log)
+  assert.equal(promptContext('订单导出', 'project', cwd, {}, key, later, notify), null)
+  assert.equal(decisions[3].result.decision.reason, 'session-budget')
+  fs.rmdirSync(log)
+  // 日志可读但追加失败时仍不能通知已注入。
+  t.mock.method(fs, 'appendFileSync', () => { throw new Error('追加失败') })
+  assert.throws(() => promptContext('订单导出', 'project', cwd, {}, key, later, notify), /追加失败/)
+  assert.equal(decisions.length, 4)
 })

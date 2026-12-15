@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale zh
 ```
 
-> **版本要求。** 本节新功能需使用 0.3.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.3.1 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 | 你想做什么 | 从这里开始 |
 |---|---|
@@ -102,7 +102,7 @@ nebis insights --days 90 --html --locale zh
 
 `--test-result` 读取项目根下不超过 64 KiB 的 JSON，例如 `{"status":"passed"}` 或 `{"status":"failed"}`，也识别带 `success`、`numPassedTests` 和 `numFailedTests` 的 Jest/Vitest 摘要。若提供 `taskId` 必须匹配。只保留摘要、时间、状态与任务 ID，不运行脚本。单独导入测试结果不会判定业务验收。
 
-`tasks`、`daily` 和 `weekly` 用 `periodFeedback` 单列报告期内的人工反馈，包括旧任务补录，不重计旧费用。Claude Code 多任务会话按可核验的时间与请求关联，无法拆分的用量见 `sessionUsage`，任务上的 `attribution` 标出归属。ZCode 在同步后继续产生用量时，未覆盖部分保持未知，重新同步覆盖报告窗口后再看单位交付成本。
+`tasks`、`daily` 和 `weekly` 用 `periodFeedback` 单列报告期内的人工反馈，包括旧任务补录，不重计旧费用。Claude Code 多任务会话按可核验的时间与请求关联，无法拆分的用量以及 Codex 多任务会话中无法定位的失败保留在 `sessionUsage`，任务上的 `attribution` 标出归属。ZCode 同步区间之外的用量保持未知，重新同步覆盖报告窗口后再看单位交付成本。
 
 `knowledge` 按版本汇总曝光、读取、凭证采纳、后续复发和相关任务成本。`issues` 帮助区分缺少知识、未召回、已注入未读、使用后失败和过期。`workflows` 关联草稿、回放、提案和下一步复查命令。证据不足时保留未知。命令不会改权重、执行回放或自动接受提案。任务成本可能关联多条知识，不可相加作为某条知识的收益。
 
@@ -110,7 +110,7 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.3.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.3.1 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
 
@@ -149,7 +149,7 @@ nebis weekly --locale zh
 nebis sync --tool zcode --db ./usage.db --session root-id --days 7
 ```
 
-`sync --tool zcode` 仅查看已同步的项目快照。导入时须显式指定本地 ZCode SQLite 文件。它通过 `/usr/bin/sqlite3` 只读打开数据库，系统缺少该程序时尝试 `node:sqlite`。核对根会话归属后纳入其子孙请求，省略 `--session` 时选取当前项目所有匹配的根会话。每次显式调用都重查窗口（默认近七天），没有后台同步。预览计数后加 `--write`，按请求 ID 合并到 `.nebis/stats/sync-zcode.json`。同一请求更新元数据，不重复计数。不同重试请求仍计用量。同步请求会替代同一 ZCode 会话的快照，需检查窗口覆盖。
+`sync --tool zcode` 仅查看已同步的项目快照。导入时须显式指定本地 ZCode SQLite 文件。它通过 `/usr/bin/sqlite3` 只读打开数据库，系统缺少该程序时尝试 `node:sqlite`。核对根会话归属后纳入其子孙请求，省略 `--session` 时选取当前项目所有匹配的根会话。每次显式调用都重查窗口（默认近七天），没有后台同步。预览计数后加 `--write`，按请求 ID 合并到 `.nebis/stats/sync-zcode.json`。同一请求更新元数据，不重复计数。不同重试请求仍计用量。有请求 ID 时按 ID 核对，匿名 Stop 快照仅在可核验的同步区间内被替代。旧同步快照缺少起始时间时，请重新同步完整报告窗口。
 
 查询只选会话、请求和轮次表中的指定列。保存标识摘要、时间、经校验的模型与变体、子请求与重试标记、Token 和工具计数，不导入消息正文、提示词、工具输出、配置或原始会话 ID。拒绝链接形式的数据库及其附属文件。数据库须保密，终端历史也可能保留路径和 ID。
 
@@ -298,7 +298,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 自动匹配会过滤“为什么”“what is”等通用问句用语，保留 `CAN` 等全大写缩写。`recall --preview --json` 的 `decision.action` 表示注入（`inject`）或跳过（`skip`），`reason` 给出总体原因，`skipped` 按原因统计已检查但未选中的候选。达到条数上限即停止检查。普通 `recall` 仍按原词检索。
 
-`UserPromptSubmit` 在提交任务时默认查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
+`UserPromptSubmit` 在提交任务时默认查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。曝光日志损坏导致预算无法核实时，自动注入暂停，仍可手动 `recall`。自动升级钩子遇到自定义包装命令时会停止写入，请先核对原命令。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
 
 将示例 ID 换成已合并或已回滚的本地提案。`recurrence` 默认比较合并前后各 7 天，必要时根据已过时间、回滚或替换时间对称缩短窗口。在相同项目、宿主及来源中精确匹配可核对的 S1 或明确 S2 引用。同一会话只算一次，后窗排除前窗出现的会话。`observed` 表示再次观测到，`not-observed` 表示有对照但未发现相同引用，`insufficient-data` 表示证据不足。措辞变化可能导致漏匹配，结果不能证明修改的因果效果。
 

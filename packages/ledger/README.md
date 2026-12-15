@@ -169,6 +169,8 @@ omits that aggregate and marks its evidence `not-carried`. Generate fresh report
 with the same `--days` to measure it.
 
 For repeated collections, assign a stable, unique `NEBIS_MACHINE_LABEL` per machine.
+The ledger ignores JSON object key order when comparing reports. It refuses conflicting snapshots tied for the latest timestamp. Historical v1 inputs may omit `records.hostInjectedCorrections` or `proposals.fixtures`. The ledger omits each total if any source lacks that field.
+
 The ledger skips identical reports and retains the newest dated snapshot per label
 and original store ID within the selected scope and window length. `ignored[]` lists
 skipped files. With multiple sources and incomplete labels, machine count is unknown.

@@ -565,7 +565,7 @@ check('config enforces the gate and skill budget', () => {
   const binary = passesGate(
     { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: true } },
     {},
-    { id: 'r-e', target: 's', runs: 3, sigma: 0, delta: 1, verdict: 'improved', score: 'exit', passes: { baseline: 0, candidate: 3 } },
+    { id: 'r-e', target: 's', runs: 3, sigma: 0, delta: 2 / 3, verdict: 'improved', score: 'exit', passes: { baseline: 1, candidate: 3 } },
   )
   if (!binary.pass) throw new Error(`a clean binary sweep was blocked: ${binary.reason}`)
   if (validateBudget({ skills: 16 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS was ignored')
@@ -1955,6 +1955,48 @@ check('a merge with no readable timestamp is reported, not exempted', () => {
   if (!text.includes('age=unknown')) throw new Error('audit row prints a bogus age')
 })
 
+for (const change of [true, false]) check(`批量审批核对确认时的提案并保留重复项，正文变化=${change}`, () => {
+  const cwd = fs.mkdtempSync(path.join(sandbox, 'bulk-'))
+  run(['init'], { cwd })
+  const ids = ['p-20261215-001', 'p-20261215-002']
+  for (const [index, id] of ids.entries()) {
+    fs.writeFileSync(path.join(cwd, 'draft.json'), JSON.stringify({
+      id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high',
+      claim: index ? '  use   NPM test. ' : 'Use npm test.', evidence: [{ session: 's', step: 1, signal: 'S1' }],
+    }))
+    run(['propose', '--file', 'draft.json'], { cwd })
+  }
+  // 模拟终端，等到显示确认问题后再修改待审文件。子进程仍运行真实 CLI。
+  const interactive = `
+    const fs = require('node:fs')
+    process.stdin.isTTY = process.stdout.isTTY = true
+    const write = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (text, ...args) => {
+      if (${change} && text.includes('[y/N]')) {
+        const file = '.nebis/proposals/pending/${ids[0]}.json'
+        const proposal = JSON.parse(fs.readFileSync(file))
+        fs.writeFileSync(file, JSON.stringify({ ...proposal, claim: 'Use npm run build.' }))
+      }
+      return write(text, ...args)
+    }
+    import(require('node:url').pathToFileURL(process.argv[1]).href)
+  `
+  const result = spawnSync(process.execPath, ['-e', interactive, BIN, 'proposal', 'accept', '--all'], {
+    cwd, input: 'y\n', encoding: 'utf8', timeout: 15000,
+  })
+  const memory = fs.readFileSync(path.join(cwd, '.nebis/memory.jsonl'), 'utf8').trim()
+  if (change) {
+    if (result.status !== 2 || memory || !/changed/.test(result.stderr)) throw new Error(`未拦截正文变化 ${result.stderr} ${memory}`)
+  } else {
+    if (result.status !== 0 || !/duplicate-claim/.test(result.stdout) || JSON.parse(memory).claim !== 'Use npm test.') {
+      throw new Error(`重复提案未保留 ${result.stderr} ${memory}`)
+    }
+    const refused = run(['proposal', 'accept', ids[1]], { cwd, expectExit: 3 })
+    if (!refused.stderr.includes('duplicate-claim')) throw new Error('单项采纳未重新核对重复内容')
+  }
+  if (!fs.existsSync(path.join(cwd, '.nebis/proposals/pending', `${ids[1]}.json`))) throw new Error('重复提案丢失')
+})
+
 check('a memory claim counts as read when the skill carrying it was read', () => {
   // Nothing writes a `kind:'memory'` usage row: the generated skill tells the
   // agent to record `usage skill nebis-memory`, and the adapters only ever write
@@ -1987,6 +2029,7 @@ check('a memory claim counts as read when the skill carrying it was read', () =>
     )
     run(['propose', '--file', file], { cwd: dir })
     run(['proposal', 'accept', id, '--force'], { cwd: dir })
+    if (id.endsWith('931')) run(['export', '--write'], { cwd: dir })
   }
   // Long past the T+7 window, so only the read can keep it out of the rollback.
   const appliedAt = new Date(Date.now() - 30 * 86400000).toISOString()
@@ -1995,11 +2038,13 @@ check('a memory claim counts as read when the skill carrying it was read', () =>
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), appliedAt }))
   }
   const usageFile = path.join(dir, '.nebis', 'usage.jsonl')
-  fs.writeFileSync(
-    usageFile,
-    `${JSON.stringify({ ts: new Date().toISOString(), scope: 'project', kind: 'skill', name: 'nebis-memory', session: null })}\n`,
-  )
-
+  run(['usage', 'skill', 'nebis-memory', '--any-scope'], { cwd: dir })
+  run(['export', '--write'], { cwd: dir })
+  const prior = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout).rows
+  if (!prior.find((r) => r.id.endsWith('931')).usedViaMemorySkill || !prior.find((r) => r.id.endsWith('932')).stale) {
+    throw new Error('读取旧版导出文件不应覆盖后来才导出的记忆')
+  }
+  run(['usage', 'skill', 'nebis-memory'], { cwd: dir })
   const report = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
   for (const row of report.rows) {
     if (row.used) throw new Error(`${row.id} claims a direct read of the claim; only the skill was read`)
@@ -2023,6 +2068,27 @@ check('a memory claim counts as read when the skill carrying it was read', () =>
   const closed = JSON.parse(run(['audit', '--json'], { cwd: dir }).stdout)
   const stillOpen = closed.rows.filter((row) => !row.rolledBack && !row.retired)
   if (stillOpen.length > 1) throw new Error(`an unread claim survived the rollback: ${JSON.stringify(stillOpen)}`)
+})
+
+check('读取导出文件只覆盖实际渲染的记忆，旧版缺少成员信息时不自动退役', () => {
+  const cwd = fs.mkdtempSync(path.join(sandbox, 'audit-limit-'))
+  run(['init'], { cwd })
+  const ts = new Date(Date.now() - 10 * 86400000).toISOString()
+  const rows = Array.from({ length: MAX_MEMORY_ENTRIES + 1 }, (_, i) => ({
+    id: `m-item-${i}`, ts, status: 'merged', claim: `Claim ${i}.`,
+  }))
+  const memory = path.join(cwd, '.nebis/memory.jsonl')
+  fs.writeFileSync(memory, rows.map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+  run(['export', '--write'], { cwd })
+  run(['usage', 'skill', 'nebis-memory'], { cwd })
+  const audit = () => JSON.parse(run(['audit', '--json'], { cwd }).stdout).rows
+  const measured = audit()
+  if (!measured[0].stale || measured[0].usedViaMemorySkill || !measured[1].usedViaMemorySkill) throw new Error('渲染上限未生效')
+  fs.writeFileSync(path.join(cwd, '.nebis/usage.jsonl'), JSON.stringify({ ts: new Date().toISOString(), kind: 'skill', name: 'nebis-memory' }) + '\n')
+  const legacy = audit()[0]
+  if (!legacy.usageUnknown || legacy.stale || legacy.usedViaMemorySkill) throw new Error('无版本读取应保留为未知')
+  run(['audit', '--rollback'], { cwd })
+  if (audit().length !== rows.length) throw new Error('无法核验的读取触发了退役')
 })
 
 check('a junk timestamp is not rendered into the generated skill', () => {

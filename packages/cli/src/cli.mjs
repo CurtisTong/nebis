@@ -18,7 +18,7 @@ import { SKILL_NAME, ValidationError, assertProposalShape, assertSkillName, asse
 import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, memoryHash, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, summarizeBatch, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
 import { appendJsonl, exists, nowIso, oneLine, readJson, sha256, shortSessionId, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
-import { cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
+import { applyMemoryHistory, cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
 import { submissionSkipReason, submitReflection } from './reflect-submit.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
 import { cmdProvider, cmdPublish } from './publish.mjs'
@@ -187,7 +187,7 @@ Options:
   --latest                preview feedback for the latest task
   --sample <percent>      stable share of pending tasks (1..100)
   --batch <id,id>         explicit task digests for feedback
-  --review-token <hash>   require an unchanged pending task with feedback --task
+  --review-token <hash>   require an unchanged feedback --task or proposal accept <id> snapshot
   --test-result <path>    technical test evidence for one task
   --accepted              mark the selected delivery accepted
   --rejected              mark the selected delivery rejected
@@ -2021,6 +2021,7 @@ function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
     }
     let risk
     try {
+      if (!submission) applyMemoryHistory(proposal, readMemory(scope, { cwd }))
       risk = classify(proposal, config, usage)
     } catch (err) {
       if (err instanceof RiskError) {
@@ -2576,10 +2577,14 @@ export async function main(argv = process.argv.slice(2)) {
 
 async function dispatch(command, flags, args, cwd) {
   const owners = { check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
-    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback', 'review-token': 'feedback',
+    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)
+  }
+  if (flags['review-token'] !== undefined && command !== 'feedback' &&
+      !(command === 'proposal' && args[0] === 'accept' && args.length === 2 && !flags.all)) {
+    die('--review-token requires feedback --task or proposal accept <id>', 2)
   }
   if (flags.html && command !== 'insights') die('--html is only for insights', 2)
   if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) die('--impact is only for insights, daily or weekly', 2)

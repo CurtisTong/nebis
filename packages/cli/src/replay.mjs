@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { isBaselineUnscored } from './risk.mjs'
 import { sha256Bytes } from './util.mjs'
 import { assertSkillName } from './validate.mjs'
 
@@ -705,13 +706,7 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
       : verdictOf(delta, se)
 
-  // 普通卡的零分可能来自缺失文件。标准输入卡有逐次回执，缺失或错误的回执计入命令失败。
-  const baselineUnscored =
-    !paired &&
-    baselineResults.every((entry) => entry.score === 0) &&
-    baselineResults.some((entry) => !entry.runError)
-
-  return {
+  const run = {
     runs: totalRuns,
     score: task.score.type,
     // Carried into the run so the gate compares the gain against the threshold
@@ -740,7 +735,6 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
-    ...(baselineUnscored ? { baselineUnscored: true } : {}),
     baseline: {
       cmd: baselineCmd,
       cwd: baselineCwd,
@@ -792,4 +786,6 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     delta,
     verdict,
   }
+  if (isBaselineUnscored(run)) run.baselineUnscored = true
+  return run
 }

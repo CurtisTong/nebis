@@ -228,7 +228,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
   every run, so the comparison had nothing on one side. The usual cause is a
   baseline command pointed at a file that did not exist yet (`cannot read …`
   → exit 1): the delta is then a fact about the file, not about the change
-  (`baselineUnscored` in the run). Measure against the real pre-change state,
+  (`baselineUnscored` in the run). For older runs the gate checks individual scores or exit pass counts. Measure against the real pre-change state,
   or `--force` and record that a human accepted a vacuous comparison.
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant

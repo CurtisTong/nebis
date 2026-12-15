@@ -290,10 +290,17 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const args = ['reflect', '--compact']
     if (current) args.push('--expect-batch', current.id, '--expect-attempt', String(current.attempts))
     const batch = valueOf(await run(args))
-    guard()
     if (!batch.due || !batch.batch?.id || !Array.isArray(batch.records)) throw new Error('No records to review')
     const { id, attempts } = batch.batch
-    update({ error: null, retry: automatic ? { id, attempt: attempts } : null })
+    const retry = automatic ? { id, attempt: attempts } : null
+    try {
+      guard()
+    } catch (error) {
+      // 读取已在内核递增次数。取消时只保留本次条件读取的回执，恢复后仍须重新核对批次和授权。
+      if (automatic && state.mode !== 'manual' && current?.id === id && attempts === current.attempts + 1) update({ retry })
+      throw error
+    }
+    update({ error: null, retry })
     setPhase('analyzing')
     const drafts = await analyze(batch, automatic, background, signal, guard)
     guard()
@@ -365,6 +372,18 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     try { startJob(true) } catch (error) { recordError(error, state.mode === 'auto') }
   }
 
+  async function preview(options) {
+    refresh()
+    const revision = state.revision
+    const result = await shortcuts.preview(options)
+    if (result.ok && result.value.changes.length === 0 && result.value.conflicts.length === 0) {
+      // 预演期间其他窗口可能已采纳新提案，不能清除新变更的提示。
+      refresh()
+      if (state.needsExport && state.revision === revision) update({ needsExport: false, pendingExport: false })
+    }
+    return result
+  }
+
   async function write(operation, record) {
     if (job || writing) return fail('Another operation is running', 409)
     writing = true
@@ -373,7 +392,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       if (result.ok) {
         changed()
         refresh()
-        record(result.value)
+        await record(result.value)
       }
       return result
     } finally {
@@ -400,7 +419,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       version++
       check()
     },
-    check, snapshot, configure,
+    check, snapshot, configure, preview,
     reflect: () => startJob(false),
     settled: () => job ?? Promise.resolve(),
     accepted(id, result, row) {
@@ -417,9 +436,10 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     rollback(id, reason, locale) {
       refresh()
       if (!id || !reason || !state.history.some((row) => row.id === id && row.canRollback)) return fail('No reversible memory or missing reason')
-      return write(() => shortcuts.rollback(id, reason, locale), () => {
+      return write(() => shortcuts.rollback(id, reason, locale), async () => {
         const history = state.history.map((row) => row.id === id ? { ...row, canRollback: false } : row)
         update({ history, needsExport: true, pendingExport: false }, { kind: 'rollback', id, reason })
+        await preview({ issueToken: false })
       })
     },
   }

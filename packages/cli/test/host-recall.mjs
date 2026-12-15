@@ -76,6 +76,39 @@ test('宿主能力矩阵单独标记任务前契约，Cursor 及插件不写入�
   assert.deepEqual(fs.readdirSync(cwd), [])
 })
 
+test('自动接线拒绝改写包装命令和嵌套配置，仍能升级直接调用并接受显式覆盖', (t) => {
+  const { run, cwd } = sandbox(t)
+  const dir = path.join(cwd, '.claude')
+  fs.mkdirSync(dir)
+  const file = path.join(dir, 'settings.json')
+  const args = ['adapters', '--tool', 'claude-code', '--scope', 'project', '--apply', '--auto-recall', '--json', '--write']
+  const old = { type: 'command', command: 'node /old/nebis.mjs hook --tool claude-code', timeout: 12 }
+  const wrapper = { ...old, command: 'wrapper nebis hook --tool claude-code' }
+  for (const [name, handler] of [
+    ['SessionEnd', wrapper], ['UserPromptSubmit', wrapper], ['PostToolUse', wrapper],
+    ['SessionEnd', { ...old, metadata: { command: 'nebis record' } }],
+    ['UserPromptSubmit', { ...old, command: 'nebis hook --tool claude-code --scope user' }],
+  ]) {
+    const group = { hooks: [handler], ...(name === 'PostToolUse' && { matcher: '^Read$' }) }
+    const before = JSON.stringify({ hooks: { [name]: [group] } })
+    fs.writeFileSync(file, before)
+    const [plan] = JSON.parse(run(args, undefined, 5)).plans
+    assert.equal(plan.action, 'error')
+    assert.match(plan.reason, new RegExp(name))
+    assert.equal(fs.readFileSync(file, 'utf8'), before)
+    assert.deepEqual(fs.readdirSync(dir), ['settings.json'])
+  }
+  fs.writeFileSync(file, JSON.stringify({ hooks: { SessionEnd: [{ hooks: [old] }], UserPromptSubmit: [{ hooks: [old] }] } }))
+  const [upgrade] = JSON.parse(run(args)).plans
+  assert.equal(upgrade.action, 'update')
+  for (const name of ['SessionEnd', 'UserPromptSubmit']) {
+    assert.deepEqual(json(file).hooks[name], [{ hooks: [{ ...old, command: upgrade.command }] }])
+  }
+  assert.equal(JSON.parse(run(args)).plans[0].action, 'unchanged')
+  run([...args, '--command', wrapper.command])
+  assert.equal(json(file).hooks.SessionEnd[0].hooks[0].command, `${wrapper.command} --scope project`)
+})
+
 test('Codex 只有显式启用才安装提交钩子，预览、升级和卸载都保留用户配置', (t) => {
   const { run, seed, cwd, home } = sandbox(t)
   const dir = path.join(cwd, '.codex')

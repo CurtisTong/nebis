@@ -38,6 +38,7 @@ function fixture(t, options = {}) {
     if (args[0] === 'reflect') {
       assert.deepEqual(args, ['reflect', '--compact', '--expect-batch', batch.id, '--expect-attempt', String(batch.attempts)])
       batch = { ...batch, attempts: batch.attempts + 1 }
+      await options.afterRead?.(batch)
       return ok({ due: true, batch, records: options.records ?? [
         { session: 'private-session', source: 'plugin', signals: [{ type: 'S1', refs: ['ENOENT'] }] },
       ] })
@@ -276,6 +277,35 @@ test('两个宿主共享授权时只执行一次，在另一端暂停也能阻�
   assert.deepEqual(first.submissions, [])
 })
 
+test('内核已递增尝试次数时暂停，重启恢复只重试自己刚读取的批次', async (t) => {
+  for (const scenario of ['resume', 'external', 'manual']) {
+    const stateFile = path.join(temp(t), 'shared.json')
+    const ready = deferred()
+    const response = deferred()
+    const first = fixture(t, { stateFile, afterRead: () => { ready.resolve(); return response.promise } })
+    await first.assistant.configure(auto)
+    await ready.promise
+    const other = fixture(t, { stateFile })
+    const mode = scenario === 'manual' ? 'manual' : 'paused'
+    assert.equal((await other.assistant.configure({ mode })).ok, true)
+    response.resolve()
+    await first.assistant.settled()
+    assert.equal(first.assistant.snapshot().mode, mode)
+    assert.equal(first.assistant.snapshot().used, 0)
+    assert.deepEqual(first.submissions, [])
+    first.assistant.stop()
+    other.assistant.stop()
+
+    // 外部再次读取或用户已切回人工时，旧回执不能授权接管。
+    const next = fixture(t, { stateFile })
+    next.set({ id: 'b-test', attempts: scenario === 'external' ? 2 : 1 })
+    await next.assistant.configure(auto)
+    await next.assistant.settled()
+    assert.deepEqual(next.submissions.map((row) => row.attempt), scenario === 'resume' ? [2] : [])
+    assert.equal(next.assistant.snapshot().used, scenario === 'resume' ? 1 : 0)
+  }
+})
+
 test('暂停时丢弃迟到的模型响应，恢复后只继续自己持有的尝试', async (t) => {
   const ready = deferred()
   const result = deferred()
@@ -357,6 +387,32 @@ test('自动导出失败只重试导出；额外技能的写入转人工', async
   await other.settled()
   assert.equal(other.snapshot().history[0].kind, 'skipped')
   assert.equal(other.snapshot().needsExport, true)
+})
+
+test('撤销后仅在核对确无变更和冲突时清除导出提示，预演失败不影响撤销结果', async (t) => {
+  for (const [result, needsExport] of [
+    [ok({ changes: [], conflicts: [] }), false],
+    [ok({ changes: [], conflicts: [{ skill: 'other' }] }), true],
+    [ok(preview), true],
+    [{ ok: false, error: 'busy' }, true],
+  ]) {
+    const stateFile = path.join(temp(t), 'settings.json')
+    const { assistant } = fixture(t, { stateFile, shortcuts: {
+      rollback: async () => ok({ id: proposal.id, rolledBack: true }),
+      preview: async () => result,
+    } })
+    assistant.accepted(proposal.id, { applied: true }, { scope: 'memory', action: 'add' })
+    assert.equal((await assistant.rollback(proposal.id, '撤销', 'zh')).ok, true)
+    const restarted = fixture(t, { stateFile, shortcuts: { preview: async () => ok({ changes: [], conflicts: [] }) } }).assistant
+    const snapshot = restarted.snapshot()
+    assert.equal(snapshot.needsExport, needsExport)
+    assert.equal(snapshot.history[0].kind, 'rollback')
+    assert.equal(snapshot.history[1].canRollback, false)
+    if (!result.ok) {
+      await restarted.preview()
+      assert.equal(restarted.snapshot().needsExport, false)
+    }
+  }
 })
 
 test('快捷操作拒绝跨源、表单、任意命令及伪造的撤销目标', async () => {

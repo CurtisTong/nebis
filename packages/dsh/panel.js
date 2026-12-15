@@ -854,7 +854,7 @@ export function createPanel({
               case 'today': return json(await shortcuts.today(locale))
               case 'doctor': return json(await shortcuts.doctor(locale))
               case 'search': return json(await shortcuts.search(body.query, locale))
-              case 'preview': return json(await shortcuts.preview())
+              case 'preview': return json(await assistant.preview())
               case 'apply': return json(await assistant.apply(body.token))
               case 'rollback': return json(await assistant.rollback(safeProposalId(body.id), safeReason(body.reason), locale))
               case 'settings': return json(await assistant.configure(body))

@@ -236,6 +236,7 @@ function turnMeasurements(data) {
   if (validIdentifier(provider) && validIdentifier(model) &&
       [input, cacheRead, cacheWrite, output].every((n) => Number.isSafeInteger(n) && n >= 0)) {
     fields.billing = { provider, model, input, cacheRead, cacheWrite, output }
+    fields.usageKind = 'turn'
   }
   const id = data.requestId ?? data.request_id ?? usage?.requestId
   if (typeof id === 'string' && id.trim()) fields.requestHash = createHash('sha256').update(id).digest('hex')

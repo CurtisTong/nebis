@@ -234,6 +234,20 @@ test('--strict turns a refusal into a non-zero exit', () => {
   })
 })
 
+test('快照冲突只排除冲突来源，严格模式报告失败', () => {
+  const a = makeReport(machineB)
+  const b = makeReport(machineB)
+  b.records.total = 120
+  withReports([a, b, makeReport()], (directory) => {
+    const { code, stdout } = run(['merge', '--from', directory, '--json', '--strict'])
+    assert.equal(code, 1)
+    const ledger = JSON.parse(stdout)
+    assert.equal(ledger.sources.length, 1)
+    assert.equal(ledger.team.records.total, 100)
+    assert.deepEqual(ledger.refusals.map(({ file }) => path.basename(file)), ['m0.json', 'm1.json'])
+  })
+})
+
 test('check exits 1 when any report is refused', () => {
   withReports([makeReport()], (directory) => {
     assert.equal(run(['check', '--from', directory]).code, 0)

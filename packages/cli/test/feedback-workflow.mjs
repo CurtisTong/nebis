@@ -133,6 +133,22 @@ test('已通过的任务纠正后重新待验收，再验收保留纠正证据�
   assert.equal(run(['--pending']).total, 0)
 })
 
+test('宿主明确纠正让已通过任务重新待验收，复验后重复累计快照不再重开', (t) => {
+  const { cwd, task, run, history } = sandbox(t)
+  const id = task(1)
+  const accept = () => run(['--task', id, '--accepted', '--write'])
+  accept()
+  const corrected = observeTask('project', cwd, { tool: 'zcode', session: 'private-session', prompt: '不对，应该导出全部订单' })
+  assert.equal(corrected.id, id)
+  assert.deepEqual(run(['--pending']).tasks.map((r) => r.taskId), [id])
+  assert.equal(accept().written, true)
+  const signal = { project: path.basename(cwd), source: 'native-hook', session: 'private-session', tool: 'zcode',
+    event: 'Stop', ts: new Date().toISOString(), signals: [{ type: 'S2', categories: { explicit: 1 } }] }
+  const [again] = buildTasks('project', cwd, { rows: [signal] }).tasks
+  assert.deepEqual([again.accepted, again.firstPass, again.corrections], [true, false, 1])
+  assert.deepEqual(history(id).map((row) => row.status), ['accepted', 'accepted'])
+})
+
 test('技术报告只记录结论和摘要，独立于人工验收，历史查询遵守截止时间', (t) => {
   const { cwd, task, run, history } = sandbox(t)
   const id = task(1)

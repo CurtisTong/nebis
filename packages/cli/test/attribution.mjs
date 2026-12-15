@@ -51,6 +51,64 @@ function sandbox(t) {
   return { cwd, prompt, feedback, end, report }
 }
 
+test('Codex 多任务的会话失败、累计 Token 和未定位纠正不能算给最后一个任务', (t) => {
+  const { cwd, prompt } = sandbox(t)
+  const tool = 'codex'
+  prompt('修复导出', -100, { tool, turnId: 'a' })
+  const file = path.join(cwd, 'codex.jsonl')
+  const count = (input_tokens) => ({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens, output_tokens: 0 } } } })
+  const entries = [{ type: 'response_item', payload: { type: 'custom_tool_call_output', exit_code: 1 } }, count(100),
+    { type: 'response_item', payload: { role: 'user', content: '不对，重做' } }, count(120)]
+  fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n'))
+  const raw = { session_id: session, hook_event_name: 'SessionEnd', transcript_path: file }
+  const row = { ...normalize(translateHook(raw, { tool, cwd }), { tool, cwd, source: 'native-hook' }),
+    event: 'SessionEnd', ts: iso(-5), project: 'project' }
+  const measure = (rows) => buildMeasuredTasks('project', cwd, { rows, now })
+  const [single] = measure([row]).tasks
+  assert.deepEqual([single.tokens, single.failed, single.corrections], [120, true, 1])
+  prompt('审查样式', -50, { tool, turnId: 'b' })
+  for (const end of [row, { ...row, turnId: 'b' }, { ...row, event: undefined }]) {
+    const result = measure([end, { ...end }])
+    assert.equal(result.tasks.length, 2)
+    assert.ok(result.tasks.every((r) => r.tokens === null && r.failed === null && r.corrected === null && r.outcome === 'unknown'))
+    assert.equal(result.sessionUsage.length, 1)
+    const [usage] = result.sessionUsage
+    assert.deepEqual([usage.tokens, usage.failed, usage.corrections], [120, true, 1])
+  }
+  const failureOnly = measure([{ ...row, tokens: { in: 0, out: 0 }, signals: [{ type: 'S1' }] }])
+  assert.equal(failureOnly.sessionUsage[0].failed, true)
+  assert.ok(failureOnly.tasks.every((r) => r.failed === null))
+})
+
+test('逐轮明确纠正使旧验收失效，未定位的累计计数不撤销复验', (t) => {
+  const { report } = sandbox(t)
+  for (const tool of ['zcode', 'opencode', 'deepseek-harness']) {
+    const source = tool === 'zcode' ? 'native-hook' : 'plugin'
+    const review = { tool, session, source, ts: iso(-90), accepted: true, project: 'project', signals: [] }
+    const message = { ...review, accepted: undefined, ts: iso(-80), outcome: 'partial',
+      signals: [{ type: 'S2', categories: { explicit: 1 } }], ...(source === 'plugin' && { usageKind: 'turn' }) }
+    assert.equal(report([review, message]).tasks[0].accepted, null)
+    const replay = { ...message, event: 'SessionEnd', ts: iso(-5), usageKind: undefined }
+    assert.equal(report([review, message, { ...review, ts: iso(-40) }, replay]).tasks[0].accepted, true)
+  }
+})
+
+test('Claude 纠正按原消息时间重开验收，重复转录不能撤销后来的复验', (t) => {
+  const { prompt, feedback, end, report } = sandbox(t)
+  const first = prompt('修复导出', -100)
+  feedback(first.id, 'accepted', -90)
+  const row = end(assistant(-95, 10), correction(-80))
+  const check = (accepted) => {
+    const task = report([row, { ...row, ts: iso(-1) }]).tasks.find((r) => r.id === first.id)
+    assert.deepEqual([task.accepted, task.firstPass, task.corrections], [accepted, false, 1])
+  }
+  check(null)
+  prompt('审查样式', -60)
+  check(null)
+  feedback(first.id, 'accepted', -20)
+  check(true)
+})
+
 test('按消息时间分配 Claude 的请求和纠正，重发、提示与转录只计一次', (t) => {
   const { prompt, feedback, end, report } = sandbox(t)
   const a = prompt('修复导出', -100)

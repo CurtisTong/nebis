@@ -20,7 +20,7 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **版本要求。** 本节新功能需使用 0.3.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.3.1 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -74,7 +74,7 @@ nebis export --write                按需导出技能和记忆到宿主
 | 批量确认（enforce） | 在交互终端运行 `nebis proposal accept --all` | 确认一次，逐项检查并导出 |
 | 逐项确认（strict） | 用 `nebis proposal show <id>` 审阅，再决定采纳或拒绝 | 每项修改单独决策 |
 
-想一次审阅并最终确认，可在交互式终端运行 `nebis proposal accept --all`。命令会展示当前通过闸门的提案，只询问一次；确认后逐项通过原有闸门，再统一导出。未通过闸门的提案会保留待处理。若中途采纳失败，此前成功项会保留审计记录并导出，尚未处理的合格提案可修复问题后重跑命令；若导出失败，则运行 `nebis export --write` 重试。两种失败都会以非零状态退出。
+想一次审阅并最终确认，可在交互式终端运行 `nebis proposal accept --all`。命令会展示当前通过闸门的提案，只询问一次；确认后在存储锁内逐项核对审阅时的提案摘要和采纳条件，再统一导出。提案内容变更会中止本批操作。同批重复的新增记忆和未通过闸门的提案会保留待处理。若中途采纳失败，此前成功项会保留审计记录并导出，尚未处理的合格提案可修复问题后重跑命令；若导出失败，则运行 `nebis export --write` 重试。两种失败都会以非零状态退出。
 
 可选配置 `AUTO_MERGE_MEMORY_ADD`（默认 `false`）是另一种无人确认模式，只适用于少数记忆新增。若要求每项变更都等最终确认，请保持 `false`。提案无法修改此配置：`config.json` 受 `rule-tampering` 保护。
 
@@ -572,7 +572,7 @@ nebis insights --days 90 --html --locale zh
 
 `--test-result` 读取项目根下不超过 64 KiB 的 JSON，例如 `{"status":"passed"}` 或 `{"status":"failed"}`，也识别带 `success`、`numPassedTests` 和 `numFailedTests` 的 Jest/Vitest 摘要。若提供 `taskId` 必须匹配。只保留摘要、时间、状态与任务 ID，不运行脚本。单独导入测试结果不会判定业务验收。
 
-`tasks`、`daily` 和 `weekly` 用 `periodFeedback` 单列报告期内的人工反馈，包括旧任务补录，不重计旧费用。Claude Code 多任务会话按可核验的时间与请求关联，无法拆分的用量见 `sessionUsage`，任务上的 `attribution` 标出归属。ZCode 在同步后继续产生用量时，未覆盖部分保持未知，重新同步覆盖报告窗口后再看单位交付成本。
+`tasks`、`daily` 和 `weekly` 用 `periodFeedback` 单列报告期内的人工反馈，包括旧任务补录，不重计旧费用。Claude Code 多任务会话按可核验的时间与请求关联，无法拆分的用量以及 Codex 多任务会话中无法定位的失败保留在 `sessionUsage`，任务上的 `attribution` 标出归属。ZCode 同步区间之外的用量保持未知，重新同步覆盖报告窗口后再看单位交付成本。
 
 `knowledge` 按版本汇总曝光、读取、凭证采纳、后续复发和相关任务成本。`issues` 帮助区分缺少知识、未召回、已注入未读、使用后失败和过期。`workflows` 关联草稿、回放、提案和下一步复查命令。证据不足时保留未知。命令不会改权重、执行回放或自动接受提案。任务成本可能关联多条知识，不可相加作为某条知识的收益。
 
@@ -580,7 +580,7 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.3.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.3.1 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
 
@@ -619,7 +619,7 @@ nebis weekly --locale zh
 nebis sync --tool zcode --db ./usage.db --session root-id --days 7
 ```
 
-`sync --tool zcode` 仅查看已同步的项目快照。导入时须显式指定本地 ZCode SQLite 文件。它通过 `/usr/bin/sqlite3` 只读打开数据库，系统缺少该程序时尝试 `node:sqlite`。核对根会话归属后纳入其子孙请求，省略 `--session` 时选取当前项目所有匹配的根会话。每次显式调用都重查窗口（默认近七天），没有后台同步。预览计数后加 `--write`，按请求 ID 合并到 `.nebis/stats/sync-zcode.json`。同一请求更新元数据，不重复计数。不同重试请求仍计用量。同步请求会替代同一 ZCode 会话的快照，需检查窗口覆盖。
+`sync --tool zcode` 仅查看已同步的项目快照。导入时须显式指定本地 ZCode SQLite 文件。它通过 `/usr/bin/sqlite3` 只读打开数据库，系统缺少该程序时尝试 `node:sqlite`。核对根会话归属后纳入其子孙请求，省略 `--session` 时选取当前项目所有匹配的根会话。每次显式调用都重查窗口（默认近七天），没有后台同步。预览计数后加 `--write`，按请求 ID 合并到 `.nebis/stats/sync-zcode.json`。同一请求更新元数据，不重复计数。不同重试请求仍计用量。有请求 ID 时按 ID 核对，匿名 Stop 快照仅在可核验的同步区间内被替代。旧同步快照缺少起始时间时，请重新同步完整报告窗口。
 
 查询只选会话、请求和轮次表中的指定列。保存标识摘要、时间、经校验的模型与变体、子请求与重试标记、Token 和工具计数，不导入消息正文、提示词、工具输出、配置或原始会话 ID。拒绝链接形式的数据库及其附属文件。数据库须保密，终端历史也可能保留路径和 ID。
 
@@ -768,7 +768,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 自动匹配会过滤“为什么”“what is”等通用问句用语，保留 `CAN` 等全大写缩写。`recall --preview --json` 的 `decision.action` 表示注入（`inject`）或跳过（`skip`），`reason` 给出总体原因，`skipped` 按原因统计已检查但未选中的候选。达到条数上限即停止检查。普通 `recall` 仍按原词检索。
 
-`UserPromptSubmit` 在提交任务时默认查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
+`UserPromptSubmit` 在提交任务时默认查询当前作用域，默认通过 `additionalContext` 返回最多 3 条完整资料，单次上限为 1024 字节和约 320 Token。按项目、宿主和会话分别计算过去 24 小时的累计上限，默认 2048 字节，每次注入的提示头也计入。曝光日志损坏导致预算无法核实时，自动注入暂停，仍可手动 `recall`。自动升级钩子遇到自定义包装命令时会停止写入，请先核对原命令。没有命中时静默。宿主会把这些资料发给当前模型，启用前确认该库可以用于该模型。自动召回不记作使用。`--tool claude-code` 也支持此选项，仍通过 `SessionEnd` 采集。ZCode 额外采集 `PostToolUseFailure` 和同会话已有工作后的明确纠正。新增事件只保留工具名和规范化文本的摘要指纹，不保存原始命令、错误或提示词。单独的 `Stop` 不具备同等能力。
 
 将示例 ID 换成已合并或已回滚的本地提案。`recurrence` 默认比较合并前后各 7 天，必要时根据已过时间、回滚或替换时间对称缩短窗口。在相同项目、宿主及来源中精确匹配可核对的 S1 或明确 S2 引用。同一会话只算一次，后窗排除前窗出现的会话。`observed` 表示再次观测到，`not-observed` 表示有对照但未发现相同引用，`insufficient-data` 表示证据不足。措辞变化可能导致漏匹配，结果不能证明修改的因果效果。
 
@@ -1050,7 +1050,7 @@ nebis outcomes --days 7 --tool opencode
 ### 闸门与什么可以被合并
 
 - **自动合并范围很窄，且需要显式开启。** 当 `AUTO_MERGE_MEMORY_ADD: false`（默认值）时，普通 `reflect --done` 不会自动采纳提案；设为 `true` 时，`reflect --done` 只能采纳 `confidence: high` 且被引用的证据同样撑得起（四个观察且带机械信号，或三个观察加第二个仓库）的记忆 `add`，并且低风险、无升级、每个被引用的会话都被观察到过 —— 记为一次强制合并 `auto-merge`，由 `audit` 发现。证据撑不起的声明会被跳过并记为 `confidence-not-earned(<推导值>)`。技能、修正和退役永远不会自动合并。`nebis audit` 会报告陈旧合并，但不会删除它们。
-- 普通卡的全零基线会标记 `baselineUnscored`，采纳时拒绝。`artifact-stdin` 允许有有效回执的零通过基线。
+- 普通卡的全零基线会标记 `baselineUnscored`，采纳时拒绝。历史记录缺少标记时，按逐次得分或退出码通过数核验。`artifact-stdin` 允许有有效回执的零通过基线。
 - 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
 - 置信度有两半，而且它们不是同一件事。提案里的 `confidence` 词是作者自己贴的标签，`MIN_CONFIDENCE` 阈值读的就是它：写下 `high` 的提案就能越过默认门槛，所以这个阈值只是决定走哪条复核路径，而不是证明什么。`audit` 显示的数字由主张引用的东西推导（观察最多算四条、其中是否有机械信号 `S1` 而非人的纠正、该主张是否在两个及以上仓库里被独立看到过），并且从不读那个词。在没有人看着的地方——`AUTO_MERGE_MEMORY_ADD`——推导出的词也必须是 `high`，声明高于证据所能支撑的会被跳过并记为 `confidence-not-earned(<推导值>)`。有人参与的 `accept` 仍然接受声明的词，因为那正是有人在读。
 - 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
@@ -1202,7 +1202,7 @@ nebis outcomes --days 7 --tool opencode
 - `doctor` 以一句结论开头 —— `problems: 5 — unusable skill 2, unparsable config 1, unreadable proposal 1, kernel not on PATH 1`，或 `problems: none`。一个已知适配器如果它的包没装在这台机器上，那是**可用性，不是故障**，所以它单独占一行（`adapters: 4/6 available (deepseek-harness, opencode not installed)`）且不计入总数：把它算进去会让每次全新安装都读出 `problems: 2`，一个恒定的偏移，教读者去忽略那个正是为了被注意而存在的数字。一个组内条目自带 `count` 的按求和而不是按条数计：`pendingInOtherScopes` 每个作用域一条，所以用户存储库里等着三个提案读作 3，而不是读作“1”。这些警告排在两张表和一页适配器注释的下面，所以回答“有没有哪里不对？”需要滚动。同样的计数在 `--json` 里作为 `problems` 存在，且由同一个对象构造，所以两种视图不会漂移。
 - `doctor` 不会依据被清理的证据就说某个适配器“从未触发”。`recorded` 数的是队列记录，而 `gc` 按 `QUEUE_RETENTION_DAYS` 清理队列，所以一个几个月前触发过的适配器看起来与一个从未触发过的完全相同 —— 而 `problems` 总数还把它算进去了。现在该行带一条注释（`no records in the retained queue window (30d); it may have fired before the window`），警告读作“已配置，但队列中没有它触发过的记录”，摘要分组则是 `adapter with no records in the window`。
 - `audit` 不会把被清理的证据误当成没有证据。`gc` 按 `USAGE_RETENTION_DAYS` 丢弃使用记录，而 `appliedAt` 早于该时间范围的行再也无法证明自己被读过 —— 它于是被报成 `used=false` 和 `STALE`，而 `--rollback` 会退役一条确实有人读过的规则。这类行现在标记为 `usageTruncated`，永远不会被判为陈旧，这与不可读的使用日志已经得到的克制相同，只是按行施加。
-- **合并后的记忆主张，在被承载它的技能读取时就算被读过。** 循环里没有任何地方写 `kind:'memory'` 的使用行 —— 生成的技能让 agent 记录 `usage skill nebis-memory`，而两个适配器也只写 `kind:'skill'` —— 于是每一条记忆主张的 `used` 永远是 `false`，T+7 审计会退役那些一直被读的规则。`audit` 现在也把合并之后对 `nebis-memory` 的读取算进来，并**分开报告**（`usedViaMemorySkill`、`used=false (via nebis-memory)`）：读文件是比读主张更弱的证据，两者不该是同一个词。直接的 `usage memory <id>` 或 `usage proposal <id>` 仍然单独把 `used` 置真。
+- **记忆审计按导出版本核对。** 合并后读取 `nebis-memory` 时，`audit` 只为该版本实际包含的记忆标记 `usedViaMemorySkill`。直接记录 `usage memory <id>` 或 `usage proposal <id>` 会设置 `used`。旧读取记录无法核实成员时标记 `usageUnknown`，不会因缺少读取证据自动退役。
 - `audit` 覆盖没有已合并提案对应的记忆主张 —— 被晋升的主张和直接写进存储库的条目。它们会记录 `usage memory <id>`，却没有任何东西去读，于是一条已经到达机器上每个智能体的规则反而豁免于那个专门清理未读规则的审计。`--rollback` 会退役这样一条主张（`retireMemory`，保留其哈希围栏），而不是去回滚一个并不存在的提案；文本视图会在 id 旁边显示主张本身，因为对复核者来说光有 id 说明不了什么。
 - `doctor` 会把不在 PATH 上的内核（`defects.kernelNotOnPath`）计入它的结论。`nebis` 不在 PATH 上意味着每个接好的钩子都会静默失败 —— 循环什么都记录不下来，永远如此 —— 然而结论过去只统计缺失的插件，于是一个什么都干不成的配置读出来是 `problems: 2`，说的却是些根本没安装的工具。页眉早就说了这一点，而人们真正会读的那行结论却没有。
 - `audit` 对**记忆**合并也施加同样的三种状态。一条被后来的修正取代的主张过去会被报成 `STALE`，而 `--rollback` 会报错 `no merged memory entry carries this proposal id` —— 回滚的恰恰是取代它的那个改动，而那次修正正是 T+7 审计所要求的。对于被取代/已退役的主张，`liveState` 是 `replaced`；行不存在时是 `missing`；两种情况 `used` 都是 `null`、`stale` 都是 false。

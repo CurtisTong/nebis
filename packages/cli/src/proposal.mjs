@@ -30,10 +30,19 @@ async function acceptAllInteractively(scope, cwd, config, flags) {
   const pending = listProposals(scope, 'pending', { cwd })
   const eligible = []
   const withheld = []
+  const claims = new Set()
   for (const proposal of pending) {
+    // 判定会补全回放与历史信息，确认摘要必须取自判定前的原始提案。
+    const token = sha256(JSON.stringify(proposal))
     const decision = judgeProposal(scope, proposal, { cwd, config })
-    if (decision.merge) eligible.push({ proposal, decision })
-    else withheld.push({ id: proposal.id, kind: `${proposal.scope}/${proposal.action}`, target: proposal.target, reason: decision.reason })
+    const claim = proposal.scope === 'memory' && proposal.action === 'add' ? claimWords(proposal.claim) : null
+    if (decision.merge && !claims.has(claim)) {
+      eligible.push({ proposal, decision, token })
+      if (claim !== null) claims.add(claim)
+    } else {
+      withheld.push({ id: proposal.id, kind: `${proposal.scope}/${proposal.action}`, target: proposal.target,
+        reason: decision.merge ? 'duplicate-claim (same batch)' : decision.reason })
+    }
   }
   if (eligible.length === 0) {
     out({ storeScope: scope, eligible: [], withheld }, flags.json, 'No pending proposals currently pass the adoption gate.')
@@ -73,8 +82,8 @@ async function acceptAllInteractively(scope, cwd, config, flags) {
   const cli = process.argv[1]
   const applied = []
   const failed = []
-  for (const { proposal } of eligible) {
-    const result = spawnSync(process.execPath, [cli, '--scope', scope, 'proposal', 'accept', proposal.id], {
+  for (const { proposal, token } of eligible) {
+    const result = spawnSync(process.execPath, [cli, '--scope', scope, 'proposal', 'accept', proposal.id, '--review-token', token], {
       cwd,
       stdio: 'inherit',
     })
@@ -368,6 +377,9 @@ export function cmdProposal(flags, args, cwd) {
       const done = settledCopy(scope, id, cwd)
       if (done) die(`${id} is already ${done.bucket}; nothing to accept`, 4)
       die(noProposalHere(id, scope, cwd), 2)
+    }
+    if (flags['review-token'] !== undefined && flags['review-token'] !== sha256(JSON.stringify(proposal))) {
+      die(`${id} changed after review. Review the pending proposal again.`, 3)
     }
     if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
     const settled = settledCopy(scope, id, cwd)
@@ -922,6 +934,10 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
       `${id} rejected: preset changes are never applied by the kernel — edit the profile yourself`,
       4,
     )
+  }
+  // 提案等待期间可能已有相同内容被采纳或退役。采纳时在存储锁内重新核对。
+  if (proposal.scope === 'memory' && proposal.action === 'add') {
+    applyMemoryHistory(proposal, readMemory(scope, { cwd }))
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
   const counted = proposalUsage(scope, proposal, cwd, config, usage)

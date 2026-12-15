@@ -1088,6 +1088,36 @@ export function cmdStatus(flags, cwd) {
  * Every number states its window, because the files it reads are pruned: a count
  * of 3 reads is three in the retained window, not three ever.
  */
+function memoryReadHistory(scope, cwd, usage) {
+  const reads = new Map()
+  for (const row of usage) {
+    if (row?.kind !== 'skill' || row.name !== MEMORY_SKILL) continue
+    const at = Date.parse(row.ts)
+    if (Number.isFinite(at)) reads.set(row.version, Math.max(reads.get(row.version) ?? -Infinity, at))
+  }
+  const versions = new Map()
+  if (reads.size) {
+    try {
+      for (const row of readJsonl(layout(scope, { cwd }).ledger)) {
+        if (row?.event === 'skill:write' && row.skill === MEMORY_SKILL && row.reason === 'memory-export' &&
+            typeof row.after === 'string' && reads.has(row.after) && Array.isArray(row.memoryIds) &&
+            row.memoryIds.every((id) => typeof id === 'string')) versions.set(row.after, row.memoryIds)
+      }
+    } catch { /* 无法核实旧版成员时，不据此标记已读或自动退役。 */ }
+  }
+  const latest = new Map()
+  let unknown = -Infinity
+  for (const [version, at] of reads) {
+    const ids = versions.get(version)
+    if (!ids) unknown = Math.max(unknown, at)
+    else for (const id of ids) latest.set(id, Math.max(latest.get(id) ?? -Infinity, at))
+  }
+  return (id, applied) => ({
+    via: latest.has(id) && (applied === null || latest.get(id) >= applied),
+    unknown: unknown > -Infinity && (applied === null || unknown >= applied),
+  })
+}
+
 export function cmdAudit(flags, cwd) {
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
@@ -1122,6 +1152,7 @@ export function cmdAudit(flags, cwd) {
       .filter((entry) => entry && typeof entry.id === 'string')
       .map((entry) => [entry.id, entry]),
   )
+  const memoryRead = memoryReadHistory(scope, cwd, usage)
   const rows = mergedProposals.map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
@@ -1161,23 +1192,10 @@ export function cmdAudit(flags, cwd) {
       const when = Date.parse(record.ts)
       return Number.isFinite(when) && when >= appliedMs
     })
-    // The generated `nebis-memory` skill carries every live claim, so reading it
-    // is a read of the claim. Nothing writes a `kind:'memory'` usage row — the
-    // skill tells the agent to record `usage skill nebis-memory`, and both
-    // adapters only ever write `kind:'skill'` — so a merged claim used to stay
-    // `used=false` for ever and the T+7 audit retired rules that had been read
-    // all along. A read of the file is weaker evidence than a read of the claim
-    // itself, so the two are reported apart instead of being merged into `used`.
-    const usedViaMemorySkill =
-      proposal.scope === 'memory' &&
-      typeof proposal.memoryId === 'string' &&
-      usage.some((record) => {
-        if (record.kind !== 'skill' || record.name !== MEMORY_SKILL) return false
-        if (appliedMs === null) return true
-        const when = Date.parse(record.ts)
-        return Number.isFinite(when) && when >= appliedMs
-      })
+    const history = memoryRow && memoryRead(proposal.memoryId, appliedMs)
+    const usedViaMemorySkill = history?.via ?? false
     const read = used || usedViaMemorySkill
+    const usageUnknown = usageProblems.length > 0 || (!read && history?.unknown === true)
     return {
       id: proposal.id,
       scope: proposal.scope,
@@ -1201,7 +1219,7 @@ export function cmdAudit(flags, cwd) {
       ageUnknown: ageDays === null,
       // With an unreadable usage log, "not used" is unproven: never call an
       // item stale on missing evidence.
-      usageUnknown: usageProblems.length > 0,
+      usageUnknown,
       // The merged body is gone: the row is history, not a candidate for
       // retirement, and its `used` flag cannot be trusted either way.
       superseded,
@@ -1218,7 +1236,7 @@ export function cmdAudit(flags, cwd) {
         (memoryRow !== null && lifecycleOf(memoryRow) === 'expired') ||
         // Explicit rather than relying on `!null`: a superseded row is history.
         (!superseded &&
-          usageProblems.length === 0 &&
+          !usageUnknown &&
           !(!read && olderThanUsageHorizon(proposal.appliedAt)) &&
           ageDays !== null &&
           ageDays >= windowDays &&
@@ -1246,6 +1264,9 @@ export function cmdAudit(flags, cwd) {
         return Number.isFinite(when) && when >= appliedMs
       })
       const ageDays = appliedMs === null ? null : (now - appliedMs) / 86400000
+      const history = memoryRead(entry.id, appliedMs)
+      const read = used || history.via
+      const usageUnknown = usageProblems.length > 0 || memoryProblems.length > 0 || (!read && history.unknown)
       return {
         id: entry.id,
         source: 'memory',
@@ -1260,16 +1281,12 @@ export function cmdAudit(flags, cwd) {
         forced: false,
         overrode: [],
         ageUnknown: ageDays === null,
-        usageUnknown: usageProblems.length > 0 || memoryProblems.length > 0,
-        usageTruncated: !used && olderThanUsageHorizon(entry.ts),
+        usedViaMemorySkill: history.via,
+        usageUnknown,
+        usageTruncated: !read && olderThanUsageHorizon(entry.ts),
         stale:
           lifecycleOf(entry) === 'expired' ||
-          (usageProblems.length === 0 &&
-            memoryProblems.length === 0 &&
-            !(!used && olderThanUsageHorizon(entry.ts)) &&
-            ageDays !== null &&
-            ageDays >= windowDays &&
-            !used),
+          (!usageUnknown && !olderThanUsageHorizon(entry.ts) && ageDays !== null && ageDays >= windowDays && !read),
       }
     })
   rows.push(...standalone)
@@ -1329,7 +1346,7 @@ export function cmdAudit(flags, cwd) {
       : [memorySkillRefreshed ? '  nebis-memory rebuilt from what is still active' : '  nebis-memory is already current']),
     ...rows.map(
       (row) =>
-        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.usedViaMemorySkill ? ' (via nebis-memory)' : ''}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.usedViaMemorySkill ? ' (via nebis-memory)' : row.usageUnknown ? ' (incomplete usage history)' : ''}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
         // A memory row is identified only by its hash; the claim is what the
         // reviewer actually needs to decide whether it still earns its place.
         (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),

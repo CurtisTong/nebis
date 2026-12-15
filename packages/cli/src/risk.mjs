@@ -507,6 +507,18 @@ function validArtifactInputs(run) {
   return verified(baseline, baselineHash) && verified(candidate, candidateHash)
 }
 
+// 旧回放没有标记。普通卡已执行的零分仍计入尝试次数，但不能作为可比较的基线。
+export function isBaselineUnscored(run) {
+  if (run.baselineUnscored === true) return true
+  if (run.input === 'artifact-stdin') return false
+  const results = run.baseline?.results
+  if (Array.isArray(results) && results.length > 0) {
+    if (results.every((entry) => entry?.runError)) return false
+    if (results.every((entry) => entry?.score === 0)) return true
+  }
+  return run.score === 'exit' && run.passes?.baseline === 0
+}
+
 /**
  * Adoption gate: gain must clear a noise floor the kernel measured.
  *
@@ -576,7 +588,7 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   if (replayRun.input === 'artifact-stdin' && replayRun.targetHash === null && proposal.action !== 'add') {
     return { pass: false, reason: 'replay-baseline-unmeasured(missing targetHash)' }
   }
-  if (replayRun.baselineUnscored === true) {
+  if (isBaselineUnscored(replayRun)) {
     return {
       pass: false,
       reason: `replay-baseline-unmeasured(${replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'})`,

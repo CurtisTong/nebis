@@ -283,10 +283,10 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
       return { hits, warnings: strings(data.warnings) }
     }),
 
-    preview: shortcut(async () => {
+    preview: shortcut(async ({ issueToken = true } = {}) => {
       const { value, fingerprint } = await plan()
       let token = null
-      if (value.changes.length && !value.conflicts.length) {
+      if (issueToken && value.changes.length && !value.conflicts.length) {
         token = randomUUID()
         if (confirmations.size >= 32) confirmations.delete(confirmations.keys().next().value)
         confirmations.set(token, { fingerprint, expires: Date.now() + 5 * 60_000 })

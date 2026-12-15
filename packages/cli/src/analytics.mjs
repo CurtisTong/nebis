@@ -18,7 +18,7 @@ import { exists, nowIso, oneLine, sha256, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { mergedLiveState, summarizeQueue } from './views.mjs'
 import { isLearnable } from './record.mjs'
-import { runBlocker } from './risk.mjs'
+import { isBaselineUnscored, runBlocker } from './risk.mjs'
 
 // One number, checked against the shipped schema by a test: a report that
 // announces a version the schema does not describe is worse than unversioned.
@@ -444,7 +444,7 @@ export function cmdAnalytics(flags, cwd) {
     const knownVerdict = Object.hasOwn(verdicts, run?.verdict)
     if (knownVerdict) verdicts[run.verdict] += 1
     if (inWindow(run?.finished)) {
-      if (run.baselineUnscored === true) replayWindow.baselineUnscored += 1
+      if (isBaselineUnscored(run)) replayWindow.baselineUnscored += 1
       else if (!knownVerdict || runBlocker(run) || run.parseErrors > 0) replayWindow.excluded += 1
       else replayWindow[run.verdict] += 1
     }

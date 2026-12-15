@@ -269,8 +269,7 @@
         "learnable",
         "signals",
         "corrections",
-        "byTool",
-        "hostInjectedCorrections"
+        "byTool"
       ],
       "description": "What was captured.",
       "x-nebis-aggregate": "merge-children"
@@ -388,8 +387,7 @@
         "rolled_back",
         "forced",
         "byRisk",
-        "acceptRate",
-        "fixtures"
+        "acceptRate"
       ],
       "description": "Current proposal buckets across retained files, plus windowed merge events.",
       "x-nebis-aggregate": "merge-children"

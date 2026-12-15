@@ -167,6 +167,13 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
+  const fields = measurements(raw)
+  if (source === 'plugin' && raw.usageKind === 'turn' && ['opencode', 'deepseek-harness'].includes(adapterTool)) {
+    // OpenCode 1.x 的账单若校验失败，不能把同一行的累计 tokens 当成本轮增量。
+    const turnTokens = adapterTool === 'opencode' && raw.billing === undefined &&
+      [raw.tokens?.in, raw.tokens?.out].every((n) => Number.isSafeInteger(n) && n >= 0)
+    if (fields.billing || turnTokens) fields.usageKind = 'turn'
+  }
   return {
     ts,
     // Which layer observed this, not just which tool it names. A record that
@@ -190,7 +197,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     cwd: typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd,
     outcome,
     signals: cleaned,
-    ...measurements(raw),
+    ...fields,
     ...(adapterTool === 'claude-code' && source === 'native-hook' && claudeDetails(raw.claude)),
     artifacts: {
       skills_used: Array.isArray(raw.artifacts?.skills_used)

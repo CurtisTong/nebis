@@ -94,7 +94,7 @@ function mergeChildren(node, entries, pointer) {
     const childEntries = entries
       .filter((item) => item.v !== null && typeof item.v === 'object' && key in item.v)
       .map((item) => entry(item.v[key], item.at))
-    // 可选的窗口数据须由全部来源提供，避免旧报告被静默当成零。
+    // 可选字段须由全部来源提供，避免把旧报告的缺失值当成零。
     if (childEntries.length !== entries.length && !node.required?.includes(key)) continue
     if (childEntries.length === 0) continue
     const value = mergeNode(child, childEntries, pointer === '' ? key : `${pointer}.${key}`)

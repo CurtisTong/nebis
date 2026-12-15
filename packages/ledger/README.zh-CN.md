@@ -142,6 +142,7 @@ ledger 改为计算语义——`names − readNames`——并把这次偏离写�
 
 重复采集时，给每台机器设置稳定、唯一的 `NEBIS_MACHINE_LABEL`。ledger 跳过相同报告，
 在选定的作用域和窗口长度内，按显式标签与原始存储 ID 保留最新的有时间戳快照。
+比较报告时忽略 JSON 对象的键顺序。最新时间相同但内容冲突时拒收冲突快照。旧版 v1 来源缺少 `records.hostInjectedCorrections` 或 `proposals.fixtures` 时，汇总省略对应计数。
 `ignored[]` 列出跳过的文件。多份报告标签不全时，机器数未知。无标签的不同快照都会保留，
 请为每个存储提供一份。标签无法证明实际使用人数。
 

@@ -4,7 +4,7 @@ import { layout, readUsage, readQueueSince } from './store.mjs'
 import { isExplicitCorrection, projectOf } from './observations.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { isFixture } from './lifecycle.mjs'
-import { appendJsonl, readJsonl, sha256, shortSessionId } from './util.mjs'
+import { appendJsonl, sha256, shortSessionId } from './util.mjs'
 
 const day = 86400000
 const digest = (value) => sha256(value).slice(0, 24)
@@ -41,13 +41,25 @@ export function exposureWindow(scope, cwd, start, now, warnings) {
     return rows
   }
   for (const name of files) {
-    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name) || Date.parse(name.slice(0, 10)) + day <= start) continue
+    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue
+    const date = Date.parse(name.slice(0, 10))
+    if (date + day <= start || date > now) continue
     try {
-      for (const row of readJsonl(path.join(dir, name))) {
-        const ts = Date.parse(row?.ts)
+      // 单行损坏不能抹掉整天的曝光。未换行的末行即使可解析，继续追加也会拼坏日志。
+      const text = fs.readFileSync(path.join(dir, name), 'utf8')
+      if (text && !text.endsWith('\n')) warnings.add('Incomplete recall history tail.')
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue
+        let row
+        try { row = JSON.parse(line) } catch {
+          warnings.add('Skipped invalid recall entries.')
+          continue
+        }
+        const ts = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
         if (!Number.isFinite(ts) || !['zcode', 'claude-code', 'codex', 'opencode', 'deepseek-harness'].includes(row.tool) ||
-            ![row.session, row.project].every((v) => /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) ||
-            !row.items.every((item) => versionedId.test(item?.knowledgeId) &&
+            (row.headerBytes !== undefined && (!Number.isSafeInteger(row.headerBytes) || row.headerBytes < 0)) ||
+            ![row.session, row.project].every((v) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) || !row.items.length ||
+            !row.items.every((item) => typeof item?.knowledgeId === 'string' && versionedId.test(item.knowledgeId) &&
               (item.scope === undefined || (scope === 'project' && ['team', 'builtin', 'user'].includes(item.scope))) && Number.isSafeInteger(item.bytes) &&
               item.bytes > 0 && Number.isSafeInteger(item.estimatedTokens) && item.estimatedTokens > 0)) {
           warnings.add('Skipped invalid recall entries.')
@@ -66,7 +78,11 @@ export function sessionHistory(scope, cwd, key, now, warnings) {
   const start = now - day
   const seen = new Set()
   let bytes = 0
-  for (const event of exposureWindow(scope, cwd, start, now, warnings)) {
+  // 只用曝光日志判断额度是否可信，读取记录的告警不影响已消耗字节数。
+  const historyWarnings = new Set()
+  const events = exposureWindow(scope, cwd, start, now, historyWarnings)
+  for (const warning of historyWarnings) warnings.add(warning)
+  for (const event of events) {
     if (sessionKey(event) !== sessionKey(key)) continue
     bytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
     for (const item of event.items) {
@@ -82,7 +98,7 @@ export function sessionHistory(scope, cwd, key, now, warnings) {
     const id = `${read.kind}:${read.name}@${read.version}`
     if (at >= start && at <= now && versionedId.test(id)) seen.add(id)
   }
-  return { seen, bytes }
+  return { seen, bytes, incomplete: historyWarnings.size > 0 }
 }
 
 const sessionKey = (r) => JSON.stringify([r.tool, r.project, r.session])

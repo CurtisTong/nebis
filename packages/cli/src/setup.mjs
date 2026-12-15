@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 
 import { BUILTIN_ADAPTERS } from './adapters.mjs'
 import { readBoundaries } from './boundaries.mjs'
@@ -102,34 +101,10 @@ function inspectWiring(adapter, opts) {
 
   if (opts.uninstall) return { pathsChecked, ...planRemoval(config, before, wiring, tool, opts.scope, refuse) }
   const plan = planWiring(adapter, opts)
-  if (plan.action === 'error' || plan.before !== before) return refuse('Cannot plan hooks. Check the configuration and retry.')
-  const proposed = groups(JSON.parse(plan.after), tool)
-  for (const name of events[tool]) {
-    let found = false
-    for (const [i, group] of proposed[name].entries()) {
-      for (const [j, handler] of group.hooks.entries()) {
-        if (handler.type !== 'command' || handler.command !== plan.command) continue
-        if (name === 'PostToolUse' ? group.matcher !== '^Read$' : group.matcher) continue
-        const old = current?.[name]?.[i]?.hooks[j]
-        if (!old) continue
-        if (handler.enabled === false || group.enabled === false) return refuse(`${name} is disabled.`, 'disabled')
-        if (old.command !== plan.command) {
-          if (!directCommand(old.command, tool)) return refuse(`Review the custom ${name} command before upgrading.`)
-          wiring.staleEvents.push(name)
-          old.command = plan.command
-        }
-        found = true
-      }
-      // 接线器会递归替换命令。核对整个旧分组，防止连带修改嵌套的用户字段。
-      if (current?.[name]?.[i] && !isDeepStrictEqual(current[name][i], group)) {
-        return refuse(`Review the custom ${name} hook group.`)
-      }
-    }
-    if (!found) {
-      if (proposed[name].length === current?.[name]?.length) return refuse(`Review the custom ${name} hook group.`)
-      wiring.missingEvents.push(name)
-    }
-  }
+  if (plan.action === 'error') return refuse(plan.reason, plan.disabled ? 'disabled' : 'invalid')
+  if (plan.before !== before) return refuse('Cannot plan hooks. Check the configuration and retry.')
+  wiring.staleEvents = plan.staleEvents
+  wiring.missingEvents = plan.missingEvents
   wiring.action = plan.action
   wiring.command = plan.command
   wiring.verified = plan.action === 'unchanged'

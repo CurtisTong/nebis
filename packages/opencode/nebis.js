@@ -455,6 +455,7 @@ async function recordTurn({ command, commandArgs, sessionID, messages, cwd, stat
   // 1.x 的旧信号和 tokens 仍按会话统计，只有计费使用本轮新增的消息。
   const start = billingState ? messages.length - currentTurn(messages, billingState).length : 0
   const record = summarize(turn, sessionID, state?.sawAgentAction, start)
+  if (record.billing || (state && (record.tokens.in > 0 || record.tokens.out > 0))) record.usageKind = 'turn'
   if (eventType === 'session.execution.failed') record.outcome = 'failed'
   if (eventType === 'session.execution.interrupted') record.outcome = 'aborted'
   if (state) state.sawAgentAction ||= turn.some(hasAgentAction)

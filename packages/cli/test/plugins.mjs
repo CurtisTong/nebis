@@ -19,6 +19,7 @@ import nebisPlugin from '../../opencode/nebis.js'
 const { correctionCategory: opencodeCategory, isToolFailure, looksLikeCorrection: opencodeCorrection, summarize } =
   nebisPlugin.detectors
 import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../src/hook.mjs'
+import { normalize } from '../src/record.mjs'
 
 let passed = 0
 let failed = 0
@@ -690,7 +691,24 @@ check('DSH 仅取 turn/end 的实际字段，不信任工具返回值', () => {
   assert.doesNotMatch(JSON.stringify(row), /private-/)
   const empty = summarizeTurn([{ type: 'tool/result', data: { ...data, error: 'private-output' } }, { type: 'turn/end', data: { duration: 5 } }])
   assert.doesNotMatch(JSON.stringify(empty), /private-/)
-  for (const key of ['billing', 'accepted', 'humanMinutes', 'requestHash']) assert(!Object.hasOwn(empty, key))
+  for (const key of ['billing', 'accepted', 'humanMinutes', 'requestHash', 'usageKind']) assert(!Object.hasOwn(empty, key))
+})
+
+check('record 仅保留 OpenCode 和 DSH 插件的有效逐轮用量标记', () => {
+  const billing = { provider: 'p', model: 'm', input: 7, output: 3, cacheRead: 12, cacheWrite: 0 }
+  const raw = { tool: 'opencode', source: 'plugin', usageKind: 'turn', tokens: { in: 7, out: 3 } }
+  const plugin = { source: 'plugin', tool: 'opencode' }
+  const dsh = { source: 'plugin', tool: 'deepseek-harness' }
+  assert.equal(normalize(raw, plugin).usageKind, 'turn')
+  assert.equal(normalize({ billing, usageKind: 'turn' }, dsh).usageKind, 'turn')
+  assert.equal(normalize(raw).usageKind, undefined)
+  assert.equal(normalize(raw, { ...plugin, source: 'native-hook' }).usageKind, undefined)
+  assert.equal(normalize({ ...raw, billing }, { ...plugin, tool: 'claude-code' }).usageKind, undefined)
+  assert.equal(normalize({ ...raw, usageKind: 'session' }, plugin).usageKind, undefined)
+  assert.equal(normalize({ ...raw, tokens: { in: -1, out: 3 } }, plugin).usageKind, undefined)
+  for (const host of [plugin, dsh]) {
+    assert.equal(normalize({ ...raw, billing: { ...billing, output: -1 } }, host).usageKind, undefined)
+  }
 })
 
 check('opencode sums the token usage it can actually see', () => {
@@ -864,7 +882,8 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
     // A second turn in the same session must not carry the first turn's events.
     fs.rmSync(capture, { force: true })
     handler(session, { type: 'turn/start', data: { turn: 2 } })
-    handler(session, { type: 'turn/end', data: { turn: 2 } })
+    const billing = { provider: 'p', model: 'm', input: 7, output: 3, cacheRead: 12, cacheWrite: 0 }
+    handler(session, { type: 'turn/end', data: { turn: 2, billing } })
     const clean = await waitFor(() => {
       try {
         return JSON.parse(fs.readFileSync(capture, 'utf8'))
@@ -873,6 +892,9 @@ await checkAsync('DSH apply records a turn on session/event turn/end', async () 
       }
     })
     if (clean.signals.length !== 0) throw new Error(`a clean turn inherited signals: ${JSON.stringify(clean.signals)}`)
+    assert.deepEqual(clean.billing, billing)
+    assert.equal(clean.requestHash, undefined)
+    assert.equal(clean.usageKind, 'turn')
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -1089,6 +1111,11 @@ await checkAsync('opencode 2.x 只统计本轮失败、纠正和 token，保留�
     ['succeeded', third],
     ['failed', third],
   ])
+  for (const record of [a, other, b, c]) {
+    assert.equal(record.billing, undefined)
+    assert.equal(record.requestHash, undefined)
+    assert.equal(record.usageKind, 'turn')
+  }
   for (const record of [a, other]) {
     if (record.outcome !== 'partial' || record.signals.length !== 1 || record.signals[0].count !== 1 || record.signals[0].type !== 'S1') {
       throw new Error(JSON.stringify(record))
@@ -1320,6 +1347,13 @@ await checkAsync('OpenCode 1.x 重复空闲事件不重复计费，旧 tokens �
     const next = await idle()
     assert.equal(next.billing.input, 3)
     assert.equal(next.tokens.in, 6)
+    assert.equal(next.usageKind, 'turn')
+    messages.push({ info: { role: 'assistant', id: 'third', tokens: { input: 4, output: 2 } } })
+    const legacy = await idle()
+    assert.deepEqual(legacy.tokens, { in: 10, out: 4 })
+    assert.equal(legacy.billing, undefined)
+    assert.equal(legacy.usageKind, undefined)
+    assert.equal(normalize(legacy, { source: 'plugin' }).usageKind, undefined)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

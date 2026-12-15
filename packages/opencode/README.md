@@ -24,7 +24,7 @@ It omits `billing` for mixed providers or models and for missing counters.
 A repeated request or message ID counts once within a turn. A single request
 with an explicit request ID also gets a SHA-256 digest. Correction references
 contain a category and digest. Finishing a turn supplies neither user acceptance
-nor human time. The existing `tokens.in` and `tokens.out` totals are unchanged.
+nor human time. The kernel sums `usageKind: "turn"` measurements, including 2.x token deltas without a full bill. On 1.x, token-only records still represent cumulative snapshots.
 
 An execution failure records `failed` and an interruption records `aborted`,
 even if context is unavailable. Otherwise a tool failure gives `partial` and

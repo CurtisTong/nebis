@@ -387,6 +387,44 @@ test('完整快照重复只计一次，无标签且内容不同的报告保持�
   assert.equal(ledger.evidence.find((item) => item.id === 'reach').status, 'not-carried')
 })
 
+test('对象键重排不影响去重，数组元素顺序仍保留', () => {
+  for (const label of [null, 'agent-a']) {
+    const report = makeReport({ warnings: ['a', 'b'] })
+    report.machine.label = label
+    const reverseKeys = (obj) => Object.fromEntries(Object.entries(obj).reverse())
+    const reordered = reverseKeys(report)
+    reordered.records = reverseKeys(report.records)
+    reordered.agents = report.agents.map(reverseKeys)
+    const { ledger, refusals } = ledgerOf([report, reordered])
+    assert.deepEqual(refusals, [])
+    assert.equal(ledger.team.records.total, 100)
+    assert.equal(ledger.ignored.length, 1)
+    assert.match(ledger.ignored[0].reason, /duplicate/)
+  }
+  const { ledger } = ledgerOf([makeReport({ warnings: ['a', 'b'] }), makeReport({ warnings: ['b', 'a'] })])
+  assert.equal(ledger.sources.length, 2)
+})
+
+test('同一机器与存储的最新快照冲突时拒绝双方，不回退旧快照', () => {
+  const machine = { ...makeReport().machine, label: 'agent-a' }
+  const a = makeReport({ machine })
+  const b = makeReport({ machine })
+  b.records.total = 120
+  const old = makeReport({ machine, generatedAt: '2026-11-30T00:00:00.000Z' })
+  for (const reports of [[old, a, b], [b, a, old]]) {
+    const { ledger, error, refusals } = ledgerOf(reports)
+    assert.equal(ledger, null)
+    assert.match(error, /conflict/)
+    assert.equal(refusals.length, 2)
+    for (const refusal of refusals) assert.match(refusal.reason, /conflicting snapshots/)
+  }
+  const latest = makeReport({ machine, generatedAt: '2026-12-02T00:00:00.000Z' })
+  const { ledger, refusals } = ledgerOf([a, b, latest])
+  assert.deepEqual(refusals, [])
+  assert.equal(ledger.ignored.length, 2)
+  assert.equal(ledger.sources[0].generatedAt, latest.generatedAt)
+})
+
 test('同一机器和存储只取最新快照，多个存储仍只算一台机器', () => {
   const machine = { ...makeReport().machine, label: 'agent-a' }
   const old = makeReport({ machine })
@@ -568,6 +606,30 @@ test('30 天没有合并，历史五条不能达标，未评分基线不能充�
   assert.equal(closure.value, 0)
   assert.equal(ledger.team.proposals.merged, 5)
   assert.equal(ledger.evidence.find((item) => item.id === 'change-effectiveness').status, 'not-carried')
+})
+
+test('历史 v1 缺少新增计数时，分组和团队都不补零或输出部分和', () => {
+  const old = makeReport()
+  delete old.records.hostInjectedCorrections
+  delete old.proposals.fixtures
+  const current = makeReport()
+  current.records.hostInjectedCorrections = 2
+  current.proposals.fixtures = 3
+  for (const reports of [[old], [old, current], [current, old]]) {
+    const { ledger, refusals } = ledgerOf(reports)
+    assert.deepEqual(refusals, [])
+    for (const body of [ledger.team, ledger.groups[0].analytics]) {
+      assert.equal(body.records.total, 100 * reports.length)
+      assert.equal(Object.hasOwn(body.records, 'hostInjectedCorrections'), false)
+      assert.equal(Object.hasOwn(body.proposals, 'fixtures'), false)
+    }
+  }
+  const other = makeReport()
+  other.records.hostInjectedCorrections = 1
+  other.proposals.fixtures = 4
+  const { ledger } = ledgerOf([current, other])
+  assert.equal(ledger.team.records.hostInjectedCorrections, 3)
+  assert.equal(ledger.team.proposals.fixtures, 7)
 })
 
 test('旧版及混合报告保留累计值，缺失的窗口证据不可用', () => {
