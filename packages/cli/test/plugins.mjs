@@ -244,6 +244,14 @@ check('only a message the person typed can be a correction', () => {
     if (s2) throw new Error(`an injected ${kind} message was counted as a correction: ${JSON.stringify(s2)}`)
   }
 
+  // 旧版事件没有来源字段，跨会话出现的宿主提示也不能变成重复纠正证据。
+  for (const sessionId of ['legacy-a', 'legacy-b']) {
+    const events = [injected[1][1], injected[6][1], 'Background subagent reviewer finished: redo the build']
+      .map((text) => ({ type: 'user/message', data: { content: [{ type: 'text', text: `  ${text}` }] } }))
+    const record = summarizeTurn({ sessionId, priorTurns: 1, events })
+    if (record.signals.some((signal) => signal.type === 'S2')) throw new Error('宿主提示被误记为用户纠正')
+  }
+
   // And the person typing the same words still counts — the filter is a filter,
   // not a mute.
   const real = s2Of([

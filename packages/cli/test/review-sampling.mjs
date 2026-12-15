@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { observeTask } from '../src/boundaries.mjs'
 import { assignExperiment, buildExperiment } from '../src/experiment.mjs'
 import { pendingFeedback } from '../src/feedback.mjs'
+import { appendQueue } from '../src/store.mjs'
 import { buildTasks } from '../src/tasks.mjs'
 import { sha256 } from '../src/util.mjs'
 
@@ -89,6 +90,38 @@ test('跳过只隐藏当前活动，旧确认与并发写入只能成功一次�
   const task = tasks().find((r) => r.id === first.id)
   assert.equal(task.firstPass, false)
   assert.deepEqual(task.feedback.map((r) => r.status), ['accepted', 'accepted'])
+})
+
+test('用户库仅隔离已知外项目的任务歧义，本项目归属不明或队列损坏时仍拒绝写入', (t) => {
+  const { cwd, run } = sandbox(t)
+  const root = path.join(process.env.HOME, '.nebis')
+  const other = path.join(path.dirname(cwd), 'other', path.basename(cwd))
+  for (const dir of [root, other]) fs.mkdirSync(dir, { recursive: true })
+  const tool = 'deepseek-harness'
+  const session = 'private-session'
+  const observe = (dir) => observeTask('user', dir, { tool, session, taskId: 'A', prompt: '检查导出', now: Date.now() - 1000 })
+  const local = observe(cwd)
+  observe(other)
+  const ambiguous = (dir) => appendQueue('user', { tool, session, source: 'plugin', signals: [], cwd: dir,
+    project: path.basename(dir), ts: new Date().toISOString(), taskHash: 'f'.repeat(24) }, { cwd: dir })
+  ambiguous(other)
+  assert.ok(buildTasks('user', cwd).warnings.includes('Skipped ambiguous task events.'))
+  assert.equal(pendingFeedback('user', other).total, null)
+  const args = ['feedback', '--scope', 'user']
+  const [card] = run([...args, '--pending']).tasks
+  assert.equal(card.taskId, local.id)
+  assert.equal(run([...review(card, 'accepted'), '--scope', 'user', '--write']).written, true)
+  const file = path.join(root, 'stats', 'feedback', `${local.id}.jsonl`)
+  const before = fs.readFileSync(file, 'utf8')
+  const reject = [...args, '--task', local.id, '--rejected', '--write']
+  const damaged = path.join(root, 'queue', 'damaged.jsonl')
+  fs.writeFileSync(damaged, '{\n')
+  run(reject, 2)
+  fs.unlinkSync(damaged)
+  ambiguous(cwd)
+  run([...args, '--pending'], 2)
+  run(reject, 2)
+  assert.equal(fs.readFileSync(file, 'utf8'), before)
 })
 
 test('两组在分配时独立入样，跳过与诊断不充当随机应答，缺失保留分母', (t) => {

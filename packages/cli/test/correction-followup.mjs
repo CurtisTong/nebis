@@ -38,7 +38,7 @@ function sandbox(t, scope = 'project') {
   const initial = row('private-original', -3000, [signal])
   const [fingerprint] = fingerprintsFor(initial, origin(initial, scope === 'project' ? cwd : null))
   const key = exposureKey(tool, initial.session, cwd)
-  const rule = { id: 'private-id', project: key.project, tool, source, at: iso(-1000), knowledgeId, checks: [],
+  const rule = { id: 'private-id', project: key.project, tool, source, at: iso(-1000), appliedAt: iso(-950), knowledgeId, checks: [],
     object: 'private-object', constraint: 'private-constraint', solution: 'private-solution', fingerprints: [fingerprint.hash],
     evidence: [{ session: key.session, fingerprint: fingerprint.hash, taskId: 'f'.repeat(24), at: initial.ts }] }
   const follow = (fields, options) => correctionFollowup(scope, cwd, { ...rule, ...fields }, { now, ...options })
@@ -130,6 +130,20 @@ test('只有精确来源和版本可确认曝光，读取、采纳证明、验�
   assert.ok(conflict.warnings.length)
   prompt('one', -100, { prompt: '不对，再检查一下', taskId: 'new' })
   assert.equal(follow().summary.known, 0)
+})
+
+test('只有已知生效时间且任务在其后开始，才能判定漏召回', (t) => {
+  const { prompt, decide, follow } = sandbox(t)
+  const task = prompt('during-review', -500)
+  decide(task, 'no-match')
+  const checks = [check(task, true, true, true)]
+  for (const appliedAt of [undefined, null, 'invalid', '2026-12-16', iso(-1100), iso(-500), iso(-400)]) {
+    const { tasks: [row], summary } = follow({ appliedAt, checks })
+    assert.deepEqual([row.matched, row.provided, row.suspectedMiss], [null, null, false])
+    assert.deepEqual([row.applicable, row.repeated, row.adopted, summary.rate], [true, true, true, 1])
+  }
+  const [after] = follow({ appliedAt: iso(-501), checks: [check(task, true, false)] }).tasks
+  assert.deepEqual([after.matched, after.provided, after.suspectedMiss], [false, false, true])
 })
 
 test('完整无命中与被过滤、基线跳过、缺轮次和损坏决策分开', (t) => {

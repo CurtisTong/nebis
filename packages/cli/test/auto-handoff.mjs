@@ -95,6 +95,23 @@ test('默认人工，环境未知不能授权，空闲时也核对基线，恢�
   assert.deepEqual(g.calls, [])
 })
 
+test('额度变更保留授权与失败退避，另一个窗口暂停后拒绝旧请求', async (t) => {
+  const f = fixture(t, { reflector: async () => { throw new Error('offline') } })
+  await f.enable()
+  const before = read(f.stateFile)
+  const limits = { limitsOnly: true, dailyLimit: 4, failureLimit: 3 }
+  assert.equal((await f.assistant.configure(limits)).ok, true)
+  const saved = read(f.stateFile)
+  assert.equal(saved.dailyLimit, 4)
+  assert.equal(saved.failureLimit, 3)
+  for (const key of ['authorization', 'used', 'failures', 'retryAfter', 'error']) assert.equal(saved[key], before[key])
+  const other = fixture(t, { stateFile: f.stateFile })
+  await other.assistant.configure({ mode: 'paused' })
+  const paused = read(f.stateFile)
+  assert.equal((await f.assistant.configure({ ...limits, dailyLimit: 5 })).code, 409)
+  assert.deepEqual(read(f.stateFile), paused)
+})
+
 test('启用环境核对后旧授权缺少基线，模型身份消失或读取失败均暂停', async (t) => {
   for (const environment of [() => 'baseline', () => null, () => { throw new Error('private-route') }]) {
     const f = fixture(t, { idle: true })

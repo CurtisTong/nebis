@@ -118,7 +118,7 @@ function projectTasks(scope, cwd, now) {
   const synced = readSynced(scope, cwd, { days, now })
   if (synced.warnings.length) return { error: 'Invalid synced usage. No feedback recorded.' }
   const { warnings } = buildTasks(scope, cwd, {
-    now, days, synced: synced.rows,
+    now, days, synced: synced.rows, onlyProject: project,
     onTask(task, group) {
       if (group.project !== project) return
       // 人工验收和技术报告不改变任务的最近活动顺序。

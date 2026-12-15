@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { correctionCandidates, correctionSessions } from './correction-candidates.mjs'
 import { correctionFollowup } from './correction-followup.mjs'
-import { prepareCorrectionProposal, resolveCorrectionVersion } from './correction-proposal.mjs'
+import { prepareCorrectionProposal, resolveCorrectionBinding } from './correction-proposal.mjs'
 import { projectDigest } from './exposure.mjs'
 import { layout, protectStats, withStoreLock, writeProposal } from './store.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
@@ -36,11 +36,11 @@ function snapshot(scope, cwd) {
 
 function reviewed(scope, cwd, history, now) {
   return history.filter((row) => row.action === 'accept').map((row) => {
-    const knowledgeId = row.proposalId ? resolveCorrectionVersion(scope, cwd, row.proposalId) : null
+    const binding = resolveCorrectionBinding(scope, cwd, row.proposalId)
     const checks = history.filter((item) => item.id === row.id && item.action === 'check')
     const latest = new Map(checks.map((check) => [check.taskId, check]))
-    const rule = { ...row, knowledgeId, checks: [...latest.values()] }
-    const followup = correctionFollowup(scope, cwd, rule, { now })
+    const rule = { ...row, knowledgeId: binding?.knowledgeId ?? null, checks: [...latest.values()] }
+    const followup = correctionFollowup(scope, cwd, { ...rule, appliedAt: binding?.appliedAt }, { now })
     return { ...rule, followup }
   })
 }

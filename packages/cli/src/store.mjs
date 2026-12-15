@@ -526,40 +526,30 @@ export function rollbackMemoryProposal(scope, proposalId, opts = {}) {
   const paths = layout(scope, opts)
   if (!exists(paths.memory)) return 0
   const entries = readJsonl(paths.memory)
-  const superseded = new Set(
-    entries.filter((entry) => entry && entry.proposal === proposalId && entry.supersedes).map((entry) => entry.supersedes),
-  )
-  const retired = new Set(
-    entries.filter((entry) => entry && entry.retiredBy === proposalId).map((entry) => entry.id),
-  )
-  const now = nowIso()
-  let count = 0
-  const next = entries.map((entry) => {
-    if (!entry) return entry
-    if (entry.proposal === proposalId && entry.status === 'merged') {
-      count += 1
-      return { ...entry, status: 'rolled_back', rolledBackAt: now }
-    }
-    if (superseded.has(entry.id) && entry.status === 'superseded') {
-      count += 1
-      return { ...entry, status: 'merged', supersededBy: null, supersededAt: null }
-    }
-    if (retired.has(entry.id) && entry.status === 'retired') {
-      count += 1
-      return { ...entry, status: 'merged', retiredBy: null, retiredAt: null }
-    }
-    return entry
-  })
-  if (count > 0) {
-    writeJsonl(paths.memory, next)
-    appendJsonl(paths.ledger, {
-      ts: now,
-      scope,
-      event: 'memory:rollback',
-      proposal: proposalId,
-      count,
-    })
+  // 只撤销链尾的提案。先核对双向引用，避免越过后续治理或修订，单独激活前驱。
+  const matches = entries.filter((row) => row?.proposal === proposalId || row?.retiredBy === proposalId)
+  if (!matches.length) return 0
+  if (matches.length !== 1) throw new ValidationError('ambiguous memory proposal history')
+  const [target] = matches
+  const retiring = target.retiredBy === proposalId
+  if (target.governedBy || target.status !== (retiring ? 'retired' : 'merged')) {
+    throw new ValidationError('memory changed since merge, undo later changes first')
   }
+  let previous
+  if (!retiring && target.supersedes) {
+    const sources = entries.filter((row) => row?.id === target.supersedes)
+    previous = sources[0]
+    if (sources.length !== 1 || previous.status !== 'superseded' || previous.supersededBy !== target.id || previous.governedBy) {
+      throw new ValidationError('cannot verify the previous memory version')
+    }
+  }
+  const now = nowIso()
+  Object.assign(target, retiring ? { status: 'merged', retiredBy: null, retiredAt: null }
+    : { status: 'rolled_back', rolledBackAt: now })
+  if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
+  const count = previous ? 2 : 1
+  writeJsonl(paths.memory, entries)
+  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:rollback', proposal: proposalId, count })
   return count
 }
 

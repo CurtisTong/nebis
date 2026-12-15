@@ -19,7 +19,7 @@ function fixture(t) {
   delete env.DSH_PROFILE_DIR
   delete env.NEBIS_TEAM_DIR
   function run(args, value) {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...args, '--scope', 'project', '--json'],
+    const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...args, '--scope', 'project', ...(args[0] === 'hook' ? [] : ['--json'])],
       { cwd, env, encoding: 'utf8', input: JSON.stringify(value ?? {}) })
     return { ok: status === 0, code: status, value: JSON.parse(stdout || '{}'), error: stderr || stdout }
   }
@@ -71,6 +71,36 @@ test('仅在核对对象和约束后生成待审提案，预览不可重放，�
   const refreshed = run(['corrections']).value.rules[0].followup
   assert.equal(refreshed.tasks[0].needsReview, true)
   assert.equal(refreshed.summary.rate, null)
+})
+
+test('提案合并不把待审期间的无匹配追溯为漏召回，保留人工复查', (t) => {
+  const { choice, run } = fixture(t)
+  function review(input) {
+    const args = ['corrections', 'review']
+    const { reviewToken } = run(args, input).value
+    const result = run([...args, '--write'], { ...input, reviewToken })
+    assert(result.ok, result.error)
+    return result.value
+  }
+  const { proposalId } = review(choice)
+  const follow = () => run(['corrections']).value.rules[0].followup
+  assert(run(['hook', '--tool', 'deepseek-harness'], {
+    session_id: 'during-review', hook_event_name: 'UserPromptSubmit', prompt: '检查生产配置文件',
+  }).ok)
+  const { taskId } = follow().tasks[0]
+  review({ action: 'check', id: choice.id, taskId, applicable: true, repeated: false, adopted: false })
+  assert.equal(follow().summary.suspectedMisses, 0)
+  assert(run(['proposal', 'accept', proposalId]).ok)
+  const { tasks: [task], summary } = follow()
+  assert.deepEqual([task.applicable, task.repeated, task.adopted, task.needsReview], [true, false, false, false])
+  assert.equal(summary.known, 1)
+  assert.equal(summary.suspectedMisses, 0)
+  assert.deepEqual([task.matched, task.provided, task.suspectedMiss], [null, null, false])
+  assert(run(['hook', '--tool', 'deepseek-harness'], {
+    session_id: 'after-merge', hook_event_name: 'UserPromptSubmit', prompt: 'inspect deployment manifest',
+  }).ok)
+  const after = follow().tasks.find((row) => row.taskId !== taskId)
+  assert.deepEqual([after.matched, after.provided, after.reason], [false, false, 'no-match'])
 })
 
 test('证据变化使确认失效，忽略后不新增提案，损坏的本地历史拒绝覆盖', (t) => {

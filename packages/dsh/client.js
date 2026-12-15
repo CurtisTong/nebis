@@ -146,6 +146,7 @@ window.__ModuleLoader__.load({
         'corr.object': 'Object',
         'corr.constraint': 'Constraint',
         'corr.text': 'Suggested change',
+        'corr.tooLong': 'Shorten the suggested change to {n} characters or fewer.',
         'corr.same': 'I verified the same project, object and lasting constraint in these sessions.',
         'corr.more': 'Other candidates',
         'corr.hit': ' · Fingerprint seen again',
@@ -730,6 +731,7 @@ window.__ModuleLoader__.load({
         'corr.object': '适用对象',
         'corr.constraint': '约束条件',
         'corr.text': '拟修改内容',
+        'corr.tooLong': '请将拟修改内容缩短至 {n} 个字符以内。',
         'corr.same': '已核实这些会话针对同一项目、对象和长期约束。',
         'corr.more': '其他候选',
         'corr.hit': ' · 指纹再现',
@@ -3745,7 +3747,7 @@ window.__ModuleLoader__.load({
         const current = store.get()
         const result = answer.ok
           ? { ...shortcut, expired: false, view: op, value: answer.value, revision: meta.revision, error: null, errorKey: null }
-          : { ...shortcut, value: null, ...failure(answer, 'quick.failed') }
+          : { ...shortcut, value: op === 'correctionPreview' ? shortcut.value : null, ...failure(answer, 'quick.failed') }
         if (current.shortcut !== waiting) {
           // 切页前发出的查询只更新原页，不能抢走当前页的焦点。
           const key = Object.keys(current.savedPanels).find((name) => current.savedPanels[name] === waiting)
@@ -3831,14 +3833,11 @@ window.__ModuleLoader__.load({
       const valid = Number.isInteger(dailyLimit) && dailyLimit >= 1 && dailyLimit <= 20 &&
         Number.isInteger(failureLimit) && failureLimit >= 1 && failureLimit <= 5
       const setMode = (next) => {
-        const auto = next === 'auto'
-        if (auto && (!available || !valid || (mode !== 'auto' && panel.view !== 'confirm'))) return
-        return run('settings', {
-          mode: next,
-          dailyLimit: auto ? dailyLimit : assistant.dailyLimit ?? 3,
-          failureLimit: auto ? failureLimit : assistant.failureLimit ?? 2,
-          ...(auto ? { confirmed: true } : {}),
-        })
+        if (next !== 'auto') return run('settings', { mode: next })
+        if (!available || !valid) return
+        const limits = { dailyLimit, failureLimit, settingsRevision: assistant.settingsRevision }
+        if (mode === 'auto') return run('settings', { ...limits, limitsOnly: true })
+        if (panel.view === 'confirm') return run('settings', { ...limits, mode: 'auto', confirmed: true })
       }
       const field = (key, label, value, max) => h('label', null, t(label), h('input', {
         type: 'number', min: 1, max, step: 1, name: key, className: 'nb-lookup__input',
@@ -3951,6 +3950,8 @@ window.__ModuleLoader__.load({
         className: 'nb-lookup__input', value: draft[key] ?? '', maxLength,
         onChange: (e) => edit({ draft: { ...draft, [key]: e.target.value }, sameScope: false }),
       }))
+      const textLimit = ['memory', 'rule'].includes(draft.solution) ? 300 : 500
+      const tooLong = draft.text?.length > textLimit
       const candidate = value.candidates.find((item) => item.id === selected) ?? value.candidates[0]
       const form = candidate && h(React.Fragment, null,
         h('strong', null, t(`corr.${candidate.kind}`)),
@@ -3962,7 +3963,8 @@ window.__ModuleLoader__.load({
           h('label', null, t('corr.context'), h('textarea', { value: context, maxLength: 1000, className: 'nb-lookup__input',
             onChange: (e) => edit({ context: e.target.value }) })),
           button('authorize', () => run('correctionSuggest', { context, confirmed: true }), context.trim().split('\n').length !== 2)) : null,
-        input('object', 120), input('constraint', 240), input('text', 500),
+        input('object', 120), input('constraint', 240), input('text', textLimit),
+        tooLong && h('div', { role: 'alert' }, fill(t('corr.tooLong'), { n: textLimit })),
         h('div', { className: 'nb-quick__row' }, ['memory', 'rule', 'skill', 'test', 'lint'].map((solution) =>
           shortcutButton(t(`corr.${solution}`), () => edit({ draft: { ...draft, solution }, sameScope: false }),
             { key: solution, 'aria-pressed': draft.solution === solution }))),
@@ -3970,7 +3972,7 @@ window.__ModuleLoader__.load({
           onChange: (e) => edit({ sameScope: e.target.checked }) }), t('corr.same')),
         h('div', { className: 'nb-quick__row' }, button('accept', () => preview({ action: 'accept', id: candidate.id,
           object: draft.object, constraint: draft.constraint, text: draft.text, solution: draft.solution, sameScope: true }),
-          !panel.sameScope || !draft.solution || ![draft.object, draft.constraint, draft.text].every((v) => v?.trim())),
+          !panel.sameScope || !draft.solution || tooLong || ![draft.object, draft.constraint, draft.text].every((v) => v?.trim())),
         button('ignore', () => preview({ action: 'ignore', id: candidate.id }))),
         value.candidates.length > 1 ? h('details', null, h('summary', null, t('corr.more')),
           value.candidates.filter((item) => item !== candidate).map((item) => shortcutButton(`${item.tool} · ${item.fingerprints.join(' / ')}`,

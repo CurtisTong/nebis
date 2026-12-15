@@ -139,7 +139,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
 
   function snapshot() {
     return {
-      version, phase, scope, available: typeof model === 'function' && !loadError,
+      version, phase, scope, settingsRevision: state.revision ?? null, available: typeof model === 'function' && !loadError,
       mode: state.mode, dailyLimit: state.dailyLimit, failureLimit: state.failureLimit,
       used: usedToday(), failures: state.failures,
       error: loadError ?? state.error, needsExport: state.needsExport, history: state.history.map((row) => ({ ...row })),
@@ -206,19 +206,29 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     return result.ok && (result.code === undefined || result.code === 0) && result.value?.supported === true
   }
 
-  async function configure(settings) {
+  async function configure(settings, expectedRevision) {
     if (configuring) return fail('Settings are being saved', 409)
     refresh()
     const { mode, dailyLimit = state.dailyLimit, failureLimit = state.failureLimit, confirmed } = settings
+    const limitsOnly = settings.limitsOnly === true
     const revision = state.revision
-    if (!['manual', 'auto', 'paused'].includes(mode) || !limited(dailyLimit, 20) || !limited(failureLimit, 5)) {
+    if (!limited(dailyLimit, 20) || !limited(failureLimit, 5) ||
+        (limitsOnly ? mode !== undefined || confirmed !== undefined : !['manual', 'auto', 'paused'].includes(mode))) {
       return fail('Invalid automation settings')
     }
     if (loadError) return fail(loadError, 409)
+    if ((limitsOnly || mode === 'auto') && expectedRevision !== undefined && expectedRevision !== (revision ?? null)) {
+      return fail('Settings changed in another window', 409)
+    }
     if (mode === 'auto' && (confirmed !== true || typeof model !== 'function' || !active)) return fail('Confirm automation with an available DSH model')
     if (mode === 'paused' && state.mode !== 'auto') return fail('Automation is not running')
     configuring = true
     try {
+      if (limitsOnly) {
+        if (state.mode !== 'auto' || !checkEnvironment()) return fail('Automation is not running', 409)
+        update({ dailyLimit, failureLimit })
+        return ok(snapshot())
+      }
       const track = mode === 'auto' && environment !== undefined
       const baseline = track ? fingerprint() : null
       if (track && (!checkEnvironment() || !baseline)) return fail(reasons.environment, 409)

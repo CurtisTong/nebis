@@ -116,9 +116,12 @@ function isHumanMessage(data) {
  * skill injection became `S2 user_correction` with the whole skill body in
  * `refs`.
  */
-function isInjectedBlock(text) {
+function isInjectedBlock(text, legacy = false) {
   const value = String(text ?? '').trimStart()
-  return /^<skill_(content|resources)\b/i.test(value)
+  if (/^<skill_(content|resources)\b/i.test(value)) return true
+  // 旧版事件缺少来源，必须在计算指纹前识别宿主标记，避免把提示当作用户证据。
+  return legacy && (/^<(goal_round|goal_complete|subagent-settled|tool-jobs|user-approval|schedule)\b/i.test(value) ||
+    value.startsWith('Background subagent ') || value.startsWith('[SCHEDULE REMINDER BATCH]'))
 }
 
 /**
@@ -301,7 +304,7 @@ export function summarizeTurn(turn, config = {}) {
       // the whole false-S2 problem.
       if (!isHumanMessage(data)) continue
       const text = messageText(data)
-      if (isInjectedBlock(text)) continue
+      if (isInjectedBlock(text, data?.source?.kind == null)) continue
       if (sawAgentAction && looksLikeCorrection(text)) {
         userCorrections += 1
         const ref = correctionRef(text)

@@ -116,7 +116,7 @@ DSH 插件和 CLI 要使用配套的 0.5.0 版本。`nebis reflection-usage --sc
 
 **知识治理。** DSH「知识 → 知识效果」和 `nebis knowledge --json` 的 `governance` 优先展示一项建议，其余按需展开。检查冲突、过期、相同记忆、技能描述重叠及证据不足。只有同一版本有采用凭证和明确人工否定的独立会话才计入持续负面线索。2 个会话建议降权，3 个建议暂停，5 个建议归档记忆。阈值仅用于人工复核。技能描述重叠不证明正文等同。读取量和曝光后纠正不能单独改变策略。
 
-向 `nebis knowledge inspect --json` 的标准输入传 `{"ids":["<完整版本标识>"]}` 核对本地正文。向 `nebis knowledge govern --json` 传 `{"action":"revise","ids":["<完整版本标识>"],"text":"修订后的完整正文","reason":"说明依据"}` 预览。核对后在同一对象加入 `reviewToken`，再次执行并加 `--write`。`merge` 需要两个同类版本，第一条为主。`archive`、`restore`、`demote`、`pause`、`resume` 省略 `text`。合并记忆保留来源，用 `governance.history` 中可恢复的任一旧版本撤回整次合并，先撤销更新的变更。技能只形成待审提案，缺来源时保留手工指引，回放和采纳仍须另审。合并后另一技能需另行暂停，旧版可用 `versions` 核对和恢复。`pause` 仅停止自动召回，`resume` 撤销手工覆盖。导出变化另行预览。
+向 `nebis knowledge inspect --json` 的标准输入传 `{"ids":["<完整版本标识>"]}` 核对本地正文。向 `nebis knowledge govern --json` 传 `{"action":"revise","ids":["<完整版本标识>"],"text":"修订后的完整正文","reason":"说明依据"}` 预览。核对后在同一对象加入 `reviewToken`，再次执行并加 `--write`。`merge` 需要两个同类版本，第一条为主。`archive`、`restore`、`demote`、`pause`、`resume` 省略 `text`。合并记忆保留来源，用 `governance.history` 中可恢复的任一旧版本撤回整次合并，先撤销更新的变更。回滚旧提案前，请先恢复后续治理改动并撤销后续提案，按时间从新到旧处理。技能只形成待审提案，缺来源时保留手工指引，回放和采纳仍须另审。合并后另一技能需另行暂停，旧版可用 `versions` 核对和恢复。`pause` 仅停止自动召回，`resume` 撤销手工覆盖。导出变化另行预览。
 
 **独立试点。** 用 `nebis pilot --examples` 获取 JSON 样例，再用 `nebis pilot --file pilot.json --json` 离线复核。一份清单限一位用户一周、相同项目、宿主、模型和验收标准。新任务和未污染声明由填报者核实，两个策略使用不同会话。任务 `humanMinutes` 只计解释、纠错和重复操作。`overhead` 只填整批额外维护、返工、实付费用和 Token，各计一次。`paid` 使用同币种实际账单。未测量留空，不能用 Token 折算工时。`audit` 可另报新安装首次应写结果、每天提醒数和自动变更恢复核验。
 
@@ -124,7 +124,7 @@ DSH 插件和 CLI 要使用配套的 0.5.0 版本。`nebis reflection-usage --sc
 
 **重复纠正与后续复查。** 在 DSH「知识 → 重复纠正」查看近 30 天同项目和宿主的独立会话。相同指纹仅提示核对。不同措辞从每个来源最近五个单次指纹中成对抽查，可能漏掉更早的线索。临时要求、工具失败和同会话重试不能单独触发建议。仅有历史指纹时无法判断原话或当时是否临时。可自行编辑对象、约束、改法，或明确授权宿主模型仅处理本次填写的两条摘要。建议会占用复盘配额，模型不可用时仍可手工处理。
 
-用 `nebis corrections --json` 查看候选 `id`、证据、已采纳规则和复查结果。将 `{"action":"accept","id":"<id>","sameScope":true,"object":"生产配置","constraint":"不覆盖","solution":"rule","text":"保留现有配置文件"}` 作为标准输入交给 `nebis corrections review --json`。核对后在同一对象中加入返回的 `reviewToken`，再加 `--write`。`ignore` 只需要 `action` 和 `id`。偏好 `memory`、项目规则 `rule` 和技能 `skill` 需另审提案。用户库中的项目规则和技能、补测试 `test`、检查工具 `lint` 保留为人工行动项。复查用 `action=check`，另传 `id`、`taskId`、布尔 `applicable`、`repeated` 和 `adopted`，后两项允许 `null`。复发率仅计已明确反馈的适用独立任务，分开核对匹配、提供、采用和验收。疑似误合并、漏匹配或未核实的任务单列。
+用 `nebis corrections --json` 查看候选 `id`、证据、已采纳规则和复查结果。将 `{"action":"accept","id":"<id>","sameScope":true,"object":"生产配置","constraint":"不覆盖","solution":"rule","text":"保留现有配置文件"}` 作为标准输入交给 `nebis corrections review --json`。核对后在同一对象中加入返回的 `reviewToken`，再加 `--write`。`ignore` 只需要 `action` 和 `id`。偏好 `memory`、项目规则 `rule` 和技能 `skill` 需另审提案。用户库中的项目规则和技能、补测试 `test`、检查工具 `lint` 保留为人工行动项。复查用 `action=check`，另传 `id`、`taskId`、布尔 `applicable`、`repeated` 和 `adopted`，后两项允许 `null`。复发率仅计已明确反馈的适用独立任务，分开核对匹配、提供、采用和验收。疑似误合并、漏匹配或未核实的任务单列。仅对提案生效后开始的任务判断该版本是否漏召回，更早任务的人工复查仍保留。
 
 DSH 待办按本轮事件显示时间和回执。未收到事件、正在记录、配置跳过、写入失败和无法确认分别显示。只有命令成功且回执匹配才显示已记录。首次观测未必对应新安装，不能据此计算安装成功率。出现异常可从待办打开接入检查。
 

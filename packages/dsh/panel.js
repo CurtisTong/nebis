@@ -865,7 +865,8 @@ export function createPanel({
                   : await shortcuts[body.op](...fields.map((key) => body[key]))
                 if (answer.ok && ['feedbackConfirm', 'correctionConfirm', 'governConfirm'].includes(body.op)) revision += 1
                 // 不把旧内核帮助、文件路径或错误输出传给任务与知识面板。
-                if (!answer.ok) return json({ ok: false, errorKey: body.op.startsWith('govern') ? 'gov.staleReview' : fields.length ? 'task.stale' : 'quick.unavailable' })
+                if (!answer.ok) return json({ ok: false, errorKey: body.op.startsWith('govern') ? 'gov.staleReview'
+                  : body.op === 'correctionPreview' ? 'quick.failed' : fields.length ? 'task.stale' : 'quick.unavailable' })
                 return json(answer)
               }
               case 'today': return json(await shortcuts.today(locale))
@@ -874,7 +875,8 @@ export function createPanel({
               case 'preview': return json(await assistant.preview())
               case 'apply': return json(await assistant.apply(body.token))
               case 'rollback': return json(await assistant.rollback(safeProposalId(body.id), safeReason(body.reason), locale))
-              case 'settings': return json(await assistant.configure(body))
+              // 旧页面的“保存上限”也带 confirmed，缺少版本时只允许首次开启。
+              case 'settings': return json(await assistant.configure(body, body.settingsRevision ?? null))
               case 'reflect': return json(await assistant.reflect())
               default: return json({ ok: false, error: 'unknown shortcut', code: 400 }, 400)
             }

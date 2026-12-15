@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { conflictFilter } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure.mjs'
@@ -7,7 +8,7 @@ import { classify, hasRuleBypassText, passesGate, secondControlLayer } from './r
 import { findProjectRoot, resolveConfig } from './scope.mjs'
 import { layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
-import { assertMemoryLifecycle, ValidationError } from './validate.mjs'
+import { assertMemoryLifecycle, assertProposalId, ValidationError } from './validate.mjs'
 import { observedSessions } from './views.mjs'
 
 const digest = (value) => sha256(JSON.stringify(value))
@@ -61,7 +62,8 @@ function snapshot(scope, cwd) {
     try { return JSON.parse(line) } catch { throw new ValidationError('记忆文件有损坏或未解决的合并冲突。') }
   })
   const project = findProjectRoot(cwd)
-  const visible = (row) => !isFixture(row) && (row.project == null || row.project === project)
+  // 项目库随目录迁移，旧路径只记录来源。用户库中的项目记忆仍须匹配当前项目。
+  const visible = (row) => !isFixture(row) && (scope === 'project' || row.project == null || row.project === project)
   const byVersion = new Map()
   const names = new Set()
   for (const row of rows) {
@@ -176,6 +178,17 @@ function checkActivation(state, before, after) {
 function checkRestore(state, { event, sources, replacement }) {
   check(!event.restored && sources.every(state.visible) && (!replacement || (state.visible(replacement) && replacement.status === 'merged')),
     '当前版本已变化，请先撤回后续变更。')
+  // 旧库可能已越级回滚来源提案。提案目录不随项目分发，仍需单独核对前驱。
+  for (const source of sources) {
+    if (source.proposal != null) {
+      const id = assertProposalId(source.proposal)
+      check(!fs.lstatSync(path.join(state.paths.rolledBack, `${id}.json`), { throwIfNoEntry: false }), '来源提案已回滚。')
+    }
+    if (source.supersedes) {
+      const previous = state.rows.find((row) => row.id === source.supersedes)
+      check(previous?.status === 'superseded' && previous.supersededBy === source.id, '来源版本的前驱已变化。')
+    }
+  }
   checkActivation(state, replacement ? [replacement] : [], sources)
 }
 

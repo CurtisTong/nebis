@@ -3145,6 +3145,37 @@ await checkAsync('重复纠正候选不能按指纹直接采纳，忽略需要�
   assert(page.render().text.includes('多次出现相同指纹'), '应可再次打开候选')
 })
 
+await checkAsync('纠正正文按方案限长，切换方案不截断，预览失败后能继续修改', async () => {
+  const id = 'a'.repeat(24)
+  const { page, click } = reviewPage({ runFeedback: async (args, input) => {
+    if (args[1] !== 'review') return { ok: true, value: { scope: 'user', project: id, rules: [],
+      candidates: [{ id, kind: 'exact', evidence: [], tool: 'zcode' }] } }
+    if (input.text.length === 300) return { ok: false, code: 3 }
+    return { ok: true, value: { scope: 'user', decision: input, written: false, reviewToken: 'c'.repeat(64) } }
+  } })
+  await click('知识')
+  await click('重复纠正')
+  const field = (length) => page.render().nodes.find((node) => node.type === 'input' && node.props.maxLength === length)?.props
+  const agree = () => page.render().nodes.find((node) => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } })
+  await click('固定操作技能')
+  field(120).onChange({ target: { value: '生产配置' } })
+  field(240).onChange({ target: { value: '禁止覆盖' } })
+  field(500).onChange({ target: { value: '文'.repeat(301) } })
+  for (const solution of ['偏好记忆', '项目规则']) {
+    await click(solution)
+    agree()
+    assert(field(300)?.value.length === 301 && page.render().button('审阅改进').props.disabled, '切换方案后应保留超长正文并禁止提交')
+  }
+  field(300).onChange({ target: { value: '文'.repeat(300) } })
+  agree()
+  await click('审阅改进')
+  assert(field(300)?.value.length === 300 && field(120)?.value === '生产配置' && field(240)?.value === '禁止覆盖', '失败后应保留编辑表单')
+  field(300).onChange({ target: { value: '保留已有配置文件' } })
+  agree()
+  await click('审阅改进')
+  assert(page.render().button('确认决定') && page.render().text.includes('保留已有配置文件'), '修改后应可重新预览')
+})
+
 await checkAsync('一张验收卡优先展示，其他任务和诊断分开，跳过需确认', async () => {
   const tasks = [{ ...reviewTask, featured: true, reviewKind: 'sample', sampleProbability: 0.2 },
     { ...reviewTask, taskId: 'c'.repeat(24), reviewKind: 'diagnostic' },
@@ -3412,6 +3443,37 @@ await checkAsync('没有匹配的提案时可清除筛选，运行中可直接�
   await page.render().button('暂停自动化').props.onClick()
   assert(page.requests.length === 1 && page.requests[0].body.mode === 'paused' && page.requests[0].body.op === 'settings', '暂停按钮应当直接暂停')
   assert(page.render().button('自动化已暂停'), '模式未更新')
+})
+
+await checkAsync('环境变化后旧窗口保存上限不能恢复自动化，刷新后需明确确认', async () => {
+  let environment = 'first'
+  const panel = createPanel({ environment: () => environment, reflector: async () => [],
+    run: async () => ({ ok: true, value: { supported: true } }) })
+  const { assistant } = panel
+  assistant.start()
+  try {
+    await assistant.configure({ mode: 'auto', confirmed: true })
+    const handle = panel.routes()['/api/nebis/shortcut']
+    const shortcut = async (body) => (await handle(new Request('http://host/api/nebis/shortcut', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }))).json()
+    const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant: assistant.snapshot() }, routes: { shortcut } })
+    const click = (label) => page.render().button(label).props.onClick()
+    await click('全自动')
+    page.render().nodes.find((node) => node.props.name === 'dailyLimit').props.onChange({ target: { value: '4' } })
+    environment = 'second'
+    assistant.check()
+    assert(assistant.snapshot().handoff === 'environment', '环境变化应暂停')
+    await click('保存上限')
+    assert(assistant.snapshot().mode === 'paused' && assistant.snapshot().dailyLimit === 3, '旧窗口保存上限恢复了自动化')
+    assert(!page.requests.at(-1).body.confirmed, '保存上限不应携带授权')
+    const legacy = await shortcut({ op: 'settings', mode: 'auto', confirmed: true, dailyLimit: 4, failureLimit: 2 })
+    assert(!legacy.ok && assistant.snapshot().handoff === 'environment', '旧版客户端的保存请求不能重新授权')
+    page.store.set({ meta: { assistant: assistant.snapshot() } })
+    await click('恢复自动化')
+    await click('确认恢复自动化')
+    assert(assistant.snapshot().mode === 'auto' && !assistant.snapshot().handoff, '显式确认后应可恢复')
+  } finally { assistant.stop() }
 })
 
 await checkAsync('切换模式需单独确认，暂停和切回人工不授权自动执行', async () => {

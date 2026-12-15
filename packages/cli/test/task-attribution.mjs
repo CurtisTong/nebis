@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
+import { observeTask, taskDirectory, taskFile, turnDigest } from '../src/boundaries.mjs'
 import { appendExposure, buildEffects, exposureKey } from '../src/exposure.mjs'
 import { pendingFeedback } from '../src/feedback.mjs'
 import { normalize } from '../src/record.mjs'
@@ -168,6 +168,62 @@ test('DSH 关闭自动召回时优先按任务核对，只有轮次的交付独�
   assert.equal(after.find((row) => row.id === a.id).accepted, null)
   assert.deepEqual(after.filter((row) => row.corrected).map((row) => row.id), [a.id])
   assert.ok(pendingFeedback('project', cwd, { now }).tasks.some((row) => row.taskId === a.id && row.corrected))
+})
+
+test('DSH 中途开启召回后保留首个边界前按任务和轮次验收的交付', (t) => {
+  const tool = 'deepseek-harness'
+  const { cwd, session, prompt, event, review, tasks } = sandbox(t, tool)
+  const deliver = (delta, ids) => event(delta, { source: 'plugin', ...ids })
+  deliver(-100, { taskHash: turnDigest('A'), turn: turnDigest(1) })
+  deliver(-90, { turn: turnDigest(2) })
+  const earlier = tasks().map((task) => task.id)
+  assert.equal(earlier.length, 2)
+  for (const id of earlier) review(-80, id)
+  const b = prompt(-70, '检查新模块', 'B')
+  deliver(-60, { taskHash: turnDigest('B'), turn: turnDigest(3) })
+  const after = buildTasks('project', cwd, { now })
+  assert.deepEqual(after.warnings, [])
+  assert.deepEqual(after.tasks.filter((task) => task.accepted).map((task) => task.id), earlier)
+  assert.equal(after.periodFeedback.summary.accepted, 2)
+  assert.deepEqual(pendingFeedback('project', cwd, { now }).tasks.map((r) => r.taskId), [b.id])
+  const a = observeTask('project', cwd, { tool, session, taskId: 'A', turnId: 4, prompt: '继续', now: now - 50 })
+  assert.equal(tasks().find((task) => task.id === a.id).accepted, true)
+  assert.equal(buildTasks('project', cwd, { now }).periodFeedback.summary.accepted, 2)
+})
+
+test('ZCode 同轮纠正重送沿用原边界时间，独立新轮仍需复验', (t) => {
+  const { cwd, session, prompt, event, review, tasks, expose, effects } = sandbox(t)
+  const a = prompt(-100, '实现订单导出', 'A')
+  function correct(delta, turnId) {
+    observeTask('project', cwd, { tool: 'zcode', session, taskId: 'A', turnId, prompt: '不对，导出全部订单', now: now + delta })
+    event(delta + 1, { taskId: a.id, turn: turnDigest(turnId), signals: [correction], outcome: 'partial' })
+  }
+  correct(-90, 2)
+  review(-80, a.id)
+  expose(-70, a.id)
+  correct(-60, 2)
+  const [retry] = tasks()
+  assert.deepEqual([retry.turns, retry.corrections, retry.accepted, retry.lastCorrectionAt], [2, 1, true, iso(-90)])
+  assert.equal(pendingFeedback('project', cwd, { now }).total, 0)
+  assert.equal(effects()[0].correctedTasks, 0)
+  correct(-50, 3)
+  const [next] = tasks()
+  assert.deepEqual([next.turns, next.corrections, next.accepted, next.lastCorrectionAt], [3, 2, null, iso(-50)])
+  assert.equal(pendingFeedback('project', cwd, { now }).tasks[0].recheck, true)
+  assert.equal(effects()[0].correctedTasks, 1)
+})
+
+test('DSH 无提示边界时，同一任务重送纠正按轮次去重，新轮次仍撤销复验', (t) => {
+  const { event, review, tasks } = sandbox(t, 'deepseek-harness')
+  const correct = (delta, turn) => event(delta, { source: 'plugin', taskHash: turnDigest('A'), turn: turnDigest(turn), signals: [correction] })
+  correct(-90, 1)
+  const [task] = tasks()
+  review(-80, task.id)
+  correct(-70, 1)
+  assert.equal(tasks()[0].accepted, true)
+  correct(-60, 2)
+  const [next] = tasks()
+  assert.deepEqual([next.accepted, next.lastCorrectionAt, next.corrections], [null, iso(-60), 2])
 })
 
 test('插件的晚到纠正按摘要归原任务，缺少用量时也能重新核对', (t) => {

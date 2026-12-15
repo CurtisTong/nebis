@@ -5,7 +5,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { governMemory, memoryHistory } from '../src/govern-memory.mjs'
 import { promptContext } from '../src/recall.mjs'
-import { appendMemory, appendQueue, initScope, layout, memoryHash, readMemory, writeSkill } from '../src/store.mjs'
+import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, writeProposal, writeSkill } from '../src/store.mjs'
+import { rollbackMergedProposal } from '../src/views.mjs'
 
 const now = Date.parse('2026-12-16T10:00:00Z')
 const version = (row) => `memory:${row.id}@${memoryHash(row)}`
@@ -143,6 +144,126 @@ test('按顺序撤回归档、修订、去重，重复的观测只计一次', (t
   apply(restore(a))
   assert.deepEqual(rows().filter((row) => row.status === 'merged').map(version), [a, b])
   assert.equal(rows().length, 4)
+})
+
+function proposals(t) {
+  const lab = store(t)
+  const { cwd, paths, rows, bytes } = lab
+  function accept(id, claim, prior) {
+    const proposal = { id, scope: 'memory', action: prior ? 'amend' : 'add', target: 'memory.jsonl', claim,
+      evidence: [{ session: id, signal: 'S2', step: 0 }] }
+    if (prior) Object.assign(proposal, { memoryId: prior.id, baseHash: memoryHash(prior) })
+    writeProposal('project', proposal, { cwd })
+    const entry = prior ? amendMemory('project', proposal, { cwd }) : appendMemory('project', {
+      claim, project: cwd, status: 'merged', proposal: id, evidence: proposal.evidence,
+    }, { cwd })
+    assert.ok(entry.id)
+    moveProposal('project', id, 'pending', 'merged', { memoryId: entry.id }, { cwd })
+    return rows().at(-1)
+  }
+  const rollback = (id) => rollbackMergedProposal('project', id, cwd).ok
+  const disk = () => [bytes(), fs.readFileSync(paths.ledger), ...[paths.merged, paths.rolledBack].map((dir) =>
+    fs.readdirSync(dir).sort().map((name) => [name, fs.readFileSync(path.join(dir, name))]))]
+  const active = () => rows().filter((row) => row.status === 'merged').map(version)
+  return { ...lab, accept, rollback, disk, active }
+}
+
+test('治理修订和归档后拒绝越级回滚原提案，按逆序恢复后才能撤销 amend 和 add', (t) => {
+  const { cwd, accept, rollback, apply, active, disk, recall } = proposals(t)
+  const a = accept('p-20261216-001', '订单导出保留文本格式')
+  const b = accept('p-20261216-002', '订单导出保留日期格式', a)
+  const { newId } = apply(revise(version(b), '订单导出保留数字格式'))
+  apply(archive(newId))
+  const before = disk()
+  assert.equal(rollback(a.proposal), false)
+  assert.match(rollbackMergedProposal('project', b.proposal, cwd).error, /undo later changes first/)
+  assert.deepEqual(disk(), before)
+  apply(restore(newId))
+  assert.deepEqual(recall('订单导出'), [newId])
+  apply(restore(version(b)))
+  assert.deepEqual(active(), [version(b)])
+  assert.equal(rollback(b.proposal), true)
+  assert.deepEqual(active(), [version(a)])
+  assert.equal(rollback(a.proposal), true)
+  assert.deepEqual(active(), [])
+})
+
+test('提案修订治理版本后须先回滚提案，前驱指向错误时拒绝写盘', (t) => {
+  const { accept, rollback, apply, active, disk, preview, rows, bytes, paths } = proposals(t)
+  const a = accept('p-20261216-001', '按日期导出')
+  const { newId } = apply(revise(version(a), '按月份导出'))
+  const b = accept('p-20261216-002', '按季度导出', rows().at(-1))
+  const original = bytes()
+  const damaged = rows()
+  damaged[1].supersededBy = 'other'
+  fs.writeFileSync(paths.memory, damaged.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const before = disk()
+  assert.equal(rollback(b.proposal), false)
+  assert.deepEqual(disk(), before)
+  fs.writeFileSync(paths.memory, original)
+  assert.throws(() => preview(restore(version(a))))
+  assert.equal(rollback(b.proposal), true)
+  assert.deepEqual(active(), [newId])
+  apply(restore(version(a)))
+  assert.deepEqual(active(), [version(a)])
+})
+
+test('旧库前驱已生效时不能再恢复其修订版本', (t) => {
+  const { accept, apply, disk, history, preview, rows, paths } = proposals(t)
+  const a = accept('p-20261216-001', '按日期导出')
+  const b = accept('p-20261216-002', '按月份导出', a)
+  apply(revise(version(b), '按季度导出'))
+  const stale = rows()
+  Object.assign(stale[0], { status: 'merged', supersededBy: null, supersededAt: null })
+  fs.writeFileSync(paths.memory, stale.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const before = disk()
+  assert.equal(history()[0].canRestore, false)
+  assert.throws(() => preview(restore(version(b))))
+  assert.deepEqual(disk(), before)
+})
+
+test('恢复前复核来源提案，已撤销的 add 不能被治理重新激活', (t) => {
+  const { accept, apply, cwd, disk, history, preview, write } = proposals(t)
+  const a = accept('p-20261216-001', '保留订单号')
+  apply(archive(version(a)))
+  const input = restore(version(a))
+  const { reviewToken } = preview(input)
+  moveProposal('project', a.proposal, 'merged', 'rolled_back', {}, { cwd })
+  const before = disk()
+  assert.equal(history()[0].canRestore, false)
+  assert.throws(() => preview(input))
+  assert.throws(() => write(input, reviewToken))
+  assert.deepEqual(disk(), before)
+})
+
+test('项目改名后重新预览可以恢复，来源路径保留，用户库仍按原项目隔离', (t) => {
+  const { cwd, add, apply, preview } = store(t)
+  const a = add('a', '订单导出保留列名')
+  apply(revise(a, '订单导出保留原始列名'))
+  const input = restore(a)
+  const old = preview(input)
+  initScope('user', { cwd })
+  const id = 'p-20261216-003'
+  writeProposal('user', { id, scope: 'memory', action: 'add', claim: '原项目规则' }, { cwd })
+  const row = appendMemory('user', { claim: '原项目规则', status: 'merged', project: cwd, proposal: id }, { cwd })
+  moveProposal('user', id, 'pending', 'merged', { memoryId: row.id }, { cwd })
+  const userFile = layout('user', { cwd }).memory
+  const userBytes = fs.readFileSync(userFile)
+  const renamed = `${cwd}-renamed`
+  fs.renameSync(cwd, renamed)
+  assert.equal(memoryHistory('project', renamed)[0].canRestore, true)
+  const confirm = (reviewToken) => governMemory('project', renamed, { ...input, reviewToken }, { write: true, now })
+  assert.throws(() => confirm(old.reviewToken))
+  confirm(governMemory('project', renamed, input, { now }).reviewToken)
+  const [original, revised] = readMemory('project', { cwd: renamed })
+  assert.deepEqual([original.status, revised.status], ['merged', 'rolled_back'])
+  assert.equal(original.project, cwd)
+  assert.deepEqual(revised.sourceIds, [a])
+  assert.throws(() => governMemory('user', renamed, archive(version(row))))
+  assert.deepEqual(fs.readFileSync(userFile), userBytes)
+  // DSH 在用户主目录执行已授权的提案撤销，原项目路径只用于溯源。
+  assert.equal(rollbackMergedProposal('user', id, os.homedir()).ok, true)
+  assert.equal(readMemory('user', { cwd: os.homedir() })[0].status, 'rolled_back')
 })
 
 test('预览和确认绑定输入、项目、原始快照与时间，禁止重放', (t) => {

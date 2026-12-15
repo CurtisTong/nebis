@@ -98,6 +98,10 @@ export function prepareCorrectionProposal(scope, cwd, rule, sessions, { now = Da
 }
 
 export function resolveCorrectionVersion(scope, cwd, proposalId) {
+  return resolveCorrectionBinding(scope, cwd, proposalId)?.knowledgeId ?? null
+}
+
+export function resolveCorrectionBinding(scope, cwd, proposalId) {
   if (!['project', 'user'].includes(scope) || typeof proposalId !== 'string' || !PROPOSAL_ID.test(proposalId)) return null
   try {
     const paths = layout(scope, { cwd })
@@ -108,7 +112,7 @@ export function resolveCorrectionVersion(scope, cwd, proposalId) {
     if (proposal.scope === 'skill' && scope === 'project') {
       const skill = readSkill(scope, assertProposalSkillName(proposal.target), { cwd })
       if (!skill || skill.text !== proposal.patch.after || skill.hash.slice(0, 12) !== proposal.afterHash) return null
-      return `skill:${proposal.target}@${proposal.afterHash}`
+      return { knowledgeId: `skill:${proposal.target}@${proposal.afterHash}`, appliedAt: proposal.appliedAt }
     }
     if (proposal.scope !== 'memory' || proposal.target !== 'memory.jsonl') return null
     const entries = readMemory(scope, { cwd }).filter((entry) => entry?.id === proposal.memoryId)
@@ -116,7 +120,7 @@ export function resolveCorrectionVersion(scope, cwd, proposalId) {
     if (entries.length !== 1 || entry.scope !== scope || entry.proposal !== proposalId || lifecycleOf(entry) !== 'active' ||
         (scope === 'user' && entry.project && entry.project !== findProjectRoot(cwd)) || memoryHash(entry) !== memoryHash(proposal)) return null
     const id = `memory:${entry.id}@${memoryHash(entry)}`
-    return versionedId.test(id) ? id : null
+    return versionedId.test(id) ? { knowledgeId: id, appliedAt: proposal.appliedAt } : null
   } catch {
     return null
   }

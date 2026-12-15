@@ -49,6 +49,8 @@ function recallEvidence(task, group, scope, knowledgeId) {
 export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 30 } = {}) {
   const start = now - days * 86400000
   const at = Date.parse(rule.at)
+  const appliedAt = typeof rule.appliedAt === 'string' ? Date.parse(rule.appliedAt) : NaN
+  const knownStart = appliedAt >= at && new Date(appliedAt).toISOString() === rule.appliedAt
   const project = scope === 'project' ? discoverProjectRoot(cwd) : null
   const sessions = new Set(rule.evidence.map((row) => row.session))
   const originals = new Set(rule.evidence.map((row) => row.taskId))
@@ -80,9 +82,11 @@ export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 
       const repeated = applicable ? boolean(check.repeated) : null
       const fingerprintHit = group.rows.some((row) => fingerprintsFor(row, origin(row, project))
         .some(({ signal, hash }) => signal === 'S2' && fingerprints.has(hash)))
-      const recall = recallEvidence(task, group, scope, rule.knowledgeId)
-      const proof = task.adoptedIds.includes(rule.knowledgeId) &&
-        (recall.provided === true || task.readIds.includes(rule.knowledgeId))
+      // 复查从确认纠正开始，版本归因只看提案生效后开始的任务。
+      const knowledgeId = knownStart && started > appliedAt ? rule.knowledgeId : null
+      const recall = recallEvidence(task, group, scope, knowledgeId)
+      const proof = task.adoptedIds.includes(knowledgeId) &&
+        (recall.provided === true || task.readIds.includes(knowledgeId))
       const manual = boolean(check?.adopted)
       const adopted = proof ? (manual === false ? null : true) : manual
       if (proof && manual === false) warnings.add('Conflicting adoption evidence.')
@@ -92,7 +96,7 @@ export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 
         taskId: task.id, startedAt: task.startedAt, type: task.type, ...recall, adopted, accepted: task.accepted,
         applicable, repeated, fingerprintHit, arm,
         activity, needsReview: !!prior && !check,
-        suspectedMiss: (applicable === true && recall.matched === false) || (repeated === true && !fingerprintHit),
+        suspectedMiss: Boolean(knowledgeId) && ((applicable === true && recall.matched === false) || (repeated === true && !fingerprintHit)),
         suspectedMerge: (applicable === false && recall.matched === true) || (fingerprintHit && (applicable === false || repeated === false)),
       })
     },
