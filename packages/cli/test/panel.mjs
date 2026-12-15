@@ -3106,6 +3106,8 @@ await checkAsync('知识效果按版本和任务本地检索，提供只读证�
       { knowledgeId: 'memory:m-two@123456789abc', action: 'collect-more-data', state: 'active' },
     ] } }
   } })
+  await click('知识')
+  assert(calls.length === 0, '进入知识页不应自动检索或加载效果')
   await click('知识效果')
   const text = () => page.render().text
   assert(text().includes('检查质量下降') && text().includes('通过 1/1') && text().includes(reviewTask.taskId), '缺少单版本证据')
@@ -3119,6 +3121,9 @@ await checkAsync('知识效果按版本和任务本地检索，提供只读证�
   assert(!text().includes('m-two') && text().includes('skill:review'), '按任务编号找不到关联版本')
   search.props.onChange({ target: { value: 'M-TWO' } })
   assert(text().includes('m-two') && !text().includes('skill:review'), '知识筛选失败')
+  await click('活动')
+  await click('知识')
+  assert(text().includes('m-two') && !text().includes('skill:review'), '切换视图丢失知识筛选')
   assert(calls.length === 1 && calls[0].join(' ') === 'knowledge --days 30', '筛选不应启动额外查询或写入')
 })
 
@@ -3136,6 +3141,200 @@ await checkAsync('复盘详情区分触发原因、耗时、结果与未知用�
     assert(text.includes(label), `复盘详情缺少 ${label}`)
   }
   assert(!page.requests.length, '查看复盘详情不得开启自动化')
+})
+
+await checkAsync('待办根据当前工作选择主行动，并与知识和活动分区', async () => {
+  const { page, click } = reviewPage({ run: async () => { throw new Error('切页不应写入') } })
+  const main = () => page.render().withClass('nb-main-action')[0]?.children[0]
+  const title = () => page.render().withClass('nb-summary__title')[0]?.children[0]
+  assert(page.render().button('待办').props['aria-current'] === 'page', '应从待办开始')
+  assert(!page.render().withClass('nb-flow').length && !page.render().button('知识效果'), '首页堆叠了统计和知识筛选')
+  const report = { ...FIXTURE_REPORT, gate: { pending: { rows: [], total: 0 } } }
+  page.store.set({ report, today: { value: { pending: 2, learnable: 4 } } })
+  assert(title() === '2 项任务待验收' && main() === '任务验收', '有验收任务时不应宣告清空')
+  page.store.set({ today: { value: { pending: 0, learnable: 4 } } })
+  assert(main() === '立即复盘', '有可复盘记录时缺少复盘入口')
+  const { meta } = page.store.get()
+  page.store.set({ meta: { ...meta, assistant: { ...meta.assistant, needsExport: true } } })
+  assert(main() === '预览导出到 DSH', '已合并更新必须先预览')
+  await click('活动')
+  assert(page.render().withClass('nb-stage').length === 4 && page.render().text.includes('操作历史'), '活动页缺少概况或历史')
+  await click('知识')
+  assert(page.render().button('知识效果') && page.render().button('来源查询'), '知识页入口不完整')
+  await click('来源查询')
+  assert(page.render().nodes.some((node) => node.props?.id === 'nb-chain-ref'), '无法按编号追溯')
+  assert(!page.requests.length, '浏览只读分区不应自动执行命令')
+})
+
+await checkAsync('离开页面后迟到的搜索结果只更新原视图，拒绝草稿与筛选仍保留', async () => {
+  let finish
+  const assistant = { mode: 'manual', available: true, scope: 'user', phase: 'idle', dailyLimit: 3, used: 0, history: [] }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant }, routes: {
+    shortcut: () => new Promise((resolve) => { finish = resolve }),
+  } })
+  const click = (name) => page.render().button(name).props.onClick()
+  await click('拒绝')
+  const reason = () => page.render().nodes.find((node) => node.type === 'textarea')
+  reason().props.onChange({ target: { value: '需提供新的证据' } })
+  await click('知识')
+  page.render().nodes.find((node) => node.props?.type === 'search').props.onChange({ target: { value: '文件路径' } })
+  const search = click('搜索')
+  await click('活动')
+  finish({ ok: true, value: { hits: [{ scope: 'user', name: 'm-example', kind: 'memory', text: '检查工作目录' }] } })
+  await search
+  assert(!page.render().text.includes('检查工作目录'), '搜索结果抢占其他页面')
+  await click('知识')
+  assert(page.render().text.includes('检查工作目录') && page.store.get().shortcut.query === '文件路径', '返回后丢失结果')
+  await click('待办')
+  assert(reason()?.props.value === '需提供新的证据', '返回后拒绝草稿消失')
+  assert(page.requests.length === 1, '切页不应写入或重复检索')
+})
+
+await checkAsync('存储变化后已显示和迟到的搜索结果都失效，保留搜索词', async () => {
+  for (const scenario of ['active', 'cached', 'late']) {
+    let finish
+    const meta = { revision: 1, assistant: { mode: 'manual', scope: 'user', history: [] } }
+    const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta, routes: {
+      shortcut: () => new Promise((resolve) => { finish = resolve }),
+    } })
+    const click = (name) => page.render().button(name).props.onClick()
+    await click('知识')
+    page.render().nodes.find((node) => node.props.type === 'search').props.onChange({ target: { value: '目录' } })
+    const search = click('搜索')
+    const respond = () => finish({ ok: true, value: { hits: [{ kind: 'memory', scope: 'user', name: 'm-old', text: '已撤销的内容' }] } })
+    if (scenario !== 'late') {
+      respond()
+      await search
+      assert(page.render().text.includes('已撤销的内容'), '原版本应有命中')
+    }
+    if (scenario !== 'active') await click('活动')
+    page.store.set({ meta: { ...meta, revision: 2 } })
+    if (scenario === 'late') {
+      respond()
+      await search
+    }
+    if (scenario !== 'active') await click('知识')
+    const view = page.render()
+    assert(!view.text.includes('已撤销的内容') && view.text.includes('重新搜索'), `${scenario} 仍显示旧结果或缺少提示`)
+    assert(page.store.get().shortcut.query === '目录' && !view.button('搜索').props.disabled, '应保留可直接重搜的关键词')
+    const retry = click('搜索')
+    finish({ ok: true, value: { hits: [] } })
+    await retry
+    assert(page.render().text.includes('未找到相关经验') && !page.render().text.includes('重新搜索'), '重新查询后应显示最新结果')
+  }
+})
+
+await checkAsync('撤销成功后立即使搜索失效，不等待下次轮询', async () => {
+  const entry = { id: 'p-20261210-001', kind: 'merged', canRollback: true, claim: '旧的文件路径' }
+  const assistant = { mode: 'manual', scope: 'user', history: [entry] }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant, revision: 1 }, routes: {
+    shortcut: ({ op }) => op === 'search'
+      ? { ok: true, value: { hits: [{ name: 'm-old', kind: 'memory', scope: 'user', text: entry.claim }] } }
+      : { ok: true, value: { id: entry.id, rolledBack: true } },
+  } })
+  const click = (label) => page.render().button(label).props.onClick()
+  await click('知识')
+  page.render().nodes.find((node) => node.props.type === 'search').props.onChange({ target: { value: '路径' } })
+  await click('搜索')
+  assert(page.render().text.includes(entry.claim), '缺少原始搜索结果')
+  await click('活动')
+  await click('撤销新增记忆')
+  page.render().nodes.find((node) => node.props.id === 'nb-undo-reason').props.onChange({ target: { value: '已过期' } })
+  await click('确认撤销')
+  await click('知识')
+  assert(page.store.get().meta.revision === 1 && !page.render().text.includes(entry.claim), '撤销后仍显示旧记忆')
+  assert(page.render().text.includes('重新搜索') && page.store.get().shortcut.query === '路径', '应保留关键词并提示重搜')
+})
+
+check('只有确认任务数为零才显示清空，未知和加载中单独呈现', () => {
+  const { page } = reviewPage({ run: async () => ({ ok: false }) })
+  page.store.set({ report: { ...FIXTURE_REPORT, gate: { pending: { total: 0, rows: [] } } } })
+  for (const [today, title] of [[null, '正在检查待办…'], [{ loading: true }, '正在检查待办…'],
+    [{ value: { pending: null } }, '有待办信息暂时无法读取'], [{ value: {} }, '有待办信息暂时无法读取'],
+    [{ value: { pending: 0 } }, '待办已处理完']]) {
+    page.store.set({ today })
+    assert(page.render().withClass('nb-summary__title')[0].children[0] === title, `预期 ${title}`)
+  }
+})
+
+await checkAsync('首份报告失败不阻断任务验收、知识和活动，恢复后保留上下文', async () => {
+  const timers = []
+  let failed = true
+  const page = mountPage({ locale: 'zh', timers, routes: {
+    revision: () => ({ ok: true, value: { revision: 1, watching: true, assistant: { mode: 'manual', scope: 'user', history: [] } } }),
+    report: () => failed ? { ok: false, error: 'report timeout' } : { ok: true, value: FIXTURE_REPORT },
+    shortcut: ({ op }) => ({ ok: true, value: { pending: { tasks: [] }, knowledge: { versions: [] }, search: { hits: [] } }[op] ?? {} }),
+  } })
+  page.render()
+  const stop = page.effects[0]()
+  const click = async (name) => {
+    const button = page.render().button(name)
+    assert(button, `缺少 ${name}`)
+    await button.props.onClick()
+  }
+  try {
+    await settle()
+    assert(page.render().text.includes('report timeout') && !page.render().text.includes('待办已处理完'), '报告错误应可见')
+    await click('任务验收')
+    await click('更多')
+    await click('活动')
+    assert(page.render().text.includes('操作历史') && !page.render().withClass('nb-flow').length, '不可伪造空统计')
+    await click('知识')
+    await click('知识效果')
+    await click('搜索经验')
+    page.render().nodes.find((node) => node.props.type === 'search').props.onChange({ target: { value: '本地' } })
+    await click('搜索')
+    assert(page.render().text.includes('未找到相关经验'), '独立搜索失败')
+    failed = false
+    await timers.shift()()
+    await settle()
+    assert(page.store.get().page === 'knowledge' && page.store.get().shortcut.query === '本地', '报告恢复后丢失知识页')
+    await click('待办')
+    assert(page.render().withClass('nb-inbox').length === 1, '报告恢复后应可审阅')
+  } finally { stop() }
+})
+
+await checkAsync('查看活动后聚焦活动导航，取消和 Escape 返回刚才的撤销按钮', async () => {
+  const focused = []
+  const history = ['001', '002'].map((id) => ({ kind: 'merged', id: `p-20261210-${id}`, canRollback: true }))
+  const page = mountPage({ locale: 'zh', report: { ...FIXTURE_REPORT, gate: { pending: { total: 0, rows: [] } } },
+    meta: { assistant: { mode: 'manual', scope: 'user', history } },
+    document: { getElementById: (id) => ({ focus: () => focused.push(id) }) },
+  })
+  page.store.set({ today: { value: { pending: 0 } } })
+  const click = (label) => page.render().button(label).props.onClick()
+  page.render().button('人工审阅').props.onClick({ currentTarget: { focus: () => focused.push('mode') } })
+  await click('关闭')
+  await click('查看活动')
+  assert(focused.at(-1) === 'nb-nav-activity', '原入口卸载后焦点应转到活动导航')
+  for (const escape of [false, true]) {
+    const undo = () => page.render().buttons.filter((button) => button.label === '撤销新增记忆')
+    await undo()[1].props.onClick()
+    if (escape) page.render().withClass('nb-drawer')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+    else await click('取消')
+    assert(undo()[1].props.autoFocus && !undo()[0].props.autoFocus && focused.at(-1) !== 'mode', '应回到第二条记录，不能跳到之前的模式入口')
+  }
+  await click('撤销新增记忆')
+  const { meta } = page.store.get()
+  page.store.set({ meta: { assistant: { ...meta.assistant, history: history.slice(1) } } })
+  focused.length = 0
+  await click('关闭')
+  assert(focused[0] === 'nb-nav-activity', '原记录已移除时应回到活动导航')
+})
+
+await checkAsync('没有匹配的提案时可清除筛选，运行中可直接暂停自动化', async () => {
+  const assistant = { version: 1, scope: 'user', mode: 'auto', available: true, phase: 'idle', dailyLimit: 3, used: 1, history: [] }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant }, routes: {
+    shortcut: () => ({ ok: true, value: { ...assistant, version: 2, mode: 'paused' } }),
+  } })
+  page.store.set({ filter: 'pass' })
+  assert(page.render().button('查看全部提案') && !page.render().text.includes('待办已处理完'), '筛选结果为空不代表没有待办')
+  page.render().button('查看全部提案').props.onClick()
+  assert(page.store.get().filter === 'all', '未清除筛选')
+  page.store.set({ meta: { assistant: { ...assistant, phase: 'analyzing' } } })
+  await page.render().button('暂停自动化').props.onClick()
+  assert(page.requests.length === 1 && page.requests[0].body.mode === 'paused' && page.requests[0].body.op === 'settings', '暂停按钮应当直接暂停')
+  assert(page.render().button('自动化已暂停'), '模式未更新')
 })
 
 await checkAsync('切换模式需单独确认，暂停和切回人工不授权自动执行', async () => {

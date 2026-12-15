@@ -3,11 +3,20 @@
 Open the panel from the DeepSeek Harness Web UI sidebar to check progress,
 review proposals and update the skills available to DSH.
 
-## Shortcuts and reflection
+When the host provides `assistant`, the top bar keeps the current mode and
+**Check status** visible on all three tabs. Use **Check status** to verify DSH
+recording. Older hosts keep their existing controls.
 
-**Today** shows progress toward the next batch. **Check status** checks DSH
-recording and **Search experience** queries local guidance. **More** opens
-activity history, reflection and DSH export preview.
+- **Inbox** suggests a next action based on the current status and shows progress
+  toward the next batch. Review tasks and pending proposals here. Open **More**
+  for **Reflect now** or **Preview DSH export**.
+- **Knowledge** lets you switch between **Search experience** for local guidance,
+  **Knowledge impact** and **Source lookup**.
+- **Activity** shows reflection usage and lets you undo eligible memory additions
+  in **Activity history**. It also shows recent decisions, the run overview,
+  the team ledger when configured and technical details.
+
+## Reflection and export
 
 - **Manual review** is the default. Click **Reflect now** to start. DSH uses
   `agentDefaultModel` and `llm` to send compact observations to the configured
@@ -56,13 +65,13 @@ run `nebis export --write`.
 Every command names its store (`--scope user` / `--scope project`). For a project
 store, the panel also shows the working directory.
 
-**Recent decisions** appear after the list and before **Activity**, newest first.
+The **Activity** tab lists **Recent decisions** newest first.
 They include merges (forced and automatic merges are marked), refusals (with
 the kernel's code and advice or the reviewer's reason) and rollbacks in the
 window. The kernel counts additional decisions beyond the display limit. Each
 row opens the proposal's history.
 
-**Activity** covers four stages, each with its own unit and total.
+The run overview on **Activity** covers four stages, each with its own unit and total.
 
 - **Conversations** — recorded turns and how many carried a signal
 - **Reviews** — reflection batches and how many produced results
@@ -125,10 +134,10 @@ JSON requests to `/api/nebis/shortcut` accept only `today`, `doctor`, `search`,
 `pending`, `feedbackPreview`, `feedbackConfirm`, `knowledge`, `preview`, `apply`, `settings`, `reflect` and `rollback` as `op`. Applying a
 preview requires its single-use token and an unchanged, conflict-free plan.
 
-### Task reviews, knowledge effects and reflection history
+### Task reviews, knowledge impact and reflection history
 
 - **Task review** shows pending work for the configured task directory. Choose a verdict or request a correction, then check the host, time, task ID and test evidence before confirming. Confirmation expires after five minutes and can be used once. New activity or another review requires a fresh preview. Corrected tasks stay pending. An older CLI without review digests is read-only here.
-- **Knowledge effects** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
+- **Knowledge impact** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
 - **Activity history** shows the trigger, review mode, usage, duration, draft count and outcome of a reflection. The 24-hour subtotal uses local prices and lists unpriced attempts separately. Unsent calls do not consume quota. Failed receipts are retried with the original ID. A new model call counts separately. Automatic mode requires confirmation. Returning to manual mode preserves the daily count.
 
 The user store filters pending reviews by the plugin startup directory. Set `panel.cwd` to an absolute project path in trusted host configuration to choose another directory. Project scope follows `panel.root`. The browser cannot supply a path. Records still go to the user store and use the session directory for project attribution even with automatic recall disabled. The plugin records `SKILL_UNAVAILABLE` only when the host message matches a specific skill call. Skill names and error text stay out of the reflection request.

@@ -56,6 +56,39 @@ window.__ModuleLoader__.load({
         'tab.label': 'nebis',
         title: 'nebis',
         subtitle: 'Proposal inbox',
+        'nav.label': 'Workspace',
+        'nav.inbox': 'Inbox',
+        'nav.knowledge': 'Knowledge',
+        'nav.activity': 'Activity',
+        'nav.browse': 'Explore knowledge',
+        'home.title': 'Memory & skills',
+        'home.reset': 'Show all proposals',
+        'home.noMatch': 'No proposals match your filter.',
+        'home.unknown': 'Some task details are unavailable',
+        'home.limit': 'Reflection limit reached',
+        'home.tasks': 'Tasks awaiting review · {n}',
+        'home.export': 'Changes ready for DSH',
+        'home.reflect': 'Ready for reflection',
+        'home.clear': 'You’re all caught up',
+        'home.empty': 'Waiting for the first conversation',
+        'home.emptyNote': 'Check the DSH connection to start collecting records.',
+        'home.problem': 'Reflection needs attention',
+        'home.pause': 'Automation paused',
+        'home.pauseNote': 'Records are still collected. Resume when you are ready.',
+        'home.exportNote': 'Preview the changes before applying them to DSH.',
+        'home.count': '{n} ready to merge',
+        'home.blockCount': '{n} blocked',
+        'home.waiting': 'Proposals · {n}',
+        'home.noAction': 'New proposals and tasks will appear here.',
+        'home.reviewTasks': 'Review task results before recording your decision.',
+        'home.refresh': 'Refresh results',
+        'home.openActivity': 'View activity',
+        'home.loading': 'Checking your inbox…',
+        'home.unavailable': 'Connect a DSH model or use a new session to reflect.',
+        'home.activityNote': 'Reflection history, token usage and DSH updates',
+        'home.findNote': 'Search local memories and skills by keyword.',
+        'home.originNote': 'Trace a proposal, skill or session to its source.',
+
         'mode.manual': 'Manual review',
         'mode.auto': 'Fully automatic',
         'mode.paused': 'Automation paused',
@@ -149,6 +182,7 @@ window.__ModuleLoader__.load({
         'quick.review': 'Review next proposal',
         'quick.search': 'Search experience',
         'quick.query': 'Search memories and skills',
+        'quick.searchExpired': 'Knowledge has changed. Search again for current results.',
         'quick.submit': 'Search',
         'quick.none': 'No matching experience found.',
         'quick.doctor': 'Check status',
@@ -509,6 +543,39 @@ window.__ModuleLoader__.load({
         'tab.label': 'nebis',
         title: 'nebis',
         subtitle: '提案收件箱',
+        'nav.label': '工作区',
+        'nav.inbox': '待办',
+        'nav.knowledge': '知识',
+        'nav.activity': '活动',
+        'nav.browse': '浏览知识',
+        'home.title': '记忆与技能',
+        'home.reset': '查看全部提案',
+        'home.noMatch': '当前筛选没有匹配的提案。',
+        'home.unknown': '有待办信息暂时无法读取',
+        'home.limit': '今日复盘已达上限',
+        'home.tasks': '{n} 项任务待验收',
+        'home.export': '有更新待应用到 DSH',
+        'home.reflect': '有记录可以复盘',
+        'home.clear': '待办已处理完',
+        'home.empty': '等待第一条对话记录',
+        'home.emptyNote': '检查 DSH 接入状态，确认能否收到对话记录。',
+        'home.problem': '复盘需要处理',
+        'home.pause': '自动复盘已暂停',
+        'home.pauseNote': '仍在记录对话。恢复后会继续处理符合条件的批次。',
+        'home.exportNote': '先预览变更，确认后再写入 DSH。',
+        'home.count': '{n} 条可合并',
+        'home.blockCount': '{n} 条暂不可合并',
+        'home.waiting': '提案 · {n}',
+        'home.noAction': '新提案和待验收任务会出现在这里。',
+        'home.reviewTasks': '先核对任务与测试结果，再确认验收结论。',
+        'home.refresh': '刷新结果',
+        'home.openActivity': '查看活动',
+        'home.loading': '正在检查待办…',
+        'home.unavailable': '请配置 DSH 模型，或在新会话中复盘。',
+        'home.activityNote': '查看复盘记录、用量和应用结果。',
+        'home.findNote': '按关键词查找本地记忆和技能。',
+        'home.originNote': '按提案编号、技能名或会话编号追溯来源。',
+
         'mode.manual': '人工审阅',
         'mode.auto': '全自动',
         'mode.paused': '自动化已暂停',
@@ -602,6 +669,7 @@ window.__ModuleLoader__.load({
         'quick.review': '审阅下一条',
         'quick.search': '搜索经验',
         'quick.query': '搜索记忆和技能',
+        'quick.searchExpired': '记忆或技能已有变化，请重新搜索。',
         'quick.submit': '搜索',
         'quick.none': '未找到相关经验。',
         'quick.doctor': '检查状态',
@@ -990,7 +1058,7 @@ window.__ModuleLoader__.load({
       '.nb-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#168461);}',
       '.nb-dot--off{background:var(--dsw-alias-state-warn-primary,#d97706);}',
       '.nb-summary{margin:28px 0 16px;}',
-      '.nb-head .nb-mode{margin-right:auto;gap:10px;background:var(--nb-wash);color:var(--nb-accent);font-weight:600;}',
+      '.nb-head .nb-mode{gap:9px;background:var(--nb-soft);color:var(--nb-ink);font-weight:500;}',
       '.nb-mode::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);}',
       '.nb-mode[aria-expanded="true"]::after{transform:translateY(2px) rotate(225deg);}',
       '.nb-quick{margin:8px 0 0;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-size:var(--dsh-content-font-size-secondary,13px);}',
@@ -1215,6 +1283,89 @@ window.__ModuleLoader__.load({
         '.nb-flow{grid-template-columns:minmax(0,1fr);}',
         '.nb-stage + .nb-stage{border:0;}',
       '}',
+      '.nb-hub .nb-head{justify-content:flex-start;gap:8px;padding-bottom:12px;border:0;}',
+      '.nb-hub .nb-title{margin-right:auto;}',
+      '.nb-hub .nb-meta{order:1;margin-left:8px;padding:0 0 0 16px;border-left:1px solid var(--nb-line);}',
+      '.nb-hub .nb-diagnose{border-color:var(--nb-line);}',
+      '.nb-hub .nb-diagnose[aria-expanded=true],.nb-hub .nb-mode[aria-expanded=true]{color:var(--nb-accent);background:var(--nb-wash);}',
+      '.nb-nav{display:flex;align-items:stretch;gap:24px;box-shadow:inset 0 -1px var(--nb-line);}',
+      '.nb-nav .nb-btn{gap:9px;min-height:44px;padding:8px 5px 12px;font-size:14px;border-width:0 0 2px;border-radius:0;}',
+      '.nb-nav .nb-btn[aria-current=page]{border-color:var(--nb-accent);color:var(--nb-accent);font-weight:600;}',
+      '.nb-nav .nb-btn:hover{color:var(--nb-accent);background:transparent;}',
+      '.nb-nav svg{order:-1;}',
+      '.nb-hub .nb-summary,.nb-workspace{margin:22px 0 14px;}',
+      '.nb-context--compact{display:none;}',
+      '.nb-hub .nb-quick{margin:0;gap:10px;}',
+      '.nb-spot{display:flex;align-items:center;gap:16px;padding:22px 24px;background:color-mix(in srgb,var(--nb-accent) 5%,var(--dsw-alias-bg-layer-1,#fff));border:1px solid color-mix(in srgb,var(--nb-accent) 13%,transparent);border-radius:var(--dsw-radius-md,12px);}',
+      '.nb-spot__body{min-width:0;flex:1 1 0;}',
+      '.nb-spot__note{font-size:13px;line-height:1.6;color:var(--nb-muted);margin-top:6px;}',
+      '.nb-spot__icon{display:grid;place-items:center;flex:none;width:44px;height:44px;color:var(--nb-accent);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid color-mix(in srgb,currentColor 18%,transparent);}',
+      '.nb-spot--issue,.nb-spot--resume{background:var(--nb-soft);border-color:var(--nb-line);}',
+      '.nb-spot--resume .nb-spot__icon,.nb-spot--issue .nb-spot__icon{color:var(--dsw-alias-state-warn-primary,#a2590b);}',
+      '.nb-spot--idle .nb-spot__icon{color:var(--dsw-alias-state-success-primary,#14835f);}',
+      '.nb-spot--progress .nb-spot__icon svg{animation:nb-spin 1.8s linear infinite;}',
+      '@keyframes nb-spin{to{transform:rotate(360deg);}}',
+      '@media(prefers-reduced-motion:reduce){.nb-spot--progress .nb-spot__icon svg{animation:none;}}',
+      '.nb-spot .nb-summary__title{font-size:clamp(20px,2.8cqi,24px);letter-spacing:-.015em;}',
+      '.nb-spot .nb-main-action{background:var(--nb-accent);color:var(--dsw-alias-bg-base,#fff);font-weight:600;border-radius:8px;padding:8px 16px;min-height:38px;max-width:44%;flex:none;}',
+      '.nb-spot .nb-main-action:hover{background:color-mix(in srgb,var(--nb-accent) 86%,var(--nb-ink));color:var(--dsw-alias-bg-base,#fff);}',
+      '.nb-spot .nb-main-action::after{content:"";display:inline-block;width:6px;height:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin-left:9px;}',
+      '.nb-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}',
+      '.nb-tools .nb-btn{border-color:var(--nb-line);font-weight:500;}',
+      '.nb-tools .nb-btn[aria-expanded=true]{background:var(--nb-wash);color:var(--nb-accent);border-color:currentColor;}',
+      '.nb-context{margin-left:auto;color:var(--nb-muted);font-size:12px;font-variant-numeric:tabular-nums;text-wrap:balance;}',
+      '.nb-workspace{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);}',
+      '.nb-segments{display:flex;align-items:center;flex-wrap:wrap;gap:5px;}',
+      '.nb-segments .nb-btn[aria-pressed=true],.nb-tool .nb-btn[aria-pressed=true]{color:var(--nb-ink);background:var(--nb-soft);font-weight:600;}',
+      '.nb-segments .nb-refresh{margin-left:auto;color:var(--nb-accent);}',
+      '.nb-tool{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;}',
+      '.nb-tool input[type=search]{max-width:none;min-height:40px;width:100%;padding-inline:14px;border-radius:10px;}',
+      '.nb-tool .nb-lookup{align-items:stretch;}',
+      '.nb-tool .nb-lookup .nb-btn{min-width:80px;}',
+      '.nb-tool .nb-quick__list{max-height:none;overflow:visible;gap:0;}',
+      '.nb-tool .nb-quick__list li{padding:14px 0;}',
+      '.nb-tool .nb-quick__list details{margin-top:8px;}',
+      '.nb-tool summary{cursor:pointer;color:var(--nb-accent);}',
+      '.nb-tool--history .nb-quick__list{max-height:26rem;overflow:auto;padding:0 16px;border:1px solid var(--nb-line);border-radius:12px;}',
+      '.nb-tool--history li .nb-quick__line:first-child{color:var(--nb-ink);font-weight:500;}',
+      '.nb-tool--history li .nb-btn--danger{margin-left:auto;}',
+      '.nb-hub .nb-quick__panel{margin:0;}',
+      '.nb-hub .nb-quick__panel .nb-quick__list{max-height:none;overflow:visible;}',
+      '.nb-hub .nb-mode,.nb-hub .nb-diagnose,.nb-hub .nb-tools .nb-btn{min-height:34px;}',
+      '.nb-hub .nb-quick__row .nb-btn:hover{background:var(--nb-wash);}',
+      '.nb-hub .nb-quick__row .nb-btn--solid{border-width:1px;}',
+      '.nb-hub .nb-quick__row .nb-btn--primary{color:var(--nb-accent);}',
+      '.nb-hub .nb-quick__line code{font-weight:400;overflow-wrap:anywhere;}',
+      '.nb-hub .nb-entry{padding:17px 0;}',
+      '.nb-hub .nb-actions .nb-review{background:transparent;color:var(--nb-accent);border-color:var(--nb-line);}',
+      '.nb-hub .nb-actions .nb-review:hover,.nb-hub .nb-actions .nb-review[aria-expanded=true]{background:var(--nb-wash);border-color:currentColor;}',
+      '.nb-hub .nb-btn:focus-visible{outline-offset:2px;}',
+      '@container (max-width:740px){',
+      '.nb-hub .nb-meta{margin-left:0;padding:0;border:0;flex-basis:100%;}',
+      '.nb-hub .nb-head{gap:6px 8px;}',
+      '.nb-spot{padding:18px;gap:12px;}',
+      '.nb-context{flex-basis:100%;margin:2px 0;}',
+      '.nb-hub .nb-mode,.nb-hub .nb-diagnose,.nb-hub .nb-tools .nb-btn{min-height:36px;}',
+      '}',
+      '@container (max-width:520px){',
+      '.nb-hub .nb-sub{display:none;}',
+      '.nb-nav{gap:4px;}',
+      '.nb-nav .nb-btn{flex:1;gap:6px;padding:8px 3px;}',
+      '.nb-spot{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 12px;padding:13px;}',
+      '.nb-spot__note{margin-top:3px;text-wrap:balance;}',
+      '.nb-hub .nb-quick{gap:7px;}',
+      '.nb-tools .nb-context{display:none;}',
+      '.nb-context--compact{display:block;}',
+      '.nb-spot__icon{height:36px;width:36px;border-radius:9px;}',
+      '.nb-spot .nb-main-action,.nb-spot>.nb-btn{grid-column:1/-1;max-width:none;width:100%;}',
+      '.nb-hub .nb-summary,.nb-workspace{margin-top:16px;}',
+      '.nb-segments{gap:3px;}',
+      '.nb-segments .nb-btn{padding:6px;}',
+      '.nb-tool .nb-lookup .nb-btn{flex-grow:1;min-height:38px;}',
+      '.nb-tool--history .nb-quick__list{max-height:none;overflow:visible;padding:0 12px;}',
+      '.nb-tool--history li .nb-btn--danger{margin-left:0;}',
+      '}',
+      '@container (max-width:340px){.nb-nav svg{display:none;}.nb-hub .nb-title{font-size:16px;}.nb-hub .nb-title svg{display:none;}}',
     ].join('')
 
     /**
@@ -1253,6 +1404,9 @@ window.__ModuleLoader__.load({
         meta: null,
         today: null,
         shortcut: null,
+        page: 'inbox',
+        knowledgeView: 'search',
+        savedPanels: {},
         // A failure is either the kernel's own sentence (`error`) or a key for
         // one of this page's (`errorKey`); nothing outside the render has the
         // dictionary, so the key is stored and the render resolves it.
@@ -1293,8 +1447,19 @@ window.__ModuleLoader__.load({
           listeners.add(listener)
           return () => listeners.delete(listener)
         },
-        set(patch) {
+        set(patch, { knowledgeChanged = false } = {}) {
+          const changed = knowledgeChanged || (patch.meta && patch.meta.revision !== state.meta?.revision)
           state = { ...state, ...patch }
+          if (changed) {
+            // 替换在途请求持有的对象，迟到的响应就无法再写回当前页或缓存。
+            const current = state.shortcut?.view === 'search'
+            const search = current ? state.shortcut : state.savedPanels.search
+            if (search?.busy || search?.value) {
+              const expired = { view: 'search', query: search.query, expired: true }
+              if (current) state.shortcut = expired
+              else state.savedPanels = { ...state.savedPanels, search: expired }
+            }
+          }
           for (const listener of listeners) listener()
         },
         /** The control that opened a panel of this kind, so closing it can hand focus back. */
@@ -1582,6 +1747,7 @@ window.__ModuleLoader__.load({
      */
     function Summary(props) {
       const { report, t, mergedHere, scope, note, shortcuts, running } = props
+      if (!report) return shortcuts
       const pending = report.gate?.pending ?? {}
       const total = num(pending.total)
       const oldest = num(pending.oldestDays)
@@ -1629,6 +1795,7 @@ window.__ModuleLoader__.load({
 
             )
           : null
+      if (shortcuts) return h('div', { className: 'nb-summary' }, shortcuts, next)
       const title = total === 0 ? t('summary.none') : total === 1 ? t('summary.single') : fill(t('summary.pending'), { n: formatters.count(total) })
       return h(
         'div',
@@ -1642,7 +1809,6 @@ window.__ModuleLoader__.load({
             : null,
         ),
         pending.outsideWindow > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: formatters.count(pending.outsideWindow) })) : null,
-        shortcuts,
         next,
       )
     }
@@ -3322,9 +3488,49 @@ window.__ModuleLoader__.load({
 
     // 同时只展开一项快捷操作。读取可以随时关闭，提交期间防止再次确认。
     function shortcutControls(store, localeOf, restoreFocus) {
+      // 搜索和效果各自保留筛选。恢复任务预览时仍需人工确认，由宿主复核令牌。
+      const slot = (state) => state.page === 'knowledge' ? state.knowledgeView : state.page
+      const initial = (key) => key === 'activity' ? { view: 'history' } : key === 'inbox' ? null : { view: key }
+      const saved = (state) => {
+        const panel = state.shortcut
+        if (!panel || !['search', 'knowledge', 'pending', 'feedbackPreview', 'undo'].includes(panel.view)) return state.savedPanels
+        return { ...state.savedPanels, [slot(state)]: panel }
+      }
+      const navigate = (page, knowledgeView) => {
+        const state = store.get()
+        if (state.shortcut?.writing || state.action?.busy) return
+        const next = { page, knowledgeView: knowledgeView ?? state.knowledgeView }
+        const key = slot(next)
+        if (key === slot(state)) return
+        const savedPanels = { ...saved(state) }
+        const shortcut = savedPanels[key] ?? initial(key)
+        delete savedPanels[key]
+        if (page !== state.page) ownElement(`nb-nav-${page}`)?.focus?.()
+        store.set({ ...next, savedPanels, shortcut })
+        if (key === 'inbox' && shortcut?.view === 'pending' && !shortcut.busy && shortcut.revision !== state.meta.revision) return run('pending')
+        if (key === 'knowledge' && !shortcut.busy && (!shortcut.value || shortcut.revision !== state.meta.revision)) {
+          return run('knowledge')
+        }
+      }
       const close = () => {
-        if (store.get().shortcut?.writing) return
-        store.set({ shortcut: null })
+        const state = store.get()
+        if (state.shortcut?.writing) return
+        const key = slot(state)
+        const savedPanels = { ...state.savedPanels }
+        const previous = savedPanels[key]
+        delete savedPanels[key]
+        if (state.shortcut?.view === 'undo' || state.shortcut?.view === 'rollback') {
+          // 撤销表单会卸载历史列表，因此返回时按提案编号聚焦新挂载的按钮。
+          const id = state.shortcut.id
+          const canReturn = state.shortcut.view === 'undo' && state.meta.assistant.history?.some(
+            (item) => item.kind === 'merged' && item.id === id && item.canRollback === true,
+          )
+          if (!canReturn) ownElement('nb-nav-activity')?.focus?.()
+          store.set({ shortcut: { view: 'history', focusId: canReturn ? id : null }, savedPanels })
+          return
+        }
+        const overlay = ['mode', 'confirm', 'doctor'].includes(state.shortcut?.view)
+        store.set({ shortcut: overlay && previous ? previous : initial(key), savedPanels })
         restoreFocus('shortcut')
       }
       const edit = (patch) => {
@@ -3335,28 +3541,43 @@ window.__ModuleLoader__.load({
         const { shortcut, meta } = store.get()
         if (!meta?.assistant || !shortcut || shortcut.busy) return
         const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm'].includes(op)
-        const waiting = { ...shortcut, busy: true, writing, error: null, errorKey: null, value: null }
+        const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
         const current = store.get()
-        if (current.shortcut !== waiting) return
-        if (!answer.ok) {
-          store.set({ shortcut: { ...shortcut, value: null, ...failure(answer, 'quick.failed') } })
+        const result = answer.ok
+          ? { ...shortcut, expired: false, view: op, value: answer.value, revision: meta.revision, error: null, errorKey: null }
+          : { ...shortcut, value: null, ...failure(answer, 'quick.failed') }
+        if (current.shortcut !== waiting) {
+          // 切页前发出的查询只更新原页，不能抢走当前页的焦点。
+          const key = Object.keys(current.savedPanels).find((name) => current.savedPanels[name] === waiting)
+          if (key) store.set({ savedPanels: { ...current.savedPanels, [key]: result } })
           return
         }
+        if (!answer.ok) return store.set({ shortcut: result })
         const value = answer.value
         if (op === 'settings' || op === 'reflect') {
           const assistant = current.meta.assistant.version > value.version ? current.meta.assistant : value
-          store.set({ meta: { ...current.meta, assistant }, shortcut: null })
+          const key = slot(current)
+          const savedPanels = { ...current.savedPanels }
+          const previous = savedPanels[key]
+          delete savedPanels[key]
+          store.set({ meta: { ...current.meta, assistant }, savedPanels, shortcut: op === 'settings' && previous ? previous : initial(key) })
           restoreFocus('shortcut')
           return
         }
-        store.set({ shortcut: { ...shortcut, view: op, value, error: null, errorKey: null } })
+        store.set({ shortcut: result }, { knowledgeChanged: op === 'rollback' })
       }
       const show = (view, patch = {}) => {
         const { meta, shortcut } = store.get()
         if (!meta?.assistant || shortcut?.writing) return
-        store.set({ shortcut: { view, ...patch } })
+        if (view === 'history' && store.get().page !== 'activity') return navigate('activity')
+        if (view === 'preview' && store.get().page !== 'inbox') navigate('inbox')
+        const state = store.get()
+        const overlay = ['mode', 'doctor', 'confirm'].includes(view)
+        const savedPanels = { ...(overlay ? saved(state) : state.savedPanels) }
+        if (!overlay) delete savedPanels[slot(state)]
+        store.set({ savedPanels, shortcut: { view, ...patch } })
         if (['doctor', 'preview', 'pending', 'knowledge'].includes(view)) return run(view)
         if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
       }
@@ -3365,7 +3586,13 @@ window.__ModuleLoader__.load({
         store.rememberOpener('shortcut', event?.currentTarget)
         return show(view)
       }
-      return { show, toggle, edit, close, run }
+      const pause = (event) => {
+        if (store.get().shortcut?.writing) return
+        store.rememberOpener('shortcut', event?.currentTarget)
+        show('mode')
+        return run('settings', { mode: 'paused' })
+      }
+      return { show, toggle, edit, close, run, navigate, pause }
     }
 
     function shortcutButton(label, onClick, props = {}) {
@@ -3469,7 +3696,7 @@ window.__ModuleLoader__.load({
                 { key: status, 'aria-label': `${t(`task.${status}`)} · ${task.taskId}` }))) : null))) : t('task.empty'))
     }
 
-    function KnowledgeImpact({ t, panel, controls, scopeLabel }) {
+    function KnowledgeImpact({ t, panel, controls }) {
       const { value, query = '', filter = 'all' } = panel
       const search = query.trim().toLowerCase()
       const items = value.versions.filter((v) => {
@@ -3478,7 +3705,7 @@ window.__ModuleLoader__.load({
         return v.knowledgeId.toLowerCase().includes(search) || v.rows?.some((task) => task.taskId.includes(search))
       })
       return h(React.Fragment, null,
-        h('strong', null, scopeLabel), h('div', { className: 'nb-note' }, t('impact.note')),
+        h('div', { className: 'nb-note' }, t('impact.note')),
         value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
         h('input', { type: 'search', className: 'nb-lookup__input', placeholder: t('impact.search'), 'aria-label': t('impact.search'),
           value: query, maxLength: 100, onChange: (event) => controls.edit({ query: event.target.value }) }),
@@ -3538,10 +3765,10 @@ window.__ModuleLoader__.load({
       } else if (['pending', 'feedbackPreview', 'feedbackConfirm'].includes(view) && value) {
         content = h(TaskReview, { t, panel, controls, scopeLabel })
       } else if (view === 'knowledge' && value) {
-        content = h(KnowledgeImpact, { t, panel, controls, scopeLabel })
+        content = h(KnowledgeImpact, { t, panel, controls })
       } else if (view === 'more') {
         content = h(React.Fragment, null,
-          h('div', { className: 'nb-quick__row' }, link('history'),
+          h('div', { className: 'nb-quick__row' },
             shortcutButton(t('quick.reflect'), () => show('reflect'), {
               disabled: assistant.phase !== 'idle' || (assistant.available && assistant.used >= assistant.dailyLimit),
               'aria-describedby': 'nb-model-note',
@@ -3555,13 +3782,14 @@ window.__ModuleLoader__.load({
         content = h(React.Fragment, null,
           h('div', { className: 'nb-lookup', role: 'search' },
             h('input', { className: 'nb-lookup__input', type: 'search', placeholder: t('quick.query'), 'aria-label': t('quick.query'),
-              maxLength: 1000, value: query, disabled: busy, onChange: (event) => edit({ query: event.target.value, value: null }),
+              maxLength: 1000, value: query, disabled: busy, onChange: (event) => edit({ query: event.target.value, value: null, expired: false }),
               onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) search() } }),
             shortcutButton(t('quick.submit'), search, { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: !!busy || !query.trim() })),
+          panel.expired ? h('div', { className: 'nb-note', role: 'status' }, t('quick.searchExpired')) : null,
           value ? h('div', { 'aria-live': 'polite' }, warnings(value.warnings),
             value.hits?.length ? h('ul', { className: 'nb-quick__list' }, value.hits.map((hit, index) =>
-              h('li', { key: index }, h('strong', null, hit.name), ' · ', word(t, `scope.${hit.kind}`, hit.kind),
-                ' · ', word(t, `scope.${hit.scope}`, hit.scope), h('div', null, hit.text)))) : t('quick.none')) : null)
+              h('li', { key: index }, h('strong', null, hit.text || hit.name),
+                h('div', { className: 'nb-note' }, word(t, `scope.${hit.kind}`, hit.kind), ' · ', word(t, `scope.${hit.scope}`, hit.scope), hit.text ? ` · ${hit.name}` : '')))) : t('quick.none')) : null)
       } else if (view === 'doctor') {
         content = h(React.Fragment, null,
           value ? h('div', { role: 'status' },
@@ -3572,7 +3800,6 @@ window.__ModuleLoader__.load({
               recorded: formatters.count(value.recorded), last: formatters.time(value.lastSeen), version: value.version ?? '—',
             })),
             value.warnings?.length ? h('details', null, h('summary', null, t('diagnosis.details')), warnings(value.warnings)) : null) : null,
-          warnings(today?.value?.warnings),
           assistant.mode === 'paused' || assistant.error ? h(React.Fragment, null,
             h('div', null, t('mode.recover')),
             h('div', { className: 'nb-quick__row' }, shortcutButton(t('mode.title'), () => show('mode')), link('history'),
@@ -3583,7 +3810,8 @@ window.__ModuleLoader__.load({
           h('li', { key: index },
             h('div', { className: 'nb-quick__line' }, eventText(t, entry), entry.id ? h('code', null, entry.id) : null,
               entry.kind === 'merged' && entry.id && entry.canRollback === true
-                ? shortcutButton(t('quick.undo'), () => show('undo', { id: entry.id }), { className: 'nb-btn nb-btn--danger' }) : null),
+                ? shortcutButton(t('quick.undo'), () => show('undo', { id: entry.id }),
+                    { className: 'nb-btn nb-btn--danger', autoFocus: entry.id === panel.focusId }) : null),
             entry.kind === 'reflection' ? h('div', null, word(t, `mode.${entry.mode}`, '—'), ' · ',
               word(t, `reflection.${entry.trigger}`, '—'), h('div', { className: 'nb-note' }, fill(t('reflection.detail'), {
                 tokens: formatters.count(entry.tokens), duration: formatters.count(entry.durationMs), count: formatters.count(entry.count),
@@ -3600,7 +3828,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'nb-quick__row' },
             shortcutButton(t('quick.confirm'), () => reason && run('rollback', { id: panel.id, reason }),
               { className: 'nb-btn nb-btn--solid nb-btn--danger', disabled: !!busy || !reason }),
-            shortcutButton(t('act.cancel'), () => show('history'), { disabled: busy })))
+            shortcutButton(t('act.cancel'), close, { disabled: busy })))
       } else if (view === 'rollback') {
         content = h('div', { className: 'nb-quick__row' },
           h('div', { className: 'nb-quick__line', role: 'status' }, h('span', null, t('quick.undone')), h('code', null, value.id)),
@@ -3613,8 +3841,12 @@ window.__ModuleLoader__.load({
         content = h('div', { role: 'status' }, fill(t('quick.applied'), { n: value.applied }))
       }
       const error = panel.errorKey ? t(panel.errorKey) : panel.error
-      return h(Drawer, { key: view, id: 'nb-shortcut', className: 'nb-quick__panel nb-approve', onClose: close },
-        h('div', { className: 'nb-summary__line' }, h('strong', null, title), shortcutButton(t('chain.close'), close, { disabled: panel.writing })),
+      const inline = ['search', 'knowledge', 'history'].includes(view)
+      if (view === 'source') return null
+      return h(inline ? 'div' : Drawer, inline
+        ? { key: view, className: `nb-tool nb-tool--${view}`, id: 'nb-shortcut' }
+        : { key: view, id: 'nb-shortcut', className: 'nb-quick__panel nb-approve', onClose: close },
+        !inline ? h('div', { className: 'nb-summary__line' }, h('strong', null, title), shortcutButton(t('chain.close'), close, { disabled: panel.writing })) : null,
         content,
         busy ? h('div', { role: 'status' }, t('act.busy')) : null,
         error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
@@ -3624,57 +3856,167 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Shortcuts({ state, t, controls, onReview, onRetry }) {
+    const glyphs = {
+      inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l2 3h4l2-3h5',
+      knowledge: 'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14',
+      activity: 'M2 12h5l3-8 4 16 3-8h5',
+      review: 'M6 3h12v18H6zM9 8h6m-6 4h3m-3 4 2 2 4-4',
+      pending: 'M9 6h12M9 12h12M9 18h12M3 6l1 1 2-3M3 12l1 1 2-3M3 18l1 1 2-3',
+      preview: 'M12 16V3M7 8l5-5 5 5M4 14v6h16v-6',
+      reflect: 'M12 3c-8 0-9 9-5 12l2 2h6l2-2c4-3 3-12-5-12zM10 21h4M12 17v-6',
+      progress: 'M21 12a9 9 0 1 1-9-9',
+      issue: 'M12 3 2 20h20zM12 9v4m0 3v.2',
+      resume: 'M8 6v12m8-12v12',
+      idle: 'M4 12l5 5L20 6',
+    }
+
+    function Glyph({ name, size = 17 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('path', { d: glyphs[name] }))
+    }
+
+    function Navigation({ state, t, controls }) {
+      const { page, action, shortcut } = state
+      return h('nav', { className: 'nb-nav', 'aria-label': t('nav.label') },
+        ['inbox', 'knowledge', 'activity'].map((key) => h('button', {
+          type: 'button', className: 'nb-btn', key, id: `nb-nav-${key}`, 'aria-current': page === key ? 'page' : undefined,
+          disabled: !!(shortcut?.writing || action?.busy), onClick: () => controls.navigate(key),
+        }, t(`nav.${key}`), h(Glyph, { name: key }))),
+      )
+    }
+
+    function Workspace({ state, t, controls, scopeLabel }) {
+      const { page, knowledgeView, shortcut } = state
+      const history = state.meta.assistant.history ?? []
+      const info = page === 'activity' ? 'home.activityNote'
+        : knowledgeView === 'source' ? 'home.originNote' : knowledgeView === 'search' ? 'home.findNote' : null
+      return h('div', { className: 'nb-workspace' },
+        h('div', { className: 'nb-summary__line' },
+          h('h2', { className: 'nb-summary__title' }, t(page === 'activity' ? 'quick.history' : 'nav.knowledge')),
+          h('span', { className: 'nb-note' }, scopeLabel)),
+        page === 'knowledge' ? h('div', { className: 'nb-segments', role: 'group', 'aria-label': t('nav.browse') },
+          ['search', 'knowledge', 'source'].map((key) => shortcutButton(t(key === 'source' ? 'chain.title' : `quick.${key}`),
+            () => controls.navigate('knowledge', key), { key, 'aria-pressed': knowledgeView === key })),
+          knowledgeView === 'knowledge' && shortcut?.view === 'knowledge' && shortcut.value ? shortcutButton(t('home.refresh'), () => controls.run('knowledge'),
+            { className: 'nb-btn nb-refresh', disabled: !!shortcut.busy }) : null,
+        ) : null,
+        info ? h('div', { className: 'nb-note' }, t(info)) : null,
+        h(ShortcutPanel, { state, controls, t, scopeLabel, history }),
+      )
+    }
+
+    function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry }) {
       const { assistant } = state.meta
       const { mode, phase, history = [], used, dailyLimit, failures, failureLimit } = assistant
       const { today, report, shortcut } = state
       const day = today?.value
-      const inProgress = phase && phase !== 'idle'
-      const problem = assistant.error || (mode !== 'manual' && !assistant.available)
-      const capped = used >= dailyLimit
-      const scopeLabel = [t(`scope.${assistant.scope}`), assistant.scope === 'project' && report?.project?.label].filter(Boolean).join(' · ')
-      // 开批后计数器归零，此时应展示批次记录数，避免把下一轮进度当作当日任务数。
       const batch = report?.reflection?.batch
-      const hasBatch = Boolean(batch || day?.batch || day?.due)
-      const line = [
-        day?.tasks != null ? fill(t('quick.tasks'), { n: day.tasks }) : null,
-        hasBatch ? (batch?.records != null ? fill(t('quick.batch'), { n: batch.records }) : t('quick.due')) : null,
-        !hasBatch && day?.counter != null && day.threshold != null ? fill(t('quick.progress'), { n: day.counter, limit: day.threshold }) : null,
-        !hasBatch && day?.learnable > 0 ? fill(t('quick.learnable'), { n: day.learnable }) : null,
-        day?.pending != null ? fill(t('quick.feedback'), { n: day.pending }) : null,
-        day?.degraded ? t('quick.degraded') : null,
-      ].filter(Boolean)
-      const first = report?.gate?.pending?.rows?.find((row) => rowShown(row, state.filter))
-      const canReflect = !capped && (hasBatch || day?.learnable > 0)
-      const primary = inProgress ? 'progress' : problem ? 'issue' : mode === 'paused' ? 'resume' : assistant.needsExport ? 'preview'
-        : first ? 'review' : day?.pending > 0 ? 'pending' : canReflect ? 'reflect' : 'doctor'
+      const hasBatch = !!(batch || day?.batch || day?.due)
+      const capped = used >= dailyLimit
+      const pending = report?.gate?.pending ?? {}
+      const total = num(pending.total)
+      const rows = Array.isArray(pending.rows) ? pending.rows.filter((row) => rowShown(row, state.filter)) : []
+      const first = rows.find((row) => !row.veto) ?? rows[0]
+      const taskCount = Number.isInteger(day?.pending) && day.pending >= 0 ? day.pending : null
+      const busy = Boolean(shortcut?.writing || state.action?.busy)
+      const running = phase && phase !== 'idle'
+      const issue = assistant.error || (mode !== 'manual' && !assistant.available)
+      const empty = report?.coverage?.queue?.complete === null && !report?.history?.days && !report?.capture?.records && !report?.gate?.filed
+      const next = running ? 'progress' : issue ? 'issue' : mode === 'paused' ? 'resume'
+        : assistant.needsExport ? 'preview' : total > 0 && pending.rows?.length ? 'review' : taskCount ? 'pending'
+          : !capped && (hasBatch || day?.learnable > 0) ? 'reflect' : 'idle'
       const trigger = (view, label, main = false) => shortcutButton(label, controls.toggle(view), {
-        className: main ? 'nb-btn nb-btn--solid nb-btn--primary' : 'nb-btn', disabled: !!shortcut?.writing,
-        'aria-expanded': shortcut?.view === view ? 'true' : 'false', 'aria-controls': shortcut?.view === view ? 'nb-shortcut' : undefined,
-        'aria-describedby': view === 'reflect' ? 'nb-model-note' : undefined,
+        className: main ? 'nb-btn nb-main-action' : 'nb-btn', disabled: busy,
+        'aria-expanded': shortcut?.view === view, 'aria-controls': shortcut?.view === view ? 'nb-shortcut' : undefined,
+        'aria-describedby': view === 'reflect' ? 'nb-reflect-note' : undefined,
       })
-      let action
-      if (primary === 'progress') action = h('strong', { role: 'status' }, word(t, `phase.${phase}`, t('act.busy')))
-      else if (primary === 'issue') action = trigger('mode', t('mode.issue'), true)
-      else if (primary === 'resume') action = trigger('confirm', t('mode.resume'), true)
-      else if (primary === 'review') action = shortcutButton(t('quick.review'), (event) => onReview(first, event?.currentTarget),
-        { className: 'nb-btn nb-btn--solid nb-btn--primary', disabled: !!shortcut?.writing || state.action?.busy })
-      else action = trigger(primary, t(`quick.${primary}`), true)
+      const count = formatters.count
+      const taskLabel = fill(t('home.tasks'), { n: count(taskCount) })
+      const proposalLabel = total === 1 ? t('summary.single') : fill(t('summary.pending'), { n: count(total) })
+      const batchLabel = batch?.records != null ? fill(t('quick.batch'), { n: count(batch.records) }) : t('home.reflect')
+      const facts = [
+        pending.wouldPass > 0 && fill(t('home.count'), { n: pending.wouldPass }),
+        pending.refused > 0 && fill(t('home.blockCount'), { n: pending.refused }),
+        pending.oldestDays > 0 && fill(t('summary.oldest'), { d: pending.oldestDays, unit: t(pending.oldestDays === 1 ? 'unit.day' : 'unit.days') }),
+      ].filter(Boolean)
+      let title, description, button
+      switch (next) {
+        case 'progress':
+          title = word(t, `phase.${phase}`, t('act.busy'))
+          description = batch?.records ? batchLabel : scopeLabel
+          button = mode === 'auto' && shortcut?.view !== 'mode' ? shortcutButton(t('mode.pause'), controls.pause, { className: 'nb-btn nb-main-action', disabled: busy }) : null
+          break
+        case 'issue':
+          title = t('home.problem')
+          description = assistant.error || t('home.unavailable')
+          button = trigger('mode', t('mode.issue'), true)
+          break
+        case 'resume':
+          title = t('home.pause')
+          description = t('home.pauseNote')
+          button = trigger('confirm', t('mode.resume'), true)
+          break
+        case 'preview':
+          title = t('home.export')
+          description = t('home.exportNote')
+          button = trigger('preview', t('quick.preview'), true)
+          break
+        case 'review':
+          title = proposalLabel
+          description = first ? facts.join(' · ') || scopeLabel : t('home.noMatch')
+          button = first ? shortcutButton(t(first.veto ? 'act.reasonReview' : 'quick.review'), (event) => onReview(first, event?.currentTarget),
+            { className: 'nb-btn nb-main-action', disabled: busy })
+            : shortcutButton(t('home.reset'), onReset, { className: 'nb-btn nb-main-action', disabled: busy })
+          break
+        case 'pending':
+          title = taskLabel
+          description = t('home.reviewTasks')
+          button = trigger('pending', t('quick.pending'), true)
+          break
+        case 'reflect':
+          title = batchLabel
+          description = assistant.available ? t('quick.model') : t('home.unavailable')
+          button = trigger('reflect', t('quick.reflect'), true)
+          break
+        default:
+          if (today?.error || today?.errorKey || total > 0 || day?.degraded) title = t('home.unknown')
+          else if (!today || today.loading) title = t('home.loading')
+          else if (taskCount === null) title = t('home.unknown')
+          else if (capped && (hasBatch || day?.learnable > 0)) title = t('home.limit')
+          else title = t(empty ? 'home.empty' : 'home.clear')
+          description = empty ? t('home.emptyNote') : history.length ? eventText(t, history[0]) : t('home.noAction')
+          button = empty ? trigger('doctor', t('quick.doctor'), true)
+            : shortcutButton(t('home.openActivity'), () => controls.navigate('activity'), { className: 'nb-btn nb-main-action', disabled: busy })
+      }
+      if (!report) return h('div', { className: 'nb-quick' },
+        h('div', { className: 'nb-tools' }, trigger('pending', t('quick.pending')), trigger('more', t('quick.more'))),
+        h(ShortcutPanel, { state, controls, t, scopeLabel, history }))
+      const details = [
+        day?.tasks != null && fill(t('quick.tasks'), { n: day.tasks }),
+        hasBatch && next !== 'reflect' && next !== 'progress' && batchLabel,
+        !hasBatch && day?.counter != null && day.threshold != null && fill(t('quick.progress'), { n: day.counter, limit: day.threshold }),
+        !hasBatch && day?.learnable > 0 && fill(t('quick.learnable'), { n: day.learnable }),
+        day?.degraded && t('quick.degraded'),
+      ].filter(Boolean)
       return h('div', { className: 'nb-quick' },
-        h('div', { className: 'nb-quick__line' }, h('strong', null, t('quick.today')),
-          ...line.map((item) => h('span', { key: item }, item)),
-          today?.loading ? t('loading') : null,
-          today?.error || today?.errorKey ? h('span', { role: 'alert' }, today.error || t(today.errorKey), shortcutButton(t('act.retry'), onRetry)) : null,
-          history.length && shortcut?.view !== 'history' ? h('span', { title: history[0].claim || history[0].reason }, eventText(t, history[0])) : null),
+        h('div', { className: `nb-spot nb-spot--${next}` },
+          h('span', { className: 'nb-spot__icon', 'aria-hidden': 'true' }, h(Glyph, { name: next, size: 23 })),
+          h('div', { className: 'nb-spot__body' },
+            h('h2', { className: 'nb-summary__title', role: running ? 'status' : undefined }, title),
+            h('div', { className: 'nb-spot__note', id: next === 'reflect' ? 'nb-reflect-note' : undefined, role: issue ? 'alert' : undefined }, description)),
+          button),
+        h('div', { className: 'nb-tools' },
+          next !== 'pending' ? trigger('pending', taskCount ? taskLabel : t('quick.pending')) : null,
+          trigger('more', t('quick.more')),
+          details.length ? h('span', { className: 'nb-context' }, details.join(' · ')) : null),
         mode !== 'manual' || capped ? h('div', { className: 'nb-quick__line' },
           fill(t('mode.usage'), { used, limit: dailyLimit, failures, max: failureLimit }), capped ? t('mode.limit') : null) : null,
-        assistant.error ? h('div', { className: 'nb-outcome__warn', role: 'alert' }, formatters.text(assistant.error, 240)) : null,
-        h('div', { className: 'nb-quick__row' }, action, primary === 'pending' ? null : trigger('pending', t('quick.pending')),
-          trigger('knowledge', t('quick.knowledge')), trigger('search', t('quick.search')),
-          primary !== 'doctor' ? trigger('doctor', t('quick.doctor')) : null, trigger('more', t('quick.more'))),
-        primary === 'reflect' && !['more', 'mode', 'confirm'].includes(shortcut?.view)
-          ? h('div', { className: 'nb-note', id: 'nb-model-note' }, t('quick.model')) : null,
+        today?.error || today?.errorKey ? h('div', { role: 'alert' }, today.error || t(today.errorKey), shortcutButton(t('act.retry'), onRetry)) : null,
+        shortcut?.view === 'more' && details.length ? h('div', { className: 'nb-context nb-context--compact' }, details.join(' · ')) : null,
         h(ShortcutPanel, { state, controls, t, scopeLabel, history }),
+        total > 0 && next !== 'review' ? h('h2', { className: 'nb-section__title' }, fill(t('home.waiting'), { n: count(total) })) : null,
+        pending.outsideWindow > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: count(pending.outsideWindow) })) : null,
       )
     }
 
@@ -3733,7 +4075,7 @@ window.__ModuleLoader__.load({
                 meta.assistant.version <= previous.assistant.version) meta.assistant = previous.assistant
             if (!sameMeta(meta, previous)) {
               const changed = meta.root !== previous?.root || meta.assistant?.scope !== previous?.assistant?.scope
-              store.set({ meta, ...(changed ? { today: null, shortcut: null } : {}) })
+              store.set({ meta, ...(changed ? { today: null, shortcut: null, page: 'inbox', knowledgeView: 'search', savedPanels: {} } : {}) })
             }
             const now = store.get()
             // Three reasons to refetch: the store moved, the page is cold, or
@@ -3943,7 +4285,7 @@ window.__ModuleLoader__.load({
             store.set({
               action: stillOpen ? null : current,
               outcomes: [outcome, ...(store.get().outcomes ?? [])].slice(0, MAX_OUTCOMES),
-            })
+            }, { knowledgeChanged: action.kind === 'approve' })
             if (!outcome.focus) {
               const node = ownElement(`nb-review-${slugOf(next.id)}`)
               if (node !== null && typeof node.focus === 'function') node.focus()
@@ -4101,7 +4443,7 @@ window.__ModuleLoader__.load({
             : push && current !== null && current.trace !== null
               ? [...current.back, current.ref].slice(-10)
               : []
-        store.set({ chain: { ref, trace: null, loading: true, error: null, errorKey: null, back: trail } })
+        store.set({ chain: { ref, page: store.get().page, trace: null, loading: true, error: null, errorKey: null, back: trail } })
         void (async () => {
           try {
             const answer = await request(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
@@ -4172,7 +4514,7 @@ window.__ModuleLoader__.load({
       const actingRow = state.action === null ? null : pendingRows.find((row) => row?.id === state.action.id) ?? null
       const orphaned = state.action !== null && actingRow === null
       const pending = report?.gate?.pending ?? {}
-      const scope = report?.store?.scope === 'project' ? 'project' : 'user'
+      const scope = (report?.store?.scope ?? meta.assistant?.scope) === 'project' ? 'project' : 'user'
       // A project command run somewhere else acts on another store; the page says
       // where, because the reader is not necessarily in that directory.
       const projectNote = scope === 'project' ? fill(t('next.inProject'), { label: report?.project?.label || t('next.projectDir') }) : null
@@ -4182,11 +4524,17 @@ window.__ModuleLoader__.load({
       // A filter nobody needs is noise: it appears when the two verdicts are
       // mixed, or when the list is long enough to need narrowing.
       const showFilter = filter !== 'all' || pendingRows.length > 4 || (passable > 0 && refusedNow > 0)
-      const chain = state.chain
+      const chain = state.chain?.page === state.page && (state.page !== 'knowledge' || state.knowledgeView === 'source') ? state.chain : null
       const recentRows = Array.isArray(report?.gate?.recent?.rows) ? report.gate.recent.rows : []
       const controls = shortcutControls(store, localeOf, restoreFocus)
+      const modern = !!meta.assistant
+      const inbox = !modern || state.page === 'inbox'
+      const activity = !modern || state.page === 'activity'
+      const sources = !modern || (state.page === 'knowledge' && state.knowledgeView === 'source')
+      const scopeLabel = [t(`scope.${meta.assistant?.scope ?? scope}`), scope === 'project' && report?.project?.label].filter(Boolean).join(' · ')
       const shortcuts = meta.assistant ? h(Shortcuts, {
-        t, state, controls,
+        t, state, controls, scopeLabel,
+        onReset: () => setFilter('all'),
         onRetry: () => readToday(store, localeOf, meta.revision, true),
         onReview: (row, opener) => {
           store.set({ shortcut: null })
@@ -4202,14 +4550,18 @@ window.__ModuleLoader__.load({
         h('style', null, CSS),
         h(
           'div',
-          { className: 'nb-inner' },
+          { className: modern ? 'nb-inner nb-hub' : 'nb-inner' },
           h(
             'header',
             { className: 'nb-head' },
-            h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t('subtitle'))),
+            h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t(modern ? 'home.title' : 'subtitle'))),
             meta.assistant ? shortcutButton(t(`mode.${meta.assistant.mode ?? 'manual'}`), modeOpen ? controls.close : controls.toggle('mode'), {
               className: 'nb-btn nb-mode', 'aria-expanded': modeOpen ? 'true' : 'false', 'aria-controls': modeOpen ? 'nb-shortcut' : undefined,
               disabled: !!state.shortcut?.writing, title: t('mode.title'),
+            }) : null,
+            modern ? shortcutButton(t('quick.doctor'), controls.toggle('doctor'), {
+              className: 'nb-btn nb-diagnose', disabled: !!state.shortcut?.writing,
+              'aria-expanded': state.shortcut?.view === 'doctor',
             }) : null,
             h(
               'div',
@@ -4219,6 +4571,7 @@ window.__ModuleLoader__.load({
               report ? h('span', null, fill(t('state.updated'), { t: formatters.time(report.generatedAt) })) : null,
             ),
           ),
+          modern ? h(Navigation, { state, t, controls }) : null,
           // Why the page is not live, when the Host could not watch the store:
           // "polling" is the fallback, not the whole story.
           meta.error ? h('p', { className: 'nb-note nb-note--quiet' }, formatters.text(meta.error, 300)) : null,
@@ -4231,8 +4584,7 @@ window.__ModuleLoader__.load({
                 report === null ? h('div', { className: 'nb-note' }, t('error.hint')) : null,
               )
             : null,
-          !report ? shortcuts : null,
-          state.phase === 'loading' && report === null
+          state.phase === 'loading' && report === null && inbox
             ? h(
                 'div',
                 { className: 'nb-skeleton', 'aria-busy': 'true', 'aria-label': t('loading') },
@@ -4241,11 +4593,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'nb-skeleton__row' }),
               )
             : null,
-          report
+          report || modern
             ? h(
                 React.Fragment,
                 null,
-                h(Summary, {
+                inbox ? h(Summary, {
                   report,
                   t,
                   shortcuts,
@@ -4253,84 +4605,90 @@ window.__ModuleLoader__.load({
                   mergedHere: outcomes.some((outcome) => outcome.kind === 'approve' && outcome.failed !== true),
                   scope,
                   note: projectNote,
-                }),
-                h(Outcomes, { outcomes, t, onDismiss: dismissOutcome }),
-                pendingRows.length > 0
-                  ? h(
-                      'div',
-                      { className: 'nb-work' },
-                      showFilter ? h(VerdictFilter, {
-                        t,
-                        value: filter,
-                        counts: { all: num(pending.total), pass: passable, refused: refusedNow },
-                        onChange: setFilter,
-                      }) : null,
-                      h(Pending, {
-                        rows: pendingRows,
-                        t,
-                        onTrace: openTrace,
-                        onAction: openAction,
-                        active: state.traceFor,
-                        trace: state.trace,
-                        tracing: state.tracing,
-                        traceError,
-                        error: actionError,
-                        action: state.action,
-                        filter,
-                        onReason: setReason,
-                        onConfirm: runAction,
-                        onCancel: closeAction,
-                        onRetry: retryAction,
-                        onRefuse: refuseFromSummary,
-                        onChain: (ref, opener) => chainFrom(ref, opener),
-                        why: state.why,
-                        onWhy: openWhy,
-                      }),
-                    )
+                }) : h(Workspace, { state, controls, scopeLabel, t }),
+                h('div', { hidden: !inbox },
+                  h(Outcomes, { outcomes, t, onDismiss: dismissOutcome }),
+                  pendingRows.length > 0
+                    ? h(
+                        'div',
+                        { className: 'nb-work' },
+                        showFilter ? h(VerdictFilter, {
+                          t,
+                          value: filter,
+                          counts: { all: num(pending.total), pass: passable, refused: refusedNow },
+                          onChange: setFilter,
+                        }) : null,
+                        h(Pending, {
+                          rows: pendingRows,
+                          t,
+                          onTrace: openTrace,
+                          onAction: openAction,
+                          active: state.traceFor,
+                          trace: state.trace,
+                          tracing: state.tracing,
+                          traceError,
+                          error: actionError,
+                          action: state.action,
+                          filter,
+                          onReason: setReason,
+                          onConfirm: runAction,
+                          onCancel: closeAction,
+                          onRetry: retryAction,
+                          onRefuse: refuseFromSummary,
+                          onChain: (ref, opener) => chainFrom(ref, opener),
+                          why: state.why,
+                          onWhy: openWhy,
+                        }),
+                      )
+                    : null,
+                  orphaned
+                    ? h(
+                        'section',
+                        { className: 'nb-section' },
+                        h(ActionDrawer, {
+                          action: state.action,
+                          row: null,
+                          error: actionError,
+                          t,
+                          onReason: setReason,
+                          onConfirm: runAction,
+                          onCancel: closeAction,
+                          onRetry: retryAction,
+                          onRefuse: refuseFromSummary,
+                          onChain: (ref, opener) => chainFrom(ref, opener),
+                          why: state.why,
+                          onWhy: openWhy,
+                        }),
+                      )
+                    : null,
+                ),
+                modern && inbox && !pendingRows.length && recentRows.length > 0 && !state.shortcut
+                  ? h(Section, { title: t('recent.title') },
+                      h(Recent, { recent: { rows: recentRows.slice(0, 3) }, t, onChain: chainFrom }))
                   : null,
-                orphaned
-                  ? h(
-                      'section',
-                      { className: 'nb-section' },
-                      h(ActionDrawer, {
-                        action: state.action,
-                        row: null,
-                        error: actionError,
-                        t,
-                        onReason: setReason,
-                        onConfirm: runAction,
-                        onCancel: closeAction,
-                        onRetry: retryAction,
-                        onRefuse: refuseFromSummary,
-                        onChain: (ref, opener) => chainFrom(ref, opener),
-                        why: state.why,
-                        onWhy: openWhy,
-                      }),
-                    )
-                  : null,
-                recentRows.length > 0
+                activity && recentRows.length > 0
                   ? h(
                       Collapsible,
                       { label: t('recent.title'), badge: String(recentRows.length), defaultOpen: pendingRows.length === 0 },
                       h(Recent, { recent: report.gate.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
                     )
                   : null,
-                h(
+                activity && report ? h(
                   Section,
                   { title: t('section.flow'), action: h('span', { className: 'nb-period' }, fill(t('window'), { n: formatters.count(report.days) })) },
                   h(Flow, { report, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
-                ),
+                ) : null,
                 // Anything the store holds can be traced, not only what is
                 // waiting: this is where a chain is asked for by name.
-                h(
+                sources || chain ? h(
                   Section,
                   { title: t('chain.title') },
-                  h(ChainLookup, {
+                  sources ? h(ChainLookup, {
                     t,
                     value: state.chainQuery ?? '',
                     onChange: (value) => store.set({ chainQuery: value }),
                     onSubmit: submitChain,
-                  }),
+                  }) : null,
                   chain !== null
                     ? h(ChainPanel, {
                         chain,
@@ -4341,16 +4699,16 @@ window.__ModuleLoader__.load({
                         onChain: (ref, opener) => chainFrom(ref, opener, { push: true }),
                       })
                     : null,
-                ),
+                ) : null,
                 // The team account, when one is configured. It is its own
                 // section and its own document: the loop above is one machine,
                 // and this is the thing many machines were merged into.
-                h(
+                activity ? h(
                   Section,
                   { title: t('team.title') },
                   h(Team, { team: state.team, t, onLoad: loadTeam }),
-                ),
-                h(
+                ) : null,
+                activity && report ? h(
                   'footer',
                   { className: 'nb-footer' },
                   h(
@@ -4437,7 +4795,7 @@ window.__ModuleLoader__.load({
                     projectNote ? h('p', { className: 'nb-note nb-note--quiet' }, projectNote) : null,
 
                   ),
-                ),
+                ) : null,
               )
             : null,
         ),

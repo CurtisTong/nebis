@@ -202,6 +202,12 @@ try {
       tasks: [{ taskId: '1'.repeat(24), type: 'review', tool: 'deepseek-harness' }] } }) })
   assert.equal(ok(await userPanel.today('zh')).pending, 1)
   assert.equal(ok(await userPanel.pending()).tasks[0].type, 'review')
+  const homeRun = async ([cmd]) => ({ ok: true, value: cmd === 'today' ? { scope: 'user', pending: { total: 2 } } : {} })
+  const homePanel = createShortcuts({ scope: 'user', run: homeRun })
+  assert.equal(ok(await homePanel.today('zh')).pending, 2)
+  const unavailable = createShortcuts({ scope: 'user', run: homeRun, taskProject: 'offline',
+    runFeedback: async () => ({ ok: false, error: 'unavailable' }) })
+  assert.equal(ok(await unavailable.today('zh')).pending, null, '独立目录读取失败时不能套用主目录数字')
   const list = ok(await review.pending())
   assert.equal(list.tasks.length, 1)
   const [{ taskId, reviewToken }] = list.tasks

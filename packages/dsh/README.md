@@ -91,19 +91,27 @@ of what was opened.
 
 ## The panel
 
-### Task reviews, knowledge effects and reflection history
+Open the panel from the Web UI sidebar. When the host provides `assistant`, the
+current mode and **Check status** stay in the top bar across all three tabs.
+Older hosts keep their existing controls.
+
+- **Inbox** suggests a next action based on the current status. Review tasks and
+  pending proposals here. Open **More** for **Reflect now** or **Preview DSH export**.
+- **Knowledge** lets you switch between **Search experience**, **Knowledge impact**
+  and **Source lookup**.
+- **Activity** shows reflection usage and lets you undo eligible memory additions
+  in **Activity history**. It also shows recent decisions, the run overview,
+  the team ledger when configured and technical details.
+
+### Task reviews, knowledge impact and reflection history
 
 - **Task review** shows pending work for the configured task directory. Choose a verdict or request a correction, then check the host, time, task ID and test evidence before confirming. Confirmation expires after five minutes and can be used once. New activity or another review requires a fresh preview. Corrected tasks stay pending. An older CLI without review digests is read-only here.
-- **Knowledge effects** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
+- **Knowledge impact** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
 - **Activity history** shows the trigger, review mode, usage, duration, draft count and outcome of a reflection. The 24-hour subtotal uses local prices and lists unpriced attempts separately. Unsent calls do not consume quota. Failed receipts are retried with the original ID. A new model call counts separately. Automatic mode requires confirmation. Returning to manual mode preserves the daily count.
 
 The user store filters pending reviews by the plugin startup directory. Set `panel.cwd` to an absolute project path in trusted host configuration to choose another directory. Project scope follows `panel.root`. The browser cannot supply a path. Records still go to the user store and use the session directory for project attribution even with automatic recall disabled. The plugin records `SKILL_UNAVAILABLE` only when the host message matches a specific skill call. Skill names and error text stay out of the reflection request.
 
 ### Review workflow
-
-Open the panel from the Web UI sidebar. **Today** shows progress alongside
-**Check status** and **Search experience**. Open **More** to reflect, view
-activity history or preview a DSH export.
 
 - **Manual review (default).** Click **Reflect now**. The plugin uses
   `agentDefaultModel` to select the configured model and `llm` to send compact
@@ -138,9 +146,9 @@ proposal title and wraps on narrow screens. Select **Review** (**View issue**
 for a blocked proposal) to open the summary, **Source** to trace the proposal,
 or **Refuse** to give a reason.
 
-**Recent decisions** appear after the list and before **Activity**.
-They include merges, refusals (with the kernel's code and advice or the
-reviewer's reason) and rollbacks in the reporting window.
+On the **Activity** tab, **Recent decisions** lists merges, refusals and rollbacks
+in the reporting window. Refusals show the kernel's code and advice or the
+reviewer's reason.
 
 For terminal reflection, run `nebis reflect` and close the batch with
 `nebis reflect --done` after filing proposals. Review pending items individually.
@@ -148,8 +156,8 @@ After merging, preview and confirm the DSH export here or run `nebis export --wr
 Every command names the store it acts on (`--scope user` / `--scope project`),
 and a project store says which directory to run it in.
 
-**Activity** covers four stages (Conversations, Reviews, Proposals and Skill
-usage). Each stage uses its own unit and total. The relevant
+The run overview on **Activity** covers four stages (Conversations, Reviews,
+Proposals and Skill usage). Each stage uses its own unit and total. The relevant
 stage flags dropped turns, unreadable records or batch files, merges with
 `--force` (including automatic merges) and unread skills. If retention has
 pruned part of the window, a note below the overview marks the counts as lower
@@ -173,8 +181,8 @@ that many machines were merged into carefully.
 
 The refusals are grouped by the kernel's own sentence for the kind of no, with the
 sentence to act on beside each code; a refusal by a person shows how many and in
-whose words, not a code. The turns by tool, the history before the retained window and the
-unreadable files are folded into “more”, whose button says how many were refused
+whose words, not a code. On **Activity**, the turns by tool, the history before the
+retained window and unreadable files are folded into “more”, whose button says how many were refused
 when any were; the kernel version, the revision, the store path, the retention,
 the watcher and the command that prints the same numbers in a terminal sit in
 “technical details”, under a line that says this is one machine's data.

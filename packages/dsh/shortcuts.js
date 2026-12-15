@@ -248,15 +248,17 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
 
     today: shortcut(async (locale) => {
       const flags = language(locale)
+      // 仅在验收目录与报告目录不同时单独查询，读取失败不能借用另一目录的计数。
+      const separate = scope === 'user' && runFeedback !== run
       const [status, result, directoryTasks] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
-        scope === 'user' && taskProject ? pending().catch(() => null) : null])
+        separate ? pending().catch(() => null) : null])
       const day = result.ok && result.value?.scope === scope ? result.value : null
       const warnings = day ? strings(day.warnings) : [result.error || 'nebis today unavailable']
       return {
         scope, counter: status.counters?.[scope]?.n ?? status.counter?.n ?? null,
         threshold: status.config?.N_TASKS ?? null, due: status.reflectionDue ?? null,
         batch: status.batch?.id ?? null, learnable: status.learnableInWindow ?? null,
-        tasks: day?.tasks?.tasks ?? null, pending: scope === 'user' ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
+        tasks: day?.tasks?.tasks ?? null, pending: separate ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
         taskProject, proposals: day?.proposals ?? null,
         reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,
