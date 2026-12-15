@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { layout, readUsage, readQueueSince } from './store.mjs'
 import { isExplicitCorrection, projectOf } from './observations.mjs'
+import { buildTasks } from './tasks.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { appendJsonl, sha256, shortSessionId } from './util.mjs'
@@ -27,7 +28,9 @@ export function appendExposure(scope, cwd, key, selected, now, headerBytes = 0) 
   const items = selected.map(({ knowledgeId, bytes, estimatedTokens, scope: source }) => ({
     knowledgeId, bytes, estimatedTokens, ...(source && source !== scope ? { scope: source } : {}),
   }))
-  appendJsonl(path.join(directory(scope, cwd), `${ts.slice(0, 10)}.jsonl`), { ts, ...key, headerBytes, items })
+  const { tool, session, project, taskId } = key
+  const task = taskId === undefined ? {} : { taskId: typeof taskId === 'string' && /^[a-f0-9]{24}$/.test(taskId) ? taskId : null }
+  appendJsonl(path.join(directory(scope, cwd), `${ts.slice(0, 10)}.jsonl`), { ts, tool, session, project, ...task, headerBytes, items })
 }
 
 export function exposureWindow(scope, cwd, start, now, warnings) {
@@ -103,6 +106,60 @@ export function sessionHistory(scope, cwd, key, now, warnings) {
 
 const sessionKey = (r) => JSON.stringify([r.tool, r.project, r.session])
 
+// 同任务内，同来源的同名知识换版后关闭旧版区间。再次切回旧版时单独核对，再按任务去重。
+function* versionWindows(exposures) {
+  const windows = new Map()
+  for (const event of exposures) for (const item of event.items) {
+    const id = sourceId(item)
+    const name = id.split('@')[0]
+    const at = Date.parse(event.ts)
+    if (!windows.has(name)) windows.set(name, [])
+    const versions = windows.get(name)
+    const last = versions.at(-1)
+    if (last?.at !== at) versions.push({ id, at, count: 1 })
+    else if (last.id === id) last.count++
+    else last.id = null
+  }
+  for (const versions of windows.values()) for (let i = 0; i < versions.length; i++) {
+    const current = versions[i]
+    if (!current.id) continue
+    while (versions[i + 1]?.id === current.id) current.count += versions[++i].count
+    yield { ...current, until: versions[i + 1]?.at ?? Infinity }
+  }
+}
+
+function taskEffects(groups, task, group) {
+  if (!group.exposures) return
+  const observations = group.rows.map((row) => ({ ts: Date.parse(row.ts), failed: row.signals.some((s) => s?.type === 'S1') }))
+  for (const row of group.claudeUsage ?? []) if (row.ts) observations.push({ ts: Date.parse(row.ts) })
+  for (const event of group.correctionEvents) observations.push(event)
+  for (const { id, at, until, count } of versionWindows(group.exposures)) {
+    const item = groups.get(id)
+    item.assigned += count
+    const evidence = item.evidence
+    if (!evidence.has(task.id)) evidence.set(task.id, { taskId: task.id, read: null, observed: null, failed: null,
+      corrected: null, postRead: null, postReadFlagged: null })
+    const detail = evidence.get(task.id)
+    let firstRead = Infinity
+    for (const read of group.reads ?? []) {
+      if (read.id === id && read.ts >= at && read.ts < until) firstRead = Math.min(firstRead, read.ts)
+    }
+    if (Number.isFinite(firstRead)) detail.read = true
+    for (const row of observations) {
+      if (!(row.ts > at && row.ts < until) || (row.knowledgeId && row.knowledgeId !== item.knowledgeId)) continue
+      detail.observed = true
+      if (row.failed) detail.failed = true
+      else if (!group.unassignedFailure && row.failed === false) detail.failed ??= false
+      if (row.corrected) detail.corrected = true
+      else if (!group.unassignedCorrections && !task.corrected) detail.corrected ??= false
+      if (row.ts > firstRead) {
+        detail.postRead = true
+        if (row.failed || row.corrected) detail.postReadFlagged = true
+      }
+    }
+  }
+}
+
 export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } = {}) {
   const warnings = new Set()
   const start = now - days * day
@@ -126,7 +183,7 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
       const id = sourceId(item)
       const versions = sessions.get(key).versions
       versions.set(id, Math.min(versions.get(id) ?? Infinity, Date.parse(event.ts)))
-      if (!groups.has(id)) groups.set(id, { knowledgeId: item.knowledgeId, ...(item.scope ? { scope: item.scope } : {}), exposures: 0, bytes: 0, estimatedTokens: 0, first: new Map() })
+      if (!groups.has(id)) groups.set(id, { knowledgeId: item.knowledgeId, ...(item.scope ? { scope: item.scope } : {}), exposures: 0, bytes: 0, estimatedTokens: 0, first: new Map(), assigned: 0, evidence: new Map() })
       const group = groups.get(id)
       group.exposures++
       group.bytes += item.bytes
@@ -144,7 +201,11 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
       const key = sessionKey({ tool: row.tool, project: digest(root), session: digest(row.session) })
       sessions.get(key)?.events.push(row)
     }
-    for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })) {
+    const reads = readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })
+    const report = buildTasks(scope, cwd, { days, now, rows: records, evidenceRows: { exposures: history, reads },
+      onTask: (task, group) => taskEffects(groups, task, group) })
+    for (const warning of report.warnings) warnings.add(warning)
+    for (const read of reads) {
       if (read?.scope !== scope || typeof read.session !== 'string' || !['skill', 'memory'].includes(read.kind) || isFixture(read)) continue
       const matches = ids.get(digest(read.session))?.filter((s) => (!read.tool || s.tool === read.tool) &&
         (!read.projectHash || s.project === read.projectHash) && (scope !== 'user' || read.projectHash))
@@ -152,7 +213,7 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
     }
   }
   const items = []
-  for (const { first, ...item } of groups.values()) {
+  for (const { first, assigned, evidence, ...item } of groups.values()) {
     const [name, version] = sourceId(item).split('@')
     const stats = { sessions: first.size, readSessions: 0, observedSessions: 0, failedSessions: 0, correctedSessions: 0, coExposedSessions: 0,
       postReadSessions: 0, postReadFlaggedSessions: 0 }
@@ -176,7 +237,11 @@ export function buildEffects(scope, cwd, { days = 30, now = Date.now(), rows } =
       if (later.some((e) => e.signals.some(isExplicitCorrection))) stats.correctedSessions++
       if (session.versions.size > 1) stats.coExposedSessions++
     }
-    items.push({ ...item, ...stats })
+    const taskEvidence = [...evidence.values()].sort((a, b) => a.taskId.localeCompare(b.taskId))
+    const count = (field) => taskEvidence.filter((row) => row[field] === true).length
+    items.push({ ...item, ...stats, tasks: taskEvidence.length, readTasks: count('read'), observedTasks: count('observed'),
+      failedTasks: count('failed'), correctedTasks: count('corrected'), postReadTasks: count('postRead'),
+      postReadFlaggedTasks: count('postReadFlagged'), unattributedExposures: item.exposures - assigned, taskEvidence })
   }
   items.sort((a, b) => b.bytes - a.bytes || a.knowledgeId.localeCompare(b.knowledgeId))
   return { scope, window, items, fixedBytes, warnings: [...warnings], note: 'Exposure counts hook output. fixedBytes totals all headers. S1 and S2 follow exposure, postRead counts require a matching read first. Associations do not establish causality. Tokens are estimates.' }

@@ -52,7 +52,7 @@ const feedbackKeys = ['scope', 'taskId', 'status', 'source', 'evidence', 'minute
 export const JSON_CONTRACT = {
   sync: { required: syncKeys, allowed: [...syncKeys, 'snapshotOnly'], probes: [['requests', 'number'], ['write', 'boolean']] },
   feedback: { required: feedbackKeys, allowed: [...feedbackKeys, 'maintenanceMinutes', 'purpose', 'proofHash'],
-    probes: [['written', 'boolean'], ['taskId', 'string'], ['status', 'enum:accepted|rejected|corrected']] },
+    probes: [['written', 'boolean'], ['taskId', 'string'], ['status', 'enum:accepted|rejected|corrected|skip']] },
   experiment: { required: experimentKeys, allowed: [...experimentKeys, 'plan'], probes: [['status', 'string'], ['plan.days', 'number'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
   'experiment report': { required: experimentKeys, allowed: experimentKeys, probes: [['daily', 'array'], ['arms', 'object|null'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
   'skills audit': skillAudit,

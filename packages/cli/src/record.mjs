@@ -85,6 +85,10 @@ export function billingOf(value) {
   return { provider, model, input, cacheRead, cacheWrite, output }
 }
 
+export function hostIdDigest(value) {
+  return (typeof value === 'string' && value.trim()) || Number.isSafeInteger(value) ? sha256(String(value)).slice(0, 24) : null
+}
+
 // 插件在发往内核前已做摘要。直接提交的 requestId 始终按原文处理。
 export function measurements(raw) {
   const fields = {}
@@ -168,6 +172,12 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   const fields = measurements(raw)
+  if (source === 'plugin') {
+    const task = hostIdDigest(raw.task_id ?? raw.taskId)
+    const turn = hostIdDigest(raw.turn_id ?? raw.turnId)
+    if (task) fields.taskHash = task
+    if (turn) fields.turn = turn
+  }
   if (source === 'plugin' && raw.usageKind === 'turn' && ['opencode', 'deepseek-harness'].includes(adapterTool)) {
     // OpenCode 1.x 的账单若校验失败，不能把同一行的累计 tokens 当成本轮增量。
     const turnTokens = adapterTool === 'opencode' && raw.billing === undefined &&

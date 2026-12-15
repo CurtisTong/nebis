@@ -211,6 +211,21 @@ try {
   const unavailable = createShortcuts({ scope: 'user', run: homeRun, taskProject: 'offline',
     runFeedback: async () => ({ ok: false, error: 'unavailable' }) })
   assert.equal(ok(await unavailable.today('zh')).pending, null, '独立目录读取失败时不能套用主目录数字')
+  const reminderDir = path.join(temp, 'reminders')
+  let kind = 'sample'
+  let day = new Date(2026, 0, 1, 12).getTime()
+  const window = () => createShortcuts({ scope: 'project', now: () => day, reminderDir,
+    run: async () => ({ ok: true, value: { scope: 'project', pending: { total: 1,
+      recent: [{ taskId: 'a'.repeat(24), reviewToken: 'b'.repeat(64), reviewKind: kind, featured: true, prompt: 'private' }] } } }) })
+  const reminders = await Promise.all([window().today(), window().today()])
+  assert.equal(reminders.filter((result) => ok(result).reminder).length, 1)
+  assert.doesNotMatch(JSON.stringify(reminders), /private/)
+  day += 86400000
+  kind = 'diagnostic'
+  assert.equal(ok(await window().today()).reminder, null)
+  kind = 'routine'
+  assert.equal(ok(await window().today()).reminder.reviewKind, kind)
+  assert.equal(ok(await window().today()).reminder, null)
   const list = ok(await review.pending())
   assert.equal(list.tasks.length, 1)
   const [{ taskId, reviewToken }] = list.tasks

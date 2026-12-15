@@ -4,6 +4,7 @@ import { loadConfig } from './cli-core.mjs'
 import { exposureKey, projectDigest } from './exposure.mjs'
 import { correctionCategory } from './hook.mjs'
 import { classifyTask } from './recall.mjs'
+import { hostIdDigest as turnDigest } from './record.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { layout, withStoreLock } from './store.mjs'
 import { appendJsonl, sha256 } from './util.mjs'
@@ -16,9 +17,7 @@ const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(
 const sessionKey = ({ project, tool, session }) => digest(JSON.stringify([project, tool, session]))
 const retainedSince = (cwd, now) => now - loadConfig(cwd).QUEUE_RETENTION_DAYS * 86400000
 
-export function turnDigest(value) {
-  return (typeof value === 'string' && value.trim()) || Number.isSafeInteger(value) ? digest(String(value)) : null
-}
+export { turnDigest }
 
 export function explicitTaskKey(key, taskId) {
   return taskKeyFromDigest(key, turnDigest(taskId))
@@ -30,7 +29,7 @@ export function taskKeyFromDigest(key, external) {
 
 // 统计文件只允许位于已有库中。目录和文件都不跟随链接，也不在只读查询中建目录。
 export function taskDirectory(scope, cwd, kind) {
-  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback', 'decisions', 'test-results', 'reflection-usage'].includes(kind)) return null
+  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback', 'decisions', 'test-results', 'reflection-usage', 'review-history'].includes(kind)) return null
   const { root, stats } = layout(scope, { cwd })
   const dir = path.join(stats, kind)
   const info = (file) => fs.lstatSync(file, { throwIfNoEntry: false })

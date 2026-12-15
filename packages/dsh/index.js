@@ -7,6 +7,7 @@ import path from 'node:path'
 
 import { createPanel, createRootResolver, runKernelJson } from './panel.js'
 import { createReflector } from './reflection.js'
+import { createReceipts } from './receipts.js'
 
 /**
  * nebis adapter for DeepSeek Harness.
@@ -437,11 +438,16 @@ export function looksLikeCorrection(text) {
  * stderr is drained either way: an unread pipe fills at 64 KiB and blocks the
  * child until the kill timer fires, which is the stall this path exists to avoid.
  */
-function spawnQuiet(command, args, { cwd, input = null, label }) {
+function spawnQuiet(command, args, { cwd, input = null, label, timeoutMs = 30_000 }) {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
-      stdio: [input === null ? 'ignore' : 'pipe', 'ignore', 'pipe'],
+      stdio: [input === null ? 'ignore' : 'pipe', input === null ? 'ignore' : 'pipe', 'pipe'],
       cwd,
+    })
+    // 持续排空输出，超过上限即无法核对整份回包。
+    let stdout = ''
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => {
+      if (stdout !== null) stdout = stdout.length + chunk.length <= 65536 ? stdout + chunk : null
     })
     // A child that exits before reading stdin makes this write fail; without a
     // listener that is an unhandled stream error in the host's process.
@@ -454,14 +460,28 @@ function spawnQuiet(command, args, { cwd, input = null, label }) {
     })
     // Never block a turn on the adapter failing: a broken hook must degrade to
     // "no record", never to "the user's turn hangs".
-    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+    const timer = setTimeout(() => {
+      resolve('timeout')
+      child.kill('SIGKILL')
+      child.stdin?.destroy()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }, timeoutMs)
     child.on('close', (code, signal) => {
       clearTimeout(timer)
-      if (debug && (code !== 0 || signal)) {
-        const last = stderr.trim().split('\n').pop() ?? ''
-        process.stderr.write(`nebis adapter: ${command} ${label} exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
+      if (code !== 0 || signal) {
+        if (debug) {
+          const last = stderr.trim().split('\n').pop() ?? ''
+          process.stderr.write(`nebis adapter: ${command} ${label} exited ${signal ?? code}${last ? `: ${last}` : ''}\n`)
+        }
+        return resolve('exit')
       }
-      resolve()
+      if (input === null) return resolve(null)
+      try {
+        const result = JSON.parse(stdout)
+        if (result?.queued === true && result.scope === 'user') return resolve(null)
+      } catch { /* 未取得有效的入队确认 */ }
+      resolve('unconfirmed')
     })
     child.on('error', (err) => {
       clearTimeout(timer)
@@ -474,12 +494,12 @@ function spawnQuiet(command, args, { cwd, input = null, label }) {
             : `could not run ${command}: ${err.code ?? err.message}`
         process.stderr.write(`nebis adapter: ${why}\n`)
       }
-      resolve()
+      resolve('start')
     })
-  })
+  }).catch(() => 'start')
 }
 
-function emit(record, command, commandArgs = []) {
+function emit(record, command, commandArgs, timeoutMs) {
   return spawnQuiet(command, [...commandArgs, 'record', '--tool', record.tool, '--source', 'plugin', '--json'], {
     // Pin the store to the user scope. Without this the kernel resolves the
     // scope from whatever directory the app happened to be started in, so the
@@ -487,6 +507,7 @@ function emit(record, command, commandArgs = []) {
     cwd: os.homedir(),
     input: JSON.stringify(record),
     label: 'record',
+    timeoutMs,
   })
 }
 
@@ -500,8 +521,10 @@ function emit(record, command, commandArgs = []) {
  * is where the host looked for skills: a project store's skill and the user
  * store's skill of the same name are different items.
  */
-function emitUsage(names, sessionId, cwd, command, commandArgs = []) {
-  return spawnQuiet(command, [...commandArgs, 'usage', 'skill', ...names, '--session', sessionId, '--any-scope'], {
+function emitUsage(names, sessionId, cwd, command, commandArgs, record) {
+  const id = record.task_id ?? record.turn_id
+  const delivery = id == null ? [] : ['--delivery', `${record.task_id == null ? 'turn' : 'task'}-${createHash('sha256').update(String(id)).digest('hex').slice(0, 24)}`]
+  return spawnQuiet(command, [...commandArgs, 'usage', 'skill', ...names, '--session', sessionId, '--any-scope', ...delivery], {
     cwd: cwd ?? os.homedir(),
     label: 'usage',
   })
@@ -527,7 +550,7 @@ function cwdOf(session) {
  * a Web carrier has no `ctx.connection`, and the plugin then records turns and
  * serves no page, rather than failing to load.
  */
-function installPanel(ctx, config, { command, commandArgs }) {
+function installPanel(ctx, config, { command, commandArgs, readReceipt }) {
   const settings = config.panel ?? {}
   if (settings.enabled === false) return
   // A composition that cannot inject also cannot serve a browser (that is
@@ -560,6 +583,7 @@ function installPanel(ctx, config, { command, commandArgs }) {
     root: configuredRoot,
     run,
     runFeedback,
+    readReceipt,
     taskProject: taskCwd === os.homedir() ? null : path.basename(taskCwd) || '/',
     resolveRoot: createRootResolver({ run, scope }),
     ledger: ledgerFile,
@@ -608,6 +632,18 @@ function installPanel(ctx, config, { command, commandArgs }) {
   return panel
 }
 
+// 只取宿主轮次事件和首步提供的标识。同一轮来源冲突时不猜测归属。
+function hostIds(...sources) {
+  const ids = {}
+  for (const key of ['turn', 'task']) {
+    const values = sources.flatMap((data) => [data?.[`${key}_id`], data?.[`${key}Id`], key === 'turn' ? data?.turn : null])
+      .filter((id) => Number.isSafeInteger(id) || (typeof id === 'string' && id.trim() && id.length <= 256))
+    if (new Set(values.map(String)).size > 1) return {}
+    if (values.length) ids[`${key}_id`] = values[0]
+  }
+  return ids
+}
+
 // 只在首步已获准进入时附加消息，保持原始用户输入和其他中间件的决定。
 function installRecall(ctx, sessionState, command, commandArgs) {
   ctx.inject(['subagents'], (host) => {
@@ -615,7 +651,7 @@ function installRecall(ctx, sessionState, command, commandArgs) {
       const decision = await next()
       try {
         if (payload?.step !== 1 || payload.signal?.aborted || decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
-        const { agent, turn, signal } = payload
+        const { agent, signal } = payload
         if (!agent || host.subagents.rootOf(agent) !== agent) return decision
         const session = sessionIdOf(agent.session)
         if (!session || decision.messages.some((m) => m?.source?.kind === name)) return decision
@@ -627,10 +663,11 @@ function installRecall(ctx, sessionState, command, commandArgs) {
           .join('\n').trim()
         if (!prompt) return decision
         state.recallCwd = cwd
+        state.recallIds = hostIds(payload)
         const args = [...commandArgs, 'hook', '--tool', 'deepseek-harness', '--source', 'plugin', '--scope', 'user']
         const run = promisify(execFile)(command, args, { cwd, signal, timeout: 2500, killSignal: 'SIGKILL', maxBuffer: 65536 })
         run.child.stdin.on('error', () => {})
-        run.child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, turn_id: turn, prompt }))
+        run.child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, ...hostIds(state.startIds, state.recallIds), prompt }))
         const { stdout } = await run
         if (!stdout || signal?.aborted) return decision
         const output = JSON.parse(stdout)?.hookSpecificOutput
@@ -652,7 +689,10 @@ export function apply(ctx, config = {}) {
   // Recording which skills were read is a separate switch from recording turns:
   // a member may want the loop's evidence without a log of what they opened.
   const recordUsage = config.usage !== false
-  installPanel(ctx, config, { command, commandArgs })
+  const receipts = createReceipts({ persist: typeof ctx.inject === 'function' || !!process.env.DSH_PROFILE_DIR })
+  const timeoutMs = Number.isSafeInteger(config.recordTimeoutMs) && config.recordTimeoutMs > 0
+    ? Math.min(config.recordTimeoutMs, 30_000) : 30_000
+  installPanel(ctx, config, { command, commandArgs, readReceipt: receipts.read })
   // Per session, the events since the last `turn/end`. Insertion order is LRU
   // order: re-inserting on write keeps the oldest session at the front.
   const sessions = new Map()
@@ -667,8 +707,25 @@ export function apply(ctx, config = {}) {
 
   ctx.on('session/event', (session, event) => {
     const sessionId = sessionIdOf(session)
-    if (sessionId === null || !event || typeof event.type !== 'string') return
+    if (!event || typeof event.type !== 'string') return
+    if (!sessionId?.trim()) {
+      if (['turn/start', 'user/message', 'turn/end'].includes(event.type)) receipts.invalid()
+      return
+    }
     const state = sessionState(sessionId, session)
+    if (event.type === 'turn/start') {
+      const ids = hostIds(event.data ?? event)
+      if (state.started && (ids.turn_id === undefined || ids.turn_id !== state.startIds?.turn_id)) {
+        state.events = []
+        state.reads.drain()
+        delete state.recallIds
+        delete state.recallCwd
+      }
+      state.startIds = ids
+      receipts.start(state, event)
+    } else if (['user/message', 'tool/call', 'tool/result', 'assistant/message'].includes(event.type)) {
+      receipts.start(state, event)
+    }
     state.events.push(event)
     if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS)
     // Outside the capped window on purpose: the oldest events of a long turn are
@@ -689,13 +746,15 @@ export function apply(ctx, config = {}) {
     // 子进程仍从主目录写用户库，任务归属以宿主报告的项目为准。
     const origin = state.recallCwd ?? state.cwd
     if (origin && path.isAbsolute(origin)) record.cwd = origin
+    Object.assign(record, hostIds(state.startIds, state.recallIds, event.data ?? event))
+    delete state.startIds
+    delete state.recallIds
     delete state.recallCwd
     state.turns = (state.turns ?? 0) + 1
     // 没有纠正或失败的轮次也可能携带真实用量或验收。
-    if (record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined) {
-      void emit(record, command, commandArgs)
-    }
-    if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, state.cwd, command, commandArgs)
+    const shouldWrite = record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined
+    receipts.finish(state, shouldWrite ? (ts) => emit({ ...record, ts }, command, commandArgs, timeoutMs) : null)
+    if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, origin, command, commandArgs, record)
   })
 
   return () => sessions.clear()

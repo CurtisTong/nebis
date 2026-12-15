@@ -115,7 +115,7 @@ Usage: nebis <command> [options]
   feedback --latest --accepted  preview a review and get a pinned task ID
   feedback --batch <id,id> --accepted  preview several reviews, --write saves them
   feedback --task <id> --test-result <path>  attach a local test summary
-  feedback --accepted|--rejected|--corrected  preview a task review, --write saves it
+  feedback --accepted|--rejected|--corrected|--skip  preview a task review, --write saves it
   experiment plan|start|stop|report  inspect or manage the project recall study
   roi [--file <path>]     check net savings and sensitivity, or review coverage without pairs
   today                   review outstanding work, recall and experiment progress
@@ -179,6 +179,7 @@ Options:
                           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote or insights: comma-separated project roots
   --session <id>          with usage: session id to attach
+  --delivery <digest>     DSH usage skill --any-scope task or turn reference
   --any-scope             with usage skill: record each read in whichever store holds the skill
   --list                  with pull: the team's most recently updated pages instead of a search
   --db <path>             local ZCode SQLite database for sync
@@ -192,6 +193,7 @@ Options:
   --accepted              mark the selected delivery accepted
   --rejected              mark the selected delivery rejected
   --corrected             record an explicit correction
+  --skip                  defer feedback for this task snapshot (requires --task and --review-token)
   --minutes <n>           human review minutes for feedback
   --purpose <kind>        feedback cost category: delivery, maintenance or experiment
   --maintenance <n>       knowledge maintenance minutes for feedback
@@ -589,6 +591,11 @@ function observedSkillRead(raw, scope, tool, cwd) {
   // 版本绑定到实际打开过的正文，供曝光和读取归因核对。
   const version = sha256(fs.readFileSync(expected, 'utf8')).slice(0, 12)
   const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
+  const key = exposureKey(tool, sessionId, cwd)
+  const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
+  const turn = turnDigest(raw.turn_id ?? raw.turnId)
+  if (id) row.taskId = id
+  if (turn) row.turn = turn
   withStoreLock(scope, () => appendUsage(scope, row, { cwd }), { cwd, timeoutMs: 0 })
   return true
 }
@@ -634,8 +641,9 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
         taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
       const assignment = task && assignExperiment(scope, cwd, task, now)
       let decision = assignment?.arm === 'baseline' ? { reason: 'baseline' } : null
+      const key = exposureKey(tool, session, cwd)
       const rendered = decision ? null : promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
-        exposureKey(tool, session, cwd), now, (result) => { decision = result.decision })
+        key && { ...key, taskId: task?.id ?? null }, now, (result) => { decision = result.decision })
       recordDecision(scope, cwd, task, now, decision)
       if (rendered) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: rendered.text } }) + '\n')
     }
@@ -1314,6 +1322,11 @@ function usageAnyScope(flags, names, scope, cwd) {
         if (!skill) { unknown.push(name); continue }
         const record = { ts: nowIso(), scope: target, kind: 'skill', name, session,
           version: skill.hash.slice(0, 12), projectHash: projectDigest(cwd) }
+        if (flags.delivery) {
+          const [kind, hash] = flags.delivery.split('-')
+          record.tool = 'deepseek-harness'
+          record[kind === 'task' ? 'taskHash' : 'turn'] = hash
+        }
         appendUsage(target, record, { cwd })
         recorded.push(record)
       }
@@ -1338,6 +1351,8 @@ function usageAnyScope(flags, names, scope, cwd) {
 }
 
 function cmdUsage(flags, args, cwd) {
+  if (flags.delivery !== undefined && (!flags['any-scope'] || !flags.session || args[0] !== 'skill' ||
+      !/^(task|turn)-[a-f0-9]{24}$/.test(flags.delivery))) die('Invalid DSH skill delivery reference', 2)
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
 
@@ -1610,7 +1625,7 @@ function cmdEffects(flags, args, cwd) {
   const report = buildEffects(scope, cwd, { days: Number(flags.days ?? 30) })
   const lines = [`Knowledge exposure (${scope}, last ${report.window.days}d)`]
   for (const row of report.items) {
-    lines.push(`${row.knowledgeId}  exposed ${row.exposures}  ${row.bytes}B  reads ${row.readSessions}/${row.sessions}  observed ${row.observedSessions}  S1 ${row.failedSessions}  corrected ${row.correctedSessions}  after read ${row.postReadFlaggedSessions}/${row.postReadSessions}`)
+    lines.push(`${row.knowledgeId}  exposed ${row.exposures}  ${row.bytes}B  reads ${row.readSessions}/${row.sessions}  observed ${row.observedSessions}  S1 ${row.failedSessions}  corrected ${row.correctedSessions}  after read ${row.postReadFlaggedSessions}/${row.postReadSessions}  tasks ${row.tasks}  corrected tasks ${row.correctedTasks}  unassigned exposures ${row.unattributedExposures}`)
   }
   if (!report.items.length) lines.push('No retained exposure.')
   out(report, flags.json, [...lines, ...report.warnings, report.note].join('\n'))
@@ -2448,7 +2463,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2506,6 +2521,7 @@ export async function main(argv = process.argv.slice(2)) {
         accepted: { type: 'boolean' },
         rejected: { type: 'boolean' },
         corrected: { type: 'boolean' },
+        skip: { type: 'boolean' },
         draft: { type: 'boolean' },
         model: { type: 'string' },
         'task-type': { type: 'string' },
@@ -2522,6 +2538,7 @@ export async function main(argv = process.argv.slice(2)) {
         show: { type: 'string' },
         projects: { type: 'string' },
         session: { type: 'string' },
+        delivery: { type: 'string' },
         'any-scope': { type: 'boolean', default: false },
         list: { type: 'boolean', default: false },
         limit: { type: 'string' },
@@ -2576,9 +2593,9 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 async function dispatch(command, flags, args, cwd) {
-  const owners = { check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
+  const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
-    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
+    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)
   }
@@ -2626,8 +2643,8 @@ async function dispatch(command, flags, args, cwd) {
     case 'feedback':
       return cmdFeedback(flags, args, cwd)
     case 'experiment':
-      return cmdExperiment(flags, args, cwd, ({ scope, days, now }) =>
-        buildMeasuredTasks(scope, cwd, { days, now, pricesFile: flags.prices }).tasks)
+      return cmdExperiment(flags, args, cwd, ({ scope, days, now, onTask }) =>
+        buildMeasuredTasks(scope, cwd, { days, now, onTask, pricesFile: flags.prices }).tasks)
     case 'tasks':
       return cmdTasks(flags, args, cwd, buildMeasuredTasks)
     case 'setup':

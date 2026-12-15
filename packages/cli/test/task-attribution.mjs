@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
+import { appendExposure, buildEffects, exposureKey } from '../src/exposure.mjs'
+import { pendingFeedback } from '../src/feedback.mjs'
+import { normalize } from '../src/record.mjs'
+import { appendQueue, appendUsage } from '../src/store.mjs'
+import { buildTasks } from '../src/tasks.mjs'
+import { appendJsonl } from '../src/util.mjs'
+
+const now = Date.now() - 1000
+const iso = (delta) => new Date(now + delta).toISOString()
+const knowledgeId = 'skill:export@123456789abc'
+const other = 'skill:export@abcdef123456'
+const correction = { type: 'S2', categories: { explicit: 1 } }
+
+function sandbox(t, tool = 'zcode') {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-task-attribution-')))
+  const cwd = path.join(root, 'project')
+  const home = path.join(root, 'home')
+  for (const dir of [cwd, home]) fs.mkdirSync(path.join(dir, '.nebis'), { recursive: true })
+  for (const name of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR']) {
+    const saved = process.env[name]
+    t.after(() => { if (saved === undefined) delete process.env[name]; else process.env[name] = saved })
+    if (['HOME', 'USERPROFILE'].includes(name)) process.env[name] = home
+    else delete process.env[name]
+  }
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const session = 'private-session'
+  const key = exposureKey(tool, session, cwd)
+  const prompt = (delta, prompt, taskId) => observeTask('project', cwd, { tool, session, prompt, now: now + delta, taskId })
+  const expose = (delta, taskId, id = knowledgeId, scope = 'project') => appendExposure('project', cwd,
+    { ...key, ...(taskId !== undefined && { taskId }) }, [{ knowledgeId: id, bytes: 4, estimatedTokens: 1, scope }], now + delta)
+  const read = (delta, id = knowledgeId, extra = {}) => appendUsage('project', { scope: 'project', tool, session, ts: iso(delta),
+    kind: 'skill', name: 'export', version: id.split('@')[1], projectHash: key.project, ...extra }, { cwd })
+  const event = (delta, fields = {}) => appendQueue('project', { project: 'project', session, tool, ts: iso(delta),
+    source: 'native-hook', signals: [], ...fields }, { cwd })
+  const review = (delta, id, status = 'accepted', knowledgeId = null) => appendJsonl(taskFile(taskDirectory('project', cwd, 'feedback'), id), {
+    ts: iso(delta), status, source: 'manual', evidence: 'user', minutes: null, knowledgeId,
+  })
+  const effects = () => buildEffects('project', cwd, { now }).items
+  const tasks = () => buildTasks('project', cwd, { now }).tasks
+  return { cwd, prompt, expose, read, event, review, effects, tasks, session }
+}
+
+test('同会话 A 的导出经验保留会话信号，B 的登录纠正和读取只归 B', (t) => {
+  const { prompt, expose, read, event, effects, tasks } = sandbox(t)
+  const a = prompt(-90, '实现订单导出')
+  expose(-90, a.id)
+  event(-80)
+  const b = prompt(-70, '调整登录布局')
+  read(-60)
+  prompt(-50, '不对，登录布局要重新做')
+  event(-49, { outcome: 'partial', signals: [correction] })
+  const [item] = effects()
+  assert.deepEqual([item.correctedSessions, item.readSessions, item.postReadFlaggedSessions], [1, 1, 1])
+  assert.deepEqual([item.tasks, item.readTasks, item.observedTasks, item.correctedTasks, item.postReadFlaggedTasks], [1, 0, 1, 0, 0])
+  assert.equal(item.taskEvidence[0].taskId, a.id)
+  assert.equal(item.taskEvidence[0].read, null)
+  assert.equal(tasks().find((row) => row.id === b.id).corrected, true)
+  assert.doesNotMatch(JSON.stringify(item), /private-|登录|订单|nebis-task-attribution-/)
+})
+
+test('按来源、版本和先后顺序核对，切换版本后的信号不污染旧版，重复曝光只计一项任务', (t) => {
+  const { prompt, expose, read, event, effects } = sandbox(t)
+  const a = prompt(-100, '实现订单导出')
+  event(-95, { signals: [{ type: 'S1' }] })
+  read(-90)
+  expose(-80)
+  expose(-70, a.id)
+  read(-65, other)
+  expose(-60, a.id, other)
+  expose(-60, a.id, other, 'team')
+  read(-55, other)
+  prompt(-50, '不对，导出字段错了')
+  event(-40, { signals: [{ type: 'S1' }] })
+  const items = effects()
+  const old = items.find((item) => item.knowledgeId === knowledgeId)
+  const current = items.find((item) => item.knowledgeId === other && !item.scope)
+  assert.deepEqual([old.tasks, old.readTasks, old.correctedTasks, old.failedTasks, old.unattributedExposures], [1, 0, 0, 0, 0])
+  assert.deepEqual([current.readTasks, current.correctedTasks, current.failedTasks, current.postReadTasks, current.postReadFlaggedTasks], [1, 1, 1, 1, 1])
+  assert.equal(items.find((item) => item.scope === 'team').taskEvidence[0].read, null)
+})
+
+test('带版本的人工纠正只影响对应版本，保留同任务其他知识的独立结果', (t) => {
+  const { prompt, expose, review, effects } = sandbox(t)
+  const a = prompt(-90, '实现订单导出')
+  expose(-80, a.id)
+  expose(-70, a.id, 'memory:layout@abcdef123456')
+  review(-60, a.id, 'corrected', knowledgeId)
+  const items = effects()
+  assert.equal(items.find((item) => item.knowledgeId === knowledgeId).correctedTasks, 1)
+  assert.equal(items.find((item) => item.knowledgeId !== knowledgeId).correctedTasks, 0)
+})
+
+test('同来源同毫秒出现两版时不按日志先后猜测有效版本，后续单版可恢复归属', (t) => {
+  const { prompt, expose, read, event, effects } = sandbox(t)
+  const a = prompt(-100, '实现订单导出')
+  expose(-90, a.id)
+  expose(-90, a.id, other)
+  event(-80, { signals: [{ type: 'S1' }] })
+  expose(-70, a.id, other)
+  read(-60, other)
+  const items = effects()
+  assert.ok(items.every((item) => item.unattributedExposures === 1 && item.failedTasks === 0))
+  assert.equal(items.find((item) => item.knowledgeId === other).readTasks, 1)
+})
+
+test('无任务边界、同毫秒歧义、失效或未知任务摘要单列，缺失证据保留未知', (t) => {
+  const { prompt, expose, event, effects, tasks } = sandbox(t)
+  expose(-100)
+  event(-99)
+  const a = prompt(-90, '实现订单导出')
+  prompt(-90, '调整登录布局')
+  expose(-89)
+  prompt(-80, '检查新模块')
+  expose(-75, null)
+  expose(-70, 'f'.repeat(24))
+  expose(-60, a.id)
+  const [item] = effects()
+  assert.deepEqual([item.exposures, item.unattributedExposures, item.tasks], [5, 4, 1])
+  const [detail] = item.taskEvidence
+  assert.deepEqual([detail.taskId, detail.read, detail.observed, detail.failed, detail.corrected], [a.id, null, null, null, null])
+  assert.equal(tasks().filter((task) => task.knowledgeIds.length).length, 1)
+  assert.ok(tasks().every((task) => task.tokens === null && task.accepted === null && task.used === null))
+})
+
+test('已有纠正和复验后再发生独立明确纠正，保留原验收并重新列入待验收', (t) => {
+  const { cwd, prompt, event, review, tasks } = sandbox(t)
+  const a = prompt(-100, '实现订单导出')
+  prompt(-90, '不对，请重做')
+  review(-80, a.id)
+  event(-70, { signals: [correction], outcome: 'partial', event: 'UserPromptSubmit' })
+  const [task] = tasks()
+  assert.deepEqual([task.accepted, task.corrected, task.lastCorrectionAt, task.feedback.length], [null, true, iso(-70), 1])
+  assert.deepEqual(pendingFeedback('project', cwd, { now }).tasks.map((r) => r.taskId), [a.id])
+  review(-60, a.id)
+  event(-50, { event: 'Stop', signals: [correction] })
+  assert.equal(tasks()[0].accepted, true)
+  assert.equal(tasks()[0].feedback.length, 2)
+})
+
+test('DSH 关闭自动召回时优先按任务核对，只有轮次的交付独立验收，无标识留在会话中', (t) => {
+  const tool = 'deepseek-harness'
+  const { cwd, event, review, tasks, session } = sandbox(t, tool)
+  const deliver = (delta, ids, signals = []) => {
+    const row = normalize({ session, ts: iso(delta), signals, ...ids }, { cwd, tool, source: 'plugin' })
+    assert.doesNotMatch(JSON.stringify(row), /private-(?:work|turn)/)
+    event(delta, { ...row, project: 'project' })
+  }
+  deliver(-100, { task_id: 'private-work', turn_id: 'private-turn-1' })
+  const [a] = tasks()
+  review(-95, a.id)
+  deliver(-90, { turn_id: 'private-turn-2' })
+  deliver(-80, { turnId: 'private-turn-3' })
+  deliver(-75, { turn_id: 'private-turn-2' })
+  deliver(-70, {})
+  const before = tasks()
+  assert.equal(before.length, 4)
+  assert.equal(before.find((row) => row.id === a.id).accepted, true)
+  assert.ok(before.every((row) => row.tokens === null && row.turns === null && row.used === null))
+  deliver(-60, { taskId: 'private-work', turnId: 'private-turn-4' }, [correction])
+  const after = tasks()
+  assert.equal(after.length, 4)
+  assert.equal(after.find((row) => row.id === a.id).accepted, null)
+  assert.deepEqual(after.filter((row) => row.corrected).map((row) => row.id), [a.id])
+  assert.ok(pendingFeedback('project', cwd, { now }).tasks.some((row) => row.taskId === a.id && row.corrected))
+})
+
+test('插件的晚到纠正按摘要归原任务，缺少用量时也能重新核对', (t) => {
+  const tool = 'deepseek-harness'
+  const { cwd, prompt, event, review, tasks, session } = sandbox(t, tool)
+  const a = prompt(-100, '实现订单导出', 'private-export')
+  review(-90, a.id)
+  const b = prompt(-80, '调整登录布局', 'private-login')
+  const row = normalize({ session, ts: iso(-70), signals: [correction], task_id: 'private-export' }, { cwd, tool, source: 'plugin' })
+  assert.doesNotMatch(JSON.stringify(row), /private-export/)
+  event(-70, { ...row, project: 'project' })
+  const report = tasks()
+  assert.equal(report.find((r) => r.id === a.id).accepted, null)
+  assert.equal(report.find((r) => r.id === b.id).corrected, false)
+})

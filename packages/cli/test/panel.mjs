@@ -3053,6 +3053,19 @@ function reviewPage({ run, runFeedback, locale = 'zh', history = [] }) {
   return { page, click, panel, post }
 }
 
+check('待办回执随本轮事件更新，未收到或超时不能沿用成功提示', () => {
+  const { page } = reviewPage({})
+  const meta = page.store.get().meta
+  for (const [status, label] of Object.entries({ recording: '正在记录', recorded: '已记录', waiting: '尚未收到本轮记录',
+    skipped: '已跳过', unknown: '记录状态未知', failed: '记录失败' })) {
+    page.store.set({ meta: { ...meta, receipt: { status, reason: status === 'failed' ? 'timeout' : null, at: new Date().toISOString() } } })
+    const view = page.render()
+    assert(view.text.includes(label), label)
+    if (status === 'failed') assert(view.text.includes('写入超时') && view.button('检查记录'), '超时缺少恢复入口')
+    if (status === 'waiting') assert(!view.text.includes('已记录'), '沿用了上一轮成功提示')
+  }
+})
+
 await checkAsync('任务验收限制范围和参数，预览后仅能确认一次', async () => {
   const calls = []
   const { page, click, panel, post } = reviewPage({
@@ -3075,7 +3088,7 @@ await checkAsync('任务验收限制范围和参数，预览后仅能确认一�
   await click('任务验收')
   const list = page.render()
   assert(list.text.includes('demo') && list.text.includes('修复问题') && list.text.includes('技术测试通过'), list.text)
-  assert(list.button('通过') && list.button('需纠正') && !list.button('确认记录'), '未提供三个明确选项')
+  assert(list.button('通过') && list.button('跳过') && list.button('需纠正') && !list.button('确认记录'), '未提供三个明确选项')
   assert(!/secret|private/.test(JSON.stringify(page.store.get().shortcut)), '泄露原始任务数据')
   await click('未通过')
   assert(page.render().text.includes(reviewTask.taskId) && !calls.some((args) => args.includes('--write')), '预览不得写入')
@@ -3085,6 +3098,25 @@ await checkAsync('任务验收限制范围和参数，预览后仅能确认一�
   assert(body.op === 'feedbackConfirm' && Object.keys(body).sort().join(',') === 'locale,op,token', '确认只能传令牌')
   assert(calls.filter((args) => args.includes('--write')).length === 1 && panel.revision === revision + 1, '写入或刷新次数错误')
   assert(page.render().text.includes('验收已记录') && !(await post(body)).ok, '已确认的预览不得重放')
+})
+
+await checkAsync('一张验收卡优先展示，其他任务和诊断分开，跳过需确认', async () => {
+  const tasks = [{ ...reviewTask, featured: true, reviewKind: 'sample', sampleProbability: 0.2 },
+    { ...reviewTask, taskId: 'c'.repeat(24), reviewKind: 'diagnostic' },
+    { ...reviewTask, taskId: 'd'.repeat(24), reviewKind: 'other' }]
+  const { page, click } = reviewPage({ runFeedback: async (args) => ({ ok: true, value: args[1] === '--pending'
+    ? { scope: 'user', total: tasks.length, tasks }
+    : { scope: 'user', taskId: reviewTask.taskId, status: 'skip', source: 'manual', evidence: 'user', written: args.includes('--write'), duplicate: false } }) })
+  page.store.set({ today: { value: { reminder: tasks[0], pending: 3 } } })
+  assert(page.render().text.includes('随机抽样') && !page.render().text.includes(tasks[1].taskId), '首屏只展示抽中的一项')
+  await click('跳过')
+  assert(page.render().text.includes('验收保持未知'), '首屏应直接进入确认')
+  await click('返回任务列表')
+  assert(page.render().text.includes('仅作诊断') && page.render().text.includes('其他任务'), '其他任务分组错误')
+  await click('跳过')
+  assert(page.render().text.includes('验收保持未知'), '跳过不应成为判定')
+  await click('确认记录')
+  assert(page.render().text.includes('跳过'), '确认后应显示跳过')
 })
 
 await checkAsync('旧内核的任务只读，跨范围的结果不展示', async () => {
@@ -3434,7 +3466,7 @@ check('the adapter JSON names what the plugin does now', () => {
   assert(pkg.dsh?.client?.platform === 'web', 'the package does not declare a web client half')
   assert(Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.length > 0, 'no client activation order declared')
   assert(pkg.exports?.['./client'] === './client.js', 'the client half is not exported')
-  for (const file of ['client.js', 'panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js']) {
+  for (const file of ['client.js', 'panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js', 'receipts.js']) {
     assert((pkg.files ?? []).includes(file), `${file} would not be packaged`)
   }
   assert((pkg.files ?? []).includes('locale'), 'locale resources would not be packaged')

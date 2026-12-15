@@ -119,6 +119,12 @@ window.__ModuleLoader__.load({
         'task.home': 'Home directory only. Set panel.cwd in DSH to review a project.',
         'task.empty': 'No tasks await review in this project.',
         'task.legacy': 'Update nebis to review tasks here. This list is read-only.',
+        'task.skip': 'Skip',
+        'task.defer': 'Skip this delivery and leave acceptance unknown. New activity can bring it back.',
+        'task.other': 'Other tasks',
+        'task.sample': 'Random sample',
+        'task.diagnostic': 'Diagnostic only',
+        'task.recheck': 'New correction after review',
         'task.accepted': 'Pass',
         'task.rejected': 'Fail',
         'task.corrected': 'Needs correction',
@@ -146,6 +152,7 @@ window.__ModuleLoader__.load({
         'impact.unverified': 'Unverified',
         'impact.metrics': 'Sessions shown {exposed} · Read {read} · Verified adoptions {adopted}',
         'impact.tasks': 'Tasks {count} · Passed {acceptanceRatio} reviewed · Mixed versions {mixed}',
+        'impact.attribution': 'Tasks shown {exposedTasks} · With read evidence {assignedReads} · Unassigned exposures {unattributed}',
         'impact.detail': 'Evidence and related tasks',
         'impact.signals': 'Tasks with failures {failed} · Corrected {corrected} · Recurrence in later sessions {recurrenceRatio}',
         'impact.cost': 'Tokens {tokens} · Review {humanMinutes} min · Maintenance {maintenanceMinutes} min',
@@ -186,6 +193,24 @@ window.__ModuleLoader__.load({
         'quick.submit': 'Search',
         'quick.none': 'No matching experience found.',
         'quick.doctor': 'Check status',
+        'receipt.label': 'DSH · User store',
+        'receipt.waiting': 'No record received for this turn yet',
+        'receipt.recording': 'Recording',
+        'receipt.recorded': 'Recorded',
+        'receipt.skipped': 'Skipped',
+        'receipt.failed': 'Recording failed',
+        'receipt.unknown': 'Recording status unknown',
+        'receipt.clean': 'This turn had no errors, corrections, or measurements. Recording every turn is off.',
+        'receipt.start': 'Could not start nebis. Check the command path and execution permissions.',
+        'receipt.exit': 'The command stopped with an error. Check the user store permissions.',
+        'receipt.timeout': 'Write timed out. Check the queue before retrying.',
+        'receipt.unconfirmed': 'No valid queue confirmation. Check the CLI version and command arguments.',
+        'receipt.session': 'DSH did not provide a session ID.',
+        'receipt.check': 'Check recording',
+        'receipt.first': 'First eligible turn observed in this profile',
+        'receipt.none': 'No eligible turn observed yet',
+        'receipt.counts': 'Since this plugin started · Skipped {skipped} · Missing turn ends {missing}',
+        'receipt.noCount': 'unknown',
         'diagnosis.live': 'Received DSH records',
         'diagnosis.configured': 'Configured',
         'diagnosis.configured-never-triggered': 'Configured, no recent records',
@@ -606,6 +631,12 @@ window.__ModuleLoader__.load({
         'task.home': '仅查询主目录。可在 DSH 的 panel.cwd 中设置要验收的项目目录。',
         'task.empty': '当前项目没有待验收任务。',
         'task.legacy': '升级 nebis 后可在此验收，当前列表仅供查看。',
+        'task.skip': '跳过',
+        'task.defer': '本次跳过，验收保持未知。任务有新活动时可再次核对。',
+        'task.other': '其他任务',
+        'task.sample': '随机抽样',
+        'task.diagnostic': '仅作诊断',
+        'task.recheck': '验收后有新纠正，请复核',
         'task.accepted': '通过',
         'task.rejected': '未通过',
         'task.corrected': '需纠正',
@@ -633,6 +664,7 @@ window.__ModuleLoader__.load({
         'impact.unverified': '版本待核实',
         'impact.metrics': '注入 {exposed} 个会话 · 读取 {read} 个会话 · 凭证采用 {adopted} 次',
         'impact.tasks': '单版本任务 {count} 项 · 验收通过 {acceptanceRatio} · 混合版本 {mixed} 项',
+        'impact.attribution': '曝光任务 {exposedTasks} 项 · 有读取凭证 {assignedReads} 项 · 归属不明的曝光 {unattributed} 次',
         'impact.detail': '证据与关联任务',
         'impact.signals': '出现失败 {failed} 项 · 纠正 {corrected} 项 · 后续会话复发 {recurrenceRatio}',
         'impact.cost': 'Token {tokens} · 人工审阅 {humanMinutes} 分钟 · 维护 {maintenanceMinutes} 分钟',
@@ -673,6 +705,24 @@ window.__ModuleLoader__.load({
         'quick.submit': '搜索',
         'quick.none': '未找到相关经验。',
         'quick.doctor': '检查状态',
+        'receipt.label': 'DSH · 用户库',
+        'receipt.waiting': '尚未收到本轮记录',
+        'receipt.recording': '正在记录',
+        'receipt.recorded': '已记录',
+        'receipt.skipped': '已跳过',
+        'receipt.failed': '记录失败',
+        'receipt.unknown': '记录状态未知',
+        'receipt.clean': '本轮没有错误、纠正或测量数据，配置未开启逐轮记录。',
+        'receipt.start': '无法启动 nebis，请检查命令路径和执行权限。',
+        'receipt.exit': '命令异常退出，请检查用户库写入权限。',
+        'receipt.timeout': '写入超时，请先核对队列，避免重复记录。',
+        'receipt.unconfirmed': '未取得有效入队确认，请检查 CLI 版本和命令参数。',
+        'receipt.session': 'DSH 未提供会话标识。',
+        'receipt.check': '检查记录',
+        'receipt.first': '当前配置首次观测到的应写轮次',
+        'receipt.none': '尚未观测到应写轮次',
+        'receipt.counts': '插件本次启动后 · 跳过 {skipped} 轮 · 未收到结束事件 {missing} 轮',
+        'receipt.noCount': '未知',
         'diagnosis.live': '已收到 DSH 记录',
         'diagnosis.configured': '已配置',
         'diagnosis.configured-never-triggered': '已配置，近期未收到记录',
@@ -1537,6 +1587,7 @@ window.__ModuleLoader__.load({
         a.scope === b.scope &&
         a.root === b.root &&
         a.error === b.error &&
+        JSON.stringify(a.receipt) === JSON.stringify(b.receipt) &&
         JSON.stringify(a.assistant) === JSON.stringify(b.assistant)
       )
     }
@@ -3538,7 +3589,9 @@ window.__ModuleLoader__.load({
         if (current && !current.busy) store.set({ shortcut: { ...current, error: null, errorKey: null, ...patch } })
       }
       const run = async (op, params) => {
-        const { shortcut, meta } = store.get()
+        const { shortcut: active, meta, today } = store.get()
+        const shortcut = active ?? (op === 'feedbackPreview' && today?.value?.reminder?.taskId === params?.taskId
+          ? { view: 'feedbackPreview' } : null)
         if (!meta?.assistant || !shortcut || shortcut.busy) return
         const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm'].includes(op)
         const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
@@ -3597,6 +3650,28 @@ window.__ModuleLoader__.load({
 
     function shortcutButton(label, onClick, props = {}) {
       return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
+    }
+
+    function TurnReceipt({ receipt, t, controls, writing }) {
+      const status = receipt?.status ?? 'unknown'
+      const check = status === 'failed' || status === 'unknown'
+      return h('div', { className: 'nb-quick__row nb-receipt' },
+        h('div', { className: 'nb-quick__line', role: 'status', 'aria-live': 'polite' },
+          t('receipt.label'),
+          h('strong', null, word(t, `receipt.${status}`, t('receipt.unknown'))),
+          receipt?.at ? h('time', { dateTime: receipt.at, title: receipt.at }, formatters.time(receipt.at)) : null,
+          receipt?.reason ? word(t, `receipt.${receipt.reason}`, '') : null),
+        check ? shortcutButton(t('receipt.check'), controls.toggle('doctor'), { disabled: !!writing }) : null)
+    }
+
+    function ReceiptHistory({ receipt, t }) {
+      if (!receipt) return null
+      const { first, skipped, missing } = receipt
+      return h('div', { className: 'nb-note' },
+        h('div', null, t('receipt.first'), ' · ', first ? word(t, `receipt.${first.status}`, t('receipt.unknown')) : t('receipt.none'),
+          first?.receivedAt ? h('time', { dateTime: first.receivedAt }, ' · ', first.receivedAt) : null,
+          first?.status === 'failed' ? ` · ${word(t, `receipt.${first.reason}`, '')}` : null),
+        fill(t('receipt.counts'), { skipped: formatters.count(skipped), missing: missing == null ? t('receipt.noCount') : formatters.count(missing) }))
     }
 
     function ModeSettings({ assistant, panel, controls, t, scopeLabel, handoff }) {
@@ -3670,7 +3745,9 @@ window.__ModuleLoader__.load({
       return h('div', null,
         h('strong', null, [type && t(`task.${type}`), tool, time].filter(Boolean).join(' · ')),
         h('div', { className: 'nb-quick__line' }, h('code', null, taskId), test && t(`task.${test}`),
-          corrected && task.accepted == null ? t('task.again') : null))
+          task.recheck ? t('task.recheck') : corrected && task.accepted == null ? t('task.again') : null,
+          task.reviewKind === 'diagnostic' && t('task.diagnostic'),
+          task.reviewKind === 'sample' && [t('task.sample'), task.sampleProbability != null && `${task.sampleProbability * 100}%`].filter(Boolean).join(' ')))
     }
 
     function TaskReview({ t, panel, controls, scopeLabel }) {
@@ -3683,17 +3760,24 @@ window.__ModuleLoader__.load({
         h('div', { role: 'status' }, t(`task.${value.status}`), ' · ', value.taskId), h('div', null, back))
       if (view === 'feedbackPreview') return h(React.Fragment, null, heading,
         h(TaskInfo, { t, task: value.task }), h('strong', null, t(`task.${value.status}`)),
-        h('div', { className: 'nb-note' }, t('task.notice')),
+        h('div', { className: 'nb-note' }, t(value.status === 'skip' ? 'task.defer' : 'task.notice')),
         h('div', { className: 'nb-quick__row' }, shortcutButton(t('task.confirm'),
           () => run('feedbackConfirm', { token: value.token }), { className: 'nb-btn nb-btn--solid nb-btn--primary' }), back))
+      const first = value.tasks.find((task) => task.featured) ?? (value.tasks[0]?.reviewKind == null ? value.tasks[0] : null)
+      const list = (tasks) => h('ul', { className: 'nb-quick__list' }, tasks.map((task) =>
+        h('li', { key: task.taskId }, h(TaskInfo, { t, task }), task.reviewToken ?
+          h('div', { className: 'nb-quick__row' }, ['accepted', 'corrected', 'rejected', 'skip'].map((status) =>
+            shortcutButton(t(`task.${status}`), () => run('feedbackPreview', { taskId: task.taskId, reviewToken: task.reviewToken, status }),
+              { key: status, 'aria-label': `${t(`task.${status}`)} · ${task.taskId}` }))) : null)))
+      const group = (key, tasks) => tasks.length ? h('details', null,
+        h('summary', null, t(key), ` (${tasks.length})`), list(tasks)) : null
+      const rest = value.tasks.filter((task) => task !== first)
       return h(React.Fragment, null, heading,
         value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
         value.tasks.some((task) => !task.reviewToken) ? h('div', { className: 'nb-note' }, t('task.legacy')) : null,
-        value.tasks.length ? h('ul', { className: 'nb-quick__list' }, value.tasks.map((task) =>
-          h('li', { key: task.taskId }, h(TaskInfo, { t, task }), task.reviewToken ?
-            h('div', { className: 'nb-quick__row' }, ['accepted', 'rejected', 'corrected'].map((status) =>
-              shortcutButton(t(`task.${status}`), () => run('feedbackPreview', { taskId: task.taskId, reviewToken: task.reviewToken, status }),
-                { key: status, 'aria-label': `${t(`task.${status}`)} · ${task.taskId}` }))) : null))) : t('task.empty'))
+        first ? list([first]) : !value.tasks.length ? t('task.empty') : null,
+        group('task.diagnostic', rest.filter((task) => task.reviewKind === 'diagnostic')),
+        group('task.other', rest.filter((task) => task.reviewKind !== 'diagnostic')))
     }
 
     function KnowledgeImpact({ t, panel, controls }) {
@@ -3719,7 +3803,7 @@ window.__ModuleLoader__.load({
           const line = (name) => h('div', null, fill(t(`impact.${name}`), values))
           return h('li', { key: item.knowledgeId }, h('strong', null, item.knowledgeId), ' · ', t(`impact.${item.state}`),
             h('div', null, word(t, `impact.${item.action}`, '—')), line('metrics'), line('tasks'),
-            h('details', null, h('summary', null, t('impact.detail')), line('signals'), line('cost'),
+            h('details', null, h('summary', null, t('impact.detail')), line('attribution'), line('signals'), line('cost'),
               item.basis && item.currency && item.amount != null ? h('div', null, t(`impact.${item.basis}`), ' · ', item.currency, ' ', item.amount) : null,
               item.rows?.length ? h(React.Fragment, null, h('strong', null, fill(t('impact.related'), { n: item.rows.length })),
                 item.rows.map((task) => h('div', { key: task.taskId }, h(TaskInfo, { t, task }),
@@ -3792,6 +3876,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'nb-note' }, word(t, `scope.${hit.kind}`, hit.kind), ' · ', word(t, `scope.${hit.scope}`, hit.scope), hit.text ? ` · ${hit.name}` : '')))) : t('quick.none')) : null)
       } else if (view === 'doctor') {
         content = h(React.Fragment, null,
+          h(ReceiptHistory, { receipt: meta.receipt, t }),
           value ? h('div', { role: 'status' },
             h('strong', null, word(t, `diagnosis.${value.verdict}`, value.verdict)),
             value.status !== value.verdict ? h('div', { className: 'nb-note' }, t('diagnosis.installation'), ' · ',
@@ -4006,6 +4091,8 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'nb-summary__title', role: running ? 'status' : undefined }, title),
             h('div', { className: 'nb-spot__note', id: next === 'reflect' ? 'nb-reflect-note' : undefined, role: issue ? 'alert' : undefined }, description)),
           button),
+        !shortcut && day?.reminder && !busy ? h(TaskReview, { t, controls, scopeLabel,
+          panel: { view: 'pending', value: { taskProject: day.taskProject, tasks: [day.reminder] } } }) : null,
         h('div', { className: 'nb-tools' },
           next !== 'pending' ? trigger('pending', taskCount ? taskLabel : t('quick.pending')) : null,
           trigger('more', t('quick.more')),
@@ -4041,6 +4128,11 @@ window.__ModuleLoader__.load({
         // poll clears would leave a page showing old numbers with nothing to
         // say so, so the banner stays until a report is actually read.
         let reportFailed = false
+        let poll = 0
+        const clearReceipt = () => {
+          const { meta } = store.get()
+          if (meta?.receipt) store.set({ meta: { ...meta, receipt: null } })
+        }
 
         const schedule = (ms) => {
           if (stopped) return
@@ -4055,9 +4147,12 @@ window.__ModuleLoader__.load({
             return
           }
           const current = store.get()
+          const requestId = ++poll
           try {
             const revision = await request(REVISION_ROUTE)
+            if (stopped || poll !== requestId) return
             if (!revision.ok) {
+              clearReceipt()
               failures += 1
               store.set({ phase: current.report === null ? 'error' : 'ready', ...failure(revision, 'error.noRevision') })
               schedule(POLL_ERROR_MS)
@@ -4067,7 +4162,6 @@ window.__ModuleLoader__.load({
             // A poll that says nothing new must not re-render the page: the
             // whole tree would be rebuilt every 1.5 s for an integer that did
             // not move.
-            if (stopped) return
             const previous = store.get().meta
             // 操作回包可能比已发出的轮询更新，不能用旧快照覆盖刚确认的模式。
             if (meta.assistant && previous?.assistant && current.meta?.assistant !== previous.assistant &&
@@ -4094,6 +4188,7 @@ window.__ModuleLoader__.load({
               meta.revision !== lastRevision || now.report === null || periodic || locale !== lastLocale
             if (due) {
               const report = await request(REPORT_ROUTE, locale === null ? {} : { locale })
+              if (stopped || poll !== requestId) return
               if (report.ok && wrongLanguage(report.value, locale)) {
                 // Not shown, and not recorded as the current answer, so the
                 // next tick asks again rather than settling for a document
@@ -4153,6 +4248,8 @@ window.__ModuleLoader__.load({
             }
             schedule(failures > 0 ? POLL_ERROR_MS : POLL_MS)
           } catch (err) {
+            if (stopped || poll !== requestId) return
+            clearReceipt()
             failures += 1
             store.set({ phase: current.report === null ? 'error' : 'ready', error: String((err && err.message) || err), errorKey: null })
             schedule(POLL_ERROR_MS)
@@ -4165,6 +4262,7 @@ window.__ModuleLoader__.load({
           if (stopped) return
           if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
           if (timer !== null) clearTimeout(timer)
+          clearReceipt()
           tick()
         }
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
@@ -4572,6 +4670,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           modern ? h(Navigation, { state, t, controls }) : null,
+          modern && inbox ? h(TurnReceipt, { t, receipt: meta.receipt, controls, writing: state.shortcut?.writing }) : null,
           // Why the page is not live, when the Host could not watch the store:
           // "polling" is the fallback, not the whole story.
           meta.error ? h('p', { className: 'nb-note nb-note--quiet' }, formatters.text(meta.error, 300)) : null,

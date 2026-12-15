@@ -420,6 +420,7 @@ export function createPanel({
   run = null,
   runFeedback,
   taskProject = null,
+  readReceipt = () => null,
   watch = watchStore,
   resolveRoot = null,
   debounceMs = 150,
@@ -537,7 +538,7 @@ export function createPanel({
     }
   }
 
-  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, now })
+  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, now, reminderDir: stateFile && path.dirname(stateFile) })
   const assistant = createAssistant({
     run: kernel, scope, shortcuts, stateFile, reflector, now,
     due,
@@ -553,6 +554,7 @@ export function createPanel({
       watching: Boolean(watcher?.watching),
       watchers: watcher?.watchers ?? 0,
       due: due(),
+      receipt: readReceipt(),
       assistant: assistant.snapshot(),
       error: lastError,
     }

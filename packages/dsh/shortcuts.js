@@ -171,6 +171,8 @@ function versionSummary(row) {
   return {
     knowledgeId, state: ['active', 'expired'].includes(state) ? state : 'unverified',
     action: matches(/^[a-z-]{1,40}$/, action) ? action : null,
+    exposedTasks: number(effects?.tasks), assignedReads: number(effects?.readTasks),
+    unattributed: number(effects?.unattributedExposures),
     exposed: number(effects?.sessions), read: number(row.readSessions), adopted: number(adoption?.adopted),
     recurring: number(adoption?.recurringSessions), followed: number(adoption?.followUpSessions),
     count: number(tasks?.count), mixed: number(tasks?.mixed), accepted: number(tasks?.acceptance?.accepted),
@@ -182,7 +184,30 @@ function versionSummary(row) {
   }
 }
 
-export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, now = Date.now }) {
+function reviewSummary(row) {
+  return {
+    ...taskSummary(row),
+    reviewToken: matches(reviewPattern, row.reviewToken) ? row.reviewToken : null,
+    reviewKind: ['routine', 'sample', 'diagnostic', 'other'].includes(row.reviewKind) ? row.reviewKind : null,
+    sampleProbability: number(row.sampleProbability) <= 1 ? number(row.sampleProbability) : null,
+    featured: row.featured === true, recheck: row.recheck === true,
+  }
+}
+
+// 同一宿主用户的所有项目和窗口共用一个本地日历日。无法独占登记时保留手动入口。
+function dailyReview(dir, now, task) {
+  if (!dir || !task?.reviewToken || !['routine', 'sample'].includes(task.reviewKind)) return null
+  const date = new Date(now)
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].join('-')
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(dir, `review-${day}.json`), JSON.stringify({ at: date.toISOString(), kind: task.reviewKind }),
+      { flag: 'wx', mode: 0o600 })
+    return task
+  } catch { return null }
+}
+
+export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, now = Date.now, reminderDir = null }) {
   const confirmations = new Map()
   const reviews = new Map()
   const call = async (args) => checked(await run(args))
@@ -191,8 +216,7 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
     const data = checked(await runFeedback(['feedback', '--pending']))
     if (data.scope !== scope || !Array.isArray(data.tasks) || data.total !== data.tasks.length ||
         new Set(data.tasks.map((row) => row.taskId)).size !== data.total) refuse('Cannot verify pending tasks')
-    const tasks = data.tasks.map((row) => ({ ...taskSummary(row),
-      reviewToken: matches(reviewPattern, row.reviewToken) ? row.reviewToken : null }))
+    const tasks = data.tasks.map(reviewSummary)
     return { scope, taskProject, tasks, incomplete: !!data.warnings?.length }
   }
 
@@ -220,7 +244,7 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
 
     feedbackPreview: shortcut(async (taskId, status, reviewToken) => {
       if (!matches(taskIdPattern, taskId) || !matches(reviewPattern, reviewToken) ||
-          !['accepted', 'rejected', 'corrected'].includes(status)) refuse('Invalid task review', 2)
+          !['accepted', 'rejected', 'corrected', 'skip'].includes(status)) refuse('Invalid task review', 2)
       const task = (await pending()).tasks.find((row) => row.taskId === taskId)
       if (!task || task.reviewToken !== reviewToken) refuse('Refresh pending tasks', 3)
       const review = { taskId, status, reviewToken }
@@ -253,12 +277,14 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
       const [status, result, directoryTasks] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
         separate ? pending().catch(() => null) : null])
       const day = result.ok && result.value?.scope === scope ? result.value : null
+      const featured = (separate ? directoryTasks?.tasks : day?.pending?.recent)?.find((task) => task.featured)
       const warnings = day ? strings(day.warnings) : [result.error || 'nebis today unavailable']
       return {
         scope, counter: status.counters?.[scope]?.n ?? status.counter?.n ?? null,
         threshold: status.config?.N_TASKS ?? null, due: status.reflectionDue ?? null,
         batch: status.batch?.id ?? null, learnable: status.learnableInWindow ?? null,
         tasks: day?.tasks?.tasks ?? null, pending: separate ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
+        reminder: dailyReview(reminderDir, now(), featured && reviewSummary(featured)),
         taskProject, proposals: day?.proposals ?? null,
         reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,

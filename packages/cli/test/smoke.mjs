@@ -8880,7 +8880,9 @@ check('every --json shape matches the documented contract', () => {
   for (const [name, spec] of Object.entries(JSON_CONTRACT)) {
     const runIt = execute[name]
     if (!runIt) throw new Error(`no probe for ${name}`)
-    const payload = JSON.parse(runIt().stdout)
+    let payload
+    try { payload = JSON.parse(runIt().stdout) }
+    catch (err) { throw new Error(`${name}: ${err.message}`) }
     const sample = spec.array ? payload[0] : payload
     if (spec.array) {
       if (!Array.isArray(payload)) throw new Error(`${name}: expected an array`)

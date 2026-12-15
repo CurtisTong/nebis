@@ -8,7 +8,7 @@ license: MIT
 
 ## 先判断用户要做什么
 
-本技能面向 0.3.1 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+本技能面向 0.3.2 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 查询任务经验时直接运行 `nebis recall --json -- "任务关键词"`，不要为了检索打开复盘批次。其他操作先运行 `nebis status --json`，核对 `activeScope` 和 `scopes` 中的路径。项目缺少 `.nebis/` 时常规写入会落到 `user`。用户指定项目或个人范围时，从查询到写入都带上 `--scope project` 或 `--scope user`。提案里的 `scope` 表示变更类型，存储位置看 `storeScope`。
 
@@ -38,6 +38,7 @@ license: MIT
 
 ## 核对任务、验收与实验
 
+- DSH 本轮状态以对应写入回执为准。`feedback --task <id> --skip --review-token <hash>` 预览跳过，确认加 `--write`，不算通过。实验用分组预抽样 `reviewSampling`，单列诊断，按版本核对 `effects` 的 `taskEvidence`。
 - DSH 面板可直接验收任务、查看知识效果与复盘历史。确认前核对任务和宿主目录，旧预览失效后重新读取 `feedback --pending`，不绕过 `--review-token` 校验。未经用户明确授权，不开启自动模式或向外部模型发送验收数据。
 - `today.reflectionUsage` 和 `daily.cost.usage.reflection` 是同一窗口的复盘用量，费用已计入维护开销。不要重复相加。回执缺失时先核对操作历史，不手工补造账单。
 

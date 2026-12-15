@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 
-import { billingOf, measurements } from './record.mjs'
+import { billingOf, hostIdDigest, measurements } from './record.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 
 /**
@@ -247,12 +247,10 @@ function nativeBilling(raw, provider = raw.provider, model = raw.model) {
 
 // 只保留可核对的时间和标识摘要。缺少消息时间时不能借用 SessionEnd 的时间。
 function messageLink(entry) {
-  const hash = (id) => (typeof id === 'string' && id.trim()) || Number.isSafeInteger(id)
-    ? sha256(String(id)).slice(0, 24) : null
   const stamp = entry.timestamp ?? entry.ts ?? entry.message?.timestamp
   const parsed = typeof stamp === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/i.test(stamp) ? Date.parse(stamp) : NaN
-  const task = hash(entry.taskId ?? entry.task_id ?? entry.message?.taskId ?? entry.message?.task_id)
-  const turn = hash(entry.turnId ?? entry.turn_id ?? entry.message?.turnId ?? entry.message?.turn_id)
+  const task = hostIdDigest(entry.taskId ?? entry.task_id ?? entry.message?.taskId ?? entry.message?.task_id)
+  const turn = hostIdDigest(entry.turnId ?? entry.turn_id ?? entry.message?.turnId ?? entry.message?.turn_id)
   return { ts: Number.isFinite(parsed) ? new Date(parsed).toISOString() : null, ...(task && { task }), ...(turn && { turn }) }
 }
 

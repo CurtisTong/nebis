@@ -104,16 +104,30 @@ export function summarize(tasks) {
 function linkedTask(host, row) {
   const task = row.taskId ?? row.task_id
   const turn = row.turnId ?? row.turn_id
-  const explicit = task == null ? null : host.tasks.get(task) ?? host.tasks.get(explicitTaskKey(host, task))
-  return explicit ?? host.turns.get(turn == null ? row.turn : turnDigest(turn))
+  if (row.taskHash != null) return host.tasks.get(taskKeyFromDigest(host, row.taskHash))
+  if (task != null) return host.tasks.get(task) ?? host.tasks.get(explicitTaskKey(host, task))
+  return host.turns.get(turn == null ? row.turn : turnDigest(turn))
 }
 
 // 同一会话可多次切回早先的任务。显式关联优先，其余记录落在最近一次提示的时间区间内。
 function taskAt(host, row) {
-  if (!host.timeline.length) return host.legacy
+  if (row.taskId === null) return null
+  if (!host.timeline.length) {
+    // DSH 可单独记录交付，不依赖自动召回。任务优先，只有轮次时按独立交付隔离。
+    if (host.tool === 'deepseek-harness') {
+      const task = taskKeyFromDigest(host, row.taskHash) ?? explicitTaskKey(host, row.task_id ?? row.taskId)
+      if (task) return task
+      const turn = row.turn ?? turnDigest(row.turn_id ?? row.turnId)
+      if (typeof turn === 'string' && /^[a-f0-9]{24}$/.test(turn)) return digest(JSON.stringify([host.legacy, 'turn', turn]))
+    }
+    return host.legacy
+  }
   const linked = linkedTask(host, row)
   const ts = time(row)
   if (linked) return time(linked) <= ts ? linked.id : null
+  // 明确指向未知任务的记录不能借时间落到另一项任务上。同步用量的轮次可独立于提示轮次。
+  if (row.taskId != null || row.task_id != null || row.taskHash != null) return null
+  if (row.kind && (row.turn != null || row.turnId != null || row.turn_id != null)) return null
   const index = host.timeline.findLastIndex((item) => time(item) <= ts)
   if (index < 0) return host.legacy
   const last = host.timeline[index]
@@ -232,25 +246,27 @@ function distributeSession(host, groups, start, warnings) {
     corrections: located < corrections ? corrections : null, ...(failed && { failed }), reason: 'insufficient-message-evidence' }
 }
 
-function evidence(scope, cwd, project, start, now, hosts, groups, warnings) {
+function evidence(scope, cwd, project, start, now, hosts, groups, warnings, evidenceRows) {
   const bySession = new Map()
   for (const host of hosts.values()) {
     if (!bySession.has(host.session)) bySession.set(host.session, [])
     bySession.get(host.session).push(host)
   }
-  for (const event of exposureWindow(scope, cwd, start, now, warnings)) {
+  for (const event of evidenceRows?.exposures ?? exposureWindow(scope, cwd, start, now, warnings)) {
     if (isFixture(event) || (event.scope != null && event.scope !== scope)) continue
     const host = hosts.get(key(event.project, event.tool, event.session))
     const group = host && groups.get(taskAt(host, event))
     if (group?.source !== hostSource(event.tool) || !event.items.length) continue
     group.exposed = true
-    if (group.prompts.length) for (const item of event.items) {
+    if (!group.prompts.length) continue
+    if (evidenceRows) (group.exposures ??= []).push(event)
+    for (const item of event.items) {
       group.knowledgeIds.add(item.knowledgeId)
       group.knowledgeSources[item.knowledgeId] = item.scope ?? scope
     }
   }
   // 老版 usage 可能没有工具名。必须先排除歧义，再应用报表筛选条件。
-  for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete usage history.') })) {
+  for (const read of evidenceRows?.reads ?? readUsage(scope, { cwd, onError: () => warnings.add('Incomplete usage history.') })) {
     const ts = time(read)
     if (!(ts >= start && ts <= now) || isFixture(read) || read.scope !== scope || !['skill', 'memory'].includes(read.kind) ||
         typeof read.name !== 'string' || !read.name.trim() || typeof read.session !== 'string' ||
@@ -267,7 +283,10 @@ function evidence(scope, cwd, project, start, now, hosts, groups, warnings) {
       group.used = true
       if (read.kind === 'skill') group.skills?.add(read.name)
       const id = `${read.kind}:${read.name}@${read.version}`
-      if (group.prompts.length && versionedId.test(id)) group.readIds.add(id)
+      if (group.prompts.length && versionedId.test(id)) {
+        group.readIds.add(id)
+        if (evidenceRows) (group.reads ??= []).push({ id, ts })
+      }
     } else if (matches?.length > 1) warnings.add('Skipped reads with ambiguous host sessions.')
   }
 }
@@ -294,7 +313,9 @@ function manualFeedback(dir, id, now, warnings) {
   return []
 }
 
-function quality(group, feedback) {
+export { quality as taskQuality }
+
+function quality(group, feedback, correctionEvents) {
   const events = [...group.rows, ...feedback.map(({ ts, status, minutes }) => ({
     ts, accepted: status === 'corrected' ? null : status === 'accepted', humanMinutes: minutes,
   }))]
@@ -302,7 +323,13 @@ function quality(group, feedback) {
   const reviews = feedback.filter((row) => row.status === 'corrected')
   const prompts = group.prompts.filter((row) => row.correction)
   const startedAt = group.prompts.length ? Date.parse(group.prompts[0].startedAt) : -Infinity
-  let lastCorrection = Math.max(reviews.length ? time(reviews.at(-1)) : -Infinity, prompts.length ? time(prompts.at(-1)) : -Infinity)
+  let lastCorrection = -Infinity
+  function recordCorrection(ts, knowledgeId = null) {
+    lastCorrection = Math.max(lastCorrection, ts)
+    correctionEvents?.push({ ts, knowledgeId, corrected: true })
+  }
+  for (const row of reviews) recordCorrection(time(row), row.knowledgeId)
+  for (const row of prompts) recordCorrection(time(row))
   // 提示、转录累计快照、手工报告可能描述同一次纠正，只计有证据的下界。
   let corrections = Math.max(prompts.length, reviews.length, group.claudeCorrections?.length ?? 0)
   // 只采用原消息时间。重复的 Stop 或 SessionEnd 不能用快照时间撤销复验。
@@ -310,7 +337,7 @@ function quality(group, feedback) {
     if (!Array.isArray(parts) || parts.length <= prompts.length) return
     for (const part of parts) {
       const at = time(part)
-      if (at <= end && at >= startedAt) lastCorrection = Math.max(lastCorrection, at)
+      if (at <= end && at >= startedAt) recordCorrection(at)
     }
   }
   considerMessages(group.claudeCorrections, Infinity)
@@ -318,10 +345,11 @@ function quality(group, feedback) {
     for (const signal of row.signals) if (isExplicitCorrection(signal)) {
       corrections = Math.max(corrections, signal.categories.explicit)
       if (row.claude?.corrections?.length === signal.categories.explicit) considerMessages(row.claude.corrections, time(row))
-      // 没有提示边界时，可用明确的逐轮记录或 ZCode 独立纠正事件补足时间。
+      // 已有提示纠正后仍可能出现新一轮纠正。逐轮信号不依赖宿主是否同时上报用量。
       const direct = row.event === 'UserPromptSubmit' || (!row.event && (row.usageKind === 'turn' ||
+        (row.tool === 'deepseek-harness' && row.source === 'plugin') ||
         (row.tool === 'zcode' && row.source === 'native-hook' && row.outcome === 'partial')))
-      if (!prompts.length && direct) lastCorrection = Math.max(lastCorrection, time(row))
+      if (direct) recordCorrection(time(row))
     }
   }
   const accepted = latest(events.filter((row) => time(row) > lastCorrection), 'accepted', verdict)
@@ -330,6 +358,7 @@ function quality(group, feedback) {
   const initial = latest(events.filter((row) => time(row) === first), 'accepted', verdict)
   const firstPass = corrections || initial === false ? false : corrections === null ? null : initial
   return { accepted, firstPass, corrections, corrected: corrections === null ? null : corrections > 0,
+    lastCorrectionAt: Number.isFinite(lastCorrection) ? new Date(lastCorrection).toISOString() : null,
     humanMinutes: latest(events, 'humanMinutes', minutes), feedback }
 }
 
@@ -354,7 +383,7 @@ function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, proj
   if (since < start && [...pending.keys()].some((id) => !groups.has(id) || model)) {
     function remember(row, root, session, source) {
       const identifier = key(root, row.tool, session)
-      const host = hosts.get(identifier)
+      const host = hosts.get(identifier) ?? { project: root, tool: row.tool, session, legacy: digest(identifier), timeline: [], tasks: new Map() }
       function rememberTask(id, name) {
         if (!pending.has(id)) return
         if (!history.has(id)) history.set(id, { tool: row.tool, source, startedAt: time(row), models: new Set() })
@@ -369,7 +398,7 @@ function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, proj
           rememberTask(messageTask(host, part, time(row)), billingOf(part.billing)?.model)
         }
       } else {
-        rememberTask(host ? taskAt(host, row) : digest(identifier), source === 'sync' ? row.model : billingOf(row.billing)?.model)
+        rememberTask(taskAt(host, row), source === 'sync' ? row.model : billingOf(row.billing)?.model)
       }
     }
     const onError = () => warnings.add('Incomplete host queue.')
@@ -415,7 +444,7 @@ function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, proj
     accepted: count('accepted'), rejected: count('rejected'), corrected: count('corrected') } }
 }
 
-export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synced = [], tool, model, feedbackModel = model, onTask } = {}) {
+export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synced = [], tool, model, feedbackModel = model, onTask, evidenceRows } = {}) {
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
   const warnings = new Set()
@@ -502,7 +531,7 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
   for (const [id, group] of groups) {
     if (!group.rows.length && !group.synced.length && !group.claudeUsage?.length && time(group.prompts.at(-1)) < start) groups.delete(id)
   }
-  if (groups.size) evidence(scope, cwd, project, start, now, hosts, groups, warnings)
+  if (groups.size) evidence(scope, cwd, project, start, now, hosts, groups, warnings, evidenceRows)
   attachDecisions(scope, cwd, groups, start, now, warnings)
   const tasks = []
   for (const [id, group] of groups) {
@@ -527,7 +556,8 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     const startedAt = prompt?.startedAt ?? new Date([...events, ...group.synced].reduce((at, row) => Math.min(at, time(row)), Infinity)).toISOString()
     const feedback = (group.feedback ?? []).filter((row) => time(row) >= Date.parse(startedAt))
     const tokens = group.unassignedTokens ? null : reportedTokens(measurements, warnings)
-    const verdict = quality(group, feedback)
+    if (group.exposures) group.correctionEvents = []
+    const verdict = quality(group, feedback, group.correctionEvents)
     let testResult = null
     try { testResult = readTestResult(tests, id, now) } catch { warnings.add('Incomplete technical test results.') }
     tasks.push({

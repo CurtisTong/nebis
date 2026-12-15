@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Version requirements.** Use 0.3.1 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.3.2 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 | Goal | Start here |
 |---|---|
@@ -112,9 +112,15 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.3.1 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.3.2 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
+
+The DSH inbox shows the time and receipt for the current turn. It distinguishes a missing event, a pending write, a configured skip, a failed command and an unconfirmed result. Only a successful command with a matching receipt confirms recording. First observation may differ from first installation. Open the connection check from the inbox to investigate.
+
+Task review highlights one item. DSH windows share one optional prompt per user per local calendar day. The full list remains available. Get the ID and `reviewToken` from `nebis feedback --pending --json`, preview `nebis feedback --task <id> --skip --review-token <hash>` and add `--write` to confirm. Skipping leaves acceptance unknown for that snapshot. Tests are supporting evidence. `effects --json` retains session summaries and lists `taskEvidence` and unassigned exposures by version. Evidence from another task in the session cannot stand in for this task.
+
+Each experiment arm samples tasks at assignment with probability 20%. Check `reviewSampling` in `experiment report --json` for responses and missing data by arm. Review diagnostics and unsolicited feedback separately. Existing assignments remain intact without retrospective sampling. `feedback --pending --sample` only filters the current list.
 
 After reading `feedback --pending`, the panel supplies `--task <id> --review-token <hash>` at preview and write time. New activity, test results or feedback invalidate the confirmation. Direct CLI feedback by task ID remains available. Each version in `knowledge --json` includes up to ten recent single-version tasks under `tasks.rows` without prompts or paths.
 

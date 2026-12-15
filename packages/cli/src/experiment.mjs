@@ -5,6 +5,7 @@ import { die, out } from './cli-core.mjs'
 import { chineseText } from './locale.mjs'
 import { recallSummary } from './decisions.mjs'
 import { readSynced } from './sync.mjs'
+import { attachReviews, drawReview, reviewSummary, samplingRule } from './review-sampling.mjs'
 import { protectStats } from './store.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { readJsonl, sha256, shortSessionId, withFileLock } from './util.mjs'
@@ -59,6 +60,13 @@ function load({ file, project }, now) {
     endsAt === iso(Date.parse(startedAt) + days * DAY) && (stoppedAt === null || (validTime(stoppedAt) &&
       stoppedAt >= startedAt && stoppedAt < endsAt && Date.parse(stoppedAt) <= now)) &&
     Array.isArray(previous) && previous.every((key) => /^[tsu]-[a-f0-9]{24}$/.test(key)) && Array.isArray(assignments))
+  const plan = state.reviewSampling
+  if (plan !== undefined) {
+    requireValid(plan?.method === samplingRule.method && Object.keys(plan).length === 4 && plan.probability === samplingRule.probability &&
+      validTime(plan.startedAt) && plan.startedAt >= startedAt && plan.startedAt < endsAt && Date.parse(plan.startedAt) <= now &&
+      (!stoppedAt || plan.startedAt <= stoppedAt) && typeof plan.addedDuringExperiment === 'boolean' &&
+      (plan.addedDuringExperiment || plan.startedAt === startedAt))
+  }
   const seen = new Set(previous)
   const sessions = new Map()
   for (const row of assignments) {
@@ -67,6 +75,10 @@ function load({ file, project }, now) {
       validTime(assignedAt) && assignedAt >= startedAt && assignedAt < endsAt && Date.parse(assignedAt) <= now &&
       (!stoppedAt || assignedAt <= stoppedAt) && !seen.has(`t-${digest(taskId)}`) && !seen.has(`s-${session}`) &&
       arm === (sessions.get(session) ?? choose(id, type, tool, session)))
+    if (row.reviewSampled !== undefined || row.reviewProbability !== undefined) {
+      requireValid(plan && assignedAt >= plan.startedAt && row.reviewProbability === plan.probability &&
+        row.reviewSampled === drawReview(id, row))
+    }
     seen.add(`t-${digest(taskId)}`)
     sessions.set(session, arm)
   }
@@ -153,6 +165,7 @@ function start(store, prior, days, now) {
     version: 1, project: store.project, id: randomBytes(16).toString('hex'), days,
     startedAt: iso(now), endsAt: iso(now + days * DAY), stoppedAt: null,
     previous: [...previous], assignments: [],
+    reviewSampling: { ...samplingRule, startedAt: iso(now), addedDuringExperiment: false },
   }
 }
 
@@ -174,11 +187,16 @@ export function assignExperiment(scope, cwd, task, now = Date.now()) {
         const first = state.assignments.find((entry) => entry.session === session)
         const arm = first?.arm ?? choose(state.id, task.type, task.tool, session)
         row = { taskId: task.id, session, type: task.type, tool: task.tool, arm, assignedAt: iso(now) }
+        // 旧轮从下一项新分配开始观测，历史分组和未观测状态原样保留。
+        state.reviewSampling ??= { ...samplingRule, startedAt: row.assignedAt, addedDuringExperiment: true }
+        if (row.assignedAt < state.reviewSampling.startedAt) return null
+        row.reviewProbability = state.reviewSampling.probability
+        row.reviewSampled = drawReview(state.id, row)
         state.assignments.push(row)
         save(store.file, state)
       }
-      const { taskId, type, tool, arm, assignedAt } = row
-      return { experimentId: state.id, taskId, type, tool, arm, assignedAt }
+      const { taskId, type, tool, arm, assignedAt, reviewSampled = null, reviewProbability = null } = row
+      return { experimentId: state.id, taskId, type, tool, arm, assignedAt, reviewSampled, reviewProbability }
     }, { now, timeoutMs: 0 })
   } catch {
     // 宿主钩子不等待锁。无法确认分组或持久化时继续正常执行。
@@ -246,7 +264,7 @@ function summarize(rows, currencies) {
   }
   return {
     assigned: rows.length, sessions: distinct(rows), matched: rows.filter((row) => row.task).length,
-    ...metrics, recallReasons: recall.reasons, recallSkipped: recall.skipped,
+    ...metrics, reviewSampling: reviewSummary(rows), recallReasons: recall.reasons, recallSkipped: recall.skipped,
     cost: Object.fromEntries(currencies.map((currency) => [currency, costMeasure(rows, currency)])),
   }
 }
@@ -340,7 +358,8 @@ const warningText = {
 }
 
 function describe(state, now, action, write) {
-  const experiment = state && { id: state.id, days: state.days, startedAt: state.startedAt, endsAt: state.endsAt, stoppedAt: state.stoppedAt }
+  const experiment = state && { id: state.id, days: state.days, startedAt: state.startedAt, endsAt: state.endsAt,
+    stoppedAt: state.stoppedAt, reviewSampling: state.reviewSampling ?? null }
   return {
     action, scope: 'project', status: statusOf(state, now), write, experiment,
     arms: null, delta: null, strata: [], daily: [], progress: null, linkage: null, uncertainty: null,
@@ -348,12 +367,13 @@ function describe(state, now, action, write) {
   }
 }
 
-function report(state, now, tasks) {
+function report(state, now, tasks, cwd, groups) {
   const result = describe(state, now, 'report', false)
   if (!state) return result
   const start = Date.parse(state.startedAt)
   const cutoff = cutoffOf(state, now)
   const { rows, linkage } = link(state, tasks, cutoff)
+  attachReviews(cwd, state, rows, cutoff, groups)
   const { arms, delta, costBasis } = compare(rows)
   const completedDays = Math.floor((cutoff - start) / DAY)
   const progress = { asOf: iso(cutoff), completedDays, plannedDays: state.days, elapsedDays: round((cutoff - start) / DAY) }
@@ -385,8 +405,22 @@ export function experimentProgress(cwd, now) {
   return { status: statusOf(state, now), progress: { completedDays, plannedDays: state.days }, assigned: state.assignments.length }
 }
 
+export function activeReviewExperiment(scope, cwd, now) {
+  if (scope !== 'project') return null
+  const state = load(location(scope, cwd), now)
+  if (statusOf(state, now) !== 'active') return null
+  const assignments = new Map(state.assignments.map((row) => [row.taskId, row]))
+  return {
+    id: state.id,
+    assignment(id, { project, tool, session }) {
+      const row = assignments.get(id)
+      return row && row.tool === tool && row.session === fingerprint(project, tool, session) ? row : null
+    },
+  }
+}
+
 export function buildExperiment(scope, cwd, { now = Date.now(), tasks = [] } = {}) {
-  return report(load(location(scope, cwd), now), now, tasks)
+  return report(load(location(scope, cwd), now), now, tasks, cwd)
 }
 
 function command(flags, action, cwd, getTasks) {
@@ -401,9 +435,12 @@ function command(flags, action, cwd, getTasks) {
       requireValid(flags.days === undefined || days === state?.days, 'The observation window is locked at start.')
     }
     if (action === 'report') {
-      const tasks = state ? getTasks({ scope: 'project', days: state.days, now: cutoffOf(state, now) }) : []
+      const groups = new WeakMap()
+      const tasks = state ? getTasks({ scope: 'project', days: state.days, now: cutoffOf(state, now),
+        onTask(task, group) { if (task.feedback?.length) groups.set(task, group) },
+      }) : []
       requireValid(Array.isArray(tasks), 'Expected an array of task observations.')
-      return report(state, now, tasks)
+      return report(state, now, tasks, cwd, groups)
     }
     if (action === 'start') requireValid(!active, 'Experiment already active. Stop it before starting a new one.')
     if (action === 'stop') requireValid(active, 'No active experiment to stop.')
@@ -413,7 +450,8 @@ function command(flags, action, cwd, getTasks) {
     }
     const result = describe(state, now, action, write)
     if (!write && action !== 'stop') {
-      result.plan = { days, unit: 'session', strata: ['type', 'tool'], allocation: '1:1', baseline: 'skip-auto-recall', candidate: 'normal-recall' }
+      result.plan = { days, unit: 'session', strata: ['type', 'tool'], allocation: '1:1', baseline: 'skip-auto-recall',
+        candidate: 'normal-recall', reviewSampling: samplingRule }
     }
     return result
   }
@@ -435,6 +473,14 @@ function format(result, zh) {
   const lines = [zh ? `项目实验 ${name}` : `Project experiment ${name}`]
   if (plan) lines.push(zh ? `计划 ${days} 天，按类型和工具分层，会话随机分组 1:1。` : `${days} days, 1:1 random assignment by session, stratified by task type and tool.`)
   if (experiment) lines.push(`${experiment.startedAt} → ${experiment.stoppedAt ?? experiment.endsAt}`)
+  const sampling = experiment?.reviewSampling ?? plan?.reviewSampling
+  if (sampling) {
+    const percent = `${sampling.probability * 100}%`
+    lines.push(zh ? `任务分配时在每组独立随机抽样 ${percent}，跳过计入缺失，诊断反馈单列。` :
+      `Random review sample of ${percent} per arm at assignment. Skips count as missing. Diagnostic feedback is separate.`)
+    if (sampling.addedDuringExperiment) lines.push(zh ? `中途新增抽样观测 ${sampling.startedAt}，保留原分组，历史任务不补抽。` :
+      `Review sampling added mid-experiment at ${sampling.startedAt}. Earlier assignments retained without retrospective sampling.`)
+  }
   if (!write && action !== 'report') {
     const cmd = action === 'stop' ? 'stop' : `start --days ${days}`
     lines.push(`${zh ? '仅预览，生效请运行' : 'Preview only. To apply, run'} nebis experiment ${cmd} --write`)
@@ -450,6 +496,12 @@ function format(result, zh) {
       `Baseline ${a.assigned} tasks in ${a.sessions} sessions, candidate ${b.assigned} tasks in ${b.sessions} sessions`)
     for (const arm of [a, b]) {
       const label = arm === a ? (zh ? '基线' : 'Baseline') : (zh ? '候选' : 'Candidate')
+      const r = arm.reviewSampling
+      const rate = (n) => n === null ? na : `${(100 * n).toFixed(1)}%`
+      lines.push(zh ? `${label}抽样覆盖 ${r.sampled}/${r.eligible}（${rate(r.coverage)}），未观测 ${r.unobserved}，应答 ${r.responded}/${r.sampled}（${rate(r.responseRate)}），缺失 ${r.missing}，其中跳过 ${r.skipped}` :
+        `${label} sample coverage ${r.sampled}/${r.eligible} (${rate(r.coverage)}), unobserved ${r.unobserved}, responses ${r.responded}/${r.sampled} (${rate(r.responseRate)}), missing ${r.missing} including ${r.skipped} skips`)
+      lines.push(zh ? `${label}另列诊断反馈 ${r.diagnostic.responded}，其他未入样反馈 ${r.other.responded}` :
+        `${label} separate feedback counts for diagnostics ${r.diagnostic.responded} and other reviews ${r.other.responded}`)
       lines.push(zh ? `${label}已记录曝光 ${arm.exposed.positive}/${arm.assigned}，读取 ${arm.used.positive}/${arm.assigned}（全部分组任务，覆盖率下界）` :
         `${label} recorded exposure ${arm.exposed.positive}/${arm.assigned}, reads ${arm.used.positive}/${arm.assigned} (all assigned tasks, lower bounds)`)
     }

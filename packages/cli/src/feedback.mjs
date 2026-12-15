@@ -10,9 +10,11 @@ import { withStoreLock } from './store.mjs'
 import { readSynced } from './sync.mjs'
 import { buildTasks, validFeedback } from './tasks.mjs'
 import { parseTestResult, readTestResult } from './test-results.mjs'
-import { appendJsonl } from './util.mjs'
+import { appendJsonl, sha256 } from './util.mjs'
+import { activeReviewExperiment } from './experiment.mjs'
+import { reviewHistory, reviewKind } from './review-sampling.mjs'
 
-const statuses = ['accepted', 'rejected', 'corrected']
+const statuses = ['accepted', 'rejected', 'corrected', 'skip']
 const details = ['minutes', 'purpose', 'maintenance', 'evidence', 'knowledge']
 const listing = ['scope', 'json', 'locale', 'pending', 'sample']
 const allowed = [...listing, ...statuses, ...details, 'task', 'latest', 'batch', 'proof', 'test-result', 'review-token', 'write']
@@ -84,7 +86,13 @@ function parseFeedback(flags, args) {
     die('feedback --review-token requires a pending task and a verdict', 2)
   }
   if (!selected.length && flags['test-result'] !== undefined && ![...details, 'proof'].some((name) => flags[name] !== undefined)) return null
-  if (selected.length !== 1) die('feedback requires exactly one of --accepted, --rejected or --corrected', 2)
+  if (selected.length !== 1) die('feedback requires exactly one of --accepted, --rejected, --corrected or --skip', 2)
+  if (flags.skip) {
+    if (!flags['review-token'] || [...details, 'proof', 'test-result'].some((key) => flags[key] !== undefined)) {
+      die('feedback --skip requires --task and --review-token without review details', 2)
+    }
+    return { status: 'skip', source: 'manual', evidence: 'user', minutes: null, knowledgeId: null }
+  }
   for (const value of [flags.minutes, flags.maintenance]) {
     if (value !== undefined && !/^\d+(?:\.\d+)?$/.test(String(value))) die('feedback requires nonnegative minutes', 2)
   }
@@ -104,6 +112,8 @@ function parseFeedback(flags, args) {
 function projectTasks(scope, cwd, now) {
   const project = projectDigest(cwd)
   const tasks = []
+  let experiment
+  try { experiment = activeReviewExperiment(scope, cwd, now) } catch { return { error: 'Unable to verify the project experiment.' } }
   const days = loadConfig(cwd).QUEUE_RETENTION_DAYS
   const synced = readSynced(scope, cwd, { days, now })
   if (synced.warnings.length) return { error: 'Invalid synced usage. No feedback recorded.' }
@@ -117,9 +127,19 @@ function projectTasks(scope, cwd, now) {
         for (const row of rows) if (row.ts) at = Math.max(at, Date.parse(row.ts))
       }
       const endedAt = new Date(at).toISOString()
-      const reviewToken = createHash('sha256').update(JSON.stringify([scope, project, task, endedAt,
-        group.rows.length, group.synced.length, group.claudeUsage?.length ?? 0])).digest('hex')
-      tasks.push({ ...task, endedAt, reviewToken })
+      // 同一毫秒内的新增活动、用量更正、测试结果变动也必须使旧确认失效。
+      const activity = sha256(JSON.stringify([scope, project, task.id, group.prompts, group.rows, group.synced,
+        group.claudeUsage, group.claudeCorrections, task.feedback]))
+      const history = reviewHistory(scope, cwd, task.id, now)
+      const skipped = history.rows.some((row) => row.status === 'skip' && row.activity === activity)
+      const assignment = experiment?.assignment(task.id, group)
+      const experimentId = assignment ? experiment.id : null
+      const kind = reviewKind(task, experiment, assignment, history.rows)
+      const reviewToken = sha256(JSON.stringify([activity, task, experimentId, kind, skipped]))
+      const recheck = task.accepted === null && task.corrected === true &&
+        (task.feedback.some((row) => row.status !== 'corrected') || group.rows.some((row) => typeof row.accepted === 'boolean'))
+      tasks.push({ ...task, project, endedAt, reviewToken, recheck, skipped, activity, historyFile: history.file,
+        reviewKind: kind, experimentId, sampleProbability: assignment?.reviewProbability ?? null })
     },
   })
   if (warnings.some((warning) => /host queue|boundaries|manual feedback|conflicting host|ambiguous task/.test(warning))) {
@@ -133,11 +153,16 @@ export function pendingFeedback(scope, cwd, { sample = 100, now = Date.now() } =
   if (!Number.isInteger(sample) || sample < 1 || sample > 100) throw new RangeError('Invalid sample percentage.')
   const report = projectTasks(scope, cwd, now)
   if (report.error) return { scope, total: null, sample, tasks: [], warnings: [report.error] }
-  const pending = report.tasks.filter((task) => task.accepted === null)
-  // 摘要分桶让同一任务稳定入样，其他任务的验收不会触发补抽。
+  const pending = report.tasks.filter((task) => task.accepted === null && !task.skipped)
+  const featured = pending.find((task) => task.reviewKind === 'sample') ?? pending.find((task) => task.recheck) ??
+    pending.find((task) => task.corrected || task.failed || task.testResult?.status === 'failed') ??
+    pending.find((task) => task.reviewKind === 'routine')
+  if (featured && featured !== pending[0]) pending.unshift(...pending.splice(pending.indexOf(featured), 1))
+  // --sample 只过滤当前视图，不改变实验分配时锁定的概率，也不触发补抽。
   const tasks = pending.filter((task) => parseInt(task.id.slice(0, 8), 16) % 100 < sample)
-    .map(({ id, tool, type, startedAt, endedAt, corrected, testResult, reviewToken }) =>
-      ({ taskId: id, tool, type, startedAt, endedAt, corrected, reviewToken, testResult: testResult ?? null }))
+    .map(({ id, project, tool, type, startedAt, endedAt, corrected, testResult, reviewToken, reviewKind, sampleProbability, recheck }) =>
+      ({ taskId: id, project, tool, type, startedAt, endedAt, corrected, reviewToken, testResult: testResult ?? null,
+        reviewKind, sampleProbability, recheck, featured: featured?.id === id }))
   return { scope, total: pending.length, sample, tasks, warnings: report.warnings }
 }
 
@@ -174,7 +199,7 @@ function record(scope, cwd, dir, flags, review) {
   if (ids.some((id) => !byId.has(id))) return { error: 'No matching task in this project. Check tasks for retained ids.' }
   if (!flags.batch && !flags.task && !flags.latest && tasks.length > 1) return { error: 'Ambiguous task. Choose one with --task from tasks.' }
   const first = byId.get(ids[0])
-  if (flags['review-token'] && (first.accepted !== null || first.reviewToken !== flags['review-token'])) {
+  if (flags['review-token'] && (first.skipped || first.accepted !== null || first.reviewToken !== flags['review-token'])) {
     return { error: 'Pending task changed. Refresh the review before submitting feedback.' }
   }
   if (flags.proof !== undefined) {
@@ -202,7 +227,11 @@ function record(scope, cwd, dir, flags, review) {
       Object.entries(review).every(([name, value]) => last[name] === value))
     const duplicate = same && (review.status === 'corrected' || task.accepted === (review.status === 'accepted'))
     const written = Boolean(review && flags.write && !duplicate)
-    if (written) changes.push({ file: taskFile(dir, taskId), row: { ts, ...review } })
+    if (written && review.status !== 'skip') changes.push({ file: taskFile(dir, taskId), row: { ts, ...review } })
+    if (written && (review.status === 'skip' || task.experimentId)) {
+      changes.push({ file: task.historyFile, row: { ts, status: review.status, kind: task.reviewKind,
+        experimentId: task.experimentId, activity: task.activity } })
+    }
     return { scope, taskId, ...review, written: written || Boolean(testResult?.written),
       duplicate: (!review || duplicate) && (!testResult || testResult.duplicate), ...(testResult && { testResult }) }
   })
@@ -220,7 +249,7 @@ function reviewText(result, zh) {
   const preview = result.writeCommand ? (zh ? '预览，请用下方命令保存' : 'Preview, use the command below to save')
     : (zh ? '预览，使用 --write 保存' : 'Preview, use --write to save')
   const action = duplicate ? (zh ? '已有相同记录' : 'Already recorded') : written ? (zh ? '已保存' : 'Recorded') : preview
-  const label = zh ? { accepted: '验收通过', rejected: '拒绝', corrected: '纠正' }[status] : status
+  const label = zh ? { accepted: '验收通过', rejected: '未通过', corrected: '需纠正', skip: '跳过，验收保持未知' }[status] : status
   const maintenance = result.maintenanceMinutes == null ? null : `${zh ? '维护' : 'Maintenance'} ${result.maintenanceMinutes} min`
   const proof = result.proofHash && (zh ? '已核验文件摘要' : 'File digest verified')
   const test = testResult && (zh ? `技术测试${testResult.status === 'passed' ? '通过' : '失败'}，不代表业务验收` : `Technical test ${testResult.status}, separate from acceptance`)
@@ -239,8 +268,11 @@ export function cmdFeedback(flags, args, cwd) {
       result = pendingFeedback(scope, cwd, { sample: Number(flags.sample ?? 100) })
       if (result.total === null) die(result.warnings[0], 2)
       const heading = zh ? `待验收 ${result.total} 项，抽样 ${result.sample}%` : `${result.total} pending, ${result.sample}% sample`
-      const lines = result.tasks.map((task) => [task.taskId, task.endedAt, task.tool, task.type,
-        task.corrected && (zh ? '纠正后待验收' : 'After correction'), task.testResult && `test=${task.testResult.status}`].filter(Boolean).join('  '))
+      const lines = result.tasks.map((task) => [task.featured && (zh ? '优先' : 'Featured'), task.taskId, task.endedAt, task.tool, task.type,
+        task.reviewKind === 'sample' && (zh ? '实验随机抽样' : 'Random sample'),
+        task.reviewKind === 'diagnostic' && (zh ? '单独诊断' : 'Diagnostic'),
+        task.recheck && (zh ? '重新核对' : 'Recheck'), task.corrected && (zh ? '纠正后待验收' : 'After correction'),
+        task.testResult && `test=${task.testResult.status}`].filter(Boolean).join('  '))
       return out(result, flags.json, [heading, ...lines, ...result.warnings].join('\n'))
     }
     // 写入与任务选择共用锁，防止两次提交同时把同一条反馈判作新增。
