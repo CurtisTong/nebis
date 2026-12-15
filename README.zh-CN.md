@@ -2,79 +2,75 @@
 
 [English](README.md) | **简体中文**
 
-> 本文件是 [README.md](README.md) 的简体中文译本；如中英文有出入，以英文版为准。
+nebis 在本地记录编码智能体反复犯的错误和你的纠正，帮你审阅记忆与技能的修改建议。默认由你决定是否采纳。内核不调用模型。
 
-把反复出现的智能体失败转化为记忆与技能修改，并拒绝采纳无法度量的改动。
+例如，智能体每次构建后都漏跑测试。你可以查出哪些会话出现过这个问题，回放新旧两版构建技能，再跟踪采纳后是否仍需提醒。
 
-通过一个中立的存储库，支持 Claude Code、Codex CLI、Cursor、ZCode、opencode 与 DeepSeek Harness
-——但层级不同：能采集什么、以及哪些在真实宿主上验证过，见[能力层级](#能力层级)。
+## 快速上手
 
-**适合：** 使用编码智能体、希望把重复失败记录下来并审阅为技能或记忆提案的团队。
-**它不是：** 自主智能体、模型或通用团队知识库。nebis 在本地记录证据，并由操作者明确决定是否采纳。
-
-最短上手路径：初始化项目存储、接入一个受支持的宿主、检查 `doctor`，积累真实会话后运行
-`reflect`，审阅提案再决定是否采纳。设置步骤见[安装](#安装)，如何逐步启用整条流程见[采用路径](#采用路径)。
-
-验收安装时确认 CLI 和代理入口的 `nebis --version` 一致，再运行 `nebis demo --locale zh`。示例在临时项目和主目录中完成采集、召回、复盘、提案、回放和报告，结束后清理。
+使用 Node.js 20 或更高版本。先用 npm 发布版跑一次演示，无需配置宿主。
 
 ```bash
-npx @nebis/nebis init && npx @nebis/nebis doctor
+npx @nebis/nebis demo --locale zh
 ```
+
+示例检查器会检查技能正文里是否包含 `npm test`。看到 `0/3 → 3/3` 和一份待审提案，说明示例回放成功。演示结束后会清理临时项目和主目录，不会运行你的项目测试。
+
+- 想采集真实会话，按[安装说明](#安装)接入宿主，完成一次会话后检查 [Doctor 状态](#doctor-状态)。
+- 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
+- 想判断改动有没有帮助，先看[任务与成本报告](#离线报告与任务成本)，再[检查同类错误是否复发](#自动召回与同类错误复发)。
+
+本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
 ## 目录
 
-- **开始** —— [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
+- **开始** —— [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
 - **它承诺什么** —— [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信) · [闸门证明了什么](#闸门证明了什么又没有证明什么) · [能力层级](#能力层级) · [知识层级](#知识层级)
-- **日常使用** —— [采用路径](#采用路径) · [风险与闸门](#风险与闸门) · [命令](#命令) · [消费](#消费) · [它度量什么](#它度量什么) · [提升](#提升)
+- **日常使用** —— [采用路径](#采用路径) · [风险与闸门](#风险与闸门) · [命令](#命令) · [日常工作流](#日常工作流) · [它度量什么](#它度量什么) · [提升](#提升)
 - **长期运维** —— [保留](#保留) · [审计线索](#审计线索) · [循环本身的可观测性](#循环本身的可观测性) · [并发](#并发) · [文件损坏时会发生什么](#文件损坏时会发生什么) · [可靠性](#可靠性)
 - **它到哪里为止** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
 - **发布它** —— [包](#包) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
-两条阅读路径：想试一下，先读*工作原理*再读*安装*；想判断是否可信，先读*闸门证明了什么*再读*哪些内容不可信*。
-
 ## 工作原理
 
-整个系统就是这一条循环。第一支箭头是接好的钩子，它之后的每一支箭头都是一条由人执行的命令。
-
-```
-session ends ──▶ nebis hook ──▶ queue + counter
-                                     │ distinct sessions ≥ N_TASKS (5)
-                                     ▼
-                          durable batch (batch.json)
-                                     │
-                          nebis reflect   (a new session)
-                                     │
-                                     ▼
-                          proposals/pending/*.json
-                                     │ low risk, and delta > 2 SE
-                                     ▼
-                          nebis proposal accept <id>
-                                     │
-                          nebis export --write  → tool skill dirs + nebis-memory
-                                     │
-                          nebis reflect --done
+```text
+宿主钩子或插件 → 本地队列 → 复盘批次（batch.json）
+    ↓
+nebis reflect --compact --json     读取本批次的失败和纠正
+    ↓
+审阅证据，起草修改                  技能提案还需先回放候选正文
+    ↓
+nebis propose --file proposal.json  逐份提交有证据的提案
+nebis reflect --done                所有提案已提交或确认无需修改时关闭批次
+    ↓
+nebis proposal show <id>            人工审阅待处理提案
+nebis proposal accept <id>          确认采纳，内核检查风险与证据
+nebis export --write                按需导出技能和记忆到宿主
 ```
 
-**采集。** 已接线的钩子（`nebis hook --tool <id>`）或插件（`nebis record`）会把一条规范化记录写入存储库：工具、会话、摘要，以及在负载或转录文本中发现的信号。每个**新会话**都会推进计数器——轮次级适配器在同一会话中的后续轮次会被排入队列但不再计数，因此 `N_TASKS` 在 Claude（每个会话一条记录）与 ZCode/DSH/opencode（每轮或每次空闲一条）上代表同等的工作量。记录还携带它的来处——`native-hook`（钩子解析所得）、`plugin`（适配器概括所得）或 `agent`（调用方断言）——仅依赖 `agent` 断言信号的证据会升级给人工处理。
+**采集。** 钩子（`nebis hook --tool <id>`）或插件（`nebis record`）将宿主、会话、摘要和信号写入队列。同一窗口内，一个会话只计一次，后续轮次仍会入队。记录保留来源 `native-hook`、`plugin` 或 `agent`。只有调用方自行声明的 `agent` 证据时，提案需要人工复核。
 
-**反思。** 当不同会话数达到 `N_TASKS`（默认 5）时，内核开启一个持久批次。新会话运行 `nebis reflect`，只读取该批次，最多写出三个提案文件。关闭是显式的（`nebis reflect --done`），因此漏掉一次提醒也不会丢失这个窗口。
+**复盘。** 不同会话数达到 `N_TASKS`（默认 5）时，窗口内有机械失败（`S1`）或用户纠正（`S2`）才会自动创建批次，否则计数归零。有信号时也可以提前运行 `nebis reflect`。已有批次会保留到显式关闭，期间新记录进入下一窗口。
 
-批次打开期间结束的会话仍会推进计数器并留在队列里；它们进入**下一个**批次，也就是 `--done` 之后的窗口所拾取的内容。这与本节长期以来所写的「开启批次并停止计数」正好相反，而这一差别是有意义的：一个在陈旧批次未处理时继续工作的 agent 并没有丢掉那些工作，它只是把它们排进了队列。
+**提交。** 在新会话中按 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)审阅快照。`reflect` 不会代写提案。若返回 `due: false`，本次无需继续。若提交失败，保留批次以便重试。当前作用域默认最多有 3 份待审提案。
 
-**闸门。** 提案只有带证据才会被存储：证据是一次机械性失败（`S1`）或一次用户纠正（`S2`），并指向真实的会话与步骤。技能提案还必须引用由 `nebis replay run` 写出的一次运行，且该运行必须指明它所度量的正文：其 `candidateHash` 必须等于 `sha256(patch.after)`。采纳需要该运行度量出的增益——对 `exit` 卡片是通过次数整体上的干净变化，对 `number` 卡片是 `candidate - baseline > 2 standard errors`。写进提案里的数字会被忽略。
+**采纳检查。** 提案必须引用真实会话中出现 S1 或 S2 的步骤。技能提案还要引用 `nebis replay run` 的实测结果，且 `candidateHash` 必须等于 `sha256(patch.after)`。默认按回放类型判断改进，忽略提案中自填的数字。
 
-内核不发起任何模型调用。它负责采集、分类、把关与记录；`nebis` 技能告诉智能体如何在一个全新的会话中完成思考。状态存放在普通文件里：项目用 `.nebis/`，用户用 `~/.nebis/`。
+- `exit` 要求候选版每次都通过，基线版至少失败一次。`1/3 → 2/3` 仍判为持平。
+- `number` 要求候选版均值减去基线版均值，差值大于两倍标准误。
+
+项目状态保存在 `.nebis/`，用户状态保存在 `~/.nebis/`，均为普通文件。
 
 ## 采用路径
 
-内核默认不自动采纳任何东西，所以真正的问题是团队把这条循环跑到哪一步。下面是习惯，不是配置项：
+按团队希望参与的程度选择流程。下列名称仅用于说明，无需设置模式。
 
-| 档位 | 你跑什么 | 内核做什么 | 适合 |
-|---|---|---|---|
-| observe | `init` 与接线，让 `nebis hook` 采集；不跑 `nebis reflect` | 只入队记录，不生成提案 | 先看代理会提什么 |
-| suggest | `nebis reflect` 与 `nebis propose`；读 `proposal list`，不跑 `nebis proposal accept` | 生成提案与风险标签，不合并任何东西 | 先审一批再决定是否信任 |
-| enforce（默认） | 运行 `nebis proposal accept --all` 并确认一次 | 逐项过闸门、合并、导出 | 只需最终审阅确认 |
-| strict | 同 enforce，但高风险采纳只在读完正文后 `--force` 手动放行 | 不额外拒绝任何东西；每一次技能变更都有人签字 | 不信任任何自我修改的团队 |
+| 流程 | 操作 | 结果 |
+|---|---|---|
+| 先观察（observe） | 接入宿主，查看 `nebis status` 和 `nebis gaps` | 收集记录，定位重复问题 |
+| 只提议（suggest） | 复盘后提交提案，用 `nebis proposal list` 查看 | 提案留待审阅，默认不采纳 |
+| 批量确认（enforce） | 在交互终端运行 `nebis proposal accept --all` | 确认一次，逐项检查并导出 |
+| 逐项确认（strict） | 用 `nebis proposal show <id>` 审阅，再决定采纳或拒绝 | 每项修改单独决策 |
 
 想一次审阅并最终确认，可在交互式终端运行 `nebis proposal accept --all`。命令会展示当前通过闸门的提案，只询问一次；确认后逐项通过原有闸门，再统一导出。未通过闸门的提案会保留待处理。若中途采纳失败，此前成功项会保留审计记录并导出，尚未处理的合格提案可修复问题后重跑命令；若导出失败，则运行 `nebis export --write` 重试。两种失败都会以非零状态退出。
 
@@ -82,9 +78,60 @@ session ends ──▶ nebis hook ──▶ queue + counter
 
 ## 安装
 
+### 安装已发布版本
+
+在目标项目根目录运行 `npm i -g @nebis/cli`，再用 `nebis --version` 确认终端能找到它。每个宿主只需选择一条接入路径。各宿主能采集的信号和实测范围见[能力层级](#能力层级)。
+
+| 宿主 | 如何接入 | 默认作用域 |
+|---|---|---|
+| ZCode、Claude Code | `setup` 初始化存储并配置采集与自动召回 | 当前项目 |
+| Codex CLI、Cursor | `init` 初始化存储，再用 `adapters --apply` 配置采集 | `init` 为项目，`adapters` 为用户，下面显式指定项目 |
+| DeepSeek Harness、opencode | 运行 `nebis init`，按 [DSH](packages/dsh/README.zh-CN.md) 或 [opencode](packages/opencode/README.zh-CN.md) 指南安装并注册插件 | 按插件配置 |
+
+### ZCode 或 Claude Code
+
+先运行 `nebis setup --tool zcode` 预览。Claude Code 用户将本节的 `zcode` 换成 `claude-code`。检查配置路径和模型可能收到的召回内容。确认后执行写入，无需单独运行 `init`。
+
+```bash
+nebis setup --tool zcode --write
+```
+
+在 ZCode 设置里检查工作区钩子信任。完成一次真实会话后，在同一项目执行以下命令，核对 `activity.lastSeenAt` 是否更新，并检查宿主的 `lastSeen`。
+
+```bash
+nebis setup --tool zcode --json
+nebis doctor --json
+```
+
+需要跨项目配置时，在预览、写入和复查时都加 `--scope user`。升级和备份说明见[安装、复用与复查](#安装复用与复查)。
+
+### Codex CLI 或 Cursor
+
+下面以 Codex 为例。Cursor 用户将 `codex` 换成 `cursor`。`init` 只创建存储，第二条命令预览将要修改的宿主文件。
+
+```bash
+nebis init
+nebis adapters --apply --tool codex --scope project
+```
+
+确认预览后再写入。在 Codex 中用 `/hooks` 审阅并信任钩子，修改钩子命令后需重新授信。
+
+```bash
+nebis adapters --apply --tool codex --scope project --write
+```
+
+`adapters --apply` 保留无关配置，拒绝无效 JSON，改写已有文件时保留 `.bak`。用 `nebis adapters --uninstall --tool codex --scope project` 预览移除，确认后加 `--write`。
+
+**仅使用 npx 时。** 宿主启动钩子时可能找不到 `nebis`，此时默认接线会拒绝写入（退出码 5）。可全局安装 CLI，或用 `--command` 指定完整命令。以下是 Claude Code 仅采集的预览，明确指定 `--tool` 以免把同一命令写给其他宿主。含空格的路径需自行加引号。
+
+```bash
+npx @nebis/nebis init
+npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code"
+```
+
 ### 安装前验收本地包
 
-在仓库根目录使用 Node.js 20 或更高版本。以下命令只在临时目录安装本轮产物，便于发现漏打包的文件或入口。
+在仓库根目录使用 Node.js 20 或更高版本。在临时目录安装本地包，确认 CLI 和代理入口的 `nebis --version` 一致，再运行 `nebis demo --locale zh`。
 
 ```bash
 (
@@ -101,61 +148,20 @@ session ends ──▶ nebis hook ──▶ queue + counter
 )
 ```
 
-### 安装已发布版本
-
-```bash
-# project scope: state travels with the repo and is shared with the team
-npx @nebis/nebis init
-
-# user scope: state follows you across repos
-npx @nebis/nebis init --scope user
-
-# plugins, for tools with no hooks surface
-npm i -D @nebis/dsh @nebis/opencode
-```
-
-接下来接线钩子。先做一次试运行：
-
-```bash
-npx @nebis/nebis adapters --apply           # show what would change
-npx @nebis/nebis adapters --apply --write   # write it, leaving a .bak beside each file
-npx @nebis/nebis adapters --uninstall       # take it back out
-```
-
-钩子会在你的 shell 之外自行运行 `nebis hook …`，因此它写入的命令必须能在那个环境里被解析。用 `npx` 时则不行：`npx` 只把它所启动的那一个进程要用的二进制放进 PATH，所以 `adapters --apply` 会以 `` `nebis` is not on PATH, so this hook would never fire `` 拒绝（退出码 5，且不写入任何内容）。有两条路可走：
-
-```bash
-npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
-# or keep npx and pin the command:
-npx @nebis/nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
-```
-
-`--command` 会被逐字采用，因此含空格的路径需要加引号（接线在构建默认值时会替你处理这一点）。这种拒绝是有意为之：无法启动的钩子比没有钩子更糟，因为下游的一切都会报告这个仓库处于空闲状态。
-
-`--apply` 默认写入**用户**作用域。钩子是个人的工具偏好，若默认落到项目作用域，就会改动一份要被提交、供团队其他人使用的配置。要给仓库接线，请传 `--scope project`。
-
-当 `nebis` 不在 `PATH` 上时，接线会**拒绝**执行：命令找不到的钩子永远不会触发，而安装这样一个钩子，恰恰会制造出本工具专门要捕获的那种静默失败。请全局安装它，或用 `--command` 传入显式路径。
-
-```bash
-npx @nebis/nebis adapters   # capability tier and package version per adapter
-npx @nebis/nebis doctor     # what is actually wired on this machine
-```
-
-`--apply` 是增量且幂等的：已有的 nebis 条目保持不动，同一文件中无关的键会被保留，而无效 JSON 的配置会被拒绝，而不是被重写。
-
 ## Doctor 状态
 
-`doctor` 会把看起来相似的状态区分开：
+完成一次真实会话后运行 `nebis doctor --json`。先看对应宿主的 `verdict` 和 `lastSeen`。`status` 反映检测到的配置，`recorded` 只统计保留队列中来自钩子或插件的记录。
 
-| 状态 | 含义 |
+| `verdict` | 如何判断和处理 |
 |---|---|
-| `absent` | 未配置钩子 |
-| `present-but-unconfigured` | 工具已安装，但钩子未配置 |
-| `plugin-not-installed` | 适配器包本可以安装，却未安装 |
-| `plugin-installed-unconfigured` | 适配器已存在，插件未注册 |
-| `configured-never-triggered` | 钩子已声明，但产生的记录数为零，这属于缺陷 |
+| `live` | 有宿主记录。核对 `lastSeen` 是否对应刚完成的会话，旧记录无法证明新配置生效。 |
+| `configured-never-triggered` | 已发现配置，保留期内没有宿主记录。首次接入或清理历史后可能出现。检查钩子信任和命令路径，再完成一次会话。 |
+| `present-but-unconfigured` | 找到宿主配置文件，未发现接入标记。重新预览对应宿主的配置。 |
+| `absent` | 未找到预期配置。检查项目目录、宿主和作用域。 |
+| `plugin-not-installed` | 未检测到插件包。只需安装你使用的插件。 |
+| `plugin-installed-unconfigured` | 已检测到插件包，请按插件指南检查注册。 |
 
-Codex 钩子在通过 `/hooks` 获得信任之前一直保持沉默；Cursor 钩子则失败时放行。两者看起来都已安装却什么都不做，这正是最后一种状态被报告为缺陷、而非成功的原因。
+若 `queueByTool` 有记录但 `recorded` 为零，检查记录来源。手动执行 `nebis record` 默认标记为 `agent`，无法验证宿主接入。更多排查步骤见[在真实宿主上验证](#在真实宿主上验证)。
 
 ## 内核保证什么
 
@@ -349,7 +355,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 | 键 | 作用 |
 |---|---|
-| `N_TASKS` | 窗口内打开一个持久反思批次的独立会话数 |
+| `N_TASKS` | 自动复盘的独立会话数阈值，窗口内还需有 S1 或 S2 |
 | `MIN_CONFIDENCE` | 低于该值时，提案会被升级为高风险 |
 | `SIGMA_MULTIPLIER` | 回放闸门阈值（`candidate - baseline > k·σ`，σ 由两个样本合并估计） |
 | `MAX_PROPOSALS_PER_BATCH` | `propose` 时的待处理提案上限 |
@@ -494,25 +500,38 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 
 退出码：`0` 成功，`1` 运行时失败，`2` 调用错误，`3` 被某条规则拒绝，`4` 提案重复或已定案，`5` 某个目标被拒绝而其他目标已写入。`4` 也覆盖对已拒绝或已回滚提案的操作——消息会指明是哪一种——而一个在任何桶里都不存在的 id 属于调用错误（`2`）。仍留在 `merged/` 里的提案*不算*已定案：那是它在回滚之前的正常状态，所以一次失败的回滚会报告它真实的原因（`version e070fe678212 not found`）并以 `3` 退出。误用——未知的 `--tool`、无效的 `--scope`、缺少 id 或 `--file`、stdin 不是 JSON、`--tool` 与 `--all` 同时给出、同一个取值标志给出两次（`--tool a --tool b`）——以 `2` 退出，只输出一行且不给栈提示，这样脚本就能区分一个自己可以修正的调用与一个它无法修正的失败。`export` 与 `adapters --apply` 在任一目标被拒绝时以 `5` 退出，这样链式命令不会照常运行，仿佛每个目标都已写入。`publish` 在任务仍可重试时以 `1` 退出，在需要人介入时以 `3` 退出——策略拒绝、与团队已有页面冲突、或不支持撤回；`provider doctor` 在任一检查失败时以 `1` 退出。
 
-## 消费
+## 日常工作流
 
 ### 安装、复用与复查
 
+`setup` 默认针对当前项目。使用 Claude Code 时将 `zcode` 换成 `claude-code`。仅检测到一个受支持的宿主时可省略 `--tool`。个人配置用 `--scope user`。
+
+1. 运行 `nebis setup --tool zcode --json` 预览。核对配置路径和钩子命令，确认召回的资料可以发送给所选模型。
+2. 确认后运行 `nebis setup --tool zcode --write`，初始化存储、配置钩子并复检文件。检查宿主权限，nebis 不会自动授信。
+3. 完成一次真实会话后重新预览，核对 `activity.lastSeenAt` 是否更新。用 `nebis doctor --json` 检查宿主记录，用 `nebis status --locale zh` 查看作用域和复盘进度。
+
+升级或移动 CLI 后，重新预览并应用可修复缺失事件和旧路径。版本检查只读本地包元数据，不会联网升级。钩子已禁用、配置无效或无法安全迁移时退出 3。
+
+修改已有配置前会备份原文件。备份可能含有敏感设置，分享诊断结果前请检查路径和会话 ID。
+
+**复查现有知识。** 以下命令可独立运行，均不修改技能。
+
 ```bash
-nebis setup --tool zcode
-nebis setup --tool zcode --write
 nebis conflicts --json
 nebis improve --days 30 --json
+```
+
+`conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
+
+**准备配对评估。** `preflight --examples` 只打印模板。按实际任务准备 `manifest.json`，完成两组验收后再准备 `checks.json` 和 `pairs.json`。各命令使用独立的输入文件。
+
+```bash
 nebis preflight --examples
 nebis preflight --file manifest.json --json
 nebis lessons --file checks.json --json
 nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale zh --html --write
 ```
-
-`setup` 默认预览当前项目，可选 `--scope user`，仅在唯一明确识别到一个受支持的宿主时可省略 `--tool`，否则指定 `--tool zcode` 或 `--tool claude-code`。版本检查只读本地包元数据。确认资料可以送给所选模型后，加 `--write` 一次完成初始化、接线与磁盘复检。升级 CLI 或移动安装后重新预览，可修复缺失事件和旧路径。有变更时保留原配置备份。禁用、配置无效或无法安全迁移时退出 3。不会代授信、联网升级包或自动导出全部技能。用 `activity.lastSeenAt` 核对宿主是否曾经触发，配置验证本身不能证明已触发。
-
-`conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
 
 先将原始验收文件放在派发目录外。`preflight` 按清单文件所在目录解析路径。两臂须为独立目录，各含相同的 `task.txt`、目标源码和可选的 `prior.txt`。候选臂可额外指定 `context` 文件或在 `task.txt` 末尾逐字附加 `append`。用 `hashes` 固定源码、资料和任务原文的 SHA-256，防止两边同时被改。任一组不通过退出 1，`dispatch` 为空。只使用通过后返回的绝对路径派发，发生改动后重新检查。不会执行任务或验收脚本，只检查文件结构、完整验收文本泄漏和指定哈希，不能判断语义泄漏。
 
@@ -1167,7 +1186,7 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 | 包 | 说明 |
 |---|---|
 | `@nebis/nebis` | 元包，使 `npx @nebis/nebis` 能够解析；并固定一个兼容的内核版本。裸名 `nebis` 被 npm 以“与既有包过于相似”为由拒绝 |
-| `@nebis/cli` | 内核，21 条命令，零依赖 |
+| `@nebis/cli` | 零运行时依赖的本地内核，见[命令](#命令) |
 | `@nebis/skill` | `nebis` 技能，通过 Agent Skills 生态分发 |
 | `@nebis/dsh` | DeepSeek Harness 的 Cordis 插件 |
 | `@nebis/opencode` | opencode 插件 |

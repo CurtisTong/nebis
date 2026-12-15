@@ -2,110 +2,73 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Turns repeated agent failures into memory and skill edits, and refuses to adopt a
-change it cannot measure.
+nebis records recurring coding agent failures and your corrections locally so you can review proposed changes to memory and skills. By default, you decide what to adopt. The kernel makes no model calls.
 
-Works with Claude Code, Codex CLI, Cursor, ZCode, opencode and DeepSeek Harness
-through a single neutral store — but not at the same level: the six differ in
-what they can capture and in what has actually been verified on a real host. See
-[Capability tiers](#capability-tiers).
+Suppose your agent keeps skipping tests after a build. You can find the affected sessions, replay the old and revised build skill, and track whether you still need to remind the agent after adopting the change.
 
-**For:** teams using coding agents that want recurring failures captured and
-reviewed as proposed skill or memory changes. **Not:** an autonomous agent,
-model, or general-purpose team wiki. nebis records evidence locally and leaves
-adoption under explicit operator control.
+## Quick start
 
-The shortest path is: initialize a project store, wire one supported host,
-inspect `doctor`, collect real sessions, then run `reflect` and review proposals
-before accepting them. See [Install](#install) for setup and
-[Adoption paths](#adoption-paths) for how much of the loop to enable.
-
-To check a fresh install, confirm that the CLI and the proxy entry point report the same `nebis --version`, then run `nebis demo --locale zh`. The demo records, recalls, reflects, proposes, replays and reports in a temporary project and home, then cleans up.
+With Node.js 20 or newer, try the published npm demo before configuring a host.
 
 ```bash
-npx @nebis/nebis init && npx @nebis/nebis doctor
+npx @nebis/nebis demo --locale en
 ```
+
+The example checker looks for `npm test` in the skill text. Expect `0/3 → 3/3` and one pending proposal. The demo cleans up its temporary project and home without running your project’s tests.
+
+- To capture real sessions, [install for your host](#install), finish one session and check [Doctor states](#doctor-states).
+- To find recurring corrections, [investigate repeated signals](#investigate-repeated-signals-and-measure-costs), then [review the evidence and file a proposal](#how-it-works).
+- To evaluate a change, check [task outcomes and costs](#offline-reports-and-task-costs) and [track recurring errors](#automatic-recall-and-recurring-errors).
 
 ## Contents
 
-- **Start** — [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
+- **Start** — [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
 - **What it promises** — [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted) · [What the gate proves](#what-the-gate-proves-and-what-it-does-not) · [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels)
-- **Using it** — [Adoption paths](#adoption-paths) · [Risk and the gate](#risk-and-the-gate) · [Commands](#commands) · [Consumption](#consumption) · [What it measures](#what-it-measures) · [Promotion](#promotion)
+- **Using it** — [Adoption paths](#adoption-paths) · [Risk and the gate](#risk-and-the-gate) · [Commands](#commands) · [Daily workflows](#daily-workflows) · [What it measures](#what-it-measures) · [Promotion](#promotion)
 - **Running it** — [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability of the loop itself](#observability-of-the-loop-itself) · [Concurrency](#concurrency) · [What happens when a file is corrupt](#what-happens-when-a-file-is-corrupt) · [Reliability](#reliability)
 - **Where it stops** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
 - **Shipping it** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
 
-Two reading paths: to try it, read *How it works* and then *Install*; to decide whether to
-trust it, read *What the gate proves* and then *What is untrusted*.
-
 ## How it works
 
-This is the whole system. The first arrow is a wired hook; every arrow after it is a
-command somebody runs.
-
-```
-session ends ──▶ nebis hook ──▶ queue + counter
-                                     │ distinct sessions ≥ N_TASKS (5)
-                                     ▼
-                          durable batch (batch.json)
-                                     │
-                          nebis reflect   (a new session)
-                                     │
-                                     ▼
-                          proposals/pending/*.json
-                                     │ low risk, and delta > 2 SE
-                                     ▼
-                          nebis proposal accept <id>
-                                     │
-                          nebis export --write  → tool skill dirs + nebis-memory
-                                     │
-                          nebis reflect --done
+```text
+Host hook or plugin → local queue → reflection batch (batch.json)
+    ↓
+nebis reflect --compact --json     Read failures and corrections in the batch
+    ↓
+Review evidence and draft edits   Replay the candidate body for skill changes
+    ↓
+nebis propose --file proposal.json  File each supported proposal
+nebis reflect --done                Close after filing all proposals or deciding on none
+    ↓
+nebis proposal show <id>            Review a pending proposal
+nebis proposal accept <id>          Confirm adoption subject to risk and evidence checks
+nebis export --write                Optionally expose skills and memory to the host
 ```
 
-**Capture.** A wired hook (`nebis hook --tool <id>`) or a plugin (`nebis record`)
-writes a normalized record into the store: tool, session, summary, and the signals
-found in the payload or transcript. Each **new session** advances a counter —
-a turn-level adapter's later turns in the same session are queued but do not
-count again, so `N_TASKS` means the same amount of work on Claude (one record per
-session) and on ZCode/DSH/opencode (one per turn or idle). A record also
-carries where it came from — `native-hook` (the hook parsed it), `plugin` (an
-adapter summarised it) or `agent` (a caller asserted it) — and evidence that rests
-only on `agent`-asserted signals is escalated for a human.
+**Capture.** A hook (`nebis hook --tool <id>`) or plugin (`nebis record`) queues the tool, session, summary and signals. Each session counts once per window, even if later turns add more records. The source is `native-hook`, `plugin` or `agent`. Evidence based solely on caller assertions (`agent`) requires human review.
 
-**Reflect.** At `N_TASKS` distinct sessions (default 5) the kernel opens a durable
-batch. A new session runs `nebis reflect`, reads only that batch, and writes at
-most three proposal files. Closing it is explicit (`nebis reflect --done`), so a
-missed reminder cannot lose the window.
+**Reflect.** At `N_TASKS` distinct sessions (default 5), the kernel opens a batch if the window contains a mechanical failure (`S1`) or user correction (`S2`). Otherwise the counter resets. With a signal present, you can run `nebis reflect` early. An open batch persists until explicitly closed. New records accumulate in the next window.
 
-Sessions that end while a batch is open still advance the counter and stay in the
-queue; they reach the **next** batch, which is what the window after `--done`
-picks up. That is the opposite of what this section said for a while — "opens a
-batch and stops counting" — and the difference matters: an agent that keeps
-working through a stale batch is not losing that work, it is queueing it.
+**File proposals.** In a fresh session, follow the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) to review the snapshot. `reflect` leaves drafting to the reviewer. Stop if it returns `due: false`. If filing fails, keep the batch open for a retry. Each scope allows up to three pending proposals by default.
 
-**Gate.** A proposal is stored only with evidence: a mechanical failure (`S1`) or a
-user correction (`S2`), pointing at a real session and step. A skill proposal must
-also cite a run written by `nebis replay run`, and that run must name the body it
-measured: its `candidateHash` has to equal `sha256(patch.after)`. Adoption needs a
-gain measured by that run — a clean pass-count sweep for an `exit` card, or
-`candidate - baseline > 2 standard errors` for a `number` card. Numbers typed into a proposal are
-ignored.
+**Adoption checks.** Each proposal must cite the step in a real session that produced S1 or S2. Skill proposals also reference a `nebis replay run` measurement with `candidateHash` equal to `sha256(patch.after)`. The default gate uses the measured result and ignores numbers supplied in a proposal.
 
-The kernel makes no model call. It captures, classifies, gates and records; the
-`nebis` skill tells the agent how to do the thinking, in a fresh session. State
-lives in plain files: `.nebis/` for a project, `~/.nebis/` for the user.
+- An `exit` task improves when the candidate passes every run and the baseline fails at least once. A change from `1/3 → 2/3` still counts as a tie.
+- A `number` task improves when the candidate mean exceeds the baseline mean by more than two standard errors.
+
+State lives in plain files under `.nebis/` for a project and `~/.nebis/` for the user.
 
 ## Adoption paths
 
-Nothing is adopted automatically unless you turn that on, so the useful question
-is how far down the loop a team runs it. These are habits, not settings:
+Choose how much of the workflow to use. These labels describe team practices. There is no mode to configure.
 
-| Mode | What you run | What the kernel does | Good for |
-|---|---|---|---|
-| observe | `init` and wiring; let `nebis hook` capture, and do not run `nebis reflect` | queues records, files no proposals | seeing what your agents would propose |
-| suggest | `nebis reflect` and `nebis propose`; read `proposal list`, do not run `nebis proposal accept` | generates proposals and risk labels, merges nothing | reviewing a first batch before trusting it |
-| enforce (default) | run `nebis proposal accept --all` and confirm once | gates each eligible proposal, merges, exports | normal use with one final review |
-| strict | as enforce, and re-run a high-risk accept with `--force` only after reading the body | refuses nothing extra; a human signs every skill change | teams that trust no self-modification |
+| Workflow | What to do | Result |
+|---|---|---|
+| Observe | Connect a host and check `nebis status` and `nebis gaps` | Collect records and identify recurring issues |
+| Suggest | File proposals after reflection and read `nebis proposal list` | Changes await review by default |
+| Batch review (enforce) | Run `nebis proposal accept --all` interactively | Confirm once, check each item and export |
+| Individual review (strict) | Inspect `nebis proposal show <id>` before accepting or rejecting | Decide on each change separately |
 
 For one final review instead of accepting proposals one by one, run
 `nebis proposal accept --all` in an interactive terminal. It shows the currently
@@ -123,9 +86,60 @@ this setting: `config.json` is protected by the `rule-tampering` refusal.
 
 ## Install
 
+### Install a published release
+
+Run `npm i -g @nebis/cli` and check `nebis --version`. From your target project root, choose one connection method per host. See [Capability tiers](#capability-tiers) for supported signals and real-host verification.
+
+| Host | Connection method | Default scope |
+|---|---|---|
+| ZCode, Claude Code | `setup` initializes storage and configures capture and automatic recall | Project |
+| Codex CLI, Cursor | `init` creates storage, then `adapters --apply` configures capture | Project for `init`, user for `adapters`. The example selects project explicitly. |
+| DeepSeek Harness, opencode | Run `nebis init`, then install and register the [DSH](packages/dsh/README.md) or [opencode](packages/opencode/README.md) plugin | Depends on plugin configuration |
+
+### ZCode or Claude Code
+
+Preview with `nebis setup --tool zcode`. For Claude Code, replace `zcode` with `claude-code` throughout this section. Review the configuration path and the recalled content your model may receive. Apply the change when ready. This also initializes the store.
+
+```bash
+nebis setup --tool zcode --write
+```
+
+Check workspace hook trust in ZCode settings. After a real session, run these commands in the same project. Check that `activity.lastSeenAt` advanced and inspect the host’s `lastSeen`.
+
+```bash
+nebis setup --tool zcode --json
+nebis doctor --json
+```
+
+For personal wiring across projects, add `--scope user` to preview, apply and verification. See [Setup, transfer and review](#setup-transfer-and-review) for upgrades and backups.
+
+### Codex CLI or Cursor
+
+For Cursor, replace `codex` with `cursor`. The first command creates the store. The second previews changes to the host configuration.
+
+```bash
+nebis init
+nebis adapters --apply --tool codex --scope project
+```
+
+After reviewing the preview, apply the change. In Codex, review and trust the hook via `/hooks`. Repeat the trust step after changing the command.
+
+```bash
+nebis adapters --apply --tool codex --scope project --write
+```
+
+`adapters --apply` preserves unrelated settings, refuses invalid JSON and backs up changed files with a `.bak` suffix. Preview removal with `nebis adapters --uninstall --tool codex --scope project` and add `--write` to apply.
+
+**Using npx alone.** The host may lack `nebis` on `PATH` when it runs a hook. Default wiring refuses to write in that case (exit 5). Install the CLI globally or supply the entire hook command with `--command`. This capture-only preview targets Claude Code explicitly so the same command cannot be applied to other hosts. Quote paths containing spaces yourself.
+
+```bash
+npx @nebis/nebis init
+npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code"
+```
+
 ### Test the local packages before installation
 
-Start at the repository root with Node.js 20 or newer. This offline check installs the local artifacts in a temporary directory to catch missing files and broken entry points.
+Start at the repository root with Node.js 20 or newer. Install the local packages offline in a temporary directory. Check that both entry points report the same `nebis --version`, then run the demo.
 
 ```bash
 (
@@ -138,80 +152,24 @@ Start at the repository root with Node.js 20 or newer. This offline check instal
   npm install ./*.tgz
   node node_modules/@nebis/cli/bin/nebis.mjs --version
   node node_modules/@nebis/nebis/bin/nebis.mjs --version
-  node_modules/.bin/nebis demo --locale zh
+  node_modules/.bin/nebis demo --locale en
 )
 ```
 
-### Install a published release
-
-```bash
-# project scope: state travels with the repo and is shared with the team
-npx @nebis/nebis init
-
-# user scope: state follows you across repos
-npx @nebis/nebis init --scope user
-
-# plugins, for tools with no hooks surface
-npm i -D @nebis/dsh @nebis/opencode
-```
-
-Then wire the hooks. Dry run first:
-
-```bash
-npx @nebis/nebis adapters --apply           # show what would change
-npx @nebis/nebis adapters --apply --write   # write it, leaving a .bak beside each file
-npx @nebis/nebis adapters --uninstall       # take it back out
-```
-
-A hook runs `nebis hook …` on its own, outside your shell, so the command it
-writes has to be resolvable there. With `npx` it is not: `npx` puts the binary on
-PATH only for the one process it starts, so `adapters --apply` refuses with
-`` `nebis` is not on PATH, so this hook would never fire `` (exit 5, and nothing is
-written). Two ways forward:
-
-```bash
-npm i -g @nebis/cli                  # then the default `nebis hook …` resolves
-# or keep npx and pin the command:
-npx @nebis/nebis adapters --apply --write --command "npx -y @nebis/cli hook --tool claude-code"
-```
-
-`--command` is taken verbatim, so a path with spaces needs quoting (the wiring
-does that for you when it builds the default). The refusal is deliberate: a hook
-that cannot start is worse than no hook, because everything downstream reports an
-idle repository.
-
-`--apply` writes to the **user** scope by default. A hook is a personal tool
-preference, and defaulting to the project scope would edit a config that gets
-committed for the rest of the team. Pass `--scope project` to wire the repo.
-
-Wiring **refuses** when `nebis` is not on `PATH`: a hook whose command cannot be
-found never fires, and installing one would create the silent failure this tool
-exists to catch. Install it globally, or pass `--command` with an explicit path.
-
-```bash
-npx @nebis/nebis adapters   # capability tier and package version per adapter
-npx @nebis/nebis doctor     # what is actually wired on this machine
-```
-
-`--apply` is additive and idempotent: an existing nebis entry is left alone,
-unrelated keys in the same file are preserved, and a config that is not valid JSON
-is refused rather than rewritten.
-
 ## Doctor states
 
-`doctor` separates states that look alike:
+After a real session, run `nebis doctor --json`. Find your host’s `verdict` and `lastSeen`. The `status` field describes detected configuration. `recorded` counts only hook and plugin records in the retained queue.
 
-| Status | Meaning |
+| `verdict` | What to check |
 |---|---|
-| `absent` | no hook configured |
-| `present-but-unconfigured` | the tool is installed, the hook is not |
-| `plugin-not-installed` | the adapter package could be installed and is not |
-| `plugin-installed-unconfigured` | adapter present, plugin not registered |
-| `configured-never-triggered` | a hook is declared but has produced zero records, which is a defect |
+| `live` | Host records exist. Match `lastSeen` to the session you just finished. Older records cannot verify a new configuration. |
+| `configured-never-triggered` | Configuration exists but the retained queue has no host records. This can happen after setup or history cleanup. Check hook trust and the command path, then complete a session. |
+| `present-but-unconfigured` | A host configuration file exists without a wiring marker. Preview the host configuration again. |
+| `absent` | No expected configuration was found. Check the project directory, host and scope. |
+| `plugin-not-installed` | The plugin package was not detected. Install only the plugin you use. |
+| `plugin-installed-unconfigured` | The package was detected. Check registration in the plugin guide. |
 
-A Codex hook stays silent until it is trusted via `/hooks`; Cursor hooks fail open.
-Both look installed and do nothing, which is why the last state is reported as a
-defect rather than as success.
+If `queueByTool` has records but `recorded` is zero, check their source. Manual `nebis record` defaults to `agent` and cannot verify host activation. See [Verifying on a real host](#verifying-on-a-real-host) for troubleshooting.
 
 ## What the kernel guarantees
 
@@ -587,7 +545,7 @@ These keys are enforced:
 
 | Key | Effect |
 |---|---|
-| `N_TASKS` | distinct sessions in the window that open a durable reflection batch |
+| `N_TASKS` | distinct sessions required for automatic batching in a window with S1 or S2 |
 | `MIN_CONFIDENCE` | below it, a proposal is escalated to high risk |
 | `SIGMA_MULTIPLIER` | replay gate threshold (`candidate - baseline > k·σ`, σ pooled from both samples) |
 | `MAX_PROPOSALS_PER_BATCH` | pending-proposal ceiling at `propose` |
@@ -755,25 +713,38 @@ pull [text…]            read the team brain: excerpts for a query, or --list f
 
 Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by a rule, `4` duplicate or settled proposal, `5` a target was refused while others were written. `4` also covers acting on a proposal that is already rejected or rolled back — the message names which — while an id that exists in no bucket is a bad invocation (`2`). A proposal still in `merged/` is *not* settled: that is its normal state before a rollback, so a failed rollback reports its real reason (`version e070fe678212 not found`) and exits `3`. A misuse — an unknown `--tool`, an invalid `--scope`, a missing id or `--file`, stdin that is not JSON, `--tool` together with `--all`, a value flag given twice (`--tool a --tool b`) — exits `2` with one line and no stack hint, so a script can tell a call it can fix from a failure it cannot. `export` and `adapters --apply` exit `5` when any path is refused, so a chained command does not run as if every target had been written. `publish` exits `1` while a job is retryable, and `3` when it needs a person — a policy refusal, a conflict with the team's existing page, or an unsupported withdraw; `provider doctor` exits `1` when any check fails.
 
-## Consumption
+## Daily workflows
 
 ### Setup, transfer and review
 
+`setup` targets the current project by default. For Claude Code, replace `zcode` with `claude-code`. Omit `--tool` only when exactly one supported host is detected. Use `--scope user` for personal wiring.
+
+1. Preview with `nebis setup --tool zcode --json`. Check the configuration path and hook command, then review what the selected model may receive.
+2. After review, run `nebis setup --tool zcode --write` to initialize storage, configure hooks and verify files. Check permissions in the host. Setup never grants trust.
+3. Complete a real session, rerun the preview and check that `activity.lastSeenAt` advanced. Use `nebis doctor --json` to inspect host records and `nebis status --locale en` to check scope and reflection progress.
+
+After moving or upgrading the CLI, preview and reapply to repair missing events and outdated paths. Version checks read local package metadata without downloading upgrades. Disabled, invalid or unsafe configurations exit 3.
+
+Setup backs up existing configurations before changing them. Backups may contain sensitive settings. Review paths and session IDs before sharing diagnostics.
+
+**Review existing guidance.** Run these checks independently. Both leave skills unchanged.
+
 ```bash
-nebis setup --tool zcode
-nebis setup --tool zcode --write
 nebis conflicts --json
 nebis improve --days 30 --json
+```
+
+`conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
+
+**Prepare a paired evaluation.** `preflight --examples` prints a template. Prepare `manifest.json` for your tasks, then supply `checks.json` and `pairs.json` after both runs have been evaluated. Each command takes a separate input file.
+
+```bash
 nebis preflight --examples
 nebis preflight --file manifest.json --json
 nebis lessons --file checks.json --json
 nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale en --html --write
 ```
-
-`setup` previews project wiring by default. Omit `--tool` only when exactly one supported host is clearly identified. Otherwise specify `--tool zcode` or `--tool claude-code`. Use `--scope user` for personal wiring. The offline version check reads local package metadata. After reviewing what the selected model may receive, use `--write` to initialize the store, wire hooks and verify files. Preview again after moving or upgrading the CLI. The command backs up changed configurations and repairs missing events or outdated paths. Disabled or unsafe configurations exit 3. It never grants trust, downloads upgrades or exports every skill. Check `activity.lastSeenAt` for actual host activity.
-
-`conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
 
 Keep the acceptance file outside the task folders. `preflight` resolves paths relative to the manifest. Each independent arm must contain identical `task.txt`, target source and optional `prior.txt`. A candidate can have a separate `context` file or an exact `append` suffix. Set SHA-256 `hashes` for the source, reference and original prompt to detect identical changes to both arms. Any failure exits 1 and returns empty `dispatch`. Use only the returned absolute paths and recheck after changes. No code runs. File isolation and full acceptance-file matches do not detect semantic leakage.
 
@@ -1666,7 +1637,7 @@ The plugins install separately and share the kernel’s release version.
 | Package | What it is |
 |---|---|
 | `@nebis/nebis` | metapackage so `npx @nebis/nebis` resolves; pins a compatible kernel. The bare name `nebis` is refused by npm as too similar to existing packages |
-| `@nebis/cli` | the kernel, 21 commands, zero dependencies |
+| `@nebis/cli` | local kernel with zero runtime dependencies. See [Commands](#commands) |
 | `@nebis/skill` | the `nebis` skill, distributed through the Agent Skills ecosystem |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |

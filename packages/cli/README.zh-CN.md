@@ -2,15 +2,22 @@
 
 [English](README.md) | **简体中文**
 
-nebis 内核。它搬运文件并执行规则；不发起模型调用，不打开套接字，也不持有凭据。
+`@nebis/cli` 是 nebis 的本地命令行内核，负责采集会话信号、校验提案和生成报告。它不调用模型，不打开网络连接，也不保管凭据。
 
-验收安装时确认 CLI 和代理入口的 `nebis --version` 一致，再运行 `nebis demo --locale zh`。示例在临时项目和主目录中完成采集、召回、复盘、提案、回放和报告，结束后清理。
+使用 Node.js 20 或更高版本。以下命令安装 npm 发布版，在临时目录中验证采集、复盘和回放。演示结束后自动清理。
 
 ```bash
 npm i -g @nebis/cli
-nebis init
-nebis doctor
+nebis --version
+nebis demo --locale zh
 ```
+
+| 你想做什么 | 从这里开始 |
+|---|---|
+| 接入宿主 | [安装、复用与复查](#安装复用与复查) · [按宿主安装](../../README.zh-CN.md#安装) |
+| 查找重复纠正 | [核对失败记录与技能读取](#从重复问题到收益评估) · [检查是否复发](#自动召回与同类错误复发) |
+| 解读成本和收益 | [离线报告](#离线报告与任务成本) · [收益权重](#收益权重与本地报告) |
+| 查参数或排查提案 | [命令](#命令) · [报告与追踪](#看见这条循环) |
 
 ## 为什么内核保持惰性
 
@@ -41,21 +48,34 @@ nebis doctor
 
 ## 安装、复用与复查
 
+`setup` 默认针对当前项目。使用 Claude Code 时将 `zcode` 换成 `claude-code`。仅检测到一个受支持的宿主时可省略 `--tool`。个人配置用 `--scope user`。
+
+1. 运行 `nebis setup --tool zcode --json` 预览。核对配置路径和钩子命令，确认召回的资料可以发送给所选模型。
+2. 确认后运行 `nebis setup --tool zcode --write`，初始化存储、配置钩子并复检文件。检查宿主权限，nebis 不会自动授信。
+3. 完成一次真实会话后重新预览，核对 `activity.lastSeenAt` 是否更新。用 `nebis doctor --json` 检查宿主记录，用 `nebis status --locale zh` 查看作用域和复盘进度。
+
+升级或移动 CLI 后，重新预览并应用可修复缺失事件和旧路径。版本检查只读本地包元数据，不会联网升级。钩子已禁用、配置无效或无法安全迁移时退出 3。
+
+修改已有配置前会备份原文件。备份可能含有敏感设置，分享诊断结果前请检查路径和会话 ID。
+
+**复查现有知识。** 以下命令可独立运行，均不修改技能。
+
 ```bash
-nebis setup --tool zcode
-nebis setup --tool zcode --write
 nebis conflicts --json
 nebis improve --days 30 --json
+```
+
+`conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
+
+**准备配对评估。** `preflight --examples` 只打印模板。按实际任务准备 `manifest.json`，完成两组验收后再准备 `checks.json` 和 `pairs.json`。各命令使用独立的输入文件。
+
+```bash
 nebis preflight --examples
 nebis preflight --file manifest.json --json
 nebis lessons --file checks.json --json
 nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale zh --html --write
 ```
-
-`setup` 默认预览当前项目，可选 `--scope user`，仅在唯一明确识别到一个受支持的宿主时可省略 `--tool`，否则指定 `--tool zcode` 或 `--tool claude-code`。版本检查只读本地包元数据。确认资料可以送给所选模型后，加 `--write` 一次完成初始化、接线与磁盘复检。升级 CLI 或移动安装后重新预览，可修复缺失事件和旧路径。有变更时保留原配置备份。禁用、配置无效或无法安全迁移时退出 3。不会代授信、联网升级包或自动导出全部技能。用 `activity.lastSeenAt` 核对宿主是否曾经触发，配置验证本身不能证明已触发。
-
-`conflicts` 对显式 JDK、包管理器、配置赋值和正反要求做保守检查，给出来源与行号。自动召回跳过当前库中有冲突的来源，手动检索保留供核对。条件规则和复杂语句仍需人工辨别。`improve` 要求至少两个独立会话在读取当前技能版本后首次出现同一可信指纹，给出可能的正文位置、修改草稿和回归检查，不会自行更改技能。
 
 先将原始验收文件放在派发目录外。`preflight` 按清单文件所在目录解析路径。两臂须为独立目录，各含相同的 `task.txt`、目标源码和可选的 `prior.txt`。候选臂可额外指定 `context` 文件或在 `task.txt` 末尾逐字附加 `append`。用 `hashes` 固定源码、资料和任务原文的 SHA-256，防止两边同时被改。任一组不通过退出 1，`dispatch` 为空。只使用通过后返回的绝对路径派发，发生改动后重新检查。不会执行任务或验收脚本，只检查文件结构、完整验收文本泄漏和指定哈希，不能判断语义泄漏。
 

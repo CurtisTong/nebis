@@ -2,16 +2,22 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-The nebis kernel. It moves files and enforces rules; it makes no model calls,
-opens no sockets and holds no credential.
+`@nebis/cli` is the local command-line kernel for nebis. It captures session signals, validates proposals and generates reports. It makes no model calls, opens no network connections and holds no credentials.
 
-To check a fresh install, confirm that the CLI and the proxy entry point report the same `nebis --version`, then run `nebis demo --locale zh`. The demo records, recalls, reflects, proposes, replays and reports in a temporary project and home, then cleans up.
+Use Node.js 20 or newer. Install the npm release and verify capture, reflection and replay in a temporary directory. The demo cleans up when it finishes.
 
 ```bash
 npm i -g @nebis/cli
-nebis init
-nebis doctor
+nebis --version
+nebis demo --locale en
 ```
+
+| Goal | Start here |
+|---|---|
+| Connect a host | [Setup and review](#setup-transfer-and-review) · [Install by host](../../README.md#install) |
+| Investigate repeated corrections | [Check failures and skill reads](#investigate-repeated-signals-and-measure-costs) · [Track recurrence](#automatic-recall-and-recurring-errors) |
+| Interpret costs and savings | [Offline reports](#offline-reports-and-task-costs) · [Ranking](#ranking-and-local-reports) |
+| Check flags or investigate proposals | [Commands](#commands) · [Reports and tracing](#seeing-the-loop) |
 
 ## Why the kernel is inert
 
@@ -44,21 +50,34 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 
 ## Setup, transfer and review
 
+`setup` targets the current project by default. For Claude Code, replace `zcode` with `claude-code`. Omit `--tool` only when exactly one supported host is detected. Use `--scope user` for personal wiring.
+
+1. Preview with `nebis setup --tool zcode --json`. Check the configuration path and hook command, then review what the selected model may receive.
+2. After review, run `nebis setup --tool zcode --write` to initialize storage, configure hooks and verify files. Check permissions in the host. Setup never grants trust.
+3. Complete a real session, rerun the preview and check that `activity.lastSeenAt` advanced. Use `nebis doctor --json` to inspect host records and `nebis status --locale en` to check scope and reflection progress.
+
+After moving or upgrading the CLI, preview and reapply to repair missing events and outdated paths. Version checks read local package metadata without downloading upgrades. Disabled, invalid or unsafe configurations exit 3.
+
+Setup backs up existing configurations before changing them. Backups may contain sensitive settings. Review paths and session IDs before sharing diagnostics.
+
+**Review existing guidance.** Run these checks independently. Both leave skills unchanged.
+
 ```bash
-nebis setup --tool zcode
-nebis setup --tool zcode --write
 nebis conflicts --json
 nebis improve --days 30 --json
+```
+
+`conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
+
+**Prepare a paired evaluation.** `preflight --examples` prints a template. Prepare `manifest.json` for your tasks, then supply `checks.json` and `pairs.json` after both runs have been evaluated. Each command takes a separate input file.
+
+```bash
 nebis preflight --examples
 nebis preflight --file manifest.json --json
 nebis lessons --file checks.json --json
 nebis ranking --file pairs.json --json
 nebis insights --impact pairs.json --locale en --html --write
 ```
-
-`setup` previews project wiring by default. Omit `--tool` only when exactly one supported host is clearly identified. Otherwise specify `--tool zcode` or `--tool claude-code`. Use `--scope user` for personal wiring. The offline version check reads local package metadata. After reviewing what the selected model may receive, use `--write` to initialize the store, wire hooks and verify files. Preview again after moving or upgrading the CLI. The command backs up changed configurations and repairs missing events or outdated paths. Disabled or unsafe configurations exit 3. It never grants trust, downloads upgrades or exports every skill. Check `activity.lastSeenAt` for actual host activity.
-
-`conflicts` conservatively checks explicit JDK versions, package managers, assignments and opposing requirements, listing source locations. Automatic recall withholds conflicting sources in the active store. Manual lookup still shows them. Review conditional rules by hand. `improve` requires the same specific signal to appear first after a verified current-version read in at least two sessions. It suggests lines, a draft and checks without changing a skill.
 
 Keep the acceptance file outside the task folders. `preflight` resolves paths relative to the manifest. Each independent arm must contain identical `task.txt`, target source and optional `prior.txt`. A candidate can have a separate `context` file or an exact `append` suffix. Set SHA-256 `hashes` for the source, reference and original prompt to detect identical changes to both arms. Any failure exits 1 and returns empty `dispatch`. Use only the returned absolute paths and recheck after changes. No code runs. File isolation and full acceptance-file matches do not detect semantic leakage.
 
