@@ -60,8 +60,8 @@ export const JSON_CONTRACT = {
   'skills optimize': skillAudit,
   roi: review,
   today: {
-    required: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
-    allowed: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
+    required: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
     probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ['actions', 'array']],
   },
   knowledge: {
@@ -516,6 +516,9 @@ export const JSON_CONTRACT = {
     required: ['hits', 'limit', 'warnings'],
     allowed: ['hits', 'limit', 'warnings'],
     probes: [['hits', 'array'], ['limit', 'number'], ['warnings', 'array']],
+  },
+  'reflection-usage': {
+    required: ['recorded', 'duplicate'], allowed: ['recorded', 'duplicate'], probes: [['recorded', 'boolean'], ['duplicate', 'boolean']],
   },
   'reflect-submit --check': {
     required: ['supported'], allowed: ['supported'], probes: [['supported', 'boolean']],

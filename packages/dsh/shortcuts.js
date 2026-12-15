@@ -138,9 +138,71 @@ function verifyWrite(data, scope, changes) {
   if (JSON.stringify(actual.sort()) !== JSON.stringify(expected.sort())) refuse('DSH export differed from the preview')
 }
 
-export function createShortcuts({ run, scope }) {
+const taskIdPattern = /^[a-f0-9]{24}$/
+const reviewPattern = /^[a-f0-9]{64}$/
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value)
+const number = (value) => Number.isFinite(value) && value >= 0 ? value : null
+const currency = (value) => matches(/^[A-Z]{3}$/, value) ? value : null
+const timestamp = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null
+
+// 只传可辨认的任务元数据。提示词、目录、测试文件、会话名和原始记录留在内核。
+function taskSummary(row) {
+  if (!matches(taskIdPattern, row?.taskId)) refuse('Invalid task id')
+  return {
+    taskId: row.taskId, startedAt: timestamp(row.startedAt), endedAt: timestamp(row.endedAt),
+    tool: matches(/^(?:deepseek-harness|opencode|claude-code|codex|cursor|zcode|custom-[a-f0-9]{24})$/, row.tool) ? row.tool : null,
+    type: ['simple-qa', 'complex-dev', 'bugfix', 'review', 'test', 'default'].includes(row.type) ? row.type : null,
+    corrected: row.corrected === true, accepted: typeof row.accepted === 'boolean' ? row.accepted : null,
+    test: ['passed', 'failed'].includes(row.testResult?.status) ? row.testResult.status : null,
+  }
+}
+
+function usageSummary(usage) {
+  if (!usage) return null
+  const costs = Array.isArray(usage.costs) ? usage.costs.filter((row) => currency(row?.currency) && number(row.amount) !== null)
+    .map(({ currency, amount }) => ({ currency, amount })) : []
+  return { basis: ['estimate', 'scenario'].includes(usage.basis) ? usage.basis : null, attempts: number(usage.attempts), tokens: number(usage.tokens), incomplete: usage.incomplete === true, knownTokens: number(usage.knownTokens),
+    unknownTokens: number(usage.unknownTokens), priced: number(usage.priced), unpriced: number(usage.unpriced), costs }
+}
+
+function versionSummary(row) {
+  const { knowledgeId, state, action, tasks, effects, adoption } = row
+  if (!matches(/^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/, knowledgeId)) refuse('Invalid knowledge id')
+  return {
+    knowledgeId, state: ['active', 'expired'].includes(state) ? state : 'unverified',
+    action: matches(/^[a-z-]{1,40}$/, action) ? action : null,
+    exposed: number(effects?.sessions), read: number(row.readSessions), adopted: number(adoption?.adopted),
+    recurring: number(adoption?.recurringSessions), followed: number(adoption?.followUpSessions),
+    count: number(tasks?.count), mixed: number(tasks?.mixed), accepted: number(tasks?.acceptance?.accepted),
+    known: number(tasks?.acceptance?.known), failed: number(tasks?.failed), corrected: number(tasks?.corrected),
+    tokens: number(tasks?.tokens), humanMinutes: number(tasks?.humanMinutes), maintenanceMinutes: number(tasks?.maintenanceMinutes),
+    currency: currency(tasks?.currency), amount: number(tasks?.amount),
+    basis: ['estimate', 'scenario'].includes(tasks?.basis) ? tasks.basis : null,
+    rows: Array.isArray(tasks?.rows) ? tasks.rows.slice(0, 10).map(taskSummary) : null,
+  }
+}
+
+export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, now = Date.now }) {
   const confirmations = new Map()
+  const reviews = new Map()
   const call = async (args) => checked(await run(args))
+
+  async function pending() {
+    const data = checked(await runFeedback(['feedback', '--pending']))
+    if (data.scope !== scope || !Array.isArray(data.tasks) || data.total !== data.tasks.length ||
+        new Set(data.tasks.map((row) => row.taskId)).size !== data.total) refuse('Cannot verify pending tasks')
+    const tasks = data.tasks.map((row) => ({ ...taskSummary(row),
+      reviewToken: matches(reviewPattern, row.reviewToken) ? row.reviewToken : null }))
+    return { scope, taskProject, tasks, incomplete: !!data.warnings?.length }
+  }
+
+  async function feedback({ taskId, status, reviewToken }, write) {
+    const args = ['feedback', '--task', taskId, `--${status}`, '--review-token', reviewToken]
+    if (write) args.push('--write')
+    const result = checked(await runFeedback(args))
+    if (result.scope !== scope || result.taskId !== taskId || result.status !== status || result.source !== 'manual' ||
+        result.evidence !== 'user' || result.written !== write || result.duplicate !== false) refuse('Cannot verify task review')
+  }
 
   async function plan() {
     const result = await run([...exportArgs])
@@ -154,16 +216,49 @@ export function createShortcuts({ run, scope }) {
   }
 
   return {
+    pending: shortcut(pending),
+
+    feedbackPreview: shortcut(async (taskId, status, reviewToken) => {
+      if (!matches(taskIdPattern, taskId) || !matches(reviewPattern, reviewToken) ||
+          !['accepted', 'rejected', 'corrected'].includes(status)) refuse('Invalid task review', 2)
+      const task = (await pending()).tasks.find((row) => row.taskId === taskId)
+      if (!task || task.reviewToken !== reviewToken) refuse('Refresh pending tasks', 3)
+      const review = { taskId, status, reviewToken }
+      await feedback(review, false)
+      const token = randomUUID()
+      if (reviews.size >= 32) reviews.delete(reviews.keys().next().value)
+      reviews.set(token, { ...review, expires: now() + 5 * 60_000 })
+      return { scope, taskProject, task, status, token }
+    }),
+
+    feedbackConfirm: shortcut(async (token) => {
+      const review = reviews.get(token)
+      reviews.delete(token)
+      if (!review || review.expires <= now()) refuse('Preview the task again', 2)
+      // 取出即作废。内核持锁复核同一项目、任务和预览时的验收状态。
+      await feedback(review, true)
+      return { scope, taskProject, taskId: review.taskId, status: review.status }
+    }),
+
+    knowledge: shortcut(async () => {
+      const data = await call(['knowledge', '--days', '30'])
+      if (data.scope !== scope || !Array.isArray(data.versions)) refuse('Cannot verify knowledge scope')
+      return { scope, versions: data.versions.map(versionSummary), incomplete: !!data.warnings?.length }
+    }),
+
     today: shortcut(async (locale) => {
       const flags = language(locale)
-      const [status, result] = await Promise.all([call(['status', ...flags]), run(['today', ...flags])])
+      const [status, result, directoryTasks] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
+        scope === 'user' && taskProject ? pending().catch(() => null) : null])
       const day = result.ok && result.value?.scope === scope ? result.value : null
       const warnings = day ? strings(day.warnings) : [result.error || 'nebis today unavailable']
       return {
         scope, counter: status.counters?.[scope]?.n ?? status.counter?.n ?? null,
         threshold: status.config?.N_TASKS ?? null, due: status.reflectionDue ?? null,
         batch: status.batch?.id ?? null, learnable: status.learnableInWindow ?? null,
-        tasks: day?.tasks?.tasks ?? null, pending: day?.pending?.total ?? null, proposals: day?.proposals ?? null,
+        tasks: day?.tasks?.tasks ?? null, pending: scope === 'user' ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
+        taskProject, proposals: day?.proposals ?? null,
+        reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,
       }
     }),

@@ -4,6 +4,7 @@ import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { chineseText } from './locale.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { exposureKey } from './exposure.mjs'
+import { reflectionWindow } from './reflection-usage.mjs'
 import { readSynced } from './sync.mjs'
 import { origin, projectOf } from './observations.mjs'
 import { billingOf } from './record.mjs'
@@ -187,8 +188,24 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   const usage = { syncRequests: 0, childRequests: 0, retryRequests: 0, replacedSnapshots: 0, costs: [] }
   const parts = new Map()
   const fromSync = new Set(imported.rows)
-  for (const { requests, mixed } of observations(records, scope, project, start, now, tool, model, imported, usage)) {
-    const ambiguous = mixed || (requests.size > 1 && requests.has(null))
+  const reflections = reflectionWindow(scope, cwd, { start, now, tool, model })
+  const attempts = reflections.rows.length
+  const unknownTokens = reflections.rows.filter((r) => r.tokens === undefined).length
+  const knownTokens = reflections.rows.reduce((n, r) => n + (r.tokens ?? 0), 0)
+  const auto = reflections.rows.filter((r) => r.mode === 'auto').length
+  const outcomes = { started: 0, failed: 0, cancelled: 0, success: 0 }
+  const reflection = usage.reflection = { basis: prices.basis, attempts, auto, manual: attempts - auto, outcomes,
+    knownTokens: Number.isSafeInteger(knownTokens) ? knownTokens : null, unknownTokens,
+    tokens: !unknownTokens && !reflections.incomplete && Number.isSafeInteger(knownTokens) ? knownTokens : null,
+    priced: 0, unpriced: 0, costs: [], incomplete: reflections.incomplete }
+  if (reflection.incomplete) warnings.add('Incomplete reflection usage history.')
+  const maintenance = new Map()
+  // 复盘是独立模型请求，和宿主对话分开计量，复用同一份定价和币种汇总。
+  const sessions = observations(records, scope, project, start, now, tool, model, imported, usage)
+  for (const { requests, mixed, reflecting } of [...sessions, {
+    reflecting: true, requests: reflections.rows.map((row) => ({ row, selected: true, duplicates: 0 })),
+  }]) {
+    const ambiguous = !reflecting && (mixed || (requests.size > 1 && requests.has(null)))
     for (const { row, duplicates, conflict, selected, incompleteSync } of requests.values()) {
       if (!selected) continue
       coverage.observed++
@@ -200,7 +217,13 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
         if (row.child) usage.childRequests++
         if (row.retry) usage.retryRequests++
       }
-      onCharge?.(row, quote, prices)
+      if (reflecting) {
+        outcomes[row.outcome]++
+        if (quote.priced) {
+          reflection.priced++
+          maintenance.set(quote.currency, (maintenance.get(quote.currency) ?? 0n) + quote.units)
+        } else reflection.unpriced++
+      } else onCharge?.(row, quote, prices)
       if (!quote.priced) {
         coverage.unpriced++
         unpriced[quote.reason] = (unpriced[quote.reason] ?? 0) + 1
@@ -225,11 +248,13 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
       totals.set(currency, (totals.get(currency) ?? 0n) + units)
       if (!parts.has(currency)) parts.set(currency, { main: 0n, child: 0n, retry: 0n, host: 0n })
       const subtotal = parts.get(currency)
-      subtotal[sync ? (row.child ? 'child' : 'main') : 'host'] += units
+      if (reflecting) subtotal.reflection = (subtotal.reflection ?? 0n) + units
+      else subtotal[sync ? (row.child ? 'child' : 'main') : 'host'] += units
       // 重试是主、子代理的子集，不能作为第三种费用相加。
       if (sync && row.retry) subtotal.retry += units
     }
   }
+  reflection.costs = [...maintenance].map(([currency, units]) => ({ currency, amount: prices.amount(units) }))
   usage.costs = [...parts].map(([currency, values]) => ({ currency,
     ...Object.fromEntries(Object.entries(values).map(([k, units]) => [k, prices.amount(units)])) }))
   if (unpriced.incompleteSync) warnings.add(syncWarning)
@@ -237,7 +262,7 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   const status = !coverage.priced ? 'unknown' : coverage.unpriced || warnings.size ? 'partial' : 'complete'
   const subtotals = [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, units]) => ({ currency, amount: prices.amount(units) }))
   const details = [...groups.values()].map(({ units, ...group }) => ({ ...group, amount: prices.amount(units) }))
-  const note = 'Estimates cover priced host observations only. Currencies are separate. Missing usage or prices are unknown.'
+  const note = 'Estimates include priced host and reflection calls. Reflection maintenance is counted once. Currencies are separate. Missing usage or prices are unknown.'
   return { scope, window, basis: prices.basis, status, coverage, unpriced, subtotals, usage, groups: details, warnings: [...warnings], note }
 }
 
@@ -262,16 +287,16 @@ export function cmdCost(flags, args, cwd) {
       return out(report, false, [
         `${basis} · 近 ${report.window.days} 天 · ${labels[status]} · 可计价 ${coverage.priced}/${coverage.observed}`,
         ...subtotals.map(({ currency, amount }) => `已计价小计 ${currency} ${amount}`),
-        ...report.usage.costs.map((r) => `${r.currency} · 宿主 ${r.host} · 同步主代理 ${r.main} · 子代理 ${r.child} · 其中重试 ${r.retry}`),
+        ...report.usage.costs.map((r) => `${r.currency} · 宿主 ${r.host} · 同步主代理 ${r.main} · 子代理 ${r.child} · 其中重试 ${r.retry} · 复盘维护 ${r.reflection ?? 0}`),
         ...Object.entries(report.unpriced).map(([reason, count]) => `未计价 ${reason} ${count}`),
-        '仅统计有明确用量和价格的宿主记录。各币种分列，请以供应商账单为准。',
+        '仅统计有明确用量和价格的宿主与复盘记录。各币种分列，请以供应商账单为准。',
         ...warnings.map((w) => w === syncWarning ? 'ZCode 同步明细未覆盖全部用量，小计仅含已计价部分。请按报告窗口重新执行 nebis sync --tool zcode --db <路径> --write。' :
           w.startsWith('No prices') ? '缺少价格，请用 nebis cost --examples 生成模板。' : w),
       ].join('\n'))
     }
     const lines = [`Cost (${report.scope}, last ${report.window.days}d) · ${report.basis} · ${status} · priced ${coverage.priced}/${coverage.observed}`,
       ...subtotals.map(({ currency, amount }) => `Priced subtotal ${currency} ${amount}`),
-      ...report.usage.costs.map((r) => `${r.currency} · host ${r.host} · synced main ${r.main} · child ${r.child} · including retries ${r.retry}`),
+      ...report.usage.costs.map((r) => `${r.currency} · host ${r.host} · synced main ${r.main} · child ${r.child} · including retries ${r.retry} · reflection ${r.reflection ?? 0}`),
       ...Object.entries(report.unpriced).map(([reason, count]) => `${reason} ${count}`), ...warnings, note]
     out(report, flags.json, lines.join('\n'))
   } catch (error) {

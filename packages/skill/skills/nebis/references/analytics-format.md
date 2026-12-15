@@ -148,12 +148,14 @@ in a long window means "not retained", never "nothing happened".
 
 ## 本地报告的解读
 
+- DSH 的 `reflection-usage` 回执属于当前库的维护开销。`cost.usage.reflection` 中 `attempts` 为调用次数，`knownTokens` 为已知 Token 小计，`unknownTokens` 为缺失总量的调用次数，`tokens` 仅在完整时有值。`costs` 按币种列出已计价小计。调用不增加任务数或验收分母。复盘费用已经包含在 `accounting` 和两期单位成本中，不得再扣一次。配对附件仍以自身的 `overhead` 为准。该数据不进入 `nebis.analytics` v1 或团队 ledger。
+
 - `today` 汇总近 24 小时和跨日待办，`knowledge` 按版本关联问题、采用凭证和复发。`workflows` 只给下一步复查动作，不执行任务卡。
 - `periodFeedback` 按反馈时间列出补录，避免重复计算旧任务费用。`sessionUsage` 保留无法拆分的 Claude Code 会话数据，结合 `attribution` 识别未知值。`cost.unpriced.incompleteSync` 提示 ZCode 需重新同步报告窗口。
 - `recall.reasons` 按提示计数。实验组中 `exposed`、`used` 的 `recordedCoverage` 是已记录正例占全部分组任务的比例，`observationCoverage` 是已知比例，`rate` 仅以已知任务为分母。无读记录仍为未知。`recallReasons` 区分基线跳过、未命中和按策略过滤。
 - `dashboard.summaries[].monthly` 按 UTC 月列出任务类型和信号复发。异常行与知识使用摘要编号。`breakdown.transfer.projects` 按本批匿名目标列出本地和跨项目配对。分组不分摊共同维护费用。
 
-当前源码的 `daily`、`weekly` 和 `roi` 扩展尚未发布到 npm 0.2.0。用 `nebis roi --days 14 --prices prices.json --json` 比较两个相邻等长窗口。定价覆盖观测用量及另附的整批配对。`estimate` 按实测用量估算，`scenario` 只表示情景金额，实际收费以账单为准。
+以下 `daily`、`weekly` 和 `roi` 扩展适用于 0.3.0 及对应源码。用 `nebis roi --days 14 --prices prices.json --json` 比较两个相邻等长窗口。定价覆盖观测用量及另附的整批配对。`estimate` 按实测用量估算，`scenario` 只表示情景金额，实际收费以账单为准。
 
 | `efficiency.metrics` | 权重 | 分子 / 分母 |
 | --- | ---: | --- |

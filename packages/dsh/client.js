@@ -76,6 +76,69 @@ window.__ModuleLoader__.load({
         'mode.issue': 'Resolve issue',
         'mode.recover': 'Check the status and resolve any problems before resuming, or switch to manual review.',
         'quick.today': 'Today',
+        'quick.pending': 'Review tasks',
+        'quick.feedbackPreview': 'Check your decision',
+        'quick.feedbackConfirm': 'Decision saved',
+        'quick.knowledge': 'Knowledge impact',
+        'quick.unavailable': 'Unable to load. Check the store and your nebis version.',
+        'quick.incomplete': 'Some records are incomplete. Counts may be low.',
+        'task.location': 'Task directory · {project}',
+        'task.home': 'Home directory only. Set panel.cwd in DSH to review a project.',
+        'task.empty': 'No tasks await review in this project.',
+        'task.legacy': 'Update nebis to review tasks here. This list is read-only.',
+        'task.accepted': 'Pass',
+        'task.rejected': 'Fail',
+        'task.corrected': 'Needs correction',
+        'task.again': 'Still awaiting review after correction',
+        'task.pending': 'Awaiting review',
+        'task.passed': 'Technical tests passed',
+        'task.failed': 'Technical tests failed',
+        'task.review': 'Review',
+        'task.test': 'Testing',
+        'task.default': 'General task',
+        'task.bugfix': 'Bug fix',
+        'task.simple-qa': 'Question',
+        'task.complex-dev': 'Development',
+        'task.notice': 'Confirm to record this decision for this task only. A correction keeps the task open.',
+        'task.confirm': 'Confirm decision',
+        'task.back': 'Back to tasks',
+        'task.stale': 'Could not verify the review. Refresh the task list and check its status.',
+        'impact.note': 'Last 30 days · Read-only. Associations do not establish cause. Task totals exclude tasks linked to multiple versions.',
+        'impact.search': 'Find a name, version or task ID',
+        'impact.all': 'All',
+        'impact.attention': 'Needs review',
+        'impact.empty': 'No matching knowledge versions.',
+        'impact.active': 'Active',
+        'impact.expired': 'Expired',
+        'impact.unverified': 'Unverified',
+        'impact.metrics': 'Sessions shown {exposed} · Read {read} · Verified adoptions {adopted}',
+        'impact.tasks': 'Tasks {count} · Passed {acceptanceRatio} reviewed · Mixed versions {mixed}',
+        'impact.detail': 'Evidence and related tasks',
+        'impact.signals': 'Tasks with failures {failed} · Corrected {corrected} · Recurrence in later sessions {recurrenceRatio}',
+        'impact.cost': 'Tokens {tokens} · Review {humanMinutes} min · Maintenance {maintenanceMinutes} min',
+        'impact.estimate': 'Estimated cost',
+        'impact.scenario': 'Scenario cost',
+        'impact.related': 'Latest single-version tasks ({n})',
+        'impact.missing': 'Task details unavailable.',
+        'impact.review-expiry': 'Check whether this guidance still applies',
+        'impact.review-quality': 'Investigate the drop in quality',
+        'impact.check-recurrence': 'Check why the issue returned after adoption',
+        'impact.review-cost': 'Check rising costs',
+        'impact.review-draft': 'Review the improvement draft',
+        'impact.check-coverage': 'Check observation coverage',
+        'impact.review-description': 'Review the skill description and read tracking',
+        'impact.keep-monitoring': 'Continue monitoring',
+        'impact.verify-version': 'Verify the historical version',
+        'impact.collect-more-data': 'Collect more independent samples',
+        'event.reflection': 'Reflection',
+        'reflection.background': 'Automatic trigger · review due',
+        'reflection.manual': 'Started manually',
+        'reflection.success': 'Completed',
+        'reflection.failed': 'Failed',
+        'reflection.cancelled': 'Cancelled',
+        'reflection.detail': '{tokens} tokens · {duration} ms · {count} drafts',
+        'reflection.today': 'Last 24 hours · {attempts} reflections · {tokens} tokens · {basis} {cost}',
+        'reflection.unknown': 'Missing usage for {unknown} · Unpriced attempts {unpriced}',
         'quick.tasks': 'Tasks in the last 24 hours · {n}',
         'quick.batch': 'Records awaiting review · {n}',
         'quick.progress': 'Next review · {n}/{limit} sessions',
@@ -466,6 +529,69 @@ window.__ModuleLoader__.load({
         'mode.issue': '处理问题',
         'mode.recover': '请检查状态并解决问题后再恢复，也可以切回人工审阅。',
         'quick.today': '今日概况',
+        'quick.pending': '任务验收',
+        'quick.feedbackPreview': '核对验收结果',
+        'quick.feedbackConfirm': '验收已记录',
+        'quick.knowledge': '知识效果',
+        'quick.unavailable': '无法读取，请检查存储库和 nebis 版本。',
+        'quick.incomplete': '部分记录不完整，统计可能偏低。',
+        'task.location': '任务目录 · {project}',
+        'task.home': '仅查询主目录。可在 DSH 的 panel.cwd 中设置要验收的项目目录。',
+        'task.empty': '当前项目没有待验收任务。',
+        'task.legacy': '升级 nebis 后可在此验收，当前列表仅供查看。',
+        'task.accepted': '通过',
+        'task.rejected': '未通过',
+        'task.corrected': '需纠正',
+        'task.again': '纠正后待验收',
+        'task.pending': '待验收',
+        'task.passed': '技术测试通过',
+        'task.failed': '技术测试未通过',
+        'task.review': '审阅任务',
+        'task.test': '测试任务',
+        'task.default': '常规任务',
+        'task.bugfix': '修复问题',
+        'task.simple-qa': '问答',
+        'task.complex-dev': '开发任务',
+        'task.notice': '确认后仅为这项任务记录验收结果。选择需纠正后，任务仍待验收。',
+        'task.confirm': '确认记录',
+        'task.back': '返回任务列表',
+        'task.stale': '无法核实验收结果，请刷新列表核对任务状态。',
+        'impact.note': '近 30 天 · 只读。关联不能证明因果。任务统计不含同时关联多个版本的任务。',
+        'impact.search': '搜索名称、版本或任务编号',
+        'impact.all': '全部',
+        'impact.attention': '需维护',
+        'impact.empty': '暂无匹配的知识版本。',
+        'impact.active': '生效中',
+        'impact.expired': '已过期',
+        'impact.unverified': '版本待核实',
+        'impact.metrics': '注入 {exposed} 个会话 · 读取 {read} 个会话 · 凭证采用 {adopted} 次',
+        'impact.tasks': '单版本任务 {count} 项 · 验收通过 {acceptanceRatio} · 混合版本 {mixed} 项',
+        'impact.detail': '证据与关联任务',
+        'impact.signals': '出现失败 {failed} 项 · 纠正 {corrected} 项 · 后续会话复发 {recurrenceRatio}',
+        'impact.cost': 'Token {tokens} · 人工审阅 {humanMinutes} 分钟 · 维护 {maintenanceMinutes} 分钟',
+        'impact.estimate': '估算费用',
+        'impact.scenario': '情景费用',
+        'impact.related': '最近关联的单版本任务（{n}）',
+        'impact.missing': '暂无关联任务明细。',
+        'impact.review-expiry': '核实有效期和适用条件',
+        'impact.review-quality': '检查质量下降的原因',
+        'impact.check-recurrence': '复查采用后问题再次出现的原因',
+        'impact.review-cost': '核查成本上升的原因',
+        'impact.review-draft': '复核改进草稿',
+        'impact.check-coverage': '补充观测证据',
+        'impact.review-description': '检查技能描述和读取记录',
+        'impact.keep-monitoring': '继续观察',
+        'impact.verify-version': '核实历史版本',
+        'impact.collect-more-data': '补充独立样本',
+        'event.reflection': '复盘详情',
+        'reflection.background': '达到复盘条件，后台触发',
+        'reflection.manual': '手动发起',
+        'reflection.success': '已完成',
+        'reflection.failed': '失败',
+        'reflection.cancelled': '已取消',
+        'reflection.detail': 'Token {tokens} · 耗时 {duration} 毫秒 · 草稿 {count} 条',
+        'reflection.today': '近 24 小时复盘 {attempts} 次 · Token {tokens} · {basis} {cost}',
+        'reflection.unknown': '用量未知 {unknown} 次 · 未计价 {unpriced} 次',
         'quick.tasks': '近 24 小时 {n} 项任务',
         'quick.batch': '{n} 条记录待复盘',
         'quick.progress': '下次复盘进度 {n}/{limit} 个会话',
@@ -876,7 +1002,10 @@ window.__ModuleLoader__.load({
       '.nb-quick__panel .nb-summary__line{align-items:baseline;}',
       '.nb-quick__panel label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}',
       '.nb-quick__panel input[type="number"]{flex:0 0 5em;}',
-      '.nb-quick__list{display:grid;gap:6px;margin:0;padding:0;list-style:none;max-height: min(36vh,340px);overflow:auto;}',
+      '.nb-quick__list{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:0;padding:0;list-style:none;max-height:min(36vh,340px);overflow:auto;}',
+      '.nb-quick__panel{overflow-wrap:anywhere;}.nb-quick__panel summary{cursor:pointer;padding:6px 0;}',
+      '.nb-quick__panel .nb-btn[aria-pressed=true]{color:var(--nb-ink);background:var(--nb-wash);font-weight:600;}',
+      '.nb-quick__panel input[type="search"]{max-width:100%;min-width:0;box-sizing:border-box;}',
       '.nb-quick__list li{padding:6px 0;border-top:1px solid var(--nb-line);}',
       '.nb-quick__list li:first-child{border:0;}',
       '@container (max-width:420px){.nb-quick__row{gap:4px;}.nb-quick__row .nb-btn{padding-inline:6px;min-height:36px;}.nb-head .nb-mode{margin-right:0;}}',
@@ -3205,7 +3334,7 @@ window.__ModuleLoader__.load({
       const run = async (op, params) => {
         const { shortcut, meta } = store.get()
         if (!meta?.assistant || !shortcut || shortcut.busy) return
-        const writing = ['settings', 'reflect', 'apply', 'rollback'].includes(op)
+        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm'].includes(op)
         const waiting = { ...shortcut, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
@@ -3228,7 +3357,7 @@ window.__ModuleLoader__.load({
         const { meta, shortcut } = store.get()
         if (!meta?.assistant || shortcut?.writing) return
         store.set({ shortcut: { view, ...patch } })
-        if (view === 'doctor' || view === 'preview') return run(view)
+        if (['doctor', 'preview', 'pending', 'knowledge'].includes(view)) return run(view)
         if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
       }
       const toggle = (view) => (event) => {
@@ -3306,8 +3435,85 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function TaskInfo({ t, task }) {
+      const { type, tool, taskId, startedAt, endedAt, corrected, test } = task
+      const start = formatters.time(startedAt)
+      const end = formatters.time(endedAt)
+      const time = endedAt && end !== start ? `${start} – ${end}` : start
+      return h('div', null,
+        h('strong', null, [type && t(`task.${type}`), tool, time].filter(Boolean).join(' · ')),
+        h('div', { className: 'nb-quick__line' }, h('code', null, taskId), test && t(`task.${test}`),
+          corrected && task.accepted == null ? t('task.again') : null))
+    }
+
+    function TaskReview({ t, panel, controls, scopeLabel }) {
+      const { view, value } = panel
+      const { show, run } = controls
+      const back = shortcutButton(t('task.back'), () => show('pending'))
+      const project = value.taskProject ? fill(t('task.location'), { project: value.taskProject }) : t('task.home')
+      const heading = h('div', { className: 'nb-quick__line' }, h('span', null, scopeLabel), h('span', null, project))
+      if (view === 'feedbackConfirm') return h(React.Fragment, null, heading,
+        h('div', { role: 'status' }, t(`task.${value.status}`), ' · ', value.taskId), h('div', null, back))
+      if (view === 'feedbackPreview') return h(React.Fragment, null, heading,
+        h(TaskInfo, { t, task: value.task }), h('strong', null, t(`task.${value.status}`)),
+        h('div', { className: 'nb-note' }, t('task.notice')),
+        h('div', { className: 'nb-quick__row' }, shortcutButton(t('task.confirm'),
+          () => run('feedbackConfirm', { token: value.token }), { className: 'nb-btn nb-btn--solid nb-btn--primary' }), back))
+      return h(React.Fragment, null, heading,
+        value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
+        value.tasks.some((task) => !task.reviewToken) ? h('div', { className: 'nb-note' }, t('task.legacy')) : null,
+        value.tasks.length ? h('ul', { className: 'nb-quick__list' }, value.tasks.map((task) =>
+          h('li', { key: task.taskId }, h(TaskInfo, { t, task }), task.reviewToken ?
+            h('div', { className: 'nb-quick__row' }, ['accepted', 'rejected', 'corrected'].map((status) =>
+              shortcutButton(t(`task.${status}`), () => run('feedbackPreview', { taskId: task.taskId, reviewToken: task.reviewToken, status }),
+                { key: status, 'aria-label': `${t(`task.${status}`)} · ${task.taskId}` }))) : null))) : t('task.empty'))
+    }
+
+    function KnowledgeImpact({ t, panel, controls, scopeLabel }) {
+      const { value, query = '', filter = 'all' } = panel
+      const search = query.trim().toLowerCase()
+      const items = value.versions.filter((v) => {
+        if (filter === 'attention' && ['collect-more-data', 'keep-monitoring'].includes(v.action)) return false
+        if (['skill', 'memory'].includes(filter) && !v.knowledgeId.startsWith(`${filter}:`)) return false
+        return v.knowledgeId.toLowerCase().includes(search) || v.rows?.some((task) => task.taskId.includes(search))
+      })
+      return h(React.Fragment, null,
+        h('strong', null, scopeLabel), h('div', { className: 'nb-note' }, t('impact.note')),
+        value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
+        h('input', { type: 'search', className: 'nb-lookup__input', placeholder: t('impact.search'), 'aria-label': t('impact.search'),
+          value: query, maxLength: 100, onChange: (event) => controls.edit({ query: event.target.value }) }),
+        h('div', { className: 'nb-quick__row' }, ['all', 'skill', 'memory', 'attention'].map((key) =>
+          shortcutButton(t(`${key === 'all' || key === 'attention' ? 'impact' : 'scope'}.${key}`),
+            () => controls.edit({ filter: key }), { key, 'aria-pressed': filter === key }))),
+        items.length ? h('ul', { className: 'nb-quick__list' }, items.map((item) => {
+          const values = Object.fromEntries(Object.entries(item).map(([key, value]) => [key, formatters.count(value)]))
+          values.acceptanceRatio = item.known > 0 ? `${values.accepted}/${values.known}` : '—'
+          values.recurrenceRatio = item.followed > 0 ? `${values.recurring}/${values.followed}` : '—'
+          const line = (name) => h('div', null, fill(t(`impact.${name}`), values))
+          return h('li', { key: item.knowledgeId }, h('strong', null, item.knowledgeId), ' · ', t(`impact.${item.state}`),
+            h('div', null, word(t, `impact.${item.action}`, '—')), line('metrics'), line('tasks'),
+            h('details', null, h('summary', null, t('impact.detail')), line('signals'), line('cost'),
+              item.basis && item.currency && item.amount != null ? h('div', null, t(`impact.${item.basis}`), ' · ', item.currency, ' ', item.amount) : null,
+              item.rows?.length ? h(React.Fragment, null, h('strong', null, fill(t('impact.related'), { n: item.rows.length })),
+                item.rows.map((task) => h('div', { key: task.taskId }, h(TaskInfo, { t, task }),
+                  t(`task.${task.accepted == null ? 'pending' : task.accepted ? 'accepted' : 'rejected'}`)))) : t('impact.missing')))
+        })) : t('impact.empty'))
+    }
+
     function eventText(t, entry) {
-      return [formatters.time(entry.at), word(t, `event.${entry.kind}`, entry.kind), entry.count].filter((v) => v != null).join(' · ')
+      const result = entry.kind === 'reflection' ? word(t, `reflection.${entry.outcome}`, '—') : entry.count
+      return [formatters.time(entry.at), word(t, `event.${entry.kind}`, entry.kind), result].filter((v) => v != null).join(' · ')
+    }
+
+    function ReflectionUsage({ t, usage }) {
+      if (!usage) return null
+      const cost = usage.costs.map(({ currency, amount }) => `${currency} ${amount}`).join(' · ') || '—'
+      return h('div', { className: 'nb-note' }, fill(t('reflection.today'), {
+        basis: usage.basis ? t(`impact.${usage.basis}`) : '—',
+        attempts: formatters.count(usage.attempts), tokens: formatters.count(usage.tokens), cost,
+      }), usage.unknownTokens || usage.unpriced ? h('div', null, fill(t('reflection.unknown'), {
+        unknown: formatters.count(usage.unknownTokens), unpriced: formatters.count(usage.unpriced),
+      })) : null, usage.incomplete ? h('div', null, t('quick.incomplete')) : null)
     }
 
     function ShortcutPanel({ state, controls, t, scopeLabel, history }) {
@@ -3326,7 +3532,13 @@ window.__ModuleLoader__.load({
       const title = modePanel ? t('mode.title') : t(`quick.${view === 'rollback' ? 'undo' : view === 'apply' ? 'preview' : view}`)
       let content = null
       if (modePanel) {
-        content = h(ModeSettings, { assistant, panel, controls, t, scopeLabel, handoff })
+        content = h(React.Fragment, null, h(ModeSettings, { assistant, panel, controls, t, scopeLabel, handoff }),
+          h(ReflectionUsage, { t, usage: today?.value?.reflectionUsage }),
+          !assistant.error ? h('div', null, link('history')) : null)
+      } else if (['pending', 'feedbackPreview', 'feedbackConfirm'].includes(view) && value) {
+        content = h(TaskReview, { t, panel, controls, scopeLabel })
+      } else if (view === 'knowledge' && value) {
+        content = h(KnowledgeImpact, { t, panel, controls, scopeLabel })
       } else if (view === 'more') {
         content = h(React.Fragment, null,
           h('div', { className: 'nb-quick__row' }, link('history'),
@@ -3366,12 +3578,17 @@ window.__ModuleLoader__.load({
             h('div', { className: 'nb-quick__row' }, shortcutButton(t('mode.title'), () => show('mode')), link('history'),
               assistant.needsExport ? link('preview') : null)) : null)
       } else if (view === 'history') {
-        content = history.length ? h('ol', { className: 'nb-quick__list' }, history.map((entry, index) =>
+        content = h(React.Fragment, null, h(ReflectionUsage, { t, usage: today?.value?.reflectionUsage }),
+          history.length ? h('ol', { className: 'nb-quick__list' }, history.map((entry, index) =>
           h('li', { key: index },
             h('div', { className: 'nb-quick__line' }, eventText(t, entry), entry.id ? h('code', null, entry.id) : null,
               entry.kind === 'merged' && entry.id && entry.canRollback === true
                 ? shortcutButton(t('quick.undo'), () => show('undo', { id: entry.id }), { className: 'nb-btn nb-btn--danger' }) : null),
-            entry.claim ? h('div', null, entry.claim) : null, entry.reason ? h('div', { className: 'nb-note' }, entry.reason) : null))) : t('quick.empty')
+            entry.kind === 'reflection' ? h('div', null, word(t, `mode.${entry.mode}`, '—'), ' · ',
+              word(t, `reflection.${entry.trigger}`, '—'), h('div', { className: 'nb-note' }, fill(t('reflection.detail'), {
+                tokens: formatters.count(entry.tokens), duration: formatters.count(entry.durationMs), count: formatters.count(entry.count),
+              }))) : null,
+            entry.claim ? h('div', null, entry.claim) : null, entry.reason ? h('div', { className: 'nb-note' }, entry.reason) : null))) : t('quick.empty'))
       } else if (view === 'undo') {
         const match = history.find((entry) => entry.id === panel.id && entry.kind === 'merged' && entry.canRollback === true)
         const reason = (panel.reason ?? '').trim()
@@ -3401,7 +3618,8 @@ window.__ModuleLoader__.load({
         content,
         busy ? h('div', { role: 'status' }, t('act.busy')) : null,
         error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
-          ['doctor', 'preview'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          ['doctor', 'preview', 'knowledge', 'pending'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          view === 'feedbackPreview' ? shortcutButton(t('task.back'), () => show('pending')) : null,
           view === 'reflect' ? link('doctor') : null) : null,
       )
     }
@@ -3423,13 +3641,13 @@ window.__ModuleLoader__.load({
         hasBatch ? (batch?.records != null ? fill(t('quick.batch'), { n: batch.records }) : t('quick.due')) : null,
         !hasBatch && day?.counter != null && day.threshold != null ? fill(t('quick.progress'), { n: day.counter, limit: day.threshold }) : null,
         !hasBatch && day?.learnable > 0 ? fill(t('quick.learnable'), { n: day.learnable }) : null,
-        day?.scope === 'project' && day.pending != null ? fill(t('quick.feedback'), { n: day.pending }) : null,
+        day?.pending != null ? fill(t('quick.feedback'), { n: day.pending }) : null,
         day?.degraded ? t('quick.degraded') : null,
       ].filter(Boolean)
       const first = report?.gate?.pending?.rows?.find((row) => rowShown(row, state.filter))
       const canReflect = !capped && (hasBatch || day?.learnable > 0)
       const primary = inProgress ? 'progress' : problem ? 'issue' : mode === 'paused' ? 'resume' : assistant.needsExport ? 'preview'
-        : first ? 'review' : canReflect ? 'reflect' : 'doctor'
+        : first ? 'review' : day?.pending > 0 ? 'pending' : canReflect ? 'reflect' : 'doctor'
       const trigger = (view, label, main = false) => shortcutButton(label, controls.toggle(view), {
         className: main ? 'nb-btn nb-btn--solid nb-btn--primary' : 'nb-btn', disabled: !!shortcut?.writing,
         'aria-expanded': shortcut?.view === view ? 'true' : 'false', 'aria-controls': shortcut?.view === view ? 'nb-shortcut' : undefined,
@@ -3451,7 +3669,8 @@ window.__ModuleLoader__.load({
         mode !== 'manual' || capped ? h('div', { className: 'nb-quick__line' },
           fill(t('mode.usage'), { used, limit: dailyLimit, failures, max: failureLimit }), capped ? t('mode.limit') : null) : null,
         assistant.error ? h('div', { className: 'nb-outcome__warn', role: 'alert' }, formatters.text(assistant.error, 240)) : null,
-        h('div', { className: 'nb-quick__row' }, action, trigger('search', t('quick.search')),
+        h('div', { className: 'nb-quick__row' }, action, primary === 'pending' ? null : trigger('pending', t('quick.pending')),
+          trigger('knowledge', t('quick.knowledge')), trigger('search', t('quick.search')),
           primary !== 'doctor' ? trigger('doctor', t('quick.doctor')) : null, trigger('more', t('quick.more'))),
         primary === 'reflect' && !['more', 'mode', 'confirm'].includes(shortcut?.view)
           ? h('div', { className: 'nb-note', id: 'nb-model-note' }, t('quick.model')) : null,

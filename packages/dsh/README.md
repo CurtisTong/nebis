@@ -91,6 +91,16 @@ of what was opened.
 
 ## The panel
 
+### Task reviews, knowledge effects and reflection history
+
+- **Task review** shows pending work for the configured task directory. Choose a verdict or request a correction, then check the host, time, task ID and test evidence before confirming. Confirmation expires after five minutes and can be used once. New activity or another review requires a fresh preview. Corrected tasks stay pending. An older CLI without review digests is read-only here.
+- **Knowledge effects** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
+- **Activity history** shows the trigger, review mode, usage, duration, draft count and outcome of a reflection. The 24-hour subtotal uses local prices and lists unpriced attempts separately. Unsent calls do not consume quota. Failed receipts are retried with the original ID. A new model call counts separately. Automatic mode requires confirmation. Returning to manual mode preserves the daily count.
+
+The user store filters pending reviews by the plugin startup directory. Set `panel.cwd` to an absolute project path in trusted host configuration to choose another directory. Project scope follows `panel.root`. The browser cannot supply a path. Records still go to the user store and use the session directory for project attribution even with automatic recall disabled. The plugin records `SKILL_UNAVAILABLE` only when the host message matches a specific skill call. Skill names and error text stay out of the reflection request.
+
+### Review workflow
+
 Open the panel from the Web UI sidebar. **Today** shows progress alongside
 **Check status** and **Search experience**. Open **More** to reflect, view
 activity history or preview a DSH export.
@@ -175,7 +185,7 @@ every 1.5 seconds for the revision, watcher and reflection status. It refreshes
 the report on first load, revision or language changes, and periodically if
 watching is unavailable. Shortcuts send same-origin JSON to
 `POST /api/nebis/shortcut`. The only accepted `op` values are `today`, `doctor`,
-`search`, `preview`, `apply`, `settings`, `reflect` and `rollback`.
+`search`, `pending`, `feedbackPreview`, `feedbackConfirm`, `knowledge`, `preview`, `apply`, `settings`, `reflect` and `rollback`.
 
 On macOS, the plugin checks for new directories once 150 ms after startup to catch directory events missed during watcher initialization. The usual depth and watcher limits apply. Unloading cancels the check and closes the watchers.
 
@@ -222,6 +232,7 @@ The panel rejects a report returned in the wrong language.
       scope: user          # records land in the user store; see below
       root: null           # explicit store root, when the scope rules are not enough
       ledger: null         # absolute path to a nebis-ledger merge --out file, for the team view
+      # cwd: /absolute/path/to/project  # User-store task reviews
       timeoutMs: 15000
 ```
 

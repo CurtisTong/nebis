@@ -191,6 +191,52 @@ try {
   for (const args of calls.filter((args) => args.includes('--write'))) {
     assert.deepEqual(args, ['export', '--tool', tool, '--write'])
   }
+  // 用真实项目验证预览零写入、两次确认竞争、过期、跨项目和纠正后再次验收。
+  const queue = path.join(project, '.nebis', 'queue', `${ts.slice(0, 10)}.jsonl`)
+  write(queue, { ts, session: 'secret-session', project: path.basename(project), tool, source: 'plugin', signals: [] })
+  let clock = 0
+  const review = createShortcuts({ run: projectRun, scope: 'project', now: () => clock })
+  const userPanel = createShortcuts({ scope: 'user', taskProject: 'fixture', run: async ([cmd]) => ({ ok: true,
+    value: cmd === 'today' ? { scope: 'user', pending: { total: 99 } } : {} }),
+    runFeedback: async () => ({ ok: true, value: { scope: 'user', total: 1,
+      tasks: [{ taskId: '1'.repeat(24), type: 'review', tool: 'deepseek-harness' }] } }) })
+  assert.equal(ok(await userPanel.today('zh')).pending, 1)
+  assert.equal(ok(await userPanel.pending()).tasks[0].type, 'review')
+  const list = ok(await review.pending())
+  assert.equal(list.tasks.length, 1)
+  const [{ taskId, reviewToken }] = list.tasks
+  assert.match(reviewToken, /^[a-f0-9]{64}$/)
+  assert.doesNotMatch(JSON.stringify(list), /secret-session|nebis-shortcuts-/)
+  const file = path.join(project, '.nebis', 'stats', 'feedback', `${taskId}.jsonl`)
+  const preview = (status, token = reviewToken) => review.feedbackPreview(taskId, status, token)
+  const beforeInvalid = calls.length
+  for (const args of [[taskId, '--write', reviewToken], ['../test', 'accepted', reviewToken], [taskId, 'accepted', ['--write']]]) {
+    assert.equal((await review.feedbackPreview(...args)).ok, false)
+  }
+  assert.equal(calls.length, beforeInvalid)
+  assert.equal((await actions.feedbackPreview(taskId, 'accepted', reviewToken)).ok, false)
+  const expired = ok(await preview('rejected'))
+  clock += 300_000
+  assert.equal((await review.feedbackConfirm(expired.token)).ok, false)
+  const stale = ok(await preview('accepted'))
+  const correction = ok(await preview('corrected'))
+  assert.equal(fs.existsSync(file), false)
+  const race = await Promise.all([review.feedbackConfirm(correction.token), review.feedbackConfirm(correction.token)])
+  assert.equal(race.filter((answer) => answer.ok).length, 1)
+  assert.equal((await review.feedbackConfirm(stale.token)).ok, false)
+  assert.equal((await preview('accepted')).ok, false)
+  const [updated] = ok(await review.pending()).tasks
+  assert.equal(updated.corrected, true)
+  assert.notEqual(updated.reviewToken, reviewToken)
+  const pass = ok(await preview('accepted', updated.reviewToken))
+  assert.equal(ok(await review.feedbackConfirm(pass.token)).taskId, taskId)
+  assert.deepEqual(ok(await review.pending()).tasks, [])
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line).status), ['corrected', 'accepted'])
+  assert(calls.filter((args) => args[0] === 'feedback' && args.includes('--write')).every((args) =>
+    args[1] === '--task' && args[2] === taskId && args[4] === '--review-token' && args.length === 7))
+  const versions = ok(await actions.knowledge()).versions
+  assert(versions.some((row) => row.knowledgeId.startsWith('skill:quick@')))
+  assert.doesNotMatch(JSON.stringify(versions), /secret-session|nebis-shortcuts-|violet|command/)
   console.log('DSH 快捷操作测试通过')
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

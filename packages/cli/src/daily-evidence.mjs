@@ -16,19 +16,27 @@ export function accounting(tasks, cost) {
   const delivery = tasks.filter((t) => t.purpose === 'delivery')
   const accepted = delivery.filter((t) => t.accepted === true).length
   const missing = delivery.filter((t) => t.accepted === null).length
+  const reflection = cost.usage?.reflection
   const purposes = ['delivery', 'maintenance', 'experiment'].map((purpose) => {
     const rows = tasks.filter((t) => t.purpose === purpose)
     const currencies = new Set(rows.map((t) => t.currency).filter(Boolean))
+    const extra = purpose === 'maintenance' && reflection?.attempts ? reflection : null
+    for (const charge of extra?.costs ?? []) currencies.add(charge.currency)
     const costs = [...currencies].sort().map((currency) => {
       const subset = rows.filter((t) => t.currency === currency)
-      return { currency, tasks: subset.length, amount: sum(subset, 'amount') }
+      const charge = extra?.costs.find((r) => r.currency === currency)
+      const base = subset.length ? sum(subset, 'amount') : 0
+      return { currency, tasks: subset.length, amount: base === null ? null : round(base + (charge?.amount ?? 0)) }
     })
-    return { purpose, tasks: rows.length, priced: rows.filter((t) => t.amount !== null).length, costs,
-      tokens: sum(rows, 'tokens'), humanMinutes: sum(rows, 'humanMinutes'), maintenanceMinutes: sum(rows, 'maintenanceMinutes') }
+    const tokens = rows.length ? sum(rows, 'tokens') : 0
+    return { purpose, tasks: rows.length, ...(extra && { reflection: extra }), priced: rows.filter((t) => t.amount !== null).length, costs,
+      tokens: extra ? (tokens === null || extra.tokens === null ? null : tokens + extra.tokens) : sum(rows, 'tokens'),
+      humanMinutes: sum(rows, 'humanMinutes'), maintenanceMinutes: sum(rows, 'maintenanceMinutes') }
   })
   const [money] = cost.subtotals
-  const total = sum(tasks, 'amount')
-  const complete = total !== null && cost.subtotals.length === 1 && !cost.coverage.unpriced &&
+  const taskAmount = tasks.length ? sum(tasks, 'amount') : 0
+  const total = taskAmount === null ? null : round(taskAmount + (reflection?.costs[0]?.amount ?? 0))
+  const complete = total !== null && !reflection?.incomplete && cost.subtotals.length === 1 && !cost.coverage.unpriced &&
     round(money.amount) === total && tasks.every((t) => t.currency === money.currency && t.purpose)
   return { basis: cost.basis, purposes, acceptedDeliveries: accepted, unknownDeliveries: missing,
     currency: complete ? money.currency : null, total: complete ? total : null,
@@ -111,6 +119,7 @@ export function scoreWindow(scope, cwd, current, { days, now, pricesFile, basis 
     catch { return { proposalId: p.id, status: 'insufficient-data' } }
   })
   const result = efficiencyScore(current.tasks, previous.tasks, { days, basis,
+    reflection: current.summary.reflectionUsage, previousReflection: previous.summary.reflectionUsage,
     recurrence: samples(now), previousRecurrence: samples(previousEnd) })
   if (snapshot.queueIncomplete || snapshot.history.incomplete || current.excluded || previous.excluded || current.warnings.length || previous.warnings.length) {
     result.coverage.pending.push('history')

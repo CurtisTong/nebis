@@ -195,3 +195,26 @@ test('无效报告和互斥参数不会落下部分验收记录', (t) => {
   assert.deepEqual(history(id), [])
   assert.equal(fs.existsSync(taskDirectory('project', cwd, 'test-results')), false)
 })
+
+test('面板验收摘要绑定原作用域和活动，过期、跨任务和并发重放均拒绝', (t) => {
+  const { task, run, history } = sandbox(t)
+  const id = task(1)
+  const other = task(2)
+  const token = () => run(['--pending']).tasks.find((r) => r.taskId === id).reviewToken
+  const args = (key, target = id) => ['--task', target, '--review-token', key, '--accepted']
+  const first = token()
+  assert.match(first, /^[a-f0-9]{64}$/)
+  assert.equal(run(args(first)).written, false)
+  run([...args(first, other), '--write'], 2)
+  task(1, 'project', undefined, 500)
+  run([...args(first), '--write'], 2)
+  const renewed = token()
+  assert.notEqual(first, renewed)
+  run(['--task', id, '--corrected', '--write'])
+  run([...args(renewed), '--write'], 2)
+  const current = token()
+  assert.equal(run([...args(current), '--write']).written, true)
+  run([...args(current), '--write'], 2)
+  assert.deepEqual(history(id).map((r) => r.status), ['corrected', 'accepted'])
+  assert.deepEqual(history(other), [])
+})

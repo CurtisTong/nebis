@@ -34,6 +34,7 @@ import { cmdDemo } from './demo.mjs'
 import { cmdPatterns } from './patterns.mjs'
 import { cmdStale } from './stale.mjs'
 import { cmdReview } from './roi.mjs'
+import { recordReflectionUsage } from './reflection-usage.mjs'
 import { cmdCost } from './cost.mjs'
 import { cmdTasks } from './tasks.mjs'
 import { buildMeasuredTasks } from './usage-tasks.mjs'
@@ -79,6 +80,7 @@ Usage: nebis <command> [options]
   reflect                 show the durable reflection batch (creates one if due)
   reflect --done          mark the open batch consumed
   reflect --cancel        discard the open batch
+  reflection-usage        record a DSH reflection request from stdin (--scope and --json required)
   reflect-submit          submit memory drafts from stdin and close the matching batch
   propose --file <path>   file a proposal written from a reflection batch
   replay                  list replay tasks and recorded runs
@@ -185,6 +187,7 @@ Options:
   --latest                preview feedback for the latest task
   --sample <percent>      stable share of pending tasks (1..100)
   --batch <id,id>         explicit task digests for feedback
+  --review-token <hash>   require an unchanged pending task with feedback --task
   --test-result <path>    technical test evidence for one task
   --accepted              mark the selected delivery accepted
   --rejected              mark the selected delivery rejected
@@ -2489,6 +2492,7 @@ export async function main(argv = process.argv.slice(2)) {
         latest: { type: 'boolean' },
         sample: { type: 'string' },
         batch: { type: 'string' },
+        'review-token': { type: 'string' },
         'test-result': { type: 'string' },
         minutes: { type: 'string' },
         purpose: { type: 'string' },
@@ -2572,7 +2576,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 async function dispatch(command, flags, args, cwd) {
   const owners = { check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
-    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
+    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback', 'review-token': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)
@@ -2657,6 +2661,16 @@ async function dispatch(command, flags, args, cwd) {
       return cmdHook(flags, cwd)
     case 'reflect':
       return cmdReflect(flags, cwd)
+    case 'reflection-usage': {
+      if (args.length || !flags.scope || !flags.json || Object.entries(flags).some(([key, v]) =>
+        v !== false && !['scope', 'json', 'locale'].includes(key))) die('reflection-usage requires --scope user|project --json', 2)
+      const scope = resolvedScope(flags, cwd)
+      try {
+        const receipt = JSON.parse(await readStdin({ maxBytes: 4096 }))
+        return out(recordReflectionUsage(scope, cwd, receipt), true)
+      } catch { die('Invalid reflection usage, conflicting receipt or unavailable store.', 2) }
+      break
+    }
     case 'reflect-submit': {
       const unsupported = Object.keys(flags).some((key) => flags[key] !== false && !['scope', 'json', 'check', 'locale'].includes(key))
       if (args.length || unsupported) die('unexpected reflect-submit arguments', 2)

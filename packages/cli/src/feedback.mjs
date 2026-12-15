@@ -15,7 +15,7 @@ import { appendJsonl } from './util.mjs'
 const statuses = ['accepted', 'rejected', 'corrected']
 const details = ['minutes', 'purpose', 'maintenance', 'evidence', 'knowledge']
 const listing = ['scope', 'json', 'locale', 'pending', 'sample']
-const allowed = [...listing, ...statuses, ...details, 'task', 'latest', 'batch', 'proof', 'test-result', 'write']
+const allowed = [...listing, ...statuses, ...details, 'task', 'latest', 'batch', 'proof', 'test-result', 'review-token', 'write']
 const validId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)
 
 // 文件相对项目根目录，逐级检查，禁止符号链接、硬链接和特殊文件。
@@ -80,6 +80,9 @@ function parseFeedback(flags, args) {
   }
   if (flags['test-result'] !== undefined && !flags.task) die('feedback --test-result requires --task', 2)
   const selected = statuses.filter((status) => flags[status] === true)
+  if (flags['review-token'] !== undefined && (!flags.task || !/^[a-f0-9]{64}$/.test(flags['review-token']) || selected.length !== 1)) {
+    die('feedback --review-token requires a pending task and a verdict', 2)
+  }
   if (!selected.length && flags['test-result'] !== undefined && ![...details, 'proof'].some((name) => flags[name] !== undefined)) return null
   if (selected.length !== 1) die('feedback requires exactly one of --accepted, --rejected or --corrected', 2)
   for (const value of [flags.minutes, flags.maintenance]) {
@@ -113,7 +116,10 @@ function projectTasks(scope, cwd, now) {
       for (const rows of [group.prompts, group.rows, group.synced, group.claudeUsage ?? []]) {
         for (const row of rows) if (row.ts) at = Math.max(at, Date.parse(row.ts))
       }
-      tasks.push({ ...task, endedAt: new Date(at).toISOString() })
+      const endedAt = new Date(at).toISOString()
+      const reviewToken = createHash('sha256').update(JSON.stringify([scope, project, task, endedAt,
+        group.rows.length, group.synced.length, group.claudeUsage?.length ?? 0])).digest('hex')
+      tasks.push({ ...task, endedAt, reviewToken })
     },
   })
   if (warnings.some((warning) => /host queue|boundaries|manual feedback|conflicting host|ambiguous task/.test(warning))) {
@@ -130,8 +136,8 @@ export function pendingFeedback(scope, cwd, { sample = 100, now = Date.now() } =
   const pending = report.tasks.filter((task) => task.accepted === null)
   // 摘要分桶让同一任务稳定入样，其他任务的验收不会触发补抽。
   const tasks = pending.filter((task) => parseInt(task.id.slice(0, 8), 16) % 100 < sample)
-    .map(({ id, tool, type, startedAt, endedAt, corrected, testResult }) =>
-      ({ taskId: id, tool, type, startedAt, endedAt, corrected, testResult: testResult ?? null }))
+    .map(({ id, tool, type, startedAt, endedAt, corrected, testResult, reviewToken }) =>
+      ({ taskId: id, tool, type, startedAt, endedAt, corrected, reviewToken, testResult: testResult ?? null }))
   return { scope, total: pending.length, sample, tasks, warnings: report.warnings }
 }
 
@@ -168,6 +174,9 @@ function record(scope, cwd, dir, flags, review) {
   if (ids.some((id) => !byId.has(id))) return { error: 'No matching task in this project. Check tasks for retained ids.' }
   if (!flags.batch && !flags.task && !flags.latest && tasks.length > 1) return { error: 'Ambiguous task. Choose one with --task from tasks.' }
   const first = byId.get(ids[0])
+  if (flags['review-token'] && (first.accepted !== null || first.reviewToken !== flags['review-token'])) {
+    return { error: 'Pending task changed. Refresh the review before submitting feedback.' }
+  }
   if (flags.proof !== undefined) {
     review.proofHash = proofFor(cwd, flags.proof, first, review.knowledgeId)
     if (!review.proofHash) return { error: 'Invalid proof or unmatched knowledge version. No feedback recorded.' }

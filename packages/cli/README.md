@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Unreleased features.** npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.3.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 | Goal | Start here |
 |---|---|
@@ -109,6 +109,14 @@ nebis insights --days 90 --html
 `knowledge` groups exposures, reads, artifact-linked adoption, recurrence and associated costs by version. `issues` distinguishes missing guidance, missed recall, unread injections, failures after reads and expired guidance when evidence permits. `workflows` links drafts, replay runs, proposals and review commands. No weights change and no replay or approval runs automatically. Shared task costs can overlap across items.
 
 Dashboard trends use UTC months and task types. Boundary months can be partial. Recurrence counts later distinct sessions with a matching fingerprint in the same project, host and source within the window, divided by sessions with comparable signals. Follow flagged tasks to anonymous rows and linked guidance. `breakdown.transfer.projects` compares local and transferred guidance per target. Target labels such as `T1` are local to the paired file and independent of dashboard projects. Only batch net savings deduct shared overhead.
+
+### Reflection usage and panel reviews
+
+Use matching 0.3.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+
+`cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
+
+After reading `feedback --pending`, the panel supplies `--task <id> --review-token <hash>` at preview and write time. New activity, test results or feedback invalidate the confirmation. Direct CLI feedback by task ID remains available. Each version in `knowledge --json` includes up to ten recent single-version tasks under `tasks.rows` without prompts or paths.
 
 ### Recall sources and missed matches
 
@@ -367,6 +375,7 @@ impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
+reflection-usage        record DSH reflection usage from stdin for the selected store
 reflect-submit          file memory additions from stdin and close the matching batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the batch after the proposals are written

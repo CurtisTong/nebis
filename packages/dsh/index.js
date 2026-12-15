@@ -259,6 +259,7 @@ export function summarizeTurn(turn, config = {}) {
   // adapter did not, so every DSH S1 arrived as `refs: []` and no proposal could
   // name the failure it was built on.
   const errorRefs = []
+  const skillCalls = new Map()
   // What the user objected to, not only that they did.
   const correctionRefs = []
   let userCorrections = 0
@@ -272,13 +273,24 @@ export function summarizeTurn(turn, config = {}) {
     const type = event?.type
     const data = event?.data ?? event
     if (type === 'turn/end') measurements = turnMeasurements(data)
+    if (type === 'assistant/message' && data?.message?.role === 'assistant' && Array.isArray(data.message.content)) {
+      for (const block of data.message.content) {
+        if (block?.type !== 'tool-call' || typeof block.id !== 'string' || !block.id) continue
+        const name = block.name === 'skill' && skillNameFromArguments(block.arguments)
+        if (typeof name === 'string' && SKILL_NAME.test(name)) skillCalls.set(block.id, name)
+        else skillCalls.delete(block.id)
+      }
+    }
     if (type === 'tool/result') {
       sawAgentAction = true
+      const callId = data?.message?.toolCallId
+      const skill = skillCalls.get(callId)
+      skillCalls.delete(callId)
       // A tool failure is `data.error`, not a non-zero exit in the message: DSH
       // reports the error object beside the result message.
       if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) {
         toolErrors += 1
-        errorRefs.push(toolErrorRef(data))
+        errorRefs.push(toolErrorRef(data, skill))
       }
     } else if (type === 'user/message') {
       // Only what the person typed can be a correction. The host injects a
@@ -336,14 +348,20 @@ export function summarizeTurn(turn, config = {}) {
  * them still gets one entry, so the count and the reference list cannot disagree
  * about how many calls failed.
  */
-function toolErrorRef(data) {
+function toolErrorRef(data, skill) {
   const err = data?.error
   const name = err?.name ?? err?.type ?? null
   const code = typeof err === 'object' ? err?.code ?? null : null
   const exit = Number(data?.exitCode) > 0 ? `exit ${data.exitCode}` : null
   const parts = [name, code].filter(validIdentifier)
   if (exit) parts.push(exit)
-  if (parts.length === 0) return 'tool:error'
+  if (parts.length === 0) {
+    // 仅匹配宿主固定的报错和原调用名称，回执只保留类别。
+    const blocks = data?.message?.content
+    if (skill && data.message.isError === true && Array.isArray(blocks) && blocks.length === 1 &&
+        blocks[0]?.type === 'text' && blocks[0].text === `Error: skill "${skill}" is unknown or no longer available`) return 'SKILL_UNAVAILABLE'
+    return 'tool:error'
+  }
   const head = parts[0]
   const rest = parts.slice(1)
   return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
@@ -523,13 +541,12 @@ function installPanel(ctx, config, { command, commandArgs }) {
   // from the home directory — so the configured root decides the cwd, and the two
   // halves of the panel (what it watches, what it reports) cannot point at
   // different stores.
-  const run = runKernelJson({
-    command,
-    commandArgs,
-    scope,
-    cwd: configuredRoot !== null ? path.dirname(configuredRoot) : os.homedir(),
-    timeoutMs: Number(settings.timeoutMs) > 0 ? Number(settings.timeoutMs) : 15000,
-  })
+  const cwd = configuredRoot !== null ? path.dirname(configuredRoot) : os.homedir()
+  const options = { command, commandArgs, scope, timeoutMs: Number(settings.timeoutMs) > 0 ? Number(settings.timeoutMs) : 15000 }
+  const run = runKernelJson({ ...options, cwd })
+  // 用户库存放多个项目。验收只认插件启动时确定的工作目录，网页不能指定路径。
+  const taskCwd = scope === 'user' ? path.resolve(typeof settings.cwd === 'string' ? settings.cwd : '') : cwd
+  const runFeedback = taskCwd === cwd ? run : runKernelJson({ ...options, cwd: taskCwd })
   // The team account is a file an operator points at (`nebis-ledger merge --out`),
   // not something the panel finds on its own: a page that guessed which ledger was
   // "the team" would show another team's numbers as confidently as this one's.
@@ -541,6 +558,8 @@ function installPanel(ctx, config, { command, commandArgs }) {
     stateFile: path.join(os.homedir(), '.dsh', 'nebis', `${identity}.json`),
     root: configuredRoot,
     run,
+    runFeedback,
+    taskProject: taskCwd === os.homedir() ? null : path.basename(taskCwd) || '/',
     resolveRoot: createRootResolver({ run, scope }),
     ledger: ledgerFile,
   })
@@ -666,7 +685,9 @@ export function apply(ctx, config = {}) {
     // Turns already finished in this session: a user message that opens the
     // next turn follows one, so it can be feedback rather than a request.
     const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0, skillsUsed }, config)
-    if (state.recallCwd) record.cwd = state.recallCwd
+    // 子进程仍从主目录写用户库，任务归属以宿主报告的项目为准。
+    const origin = state.recallCwd ?? state.cwd
+    if (origin && path.isAbsolute(origin)) record.cwd = origin
     delete state.recallCwd
     state.turns = (state.turns ?? 0) + 1
     // 没有纠正或失败的轮次也可能携带真实用量或验收。

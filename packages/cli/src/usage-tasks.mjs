@@ -40,6 +40,7 @@ export function buildMeasuredTasks(scope, cwd, { days = 7, now = Date.now(), row
     onCharge(row, quote) { charges.set(row, quote) },
   })
   onCost?.(cost)
+  if (cost.usage.reflection.incomplete) warnings.add('Incomplete reflection usage history.')
   if (cost.unpriced.incompleteSync) warnings.add(syncWarning)
   for (const w of synced.warnings) warnings.add(w)
   const tasks = []
@@ -85,6 +86,7 @@ export function buildMeasuredTasks(scope, cwd, { days = 7, now = Date.now(), row
   const summary = summarize(tasks)
   summary.pricedTasks = tasks.filter((t) => t.amount !== null).length
   summary.basis = cost.basis
+  summary.reflectionUsage = cost.usage.reflection
   const tools = [...new Set(tasks.map((t) => t.tool))].sort().map((name) => ({
     tool: name, ...summarize(tasks.filter((t) => t.tool === name)),
   }))

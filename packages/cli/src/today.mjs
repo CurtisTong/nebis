@@ -28,7 +28,7 @@ export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
     actions.push({ action: item.action, id: item.id, command: item.command })
   }
   const { window, tasks, recall, accounting, periodFeedback } = daily
-  return { scope, window, tasks, recall, accounting, periodFeedback: periodFeedback.summary,
+  return { scope, window, tasks, recall, accounting, reflectionUsage: daily.cost.usage.reflection, periodFeedback: periodFeedback.summary,
     adoptedTasks: daily.adoptedTasks, pending: { total: pending.total, recent: pending.tasks.slice(0, 5) },
     proposals: proposals.length, experiment, actions, warnings: [...warnings] }
 }
@@ -55,6 +55,12 @@ export function cmdToday(flags, args, cwd) {
   ] : [t('近 24 小时没有任务记录。', 'No tasks recorded in the last 24 hours.')]
   lines.push(t(`本期补录历史任务 ${result.periodFeedback.historicalTasks}，累计待验收 ${pending.total ?? unknown}，待审提案 ${proposals}`,
     `Feedback on ${result.periodFeedback.historicalTasks} earlier tasks, ${pending.total ?? unknown} pending reviews, ${proposals} pending proposals`))
+  const ref = result.reflectionUsage
+  if (ref.attempts || ref.incomplete) {
+    const costs = ref.costs.map((c) => `${c.currency} ${c.amount}`).join(', ') || unknown
+    lines.push(t(`复盘 ${ref.attempts} 次，自动 ${ref.auto} 次，Token ${ref.tokens ?? unknown}，已计价 ${ref.priced}/${ref.attempts} · ${costs}`,
+      `Reflections ${ref.attempts}, automatic ${ref.auto}, tokens ${ref.tokens ?? unknown}, priced ${ref.priced}/${ref.attempts} · ${costs}`))
+  }
   if (experiment?.progress) lines.push(`${t('召回实验', 'Recall study')} ${t(status[experiment.status] ?? experiment.status, experiment.status)} · ${experiment.progress.completedDays}/${experiment.progress.plannedDays} ${t('天', 'days')} · nebis experiment report`)
   for (const item of actions) {
     const label = t(labels[item.action] ?? item.action, item.action.replaceAll('-', ' '))

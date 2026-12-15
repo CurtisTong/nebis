@@ -418,6 +418,8 @@ export function createPanel({
   scope = 'user',
   root = null,
   run = null,
+  runFeedback,
+  taskProject = null,
   watch = watchStore,
   resolveRoot = null,
   debounceMs = 150,
@@ -535,7 +537,7 @@ export function createPanel({
     }
   }
 
-  const shortcuts = createShortcuts({ run: kernel, scope })
+  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, now })
   const assistant = createAssistant({
     run: kernel, scope, shortcuts, stateFile, reflector, now,
     due,
@@ -833,6 +835,22 @@ export function createPanel({
           const locale = safeLocale(body?.locale) ?? 'en'
           try {
             switch (body?.op) {
+              case 'pending':
+              case 'knowledge':
+              case 'feedbackPreview':
+              case 'feedbackConfirm': {
+                const fields = body.op === 'feedbackPreview' ? ['taskId', 'status', 'reviewToken']
+                  : body.op === 'feedbackConfirm' ? ['token'] : []
+                if (Object.keys(body).some((key) => !['op', 'locale', ...fields].includes(key)) ||
+                    (body.locale != null && !safeLocale(body.locale))) {
+                  return json({ ok: false, error: 'Invalid shortcut arguments', code: 400 }, 400)
+                }
+                const answer = await shortcuts[body.op](...fields.map((key) => body[key]))
+                if (answer.ok && body.op === 'feedbackConfirm') revision += 1
+                // 不把旧内核帮助、文件路径或错误输出传给任务与知识面板。
+                if (!answer.ok) return json({ ok: false, errorKey: fields.length ? 'task.stale' : 'quick.unavailable' })
+                return json(answer)
+              }
               case 'today': return json(await shortcuts.today(locale))
               case 'doctor': return json(await shortcuts.doctor(locale))
               case 'search': return json(await shortcuts.search(body.query, locale))

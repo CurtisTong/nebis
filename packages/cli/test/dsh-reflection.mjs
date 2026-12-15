@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { summarizeTurn } from '../../dsh/index.js'
 import { createReflector } from '../../dsh/reflection.js'
 import { confidenceWordOf } from '../src/lifecycle.mjs'
 import { assertProposalShape } from '../src/validate.mjs'
@@ -45,6 +46,26 @@ unavailable.agentDefaultModel.currentSelection = () => ({ provider: 'none', mode
 assert.equal(createReflector(unavailable), null)
 unavailable.agentDefaultModel.currentSelection = () => { throw new Error('private-context') }
 assert.equal(createReflector(unavailable), null)
+
+// DSH 0.2.2-rc.5 的技能不可用错误仅体现在结果消息，不能把技能名或结果原文发给模型。
+const missing = { type: 'tool-call', id: 'lookup', name: 'skill', arguments: JSON.stringify({ name: 'private-skill' }) }
+const unavailableText = 'Error: skill "private-skill" is unknown or no longer available'
+const summarizeMissing = (tool, id, text) => summarizeTurn({ sessionId: 'demo', events: [
+  { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ ...missing, name: tool }] } } },
+  { type: 'tool/result', data: { message: { toolCallId: id, isError: true, content: [{ type: 'text', text }] } } },
+] }).signals[0]
+const unavailableSkill = summarizeMissing('skill', 'lookup', unavailableText)
+assert.deepEqual(unavailableSkill.refs, ['SKILL_UNAVAILABLE'])
+for (const [tool, id, text] of [['bash', 'lookup', unavailableText], ['skill', 'other', unavailableText],
+  ['skill', 'lookup', unavailableText + ' private-context'], ['skill', 'lookup', unavailableText.replace('private-skill', 'other')]]) {
+  assert.deepEqual(summarizeMissing(tool, id, text).refs, ['tool:error'])
+}
+let sanitized
+await createReflector(host((request) => { sanitized = JSON.stringify(request.messages); return [delta('[]'), stop] }))({
+  ...batch, records: [row('sample', unavailableSkill)],
+})
+assert.match(sanitized, /SKILL_UNAVAILABLE/)
+assert.doesNotMatch(sanitized, /private-skill|unknown or no longer/)
 
 const calls = []
 const ctx = host((options) => {
@@ -92,6 +113,40 @@ for (const empty of [null, { due: false, records: 3 }, { ...batch, records: [] }
 controller.abort()
 await assert.rejects(reflect(batch, { signal: controller.signal }), { name: 'AbortError' })
 assert.equal(calls.length, 2)
+
+// DSH 的 usage 是累计快照，推理已在输出中。缺少缓存桶时不能靠差值分配缓存。
+const usage = { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 4 }
+const billing = { provider: 'local', model: 'first', input: 11, output: 7, cacheRead: 5, cacheWrite: 2 }
+for (const [reported, expected] of [
+  [usage, { tokens: 25, billing }],
+  [{ totalTokens: 25 }, { tokens: 25 }],
+  [{ inputTokens: 30, totalTokens: 25 }, {}],
+  [{ ...usage, totalTokens: 25, private: 'private-context' }, { tokens: 25, billing }],
+  [{ inputTokens: 11, outputTokens: 7, totalTokens: 25 }, { tokens: 25 }],
+  [{ inputTokens: 11, outputTokens: 7, totalTokens: 18 }, { tokens: 18, billing: { ...billing, cacheRead: 0, cacheWrite: 0 } }],
+  [{ inputTokens: 11, outputTokens: 7 }, {}],
+  [{ ...usage, totalTokens: 26 }, {}],
+  [{ ...usage, cacheReadTokens: -1 }, {}],
+  [{ ...usage, reasoningTokens: 8 }, {}],
+  [{ ...usage, inputTokens: Number.MAX_SAFE_INTEGER }, {}],
+]) {
+  let last
+  const reader = createReflector(host(() => [delta('[]'), { type: 'usage', usage }, { type: 'usage', usage: reported }, stop]))
+  assert.deepEqual(await reader(batch, { onUsage: (value) => { last = value } }), [])
+  assert.deepEqual(last, expected)
+}
+const aborted = createReflector(host(() => [{ type: 'usage', usage }, { type: 'finish', reason: { kind: 'aborted' } }]))
+let consumed
+await assert.rejects(aborted(batch, { onUsage: (value) => { consumed = value } }), { name: 'AbortError' })
+assert.deepEqual(consumed, { tokens: 25, billing })
+const malformed = createReflector(host(() => [{ type: 'tool-call-delta' }, { type: 'usage', usage }, stop]))
+consumed = undefined
+await assert.rejects(malformed(batch, { onUsage: (value) => { consumed = value } }), /响应不完整/)
+assert.deepEqual(consumed, { tokens: 25, billing })
+const privateRoute = host(() => [delta('[]'), { type: 'usage', usage }, stop])
+privateRoute.agentDefaultModel.currentSelection = () => ({ provider: 'local', model: 'sk-example' })
+await createReflector(privateRoute)(batch, { onUsage: (value) => { consumed = value } })
+assert.deepEqual(consumed, { tokens: 25 })
 
 const invalid = [
   null, 'invalid', { scope: 'skill' }, { ...candidate, scope: 'skill' }, { ...candidate, action: 'amend' },

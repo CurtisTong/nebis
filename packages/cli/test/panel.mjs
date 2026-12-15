@@ -838,6 +838,37 @@ await checkAsync('a project-scoped panel asks the kernel from inside that projec
   )
 })
 
+await checkAsync('用户库仅从配置的工作目录读取待验收任务，报告范围保持不变', async () => {
+  const project = path.join(sandbox, 'review-project')
+  fs.mkdirSync(project)
+  const script = path.join(sandbox, 'task-cwd.mjs')
+  fs.writeFileSync(script, `
+    const task = process.argv[2] === 'feedback'
+    const scope = process.argv[process.argv.indexOf('--scope') + 1]
+    const expected = task ? ${JSON.stringify(fs.realpathSync(project))} : ${JSON.stringify(fs.realpathSync(os.homedir()))}
+    if (scope !== 'user' || process.cwd() !== expected) process.exit(2)
+    process.stdout.write(JSON.stringify({ scope, tasks: [], total: 0 }))
+  `)
+  const routes = []
+  const cleanups = []
+  const ctx = { on() {}, inject: (_, callback) => callback({
+    effect: (fn) => cleanups.push(fn()), connection: { fetch: { register: (route) => routes.push(route) } },
+  }) }
+  apply(ctx, { command: process.execPath, commandArgs: [script], panel: { scope: 'user', cwd: project } })
+  try {
+    for (const name of ['report', 'shortcut']) {
+      const route = routes.find((item) => item.path.endsWith(`/${name}`))
+      const response = await route.fetch(new Request(`http://host${route.path}`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(name === 'report' ? {} : { op: 'pending' }) }))
+      const payload = await response.json()
+      assert(payload.ok, JSON.stringify(payload))
+      if (name === 'shortcut') assert(payload.value.taskProject === 'review-project', '任务目录应只展示末级名称')
+    }
+  } finally {
+    for (const close of cleanups) if (typeof close === 'function') close()
+  }
+})
+
 check('a language from the browser cannot become an argv element', () => {
   for (const good of ['zh', 'en', 'zh-CN', 'en_US.UTF-8']) {
     assert(safeLocale(good) !== null, `refused a legal locale: ${good}`)
@@ -3000,6 +3031,111 @@ await checkAsync('the team account is its own section, and is never added to the
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
+})
+
+const reviewTask = { taskId: 'a'.repeat(24), reviewToken: 'b'.repeat(64), type: 'bugfix', tool: 'codex',
+  startedAt: '2026-12-01T12:10:00Z', endedAt: '2026-12-01T12:45:00Z', testResult: { status: 'passed', path: '/private' }, prompt: 'secret' }
+
+function reviewPage({ run, runFeedback, locale = 'zh', history = [] }) {
+  const panel = createPanel({ scope: 'user', run, runFeedback, taskProject: 'demo' })
+  const route = panel.routes()['/api/nebis/shortcut']
+  const post = async (body, origin = 'http://host') => (await route(new Request('http://host/api/nebis/shortcut', {
+    method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify(body),
+  }))).json()
+  const assistant = { ...panel.assistant.snapshot(), history }
+  const page = mountPage({ locale, report: FIXTURE_REPORT, meta: { assistant }, routes: { shortcut: (body) => post(body) } })
+  const click = async (label) => {
+    const button = page.render().button(label)
+    assert(button && !button.props.disabled, `缺少可用操作 ${label}`)
+    await button.props.onClick()
+    await settle()
+  }
+  return { page, click, panel, post }
+}
+
+await checkAsync('任务验收限制范围和参数，预览后仅能确认一次', async () => {
+  const calls = []
+  const { page, click, panel, post } = reviewPage({
+    run: async () => { throw new Error('未使用指定任务目录') },
+    runFeedback: async (args) => {
+      calls.push(args)
+      return { ok: true, value: args[1] === '--pending'
+        ? { scope: 'user', tasks: [reviewTask], total: 1 }
+        : { scope: 'user', taskId: reviewTask.taskId, status: 'rejected', source: 'manual', evidence: 'user',
+            written: args.includes('--write'), duplicate: false } }
+    },
+  })
+  for (const body of [{ op: 'pending', cwd: '/private' }, { op: 'feedbackPreview', command: 'reflect' },
+    { op: 'feedbackConfirm', token: 'x', status: 'accepted' }, { op: 'knowledge', path: '/private' }]) {
+    assert(!(await post(body)).ok, '不得允许附加参数')
+  }
+  assert(!(await post({ op: 'pending' }, 'https://elsewhere')).ok, '跨域不能查看任务')
+  assert(!calls.length, '无效请求不应进入内核')
+  const revision = panel.revision
+  await click('任务验收')
+  const list = page.render()
+  assert(list.text.includes('demo') && list.text.includes('修复问题') && list.text.includes('技术测试通过'), list.text)
+  assert(list.button('通过') && list.button('需纠正') && !list.button('确认记录'), '未提供三个明确选项')
+  assert(!/secret|private/.test(JSON.stringify(page.store.get().shortcut)), '泄露原始任务数据')
+  await click('未通过')
+  assert(page.render().text.includes(reviewTask.taskId) && !calls.some((args) => args.includes('--write')), '预览不得写入')
+  const confirm = page.render().button('确认记录')
+  await Promise.all([confirm.props.onClick(), confirm.props.onClick()])
+  const { body } = page.requests.at(-1)
+  assert(body.op === 'feedbackConfirm' && Object.keys(body).sort().join(',') === 'locale,op,token', '确认只能传令牌')
+  assert(calls.filter((args) => args.includes('--write')).length === 1 && panel.revision === revision + 1, '写入或刷新次数错误')
+  assert(page.render().text.includes('验收已记录') && !(await post(body)).ok, '已确认的预览不得重放')
+})
+
+await checkAsync('旧内核的任务只读，跨范围的结果不展示', async () => {
+  const { click, page, post } = reviewPage({ locale: 'en', run: async ([name]) => ({ ok: true, value: name === 'knowledge'
+    ? { scope: 'project', versions: [] } : { scope: 'user', total: 1, tasks: [{ ...reviewTask, reviewToken: undefined }] } }) })
+  await click('Review tasks')
+  assert(page.render().text.includes('read-only') && !page.render().button('Pass'), '旧内核不应提供写入')
+  assert(!(await post({ op: 'knowledge' })).ok, '拒绝跨存储范围读取')
+})
+
+await checkAsync('知识效果按版本和任务本地检索，提供只读证据和维护建议', async () => {
+  const calls = []
+  const { page, click } = reviewPage({ run: async (args) => {
+    calls.push(args)
+    return { ok: true, value: { scope: 'user', versions: [
+      { knowledgeId: 'skill:review@123456789abc', action: 'review-quality', state: 'active', effects: { sessions: 2 },
+        readSessions: 1, adoption: { adopted: 1, followUpSessions: 0, recurringSessions: 0 }, tasks: { count: 1, mixed: 2, acceptance: { known: 1, accepted: 1 },
+          rows: [{ ...reviewTask, accepted: true }] }, command: 'private-command' },
+      { knowledgeId: 'memory:m-two@123456789abc', action: 'collect-more-data', state: 'active' },
+    ] } }
+  } })
+  await click('知识效果')
+  const text = () => page.render().text
+  assert(text().includes('检查质量下降') && text().includes('通过 1/1') && text().includes(reviewTask.taskId), '缺少单版本证据')
+  assert(!text().includes('0/0'), '没有可比较后续会话时不能显示 0/0')
+  assert(!/secret|private|reviewToken/.test(JSON.stringify(page.store.get().shortcut)), '不应下发命令、凭证或提示词')
+  await click('需维护')
+  assert(!text().includes('m-two') && text().includes('skill:review'), '维护筛选错误')
+  await click('全部')
+  const search = page.render().nodes.find((node) => node.props['aria-label'] === '搜索名称、版本或任务编号')
+  search.props.onChange({ target: { value: reviewTask.taskId } })
+  assert(!text().includes('m-two') && text().includes('skill:review'), '按任务编号找不到关联版本')
+  search.props.onChange({ target: { value: 'M-TWO' } })
+  assert(text().includes('m-two') && !text().includes('skill:review'), '知识筛选失败')
+  assert(calls.length === 1 && calls[0].join(' ') === 'knowledge --days 30', '筛选不应启动额外查询或写入')
+})
+
+await checkAsync('复盘详情区分触发原因、耗时、结果与未知用量', async () => {
+  const { page, click } = reviewPage({ history: [
+    { kind: 'reflection', trigger: 'background', mode: 'auto', outcome: 'failed', durationMs: 321, tokens: null, count: 0 },
+    { kind: 'reflection', trigger: 'manual', mode: 'manual', outcome: 'success', durationMs: 90, tokens: 123, count: 1 },
+  ] })
+  page.store.set({ today: { value: { reflectionUsage: { basis: 'scenario', attempts: 2, unknownTokens: 1, unpriced: 1, tokens: null,
+    costs: [{ currency: 'USD', amount: 0.004 }] } } } })
+  await click('人工审阅')
+  await click('操作历史')
+  const { text } = page.render()
+  for (const label of ['后台触发', '手动发起', '失败', '已完成', '耗时 321 毫秒', 'Token —', 'Token 123', '情景费用', 'USD 0.004', '未计价 1 次']) {
+    assert(text.includes(label), `复盘详情缺少 ${label}`)
+  }
+  assert(!page.requests.length, '查看复盘详情不得开启自动化')
 })
 
 await checkAsync('切换模式需单独确认，暂停和切回人工不授权自动执行', async () => {

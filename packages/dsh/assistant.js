@@ -7,6 +7,7 @@ const fail = (error, code = 400) => ({ ok: false, error, code })
 const limited = (n, max) => Number.isInteger(n) && n >= 1 && n <= max
 const dayOf = (time) => new Date(time).toLocaleDateString('sv-SE')
 const describe = (error) => String(error?.message ?? error).slice(0, 350)
+const usageError = 'Unable to record reflection-usage. Check the nebis version and store.'
 
 // 授权保存在宿主的个人目录，不能由检出的项目或模型生成的内容开启。
 function readState(file) {
@@ -102,9 +103,11 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     return result.ok && (result.code === undefined || result.code === 0) && result.value?.supported === true
   }
 
-  async function configure({ mode, dailyLimit = state.dailyLimit, failureLimit = state.failureLimit, confirmed }) {
+  async function configure(settings) {
     if (configuring) return fail('Settings are being saved', 409)
     refresh()
+    const { mode, dailyLimit = state.dailyLimit, failureLimit = state.failureLimit, confirmed } = settings
+    const revision = state.revision
     if (!['manual', 'auto', 'paused'].includes(mode) || !limited(dailyLimit, 20) || !limited(failureLimit, 5)) {
       return fail('Invalid automation settings')
     }
@@ -113,8 +116,11 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     configuring = true
     try {
       if (mode === 'auto' && !(await supported())) return fail('Upgrade nebis to use reflect-submit', 409)
+      refresh()
+      if (state.revision !== revision) return fail('Settings changed in another window', 409)
       if (mode !== 'auto' || state.mode !== 'auto') controller?.abort()
-      update({ mode, dailyLimit, failureLimit, error: null, failures: 0,
+      update({ mode, dailyLimit, failureLimit, error: state.pendingUsage ? usageError : null, failures: 0, retryAfter: 0,
+        authorization: mode === state.mode ? state.authorization : randomUUID(),
         ...(mode === 'manual' ? { pendingExport: false, retry: null } : {}) }, { kind: mode })
       nextCheck = 0
     } finally {
@@ -130,7 +136,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const pause = automatic && failures >= state.failureLimit
     nextCheck = now() + 60_000
     try {
-      update({ error: reason, failures, ...(pause ? { mode: 'paused' } : {}) },
+      update({ error: reason, failures, retryAfter: nextCheck, ...(pause ? { mode: 'paused' } : {}) },
         ...(pause ? [{ kind: 'paused', reason }] : []), { kind: 'error', reason })
     } catch (writeError) {
       loadError = describe(writeError)
@@ -144,19 +150,28 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     if (!stateFile) return () => {}
     fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 })
     const file = `${stateFile}.running`
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 })
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      const pid = Number(fs.readFileSync(file, 'utf8'))
-      if (Number.isSafeInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0) } catch (probe) {
-          if (probe.code === 'ESRCH') fs.unlinkSync(file)
-        }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 })
+        return () => fs.rmSync(file, { force: true })
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
       }
-      return null
+      try {
+        const info = fs.lstatSync(file)
+        const pid = Number(fs.readFileSync(file, 'utf8'))
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0); return null } catch (error) {
+            if (error.code !== 'ESRCH') return null
+          }
+        } else if (Date.now() - info.mtimeMs < 30_000) return null
+        // 清理退出进程遗留的租约后仍以独占方式重新竞争。
+        if (fs.lstatSync(file).ino === info.ino) fs.unlinkSync(file)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
     }
-    return () => fs.rmSync(file, { force: true })
+    return null
   }
 
   async function exportChanges(guard) {
@@ -176,13 +191,86 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     changed()
   }
 
+  async function reportUsage(payload) {
+    try {
+      const result = await run(['reflection-usage'], payload)
+      if (result?.ok && (result.code ?? 0) === 0 && result.value?.recorded === true) return
+    } catch {
+      // 不将外部命令的错误正文保存到历史。
+    }
+    throw new Error(usageError)
+  }
+
+  async function flushUsage() {
+    await reportUsage(state.pendingUsage)
+    refresh()
+    update({ pendingUsage: null, ...(state.error === usageError ? { error: null } : {}) })
+    changed()
+  }
+
+  async function analyze(batch, automatic, background, signal, guard) {
+    const mode = automatic ? 'auto' : 'manual'
+    const trigger = background ? 'background' : 'manual'
+    const reflector = model
+    let usage = {}
+    const invoke = async (call) => {
+      const entry = reflector.reportsUsage ? { id: randomUUID(), mode } : null
+      if (entry) await reportUsage({ ...entry, outcome: 'started' })
+      let start, drafts
+      let outcome = 'skipped'
+      try {
+        guard()
+        if (snapshot().used >= state.dailyLimit) throw new Error('Daily reflection limit reached')
+        update({ day: dayOf(now()), used: snapshot().used + 1 })
+        start = now()
+        outcome = 'failed'
+        drafts = await call()
+        guard()
+        if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
+        outcome = 'success'
+        return drafts
+      } catch (error) {
+        refresh()
+        if (start !== undefined && (error?.name === 'AbortError' || signal.aborted || !active || (automatic && state.mode !== 'auto'))) {
+          outcome = 'cancelled'
+        }
+        throw error
+      } finally {
+        refresh()
+        const events = start === undefined ? [] : [{ kind: 'reflection', mode, trigger, outcome, tokens: usage.tokens ?? null,
+          durationMs: Math.max(0, now() - start), count: Array.isArray(drafts) ? drafts.length : 0 }]
+        // 先保存结算结果，进程退出或命令失败时可用原 UUID 补报，无需再次请求模型。
+        const pendingUsage = entry && { ...entry, outcome, ...usage }
+        update({ pendingUsage }, ...events)
+        if (pendingUsage) {
+          try { await flushUsage() } catch (error) {
+            refresh()
+            update({ error: usageError })
+            if (outcome !== 'success') throw error
+          }
+        }
+      }
+    }
+    return reflector.reportsUsage
+      ? reflector(batch, { signal, invoke, onUsage: (value) => { usage = value } })
+      : invoke(() => reflector(batch, { signal }))
+  }
+
   async function processBatch(automatic, background, signal) {
+    const authorization = state.authorization
     const guard = () => {
       refresh()
       signal.throwIfAborted()
-      if (!active || (automatic && state.mode !== 'auto')) throw new Error('Automation stopped')
+      if (!active || authorization !== state.authorization || (automatic && state.mode !== 'auto')) {
+        throw new DOMException('Automation stopped', 'AbortError')
+      }
     }
     guard()
+    if (state.pendingUsage) {
+      await flushUsage()
+      guard()
+      if (background || !model) return
+    }
     if (automatic && state.pendingExport) {
       await exportChanges(guard)
       return
@@ -205,10 +293,9 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     guard()
     if (!batch.due || !batch.batch?.id || !Array.isArray(batch.records)) throw new Error('No records to review')
     const { id, attempts } = batch.batch
-    update({ day: dayOf(now()), used: snapshot().used + 1, error: null,
-      retry: automatic ? { id, attempt: attempts } : null })
+    update({ error: null, retry: automatic ? { id, attempt: attempts } : null })
     setPhase('analyzing')
-    const drafts = await model(batch, { signal })
+    const drafts = await analyze(batch, automatic, background, signal, guard)
     guard()
     if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
     setPhase('filing')
@@ -223,22 +310,24 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       return { kind: approved ? 'merged' : skip ? 'skipped' : 'review', id: proposal.id,
         claim: proposal.claim, canRollback: approved, reason: skip?.reason }
     })
-    update({ retry: null, error: null, failures: 0,
+    update({ retry: null, ...(state.pendingUsage ? {} : { error: null, failures: 0, retryAfter: 0 }),
       pendingExport: merged.length > 0 && state.mode === 'auto', needsExport: state.needsExport || merged.length > 0 },
       { kind: 'review', count: reviewed.length }, ...reviewed)
     changed()
     guard()
+    if (state.pendingUsage) throw new Error(usageError)
     if (automatic && state.pendingExport) await exportChanges(guard)
   }
 
   function startJob(background) {
-    if (!active || !model || loadError) return fail(loadError ?? 'DSH model unavailable', 409)
+    if (!active || (!model && !state.pendingUsage) || loadError) return fail(loadError ?? 'DSH model unavailable', 409)
     if (job || writing || configuring) return fail('Another operation is running', 409)
     const release = acquire()
     if (!release) return fail('Another instance is reflecting', 409)
     refresh()
     const automatic = state.mode === 'auto'
-    if ((background && !automatic) || (snapshot().used >= state.dailyLimit && !state.pendingExport)) {
+    if (loadError || (background && now() < state.retryAfter) || (!state.pendingUsage &&
+        (!model || (background && !automatic) || (snapshot().used >= state.dailyLimit && !(automatic && state.pendingExport))))) {
       release()
       return fail('Daily reflection limit reached or automation paused', 409)
     }
@@ -248,8 +337,12 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     timeout.unref?.()
     setPhase('reading')
     job = processBatch(automatic, background, signal).catch((error) => {
-      if (active && (!signal.aborted || signal.reason?.name !== 'AbortError') && (!automatic || state.mode === 'auto')) {
-        recordError(signal.aborted ? signal.reason : error, automatic)
+      refresh()
+      const reason = signal.aborted ? signal.reason : error
+      if (active && reason?.name !== 'AbortError' && (!automatic || state.mode === 'auto')) {
+        recordError(state.pendingUsage ? new Error(usageError) : reason, automatic)
+      } else if (automatic && state.mode === 'auto') {
+        nextCheck = now() + 60_000
       }
     }).finally(() => {
       clearTimeout(timeout)
@@ -264,9 +357,12 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
   function check() {
     if (!active || job || writing || configuring) return
     refresh()
-    if (state.mode !== 'auto' || !model || loadError || now() < nextCheck) return
-    if (!state.pendingExport && (due() !== true || snapshot().used >= state.dailyLimit)) return
-    try { startJob(true) } catch (error) { recordError(error, true) }
+    if (loadError || now() < nextCheck || now() < state.retryAfter) return
+    if (!state.pendingUsage) {
+      if (state.mode !== 'auto' || !model) return
+      if (!state.pendingExport && (due() !== true || snapshot().used >= state.dailyLimit)) return
+    }
+    try { startJob(true) } catch (error) { recordError(error, state.mode === 'auto') }
   }
 
   async function write(operation, record) {

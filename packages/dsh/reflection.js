@@ -7,7 +7,7 @@ const SYSTEM = `你只为 nebis 起草新增记忆，输出严格的 JSON 数组
 
 // 只发送可辨认的工具错误类型和反馈类别。旧版 refs 可能含用户原话、命令或凭据。
 const ERROR_NAME = /^(?:Bash|Read|Write|Edit|Tool|File|Timeout|Network|Permission|Syntax|Type|Reference|Range|Validation)Error$/
-const ERROR_CODE = /^(?:ENOENT|EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOSPC|EADDRINUSE|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|MODULE_NOT_FOUND|exit [1-9]\d{0,2})$/
+const ERROR_CODE = /^(?:ENOENT|EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOSPC|EADDRINUSE|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|MODULE_NOT_FOUND|SKILL_UNAVAILABLE|exit [1-9]\d{0,2})$/
 
 function safeError(ref) {
   if (typeof ref !== 'string' || ref.length > 80) return false
@@ -76,20 +76,34 @@ function draft(candidate, available) {
   return { scope: 'memory', action: 'add', target: 'memory.jsonl', claim: claim.trim(), confidence, evidence: cited }
 }
 
+const count = (value) => Number.isSafeInteger(value) && value >= 0
+
+// 与 DSH token-meter 一致，输入与两类缓存互斥，推理是输出的子集。
+function usageOf(usage, route) {
+  const { inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write,
+    totalTokens: total, reasoningTokens } = usage ?? {}
+  if ([input, output, read, write, total, reasoningTokens].some((n) => n !== undefined && !count(n)) ||
+      reasoningTokens > output) return {}
+  if (input === undefined || output === undefined) {
+    const minimum = (input ?? 0) + (output ?? reasoningTokens ?? 0) + (read ?? 0) + (write ?? 0)
+    return count(total) && total >= minimum ? { tokens: total } : {}
+  }
+  const known = input + output + (read ?? 0) + (write ?? 0)
+  const complete = read !== undefined && write !== undefined
+  if (!count(known) || total < known || (complete && total !== undefined && total !== known)) return {}
+  // 若精确总数还有余量，不推断它属于哪一类缓存。
+  if (!complete && total !== known) return total === undefined ? {} : { tokens: total }
+  // 仅将内核可接受的路由标识写入回执，其他路由仍保留精确总数。
+  if (![route.provider, route.model].every((id) => /^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(id) &&
+      !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(id))) return { tokens: known }
+  return { tokens: known, billing: { ...route, input, output, cacheRead: read ?? 0, cacheWrite: write ?? 0 } }
+}
+
 // block-end 是对应文本块的最终值，部分适配器只发送增量。思考内容不进入解析器。
-async function readResponse(stream, signal) {
+async function readResponse(stream, signal, onUsage) {
   const blocks = new Map()
-  let finished = false
   let size = 0
-  for await (const chunk of stream) {
-    signal?.throwIfAborted()
-    if (finished) throw new Error()
-    if (chunk.type === 'finish') {
-      if (chunk.reason?.kind !== 'stop') throw new Error()
-      finished = true
-      continue
-    }
-    if (chunk.type === 'usage') continue
+  function readBlock(chunk) {
     const { index, type } = chunk
     let kind
     if (type === 'block-start') kind = chunk.blockType
@@ -102,14 +116,30 @@ async function readResponse(stream, signal) {
     blocks.set(index, block)
     if (blocks.size > 64) throw new Error()
     block.closed = type === 'block-end'
-    if (kind === 'reasoning' || type === 'block-start') continue
+    if (kind === 'reasoning' || type === 'block-start') return
     const part = block.closed ? chunk.block.text : chunk.text
     if (typeof part !== 'string') throw new Error()
     size += part.length - (block.closed ? block.text.length : 0)
     if (size > 16384) throw new Error()
     block.text = block.closed ? part : block.text + part
   }
-  if (!finished) throw new Error()
+  let finished = false
+  let invalid = false
+  for await (const chunk of stream) {
+    signal?.throwIfAborted()
+    if (finished) throw new Error()
+    if (chunk?.type === 'finish') {
+      if (chunk.reason?.kind === 'aborted') throw new DOMException('复盘已取消', 'AbortError')
+      if (chunk.reason?.kind !== 'stop') throw new Error()
+      finished = true
+    } else if (chunk?.type === 'usage') {
+      onUsage(chunk.usage)
+    } else if (!invalid) {
+      // 响应被拒后仍读取流尾用量，不再拼接正文。
+      try { readBlock(chunk) } catch { invalid = true }
+    }
+  }
+  if (!finished || invalid) throw new Error()
   return JSON.parse([...blocks.values()].map((block) => block.text).join(''))
 }
 
@@ -126,10 +156,19 @@ export function createReflector(ctx, config = {}) {
   } catch {
     return null
   }
-  return async (batch, { signal } = {}) => {
+  const reflect = async (batch, { signal, invoke = (call) => call(), onUsage } = {}) => {
     if (signal?.aborted) throw new DOMException('复盘已取消', 'AbortError')
     const { rows, evidence } = observations(batch)
     if (!rows.length) return []
+    let route
+    try { route = modelRoute(ctx) } catch { throw new Error('DSH 复盘模型不可用') }
+    return invoke(() => request(route, rows, evidence, signal, onUsage))
+  }
+  // 仅真实宿主提供调用边界。已有自定义复盘器仍可直接返回草稿数组。
+  reflect.reportsUsage = true
+  return reflect
+
+  async function request(route, rows, evidence, signal, onUsage) {
     let output, onAbort
     try {
       // 即使旧适配器没有及时结束流，宿主取消也必须能释放本次复盘。
@@ -138,15 +177,15 @@ export function createReflector(ctx, config = {}) {
         signal.addEventListener('abort', onAbort, { once: true })
       })
       const stream = ctx.llm.stream({
-        ...modelRoute(ctx), signal, system: SYSTEM, tools: [], maxTokens: 4096,
+        ...route, signal, system: SYSTEM, tools: [], maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(rows) }] }],
       })
-      const response = readResponse(stream, signal)
+      const response = readResponse(stream, signal, (usage) => onUsage?.(usageOf(usage, route)))
       output = await (cancelled ? Promise.race([response, cancelled]) : response)
       signal?.throwIfAborted()
-    } catch {
+    } catch (error) {
       // 宿主异常和解析错误可能带有请求、响应或路由信息，不能透传。
-      if (signal?.aborted) throw new DOMException('复盘已取消', 'AbortError')
+      if (signal?.aborted || error?.name === 'AbortError') throw new DOMException('复盘已取消', 'AbortError')
       throw new Error('DSH 复盘请求失败或响应不完整')
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort)

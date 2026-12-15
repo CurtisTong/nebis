@@ -8755,6 +8755,14 @@ check('every --json shape matches the documented contract', () => {
     outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
     recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
     reflect: () => run(['reflect', '--json'], { cwd: dir }),
+    'reflection-usage': () => {
+      const cwd = path.join(sandbox, 'reflection-usage-contract')
+      fs.mkdirSync(cwd)
+      run(['init'], { cwd })
+      return run(['reflection-usage', '--scope', 'project', '--json'], {
+        cwd, input: JSON.stringify({ id: '4096c50a-b078-4017-95b6-1a98ef73e40b', mode: 'manual', outcome: 'started' }),
+      })
+    },
     'reflect-submit --check': () => run(['reflect-submit', '--check', '--json'], { cwd: dir }),
     'reflect-submit': () => {
       const cwd = fs.mkdtempSync(path.join(sandbox, 'contract-reflect-'))

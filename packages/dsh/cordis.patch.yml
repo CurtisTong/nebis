@@ -23,6 +23,9 @@
         alwaysRecord: true
         # 仅显式开启时，首步才会向宿主添加用户存储中的匹配资料，宿主可能将其发给模型。
         autoRecall: false
+        # 用户库面板可指定任务验收的项目目录，使用受信任的绝对路径。
+        # panel:
+        #   cwd: /absolute/path/to/project
         # Record which skills each turn read (`nebis usage skill … --any-scope`,
         # in the session's own directory). Set to false to keep the turn records
         # without a log of what was opened.

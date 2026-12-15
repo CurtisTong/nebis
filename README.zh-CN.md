@@ -20,7 +20,7 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **未发布功能。** npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.3.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -462,6 +462,7 @@ impact --file <path>    核对同任务两组结果和扣除维护开销后的�
 recurrence <id>         只读比较提案合并前后的同类错误和纠正
 outcomes                对比相邻两个时间窗口的会话信号（默认各 7 天）
 reflect --compact       只显示可学习记录和批次摘要
+reflection-usage        记录 DSH 复盘用量，仅供宿主通过标准输入调用
 reflect-submit          从标准输入提交新增记忆草稿并关闭匹配的批次
 reflect                   显示持久反思批次（到期则创建一个）
 reflect --done            关闭已打开的批次，视为已消费
@@ -576,6 +577,14 @@ nebis insights --days 90 --html --locale zh
 `knowledge` 按版本汇总曝光、读取、凭证采纳、后续复发和相关任务成本。`issues` 帮助区分缺少知识、未召回、已注入未读、使用后失败和过期。`workflows` 关联草稿、回放、提案和下一步复查命令。证据不足时保留未知。命令不会改权重、执行回放或自动接受提案。任务成本可能关联多条知识，不可相加作为某条知识的收益。
 
 看板按 UTC 月份和任务类型统计，首尾月可能不完整。复发只计窗口内同项目、同宿主、同来源的相同指纹出现在后续独立会话中，分母为有可比较信号的会话。展开异常任务可跳到匿名任务和关联知识。配对文件的 `breakdown.transfer.projects` 分目标列出同项目与跨项目表现，`T1` 等编号仅在本批有效，与工作区项目编号无关。仅整批净收益扣除维护费。
+
+### 复盘用量与面板验收
+
+DSH 插件和 CLI 要使用配套的 0.3.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+
+`cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
+
+面板读取 `feedback --pending` 后，使用 `--task <id> --review-token <hash>` 在预览和写入时核对任务快照。新活动、技术测试或反馈会使旧确认失效。日常命令行仍可按任务 ID 直接反馈。`knowledge --json` 中每个版本的 `tasks.rows` 最多列出最近 10 项仅关联该版本的任务，省略提示正文和路径。
 
 ### 选择召回来源和排查漏召回
 

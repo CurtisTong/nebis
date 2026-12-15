@@ -44,6 +44,7 @@ export function warningZh(text) {
   if (text.startsWith('Unpriced comparison')) return `无法计算可比金额，请核对价格、币种及用量（${text.split(' ')[2].slice(0, -1)}）。`
   if (text.startsWith('ZCode usage is missing')) return 'ZCode 同步明细未覆盖全部用量。当前仅有小计，请按报告窗口重新同步。'
   if (text.includes('host queue')) return '宿主记录缺失或无法完整读取。'
+  if (text === 'Incomplete reflection usage history.') return '复盘用量记录不完整，无法计算单位交付成本。'
   if (text === 'Incomplete recall decisions.') return '召回决策记录不完整，缺失项保留为未知。'
   if (text === 'Unreadable recall decisions.') return '无法读取召回决策。'
   if (text === 'Unable to verify the project experiment.') return '无法核实项目实验状态。'
@@ -74,6 +75,12 @@ function format(report, zh) {
   }
   if (report.sessionUsage.length) lines.push(t(`${report.sessionUsage.length} 个会话的用量无法拆分到任务。`,
     `Usage for ${report.sessionUsage.length} sessions cannot be split by task.`))
+  const ref = cost.usage.reflection
+  if (ref.attempts) {
+    const amount = ref.costs.map((c) => `${c.currency} ${c.amount}`).join(', ') || value(null)
+    lines.push(t(`复盘维护 ${ref.attempts} 次，自动 ${ref.auto} 次，Token ${value(ref.tokens)}，已计价 ${ref.priced}/${ref.attempts} · ${amount}`,
+      `Reflection maintenance ${ref.attempts} calls, ${ref.auto} automatic, tokens ${value(ref.tokens)}, priced ${ref.priced}/${ref.attempts} · ${amount}`))
+  }
   const first = tasks.firstPass
   lines.push(t(`首次通过 ${first.passed}/${first.known}，平均交互 ${value(tasks.averageTurns)} 轮，维护 ${value(accounting.maintenanceMinutes)} 分钟`,
     `First pass ${first.passed}/${first.known}, average turns ${value(tasks.averageTurns)}, maintenance minutes ${value(accounting.maintenanceMinutes)}`),

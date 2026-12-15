@@ -27,15 +27,19 @@ function measure(rows, field, check = flag) {
   return { numerator, denominator: values.length, missing: rows.length - values.length, value: ratio(numerator, values.length) }
 }
 
-function cost(rows, basis) {
+function cost(rows, basis, reflection) {
   const currencies = new Set(rows.map((r) => r.currency).filter((v) => typeof v === 'string' && /^[A-Z]{3}$/.test(v)))
+  for (const charge of reflection?.costs ?? []) currencies.add(charge.currency)
   const currency = currencies.size === 1 ? [...currencies][0] : null
   const priced = (r) => currency !== null && r.currency === currency && valid(r.amount) && basis === 'estimate' &&
     (r.basis === undefined || r.basis === 'estimate')
-  const missing = rows.filter((r) => !flag(r.accepted) || !valid(r.humanMinutes) || !priced(r)).length
+  const incomplete = reflection?.incomplete || (reflection?.attempts && (reflection.priced !== reflection.attempts ||
+    reflection.costs.length !== 1 || !valid(reflection.costs[0].amount)))
+  const missing = Number(Boolean(incomplete)) + rows.filter((r) => !flag(r.accepted) || !valid(r.humanMinutes) || !priced(r)).length
   const pricedTasks = rows.filter(priced).length
   const denominator = rows.filter((r) => r.accepted === true && (r.purpose ?? 'delivery') === 'delivery').length
-  const numerator = pricedTasks === rows.length ? measure(rows, 'amount', valid).numerator : null
+  const base = pricedTasks === rows.length ? measure(rows, 'amount', valid).numerator : null
+  const numerator = base === null || incomplete ? null : round(base + (reflection?.costs[0]?.amount ?? 0))
   const humanMinutes = measure(rows, 'humanMinutes', valid)
   const unknownAcceptance = rows.filter((r) => !flag(r.accepted)).length
   const humanMinutesPerSuccess = humanMinutes.missing || unknownAcceptance ? null : ratio(humanMinutes.numerator, denominator)
@@ -84,10 +88,10 @@ function recurrenceRate({ map, missing }, previous = new Map()) {
   return { ...(worst ?? { numerator: null, denominator: 0, value: null }), missing, undersampled, proposals: map.size }
 }
 
-function measurements(rows, recurrence, basis) {
+function measurements(rows, recurrence, basis, reflection) {
   return {
     firstPass: measure(rows, 'firstPass'), correction: measure(rows, 'corrected'), recurrence,
-    costPerSuccess: cost(rows, basis), turns: measure(rows, 'turns', (v) => count(v) && v > 0),
+    costPerSuccess: cost(rows, basis, reflection), turns: measure(rows, 'turns', (v) => count(v) && v > 0),
     maintenance: measure(rows, 'maintenanceMinutes', valid),
   }
 }
@@ -119,7 +123,7 @@ function coverageOf(rows) {
 }
 
 export function efficiencyScore(tasks, previousTasks, {
-  recurrence = [], previousRecurrence = [], days, projects = 1, basis = 'estimate',
+  recurrence = [], previousRecurrence = [], reflection, previousReflection, days, projects = 1, basis = 'estimate',
 } = {}) {
   const pending = new Set()
   const warnings = new Set()
@@ -154,8 +158,8 @@ export function efficiencyScore(tasks, previousTasks, {
   if (!all.models || all.missingModels) need('models', '请补充各任务的明确模型。')
   if (all.failures.missing) need('failed', '请补充任务失败信号。')
   const earlier = snapshots(previousRecurrence)
-  const a = measurements(now, recurrenceRate(snapshots(recurrence), earlier.map), basis)
-  const b = measurements(old, recurrenceRate(earlier), basis)
+  const a = measurements(now, recurrenceRate(snapshots(recurrence), earlier.map), basis, reflection)
+  const b = measurements(old, recurrenceRate(earlier), basis, previousReflection)
   const metrics = definitions.map((def) => compare(def, a[def[0]], b[def[0]]))
   for (const metric of metrics) {
     if (metric.score === null) need(metric.id, `${metric.id} 缺少可比数据或任一期分母不足 ${minimum}。`)

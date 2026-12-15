@@ -216,6 +216,14 @@ function versionMetrics(scope, cwd, now, current, observed, measured, groups, ef
   return [...ids].filter((id) => versionedId.test(id)).sort().map((knowledgeId) => {
     const tasks = singles.get(knowledgeId) ?? []
     const summary = summarize(tasks)
+    const rows = tasks.map(({ id, tool, type, startedAt, accepted, corrected }) => {
+      const group = groups.get(id)
+      let end = Date.parse(startedAt)
+      for (const items of [group.prompts, group.rows, group.synced, group.claudeUsage ?? []]) {
+        for (const entry of items) if (entry.ts) end = Math.max(end, Date.parse(entry.ts))
+      }
+      return { taskId: id, tool, type, startedAt, endedAt: new Date(end).toISOString(), accepted, corrected }
+    }).sort((a, b) => b.endedAt.localeCompare(a.endedAt)).slice(0, 10)
     const total = (field) => tasks.length && tasks.every((t) => Number.isFinite(t[field]))
       ? Number(tasks.reduce((sum, task) => sum + task[field], 0).toPrecision(12)) : null
     const currency = tasks.length && tasks.every((t) => t.currency === tasks[0].currency) ? tasks[0].currency : null
@@ -235,7 +243,7 @@ function versionMetrics(scope, cwd, now, current, observed, measured, groups, ef
     else if (staleReasons.includes('inactive')) action = 'check-coverage'
     else if (!warnings.size && knowledgeId.startsWith('skill:') && effect?.sessions >= 2 && !effect.readSessions && !observed.reads.has(knowledgeId)) action = 'review-description'
     return { knowledgeId, state, staleReasons, action, ranking, effects: effect, readSessions: observed.reads.get(knowledgeId)?.size ?? 0,
-      adoption: adopted, tasks: { count: tasks.length, mixed: mixed.get(knowledgeId) ?? 0, acceptance: summary.acceptance,
+      adoption: adopted, tasks: { rows, count: tasks.length, mixed: mixed.get(knowledgeId) ?? 0, acceptance: summary.acceptance,
         firstPass: summary.firstPass, corrected: summary.correctedTasks, failed: summary.failedTasks, tokens: total('tokens'),
         humanMinutes: total('humanMinutes'), maintenanceMinutes: total('maintenanceMinutes'), basis: measured.summary.basis,
         currency, amount: currency ? total('amount') : null } }

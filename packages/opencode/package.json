@@ -1,6 +1,6 @@
 {
   "name": "@nebis/opencode",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "opencode adapter for nebis — emits a normalized record on session.idle.",
   "type": "module",
   "main": "nebis.js",

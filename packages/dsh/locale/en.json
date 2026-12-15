@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "nebis panel",
-    "description": "Check DSH, search experience, review proposals and preview exports. Reflection sends compact observations to your configured model and uses quota. Start manually or confirm fully automatic mode.",
+    "description": "Review project tasks, knowledge impact, reflection usage and proposals. Preview DSH exports. Reflection sends compact observations to your configured model and uses quota. Start manually or confirm fully automatic mode.",
     "detail": "docs/DETAIL.md"
   }
 }
