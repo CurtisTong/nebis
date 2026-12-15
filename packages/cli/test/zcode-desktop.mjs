@@ -21,6 +21,7 @@ fs.mkdirSync(cwd)
 fs.mkdirSync(home)
 const marker = `page-orders-${randomUUID()}`
 let sawRecall = false
+let requests = 0
 const skillFile = path.join(cwd, '.nebis/skills/orders/SKILL.md')
 let requestedRead = 0
 let sawReadResult = false
@@ -29,6 +30,7 @@ const server = http.createServer(async (req, res) => {
   let body = ''
   for await (const chunk of req) body += chunk
   const input = JSON.parse(body)
+  requests++
   if (JSON.stringify(input.messages).includes(marker)) sawRecall = true
   if (input.messages.some((message) => message.role === 'tool')) sawReadResult = true
   const read = input.tools?.find((tool) => tool.function?.name === 'Read')
@@ -41,7 +43,9 @@ const server = http.createServer(async (req, res) => {
     choices: [{ index: 0, delta: data, finish_reason: reason }] })
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   res.write(`data: ${JSON.stringify(chunk(delta, null))}\n\n`)
-  res.end(`data: ${JSON.stringify(chunk({}, call ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`)
+  const usage = { ...chunk({}, null), choices: [], usage: { prompt_tokens: 100, completion_tokens: 4,
+    total_tokens: 104, prompt_tokens_details: { cached_tokens: 80 } } }
+  res.end(`data: ${JSON.stringify(chunk({}, call ? 'tool_calls' : 'stop'))}\n\ndata: ${JSON.stringify(usage)}\n\ndata: [DONE]\n\n`)
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 try {
@@ -127,6 +131,29 @@ try {
   assert.equal(gaps.groups[0].hash, recurrence.fingerprints[0].hash)
   assert.equal(gaps.groups[0].next, 'recurrence')
   console.log('health', health.priority, 'sessions', health.sessions, 'gaps', gaps.total)
+  const db = path.join(home, '.zcode', 'cli', 'db', 'db.sqlite')
+  const sync = ['sync', '--tool', 'zcode', '--db', db]
+  const preview = nebis(...sync)
+  assert.equal(preview.sessions, 2)
+  assert.equal(preview.requests, requests)
+  assert.equal(nebis('sync', '--tool', 'zcode').requests, 0)
+  assert.equal(nebis(...sync, '--write').inserted, requests)
+  assert.equal(nebis(...sync, '--write').unchanged, requests)
+  fs.writeFileSync(path.join(cwd, '.nebis/prices.json'), JSON.stringify({ basis: 'scenario', prices: [{
+    provider: providerId, model: modelId, currency: 'USD', effectiveFrom: '2020-01-01', input: 1, cacheRead: 0.1, cacheWrite: 1, output: 5,
+  }] }))
+  const daily = nebis('daily')
+  assert.equal(daily.tasks.tasks, 2)
+  assert.equal(daily.tasks.averageTurns, 1.5)
+  assert.equal(daily.tasks.acceptance.known, 0)
+  assert.equal(daily.tasks.reportedTokens, 104 * requests)
+  assert.equal(daily.cost.coverage.priced, requests)
+  assert.equal(daily.cost.subtotals[0].amount, 48 * requests / 1000000)
+  assert.equal(daily.efficiency.score, null)
+  const activity = nebis('setup', '--tool', 'zcode', '--scope', 'project').activity
+  assert.equal(activity.events.UserPromptSubmit.count, 3)
+  assert.equal(activity.events.Stop.count, 3)
+  console.log('ZCode usage', requests, daily.tasks.reportedTokens, daily.cost.subtotals)
   const captured = rows()
   nebis(...hooks, '--uninstall', '--scope', 'user')
   await prompt('--prompt', '新的任务')

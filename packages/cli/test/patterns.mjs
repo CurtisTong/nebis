@@ -43,6 +43,46 @@ test('跨表达归组，仅输出聚合信息和指纹，重复会话只计一�
   assert.equal(fs.readFileSync(file, 'utf8'), before)
 })
 
+test('按具体证据区分环境、参数、代码、反馈和未知，保留脱敏来源和不确定性', (t) => {
+  const { cwd, record } = sandbox(t)
+  for (const id of ['one', 'two']) {
+    record(id, [error('ShellError(ENOENT)', 'ShellError(ERR_INVALID_ARG_TYPE)', 'ShellError(TS2345)',
+      'Shell:failure#abcde01234567890', 'Shell(exit 1)'), correction('不对，应该使用 private 参数')])
+  }
+  const report = buildPatterns('project', cwd)
+  assert.deepEqual(report.groups.map((g) => g.category).sort(), ['code', 'environment', 'feedback', 'parameters', 'unknown'])
+  for (const group of report.groups) {
+    assert.equal(group.source, 'plugin')
+    assert.match(group.originHash, /^[a-f0-9]{16}$/)
+    assert.equal(group.confidence, group.category === 'unknown' ? 'low' : 'medium')
+    assert.equal(group.fingerprints.length, 1)
+  }
+  assert.doesNotMatch(JSON.stringify(report), /nebis-patterns|Shell|private|INVALID_ARG|TS2345|abcde01234567890/)
+  const output = t.mock.method(process.stdout, 'write', () => true)
+  cmdPatterns({ scope: 'project', locale: 'zh' }, [], cwd)
+  for (const label of ['环境', '参数', '代码', '反馈', '未知', '置信度', 'plugin']) assert.ok(output.mock.calls[0].arguments[0].includes(label))
+})
+
+test('同一类别的不同错误码、相同工具名与匿名会话不构成重复证据', (t) => {
+  const { cwd, record } = sandbox(t)
+  record('first', [error('ShellError(ENOENT)', 'Shell:failure#0000000000000000', 'Shell(exit 1)')])
+  record('second', [error('ShellError(EACCES)', 'Shell:failure#1111111111111111', 'Shell(exit 1)')])
+  record('anon-abc-123456', [error('ShellError(ENOENT)')])
+  record('first', [error('EDIT', 'EDIT:failure#0000000000000000')])
+  record('second', [error('EDIT', 'EDIT:failure#1111111111111111')])
+  assert.equal(buildPatterns('project', cwd).total, 0)
+})
+
+test('宿主队列目录不可读时保留脱敏警告', (t) => {
+  const { cwd, file } = sandbox(t)
+  fs.rmdirSync(path.dirname(file))
+  fs.writeFileSync(path.dirname(file), 'private')
+  const report = buildPatterns('project', cwd)
+  assert.equal(report.total, 0)
+  assert.match(report.warnings.join(' '), /unreadable/i)
+  assert.doesNotMatch(JSON.stringify(report), /private|nebis-patterns/)
+})
+
 test('排除跨项目、跨工具、注入、弱纠正、通用退出码及时间窗外记录', (t) => {
   const { cwd, record } = sandbox(t)
   const signal = error('OpenError(ENOENT)')

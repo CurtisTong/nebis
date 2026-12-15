@@ -5,6 +5,7 @@ import { compareImpact, loadImpactInput } from './impact.mjs'
 import { loadPrices, quoteUnits } from './cost.mjs'
 import { pricePairs } from './savings.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
+import { recallTaskTypes } from './risk.mjs'
 import { layout, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
 import { exists, readJson, writeJsonAtomic } from './util.mjs'
 
@@ -14,7 +15,10 @@ const minTasks = 3
 const minRegressedTasks = 2
 const strongEvidence = 5
 const costs = ['tokens', 'humanMinutes', 'corrections']
-const fileFor = (scope, cwd) => path.join(layout(scope, { cwd }).stats, 'recall-ranking.json')
+const taskTypes = recallTaskTypes.filter((type) => type !== 'auto')
+const rankingFlags = new Set(['scope', 'locale', 'json', 'task-type', 'file', 'prices', 'uninstall', 'write'])
+const fileFor = (scope, cwd, taskType) => path.join(layout(scope, { cwd }).stats,
+  taskType ? `recall-ranking.${taskType}.json` : 'recall-ranking.json')
 
 // 只用单版本的独立任务判断趋势。总额按实计费，中位数由 impact 先在任务内归并。
 function evidenceFor(group) {
@@ -72,7 +76,8 @@ function shouldPause(reason, group, pairs, prices) {
 }
 
 function validItem(row, legacy) {
-  if (!versionedId.test(row?.knowledgeId) || !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
+  if (typeof row?.knowledgeId !== 'string' || !versionedId.test(row.knowledgeId) || row.taskType !== undefined ||
+      !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
   const { reason, evidence, tasks } = row
   if (row.manualOnly !== undefined) {
     if (row.manualOnly !== true || legacy || row.factor !== 0.75 || !evidence) return false
@@ -83,7 +88,12 @@ function validItem(row, legacy) {
   if (legacy) return (['regressed', 'higher-cost'].includes(reason) && row.factor === 0.75) ||
     (['improved', 'lower-cost'].includes(reason) && row.factor === 1.25)
   if (!evidence || row.factor === 1 || row.factor !== factor(reason, evidence)) return false
-  const { regressedTasks, improvedPairs, bothPassedTasks, metric, grossSaved, medianSaved } = evidence
+  const { regressedTasks, improvedPairs, bothPassedTasks, metric, grossSaved, medianSaved, basis, currency } = evidence
+  if (basis !== undefined || currency !== undefined || metric === 'money') {
+    if (basis !== 'estimate' || (currency !== null && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))) return false
+    if (metric === 'tokens' || (metric === 'money' && currency === null)) return false
+  }
+  if (metric === undefined && (grossSaved !== undefined || medianSaved !== undefined)) return false
   if (![regressedTasks, improvedPairs, bothPassedTasks].every((n) => Number.isSafeInteger(n) && n >= 0) ||
       regressedTasks > tasks || bothPassedTasks > tasks) return false
   if (metric !== undefined && (![...costs, 'money'].includes(metric) || !Number.isFinite(grossSaved) || grossSaved >= 0 ||
@@ -95,44 +105,77 @@ function validItem(row, legacy) {
   return reason === (metric ? 'higher-cost' : 'lower-cost')
 }
 
-function readPolicy(scope, cwd) {
-  const data = readJson(fileFor(scope, cwd))
-  if (!data) return null
-  const at = Date.parse(data.created)
-  const legacy = data.format === 'nebis.ranking.v1'
-  if ((!legacy && data.format !== format) || !Number.isFinite(at) || !Array.isArray(data.items) ||
-      !data.items.every((row) => validItem(row, legacy))) {
+function readPolicy(scope, cwd, taskType) {
+  const missing = Symbol()
+  const data = readJson(fileFor(scope, cwd, taskType), missing)
+  if (data === missing) return null
+  const legacy = !taskType && data?.format === 'nebis.ranking.v1'
+  if ((!legacy && data?.format !== format) || data.taskType !== taskType || typeof data.created !== 'string' ||
+      !Number.isFinite(Date.parse(data.created)) || !Array.isArray(data.items) ||
+      !data.items.every((row) => validItem(row, legacy)) || new Set(data.items.map((row) => row.knowledgeId)).size !== data.items.length) {
     throw new Error('Unrecognized ranking file.')
   }
   return data
 }
 
-export function rankingFor(scope, cwd, warnings, now = Date.now()) {
-  if (!['project', 'user'].includes(scope)) return new Map()
+function snapshotItems(scope, cwd, taskType, warnings, now) {
+  const label = taskType ? `${scope}/${taskType}` : scope
   try {
-    const data = readPolicy(scope, cwd)
-    if (!data) return new Map()
+    const data = readPolicy(scope, cwd, taskType)
+    if (!data) return []
     const age = now - Date.parse(data.created)
     if (age < 0 || age >= lifetime) {
-      warnings.push(`${scope}: ranking is stale. Reassess with fresh task pairs.`)
-      return new Map()
+      warnings.push(`${label}: ranking is stale. Reassess with fresh task pairs.`)
+      return []
     }
-    return new Map(data.items.map((row) => [row.knowledgeId, row]))
+    return data.items
   } catch {
-    warnings.push(`${scope}: unreadable ranking, using relevance only.`)
-    return new Map()
+    warnings.push(`${label}: unreadable ranking, ignoring this snapshot.`)
+    return []
+  }
+}
+
+export function rankingFor(scope, cwd, warnings, now = Date.now(), taskType) {
+  if (!['project', 'user'].includes(scope)) return new Map()
+  const weights = new Map(snapshotItems(scope, cwd, undefined, warnings, now).map((row) => [row.knowledgeId, row]))
+  // 场景只覆盖同版本的整条决策，不能继承全局的暂停标记或叠乘系数。
+  if (taskTypes.includes(taskType)) {
+    for (const row of snapshotItems(scope, cwd, taskType, warnings, now)) weights.set(row.knowledgeId, { ...row, taskType })
+  }
+  return weights
+}
+
+function versionLookup(scope, cwd) {
+  const versions = new Map(activeMemory(readMemory(scope, { cwd })).filter((m) => !isFixture(m)).map((m) => [m.id, memoryHash(m)]))
+  return (knowledgeId) => {
+    const [name, hash] = knowledgeId.split('@')
+    const [kind, id] = name.split(':')
+    return hash === (kind === 'skill' ? readSkill(scope, id, { cwd })?.hash.slice(0, 12) : versions.get(id))
   }
 }
 
 export function cmdRanking(flags, args, cwd) {
-  if (args.length || (flags.uninstall && flags.file !== undefined) || (flags.write && !flags.uninstall && !flags.file)) {
+  const taskType = flags['task-type']
+  if (taskType !== undefined && !taskTypes.includes(taskType)) die(`ranking --task-type needs one of ${taskTypes.join(', ')}`, 2)
+  for (const [key, value] of Object.entries(flags)) {
+    if (value !== false && value !== undefined && !rankingFlags.has(key)) die(`ranking does not accept --${key}`, 2)
+  }
+  if (args.length || (flags.file !== undefined && (flags.uninstall || !flags.file.trim())) || (flags.write && !flags.uninstall && !flags.file)) {
     die('ranking accepts --file <pairs.json> or --uninstall, with optional --write', 2)
   }
   if (flags.prices !== undefined && !flags.file) die('ranking --prices requires --file', 2)
   const scope = resolvedScope(flags, cwd)
   const warnings = []
-  const current = [...rankingFor(scope, cwd, warnings).values()]
-  let items = current
+  const target = taskType ? { taskType } : {}
+  let items = snapshotItems(scope, cwd, taskType, warnings, Date.now())
+  if (!flags.file && !flags.uninstall && items.length) {
+    const current = versionLookup(scope, cwd)
+    items = items.filter(({ knowledgeId }) => {
+      if (current(knowledgeId)) return true
+      warnings.push(`${knowledgeId}: version-mismatch`)
+      return false
+    })
+  }
   if (flags.file !== undefined) {
     let impact, prices
     const byVersion = new Map()
@@ -160,14 +203,11 @@ export function cmdRanking(flags, args, cwd) {
       }
     } catch (err) { die(err.message, 2) }
     if (impact.source !== 'real') die('ranking requires measured pairs, not examples', 2)
-    const versions = new Map(activeMemory(readMemory(scope, { cwd })).filter((m) => !isFixture(m)).map((m) => [m.id, memoryHash(m)]))
+    const current = versionLookup(scope, cwd)
     items = (impact.breakdown?.byKnowledge.single ?? []).map((group) => {
       const { knowledgeId, tasks } = group
-      const [name, hash] = knowledgeId.split('@')
-      const [kind, id] = name.split(':')
-      const version = kind === 'skill' ? readSkill(scope, id, { cwd })?.hash.slice(0, 12) : versions.get(id)
       const evidence = evidenceFor(group)
-      const reason = hash && version !== hash ? 'version-mismatch' : evaluate(group, impact, evidence)
+      const reason = versionedId.test(knowledgeId) && !current(knowledgeId) ? 'version-mismatch' : evaluate(group, impact, evidence)
       const item = { knowledgeId, tasks, reason, factor: factor(reason, evidence), evidence }
       if (shouldPause(reason, group, byVersion.get(knowledgeId), prices)) item.manualOnly = true
       return item
@@ -180,12 +220,13 @@ export function cmdRanking(flags, args, cwd) {
     if (!flags.uninstall && !eligible.length) die('No eligible versioned measurements. Ranking left unchanged.', 3)
     if (!exists(layout(scope, { cwd }).root)) die('Initialize the store before saving a ranking.', 2)
     withStoreLock(scope, () => {
-      readPolicy(scope, cwd)
-      writeJsonAtomic(fileFor(scope, cwd), { format, created: new Date().toISOString(), items: eligible })
+      readPolicy(scope, cwd, taskType)
+      writeJsonAtomic(fileFor(scope, cwd, taskType), { format, ...target, created: new Date().toISOString(), items: eligible })
     }, { cwd })
   }
   const mode = flags.write ? 'saved' : flags.file || flags.uninstall ? 'preview' : 'active'
-  const lines = [`Ranking (${scope}, ${mode}) · ${eligible.length} weighted versions`,
+  const lines = [`Ranking (${scope}${taskType ? `, ${taskType}` : ''}, ${mode}) · ${eligible.length} weighted versions`,
+    ...(taskType ? ['Other versions fall back to global weights, then relevance.'] : []),
     ...items.map(({ knowledgeId, factor, reason, tasks, evidence: e, manualOnly }) => {
       const label = `${knowledgeId}  ×${factor}  ${reason} (${tasks} tasks)${manualOnly ? ' · manual-only' : ''}`
       if (!e) return label
@@ -193,5 +234,5 @@ export function cmdRanking(flags, args, cwd) {
       const cost = e.metric ? `, ${e.metric} saved ${e.grossSaved} total / ${e.medianSaved} median` : ''
       return `${label}  ${quality}${cost}`
     }), ...warnings]
-  out({ scope, mode, items, warnings }, flags.json, lines.join('\n'))
+  out({ scope, ...target, mode, items, warnings }, flags.json, lines.join('\n'))
 }

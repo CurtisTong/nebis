@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -156,6 +157,131 @@ test('跨项目任务按会话合并，保留五维组合筛选，项目名和�
   assert.deepEqual(fs.readdirSync(cwd, { recursive: true }), before)
 })
 
+test('项目汇总按项目价格、币种和可计价任务估算均价，保留小额、零价与未知', (t) => {
+  const { cwd, store, json, run } = sandbox(t)
+  const other = path.join(cwd, 'secret-other', '.nebis')
+  const empty = path.join(cwd, 'empty', '.nebis')
+  fs.mkdirSync(path.join(other, 'queue'), { recursive: true })
+  fs.mkdirSync(empty, { recursive: true })
+  const ts = new Date().toISOString()
+  const earlier = new Date(Date.now() - 2 * 86400000).toISOString()
+  const rate = (model, currency, input) => ({ provider: 'secret-provider', model, currency, effectiveFrom: '2020-01-01', input, cacheRead: 0, cacheWrite: 0, output: 0 })
+  const writePrices = (dir, ...prices) => fs.writeFileSync(path.join(dir, 'prices.json'), JSON.stringify({ prices }))
+  writePrices(store, rate('secret-a', 'USD', 1), rate('secret-b', 'CNY', 0))
+  writePrices(other, rate('secret-a', 'EUR', 3))
+  const row = (session, model, input) => ({ session, ts, project: 'project', source: 'plugin', tool: 'opencode', signals: [],
+    billing: { provider: 'secret-provider', model, input, output: 1, cacheRead: 0, cacheWrite: 0 } })
+  const records = [{ ...row('a', 'secret-a', 5), ts: earlier, accepted: true }, row('b', 'secret-a', 15), row('c', 'secret-b', 2),
+    { ...row('d', 'secret-c', 1), signals: [failure('secret-error'), correction('secret-correction'), correction('secret-correction')] }]
+  fs.writeFileSync(path.join(store, 'queue', 'records.jsonl'), records.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  fs.writeFileSync(path.join(other, 'queue', 'records.jsonl'), JSON.stringify({ ...records[0], project: 'secret-other' }) + '\n')
+  const args = ['insights', '--projects', '.,secret-other,empty']
+  const { rows, summaries } = json(args).dashboard
+  const [first, second, third] = summaries
+  assert.deepEqual(summaries.map((s) => s.project), ['P1', 'P2', 'P3'])
+  assert.equal(first.pricedTasks, 3)
+  assert.equal(first.coverage, 0.75)
+  assert.equal(first.acceptedTasks, 1)
+  assert.equal(first.acceptanceKnown, 1)
+  assert.equal(first.firstPassTasks, 1)
+  assert.equal(first.firstPassKnown, 2)
+  assert.deepEqual(first.costs, [{ currency: 'CNY', tasks: 1, amount: 0, perTask: 0 }, { currency: 'USD', tasks: 2, amount: 0.00002, perTask: 0.00001 }])
+  assert.deepEqual(second.costs, [{ currency: 'EUR', tasks: 1, amount: 0.000015, perTask: 0.000015 }])
+  assert.deepEqual(third.costs, [])
+  assert.equal(third.coverage, null)
+  assert.equal(third.tokens, null)
+  assert.deepEqual(first.models.map((m) => m.tasks).sort(), [1, 1, 2])
+  assert.deepEqual(first.daily.map((d) => [d.date, d.tasks, d.failedTasks, d.correctedTasks]), [[earlier.slice(0, 10), 1, 0, 0], [ts.slice(0, 10), 3, 1, 1]])
+  assert.equal(rows.find((r) => r.failed).amount, null)
+  assert.equal(rows.find((r) => r.failed).currency, null)
+  const html = run([...args, '--html', '--locale', 'zh'])
+  assert.match(html, /费用覆盖/)
+  assert.match(html, /USD 0\.00001/)
+  assert.match(html, /模型分布/)
+  assert.match(html, /日趋势/)
+  assert.doesNotMatch(html + JSON.stringify(summaries), /secret-|nebis-insights-/)
+  writePrices(cwd, rate('secret-a', 'GBP', 2))
+  const override = json([...args, '--prices', 'prices.json']).dashboard.summaries
+  assert.deepEqual(override.slice(0, 2).map((s) => s.costs[0].amount), [0.00004, 0.00001])
+  const ranks = json([...args, '--prices', 'prices.json']).dashboard.costRanking
+  assert.deepEqual(ranks.map((r) => [r.basis, r.currency, r.project, r.amount]), [
+    ['estimate', 'GBP', 'P1', 0.00004], ['estimate', 'GBP', 'P2', 0.00001],
+  ])
+  assert.deepEqual(json(args).dashboard.costRanking.map((r) => r.currency), ['CNY', 'EUR', 'USD'])
+  fs.writeFileSync(path.join(other, 'prices.json'), JSON.stringify({ basis: 'scenario', prices: [rate('secret-a', 'USD', 1)] }))
+  assert.deepEqual(json(args).dashboard.costRanking.map((r) => r.basis), ['estimate', 'estimate', 'scenario'])
+  assert.match(run([...args, '--html', '--locale', 'zh']), /情景价/)
+
+})
+
+test('没有宿主队列的同步任务仍有日期、模型和用量，未计价保持未知', (t) => {
+  const { cwd, store, json, run } = sandbox(t)
+  const project = createHash('sha256').update(fs.realpathSync(cwd)).digest('hex').slice(0, 24)
+  const ts = new Date().toISOString()
+  const row = { project, ts, tool: 'zcode', session: 'a'.repeat(24), turn: 'b'.repeat(24), requestId: 'c'.repeat(64), child: false, retry: false,
+    model: 'secret/model', variant: null, tokens: 42, toolCalls: 1, toolErrors: 0, billing: null }
+  fs.mkdirSync(path.join(store, 'stats'), { recursive: true })
+  fs.writeFileSync(path.join(store, 'stats', 'sync-zcode.json'), JSON.stringify({ version: 1, project, rows: [row] }))
+  const args = ['insights', '--projects', '.']
+  const { rows, summaries } = json(args).dashboard
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].date, ts.slice(0, 10))
+  assert.match(rows[0].model, /^M-[a-f0-9]{12}$/)
+  assert.equal(summaries[0].daily[0].tokens, 42)
+  assert.equal(summaries[0].coverage, 0)
+  assert.deepEqual(summaries[0].costs, [])
+  assert.doesNotMatch(run([...args, '--html']), /secret\/model|Invalid Date|NaN/)
+})
+
+test('项目知识以任务去重并隐藏标识，常驻开销只计算本项目描述和一份按需索引', (t) => {
+  const { cwd, home, json, run } = sandbox(t)
+  const project = path.join(cwd, 'secret-other')
+  const store = path.join(project, '.nebis')
+  const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 24)
+  const now = Date.now() - 5000
+  const ts = new Date(now).toISOString()
+  const session = 'secret-session'
+  const tool = 'zcode'
+  const name = 'secret-skill'
+  const version = 'abcdef012345'
+  const write = (file, rows) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  }
+  const item = { knowledgeId: `skill:${name}@${version}`, bytes: 12, estimatedTokens: 3 }
+  fs.mkdirSync(store, { recursive: true })
+  const key = { tool, session: digest(session), project: digest(fs.realpathSync(project)) }
+  const host = digest(JSON.stringify([key.project, tool, key.session]))
+  const boundary = { ...key, ts, startedAt: ts, id: digest('secret-task'), type: 'review', turn: null, correction: false }
+  write(path.join(store, 'stats', 'boundaries', `${host}.jsonl`), [boundary])
+  const exposure = { ts, ...key, items: [item, { ...item, knowledgeId: `memory:secret-unread@${version}` }] }
+  write(path.join(store, 'stats', 'recalls', `${ts.slice(0, 10)}.jsonl`), [exposure, exposure])
+  const read = { ts: new Date(now + 1000).toISOString(), tool, session, scope: 'project', kind: 'skill', name, version }
+  write(path.join(store, 'usage.jsonl'), [read, read])
+  write(path.join(store, 'queue', 'events.jsonl'), [{ ts: new Date(now + 2000).toISOString(), project: 'secret-other', source: 'native-hook', session, tool, signals: [failure('secret-error'), correction('secret-text')] }])
+  for (const [dir, skill, tier] of [[store, name, 'core'], [store, 'secret-two', 'case'], [store, 'secret-three', 'domain'], [path.join(home, '.nebis'), 'secret-personal', 'core']]) {
+    const folder = path.join(dir, 'skills', skill)
+    fs.mkdirSync(folder, { recursive: true })
+    fs.writeFileSync(path.join(folder, 'SKILL.md'), `---\nname: ${skill}\ntier: ${tier}\ndescription: secret-desc\n---\nsecret-body\n`)
+  }
+  const args = ['insights', '--projects', 'secret-other']
+  const dashboard = json(args).dashboard
+  const [summary] = dashboard.summaries
+  assert.equal(summary.recall.exposedTasks, 1)
+  assert.equal(summary.recall.readTasks, 1)
+  assert.equal(summary.knowledge.length, 2)
+  assert.match(summary.knowledge[0].id, /^K-[a-f0-9]{12}$/)
+  assert.deepEqual(summary.knowledge.map((k) => [k.exposedTasks, k.readTasks, k.flaggedTasks]), [[1, 1, 1], [1, 0, 0]])
+  assert.equal(summary.skillContext.skills, 2)
+  assert.ok(summary.skillContext.descChars > 'secret-desc'.length)
+  assert.equal(summary.skillContext.estimatedTokens, Math.ceil(summary.skillContext.descChars / 4))
+  const english = run([...args, '--html', '--locale', 'en'])
+  assert.match(english, /Knowledge contribution/)
+  assert.match(english, /Skill context/)
+  assert.match(english, /Model distribution/)
+  assert.doesNotMatch(english + JSON.stringify(dashboard), /secret-|abcdef012345|nebis-insights-/)
+})
+
 test('显式项目不能回退父级、个人库或跟随链接，不初始化目录', (t) => {
   const { cwd, home, store, run } = sandbox(t)
   const sub = path.join(cwd, 'secret-sub')
@@ -170,6 +296,24 @@ test('显式项目不能回退父级、个人库或跟随链接，不初始化�
   assert(!fs.existsSync(path.join(cwd, 'secret-missing')))
   fs.symlinkSync(store, path.join(sub, '.nebis'), 'junction')
   reject(sub)
+  const target = path.join(cwd, 'secret-target')
+  const local = path.join(target, '.nebis')
+  fs.mkdirSync(local, { recursive: true })
+  fs.symlinkSync(target, path.join(cwd, 'secret-alias'), 'junction')
+  reject('secret-alias')
+  fs.mkdirSync(path.join(target, 'nested', '.nebis'), { recursive: true })
+  reject('secret-alias/nested')
+  const privatePrices = path.join(home, '.nebis', 'prices.json')
+  fs.writeFileSync(privatePrices, '{"prices":[]}')
+  fs.symlinkSync(privatePrices, path.join(local, 'prices.json'))
+  reject(target)
+  fs.symlinkSync(privatePrices, path.join(cwd, 'secret-linked.json'))
+  run(['insights', '--projects', '.', '--prices', 'secret-linked.json'], { status: 2 })
+  run(['insights', '--projects', '.', '--prices', privatePrices], { status: 2 })
+  const skills = path.join(cwd, 'secret-skills', '.nebis', 'skills')
+  fs.mkdirSync(skills, { recursive: true })
+  fs.symlinkSync(home, path.join(skills, 'secret-link'), 'junction')
+  reject('secret-skills')
 })
 
 

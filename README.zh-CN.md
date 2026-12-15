@@ -18,7 +18,9 @@ npx @nebis/nebis demo --locale zh
 
 - 想采集真实会话，按[安装说明](#安装)接入宿主，完成一次会话后检查 [Doctor 状态](#doctor-状态)。
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
-- 想判断改动有没有帮助，先看[任务与成本报告](#离线报告与任务成本)，再[检查同类错误是否复发](#自动召回与同类错误复发)。
+- 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
+
+> **未发布功能。** npm 0.2.0 尚不支持 `setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -103,7 +105,7 @@ nebis setup --tool zcode --json
 nebis doctor --json
 ```
 
-需要跨项目配置时，在预览、写入和复查时都加 `--scope user`。升级和备份说明见[安装、复用与复查](#安装复用与复查)。
+需要跨项目配置时，在预览、写入和复查时都加 `--scope user`。升级、移除和备份说明见[安装、复用与复查](#安装复用与复查)。
 
 ### Codex CLI 或 Cursor
 
@@ -167,14 +169,14 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 - 自身不联网、无模型调用、无守护进程、无凭据。CI 会在内核源码里检索可能触网的东西（`fetch(`、`node:http`/`node:net`/`node:tls`、
   `XMLHttpRequest`、`WebSocket`、任何 `http(s)://` URL），命中即失败；唯一例外是 `schedule --emit launchd`
-  输出头部里 Apple plist 的 DTD URL —— 它是一个字符串，不是一次请求。唯一离开本机的路径是 `publish <id> --write`：
-  它带着一份文档启动平台自己的团队 wrapper，与团队服务通信的是 wrapper，不是内核。
-- 只用普通文件。没有数据库，也没有任何需要在后台运行的东西。
+  输出头部里的 Apple plist DTD URL。团队查询与发布通过平台包装程序访问服务。
+  启用自动召回后，宿主可能将选中的资料发送给模型。
+- 存储库使用普通文件。只有显式调用 `sync` 才会以只读方式查询指定的 ZCode SQLite 数据库。
 - 预设变更绝不会由内核施加。
 - 没有 `postinstall`。接线是一条命令，你在读明白它做什么之后自己运行。
 - 接线与导出在给出 `--write` 之前都是试运行。
-- `--write` 会在它修改的每个文件旁边留下带时间戳的 `.bak`。
-- 卸载只移除带有 nebis 标记的条目。
+- 接线时会在修改已有宿主配置前备份原文件。新建文件没有旧版备份。
+- 卸载钩子只处理可识别的受管条目，请按宿主和作用域检查预览。
 
 ## 哪些内容不可信
 
@@ -287,7 +289,7 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 | 层级 | 根目录 | 写入方 | 用途 |
 |---|---|---|---|
-| project | `<repo>/.nebis` | 内核 | 任何适用于本仓库的内容；提交并通过 git 共享 |
+| project | `<repo>/.nebis` | 内核 | 通过 git 共享经审核的项目规则和技能，运行日志留在本机 |
 | team | `TEAM_DIR`（配置）或 `NEBIS_TEAM_DIR` | 在**内核之外**，此处只读 | 团队已发布的技能；批准与发布是提供方的事 |
 | personal | `~/.nebis`（`user` 作用域） | 内核 | 任何跨仓库适用于你的内容 |
 | builtin | 随包发布 | 包本身 | 默认值 |
@@ -421,8 +423,12 @@ init                      为某个作用域创建存储库（默认：project�
 hook --tool <id>          从 stdin 读取原生工具的钩子负载，转换后入队
 record                    从 stdin 读取规范化记录，入队，判定是否触发
 setup [--tool <id>]      预览宿主接线并离线核对版本，加 --write 应用
+setup --uninstall [--tool <id>] [--write]  预览或移除受管钩子
 demo                     在临时库体验完整示例流程
-tasks [--days 7]         按宿主会话查看任务及明确验收结果
+sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  预览或合并项目用量
+tasks [--days 7] [--prices prices.json]  查看任务边界、用量与验收
+feedback [--task <id>] --accepted|--rejected|--corrected [--write]  预览或记录一项判定或纠正
+experiment plan|start|stop|report [--days 14..30]  观察项目召回，启动或停止需加 --write
 cost [--days 7] [--prices prices.json]  按币种估算已记录的成本
 cost --examples          输出本地价目表模板
 roi [--days 30] [--file pairs.json] [--prices prices.json]  查看覆盖率、净节省和敏感性
@@ -433,11 +439,12 @@ patterns [--days 30]     跨会话查找可能的共同根因
 compare --file compare.json [--write]  预备回放卡，不执行检查器
 recall --preview --task-type <type> -- <text…>  预览自动召回内容与预算
 preflight --file <path>  校验派发目录与验收哈希，--examples 输出示例
-ranking [--file <path> [--prices prices.json]]  查看或预览配对收益权重，--write 保存
+ranking [--task-type <type>] [--file <path> [--prices prices.json]]  预览权重，加 --write 保存
 conflicts                列出当前规则冲突候选及位置
 improve [skill]          针对真实读取后的重复问题生成只读改进建议
+improve --skill <name> --draft  查看草稿证据与回归检查
 lessons --file <path>    从有正反对照的验收记录提炼经验草稿
-insights --html [--projects dir1,dir2]  输出离线效果报告，加 --write 保存到当前库
+insights --html [--projects dir1,dir2] [--prices prices.json]  生成离线看板，加 --write 保存
 recall <text…>          本地查找相关有效记忆和技能描述（默认 3 条）
 gaps                    查找至少两个会话中出现的同类错误（默认近 30 天）
 health                  根据技能读取、失败和纠正记录安排复查（默认近 30 天）
@@ -481,6 +488,7 @@ proposal list             待处理、已合并、已拒绝与已回滚的提案
 proposal show <id>        供审阅的完整提案
 proposal accept|reject|rollback
 skills                    列出各作用域的技能
+skills audit|overlap|optimize [--dir <path>]  只读检查技能、触发重叠与优化建议
 versions <skill>          列出已存储的版本
 versions <skill> --restore <hash>  恢复某个已存储的版本
 versions <skill> --show <hash>     打印某个已存储版本的正文而不应用它
@@ -506,13 +514,13 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 
 `setup` 默认针对当前项目。使用 Claude Code 时将 `zcode` 换成 `claude-code`。仅检测到一个受支持的宿主时可省略 `--tool`。个人配置用 `--scope user`。
 
-1. 运行 `nebis setup --tool zcode --json` 预览。核对配置路径和钩子命令，确认召回的资料可以发送给所选模型。
+1. 运行 `nebis setup --tool zcode --json` 预览。检查 `wiring.privacy` 中的采集事件和发给宿主的资料。接入不会自动同步数据库、启动实验或导出全部技能。
 2. 确认后运行 `nebis setup --tool zcode --write`，初始化存储、配置钩子并复检文件。检查宿主权限，nebis 不会自动授信。
 3. 完成一次真实会话后重新预览，核对 `activity.lastSeenAt` 是否更新。用 `nebis doctor --json` 检查宿主记录，用 `nebis status --locale zh` 查看作用域和复盘进度。
 
 升级或移动 CLI 后，重新预览并应用可修复缺失事件和旧路径。版本检查只读本地包元数据，不会联网升级。钩子已禁用、配置无效或无法安全迁移时退出 3。
 
-修改已有配置前会备份原文件。备份可能含有敏感设置，分享诊断结果前请检查路径和会话 ID。
+卸载时保持宿主和作用域一致。先预览 `nebis setup --tool zcode --uninstall`，加 `--write` 只移除能识别的直接调用，保留自定义钩子、信任设置和存储数据。配置备份包含完整原文件，可能有其他敏感设置。分享前检查诊断输出中的路径以及队列、使用记录、追踪结果中的本机会话 ID。旧库尤其要核对 Git 是否忽略 `.nebis/stats/` 和日志。
 
 **复查现有知识。** 以下命令可独立运行，均不修改技能。
 
@@ -539,6 +547,62 @@ nebis insights --impact pairs.json --locale zh --html --write
 
 `impact` 配对可同时声明匿名的 `sourceProject`、`targetProject`。不同代号表示跨项目，未声明时不推测。`breakdown.transfer` 对同项目、跨项目和未知分别报告。可移植性只分析实际声明单条版本化知识的跨项目轮次，按目标项目分别核算，不合并不同版本。单一目标或单次改善无法说明普遍收益。
 
+### 导入本地用量与核对任务
+
+**先查看已有任务。** 在项目根目录运行以下只读命令，无需准备数据库、价目表或配对文件。
+
+```bash
+nebis tasks --days 7 --json
+nebis daily --locale zh
+nebis weekly --locale zh
+```
+
+**可选导入 ZCode 用量。** 将数据库路径和根会话 ID 换成本机值。下面只预览，确认后加 `--write` 并重新运行 `tasks`。
+
+```bash
+nebis sync --tool zcode --db ./usage.db --session root-id --days 7
+```
+
+`sync --tool zcode` 仅查看已同步的项目快照。导入时须显式指定本地 ZCode SQLite 文件。它通过 `/usr/bin/sqlite3` 只读打开数据库，系统缺少该程序时尝试 `node:sqlite`。核对根会话归属后纳入其子孙请求，省略 `--session` 时选取当前项目所有匹配的根会话。每次显式调用都重查窗口（默认近七天），没有后台同步。预览计数后加 `--write`，按请求 ID 合并到 `.nebis/stats/sync-zcode.json`。同一请求更新元数据，不重复计数。不同重试请求仍计用量。同步请求会替代同一 ZCode 会话的快照，需检查窗口覆盖。
+
+查询只选会话、请求和轮次表中的指定列。保存标识摘要、时间、经校验的模型与变体、子请求与重试标记、Token 和工具计数，不导入消息正文、提示词、工具输出、配置或原始会话 ID。拒绝链接形式的数据库及其附属文件。数据库须保密，终端历史也可能保留路径和 ID。
+
+ZCode 和 Claude Code 的 `UserPromptSubmit` 钩子记录任务边界，不保存提示正文。显式任务 ID 优先，同轮重试去重。没有 ID 时，新请求开启任务，识别到的继续或纠正沿用前一任务，推断边界需核查。事件先按任务或轮次关联，再按时间归属。没有边界的旧记录按项目、宿主、会话合为一个任务，轮次未知。
+
+**记录人工反馈。** 将示例 ID 和分钟数替换为实际值。下例预览一次纠正。
+
+```bash
+nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
+```
+
+从 `tasks` 复制当前项目保留任务的完整 24 位十六进制 ID，只有唯一匹配时才能省略 `--task`。`--accepted`、`--rejected`、`--corrected` 三选一，先预览，加 `--write` 才追加。纠正排除首次通过，但不决定验收结果。无纠正时看首次明确判定。仅执行成功时验收仍未知。验收、人工分钟（`--minutes`）与维护分钟（`--maintenance`）分别取最近明确值。分钟非负，实测为零时填零，缺失不能当零。`--purpose` 标注任务费用用途，可选 `delivery`（默认）、`maintenance`、`experiment`。
+
+**可选绑定验收凭证。** 仅导入历史用量无法补出知识版本。先确认提示钩子记录了任务边界，并在 `tasks --json` 中找到该任务实际曝光或读取的版本。若 `knowledgeIds` 和 `readIds` 都为空，仍可记录人工反馈，请省略 `--proof`。
+
+```bash
+nebis feedback --task 0123456789abcdef01234567 --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json
+```
+
+`--evidence` 默认为 `user`。只填 `test`、`ci` 或 `commit` 标签及版本化 `--knowledge` 仍属人工声明。使用 `--proof` 须同时传入上述三种标签之一、`--task` 及该任务 `knowledgeIds` 或 `readIds` 里的确切版本（如 `skill:orders@0123456789ab`、`memory:build@0123456789ab`）。`proof.json` 只含以下四个字段，摘要替换为产物实际的小写 SHA-256。
+
+```json
+{"taskId":"0123456789abcdef01234567","knowledgeId":"skill:orders@0123456789ab","file":"checks/result.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+清单与产物都用项目根相对路径，须为项目内的普通文件，拒绝链接和 `..`。清单上限为 64 KiB，反馈中保存其摘要。核验只能绑定任务、版本和文件字节，不运行测试、不验证提交真实性，也不能证明知识导致了结果。
+
+### 在日常任务中观察自动召回
+
+```bash
+nebis experiment plan --days 14
+nebis experiment start --days 14 --write
+nebis experiment report --prices prices.json --json
+```
+
+实验仅限项目。`plan` 和 `report` 只读，`start` 和 `stop` 默认预览，需加 `--write` 才生效。启动时锁定 14–30 个整天（默认 14 天），提前结束用 `nebis experiment stop --write`。**请在停止或到期前保存验收反馈。** 截止后补录的反馈不会计入本轮报告。开始新一轮前先保存本轮报告。
+
+启用提示钩子后，符合条件的新会话按任务类型和工具以 1:1 为目标分组，同一会话内任务固定同组。基线组跳过自动召回，候选组遵循常规策略，也可能不注入。每个真实任务只执行一次，已有会话和事后导入的历史不能补作对照。核对分组、关联、缺失及污染数，基线组出现曝光或使用时保留原组。差值为候选减基线，先在会话内平均已知任务，再对有观测的会话等权。金额标明价格依据：`estimate` 表示本地费率乘实测用量，`scenario` 表示假设金额，`unknown` 表示没有价目来源，`mixed` 表示同一币种混用依据。费用差值要求双方依据一致且已知，否则留空。模型只作事后分层。二元指标的逐项 95% Hoeffding 区间假设会话独立，排除缺失结果。反馈稀少、反复查看和提前结束都会限制判断，不能据此推断因果。
+
 ### 离线报告与任务成本
 
 ```bash
@@ -548,12 +612,12 @@ nebis cost --days 7 --prices prices.json
 nebis roi --days 30 --file pairs.json --prices prices.json
 nebis daily --prices prices.json --impact pairs.json
 nebis weekly --prices prices.json --impact pairs.json --locale zh
-nebis insights --projects dir1,dir2 --html
+nebis insights --projects dir1,dir2 --prices prices.json --html
 ```
 
-`tasks` 和 `cost` 默认查看近七天，可用 `--tool` 和 `--model` 精确筛选。`tasks` 把同一项目、宿主和会话合为一个任务，失败（S1）和明确纠正（S2）分别最多计一次。验收结果 `accepted` 和人工分钟 `humanMinutes` 分别取最近一次明确记录。仅有执行成功记录时，验收结果仍未知。
+`tasks` 和 `cost` 默认查看近七天，可用 `--tool` 和 `--model` 精确筛选。`tasks` 按模型筛选时排除多模型任务。任务金额要求同一币种且计价完整。
 
-宿主或插件提交的 `billing.input` 默认只含非缓存输入。若供应商的输入总量已包含缓存读写，可在提交记录时显式添加 `billing.inputIncludesCache: true`，内核会先扣除两项再保存。配对文件始终填互斥分项。普通 `record` 的来源为 `agent`，不计入宿主观测。手工补录实验结果请用配对文件。情景价格只能预览排序，`ranking --prices` 写入权重前需确认价格并把 `basis` 设为 `estimate`。
+宿主或插件提交的 `billing.input` 默认只含非缓存输入。若供应商的输入总量已包含缓存读写，可在提交记录时显式添加 `billing.inputIncludesCache: true`，内核会先扣除两项再保存。配对文件始终填互斥分项。普通 `record` 的来源为 `agent`，不计入宿主观测。单独测量的配对对比用配对文件。情景价格只能预览排序，`ranking --prices` 写入权重前需确认价格并把 `basis` 设为 `estimate`。
 
 用 `cost --examples` 生成本地 `prices.json` 模板，替换 `input`、`cacheRead`、`cacheWrite`、`output` 的每百万 Token 单价。顶层 `basis` 默认为 `estimate`，示例使用 `scenario` 标明假设价格。`cost` 默认读取当前库的 `prices.json`，可用 `--prices` 指定文件。按 `provider`、`model` 精确匹配，选取不晚于用量发生日（UTC）的最新 `effectiveFrom`，报告覆盖率并按币种小计。缺用量或价格时金额未知。结果是基于本地输入的估算，不能作为供应商账单。
 
@@ -561,11 +625,44 @@ nebis insights --projects dir1,dir2 --html
 
 `roi [--days 30] [--file pairs.json] [--prices prices.json]` 的时间窗口只筛日常活动。无配对时先看覆盖率，指定文件后分析**整批配对**。净节省按全部双通过轮的差额扣一次维护开销。敏感性分析先取每个任务各轮节省的中位数，再按任务等权汇总。若还有其他任务，移除正收益最大的一项，检查四分位数和净节省是否转负，金额也做同样检查。所需用量或单价缺失、币种不一致时，金额收益未知。
 
-`daily` 和 `weekly` 分别覆盖滚动 24 小时和七天，均可附加 `--prices` 和整批 `--impact` 配对文件。`insights --projects dir1,dir2` 只筛选离线任务表的本地项目库，其他汇总仍来自当前库。交互表按顺序用 `P1`、`P2` 标识项目，用摘要标识模型和技能，日期取任务末次活动的 UTC 日期。主要报告及 `setup`、`status`、`doctor` 可加 `--locale zh` 显示中文，JSON 字段名和原因码保持不变。
+`daily` 和 `weekly` 分别覆盖滚动 24 小时和七天，均可附加 `--prices` 和整批 `--impact` 配对文件。主要报告及 `setup`、`status`、`doctor` 可加 `--locale zh` 显示中文，JSON 字段名和原因码保持不变。
+
+`insights --projects dir1,dir2` 生成本地 `dashboard`，包含任务明细及分项目 `summaries`。可对照每日和模型分组、计价覆盖与分币种金额、技能上下文、知识曝光、读取和采纳情况。指定的项目按顺序编号 `P1`、`P2`，模型、技能和知识使用摘要标识。日期取末次宿主记录的 UTC 日期，缺失时取任务开始日。`--prices` 指定共用价目表，省略时各项目使用自己的价目表。其余章节仍取当前库，分享前请检查完整报告。
+
+### 解读效率评分
+
+用 `nebis roi --days 14 --prices prices.json --json` 比较相邻两个 14 天窗口。`daily`、`weekly` 和 `roi` 按各自窗口提供同样的 `efficiency` 指标。先查 `coverage.pending` 及每项 `current` 和 `previous` 的分子、分母。
+
+| 指标 | 权重 | 分子 / 分母 |
+| --- | ---: | --- |
+| `firstPass` | 30% | 首次通过任务数 / 有首次判定的任务数 |
+| `correction` | 20% | 明确纠正任务数 / 纠正状态已知的任务数 |
+| `recurrence` | 20% | 复发会话数 / 可比新会话数。同一提案扣除上期累计数，取单个提案的最高复发率。 |
+| `costPerSuccess` | 15% | 全部尝试估算金额 / 明确验收成功的交付任务数。人工分钟用相同分母另列。 |
+| `turns` | 10% | 交互总轮次 / 有正数轮次记录的任务数 |
+| `maintenance` | 5% | 维护总分钟 / 有维护时间记录的任务数 |
+
+两期每项分母都须至少为 3，包括每个可比提案。合计至少覆盖 14 个不同 UTC 日期，跨度不超过 30 天，因此仅凭日报窗口无法出总分。检查任务 ID 冲突或跨期重复、日期、模型、失败、验收、人工分钟、同币种完整估价及历史记录告警。缺证时返回 `insufficient-data`，总分为空，不补零、不重分权重。
+
+若总分为空，按 `efficiency.coverage.pending` 中的原因排查。
+
+| 原因 | 优先检查 |
+|---|---|
+| `recurrence` | 只统计两期内生效且仍为 `merged` 的提案。上期就要有符合条件的提案和可比会话，仅本期合并的提案不够。 |
+| `history` | 查看 `tasks --json` 的 `excluded` 和 `warnings`。任一期存在排除记录或历史不完整都会阻止评分，包括默认来源为 `agent` 的手动 `record`。 |
+| `pricing` | 核对费率及其生效日期，确认使用 `estimate`。示例中的 `scenario` 仅供模拟。 |
+
+只有首次通过率越高越好。单项以 50 为持平分，加上 50 乘有利方向差值除以两期较大值，两者均为零时持平。任一项退化、失败率上升、验收率下降或每成功任务人工分钟增加，加权总分封顶 49。观测差异不能证明因果。
+
+`accounting.purposes` 分列交付、维护和实验金额。`perAcceptedDelivery` 将含额外开销的全部尝试金额仅除以验收通过的**交付**任务数。交付验收缺失、没有成功交付、计价不全或无法核对总额时结果未知。分钟单列。`--prices` 用于观测用量及配对对比计价。`scenario` 为假设情景金额，不参与效率评分。`estimate` 按本地单价和实测用量估算。实际费用请核对供应商账单。
+
+`adoption` 按知识版本分列曝光、读取、有凭证的采纳以及采纳后的任务验收。复发看同项目、宿主、来源、版本的后续独立会话中是否再次出现相同指纹。没有可比会话时复发率未知。三种报告的 `priority` 均按动作和对象去重，每份最多列三条建议，处理前先核查证据。
 
 ### 复核知识与准备对比
 
-`patterns --days 30` 汇集至少两个宿主会话中可能有共同根因的线索。`stale --days 30 [--file baseline.json]` 只列出待复核项，不改知识。没有使用记录不能证明知识已过期。使用可选基线时，将版本后缀换为当前版本的 12 位十六进制值，依赖值照抄 `package.json` 声明，文件用项目相对路径及其 64 位十六进制 SHA-256。
+用 `nebis skills audit --dir ./extra-skills` 查看清单和描述开销，`nebis skills overlap --dir ./extra-skills` 核对触发重叠，`nebis skills optimize --dir ./extra-skills` 查看优化建议。可选目录补充项目库或用户库，外部技能读取情况未知，跳过链接。常驻开销按每项 core 描述的 UTF-8 字节数除以四向上取整估算 Token。缺少读取记录不能直接判定应删除。`nebis improve --skill x --draft` 补充当前版本的证据和回归检查。这四种操作均只读。
+
+`patterns --days 30` 按来源汇集至少两个可识别宿主会话中的相关指纹。结合类别、变体、时间和置信度核查，不能直接认定共同根因。`stale --days 30 [--file baseline.json]` 只列出待复核项，不改知识。没有使用记录不能证明知识已过期。使用可选基线时，将版本后缀换为当前版本的 12 位十六进制值，依赖值照抄 `package.json` 声明，文件用项目相对路径及其 64 位十六进制 SHA-256。
 
 ```json
 {"items":[{"knowledgeId":"memory:build@0123456789ab","dependencies":{"typescript":"^5.6.0"},"files":{"tsconfig.json":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]}
@@ -579,7 +676,9 @@ nebis insights --projects dir1,dir2 --html
 
 ### 收益权重与本地报告
 
-`ranking` 不带文件查看当前权重。仅接受 `source: real`、单条且带版本标识的证据，至少三个独立任务才可能调整。质量改善与退化并存或仅一个任务退化时维持原权重。至少两个任务退化且无改善时降至 0.9 倍，退化任务达到五个时降至 0.75 倍。质量持平时，至少三个双通过任务中同一指标的节省总量和任务中位数均为负才降权，按双通过任务数分档，三至四个为 0.9 倍，五个起为 0.75 倍。质量改善且无退化或满足节省条件时升至 1.25 倍。`ranking --file pairs.json --prices prices.json` 显式用估算金额替代 Token 指标，仍检查人工分钟和纠正次数。不会突破匹配阈值或注入预算。`ranking --file pairs.json --write` 替换当前作用域本机的权重快照，30 天后失效，版本变更即不再匹配。`ranking --uninstall --write` 清空权重。`insights --html` 只输出 HTML，加 `--write` 才保存至 `reports/`，可同时加 `--json` 获取保存位置。报告带有业务指标和匿名知识标识，分享前检查。
+先选好同类配对，再用 `nebis ranking --task-type bugfix --file pairs.json` 预览。该参数指定独立权重快照，可选 `simple-qa`、`bugfix`、`complex-dev`、`default`，不会筛选文件内容。用 `nebis recall --preview --task-type bugfix --json -- "修复订单导出"` 查入选项、权重来源和仅手动检索的跳过项。自动召回按版本优先使用对应类别权重，再回退到全局权重和相关性。`auto` 只供召回预览。`nebis ranking --task-type bugfix --uninstall --write` 只清除此类别。
+
+`ranking` 默认查看全局权重快照。仅接受 `source: real`、单条且带版本标识的证据，至少三个独立任务才可能调整。质量改善与退化并存或仅一个任务退化时维持原权重。至少两个任务退化且无改善时降至 0.9 倍，退化任务达到五个时降至 0.75 倍。质量持平时，至少三个双通过任务中同一指标的节省总量和任务中位数均为负才降权，按双通过任务数分档，三至四个为 0.9 倍，五个起为 0.75 倍。质量改善且无退化或满足节省条件时升至 1.25 倍。`ranking --file pairs.json --prices prices.json` 显式用估算金额替代 Token 指标，仍检查人工分钟和纠正次数。不会突破匹配阈值或注入预算。`ranking --file pairs.json --write` 替换当前作用域本机的全局权重快照，30 天后失效，版本变更即不再匹配。`ranking --uninstall --write` 清空全局权重。`insights --html` 只输出 HTML，加 `--write` 才保存至 `reports/`，可同时加 `--json` 获取保存位置。报告带有业务指标和匿名知识标识，分享前检查。
 
 当同一版本有至少五个独立任务的单条归因样本，且每轮都由通过变为失败，或每轮都双通过但资源消耗严格增加、人工分钟和纠正次数均未减少，`ranking --file` 会预览 `manualOnly: true`。资源默认看 Token，指定 `--prices` 时要求同一有效价格版本且每轮金额增加。仅在明确 `--write` 后暂停该版本的自动注入。仍可用 `recall` 手动查询。旧快照仅降权，知识版本变化、权重到期或卸载后暂停失效。
 
@@ -609,7 +708,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 第一条只预览，第二条在用户配置安装任务事件。先核对命令路径，使用稳定安装的 CLI，移动安装后重新接线。若选择 `--scope project`，请在预览和写入时都带上它，并在 ZCode 中审核工作区钩子。卸载用 `nebis adapters --uninstall --tool zcode --write`，作用域须与安装一致。安装不会授予信任。避免在同一项目同时安装两层。
 
-`nebis recall --preview --task-type bugfix -- "修复订单导出"` 可只读查看分类、提示头开销和剩余预算。`--task-type` 仅限预览，优先于 `.nebis/config.json` 的 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 按类别设置 `limit`、`maxBytes`、`maxTokens`。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 默认 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局限制。分类预算只能收紧全局上限，Token 按 UTF-8 字节数除以 4 向上取整。
+`nebis recall --preview --task-type bugfix -- "修复订单导出"` 可只读查看分类、提示头开销和剩余预算。在 `recall` 中，`--task-type` 需搭配 `--preview`，优先于 `.nebis/config.json` 的 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 按类别设置 `limit`、`maxBytes`、`maxTokens`。`simple-qa` 默认 1 条、384 字节、96 Token，`bugfix` 默认 3 条、768 字节、192 Token，`complex-dev` 和 `default` 继承全局限制。分类预算只能收紧全局上限，Token 按 UTF-8 字节数除以 4 向上取整。
 
 自动匹配会过滤“为什么”“what is”等通用问句用语，保留 `CAN` 等全大写缩写。`recall --preview --json` 的 `decision.action` 表示注入（`inject`）或跳过（`skip`），`reason` 给出总体原因，`skipped` 按原因统计已检查但未选中的候选。达到条数上限即停止检查。普通 `recall` 仍按原词检索。
 
@@ -1033,7 +1132,7 @@ JSON 响应，而不是一个进程。页面也能处理一条提案：**审阅*
 - `--command` 是逐字的覆盖值，所以一个裸路径会用无子命令的方式运行内核：它打印帮助、什么都不记录，而钩子看起来却是接好的。PATH 探测的错误现在会说明该传什么（`"<path> hook --tool claude-code"`），而不是只说“一个显式路径”；试运行时若拿到的覆盖值里既没有 `hook` 也没有 `record`，两种视图里都会带一条 `note`。
 - `adapters --uninstall` 报告的来源证明与接线时相同。`planUnwiring` 丢掉了 `verified`/`documented`，于是 `formatPlan` 落到 `(unverified schema)` —— 告诉操作者，移除一个 Claude Code 钩子所依据的 schema 未经验证，而同一个适配器的接线却是已验证的。现在两条路径都带上适配器策略中的事实。
 - 钩子命令会针对将要运行它的 shell 加引号。旧的判断是 `/\s"'"/`，于是含 `$` 或反引号的路径不会被加引号 —— `/opt/q$d/bin/nebis` 变成 `/opt/q/bin/nebis`，而反引号会被当作命令替换执行。POSIX 上现在用单引号（内嵌引号用 `'\''` 转义）；Windows 上使用 `CommandLineToArgvW` 的双引号规则。`MARK_RE` 接受两种引号风格，否则 nebis 认不出自己刚写入的条目，`adapters --apply` 对带引号的路径也永远不会是幂等的。
-- `.bak` 备份是唯一的，`--uninstall` 会把自己做的那份也带走。名字过去是 `<file>.nebis-<ms>.bak`，所以同一毫秒内的两次重写（或者两个拿到同一个 `now` 的 `applyPlan` 调用）会要求同一个路径，第二个会静默替换掉第一个 —— 一张能被覆盖的安全网不算安全网；现在名字带有随机后缀，文件以 `wx` 创建，存不下备份的写入会被拒绝而不是照常执行。`--uninstall` 会移除存放 nebis 时期快照的备份，并保留那份“第一次写入之前”的文件。它*不*做的事是：当配置里根本没有 `hooks` 键时，把该文件逐字节还原 —— 空的 `hooks: {}` 会留下，因为要还原出精确的原始内容就得恢复最旧的备份，那同时也会丢掉用户在接线之后所做的任何改动；而用户本来就有 `hooks` 对象则原样回来。
+- `setup --uninstall` 保留配置备份。`adapters --uninstall` 单独处理自己的 `.bak` 文件。名字过去是 `<file>.nebis-<ms>.bak`，所以同一毫秒内的两次重写（或者两个拿到同一个 `now` 的 `applyPlan` 调用）会要求同一个路径，第二个会静默替换掉第一个 —— 一张能被覆盖的安全网不算安全网；现在名字带有随机后缀，文件以 `wx` 创建，存不下备份的写入会被拒绝而不是照常执行。`--uninstall` 会移除存放 nebis 时期快照的备份，并保留那份“第一次写入之前”的文件。它*不*做的事是：当配置里根本没有 `hooks` 键时，把该文件逐字节还原 —— 空的 `hooks: {}` 会留下，因为要还原出精确的原始内容就得恢复最旧的备份，那同时也会丢掉用户在接线之后所做的任何改动；而用户本来就有 `hooks` 对象则原样回来。
 - `adapters --apply --command <cmd>` 现在会**重指向**本内核已经接好的条目。四个 JSON 策略都在“我们的条目已经在这里了”上短路，于是带不同命令的第二次运行报 `unchanged` 并把新命令丢掉 —— 而 Codex 的提醒却让你在 `--command` 变更*之后*重新授予信任，而那次变更你根本执行不了。只有显式覆盖才会重指向：没有覆盖时，人工手改过的命令永远不会被重写，条目的同级字段（`timeout`、`enabled`、手工加上的键）也会保留。
 - `adapters --apply --command <cmd>` 在它指定的程序不存在时会给出警告。默认命令是经过校验的 —— 解析不出来时，接线会拒绝 —— 但覆盖值按原样接受，从来没人检查，所以 `` --command "/nope/nebis hook …" `` 会被一声不吭地写下去，而把带空格的路径不加引号传进去这个常见错误同样如此：shell 每个轮次都去跑 `/nope` 然后停下，悄无声息。这条注释会点名该程序并重申引号规则。两个问题同时存在时两者都会被报告（`note` 只是一个字段，第二个过去会覆盖第一个），而裸程序（`npx`、`env`、shell 内建命令）是刻意不标记的，因为不在磁盘上也可以有效。
 - `npx` 安装路径过去走不完。钩子会自己运行 `nebis hook …`，在启动它的那个 shell 之外，而 `npx` 只把它启动的那个进程用到的二进制放进 PATH —— 于是 `npx @nebis/nebis adapters --apply --write` 以 `` `nebis` is not on PATH `` 拒绝，什么都没写。安装一节现在说明了这一点，并给出两条出路（`npm i -g @nebis/cli`，或 `--command "npx -y @nebis/cli hook --tool …"`），也说明了这个拒绝为何是刻意为之：启动不了的钩子比没有钩子更糟，因为下游的每个面都会因此报告一个闲置的仓库。

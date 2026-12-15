@@ -280,6 +280,150 @@ test('单条版本实测只影响相近候选，预览、撤销和样本不足�
   assert.deepEqual(query('ranking').items, [])
 })
 
+function rankingLab(t) {
+  const labData = lab(t)
+  const { memory, file, query } = labData
+  memory('订单导出需复核', '订单导出需分页')
+  const preview = (text = '修复订单导出', ...flags) => query('recall', '--preview', ...flags, text)
+  const ids = preview().selected.map((item) => item.knowledgeId)
+  const data = file('pairs.json')
+  const batch = (...groups) => {
+    const baseline = { model: 'private', acceptance: 'check', passed: true, humanMinutes: 0, corrections: 0, tokens: 100 }
+    const pairs = groups.flatMap(([id, tokens, tasks = 3], i) => Array.from({ length: tasks }, (_, j) => ({
+      taskId: `private-${i}-${j}`, knowledgeIds: [id], baseline, candidate: { ...baseline, tokens },
+    })))
+    fs.writeFileSync(data, JSON.stringify({ source: 'real', overhead: { tokens: 0, humanMinutes: 0 }, pairs }))
+    return ['--file', data]
+  }
+  const snapshot = (type) => file(`stats/recall-ranking${type ? `.${type}` : ''}.json`)
+  const rank = (type, ...args) => query('ranking', ...(type ? ['--task-type', type] : []), ...args)
+  return { ...labData, preview, ids, batch, snapshot, rank }
+}
+
+test('整批场景按知识版本覆盖全局，证据不足逐条回退，手动查询和其他场景不变', (t) => {
+  const { preview, ids: [a, b], batch, snapshot, rank, hook, query, config, run } = rankingLab(t)
+  const manual = () => query('recall', '修复订单导出')
+  rank(null, ...batch([a, 130], [b, 120]), '--write')
+  const global = fs.readFileSync(snapshot(), 'utf8')
+  const initial = manual()
+  const args = batch([a, 140, 5], [b, 40, 2])
+  const proposed = rank('bugfix', ...args)
+  assert.equal(proposed.taskType, 'bugfix')
+  assert.equal(proposed.mode, 'preview')
+  assert.deepEqual(proposed.items.map((row) => row.reason).sort(), ['higher-cost', 'insufficient'])
+  assert.deepEqual(rank('bugfix').items, [])
+  assert(!fs.existsSync(snapshot('bugfix')))
+  assert.equal(preview().selected.length, 2)
+  const saved = rank('bugfix', ...args, '--write')
+  assert.equal(saved.mode, 'saved')
+  assert.deepEqual(rank('bugfix').items, saved.items.filter((row) => row.manualOnly))
+  const bugfix = preview()
+  assert.equal(bugfix.decision.skipped['manual-only'], 1)
+  assert.equal(bugfix.decision.manualOnly[0].knowledgeId, a)
+  assert.equal(bugfix.decision.manualOnly[0].ranking.taskType, 'bugfix')
+  assert.equal(bugfix.selected[0].knowledgeId, b)
+  assert.equal(bugfix.selected[0].ranking.source, 'global')
+  assert.equal(bugfix.selected[0].ranking.factor, 0.9)
+  assert.equal(hook('修复订单导出'), bugfix.text)
+  assert.doesNotMatch(bugfix.text, /bugfix|ranking|private|manualOnly/)
+  assert.deepEqual(manual(), initial)
+  for (const text of ['订单导出是什么？', '订单导出', '重构订单导出']) {
+    assert.equal(preview(text).selected[0].knowledgeId, a)
+  }
+  const raw = fs.readFileSync(snapshot('bugfix'), 'utf8')
+  assert.doesNotMatch(raw, /private|check|订单/)
+  run(['ranking', '--task-type', 'bugfix', ...batch([a, 50, 2]), '--write', '--json'], undefined, 3)
+  assert.equal(fs.readFileSync(snapshot('bugfix'), 'utf8'), raw)
+  rank('default', ...batch([b, 40]), '--write')
+  assert.equal(preview('订单导出').selected[0].ranking.taskType, 'default')
+  assert.equal(preview('订单导出').selected[0].ranking.source, 'task-type')
+  assert.equal(preview('订单导出').selected[0].knowledgeId, b)
+  config({ RECALL_TASK_TYPE: 'bugfix' })
+  assert.equal(hook('订单导出', 'configured'), bugfix.text)
+  assert.equal(preview('修复订单导出', '--task-type', 'default').selected.length, 2)
+  assert.equal(fs.readFileSync(snapshot(), 'utf8'), global)
+  assert.deepEqual(manual(), initial)
+})
+
+test('场景查询、撤销、失效与错误快照独立，全局暂停可被同版本有效场景覆盖', (t) => {
+  const { preview, ids: [a, b], batch, snapshot, rank, memory } = rankingLab(t)
+  rank(null, ...batch([a, 200, 5]), '--write')
+  for (const type of ['simple-qa', 'complex-dev', 'bugfix']) rank(type, ...batch([a, 50], [b, 120]), '--write')
+  const bug = snapshot('bugfix')
+  const raw = fs.readFileSync(bug, 'utf8')
+  const saved = JSON.parse(raw)
+  assert.equal(preview().selected[0].ranking.factor, 1.25)
+  assert.equal(rank('bugfix', '--uninstall').mode, 'preview')
+  assert.equal(fs.readFileSync(bug, 'utf8'), raw)
+  for (const invalid of [{ created: '2000-01-01T00:00:00Z' }, { created: '2999-01-01T00:00:00Z' },
+    { taskType: 'simple-qa' }, { taskType: undefined }, { items: [...saved.items, saved.items[0]] },
+    { items: [{ ...saved.items[0], tasks: 2 }] }]) {
+    fs.writeFileSync(bug, JSON.stringify({ ...saved, ...invalid }))
+    const result = preview()
+    assert.match(result.warnings[0], /bugfix/)
+    assert.equal(result.selected[0].knowledgeId, b)
+    assert.equal(result.decision.manualOnly[0].ranking.source, 'global')
+    assert.deepEqual(rank('bugfix').items, [])
+    assert.equal(preview('订单导出是什么？').selected[0].knowledgeId, a)
+  }
+  fs.writeFileSync(bug, raw)
+  memory('订单导出需复核', '订单导出需归档')
+  assert.equal(preview().selected[0].ranking, undefined)
+  assert.equal(preview().selected[1].ranking.taskType, 'bugfix')
+  assert.deepEqual(rank('bugfix').items.map((row) => row.knowledgeId), [b])
+  memory('订单导出需复核', '订单导出需分页')
+  assert.equal(rank('bugfix', '--uninstall', '--write').taskType, 'bugfix')
+  assert.deepEqual(rank('bugfix').items, [])
+  assert.equal(preview().selected[0].knowledgeId, b)
+  assert.equal(preview('重构订单导出').selected[0].knowledgeId, a)
+  rank(null, '--uninstall', '--write')
+  assert.equal(preview().selected[0].knowledgeId, a)
+  assert.equal(preview('重构订单导出').selected[0].ranking.taskType, 'complex-dev')
+})
+
+test('旧 v2 全局快照不迁移，用户与项目的同一版本、同一场景分别生效', (t) => {
+  const { query, home, file, preview, ids: [id], batch, snapshot, rank } = rankingLab(t)
+  query('init', '--scope', 'user')
+  fs.copyFileSync(file('memory.jsonl'), path.join(home, '.nebis/memory.jsonl'))
+  const row = { knowledgeId: id, tasks: 5, factor: 0.75, reason: 'higher-cost', evidence: {
+    regressedTasks: 0, improvedPairs: 0, bothPassedTasks: 5, metric: 'money', grossSaved: -10, medianSaved: -2,
+    currency: 'USD', basis: 'estimate',
+  } }
+  const legacy = { format: 'nebis.ranking.v2', created: new Date().toISOString(), items: [row] }
+  fs.mkdirSync(path.dirname(snapshot()), { recursive: true })
+  fs.writeFileSync(snapshot(), JSON.stringify(legacy))
+  assert.deepEqual(rank(null).items, [row])
+  assert.equal(preview().selected[1].ranking.source, 'global')
+  rank('bugfix', ...batch([id, 50]), '--write')
+  rank('bugfix', '--scope', 'user', ...batch([id, 120, 5]), '--write')
+  assert.equal(preview().selected[0].ranking.factor, 1.25)
+  assert.equal(preview('修复订单导出', '--scope', 'user').decision.manualOnly[0].knowledgeId, id)
+  rank('bugfix', '--scope', 'user', '--uninstall', '--write')
+  assert.equal(preview('修复订单导出', '--scope', 'user').selected[0].ranking, undefined)
+  assert.equal(preview().selected[0].ranking.taskType, 'bugfix')
+  assert.equal(fs.readFileSync(snapshot(), 'utf8'), JSON.stringify(legacy))
+  fs.writeFileSync(snapshot(), JSON.stringify({ ...legacy, created: '2000-01-01T00:00:00Z' }))
+  assert.equal(preview().selected[0].ranking.taskType, 'bugfix')
+  assert.equal(preview('订单导出').selected[0].ranking, undefined)
+})
+
+test('场景在查询、文件预览和撤销前均校验参数，拒绝时不写入', (t) => {
+  const { run, ids: [id], batch, snapshot } = rankingLab(t)
+  const file = batch([id, 10])
+  const reject = (...args) => assert.equal(run(['ranking', '--task-type', ...args, '--json'], undefined, 2).code, 2)
+  for (const type of ['auto', 'unknown', '../bugfix', '']) {
+    reject(type)
+    reject(type, ...file)
+    reject(type, '--uninstall', '--write')
+  }
+  for (const flags of [['--write'], ['--prices', file[1]], ['--uninstall', '--prices', file[1]],
+    ['--uninstall', ...file, '--write'], ['--limit', '1'], ['--preview'], ['--file', ''], ['extra']]) {
+    reject('bugfix', ...flags)
+  }
+  assert(!fs.existsSync(snapshot()))
+  assert(!fs.existsSync(snapshot('bugfix')))
+})
+
 test('持续增耗分级降权，重复轮次不增加任务数，预览和恢复均以显式写入为界', (t) => {
   const { query, run, file, memory, hook, config } = lab(t)
   memory('订单导出需复核', '订单导出需分页')
@@ -404,9 +548,22 @@ test('明确指定价格时按金额降权，模拟或漏价不能改变本地�
   save({ prices: [] })
   assert.equal(query(...args).items[0].factor, 1)
   save({ prices, basis: 'scenario' })
+  const scoped = [...args, '--task-type', 'bugfix']
+  assert.equal(query(...scoped).items[0].evidence.basis, 'scenario')
+  run([...scoped, '--write', '--json'], undefined, 2)
   run([...args, '--write', '--json'], undefined, 2)
   assert.deepEqual(query('ranking').items, [])
+  assert.deepEqual(query('ranking', '--task-type', 'bugfix').items, [])
   save({ prices })
+  const priced = query(...scoped, '--write').items[0]
+  assert.equal(priced.evidence.metric, 'money')
+  assert.deepEqual(query('ranking', '--task-type', 'bugfix').items, [priced])
+  assert.deepEqual(query('ranking').items, [])
+  const snapshot = file('stats/recall-ranking.bugfix.json')
+  const forged = JSON.parse(fs.readFileSync(snapshot))
+  forged.items[0].evidence.basis = 'scenario'
+  fs.writeFileSync(snapshot, JSON.stringify(forged))
+  assert.deepEqual(query('ranking', '--task-type', 'bugfix').items, [])
   const item = query(...args, '--write').items[0]
   assert.equal(item.evidence.metric, 'money')
   assert.equal(item.factor, 0.9)

@@ -8698,6 +8698,19 @@ check('every --json shape matches the documented contract', () => {
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
     effects: () => run(['effects', '--json'], { cwd: dir }),
+    sync: () => run(['sync', '--tool', 'zcode', '--json'], { cwd: dir }),
+    experiment: () => run(['experiment', 'plan', '--json'], { cwd: dir }),
+    'experiment report': () => run(['experiment', 'report', '--json'], { cwd: dir }),
+    feedback: () => {
+      const cwd = path.join(sandbox, 'feedback-contract')
+      fs.mkdirSync(cwd)
+      run(['init'], { cwd })
+      run(['hook', '--tool', 'zcode'], { cwd, input: JSON.stringify({ session_id: 'sample', hook_event_name: 'UserPromptSubmit', prompt: 'Check totals' }) })
+      return run(['feedback', '--accepted', '--minutes', '2', '--maintenance', '0', '--purpose', 'delivery', '--json'], { cwd })
+    },
+    'skills audit': () => run(['skills', 'audit', '--json'], { cwd: dir }),
+    'skills overlap': () => run(['skills', 'overlap', '--json'], { cwd: dir }),
+    'skills optimize': () => run(['skills', 'optimize', '--json'], { cwd: dir }),
     cost: () => run(['cost', '--json'], { cwd: dir }),
     tasks: () => run(['tasks', '--json'], { cwd: dir }),
     daily: () => run(['daily', '--json'], { cwd: dir }),

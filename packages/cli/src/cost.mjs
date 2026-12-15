@@ -3,6 +3,8 @@ import path from 'node:path'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { chineseText } from './locale.mjs'
 import { isFixture } from './lifecycle.mjs'
+import { exposureKey } from './exposure.mjs'
+import { readSynced } from './sync.mjs'
 import { origin, projectOf } from './observations.mjs'
 import { billingOf } from './record.mjs'
 import { assertDays } from './report.mjs'
@@ -106,12 +108,25 @@ export function priceRow(row, prices) {
 }
 
 // 同会话的累计快照与逐请求记录不能相加。先核对全会话，再按模型过滤。
-function observations(rows, scope, project, start, now, tool, model) {
+function observations(rows, scope, project, start, now, tool, model, synced, usage) {
   const sessions = new Map()
+  // 同一根会话优先采用已同步的逐请求明细，先去重再筛模型，避免重复累计 Stop 快照。
+  const roots = new Set()
+  for (const row of synced) {
+    if (tool && tool !== row.tool) continue
+    roots.add(row.session)
+    const key = `sync:${row.session}`
+    if (!sessions.has(key)) sessions.set(key, { requests: new Map(), mixed: false })
+    sessions.get(key).requests.set(row.requestId, { row, duplicates: 0, selected: !model || row.model === model })
+  }
   for (const row of rows) {
     if (isFixture(row) || (row?.scope && row.scope !== scope) || (tool && row?.tool !== tool) || !origin(row, project)) continue
     const time = Date.parse(row.ts)
     if (!Number.isFinite(time) || time < start || time > now) continue
+    if (roots.size && row.tool === 'zcode' && roots.has(exposureKey('zcode', row.session, project)?.session)) {
+      if (row.billing || row.tokens?.in || row.tokens?.out) usage.replacedSnapshots++
+      continue
+    }
     const key = JSON.stringify([projectOf(row, project), row.tool, row.session])
     if (!sessions.has(key)) sessions.set(key, { source: row.source, requests: new Map(), mixed: false })
     const session = sessions.get(key)
@@ -142,7 +157,7 @@ function observations(rows, scope, project, start, now, tool, model) {
   return sessions.values()
 }
 
-export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, tool, model, rows } = {}) {
+export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, tool, model, rows, synced, onCharge } = {}) {
   const prices = loadPrices(scope, cwd, pricesFile)
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
@@ -154,13 +169,25 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   const unpriced = {}
   const groups = new Map()
   const totals = new Map()
-  for (const { requests, mixed } of observations(records, scope, project, start, now, tool, model)) {
+  const imported = synced ?? (rows ? { rows: [], warnings: [] } : readSynced(scope, cwd, { days, now }))
+  for (const message of imported.warnings) warnings.add(message)
+  const usage = { syncRequests: 0, childRequests: 0, retryRequests: 0, replacedSnapshots: 0, costs: [] }
+  const parts = new Map()
+  const fromSync = new Set(imported.rows)
+  for (const { requests, mixed } of observations(records, scope, project, start, now, tool, model, imported.rows, usage)) {
     const ambiguous = mixed || (requests.size > 1 && requests.has(null))
     for (const { row, duplicates, conflict, selected } of requests.values()) {
       if (!selected) continue
       coverage.observed++
       coverage.duplicates += duplicates
       const quote = ambiguous || conflict ? unknown('ambiguousUsage') : quoteUnits(row, prices)
+      const sync = fromSync.has(row)
+      if (sync) {
+        usage.syncRequests++
+        if (row.child) usage.childRequests++
+        if (row.retry) usage.retryRequests++
+      }
+      onCharge?.(row, quote, prices)
       if (!quote.priced) {
         coverage.unpriced++
         unpriced[quote.reason] = (unpriced[quote.reason] ?? 0) + 1
@@ -183,14 +210,22 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
         if (group.tokens[field] === null) warnings.add('Token subtotal exceeds the safe integer range.')
       }
       totals.set(currency, (totals.get(currency) ?? 0n) + units)
+      if (!parts.has(currency)) parts.set(currency, { main: 0n, child: 0n, retry: 0n, host: 0n })
+      const subtotal = parts.get(currency)
+      subtotal[sync ? (row.child ? 'child' : 'main') : 'host'] += units
+      // 重试是主、子代理的子集，不能作为第三种费用相加。
+      if (sync && row.retry) subtotal.retry += units
     }
   }
+  usage.costs = [...parts].map(([currency, values]) => ({ currency,
+    ...Object.fromEntries(Object.entries(values).map(([k, units]) => [k, prices.amount(units)])) }))
+  if (usage.replacedSnapshots) warnings.add('Synced requests replace overlapping ZCode session snapshots. Check sync coverage.')
   if (!prices.size) warnings.add('No prices configured. Use cost --examples to prepare prices.json.')
   const status = !coverage.priced ? 'unknown' : coverage.unpriced || warnings.size ? 'partial' : 'complete'
   const subtotals = [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, units]) => ({ currency, amount: prices.amount(units) }))
   const details = [...groups.values()].map(({ units, ...group }) => ({ ...group, amount: prices.amount(units) }))
   const note = 'Estimates cover priced host observations only. Currencies are separate. Missing usage or prices are unknown.'
-  return { scope, window, basis: prices.basis, status, coverage, unpriced, subtotals, groups: details, warnings: [...warnings], note }
+  return { scope, window, basis: prices.basis, status, coverage, unpriced, subtotals, usage, groups: details, warnings: [...warnings], note }
 }
 
 export function cmdCost(flags, args, cwd) {
@@ -214,6 +249,7 @@ export function cmdCost(flags, args, cwd) {
       return out(report, false, [
         `${basis} · 近 ${report.window.days} 天 · ${labels[status]} · 可计价 ${coverage.priced}/${coverage.observed}`,
         ...subtotals.map(({ currency, amount }) => `已计价小计 ${currency} ${amount}`),
+        ...report.usage.costs.map((r) => `${r.currency} · 宿主 ${r.host} · 同步主代理 ${r.main} · 子代理 ${r.child} · 其中重试 ${r.retry}`),
         ...Object.entries(report.unpriced).map(([reason, count]) => `未计价 ${reason} ${count}`),
         '仅统计有明确用量和价格的宿主记录。各币种分列，请以供应商账单为准。',
         ...warnings.map((w) => w.startsWith('No prices') ? '缺少价格，请用 nebis cost --examples 生成模板。' : w),
@@ -221,6 +257,7 @@ export function cmdCost(flags, args, cwd) {
     }
     const lines = [`Cost (${report.scope}, last ${report.window.days}d) · ${report.basis} · ${status} · priced ${coverage.priced}/${coverage.observed}`,
       ...subtotals.map(({ currency, amount }) => `Priced subtotal ${currency} ${amount}`),
+      ...report.usage.costs.map((r) => `${r.currency} · host ${r.host} · synced main ${r.main} · child ${r.child} · including retries ${r.retry}`),
       ...Object.entries(report.unpriced).map(([reason, count]) => `${reason} ${count}`), ...warnings, note]
     out(report, flags.json, lines.join('\n'))
   } catch (error) {

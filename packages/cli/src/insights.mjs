@@ -90,8 +90,8 @@ function suggestions({ gaps, health, effects, outcomes, recurrence, impact, warn
   return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
 }
 
-export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactFile = null, projects, comparison = null, includeDashboard = true } = {}) {
-  const dashboard = includeDashboard && buildDashboard(scope, cwd, { days, now, projects })
+export function buildInsights(scope, cwd, { days = 30, now = Date.now(), impactFile = null, projects, pricesFile, comparison = null, includeDashboard = true } = {}) {
+  const dashboard = includeDashboard && buildDashboard(scope, cwd, { days, now, projects, pricesFile })
   const warnings = new Set()
   const conflicts = buildConflicts(scope, cwd)
   const gaps = buildGaps(scope, cwd, { days, limit: 10, now })
@@ -170,7 +170,7 @@ export function cmdInsights(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const days = Number(flags.days ?? 30)
   assertDays(days, 'insights')
-  const report = buildInsights(scope, cwd, { days, impactFile: flags.impact ?? null, projects: flags.projects })
+  const report = buildInsights(scope, cwd, { days, impactFile: flags.impact ?? null, projects: flags.projects, pricesFile: flags.prices })
   const locale = resolveLocale(flags.locale)
   const zh = locale === 'zh'
   if (flags.html) {

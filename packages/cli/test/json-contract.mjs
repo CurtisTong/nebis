@@ -37,16 +37,33 @@
 const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unrecorded|unknown'
 const TONE = 'enum:expected|defect|policy|unknown'
 
-const reviewKeys = ['period', 'scope', 'window', 'tasks', 'cost', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
-const review = { required: reviewKeys, allowed: reviewKeys, probes: [['tasks.tasks', 'number'], ['cost.coverage', 'object'], ['paired', 'object|null']] }
+const reviewKeys = ['period', 'scope', 'window', 'tasks', 'cost', 'efficiency', 'priority', 'accounting', 'adoption', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
+const review = { required: reviewKeys, allowed: reviewKeys, probes: [['tasks.tasks', 'number'], ['cost.coverage', 'object'], ['efficiency.score', 'number|null'], ['priority', 'array'], ['adoption', 'array'], ['paired', 'object|null']] }
+
+const skillAuditKeys = ['scope', 'mode', 'window', 'summary', 'skills', 'overlaps', 'recommendations', 'warnings', 'note']
+const skillAudit = { required: skillAuditKeys, allowed: skillAuditKeys, probes: [['summary.total', 'number'], ['overlaps', 'array']] }
+// `costBasis` is the price basis of the amounts in the report: `estimate`,
+// `scenario`, `unknown` or `mixed`. It is a first-class field because an
+// amount without its basis can be a hypothetical one read as a measured one.
+const experimentKeys = ['action', 'scope', 'status', 'write', 'experiment', 'arms', 'delta', 'strata', 'daily', 'progress', 'linkage', 'uncertainty', 'costBasis', 'warnings', 'note']
+const syncKeys = ['scope', 'tool', 'days', 'write', 'sessions', 'requests', 'inserted', 'updated', 'unchanged', 'warnings']
+const feedbackKeys = ['scope', 'taskId', 'status', 'source', 'evidence', 'minutes', 'knowledgeId', 'written', 'duplicate']
 
 export const JSON_CONTRACT = {
+  sync: { required: syncKeys, allowed: [...syncKeys, 'snapshotOnly'], probes: [['requests', 'number'], ['write', 'boolean']] },
+  feedback: { required: feedbackKeys, allowed: [...feedbackKeys, 'maintenanceMinutes', 'purpose', 'proofHash'],
+    probes: [['written', 'boolean'], ['taskId', 'string'], ['status', 'enum:accepted|rejected|corrected']] },
+  experiment: { required: experimentKeys, allowed: [...experimentKeys, 'plan'], probes: [['status', 'string'], ['plan.days', 'number'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
+  'experiment report': { required: experimentKeys, allowed: experimentKeys, probes: [['daily', 'array'], ['arms', 'object|null'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
+  'skills audit': skillAudit,
+  'skills overlap': skillAudit,
+  'skills optimize': skillAudit,
   roi: review,
   daily: review,
   weekly: review,
   cost: {
-    required: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'groups', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'groups', 'warnings', 'note'],
+    required: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'usage', 'groups', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'usage', 'groups', 'warnings', 'note'],
     probes: [['coverage.priced', 'number']],
   },
   'cost --examples': {
@@ -458,7 +475,7 @@ export const JSON_CONTRACT = {
   },
   'preflight --examples': { required: ['acceptance', 'tasks'], allowed: ['acceptance', 'tasks'] },
   ranking: {
-    required: ['scope', 'mode', 'items', 'warnings'], allowed: ['scope', 'mode', 'items', 'warnings'],
+    required: ['scope', 'mode', 'items', 'warnings'], allowed: ['scope', 'mode', 'items', 'warnings', 'taskType'],
     probes: [['items', 'array'], ['mode', 'enum:active|saved|preview']],
   },
   conflicts: {

@@ -138,13 +138,32 @@ in a long window means "not retained", never "nothing happened".
 
 ## What it does not carry
 
-`tasks`、`cost`、`roi`、`daily`、`weekly` 及 `insights` 的离线任务表是本地报告。它们的 JSON、价目表和配对附件不属于 `nebis.analytics` v1，不能作为该格式交给 ledger 合并。`insights --projects` 只选择任务表的项目来源，不改变 `analytics --projects` 的跨项目统计。
+`sync`、`feedback`、`experiment` 及 `tasks`、`cost`、`roi`、`daily`、`weekly`、`insights` 的本地数据、价目表和配对附件都不属于 `nebis.analytics` v1，不能交给 ledger 当作该格式合并。`insights --projects` 选择离线看板的明细和分项目汇总来源，不改变 `analytics --projects` 的跨项目统计。以下隐私约束只适用于分析格式。原始队列和使用日志可能包含会话 ID，宿主配置备份可能包含敏感设置，诊断输出可能包含路径。摘要标识仍可跨记录关联。
 
 - No claims, no skill bodies, no transcripts. Those live in the store and in the
   team directory; this document is about behaviour, not knowledge.
 - No file paths except `promotion.roots[]`, which is marked `not-aggregated`
   because a path is machine-local.
 - No credentials, no session ids, no user names. Nothing here identifies a person.
+
+## 本地报告的解读
+
+当前源码的 `daily`、`weekly` 和 `roi` 扩展尚未发布到 npm 0.2.0。用 `nebis roi --days 14 --prices prices.json --json` 比较两个相邻等长窗口。定价覆盖观测用量及另附的整批配对。`estimate` 按实测用量估算，`scenario` 只表示情景金额，实际收费以账单为准。
+
+| `efficiency.metrics` | 权重 | 分子 / 分母 |
+| --- | ---: | --- |
+| `firstPass` | 30% | 首次通过数 / 有首次判定的任务数 |
+| `correction` | 20% | 明确纠正数（按任务） / 纠正状态已知的任务数 |
+| `recurrence` | 20% | 复发会话数 / 可比新会话数。同一提案扣除上期累计数，取最高单项复发率，同率取较小分母。 |
+| `costPerSuccess` | 15% | 全部尝试的估算金额 / 明确验收成功任务数，人工分钟用同一分母另列 |
+| `turns` | 10% | 交互总轮次 / 有正数轮次记录的任务数 |
+| `maintenance` | 5% | 维护总分钟 / 有维护记录的任务数 |
+
+每期每项分母至少为 3，每个可比提案也要满足。两期合计至少覆盖 14 个 UTC 日期，首尾跨度至多 30 天。日报仅两天，无法出总分。查 `coverage.pending`、观测告警、跨期任务重复与冲突、时间、模型、失败、验收、人工分钟和同币种完整估价。缺失或情景价使总分为空，状态为 `insufficient-data`，不补零、不重分权重。首次通过率越高越好，其他项越低越好。单项为 50 加 50 乘有利方向差值除以两期较大值，双零持平。任一项退化、失败率上升、验收率下降或每成功任务人工分钟增加时总分封顶 49。结果不能证明因果。
+
+`accounting.purposes` 分列交付、维护、实验用量与金额。`perAcceptedDelivery` 用含维护、实验、失败在内的全部尝试总金额除以明确验收通过的交付任务数。非交付任务不计入此分母。缺交付判定、分母为零、混币、计价不全或总额无法核对时保留未知，时间单列。
+
+`adoption` 按知识版本分别统计曝光、读取、有匹配文件凭证的采纳、采纳任务中验收通过的数量。只有同项目、宿主、来源、版本的后续独立会话有可比观测时才能报告复发率。这里的分组与按提案计算的效率复发项不同。每日 `priority` 以动作和对象去重，最多三条，逐项核查证据后再决定是否处理。
 
 ## A collector, in outline
 

@@ -6,6 +6,7 @@ import { layout } from './store.mjs'
 const esc = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 const n = (x) => Number.isFinite(x) ? x.toLocaleString('en-US', { maximumFractionDigits: 3 }) : '—'
 export const actions = {
+  'review-expiry': '复查有效期',
   'review-sensitivity': '复核收益稳定性', 'review-quality': '检查验收退化', 'check-acceptance': '核对失败用例', 'review-conflict': '核对规则冲突',
   'check-recurrence': '检查复发', 'review-proposal': '审阅已有提案', investigate: '调查重复信号',
   'review-skill': '复查技能', 'review-cost': '复查额外开销', 'review-knowledge': '复查知识',
@@ -17,6 +18,7 @@ export const statuses = { observed: '已有观测', insufficient: '样本不足'
 export function reasonZh(item) {
   const e = item.evidence
   switch (item.action) {
+    case 'review-expiry': return '知识已到期，请核实仍然适用的范围和版本。'
     case 'review-sensitivity': return `移除最大正收益任务后，按独立任务等权计算的净节省为 ${n(e.withoutBestNet)} Token。请补充独立任务复核。`
     case 'review-quality': return '有基线通过而候选未通过的任务，优先复查退化。'
     case 'review-conflict': return `来源包括 ${e.sources.map((s) => `${s.scope}/${s.id} 第 ${s.line} 行`).join('、')}。先确认各自的适用范围。`
@@ -50,13 +52,55 @@ export function draftZh(item) {
   return `${where}写明所需输入和成功条件，失败时暂停依赖步骤，检查输入后再试。`
 }
 
+const modelName = (model, t) => model === 'mixed' ? t('多模型', 'Mixed') : model ?? t('未知', 'Unknown')
+const money = (currency, amount, t) => Number.isFinite(amount) ? `${currency} ${amount}` : t('未知', 'Unknown')
+
+function projectSummary({ summaries, costRanking = [] }, t, table) {
+  if (!summaries.length) return ''
+  const unknown = t('未知', 'Unknown')
+  const project = t('项目', 'Project')
+  const basis = (type) => type === 'scenario' ? t('情景价', 'Scenario') : t('估算价', 'Estimate')
+  const ranking = costRanking.length ? `<h3>${t('已计价费用排行（按依据和币种分组）', 'Priced costs by basis and currency')}</h3>${table(
+    [project, t('依据', 'Basis'), t('币种', 'Currency'), t('已计价 / 总任务', 'Priced / total tasks'), t('已计价总额', 'Priced subtotal')],
+    costRanking.map((r) => [r.project, basis(r.basis), r.currency, `${r.tasks} / ${r.totalTasks}`, r.amount]))}` : ''
+  const headers = [t('任务', 'Tasks'), 'Tokens', t('费用覆盖', 'Cost coverage'), t('估算费用', 'Estimated cost'), t('每任务费用', 'Cost per task'),
+    t('错误 S1', 'Errors S1'), t('明确纠正 S2', 'Corrections S2'), t('验收通过', 'Accepted'), t('一次通过', 'First pass')]
+  const values = (s) => {
+    const costs = (key) => s.costs.map((c) => `${money(c.currency, c[key], t)} (${c.tasks})`).join(' · ') || unknown
+    const ratio = (count, known) => known ? `${count} / ${known}` : unknown
+    return [s.tasks, s.tokens === null ? unknown : `${n(s.tokens)} (${s.tokenTasks})`, ratio(s.pricedTasks, s.tasks), costs('amount'), costs('perTask'),
+      s.failedTasks, s.correctedTasks, ratio(s.acceptedTasks, s.acceptanceKnown), ratio(s.firstPassTasks, s.firstPassKnown)]
+  }
+  const details = summaries.map((s) => {
+    if (!s.tasks) return ''
+    const models = table([t('模型', 'Model'), ...headers], s.models.map((m) => [modelName(m.model, t), ...values(m)]))
+    const daily = table([t('日期（UTC）', 'Date (UTC)'), ...headers], s.daily.map((d) => [d.date, ...values(d)]))
+    const knowledge = s.knowledge.length ? table([t('知识', 'Knowledge'), t('曝光', 'Exposed'), t('读取', 'Read'), t('采用', 'Adopted'), t('关联通过', 'Linked passes'), t('关联异常', 'Linked flags')],
+      s.knowledge.map((k) => [k.id, k.exposedTasks, k.readTasks, k.adoptedTasks, k.acceptedTasks, k.flaggedTasks])) : `<p>${t('暂无可关联的知识记录。', 'No matching knowledge records.')}</p>`
+    return `<details${summaries.length === 1 ? ' open' : ''}><summary>${esc(s.project)} · ${t('模型分布、日趋势与知识贡献', 'Model distribution, daily trends and knowledge contribution')}</summary>
+      <h3>${t('模型分布', 'Model distribution')}</h3>${models}
+      <h3>${t('日趋势（UTC）', 'Daily trends (UTC)')}</h3>${daily}
+      <h3>${t('知识贡献与负收益线索', 'Knowledge contribution and possible negative effects')}</h3>${knowledge}
+      <p>${t('按知识标识和任务去重。关联通过和异常仅统计读取或采用过该知识的任务。异常包括错误、明确纠正或验收拒绝。关联不能证明收益或损失。', 'Each item counts once per task. Linked passes and flags cover tasks with a read or adoption. Flags include errors, explicit corrections or rejected work. These associations cannot establish gains or losses.')}</p></details>`
+  }).join('')
+  return `<section id="projects"><h2>${t('项目用量与单位费用', 'Project usage and unit costs')}</h2>
+    ${ranking}
+    ${table([project, ...headers], summaries.map((s) => [s.project, ...values(s)]))}
+    <p>${t('费用覆盖为可计价任务数 / 全部任务数。按币种分别计算已计价任务的总额和均价，括号内为有记录的任务数。缺少用量或价格时金额未知。验收和一次通过只以有明确结果的任务为分母。', 'Cost coverage counts priced tasks out of all tasks. Totals and averages include only priced tasks in each currency. Parentheses show measured task counts. Missing usage or prices leave costs unknown. Acceptance and first-pass counts use only known results as denominators.')}</p>
+    <h3>${t('召回与 Skill 常驻上下文开销', 'Recall and Skill context overhead')}</h3>
+    ${table([project, t('曝光任务', 'Exposed tasks'), t('读取任务', 'Read tasks'), t('采用任务', 'Adopted tasks'), t('常驻描述数', 'Resident descriptions'), t('描述字符数', 'Characters'), t('估算 Token / 轮', 'Est. tokens / turn')], summaries.map(({ project, recall, skillContext: c }) =>
+      [project, recall.exposedTasks, recall.readTasks, recall.adoptedTasks, c?.skills ?? unknown, c?.descChars ?? unknown, c?.estimatedTokens ?? unknown]))}
+    <p>${t('仅估算本项目常驻技能描述与按需索引，每 4 个字符约 1 Token。未计入上方费用。曝光、读取和采用分别统计。', 'Only project skill descriptions and the on-demand index count toward this estimate of one token per four characters. It is separate from costs above. Exposures, reads and adoptions are counted independently.')}</p>
+    ${details}</section>`
+}
+
 function taskTable({ rows, projects, excluded, warnings }, t) {
   const unknown = t('未知', 'Unknown')
   const labels = [t('时间（UTC）', 'Date (UTC)'), t('项目', 'Project'), t('宿主', 'Host'), t('模型', 'Model'), t('技能', 'Skill')]
   const fields = ['date', 'project', 'tool', 'model', 'skill']
   const options = fields.map(() => new Map())
   const body = rows.map((row) => {
-    const values = [[row.date], [row.project], [row.tool], [row.model === 'mixed' ? t('多模型', 'Mixed') : row.model ?? unknown], row.skills.length ? row.skills : [t('无匹配读取', 'No matched read')]]
+    const values = [[row.date], [row.project], [row.tool], [modelName(row.model, t)], row.skills.length ? row.skills : [t('无匹配读取', 'No matched read')]]
     const classes = values.flatMap((list, i) => list.map((value) => {
       const map = options[i]
       if (!map.has(value)) map.set(value, `f${i}-${map.size}`)
@@ -64,7 +108,7 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
     }))
     const signals = [row.failed && 'S1', row.corrected && 'S2'].filter(Boolean).join(' + ') || '—'
     const accepted = row.accepted === null ? unknown : row.accepted ? t('通过', 'Yes') : t('未通过', 'No')
-    const cells = [...values.map((list) => list.join(', ')), signals, n(row.tokens), accepted]
+    const cells = [...values.map((list) => list.join(', ')), signals, n(row.tokens), money(row.currency, row.amount, t), accepted]
     return `<tr class="${classes.join(' ')}">${cells.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`
   }).join('')
   // 每个选项只生成一条隐藏规则，多个条件自然取交集。选择器只含内部编号。
@@ -76,9 +120,9 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
     }).join('')
     return `<label>${labels[i]}<select name="${fields[i]}"><option value="">${t('全部', 'All')}</option>${choices}</select></label>`
   }).join('')
-  const headers = [...labels, t('信号', 'Signals'), 'Tokens', t('验收', 'Accepted')]
+  const headers = [...labels, t('信号', 'Signals'), 'Tokens', t('估算费用', 'Estimated cost'), t('验收', 'Accepted')]
   const html = `<section id="tasks"><h2>${t('任务筛选', 'Task filters')} · ${projects.length} ${t('个项目', 'projects')}</h2>
-    <p>${t('仅筛选下表，不改变当前库的观测、建议或配对统计。每行是一个项目、宿主和会话的汇总，按最后活动的 UTC 日期筛选。项目按输入顺序编号，个人库项目、模型和已读取技能用摘要标识。', 'Filters affect only this table. Active store observations, advice and paired results stay fixed. Each row groups one project, host and session by its last active UTC date. Projects follow input order. Personal-store projects, models and matched skill reads use hashed labels.')}</p>
+    <p>${t('仅筛选下表，项目汇总、建议和配对统计保持不变。每行一个任务，按最后活动的 UTC 日期筛选，仅同步的任务按开始日期筛选。项目按输入顺序编号，个人库项目、模型和已读取技能用摘要标识。', 'Filters affect only this table. Project summaries, advice and paired results stay fixed. Each task uses its last active UTC date or its start date for sync-only tasks. Projects follow input order. Personal-store projects, models and matched skill reads use hashed labels.')}</p>
     <form>${controls}<button type="reset">${t('重置', 'Reset')}</button></form>
     <div class="scroll"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>
     <p><b class="matches">${t('匹配任务', 'Matching tasks')} </b> / ${rows.length} · ${t(`排除 ${excluded} 条记录`, `${excluded} records excluded`)}${warnings.length ? t(' · 部分记录不完整或无法归因。', ' · Some records are incomplete or ambiguous.') : ''}</p></section>`
@@ -86,6 +130,7 @@ function taskTable({ rows, projects, excluded, warnings }, t) {
 }
 
 const css = `
+#projects h3{margin-top:16px}#projects p{margin:10px 0 16px}#projects td:first-child,#projects th:first-child{min-width:60px;white-space:nowrap}
 #tasks{counter-reset:matched}#tasks tbody tr{counter-increment:matched}.matches:after{content:counter(matched)}
 #tasks form{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:16px 0}#tasks label{display:grid;gap:4px;flex:1;font-size:13px;color:var(--muted)}
 #tasks select,#tasks button{font:inherit;min-height:36px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:white;color:inherit;cursor:pointer}#tasks button{background:var(--green);color:white}
@@ -116,7 +161,7 @@ export function renderInsightsHtml(report, locale = 'en') {
   const { impact, counts, window, suggestions } = report
   const title = t('AI 使用效果与复查建议', 'AI outcomes and review priorities')
   const tasks = taskTable(report.dashboard, t)
-  const sections = [tasks.html]
+  const sections = [projectSummary(report.dashboard, t, table), tasks.html]
   let badge = t('未附配对数据', 'No task pairs')
   if (impact) {
     const { quality: q, pairs, tokens, corrections, humanMinutes, allRuns, transfer } = impact

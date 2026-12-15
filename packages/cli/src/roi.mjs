@@ -1,22 +1,29 @@
 import { die, out, resolvedScope } from './cli-core.mjs'
-import { buildCost, loadPrices } from './cost.mjs'
+import { loadPrices } from './cost.mjs'
 import { compareImpact, loadImpactInput } from './impact.mjs'
 import { buildInsights } from './insights.mjs'
 import { actions, reasonZh, statuses } from './insights-html.mjs'
 import { resolveLocale } from './locale.mjs'
 import { assertDays } from './report.mjs'
 import { savings, tokenSensitivity } from './savings.mjs'
-import { buildTasks } from './tasks.mjs'
+import { buildMeasuredTasks } from './usage-tasks.mjs'
+import { accounting, adoption, priorityItems, scoreWindow } from './daily-evidence.mjs'
 import { oneLine } from './text.mjs'
 
 export function buildReview(scope, cwd, { period, days, pricesFile, file, now = Date.now() }) {
-  const current = buildTasks(scope, cwd, { now, days })
-  const cost = buildCost(scope, cwd, { now, days, pricesFile })
+  const groups = new Map()
+  let cost
+  const current = buildMeasuredTasks(scope, cwd, { now, days, pricesFile,
+    onTask: (task, group) => groups.set(task.id, group), onCost: (report) => { cost = report },
+  })
   const data = file === undefined ? null : loadImpactInput(cwd, file)
   const comparison = data && { ...compareImpact(data), sensitivity: tokenSensitivity(data) }
   const paired = data && savings(data, loadPrices(scope, cwd, pricesFile), comparison)
   const { gaps, health, effects, outcomes, suggestions, warnings } = buildInsights(scope, cwd, { now, days, comparison, includeDashboard: false })
+  const adopted = adoption(current.tasks, groups)
+  const efficiency = scoreWindow(scope, cwd, current, { days, now, pricesFile, basis: cost.basis })
   return { period, scope, window: current.window, tasks: current.summary, cost, paired, gaps, health, effects, outcomes,
+    accounting: accounting(current.tasks, cost), adoption: adopted, efficiency, priority: priorityItems(scope, cwd, now, suggestions, adopted),
     suggestions, warnings: [...new Set([...current.warnings, ...cost.warnings, ...warnings, ...(paired?.warnings ?? [])])],
     note: 'The rolling window applies to local observations. The entire paired file is evaluated separately. Prices are estimates or scenarios. Net savings cover double passes less one batch overhead. Sensitivity uses one median per task.' }
 }
@@ -38,7 +45,7 @@ function warningZh(text) {
 }
 
 function format(report, zh) {
-  const { period, tasks, cost, paired, window, gaps, health, effects, outcomes, suggestions } = report
+  const { period, tasks, cost, paired, window, gaps, health, effects, outcomes, priority, efficiency, accounting } = report
   const t = (cn, en) => zh ? cn : en
   const value = (x) => x ?? t('未知', 'unknown')
   const names = { daily: '日报', weekly: '周报', roi: '收益复核' }
@@ -50,6 +57,15 @@ function format(report, zh) {
     `${t(cost.basis === 'scenario' ? '情景费用' : '费用估算', cost.basis)} ${cost.coverage.priced}/${cost.coverage.observed} · ${cost.subtotals.map((s) => `${s.currency} ${s.amount}`).join(', ') || value(null)}`,
     t(`重复问题 ${gaps.total} 组，优先复查技能 ${health.map((s) => s.name).join('、') || '暂无'}`, `Recurring issues ${gaps.total}, priority skills ${health.map((s) => s.name).join(', ') || '—'}`),
   ]
+  const first = tasks.firstPass
+  lines.push(t(`首次通过 ${first.passed}/${first.known}，平均交互 ${value(tasks.averageTurns)} 轮，维护 ${value(accounting.maintenanceMinutes)} 分钟`,
+    `First pass ${first.passed}/${first.known}, average turns ${value(tasks.averageTurns)}, maintenance minutes ${value(accounting.maintenanceMinutes)}`),
+    `${t('每项验收通过的交付成本', 'Cost per accepted delivery')} ${accounting.currency ?? ''} ${value(accounting.perAcceptedDelivery)}`,
+    `${t('效率评分', 'Efficiency score')} ${value(efficiency.score)} · ${t('两期覆盖天数', 'Observed days across both periods')} ${efficiency.coverage.coveredDays}`)
+  if (!efficiency.coverage.ready) lines.push(`${t('待补证', 'Missing evidence')} ${efficiency.coverage.pending.join(', ')}`)
+  for (const item of report.adoption.slice(0, 5)) {
+    lines.push(`${item.knowledgeId} · ${t('曝光 / 读取 / 凭证采用 / 验收通过', 'exposed / read / artifact-linked / accepted')} ${item.exposed} / ${item.read} / ${item.adopted} / ${item.accepted} · ${t('后续复发', 'recurrence')} ${item.recurringSessions}/${item.followUpSessions}`)
+  }
   for (const row of outcomes.tools) lines.push(`${row.tool} · ${t('上期 → 本期明确纠正率', 'correction rate, previous → current')} ${value(row.previous.correctionRate)} → ${value(row.current.correctionRate)}`)
   for (const item of effects.items) lines.push(`${item.knowledgeId} · ${t('曝光 / 读取会话', 'exposures / read sessions')} ${item.exposures} / ${item.readSessions}`)
   if (!paired) lines.push(t('未附配对，日常记录无法确定净收益。', 'No pairs supplied. Observations alone cannot establish savings.'))
@@ -65,7 +81,7 @@ function format(report, zh) {
     }
     for (const row of paired.knowledge) lines.push(`${row.knowledgeId} · ${t('独立任务', 'tasks')} ${row.tasks} · ${t('Token 毛节省', 'gross tokens saved')} ${value(row.tokens.grossSaved)}`)
   }
-  for (const s of suggestions.slice(0, 5)) lines.push(zh ? `${actions[s.action] ?? s.action} ${s.id} · ${reasonZh(s)}` : `${s.action} · ${s.id} · ${s.why}`)
+  for (const s of priority) lines.push(zh ? `${actions[s.action] ?? s.action} ${s.id} · ${reasonZh(s)}` : `${s.action} · ${s.id} · ${s.why}`)
   for (const warning of report.warnings) lines.push(`${t('注意', 'Warning')} · ${zh ? warningZh(warning) : warning}`)
   return lines.map((s) => oneLine(s)).join('\n')
 }

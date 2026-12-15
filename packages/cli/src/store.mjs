@@ -132,6 +132,14 @@ function ensureMachineIgnore(root) {
   writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`)
 }
 
+// sync 或 experiment 可能先于 init 写入。只在新统计目录内创建忽略规则，不覆盖项目文件。
+export function protectStats(dir) {
+  const file = path.join(dir, '.gitignore')
+  try { fs.writeFileSync(file, '*\n', { flag: 'wx', mode: 0o600 }) } catch (error) {
+    if (error.code !== 'EEXIST' || !fs.lstatSync(file).isFile()) throw error
+  }
+}
+
 /** Serialize read-modify-write sequences for one scope. */
 export function withStoreLock(scope, fn, opts = {}) {
   const paths = layout(scope, opts)

@@ -12,11 +12,14 @@ nebis --version
 nebis demo --locale en
 ```
 
+> **Unreleased features.** npm 0.2.0 predates `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+
 | Goal | Start here |
 |---|---|
-| Connect a host | [Setup and review](#setup-transfer-and-review) · [Install by host](../../README.md#install) |
+| Connect or remove a host | [Setup and review](#setup-transfer-and-review) · [Install by host](../../README.md#install) |
 | Investigate repeated corrections | [Check failures and skill reads](#investigate-repeated-signals-and-measure-costs) · [Track recurrence](#automatic-recall-and-recurring-errors) |
-| Interpret costs and savings | [Offline reports](#offline-reports-and-task-costs) · [Ranking](#ranking-and-local-reports) |
+| Record task outcomes | [Tasks and feedback](#import-local-usage-and-review-tasks) · [Automatic recall experiment](#observe-automatic-recall-in-normal-work) |
+| Interpret costs and savings | [Offline reports](#offline-reports-and-task-costs) · [Efficiency score](#reading-the-efficiency-score) |
 | Check flags or investigate proposals | [Commands](#commands) · [Reports and tracing](#seeing-the-loop) |
 
 ## Why the kernel is inert
@@ -52,13 +55,13 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 
 `setup` targets the current project by default. For Claude Code, replace `zcode` with `claude-code`. Omit `--tool` only when exactly one supported host is detected. Use `--scope user` for personal wiring.
 
-1. Preview with `nebis setup --tool zcode --json`. Check the configuration path and hook command, then review what the selected model may receive.
+1. Preview with `nebis setup --tool zcode --json`. Check `wiring.privacy` for recorded events and context sent to the host. Setup does not sync a database, start an experiment or export all skills.
 2. After review, run `nebis setup --tool zcode --write` to initialize storage, configure hooks and verify files. Check permissions in the host. Setup never grants trust.
 3. Complete a real session, rerun the preview and check that `activity.lastSeenAt` advanced. Use `nebis doctor --json` to inspect host records and `nebis status --locale en` to check scope and reflection progress.
 
 After moving or upgrading the CLI, preview and reapply to repair missing events and outdated paths. Version checks read local package metadata without downloading upgrades. Disabled, invalid or unsafe configurations exit 3.
 
-Setup backs up existing configurations before changing them. Backups may contain sensitive settings. Review paths and session IDs before sharing diagnostics.
+To disconnect the same host and scope, preview `nebis setup --tool zcode --uninstall` and add `--write` to remove recognized direct hook commands. Custom hooks, trust settings and stored data remain. Protect the full configuration backup, which can include unrelated secrets. Review paths in diagnostic output and local session IDs in queue, usage and trace data before sharing. Check Git exclusions for `.nebis/stats/` and logs, especially in older stores.
 
 **Review existing guidance.** Run these checks independently. Both leave skills unchanged.
 
@@ -85,6 +88,62 @@ Keep the acceptance file outside the task folders. `preflight` resolves paths re
 
 Annotate task pairs with both anonymous `sourceProject` and `targetProject` codes to populate `impact` → `breakdown.transfer`. Different codes indicate a cross-project trial. Missing codes stay unknown. Only cross-project rounds declaring exactly one versioned item contribute to per-target portability estimates. One target or one improvement cannot establish general usefulness.
 
+### Import local usage and review tasks
+
+**Inspect existing tasks first.** Run these read-only commands at the project root. No database, price list or pair file is required.
+
+```bash
+nebis tasks --days 7 --json
+nebis daily --locale en
+nebis weekly --locale en
+```
+
+**Optional ZCode usage import.** Substitute your database path and root session ID. The command previews the import. After review, add `--write` and rerun `tasks`.
+
+```bash
+nebis sync --tool zcode --db ./usage.db --session root-id --days 7
+```
+
+`sync --tool zcode` reads only the saved project snapshot. Importing requires an explicitly selected local ZCode SQLite file. It opens the database read-only using `/usr/bin/sqlite3` or, if unavailable, `node:sqlite`. It checks root session ownership against the project and includes descendant requests. Omit `--session` for all matching roots. Every invocation rechecks the window (default seven days). Review the counts, then repeat with `--write` to merge by request ID into `.nebis/stats/sync-zcode.json`. No background sync runs. Repeating a request updates its metadata without counting it twice. Distinct retries still cost tokens. Synced requests replace same-session ZCode snapshots, so check window coverage.
+
+Only selected session, request and turn columns are queried. Stored rows contain hashed identifiers, time, checked model and variant labels, child and retry flags, token counts and tool counts. No message bodies, prompts, tool output, configuration or raw session IDs are imported. Linked databases and sidecars are rejected. Keep the database private and remember that shell history may retain paths and IDs.
+
+ZCode and Claude Code `UserPromptSubmit` hooks record task boundaries without prompt text. An explicit task ID takes precedence. A repeated turn is deduplicated. Without an ID, a new request starts a task while recognized continuations and corrections stay with the previous task. Check inferred boundaries. Events use task or turn links before timestamps. Older records without boundaries fall back to one task per project, host and session, with unknown turns.
+
+**Record manual feedback.** Substitute the task ID and measured minutes. This previews a correction.
+
+```bash
+nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
+```
+
+Choose a retained task in this project by its full 24-hex `tasks` ID. Omit `--task` only for a unique match. Choose exactly one of `--accepted`, `--rejected` or `--corrected`. Preview first, then add `--write` to append. A correction rules out first pass without deciding acceptance. Otherwise the first explicit verdict determines first pass. Execution success alone leaves acceptance unknown. The latest explicit verdict, human minutes (`--minutes`) and maintenance minutes (`--maintenance`) are independent. Use nonnegative minutes, including zero when measured. Omitted values do not imply zero. `--purpose` labels task costs as `delivery` (default), `maintenance` or `experiment`.
+
+**Optionally attach proof.** Importing usage alone cannot reconstruct knowledge versions. Check for a prompt hook task boundary and a version actually shown or read in `tasks --json`. If both `knowledgeIds` and `readIds` are empty, record manual feedback without `--proof`.
+
+```bash
+nebis feedback --task 0123456789abcdef01234567 --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json
+```
+
+`--evidence` defaults to `user`. A `test`, `ci` or `commit` label and a versioned `--knowledge` ID alone are manual claims. For `--proof`, supply one of these three labels, `--task` and an exact version from that task’s `knowledgeIds` or `readIds` (`skill:orders@0123456789ab` or `memory:build@0123456789ab`). Use exactly four fields in `proof.json` and substitute the artifact’s actual lowercase SHA-256.
+
+```json
+{"taskId":"0123456789abcdef01234567","knowledgeId":"skill:orders@0123456789ab","file":"checks/result.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+Both files must be regular files under the project root, addressed relative to it, without links or `..`. The manifest is limited to 64 KiB. Feedback stores its digest. The check binds bytes to a task and version. It does not run tests, authenticate a commit or establish that the knowledge caused the result.
+
+### Observe automatic recall in normal work
+
+```bash
+nebis experiment plan --days 14
+nebis experiment start --days 14 --write
+nebis experiment report --prices prices.json --json
+```
+
+Project scope only. `plan` and `report` are read-only. `start` and `stop` preview unless given `--write`. Choose 14–30 whole days at start (default 14). The window is locked. Use `nebis experiment stop --write` to end early. **Save feedback before stopping the experiment or letting it expire.** Later entries are excluded from that round. Save the report before starting a new round.
+
+With prompt hooks active, each eligible new session is assigned once, targeting 1:1 by task type and tool. All tasks in that session stay together. Baseline skips automatic recall and candidate follows normal policy, which may also skip injection. Run each real task once. Existing sessions and historical imports cannot provide a retrospective control group. Inspect assigned, matched, missing and contaminated counts. Baseline exposure or use stays in its assigned group. Deltas subtract baseline from candidate, weighting observed sessions equally after averaging known tasks within each. Amounts state their price basis: `estimate` for local rates on measured usage, `scenario` for hypothetical amounts, `unknown` without a price source, and `mixed` when one currency mixes bases. A cost delta needs one shared known basis and stays empty otherwise. Model strata are retrospective. Pointwise 95% Hoeffding bounds for binary metrics assume independent sessions and exclude missing outcomes. Sparse feedback, repeated looks and early stopping limit inference. No causal conclusion follows.
+
 ### Offline reports and task costs
 
 ```bash
@@ -94,12 +153,12 @@ nebis cost --days 7 --prices prices.json
 nebis roi --days 30 --file pairs.json --prices prices.json
 nebis daily --prices prices.json --impact pairs.json
 nebis weekly --prices prices.json --impact pairs.json --locale zh
-nebis insights --projects dir1,dir2 --html
+nebis insights --projects dir1,dir2 --prices prices.json --html
 ```
 
-`tasks` and `cost` default to seven days and accept exact `--tool` and `--model` filters. A task groups one project, host and session. Each counts at most once for failure (S1) and once for explicit correction (S2). Check the latest explicit `accepted` and `humanMinutes` separately. A successful command alone leaves acceptance unknown.
+`tasks` and `cost` default to seven days and accept exact `--tool` and `--model` filters. `tasks` excludes mixed-model tasks when filtering by model. Task amounts require complete pricing in one currency.
 
-Host and plugin records use uncached `billing.input` by default. Set `billing.inputIncludesCache: true` on ingestion if the provider includes both cache reads and writes in its input count. The kernel subtracts both before storage. Always use disjoint counts in pair files. Plain `record` entries have source `agent` and are excluded from host observations. Supply manual measurements in pair files. Scenario prices are preview-only for ranking. Verify the rates and use `basis` of `estimate` before saving weights with `ranking --prices`.
+Host and plugin records use uncached `billing.input` by default. Set `billing.inputIncludesCache: true` on ingestion if the provider includes both cache reads and writes in its input count. The kernel subtracts both before storage. Always use disjoint counts in pair files. Plain `record` entries have source `agent` and are excluded from host observations. Use pair files for separately measured comparisons. Scenario prices are preview-only for ranking. Verify the rates and use `basis` of `estimate` before saving weights with `ranking --prices`.
 
 Use `cost --examples` to build a local `prices.json`. The top-level `basis` defaults to `estimate`. The example uses `scenario` for hypothetical rates. Replace the example rates per million tokens for `input`, `cacheRead`, `cacheWrite` and `output`. `cost` uses the selected store’s `prices.json` unless `--prices` supplies a file. It matches `provider` and `model` exactly, selects the latest `effectiveFrom` on or before the UTC usage date, and reports coverage and subtotals by currency. Missing usage or rates leave the amount unknown. These are offline estimates, separate from provider invoices.
 
@@ -107,11 +166,44 @@ For paired `impact` data, `baseline`, `candidate` and `overhead` can each includ
 
 `roi [--days 30] [--file pairs.json] [--prices prices.json]` applies the time window only to everyday activity. Without pairs, check coverage. With a file, review the **whole batch**. Net savings use all double-pass rounds less maintenance once. For sensitivity, take the median within each task, give tasks equal weight, then remove the largest positive task if another remains. Check the quartiles and whether net savings turn negative, including the monetary result. Missing required quantities, rates or a common currency leave monetary savings unknown.
 
-`daily` and `weekly` cover the rolling last 24 hours and seven days respectively. Both accept optional `--prices` and a whole `--impact` attachment. In `insights`, `--projects dir1,dir2` selects local project stores only for the offline task table. Other summaries still use the current store. The interactive table labels projects `P1`, `P2` in order, hashes model and skill names, and dates each task by its last activity in UTC. Use `--locale zh` for Chinese text in the main reports and in `setup`, `status` and `doctor`. JSON field names and reason codes stay stable.
+`daily` and `weekly` cover the last 24 hours and seven days. Both accept `--prices` and a whole `--impact` attachment. Use `--locale zh` for Chinese text in the main reports, `setup`, `status` and `doctor`. JSON field names and reason codes stay stable.
+
+`insights --projects dir1,dir2` builds a local `dashboard` with task rows and per-project `summaries`. Compare daily and model breakdowns, pricing coverage by currency, skill context and knowledge exposure, reads and adoption. Explicit projects get labels `P1`, `P2` in order. Model, skill and knowledge labels use digests. Dates use the last host record in UTC or task start when absent. `--prices` supplies a common price file, otherwise each store uses its own. Other sections still describe the current store. Inspect the full report before sharing.
+
+### Reading the efficiency score
+
+Use `nebis roi --days 14 --prices prices.json --json` to compare two adjacent 14-day windows. `daily`, `weekly` and `roi` report the same `efficiency` measures for their respective windows. Check `coverage.pending` and each metric’s `current` and `previous` counts before interpreting a change.
+
+| Metric | Weight | Numerator / denominator |
+| --- | ---: | --- |
+| `firstPass` | 30% | First passes / tasks with a first-pass determination |
+| `correction` | 20% | Corrected tasks / tasks with known correction status |
+| `recurrence` | 20% | Recurring sessions / comparable new sessions. Use the highest proposal rate, subtracting prior cumulative counts for the same proposal. |
+| `costPerSuccess` | 15% | Estimated cost of all attempts / explicitly accepted deliveries. Human minutes use the same denominator separately. |
+| `turns` | 10% | Total interaction turns / tasks with recorded positive turns |
+| `maintenance` | 5% | Maintenance minutes / tasks with recorded maintenance time |
+
+Both windows need a denominator of at least three per metric, including each comparable proposal. Across both windows, tasks must cover at least 14 distinct UTC dates within a span of at most 30 days. A daily comparison alone cannot qualify. Check task IDs for conflicts or overlap, dates, models, failures, acceptance, human minutes, complete same-currency estimates and history warnings. Missing evidence yields `insufficient-data` and a null total. No zeros are imputed and weights stay fixed.
+
+If the total is missing, check the reasons in `efficiency.coverage.pending`.
+
+| Reason | Check first |
+|---|---|
+| `recurrence` | Only proposals applied within the two windows and still `merged` qualify. The previous window needs an eligible proposal and comparable sessions. Proposals first applied in the current window alone cannot qualify. |
+| `history` | Inspect `excluded` and `warnings` in `tasks --json`. Excluded records or incomplete history in either window block scoring. This includes manual `record` entries with the default `agent` source. |
+| `pricing` | Check effective dates and rates and confirm `estimate` pricing. The example uses `scenario` for hypothetical rates. |
+
+Only first pass favors increases. Each metric starts at 50 and adds 50 times the favorable difference divided by the larger value. Two zeros tie. Any metric regression, higher failure rate, lower acceptance rate or higher human minutes per success caps the weighted score at 49. The score describes observed change and cannot establish causality.
+
+`accounting.purposes` separates delivery, maintenance and experiment costs. `perAcceptedDelivery` divides all attempts including overhead by accepted **delivery** tasks only. Missing delivery verdicts, no accepted deliveries or incomplete or irreconcilable prices leave it unknown. Minutes stay separate. `--prices` applies to measured usage and priced pair comparisons. `scenario` models hypothetical amounts and cannot produce an efficiency score. `estimate` applies local rates to measured usage. Check actual charges against the provider invoice.
+
+`adoption` separates exposure, read, proof-linked adoption and acceptance of those tasks by knowledge version. Recurrence checks matching fingerprints in later independent sessions for the same project, tool, source and version. Without comparable sessions the rate is unknown. Each report lists up to three priorities in `priority`, deduplicated by action and item. Review the evidence before acting.
 
 ### Review guidance and prepare a comparison
 
-`patterns --days 30` groups possible common causes across at least two host sessions. `stale --days 30 [--file baseline.json]` flags guidance for review without changing it. Missing recorded use alone does not establish obsolescence. In the optional baseline, replace the sample version with the current 12-hex suffix, the package range with its exact declaration in `package.json`, and the file hash with the 64-hex SHA-256 of the project-relative file.
+Run `nebis skills audit --dir ./extra-skills`, `nebis skills overlap --dir ./extra-skills` or `nebis skills optimize --dir ./extra-skills` to review inventory and description costs, overlapping triggers or suggested edits. The optional directory augments the project or user store. Its read history is unknown. Linked entries are skipped. Core description cost rounds up one token per four UTF-8 bytes per skill. Missing reads alone cannot justify removal. `nebis improve --skill x --draft` adds evidence and regression checks for the current version. All four commands are read-only.
+
+`patterns --days 30` groups related fingerprints across at least two identifiable host sessions from the same source. Check category, variants, dates and confidence before attributing a cause. `stale --days 30 [--file baseline.json]` flags guidance for review without changing it. Missing recorded use alone does not establish obsolescence. In the optional baseline, replace the sample version with the current 12-hex suffix, the package range with its exact declaration in `package.json`, and the file hash with the 64-hex SHA-256 of the project-relative file.
 
 ```json
 {"items":[{"knowledgeId":"memory:build@0123456789ab","dependencies":{"typescript":"^5.6.0"},"files":{"tsconfig.json":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]}
@@ -125,7 +217,9 @@ For paired `impact` data, `baseline`, `candidate` and `overhead` can each includ
 
 ### Ranking and local reports
 
-`ranking` shows active weights. Preview measured pairs with `--file`. Only single, versioned items in `source: real` data with at least three independent tasks can be reweighted. Mixed quality changes or a single regressed task leave the weight unchanged. With no improvement, two to four regressed tasks receive ×0.9 and five or more receive ×0.75. With unchanged quality, a cost penalty requires negative total and median task savings for the same metric. Three or four double-pass tasks receive ×0.9, five or more ×0.75. Quality gains without regression or qualifying savings receive ×1.25. Explicit `ranking --file pairs.json --prices prices.json` substitutes estimated money for tokens and keeps minutes and corrections in the decision. This never overrides relevance thresholds or budgets. `ranking --file pairs.json --write` replaces the local weights for that scope. They expire after 30 days and apply only to the measured version. `ranking --uninstall --write` clears them. `insights --html` prints standalone HTML. Add `--write` to save it under `reports/` and `--json` to get its path. Review metrics and identifiers before sharing.
+Use `nebis ranking --task-type bugfix --file pairs.json` with pairs chosen for that category. The flag targets a separate snapshot for `simple-qa`, `bugfix`, `complex-dev` or `default`. It does not filter the file. Preview `nebis recall --preview --task-type bugfix --json -- "fix order export"` to check selection, weight source and manual-only skips. Automatic recall prefers a matching type and version, then a global weight, then relevance. `auto` is available for recall preview only. `nebis ranking --task-type bugfix --uninstall --write` clears just that category.
+
+`ranking` shows the global snapshot by default. Preview measured pairs with `--file`. Only single, versioned items in `source: real` data with at least three independent tasks can be reweighted. Mixed quality changes or a single regressed task leave the weight unchanged. With no improvement, two to four regressed tasks receive ×0.9 and five or more receive ×0.75. With unchanged quality, a cost penalty requires negative total and median task savings for the same metric. Three or four double-pass tasks receive ×0.9, five or more ×0.75. Quality gains without regression or qualifying savings receive ×1.25. Explicit `ranking --file pairs.json --prices prices.json` substitutes estimated money for tokens and keeps minutes and corrections in the decision. This never overrides relevance thresholds or budgets. `ranking --file pairs.json --write` replaces the global snapshot for that scope. They expire after 30 days and apply only to the measured version. `ranking --uninstall --write` clears the global snapshot. `insights --html` prints standalone HTML. Add `--write` to save it under `reports/` and `--json` to get its path. Review metrics and identifiers before sharing.
 
 `ranking --file` previews `manualOnly: true` for a single version with at least five independent, individually attributed tasks when every round regressed from pass to fail, or when every round passed on both sides, cost strictly increased and neither minutes nor corrections fell in any round. Cost uses tokens by default. With `--prices`, every round must cost more at one common price version. Only `--write` pauses automatic injection. Manual `recall` stays available. Older snapshots retain their weighting behavior. A version change, expiry or uninstall ends the pause.
 
@@ -155,7 +249,7 @@ nebis recurrence p-20261214-001 --days 7 --json
 
 Preview first, then write to the user configuration. Check the pinned CLI path and rewire if the installation moves. For a single repository, add `--scope project` to both commands and review the workspace hooks in ZCode. Uninstall with `nebis adapters --uninstall --tool zcode --write` in the same scope. Installation does not grant trust. Avoid wiring both scopes for one repository.
 
-`nebis recall --preview --task-type bugfix -- "fix order export"` shows the classification, header cost and remaining budget without recording exposure. The preview-only `--task-type` overrides `RECALL_TASK_TYPE` in `.nebis/config.json` (default `auto`). `RECALL_TASK_BUDGETS` sets `limit`, `maxBytes` and `maxTokens` by type. Defaults are 1 item, 384 bytes and 96 tokens for `simple-qa`, and 3 items, 768 bytes and 192 tokens for `bugfix`. `complex-dev` and `default` inherit global limits. Task budgets can only tighten global limits. The token estimate rounds UTF-8 bytes divided by four up to the next integer.
+`nebis recall --preview --task-type bugfix -- "fix order export"` shows the classification, header cost and remaining budget without recording exposure. For `recall`, `--task-type` requires `--preview` and overrides `RECALL_TASK_TYPE` in `.nebis/config.json` (default `auto`). `RECALL_TASK_BUDGETS` sets `limit`, `maxBytes` and `maxTokens` by type. Defaults are 1 item, 384 bytes and 96 tokens for `simple-qa`, and 3 items, 768 bytes and 192 tokens for `bugfix`. `complex-dev` and `default` inherit global limits. Task budgets can only tighten global limits. The token estimate rounds UTF-8 bytes divided by four up to the next integer.
 
 Automatic matching filters common question wording such as “what is” and preserves uppercase acronyms such as `CAN`. In `recall --preview --json`, `decision.action` is `inject` or `skip`, `reason` explains the overall decision, and `skipped` counts inspected candidates by exclusion reason. Inspection stops when the item limit is reached. Manual `recall` still searches the original terms.
 
@@ -193,8 +287,12 @@ init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
 setup [--tool <id>]      preview host wiring and local versions, add --write to apply
+setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
 demo                     try the full workflow in a temporary store
-tasks [--days 7]         review host sessions and explicit acceptance
+sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  preview or merge project usage
+tasks [--days 7] [--prices prices.json]  inspect task boundaries, usage and acceptance
+feedback [--task <id>] --accepted|--rejected|--corrected [--write]  preview or record one verdict or correction
+experiment plan|start|stop|report [--days 14..30]  study project recall, add --write to start or stop
 cost [--days 7] [--prices prices.json]  estimate observed costs by currency
 cost --examples          print a local price table template
 roi [--days 30] [--file pairs.json] [--prices prices.json]  review coverage, net savings and sensitivity
@@ -205,11 +303,12 @@ patterns [--days 30]     find possible causes across sessions
 compare --file compare.json [--write]  prepare a replay card without running it
 recall --preview --task-type <type> -- <text…>  preview automatic context and limits
 preflight --file <path>  check dispatch folders and acceptance hashes, --examples shows input
-ranking [--file <path> [--prices prices.json]]  inspect or preview measured weights, add --write to save
+ranking [--task-type <type>] [--file <path> [--prices prices.json]]  preview weights, add --write to save
 conflicts                find incompatible rules and source locations
 improve [skill]          draft improvements for repeated post-read signals
+improve --skill <name> --draft  show evidence and regression checks
 lessons --file <path>    extract review drafts from controlled behavior checks
-insights --html [--projects dir1,dir2]  render an offline report, add --write to save it
+insights --html [--projects dir1,dir2] [--prices prices.json]  render the dashboard, add --write to save
 recall <text…>          search local memory and skill descriptions (default 3 hits)
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
@@ -253,6 +352,7 @@ proposal list           pending, merged, rejected and rolled-back proposals
 proposal show <id>      full proposal for review
 proposal accept|reject|rollback
 skills                  list skills across scopes
+skills audit|overlap|optimize [--dir <path>]  inspect skills and suggest changes without writing
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
 versions <skill> --show <hash>     print a stored version's body without applying it

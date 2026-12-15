@@ -114,6 +114,35 @@ test('用户库按项目摘要隔离，忽略通用失败、偏好和无指纹�
   assert.deepEqual(report({ days: 1 }).suggestions, [])
 })
 
+test('指定技能草稿绑定版本、行号和证据，给出前后验证与回归计划，拒绝自动应用', (t) => {
+  const { store, read, event, run, version } = sandbox(t)
+  for (const id of ['private-a', 'private-b']) {
+    read(id)
+    event(id, { signals: [failure, correction, { type: 'S1', refs: ['ShellError(ERR_INVALID_ARG_TYPE)', 'ShellError(TS2345)'] }] })
+  }
+  const flags = { skill: 'demo', draft: true }
+  const before = fs.readdirSync(store, { recursive: true })
+  const result = run(flags)
+  assert.equal(result.suggestions.length, 4)
+  for (const s of result.suggestions) {
+    assert.equal(s.version, version)
+    assert.equal(s.evidence.source, 'native-hook')
+    assert.equal(s.evidence.firstSeen, at(1))
+    assert.equal(s.evidence.lastSeen, at(1))
+    assert.equal(s.sessions, 2)
+    assert.ok(s.validation.before.includes(version))
+    assert.ok(s.validation.after && s.validation.regression && s.validation.status === 'not-run')
+  }
+  assert.equal(new Set(result.suggestions.map((s) => s.draft)).size, 4)
+  assert.deepEqual(result.suggestions.find((s) => s.signal === 'S2').lines, [7])
+  assert.deepEqual(run({ skill: 'other', draft: true }).suggestions, [])
+  const zh = run({ ...flags, locale: 'zh', json: false })
+  for (const label of ['改进草稿', '第 6 行', '修改前', '修改后', '回归', '未执行']) assert.ok(zh.includes(label), zh)
+  for (const extra of [{ apply: true }, { write: true }, { rollback: true }, { skill: '../private' }, { skill: '' }]) run({ ...flags, ...extra }, [], 2)
+  run(flags, ['other'], 2)
+  assert.deepEqual(fs.readdirSync(store, { recursive: true }), before)
+})
+
 test('空证据、损坏日志和非法参数均安全处理', (t) => {
   const { run, store } = sandbox(t)
   assert.deepEqual(run().suggestions, [])
