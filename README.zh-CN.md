@@ -20,7 +20,13 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **版本要求。** 本节新功能需使用 0.5.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.5.1 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+
+**0.5.1 修复说明**
+
+- **任务验收**　DSH 中途开启召回会保留此前可识别的交付。其他项目的任务歧义不会阻塞当前项目验收，重送同轮纠正也不会重开已完成的复验。
+- **重复纠正**　过滤旧版 DSH 事件中的宿主提示。提案生效前开始的任务不计为该版本漏召回。预览失败时保留编辑内容，并按方案提示正文长度上限。
+- **知识治理**　回滚旧提案前须先撤销后续变更。项目改名后仍可核对治理历史并重新预览恢复操作。旧窗口保存额度上限不会恢复已暂停的自动化。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -585,7 +591,7 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.5.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.5.1 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
 

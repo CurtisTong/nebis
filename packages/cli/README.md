@@ -12,7 +12,13 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Version requirements.** Use 0.5.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.5.1 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+
+**0.5.1 fixes**
+
+- **Task reviews.** Turning on DSH recall mid-session preserves earlier identifiable deliveries. Ambiguous tasks in other projects no longer block review. Retrying a correction in the same turn keeps completed reviews intact.
+- **Repeated corrections.** DSH filters host notices in legacy events. Tasks started before a proposal took effect no longer count as recall misses for that version. Failed previews preserve edits, and the form shows the length limit for the selected solution.
+- **Knowledge management.** Undo later changes before rolling back an older proposal. After renaming a project, you can still inspect its history and preview a restore. Saving limits from a stale window leaves paused automation paused.
 
 | Goal | Start here |
 |---|---|
@@ -112,7 +118,7 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.5.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.5.1 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
 

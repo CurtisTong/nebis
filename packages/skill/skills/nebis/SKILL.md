@@ -8,7 +8,7 @@ license: MIT
 
 ## 先判断用户要做什么
 
-本技能面向 0.5.0 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+本技能面向 0.5.1 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 查询任务经验时直接运行 `nebis recall --json -- "任务关键词"`，不要为了检索打开复盘批次。其他操作先运行 `nebis status --json`，核对 `activeScope` 和 `scopes` 中的路径。项目缺少 `.nebis/` 时常规写入会落到 `user`。用户指定项目或个人范围时，从查询到写入都带上 `--scope project` 或 `--scope user`。提案里的 `scope` 表示变更类型，存储位置看 `storeScope`。
 
