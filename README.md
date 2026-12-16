@@ -607,7 +607,9 @@ Schedule templates pin the working directory and `--scope`. Audit is read-only u
 Skill bodies are hash-fenced. `propose` records the current `baseHash`; `accept`
 rejects an `add` over an existing skill and an `amend` whose base moved, so a human
 edit is not overwritten silently. `proposal rollback <id>` restores the prior body,
-and `versions <skill> --restore <hash>` restores any stored version.
+and `versions <skill> --restore <hash>` restores a verified snapshot.
+
+If a memory write succeeds but the proposal stays pending, repair the store and retry `proposal accept <id>` with the original review requirements. The kernel checks the proposal link, content and version chain before completing the merge without rewriting memory. Conflicts and older writes without a verifiable proposal digest stay pending for manual inspection of `memory.jsonl`. To undo the change, finish acceptance and run `proposal rollback <id>`. If the memory was rolled back but the proposal is still marked as merged, repair the store and retry the same command. The kernel checks the memory ID, content and version history. It refuses to change a different memory with the same proposal ID after a branch switch.
 
 Memory amend/retire are high risk and must name a `memoryId`; the kernel records a
 memory `baseHash` and rejects a stale one. Rollback restores the superseded/retired
@@ -758,7 +760,7 @@ Exit codes: `0` success, `1` runtime failure, `2` bad invocation, `3` refused by
 
 After moving or upgrading the CLI, preview and reapply to repair missing events and outdated paths. Version checks read local package metadata without downloading upgrades. Disabled, invalid or unsafe configurations exit 3.
 
-To disconnect the same host and scope, preview `nebis setup --tool zcode --uninstall` and add `--write` to remove recognized direct hook commands. Custom hooks, trust settings and stored data remain. Protect the full configuration backup, which can include unrelated secrets. Review paths in diagnostic output and local session IDs in queue, usage and trace data before sharing. Check Git exclusions for `.nebis/stats/` and logs, especially in older stores.
+To disconnect the same host and scope, preview `nebis setup --tool zcode --uninstall` and add `--write` to remove recognized direct hook commands. Custom hooks, trust settings and stored data remain. `setup` and `adapters` refuse symlinks and multiply linked files in host configuration paths. Updates keep a private backup and atomically replace the file in its directory, preserving permission bits. ZCode removal consults backups for the original switch and empty containers, preserving custom hooks added later. A sibling `.nebis-<digest>.created` marker identifies a new ZCode configuration. On reinstall, an `.origin` file can link the configuration to its original backup. Without reliable installation evidence, removal keeps the switch and outer containers. Updates stop if permissions cannot be preserved. After installation, `missingEvents` and `staleEvents` reflect the verification pass. Protect the full configuration backup, which can include unrelated secrets. Review paths in diagnostic output and local session IDs in queue, usage and trace data before sharing. Check Git exclusions for `.nebis/stats/` and logs, especially in older stores.
 
 **Review existing guidance.** Run these checks independently. Both leave skills unchanged.
 
@@ -1135,12 +1137,14 @@ beside it are per machine), recompute the decay buckets against one clock, and
 never mix windows. The contract is
 [references/analytics-format.md](packages/skill/skills/nebis/references/analytics-format.md).
 
+`analytics --days` accepts decimal digits for a window of 1 to 3650 days. Invalid values exit with code 2.
+
 With `--projects a,b` it also lists claims seen in two or more of those stores
 and not yet in the user store: the candidates `nebis promote` would act on,
 computed read-only. It reads only local files, so it is the local half of the
 team analytics the audit asked for; the other half ships here too — `@nebis/ledger`
 merges these documents from several machines into one offline, auditable account,
-and `nebis-ledger render --html` turns that account into the page a person can
+and `nebis-ledger render --from ./reports --out team.html` turns that account into the page a person can
 carry. Aggregation stays outside the kernel on purpose: it reads files, opens no
 socket, and a CI job can run it beside the stores.
 Every count states its window, because the files are pruned.
@@ -1350,7 +1354,7 @@ down.
 | `counter.json` | `record` restarts at 0, heals the file and says so; `status`/`reflect` refuse, because reading it as zero would skip a reflection |
 | `batch.json` | `record` treats it as "no batch open" and says so; the file heals the next time a batch opens |
 | `usage.jsonl` | readable rows are used, the file is named, and `audit` reports nothing stale — "not used" is unproven |
-| `proposals/*.json` | skipped and named in `proposal list`/`show`/`doctor`/`audit`; `gc` stops pruning |
+| `proposals/{pending,merged,rejected,rolled_back}/*.json` | skipped and named in `proposal list`/`show`/`doctor`/`audit`; `gc` stops pruning |
 | `replay/{tasks,runs}/*.json` | skipped and named; the readable ones still list and run |
 | `stats/daily.jsonl` | the rows that parse are used and the file is named; `report` says the history before the retained window is unknown rather than counting it as zero |
 | `config.json` | skipped, every threshold at its default, and reported by `status`, `doctor` and `record` |
@@ -1400,7 +1404,7 @@ prevents.
 - A proposal records `ts` when it is written (the schema always documented it; nothing set it), and `proposal show` prints `created`/`applied`. Two fields that only ever held nothing are gone: `replay.cases` (fixed at 1, implying a multi-case runner that does not exist) and the ledger's `scopeOfChange` (copied from a `changeScope` nothing set).
 - A session id longer than 128 characters is shortened, not renamed: `slice(0, 128)` made two ids that share a prefix — what a namespaced id looks like — into one session, and evidence is tied to a session id. Truncation keeps the first 119 characters plus an 8-character digest of the whole value.
 - `project` is derived from `cwd` by the kernel. A payload or proposal that names a different repository is ignored, so `memory.jsonl` cannot claim a claim came from somewhere it never ran.
-- `hook --tool` and `record --tool` accept only a known adapter id; a typo exits 2 instead of filing a record no adapter or `doctor` row can be matched to.
+- `hook` skips unknown tools, duplicate options and parse errors with exit code 0. Use `--json` to see `queued: false` and the reason. `record --tool` still rejects unknown tools with exit code 2.
 - A transcript larger than 32 MiB is read from the tail only, and the record is filed as `unknown` rather than `success`: a clean tail says nothing about the head it never read.
 - A correction is counted once by its text. Claude re-sends the prompt history in `api-request-blob` entries, so the same "不对，重做" appears several times in one transcript.
 - A correction has to follow an agent action. The opening message of a session is the request, and "don't touch the shared DTO, only the current module" was being filed as the user correcting work that had not happened yet — a false S2 in the data every later reflection reads. The Claude and generic transcript readers, and both plugin summarisers, now require an assistant turn or a tool result before the message; the DSH plugin counts a turn after the session has already finished one, since its event slice starts at the turn boundary. A session whose first message is all the user ever said produces no S2, which is the conservative direction: a missed correction costs one observation, a fabricated one teaches the loop a rule nobody asked for.
@@ -1497,7 +1501,8 @@ and what the kernel does instead of crossing it.
 - Every context block DSH injects arrives as a `user/message`; `source.kind` is what separates it from the person. Measured across the 682 session files in this machine's `~/.dsh/sessions`: 19 kinds, and only `user` (1246 messages) is prose a human typed — `goal` (305), `subagent-settled` (194), `tool-jobs` (286), `user-approval` (56), `skill-invocation` (33), `schedule` (15) and ten more are the host talking to the model. Read as feedback, "Round 1/256 … continue working" and "do not act on it — wrong instead" became S2 signals: of the ten `refs` entries the queue here holds for S2, nine quote injected text, and the tenth came from a record an agent wrote itself with `--source agent` rather than from the adapter. The adapter now requires `source.kind === 'user'` — an absent kind still counts, for captures older than the field — and the `<skill_content>` prefix check stays as the fallback for exactly those. Replayed through the three real sessions that produced the false signals: 182 injected messages, no S2, and the same summariser still counts every real correction.
 - A correction is classified, not just counted. An `S2` signal carries `categories` — counts of `explicit` ("不对，重做", "that's not what I asked"), `instruction` ("改成…"), `preference` ("以后都用…") and `negation` ("no") — classified by whichever adapter read the message. A claim whose `S2` evidence is only weak escalates `evidence-correction-weak` and needs a human, because "the user said something" was what the keyword heuristic used to prove, and a standing preference is not the user rejecting the agent's work. Adapters that do not classify leave the field absent, which is not held against them. `analytics` reports the four kinds.
 - A hook's stdin read has two ceilings, and the second one was missing. `idleMs` bounds silence; each arriving byte restarted it, so a host that trickles — or one that dribbles because it is wedged — held the hook open **indefinitely**: measured at 55 s with a byte every 900 ms, and the same shape removed from the lock path last round. The read now also has a total budget (`maxMs`, 2.5 s — under Codex's 3 s SessionEnd clamp, which also has to cover process startup and the store write) checked on every chunk, so a host that keeps writing cannot keep the turn. Both ceilings are proved by removing them: without the total budget a trickling host held the hook 62 s, without either a silent one held it 52 s. Stated honestly: these are timers, and a throttled process can oversleep one — what the budgets remove is the *logical* unboundedness, and the normal case costs nothing because the host closes stdin immediately.
-- A payload with no session id gets a unique one (`anon-<base36>-<random>`) instead of the shared word `unknown`. Evidence is de-duplicated by `session`+`step`+`signal`, so two unrelated turns recorded as `unknown` collapsed into a single observation — two turns would have counted as one piece of evidence for a proposal.
+- Without a session ID, a stable event or request ID can identify a retry. The key separates sources, hosts, directories, event types, tasks and turns. A tool failure identified by request also needs a tool call ID. Retries remain in the queue and count once in the current reflection window. Claude Code `SessionEnd` can use a single genuine request ID from a complete transcript. Matching text or local sequence numbers alone leave tasks independent.
+- A missing final newline in a task log pauses boundary writes for that session and preserves the original bytes. `tasks` warns about the incomplete line and `doctor` records `task-boundary-incomplete`. Read-only reports retain the complete prefix and attribute events only by explicit links or between two known boundaries. Back up and inspect the final line before repairing it.
 - `hook` never returns a non-zero exit, and that is now structural: the whole body runs inside a try/catch, so a payload shape nobody anticipated cannot reach `die()` either. Fuzzed with arrays, `null`, non-objects, a numeric `cwd`, a `cwd` containing NUL, a 4 KB path and invalid JSON — all exit 0 with either `queued: true` or a named `reason`. Claude Code treats exit 2 on a `Stop` hook as "block and continue the conversation", so a typo in a wired command, a malformed payload, a corrupt queue or a read-only store would have interrupted the user's turn — the opposite of what an inert kernel is for. Failures are silent by default and reported on stderr only with `NEBIS_DEBUG=1`; `--json` carries `{queued: false, reason}`.
 
 ### Locks, writes and concurrency
@@ -1583,7 +1588,7 @@ and what the kernel does instead of crossing it.
 - `versions --restore` and `proposal rollback` refuse a body that is over 256 KiB, not valid UTF-8, or whose frontmatter is missing / names another skill — for the same reason `export` does: restoring it would put an unusable skill back in the agent's path. The frontmatter check lives in `writeSkill`, so it covers every writer; a restore of a version that predates the rule, or one copied in by hand, used to write a `demo/SKILL.md` whose frontmatter said `name: somethingelse`. These refuse with `3` (a rule), not `2` (a bad invocation) — the file is unusable, the command was fine. Each refusal names the **stored version** (`version aaaaaaaaaaaa of demo has no frontmatter block`) and offers the way out — `— inspect it with \`nebis versions demo --show aaaaaaaaaaaa\`` — because "demo body has no frontmatter" points the operator at the live skill when the problem is in `versions/demo/`.
 
 `versions --show <hash>` is that way out: it prints a stored body without applying it and says whether `--restore` would refuse it. Read-only, so it bypasses no gate. The recovery loop for a version that predates the frontmatter rule is `--show` → fix the frontmatter by hand → `propose --file` → `accept`, i.e. the repaired body goes back through the same gate as any other change instead of being written directly. The check reads raw bytes first — a lossy UTF-8 decode would turn invalid input into U+FFFD and pass.
-- The previous skill body is versioned byte-for-byte, and its hash is computed over those bytes, so `versions/<name>/<hash>.md` is always a faithful copy.
+- Updates and removals atomically snapshot the original bytes. `versions --show`, `versions --restore` and proposal rollback check the first 12 hex digits of SHA-256 against the filename. Mismatches remain readable for inspection and cannot replace the live skill.
 - One rule decides what counts as a stored version — `^[a-f0-9]{12}\.md$` — and `versions`, `versions --restore` and `gc` all use it. The same applies to `replay/runs/` (`r-*.json`) and `batches/` (`b-*.json`): `gc` used to prune *every* file in those directories, so a hand-written `notes.txt` or a copied `backup.json` was deleted for being in the wrong place. `gc` used to prune *any* `.md` in a `versions/<skill>` directory (so a hand-copied `notes.md` was deleted as history) while never touching `…​.txt`; `versions` hid everything that did not match, so the same directory looked emptier than it was. Foreign files are now listed (`foreign` in JSON, a `note` in text) and left alone.
 - A directory under `skills/` with no `SKILL.md` is reported by `doctor` (`problem: "no-skill-md"`). `listSkills` filters it out — correctly, it is not a skill — which meant a hand-created directory or an interrupted write left no trace anywhere: `skills` was short by one and `doctor` said nothing.
 - A skill already in the store that is over 256 KiB, or is not valid UTF-8, is reported by `doctor` (`defects.unusableSkills`) and refused by `export` — an existing link to one is removed rather than left in the agent's path. Same limit as a proposal body, so the rule holds for skills that predate it.
@@ -1855,7 +1860,9 @@ metapackage lives under the scope; the `nebis` command it installs is unchanged.
 All of them carry `publishConfig.provenance`, so they must be published by CI,
 not from a laptop — npm refuses to attest a publish that has no CI identity.
 
-1. Set the version in every package (they move together) and tag `vX.Y.Z`.
+1. Update all seven package versions and the lockfile together. Pin `@nebis/cli`
+   to that exact version in `@nebis/nebis` and `@nebis/ledger`. Run
+   `node .github/scripts/release.mjs dry-run` offline before tagging `vX.Y.Z`.
    `.github/workflows/release.yml` fails if the tag and any package version
    disagree.
 2. Configure a trusted publisher for each of the seven packages (see *npm: a
@@ -1863,6 +1870,8 @@ not from a laptop — npm refuses to attest a publish that has no CI identity.
    OIDC token (`id-token: write`) is the credential.
 3. Push the tag. A manual `workflow_dispatch` run defaults to `--dry-run`, which
    packs and verifies without touching the registry.
+
+On a rerun of the same commit, the workflow checks `gitHead` and the local package digest for existing versions and publishes missing packages. A version conflict requires a matching commit and digest before publishing can continue. All conflicts share a 12-minute wait. An explicit npm rejection fails the publish step. Registry propagation is checked separately. Verification reads all seven version documents in parallel, downloads the tarballs and checks SHA-512. It then installs the exact `@nebis/nebis` version alone with an empty cache, checks the CLI version and runs `init`. Verification and installation share a 12-minute deadline. On timeout, inspect the package and phase in the log before rerunning the same commit.
 
 The names were unclaimed on the public registry when the workflow was written
 (`@nebis/registry` was added later and checked the same way); the `@nebis` scope

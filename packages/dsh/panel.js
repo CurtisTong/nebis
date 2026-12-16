@@ -746,7 +746,7 @@ export function createPanel({
     // there is nothing for the human to add to "yes".
     if (safeAction_ === 'reject') {
       const said = safeReason(reason) ?? 'manual'
-      args.push('--reason', said)
+      args.push(`--reason=${said}`)
     }
     if (locale !== null) args.push('--locale', locale)
     const result = await kernel(args)

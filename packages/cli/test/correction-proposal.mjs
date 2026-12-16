@@ -69,6 +69,9 @@ try {
   initScope('user', { cwd })
   const paths = layout('project', { cwd })
   for (const session of sessions) appendQueue('project', { session, source: 'native-hook', signals: [{ type: 'S2', categories: { explicit: 1 } }] }, { cwd })
+  fs.writeFileSync(paths.memory, JSON.stringify({ proposal: 'p-20261216-001', retiredBy: 'p-20261216-002' }) + '\n')
+  assert.equal(prepare('rule').proposal.id, 'p-20261216-003')
+  fs.writeFileSync(paths.memory, '')
   const draft = prepare('rule', 'project', {}, [...sessions, 'raw-a']).proposal
   assert.equal(draft.id, 'p-20261216-001')
   assert.equal(draft.ts, new Date(now).toISOString())

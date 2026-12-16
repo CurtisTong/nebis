@@ -6,7 +6,7 @@ import { correctionCategory } from './hook.mjs'
 import { classifyTask } from './recall.mjs'
 import { hostIdDigest as turnDigest } from './record.mjs'
 import { findProjectRoot } from './scope.mjs'
-import { layout, withStoreLock } from './store.mjs'
+import { layout, recordDroppedTurn, withStoreLock } from './store.mjs'
 import { appendJsonl, sha256 } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
 
@@ -46,14 +46,20 @@ export function taskFile(dir, id) {
   return file
 }
 
+class IncompleteTaskLog extends Error {}
+
 // 未写完的末行不能直接续写，否则下一条有效观测也会随之损坏。
-export function readTaskLog(file) {
+export function readTaskLog(file, onIncomplete) {
   let text
   try { text = fs.readFileSync(file, 'utf8') } catch (error) {
     if (error.code === 'ENOENT') return []
     throw error
   }
-  if (text && !text.endsWith('\n')) throw new Error('Incomplete task log.')
+  if (text && !text.endsWith('\n')) {
+    if (!onIncomplete) throw new IncompleteTaskLog('Incomplete task log.')
+    onIncomplete()
+    text = text.slice(0, text.lastIndexOf('\n') + 1)
+  }
   return text.split('\n').filter(Boolean).map((line) => JSON.parse(line))
 }
 
@@ -69,9 +75,9 @@ function follows(text) {
 
 const isoTime = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 
-function readSession(file, key, since, now) {
+function readSession(file, key, since, now, onIncomplete) {
   const rows = []
-  for (const row of readTaskLog(file)) {
+  for (const row of readTaskLog(file, onIncomplete)) {
     if (!isoTime(row?.ts) || !isoTime(row.startedAt) || row.startedAt > row.ts || !hosts.includes(row.tool) ||
         !types.includes(row.type) || ![row.id, row.session, row.project].every(validHash) || sessionKey(row) !== key ||
         !(row.turn === null || validHash(row.turn)) || typeof row.correction !== 'boolean' || Object.keys(row).length !== 9) {
@@ -85,6 +91,7 @@ function readSession(file, key, since, now) {
 export function readBoundaries(scope, cwd, now = Date.now()) {
   const rows = []
   const warnings = new Set()
+  const incomplete = new Set()
   try {
     const dir = taskDirectory(scope, cwd, 'boundaries')
     if (dir && fs.existsSync(dir)) {
@@ -92,15 +99,21 @@ export function readBoundaries(scope, cwd, now = Date.now()) {
       const project = scope === 'project' ? projectDigest(cwd) : null
       for (const name of fs.readdirSync(dir)) {
         if (!name.endsWith('.jsonl')) continue
+        const key = name.slice(0, -6)
         try {
-          const key = name.slice(0, -6)
-          const history = readSession(taskFile(dir, key), key, since, now)
+          const history = readSession(taskFile(dir, key), key, since, now, () => {
+            incomplete.add(key)
+            warnings.add('Task boundaries have an incomplete final line. Uncertain events were excluded.')
+          })
           if (!project || history[0]?.project === project) rows.push(...history)
-        } catch { warnings.add('Skipped unreadable task boundaries.') }
+        } catch {
+          incomplete.add(key)
+          warnings.add('Skipped unreadable task boundaries.')
+        }
       }
     }
   } catch { warnings.add('Incomplete task boundaries.') }
-  return { rows: rows.sort((a, b) => a.ts.localeCompare(b.ts)), warnings: [...warnings] }
+  return { rows: rows.sort((a, b) => a.ts.localeCompare(b.ts)), warnings: [...warnings], incomplete }
 }
 
 // 每次提示只访问这一条会话的日志。钩子不等锁，任意存储错误都不能中断宿主。
@@ -132,5 +145,10 @@ export function observeTask(scope, cwd, input) {
       if (!retry) appendJsonl(file, { ...task, ts, turn, correction: Boolean(prior && correction) })
       return task
     }, { cwd, timeoutMs: 0 })
-  } catch { return null }
+  } catch (error) {
+    if (error instanceof IncompleteTaskLog) {
+      recordDroppedTurn(scope, { tool: input.tool, reason: 'task-boundary-incomplete' }, { cwd })
+    }
+    return null
+  }
 }

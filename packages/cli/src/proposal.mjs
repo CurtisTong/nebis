@@ -14,7 +14,7 @@ import { replayTaskHash, validateReplayTask } from './replay.mjs'
 import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -453,27 +453,12 @@ export function cmdProposal(flags, args, cwd) {
           2,
         )
       }
+    } else if (decision.appliedId) {
+      memoryId = decision.appliedId
     } else if (proposal.scope === 'memory') {
       if (proposal.action === 'add') {
-        const entry = appendMemory(
-          scope,
-          {
-            claim: proposal.claim,
-            evidence: proposal.evidence,
-            status: 'merged',
-            proposal: id,
-            kind: proposal.kind ?? 'fact',
-            // `null` when nothing here is a project: a claim accepted from a
-            // scratch directory applies to the machine, not to a repository, and
-            // naming the directory made it render as `[tmp]`.
-            project: proposal.project ?? findProjectRoot(cwd, { home: os.homedir() }),
-            // Optional lifecycle: absent means "always applied, no known end".
-            ...(proposal.tags === undefined ? {} : { tags: proposal.tags }),
-            ...(proposal.validFrom === undefined ? {} : { validFrom: proposal.validFrom }),
-            ...(proposal.validUntil === undefined ? {} : { validUntil: proposal.validUntil }),
-          },
-          { cwd },
-        )
+        const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
+        const entry = appendProposalMemory(scope, proposal, project, { cwd })
         memoryId = entry.id
       } else if (proposal.action === 'amend') {
         const amended = amendMemory(scope, proposal, { cwd })
@@ -506,6 +491,8 @@ export function cmdProposal(flags, args, cwd) {
           beforeHash,
           afterHash,
           memoryId,
+          // 合并后的 memoryId 指向生效行，另存原提案的目标以便核验修订来源。
+          ...(proposal.scope === 'memory' && proposal.action === 'amend' ? { sourceMemoryId: proposal.memoryId } : {}),
           // `--force` is a human override, not a pass. Record which rule was
           // overridden, or a forced merge is indistinguishable afterwards from
           // one that cleared the gate on its own evidence.
@@ -515,6 +502,10 @@ export function cmdProposal(flags, args, cwd) {
         { cwd },
       )
     } catch (err) {
+      // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文。
+      if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
+        die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Inspect the proposal buckets and ledger.`, 2)
+      }
       // The change is already in the store and the proposal is not settled. Left
       // there, it is live but the record says it never happened: the next `accept`
       // refuses it as `add-over-existing` and files it under `rejected/`, and a
@@ -531,7 +522,7 @@ export function cmdProposal(flags, args, cwd) {
         where +
           (proposal.scope !== 'skill'
             ? `The ${proposal.scope} change was written but the proposal is still pending; ` +
-              `inspect it before re-running, since a second attempt applies it again.`
+              `fix the store and retry accept to verify and settle the existing change.`
             : left === 'nothing-to-undo'
               ? `Skill ${proposal.target} already carried this patch before this run; the proposal is still ` +
                 `pending. Fix the store and re-run to settle it.`
@@ -606,6 +597,10 @@ export function cmdProposal(flags, args, cwd) {
   }
 
   if (action === 'reject') {
+    const pending = listProposals(scope, 'pending', { cwd }).find((row) => row.id === id)
+    if (pending?.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), id).length) {
+      die(`${id} already has a memory change. Verify and finish acceptance before rollback.`, 3)
+    }
     const reason = flags.reason ?? 'manual'
     // `reasonSource: 'human'`: the sentence is the operator's, so it is not
     // classified into the kernel's refusal vocabulary even when it happens to
@@ -623,6 +618,8 @@ export function cmdProposal(flags, args, cwd) {
   if (action === 'rollback') {
     const result = rollbackMergedProposal(scope, id, cwd, flags.reason ?? 'manual')
     if (!result.ok) {
+      // 记忆已经回滚，即使提案移动失败，也不能继续导出旧规则。
+      if (result.memoryChanged) refreshMemorySkill(scope, cwd)
       // Rolling back something already rolled back is settled, not a rule
       // refusal: "no merged proposal" hid the fact that the proposal is one
       // directory away, in `rolled_back/`. `merged` does NOT count — that is the
@@ -660,6 +657,9 @@ export function cmdProposal(flags, args, cwd) {
   }
 
   die(`unknown proposal action: ${action}`, 2)
+  } catch (error) {
+    if (error instanceof ValidationError) die(error.message, 3)
+    throw error
   } finally {
     release()
   }
@@ -805,6 +805,7 @@ export function cmdPropose(flags, args, cwd) {
       if (!target) die(`memory entry not found or not merged: ${proposal.memoryId}`, 3)
       proposal.baseHash = memoryHash(target)
     } else if (proposal.action === 'add') {
+      delete proposal.memoryId
       applyMemoryHistory(proposal, readMemory(scope, { cwd }))
     }
   }
@@ -818,8 +819,12 @@ export function cmdPropose(flags, args, cwd) {
     die(`${proposal.id} was already ${settled.bucket}; proposal ids are not reusable`, 3)
   }
 
-  const pending = listProposals(scope, 'pending', { cwd }).length
-  checkProposalLimit(config, pending, 1)
+  const pending = listProposals(scope, 'pending', { cwd })
+  if (pending.some((row) => row.id === proposal.id) ||
+      (proposal.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), proposal.id).length)) {
+    die(`${proposal.id} already exists in pending proposals or memory history. Choose another id.`, 3)
+  }
+  checkProposalLimit(config, pending.length, 1)
 
   const usage = proposalUsage(scope, proposal, cwd, config)
   let risk
@@ -963,10 +968,12 @@ function proposalUsage(scope, proposal, cwd, config, usage) {
  */
 export function judgeProposal(scope, proposal, { cwd, config = {}, force = false, usage = null } = {}) {
   const id = proposal?.id
+  const entries = proposal?.scope === 'memory' && id ? readMemory(scope, { cwd }) : []
+  const writes = memoryWrites(entries, id)
   const refuse = (type, settle, reason, message, exit = 3, named = refusalOf(reason)) => ({
     merge: false,
     type,
-    settle,
+    settle: settle && !writes.length,
     reason,
     message,
     exit,
@@ -1019,9 +1026,14 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
       4,
     )
   }
-  // 提案等待期间可能已有相同内容被采纳或退役。采纳时在存储锁内重新核对。
+  const appliedId = writes.length ? appliedMemory(scope, proposal, entries, writes) : null
+  if (writes.length && !appliedId) {
+    const reason = 'cannot verify interrupted memory change'
+    return refuse('target', false, reason, `${id}: ${reason}. Inspect memory.jsonl before retrying.`)
+  }
+  // 提案等待期间可能已有相同内容被采纳或退役。仅排除本次已核实的写入。
   if (proposal.scope === 'memory' && proposal.action === 'add') {
-    applyMemoryHistory(proposal, readMemory(scope, { cwd }))
+    applyMemoryHistory(proposal, entries.filter((row) => row !== writes[0]))
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
   const counted = proposalUsage(scope, proposal, cwd, config, usage)
@@ -1058,11 +1070,11 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
   //    through — so it belongs here, after them, and not among the structural
   //    refusals above. Reading it does not change the answer for a proposal
   //    nobody forces: the risk table already made every amend and retire high.
-  if (proposal.scope === 'memory' && (proposal.action === 'amend' || proposal.action === 'retire')) {
-    const fence = memoryFence(proposal, readMemory(scope, { cwd }))
+  if (!appliedId && proposal.scope === 'memory' && (proposal.action === 'amend' || proposal.action === 'retire')) {
+    const fence = memoryFence(proposal, entries)
     if (fence.error !== null) return refuse('target', true, fence.error, `${id} rejected: ${fence.error}`)
   }
-  return { merge: true, risk, overrode }
+  return { merge: true, risk, overrode, ...(appliedId ? { appliedId } : {}) }
 }
 
 export function settledCopy(scope, id, cwd) {

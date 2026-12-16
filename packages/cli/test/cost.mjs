@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { buildCost, loadPrices, priceRow } from '../src/cost.mjs'
+import { normalize } from '../src/record.mjs'
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-cost-'))
 const home = path.join(sandbox, 'home')
@@ -59,6 +60,16 @@ try {
   assert.equal(result.status, 'complete')
   assert.deepEqual(result.coverage, { observed: 3, priced: 3, unpriced: 0, duplicates: 1 })
   assert.deepEqual(result.subtotals, [{ currency: 'CNY', amount: 0.005 }, { currency: 'USD', amount: 0.011 }])
+  for (const tool of ['opencode', 'deepseek-harness']) {
+    const delivery = (ids) => ({ ...normalize({ ts: row.ts, usageKind: 'turn', billing, ...ids },
+      { cwd, tool, source: 'plugin' }), project: row.project })
+    const retry = report([delivery({ request_id: 'req1' }), delivery({ request_id: 'req1' }), delivery({ requestId: 'req1' })])
+    assert.deepEqual(retry.coverage, { observed: 1, priced: 1, unpriced: 0, duplicates: 2 })
+    assert.deepEqual(retry.subtotals, [{ currency: 'USD', amount: 0.005 }])
+    const independent = report([delivery({}), delivery({})])
+    assert.deepEqual(independent.coverage, { observed: 2, priced: 2, unpriced: 0, duplicates: 0 })
+    assert.deepEqual(independent.subtotals, [{ currency: 'USD', amount: 0.01 }])
+  }
   const turn = { ...row, source: 'plugin', tool: 'opencode' }
   const secondTurn = { ...turn, ts: '2026-03-01T01:00:00Z', billing: { ...billing, input: 2000 } }
   assert.equal(report([turn, secondTurn, secondTurn]).subtotals[0]?.amount, 0.012)

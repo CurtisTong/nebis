@@ -90,13 +90,37 @@ export function hostIdDigest(value) {
 }
 
 // 插件在发往内核前已做摘要。直接提交的 requestId 始终按原文处理。
+function requestDigest(id, hash) {
+  if (typeof id === 'string' && id.trim()) return sha256(id)
+  return typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) ? hash : null
+}
+
+const placeholderRequests = new Set(['', 'unknown', 'Unknown', 'UNKNOWN'].map(sha256))
+
+// 任务和轮次可能是局部序号，只用于隔离，不能单独证明重投。
+export function anonymousSession(raw, { tool, source, cwd, transcriptRequestId }) {
+  const id = (value) => typeof value === 'string' && value.trim() && !/^unknown$/i.test(value.trim()) ? value : null
+  const event = id(raw.event_id ?? raw.eventId)
+  const hash = placeholderRequests.has(raw.requestHash) ? null : raw.requestHash
+  const request = requestDigest(id(raw.requestId ?? raw.request_id ?? raw.billing?.requestId), hash)
+    ?? requestDigest(id(transcriptRequestId))
+  const kind = id(raw.hook_event_name ?? raw.hookEventName ?? raw.event)
+  const call = id(raw.tool_use_id ?? raw.toolUseId)
+  // 一次模型请求可并行调用多个工具，单有请求标识无法区分这些失败。
+  if (!event && (!request || (kind === 'PostToolUseFailure' && !call))) {
+    return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  }
+  const task = hostIdDigest(raw.task_id ?? raw.taskId)
+  const turn = hostIdDigest(raw.turn_id ?? raw.turnId)
+  return `anon-${sha256(JSON.stringify([source, tool, cwd, kind, event, request, call, task, turn])).slice(0, 24)}`
+}
+
 export function measurements(raw) {
   const fields = {}
   const billing = billingOf(raw.billing)
   if (billing) fields.billing = billing
-  const id = raw.requestId ?? raw.billing?.requestId
-  if (typeof id === 'string' && id.trim()) fields.requestId = sha256(id)
-  else if (typeof raw.requestHash === 'string' && /^[a-f0-9]{64}$/.test(raw.requestHash)) fields.requestId = raw.requestHash
+  const request = requestDigest(raw.requestId ?? raw.request_id ?? raw.billing?.requestId, raw.requestHash)
+  if (request) fields.requestId = request
   if (typeof raw.accepted === 'boolean') fields.accepted = raw.accepted
   if (Number.isFinite(raw.humanMinutes) && raw.humanMinutes >= 0 && raw.humanMinutes <= Number.MAX_SAFE_INTEGER) {
     fields.humanMinutes = raw.humanMinutes
@@ -171,6 +195,8 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
+  const given = raw.session ?? raw.session_id
+  const directory = typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd
   const fields = measurements(raw)
   if (source === 'plugin') {
     const task = hostIdDigest(raw.task_id ?? raw.taskId)
@@ -191,20 +217,13 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     // kernel reads `source` to tell a parsed failure from an asserted one.
     source: parseSource(source),
     tool: oneLine(adapterTool, 64),
-    // Same rule as the hook: a payload with no session id gets a unique one, not
-    // the shared word `unknown`, so two turns never look like one observation.
-    session: shortSessionId(
-      (() => {
-        const given = raw.session ?? raw.session_id
-        if (typeof given === 'string' && given.trim() !== '') return given
-        return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-      })(),
-    ),
+    session: typeof given === 'string' && given.trim() ? shortSessionId(given)
+      : anonymousSession(raw, { tool: adapterTool, source, cwd: directory }),
     // `project` is derived from cwd by the caller, never taken from the
     // payload: a record that can claim another repository is not evidence of
     // anything. `cwd` carries where it actually happened.
     project: null,
-    cwd: typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd,
+    cwd: directory,
     outcome,
     signals: cleaned,
     ...fields,

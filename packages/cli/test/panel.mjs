@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { initScope, listProposals, writeProposal } from '../src/store.mjs'
 import { apply } from '../../dsh/index.js'
 import { createPanel, createRootResolver, runKernelJson, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
 
@@ -1034,7 +1035,7 @@ await checkAsync('the page can apply a proposal, and only through the kernel', a
   })
   assert(refused.body.ok === true, JSON.stringify(refused.body))
   assert(
-    calls.at(-1) === 'proposal reject p-20261210-900 --reason this one is not the change I wanted',
+    calls.at(-1) === 'proposal reject p-20261210-900 --reason=this one is not the change I wanted',
     calls.at(-1),
   )
 
@@ -1044,11 +1045,36 @@ await checkAsync('the page can apply a proposal, and only through the kernel', a
   assert(calls.at(-1) === 'proposal show p-20261210-900', calls.at(-1))
 })
 
+await checkAsync('面板拒绝理由以短横线开头时，内核按原文保存并移出待审列表', async () => {
+  const cwd = path.join(sandbox, 'reject-project')
+  const home = path.join(sandbox, 'reject-home')
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true })
+  fs.mkdirSync(home)
+  const scope = 'project'
+  initScope(scope, { cwd })
+  const id = 'p-20261210-900'
+  const reason = '-请简短 --force'
+  writeProposal(scope, { id, scope: 'memory', action: 'add', claim: '待审建议' }, { cwd })
+  const run = runKernelJson({
+    command: process.execPath, commandArgs: [path.resolve(HERE, '../bin/nebis.mjs')],
+    scope, cwd, env: { HOME: home, USERPROFILE: home },
+  })
+  const panel = createPanel({ scope, run })
+  const reject = () => panel.action({ action: 'reject', id, reason }, 'zh')
+  const result = await reject()
+  assert(result.ok && result.value.reason === reason, JSON.stringify(result))
+  assert(listProposals(scope, 'pending', { cwd }).length === 0, '拒绝后仍在待审列表')
+  const again = await reject()
+  assert(!again.ok, '同一提案可以重复拒绝')
+  const rejected = listProposals(scope, 'rejected', { cwd })
+  assert(rejected.length === 1 && rejected[0].reason === reason && rejected[0].reasonSource === 'human', JSON.stringify(rejected))
+})
+
 await checkAsync('the action route refuses everything the allow-list does not name', async () => {
   const calls = []
   const panel = createPanel({
     run: async (args) => {
-      calls.push(args.join(' '))
+      calls.push(args)
       return { ok: true, value: {}, ms: 1 }
     },
     resolveRoot: async () => '/tmp/fake-store',
@@ -1067,8 +1093,7 @@ await checkAsync('the action route refuses everything the allow-list does not na
     return { status: response.status, body: await response.json() }
   }
 
-  // A verb that is not on the list, an id that is not a proposal id, and a
-  // reason that tries to be an option: none of them reaches the kernel.
+  // 非法动作和提案编号在调用内核前拦截。
   for (const body of [
     { action: 'rollback', id: 'p-20261210-900' },
     { action: 'accept', id: '--force' },
@@ -1083,10 +1108,12 @@ await checkAsync('the action route refuses everything the allow-list does not na
   }
   assert(calls.length === 0, `the kernel was reached: ${calls.join(',')}`)
 
-  // A reason is one argument, however it is written.
-  await post('/api/nebis/action', { action: 'reject', id: 'p-20261210-900', reason: 'two words' })
-  assert(calls.length === 1, `calls=${calls.join(',')}`)
-  assert(calls[0] === 'proposal reject p-20261210-900 --reason two words', calls[0])
+  // 看似选项的理由也只能作为一个参数的值传给内核。
+  for (const reason of ['two words', '-请简短', '--force', '--scope=user']) {
+    await post('/api/nebis/action', { action: 'reject', id: 'p-20261210-900', reason })
+    const args = calls.at(-1)
+    assert(args.length === 4 && args[3] === `--reason=${reason}`, JSON.stringify(args))
+  }
 })
 
 await checkAsync('the action route is same-origin only', async () => {

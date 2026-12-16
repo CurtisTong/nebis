@@ -12,7 +12,7 @@
  *      and a field without one would be a field every collector guesses at.
  */
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -206,6 +206,55 @@ check('the schema is shipped and every node carries a merge rule', () => {
   walk(schema, '$')
   if (missing.length > 0) throw new Error(`no merge rule: ${missing.join(', ')}`)
   if (unknown.length > 0) throw new Error(`unknown merge rule: ${unknown.join(', ')}`)
+})
+
+check('analytics 仅在省略 --days 时使用配置窗口，接受 1 和 3650 两个端点', () => {
+  const cwd = path.join(sandbox, 'days')
+  fs.mkdirSync(cwd)
+  run(['init'], { cwd })
+  fs.writeFileSync(path.join(cwd, '.nebis', 'config.json'), JSON.stringify({ USAGE_RETENTION_DAYS: 17 }))
+  for (const [args, days] of [[[], 17], [['--days=1'], 1], [['--days', '3650'], 3650]]) {
+    assert.equal(JSON.parse(run(['analytics', '--json', ...args], { cwd })).days, days)
+  }
+})
+
+function assertDaysFailure(args, message) {
+  const result = spawnSync(process.execPath, [BIN, ...args], { cwd: sandbox, encoding: 'utf8' })
+  assert.equal(result.status, 2, args.join(' '))
+  assert.match(result.stderr, /--days/)
+  const failure = JSON.parse(result.stdout)
+  assert.deepEqual(failure, { error: failure.error, code: 2 })
+  assert.match(failure.error, message)
+}
+
+check('analytics 拒绝非法 --days，返回用法错误而不生成报告', () => {
+  const invalid = ['abc', '', '0', '-1', '0.5', '1.5', '3651', 'Infinity']
+  for (const args of [...invalid.map((value) => [`--days=${value}`]), ['--schema', '--days', 'abc']]) {
+    assertDaysFailure(['analytics', ...args, '--json'], /analytics --days.*1 to 3650/)
+  }
+})
+
+check('analytics 的 --days 只接受十进制数字，不能因浮点舍入而接收小数', () => {
+  for (const value of ['0x10', '1e2', '3650.0000000000001', '1.0', '+1', ' 1', '1 ']) {
+    assertDaysFailure(['analytics', `--days=${value}`, '--json'], /analytics --days/)
+  }
+})
+
+check('analytics 在参数解析失败时也遵守 --json 错误契约', () => {
+  for (const args of [
+    ['analytics', '--json', '--days', '-1'],
+    ['analytics', '--json', '--days'],
+    ['analytics', '--days', '--json'],
+    ['--json', 'analytics', '--days', '1', '--days=2'],
+    ['analytics', '--days=1', '--days=2', '--json'],
+  ]) {
+    assertDaysFailure(args, /--days/)
+  }
+  for (const args of [['--days'], ['--days', '-1', '--', '--json']]) {
+    const result = spawnSync(process.execPath, [BIN, 'analytics', ...args], { cwd: sandbox, encoding: 'utf8' })
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, '')
+  }
 })
 
 check('every empty-store report matches the schema', () => {

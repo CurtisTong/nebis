@@ -71,7 +71,7 @@ license: MIT
 ## 评测派发与规则复核
 
 - 验收安装先核对 CLI 与代理入口的 `nebis --version` 一致，再用 `nebis demo --locale zh` 在临时项目和主目录演练全流程，示例不能证明真实收益。
-- 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code` 或 `codex`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。卸载先在相同作用域预览 `nebis setup --tool zcode --uninstall`，写入只移除受管命令，保留自定义钩子、信任设置、配置备份和存储数据。
+- 安装或升级先用 `nebis setup --tool zcode --json` 预览，按宿主可替换为 `claude-code` 或 `codex`。仅唯一明确识别宿主时可省略 `--tool`。版本检查只读本地包信息，默认项目作用域。只在明确授权后加 `--write`，不要自动授信。卸载先在相同作用域预览 `nebis setup --tool zcode --uninstall`，写入只移除受管命令，保留自定义钩子、信任设置、配置备份和存储数据。遇到链接配置请停止写入，先核对实际宿主路径。
 - 用 `nebis skills audit --dir ./extra-skills`、`nebis skills overlap --dir ./extra-skills`、`nebis skills optimize --dir ./extra-skills` 只读检查常驻描述开销、触发重叠和优化建议。可省略额外目录，外部技能使用情况未知。`nebis improve --skill x --draft` 需要至少两个独立会话在读取当前版本后首次出现相同具体信号。结合来源、定位行与回归检查复核，不直接改技能。
 - `nebis ranking --task-type bugfix --file pairs.json` 针对指定类别预览，先手工选择对应配对，参数本身不筛数据。自动召回按版本优先用类别快照，再回退全局和相关性。按类别卸载也要带同一个 `--task-type`，`auto` 只用于召回预览。
 - 批量评测在派发前运行 `nebis preflight --file manifest.json --json`。用已冻结的哈希锁定任务和源码，要求 `ok` 为真。只用 `dispatch` 中对应轮次和组别的绝对目录，拒绝后不得猜路径或沿用旧目录。跨项目复用时在配对中同时声明 `sourceProject`、`targetProject` 和实际版本化 `knowledgeIds`。
@@ -314,7 +314,9 @@ pre-approves the change. `--force` does not override that refusal.
 refuses an `add` whose target now exists, and refuses an amend whose `baseHash`
 no longer matches: re-propose against the current body instead of overwriting a
 human edit. `proposal rollback <id>` restores the prior body (or removes a newly
-added skill); `versions <skill> --restore <hash>` restores any stored version.
+added skill); `versions <skill> --restore <hash>` verifies the stored bytes against the hash before restoring.
+
+记忆已写入但提案仍待审时，修复存储后按原审阅要求重试同一条 `proposal accept <id>`。先核对历史冲突，避免重新提交。撤销前须先完成合并。
 
 Memory is stricter than append-only now: an amend/retire proposal must name a
 `memoryId` and carries the kernel-computed memory `baseHash`. Accept is

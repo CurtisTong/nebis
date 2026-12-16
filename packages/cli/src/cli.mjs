@@ -15,7 +15,7 @@ import { RiskError, classify, parseSchedule, passesGate } from './risk.mjs'
 import { defaultWriteScope, discoverProjectRoot, findProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { SKILL_NAME, ValidationError, assertProposalShape, assertSkillName, assertVersionHash } from './validate.mjs'
-import { BATCH_ID, acquireStoreLock, appendMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, memoryHash, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, summarizeBatch, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
+import { BATCH_ID, acquireStoreLock, appendMemory, appendProposalMemory, appendUsage, appendQueue, bumpCounter, closeBatch, initScope, layout, listProposals, listSkills, memoryHash, memoryWrites, moveProposal, foreignVersionFiles, proposalsSince, recordDroppedTurn, readBatch, readCounter, readMemory, readSkill, readQueueSince, summarizeBatch, showVersion, readReplayRun, readReplayTask, readUsage, listReplayRuns, listReplayTasks, resetCounter, restoreSkill, skillVersions, writeBatch, withStoreLock, writeReplayRun, replayLedger } from './store.mjs'
 import { appendJsonl, exists, nowIso, oneLine, readJson, sha256, shortSessionId, today, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, assertProjectDirectory, die, dieBlock, loadConfig, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { applyMemoryHistory, cmdProposal, cmdPropose, replayRunHistory } from './proposal.mjs'
@@ -537,6 +537,13 @@ async function cmdRecord(flags, cwd) {
   out(result, flags.json, `queued  ${result.summary}  ->  reflect=${result.reflect} (${result.reason})${suffix}`)
 }
 
+function reportHookSkip(json, reason, detail = '') {
+  if (process.env.NEBIS_DEBUG === '1') {
+    process.stderr.write(`nebis: hook skipped: ${oneLine(reason)}${detail ? ` ${oneLine(detail)}` : ''}\n`)
+  }
+  if (json) out({ queued: false, reason }, true)
+}
+
 async function cmdHook(flags, cwd) {
   // A hook runs inside another tool's lifecycle. Claude Code treats exit code 2
   // on a Stop hook as "block the conversation, continue it", so any failure here
@@ -566,12 +573,7 @@ async function cmdHook(flags, cwd) {
     if (reason !== 'empty-payload') {
       recordDroppedTurn(dropScope, { tool: flags.tool ?? null, reason, detail }, { cwd })
     }
-    // Debug output still goes through `oneLine`: `detail` can be an error message
-    // carrying a path, and a stray newline would make one skip look like two.
-    if (process.env.NEBIS_DEBUG === '1') {
-      process.stderr.write(`nebis: hook skipped: ${oneLine(reason)}${detail ? ` ${oneLine(detail)}` : ''}\n`)
-    }
-    if (flags.json) out({ queued: false, reason }, true)
+    reportHookSkip(flags.json, reason, detail)
   }
 
   try {
@@ -2079,7 +2081,12 @@ function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
     }
     let risk
     try {
-      if (!submission) applyMemoryHistory(proposal, readMemory(scope, { cwd }))
+      const entries = readMemory(scope, { cwd })
+      if (memoryWrites(entries, proposal.id).length) {
+        skip('interrupted-memory-change')
+        continue
+      }
+      if (!submission) applyMemoryHistory(proposal, entries)
       risk = classify(proposal, config, usage)
     } catch (err) {
       if (err instanceof RiskError) {
@@ -2097,18 +2104,8 @@ function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
       skip(`gate:${gate.reason}`)
       continue
     }
-    const entry = appendMemory(
-      scope,
-      {
-        claim: proposal.claim,
-        evidence: proposal.evidence,
-        status: 'merged',
-        proposal: proposal.id,
-        kind: proposal.kind ?? 'fact',
-        project: proposal.project ?? findProjectRoot(cwd, { home: os.homedir() }),
-      },
-      { cwd },
-    )
+    const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
+    const entry = appendProposalMemory(scope, proposal, project, { cwd })
     moveProposal(
       scope,
       proposal.id,
@@ -2510,19 +2507,18 @@ function assertNoRepeatedFlags(argv) {
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
-      if (name === '--file' && argv.includes('impact')) die('--file was given twice', 2)
-      die(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`, 2)
+      if (name === '--file' && argv.includes('impact')) throw new Error('--file was given twice')
+      throw new Error(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`)
     }
     seen.set(name, value)
   }
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  assertNoRepeatedFlags(argv)
-  let parsed
-  try {
-    parsed = parseArgs({
+  function parse(strict) {
+    return parseArgs({
       args: argv,
+      strict,
       allowPositionals: true,
       options: {
         scope: { type: 'string' },
@@ -2595,7 +2591,19 @@ export async function main(argv = process.argv.slice(2)) {
         version: { type: 'boolean', short: 'v', default: false },
       },
     })
+  }
+
+  let parsed
+  try {
+    assertNoRepeatedFlags(argv)
+    parsed = parse(true)
   } catch (err) {
+    // 宽松解析只用于定位命令；缺值的 --days 可能吞掉后面的 --json。
+    const [command] = parse(false).positionals
+    const end = argv.indexOf('--')
+    const json = argv.slice(0, end < 0 ? argv.length : end).includes('--json')
+    if (command === 'hook') return reportHookSkip(json, 'invalid-arguments')
+    if (command === 'analytics') setJsonRequested(json)
     die(err.message, 2)
   }
 
@@ -2619,6 +2627,7 @@ export async function main(argv = process.argv.slice(2)) {
   // English: a reader who asked for a language and got another one has no way
   // to know.
   if (flags.locale !== undefined && normalizeLocale(flags.locale) === null) {
+    if (command === 'hook') return reportHookSkip(flags.json, 'invalid-arguments')
     die(`invalid --locale: ${flags.locale} (known: ${LOCALES.join(', ')})`, 2)
   }
   const cwd = process.cwd()
@@ -2636,32 +2645,40 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-async function dispatch(command, flags, args, cwd) {
+function commandFlagError(command, flags, args) {
   const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', displayed: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
-    if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)
+    if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
   }
   if (flags['review-token'] !== undefined && command !== 'feedback' &&
       !(command === 'proposal' && args[0] === 'accept' && args.length === 2 && !flags.all)) {
-    die('--review-token requires feedback --task or proposal accept <id>', 2)
+    return '--review-token requires feedback --task or proposal accept <id>'
   }
-  if (flags.html && command !== 'insights') die('--html is only for insights', 2)
-  if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) die('--impact is only for insights, daily or weekly', 2)
-  if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking', 'tasks', 'experiment', 'insights', 'today', 'knowledge'].includes(command)) die('unsupported --prices', 2)
-  if (flags.model !== undefined && !['cost', 'tasks'].includes(command)) die('--model is only for cost or tasks', 2)
-  if (flags['task-type'] !== undefined && command !== 'ranking' && (command !== 'recall' || !flags.preview)) die('--task-type requires recall --preview or ranking', 2)
-  if (flags.preview && command !== 'recall') die('--preview is only for recall', 2)
-  if (flags['auto-recall'] && command !== 'adapters') die('--auto-recall is for adapters --apply', 2)
+  if (flags.html && command !== 'insights') return '--html is only for insights'
+  if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) return '--impact is only for insights, daily or weekly'
+  if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking', 'tasks', 'experiment', 'insights', 'today', 'knowledge'].includes(command)) return 'unsupported --prices'
+  if (flags.model !== undefined && !['cost', 'tasks'].includes(command)) return '--model is only for cost or tasks'
+  if (flags['task-type'] !== undefined && command !== 'ranking' && (command !== 'recall' || !flags.preview)) return '--task-type requires recall --preview or ranking'
+  if (flags.preview && command !== 'recall') return '--preview is only for recall'
+  if (flags['auto-recall'] && command !== 'adapters') return '--auto-recall is for adapters --apply'
   if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
-    die('--compact is only for opening or reading a reflection batch', 2)
+    return '--compact is only for opening or reading a reflection batch'
   }
   if (flags['expect-batch'] !== undefined && (!flags.compact || !BATCH_ID.test(flags['expect-batch']))) {
-    die('--expect-batch requires reflect --compact and a batch id', 2)
+    return '--expect-batch requires reflect --compact and a batch id'
   }
   if (flags['expect-attempt'] !== undefined && (!flags['expect-batch'] || !/^\d+$/.test(flags['expect-attempt']))) {
-    die('--expect-attempt requires --expect-batch and a nonnegative integer', 2)
+    return '--expect-attempt requires --expect-batch and a nonnegative integer'
+  }
+}
+
+async function dispatch(command, flags, args, cwd) {
+  const error = commandFlagError(command, flags, args)
+  if (error) {
+    if (command === 'hook') return reportHookSkip(flags.json, 'invalid-arguments')
+    die(error, 2)
   }
   switch (command) {
     case 'today':

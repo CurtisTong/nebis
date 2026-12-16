@@ -112,17 +112,22 @@ function linkedTask(host, row) {
 // 同一会话可多次切回早先的任务。显式关联优先，其余记录落在最近一次提示的时间区间内。
 function taskAt(host, row) {
   if (row.taskId === null) return null
+  const ts = time(row)
+  // 损坏的日志缺少可用边界时，不得将整个会话合并为一项旧任务。
+  if (host.incomplete && !host.timeline.length) return null
   // DSH 中途开启召回时，首个提示之前的交付仍按原任务或轮次独立归属。
-  if (host.tool === 'deepseek-harness' && (!host.timeline.length || time(row) < time(host.timeline[0]))) {
+  if (host.tool === 'deepseek-harness' && (!host.timeline.length || ts < time(host.timeline[0]))) {
     if (row.taskHash != null) return taskKeyFromDigest(host, row.taskHash)
     if (row.task_id != null || row.taskId != null) return explicitTaskKey(host, row.task_id ?? row.taskId)
     const turn = row.turn ?? turnDigest(row.turn_id ?? row.turnId)
     if (turn != null) return typeof turn === 'string' && /^[a-f0-9]{24}$/.test(turn) ? digest(JSON.stringify([host.legacy, 'turn', turn])) : null
   }
   if (!host.timeline.length) return host.legacy
+  if (host.incomplete && !(ts >= time(host.timeline[0]))) return null
   const linked = linkedTask(host, row)
-  const ts = time(row)
   if (linked) return time(linked) <= ts ? linked.id : null
+  // 截断后末段的结束时间未知，只有两条完整边界之间的事件才能按时间归属。
+  if (host.incomplete && ts >= time(host.timeline.at(-1))) return null
   // 明确指向未知任务的记录不能借时间落到另一项任务上。同步用量的轮次可独立于提示轮次。
   if (row.taskId != null || row.task_id != null || row.taskHash != null) return null
   if (row.kind && (row.turn != null || row.turnId != null || row.turn_id != null)) return null
@@ -136,7 +141,8 @@ function taskAt(host, row) {
 }
 
 function sessionSnapshot(host, row) {
-  if (!host || host.tasks.size < 2 || row.source !== 'native-hook') return false
+  // 截断后即使只剩一项已知任务，也不能把整份转录的累计值归给它。
+  if (!host || host.tasks.size < (host.incomplete ? 1 : 2) || row.source !== 'native-hook') return false
   // Codex 的 SessionEnd 读取整份转录，附带的末轮 ID 也不能定位累计用量和失败。
   if (row.tool === 'codex') return row.event === 'SessionEnd' || (!row.event && !row.requestId && !row.billing)
   if (row.tool !== 'claude-code') return false
@@ -379,7 +385,7 @@ function taskStart(group, events, previous = Infinity) {
 }
 
 // 补录验收按反馈时间入窗。旧会话可能只有队列或同步记录，只读取它的身份，不并入用量。
-function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, project, records, synced, hosts, warnings }) {
+function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, project, records, synced, hostFor, warnings }) {
   const entries = []
   const pending = new Map()
   const history = new Map()
@@ -398,8 +404,7 @@ function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, proj
   const since = now - retention * 86400000
   if (since < start && [...pending.keys()].some((id) => !groups.has(id) || model)) {
     function remember(row, root, session, source) {
-      const identifier = key(root, row.tool, session)
-      const host = hosts.get(identifier) ?? { project: root, tool: row.tool, session, legacy: digest(identifier), timeline: [], tasks: new Map() }
+      const host = hostFor(root, row.tool, session)
       function rememberTask(id, name) {
         if (!pending.has(id)) return
         if (!history.has(id)) history.set(id, { tool: row.tool, source, startedAt: time(row), models: new Set() })
@@ -470,9 +475,14 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
   try { records ??= readQueueSince(scope, start, { cwd, onError }) } catch { onError() }
   const hosts = new Map()
   const groups = new Map()
+  const boundaries = readBoundaries(scope, cwd, now)
   function hostFor(project, tool, session) {
     const identifier = key(project, tool, session)
-    if (!hosts.has(identifier)) hosts.set(identifier, { project, tool, session, legacy: digest(identifier), timeline: [], tasks: new Map(), turns: new Map() })
+    if (!hosts.has(identifier)) {
+      const legacy = digest(identifier)
+      hosts.set(identifier, { project, tool, session, legacy, incomplete: boundaries.incomplete.has(legacy),
+        timeline: [], tasks: new Map(), turns: new Map() })
+    }
     return hosts.get(identifier)
   }
   function groupFor(host, id, source) {
@@ -485,7 +495,6 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     if (group.source !== source || group.session !== host.session || group.project !== host.project || group.tool !== host.tool) group.source = null
     return group
   }
-  const boundaries = readBoundaries(scope, cwd, now)
   for (const warning of boundaries.warnings) warnings.add(warning)
   // 用户库验收只归并目标项目。先校验日志，损坏的历史仍阻止写入。
   for (const row of boundaries.rows) {
@@ -547,7 +556,7 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
   try { dir = taskDirectory(scope, cwd, 'feedback') } catch { warnings.add('Incomplete manual feedback.') }
   try { tests = taskDirectory(scope, cwd, 'test-results') } catch { warnings.add('Incomplete technical test results.') }
   const periodFeedback = feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model: feedbackModel, project,
-    records: records ?? [], synced, hosts, warnings })
+    records: records ?? [], synced, hostFor, warnings })
   for (const [id, group] of groups) {
     if (!group.rows.length && !group.synced.length && !group.claudeUsage?.length && time(group.prompts.at(-1)) < start) groups.delete(id)
   }

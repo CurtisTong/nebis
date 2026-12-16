@@ -18,6 +18,7 @@ import { exists, nowIso, oneLine, sha256, readJsonl } from './util.mjs'
 import { KERNEL_ROOT, VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { mergedLiveState, summarizeQueue } from './views.mjs'
 import { isLearnable } from './record.mjs'
+import { assertDays } from './report.mjs'
 import { isBaselineUnscored, runBlocker } from './risk.mjs'
 
 // One number, checked against the shipped schema by a test: a report that
@@ -26,6 +27,10 @@ export const ANALYTICS_FORMAT = 'nebis.analytics'
 export const ANALYTICS_FORMAT_VERSION = 1
 
 export function cmdAnalytics(flags, cwd) {
+  assertDays(flags.days, 'analytics')
+  if (flags.days !== undefined && !/^\d+$/.test(flags.days)) {
+    die('analytics --days must contain decimal digits only', 2)
+  }
   // The report is a collection format, so the schema has to be obtainable from
   // the program that emits it — a collector should not depend on a file in a
   // repository at whatever revision it happens to have checked out.
@@ -44,7 +49,7 @@ export function cmdAnalytics(flags, cwd) {
   const home = os.homedir()
   const config = loadConfig(cwd)
   const configuredWindow = Number(config.USAGE_RETENTION_DAYS) > 0 ? Number(config.USAGE_RETENTION_DAYS) : 180
-  const days = Number(flags.days) > 0 ? Math.min(3650, Math.floor(Number(flags.days))) : configuredWindow
+  const days = Number(flags.days ?? configuredWindow)
   const now = Date.now()
   const dayMs = 86400000
   const sinceMs = now - days * dayMs

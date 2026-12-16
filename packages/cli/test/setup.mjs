@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { VERSION } from '../src/cli-core.mjs'
+import { applyPlan, nebisBackups, planUnwiring, planWiring } from '../src/wire.mjs'
+import { BUILTIN_ADAPTERS } from '../src/adapters.mjs'
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-setup-')))
 const home = path.join(root, 'home')
@@ -20,11 +22,11 @@ const remove = { ...uninstall, write: true }
 const claude = { tool: 'claude-code', scope: 'user' }
 
 const env = { HOME: home, USERPROFILE: home, PATH: path.join(root, 'bin') }
-function cli(args, payload) {
+function cli(args, payload, code = 0) {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)), ...args], {
     cwd, encoding: 'utf8', env, timeout: 10000, input: JSON.stringify(payload),
   })
-  assert.equal(result.status, 0, result.stderr + result.stdout)
+  assert.equal(result.status, code, result.stderr + result.stdout)
   assert.doesNotMatch(result.stdout + result.stderr, /private-setting/)
   return result.stdout
 }
@@ -181,6 +183,8 @@ try {
   assert(installed.wiring.environment.autoDetected)
   assert(installed.store.created && installed.store.initialized && installed.wiring.applied && installed.wiring.verified)
   assert.equal(installed.wiring.status, 'installed')
+  assert.deepEqual(installed.wiring.missingEvents, [])
+  assert.deepEqual(installed.wiring.staleEvents, [])
   assert.equal(fs.readFileSync(installed.wiring.backup, 'utf8'), original)
   const updated = json(config)
   assert.equal(updated.other, 'private-setting')
@@ -306,6 +310,246 @@ try {
   assert.equal(run({ ...claude, write: true }, 3).wiring.status, 'disabled')
   assert.equal(run(removeClaude, 3).wiring.status, 'disabled')
   assert.deepEqual(json(userConfig), { disableAllHooks: true })
+
+  // 在写到一半时模拟磁盘满，原件与备份都必须可读，不能残留半份临时文件。
+  const target = path.join(root, 'settings.json')
+  const plan = { action: 'update', file: target, exists: true, before: '{"mode":1}', after: '{"mode":2}' }
+  fs.writeFileSync(target, plan.before, { mode: 0o600 })
+  const writeFile = fs.writeFileSync
+  try {
+    fs.writeFileSync = (file, text, options) => {
+      if (text !== plan.after) return writeFile(file, text, options)
+      writeFile(file, text.slice(0, 3), options)
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    assert.throws(() => applyPlan(plan, { write: true, pruneBackups: true }), { code: 'ENOSPC' })
+  } finally {
+    fs.writeFileSync = writeFile
+  }
+  assert.equal(fs.readFileSync(target, 'utf8'), plan.before)
+  const [backup] = nebisBackups(target)
+  assert.equal(fs.readFileSync(backup, 'utf8'), plan.before)
+  assert.deepEqual(fs.readdirSync(root).filter((file) => file.startsWith('settings.json')).sort(), ['settings.json', path.basename(backup)])
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(backup).mode & 0o777, 0o600)
+    fs.chmodSync(target, 0o640)
+  }
+  const inode = fs.statSync(target).ino
+  assert(applyPlan(plan, { write: true }).applied)
+  assert.equal(fs.readFileSync(target, 'utf8'), plan.after)
+  if (process.platform !== 'win32') {
+    assert.notEqual(fs.statSync(target).ino, inode)
+    assert.equal(fs.statSync(target).mode & 0o777, 0o640)
+  }
+
+  // 备份写到一半失败时只清理本次的临时文件和残缺备份。
+  const current = { ...plan, before: plan.after, after: plan.before }
+  const existing = fs.readdirSync(root).sort()
+  try {
+    fs.writeFileSync = (file, text, options) => {
+      writeFile(file, text.slice(0, 3), options)
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    assert.throws(() => applyPlan(current, { write: true }), { code: 'ENOSPC' })
+  } finally { fs.writeFileSync = writeFile }
+  assert.deepEqual(fs.readdirSync(root).sort(), existing)
+  assert.equal(fs.readFileSync(target, 'utf8'), current.before)
+  if (process.platform !== 'win32') {
+    for (const change of [() => fs.chmodSync(target, 0o600), () => {
+      fs.renameSync(target, `${target}.old`)
+      writeFile(target, current.before, { mode: 0o600 })
+    }]) {
+      try {
+        fs.writeFileSync = (file, text, options) => {
+          writeFile(file, text, options)
+          if (text === current.after) change()
+        }
+        assert.match(applyPlan(current, { write: true }).error, /changed/)
+      } finally { fs.writeFileSync = writeFile }
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600)
+      assert.equal(fs.readFileSync(target, 'utf8'), current.before)
+    }
+  }
+  if (process.platform === 'darwin') {
+    const acl = spawnSync('/bin/chmod', ['+a', 'everyone deny writeattr', target])
+    assert.equal(acl.status, 0, String(acl.stderr))
+    assert.match(applyPlan(current, { write: true }).error, /ACL/)
+    assert.equal(fs.readFileSync(target, 'utf8'), current.before)
+    assert.match(spawnSync('/bin/ls', ['-lde', target], { encoding: 'utf8' }).stdout, /deny writeattr/)
+  }
+
+  // 规划或落盘时遇到链接，不能写穿、替换链接或在目标旁边生成备份。
+  const adapter = BUILTIN_ADAPTERS.find(({ id }) => id === 'zcode')
+  const opts = { cwd: repo, home, scope: 'project', command: 'nebis hook --tool zcode' }
+  const redirected = path.join(root, 'redirected')
+  fs.mkdirSync(redirected)
+  const alternate = { ...opts, cwd: redirected }
+  const stale = planWiring(adapter, alternate)
+  fs.symlinkSync(path.dirname(config), path.join(redirected, '.zcode'), 'junction')
+  for (const result of [planWiring(adapter, alternate), planUnwiring(adapter, alternate), applyPlan(stale, { write: true })]) {
+    assert.match(result.reason ?? result.error, /linked/)
+  }
+  assert(fs.lstatSync(path.join(redirected, '.zcode')).isSymbolicLink())
+  fs.unlinkSync(path.join(redirected, '.zcode'))
+  fs.mkdirSync(path.dirname(stale.file))
+  for (const link of process.platform === 'win32' ? [fs.linkSync] : [fs.linkSync, fs.symlinkSync]) {
+    link(linked, stale.file)
+    assert.match(planWiring(adapter, alternate).reason, /linked/)
+    assert.match(planUnwiring(adapter, alternate).reason, /linked/)
+    assert.match(applyPlan(stale, { write: true }).error, /linked/)
+    assert.deepEqual(json(linked), stop(old))
+    assert.equal(fs.lstatSync(stale.file).isSymbolicLink(), link === fs.symlinkSync)
+    fs.unlinkSync(stale.file)
+  }
+  if (process.platform !== 'win32') {
+    const missing = path.join(root, 'missing.json')
+    fs.symlinkSync(missing, stale.file)
+    assert.match(planWiring(adapter, alternate).reason, /linked/)
+    assert.match(applyPlan(stale, { write: true }).error, /linked/)
+    assert.equal(fs.readlinkSync(stale.file), missing)
+    assert(!fs.existsSync(missing))
+    fs.unlinkSync(stale.file)
+  }
+  fs.writeFileSync(stale.file, '{"edited":true}')
+  assert.match(applyPlan(stale, { write: true }).error, /changed/)
+  assert.deepEqual(json(stale.file), { edited: true })
+  assert.deepEqual(nebisBackups(stale.file), [])
+
+  // 安装后没有用户改动时，连原有开关、空容器和文件格式都应还原。
+  for (const initial of [
+    { theme: 'dark' }, { hooks: {} }, { hooks: { enabled: true } }, { hooks: { enabled: true, events: {} } },
+    { hooks: { events: { Stop: [] }, trust } }, { hooks: { events: { Stop: [{ hooks: [custom] }] } } },
+  ]) {
+    const text = JSON.stringify(initial)
+    fs.writeFileSync(config, text)
+    const added = run(write)
+    assert.equal(fs.readFileSync(added.wiring.backup, 'utf8'), text)
+    const removal = planUnwiring(adapter, opts)
+    assert(run(remove).wiring.verified)
+    assert.equal(fs.readFileSync(config, 'utf8'), text)
+    assert.equal(removal.after, text)
+    assert.equal(run(remove).wiring.action, 'unchanged')
+  }
+  fs.writeFileSync(config, '{"theme":"dark"}')
+  run(write)
+  const edited = json(config)
+  edited.theme = 'light'
+  edited.hooks.trust = trust
+  edited.hooks.events.Other = [{ hooks: [custom] }]
+  fs.writeFileSync(config, JSON.stringify(edited))
+  run(remove)
+  assert.deepEqual(json(config), { theme: 'light', hooks: { enabled: true, trust, events: { Other: [{ hooks: [custom] }] } } })
+
+  const Other = [{ hooks: [custom] }]
+  fs.writeFileSync(config, JSON.stringify({ hooks: { events: { Other } } }))
+  run(write)
+  run(remove)
+  fs.writeFileSync(config, JSON.stringify({ hooks: { enabled: true, events: { Other, Stop: [{ hooks: [old] }] } } }))
+  run(write)
+  run(remove)
+  assert.deepEqual(json(config), { hooks: { enabled: true, events: { Other } } })
+  const empty = { hooks: { enabled: true, events: {} } }
+  fs.writeFileSync(config, JSON.stringify(empty))
+  fs.unlinkSync(run(write).wiring.backup)
+  run(remove)
+  assert.deepEqual(json(config), empty)
+
+  const wrapper = { matcher: '^Write$', hooks: [{ type: 'command', command: 'wrapper nebis hook --tool zcode' }] }
+  const wrapped = JSON.stringify({ hooks: { events: { Stop: [], PostToolUse: [wrapper] } } })
+  fs.writeFileSync(config, wrapped)
+  const originalBackup = run(write).wiring.backup
+  assert(applyPlan(planUnwiring(adapter, opts), { write: true, pruneBackups: true }).applied)
+  assert.equal(fs.readFileSync(config, 'utf8'), wrapped)
+  assert.equal(fs.readFileSync(originalBackup, 'utf8'), wrapped)
+
+  fs.unlinkSync(config)
+  const receipts = () => fs.readdirSync(path.dirname(config)).filter((name) => name.endsWith('.created'))
+  assert.equal(run(write).wiring.backup, null)
+  assert.equal(receipts().length, 1)
+  run(remove)
+  assert.deepEqual(json(config), {})
+  assert.deepEqual(receipts(), [])
+  fs.unlinkSync(config)
+  run(write)
+  const receipt = path.join(path.dirname(config), receipts()[0])
+  fs.unlinkSync(receipt)
+  fs.linkSync(linked, receipt)
+  run(remove)
+  assert.deepEqual(json(config), empty)
+  assert.deepEqual(json(receipt), stop(old))
+
+  // 真实用户作用域下，混合分组中的日志文字不是命令，卸载备份也要保留。
+  const zcli = (args, code = 0) => JSON.parse(cli([...args, '--tool', 'zcode', '--scope', 'user', '--write', '--json'], undefined, code))
+  const userFile = zcli(['setup']).wiring.file
+  const logging = { type: 'command', command: `printf '%s\\n' 'nebis hook' >> activity.log` }
+  const populated = json(userFile)
+  populated.hooks.events.Stop[0].hooks.push(logging)
+  fs.writeFileSync(userFile, JSON.stringify(populated))
+  const unwired = zcli(['adapters', '--uninstall']).plans[0]
+  const left = json(userFile)
+  assert.equal(unwired.removed, 4)
+  assert.deepEqual(left, { hooks: { enabled: true, events: { Stop: [{ hooks: [logging] }] } } })
+  assert.deepEqual(json(unwired.backup), populated)
+
+  // 先接入旧版 Stop，再由 setup 补齐任务事件，最终要回到最初未开启的状态。
+  const dormant = { hooks: { events: { Stop: [{ hooks: [custom] }] } } }
+  fs.writeFileSync(userFile, JSON.stringify(dormant))
+  const apply = (command) => zcli(['adapters', '--apply', '--command', command]).plans[0]
+  const first = apply('nebis hook --tool zcode')
+  assert.equal(first.action, 'update')
+  const second = zcli(['setup']).wiring
+  assert(second.applied && second.verified)
+  assert.equal(json(second.backup).hooks.enabled, true)
+  assert(zcli(['setup', '--uninstall']).wiring.verified)
+  assert.deepEqual(json(userFile), dormant)
+  assert.deepEqual(json(first.backup), dormant)
+
+  // 显式安装的包装命令可以重装和卸载，自动升级不能替换它或同组用户处理器。
+  const manual = { hooks: { enabled: true, events: { Stop: [{ hooks: [logging] }] } } }
+  fs.writeFileSync(userFile, JSON.stringify(manual))
+  const command = 'wrapper nebis hook --tool zcode'
+  const originalFile = apply(command).backup
+  assert.equal(apply(command).action, 'unchanged')
+  const snapshot = fs.readFileSync(userFile, 'utf8')
+  const userDir = path.dirname(userFile)
+  const names = () => fs.readdirSync(userDir).sort()
+  const beforeRefusal = names()
+  assert.equal(zcli(['setup'], 3).wiring.status, 'invalid')
+  assert.equal(zcli(['adapters', '--apply', '--auto-recall'], 5).plans[0].action, 'error')
+  assert.equal(fs.readFileSync(userFile, 'utf8'), snapshot)
+  assert.deepEqual(names(), beforeRefusal)
+  assert.equal(zcli(['adapters', '--uninstall']).plans[0].removed, 1)
+  assert.deepEqual(json(userFile), manual)
+  assert.deepEqual(json(originalFile), manual)
+
+  // 旧版直接调用没有凭据仍可移除。重装跨越多次替换时保留用户后加字段。
+  const legacy = { ...old, command: 'node "/old cli/nebis.mjs" record --tool zcode --custom' }
+  const foreign = { ...old, command: 'nebis hook --tool zcode --scope project' }
+  const unmanaged = { ...old, command: 'wrapper nebis hook --tool zcode' }
+  const legacyConfig = stop(legacy)
+  legacyConfig.hooks.events.Stop[0].hooks.push(foreign, unmanaged)
+  fs.writeFileSync(userFile, JSON.stringify(legacyConfig))
+  assert.equal(zcli(['adapters', '--uninstall']).plans[0].removed, 1)
+  assert.deepEqual(json(userFile).hooks.events.Stop[0].hooks, [custom, foreign, unmanaged])
+  fs.writeFileSync(userFile, JSON.stringify(dormant))
+  const baseline = apply('nebis record').backup
+  assert.equal(apply('nebis hook --tool zcode').action, 'update')
+  assert(zcli(['setup']).wiring.verified)
+  const latest = json(userFile)
+  latest.theme = 'light'
+  fs.writeFileSync(userFile, JSON.stringify(latest))
+  assert.equal(zcli(['adapters', '--uninstall']).plans[0].removed, 4)
+  assert.deepEqual(json(userFile), { ...dormant, theme: 'light' })
+  assert.deepEqual(json(baseline), dormant)
+  assert(!names().some((name) => name.endsWith('.origin')))
+
+  // 丢失重装凭据后，不能猜测哪一份历史备份对应本次安装。
+  fs.writeFileSync(userFile, JSON.stringify(dormant))
+  apply('nebis record')
+  assert(zcli(['setup']).wiring.verified)
+  fs.unlinkSync(path.join(userDir, names().find((name) => name.endsWith('.origin'))))
+  assert(zcli(['setup', '--uninstall']).wiring.verified)
+  assert.deepEqual(json(userFile), { hooks: { ...dormant.hooks, enabled: true } })
 } finally {
   fs.rmSync(root, { recursive: true, force: true })
 }

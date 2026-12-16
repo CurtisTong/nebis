@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 
-import { billingOf, hostIdDigest, measurements } from './record.mjs'
+import { anonymousSession, billingOf, hostIdDigest, measurements } from './record.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
 
@@ -287,6 +287,8 @@ function claudeUsage(entries, acc, provider, incomplete) {
     }
   }
   if (incomplete) return {}
+  // 只有原始请求号能标识重投，不能使用明细里补出的消息 ID 或位置摘要。
+  if (messages.length === 1) acc.singleRequestId = messages[0].requestId
   acc.usage = messages.map(({ entry, message, requestId }, index) => {
     const id = requestId || message.id
     const billing = nativeBilling(message, message.provider ?? provider)
@@ -513,26 +515,12 @@ function genericAccumulator(root) {
   return acc
 }
 
-/**
- * A session id for a payload that has none.
- *
- * Every such turn used to be recorded as `unknown`, which makes two unrelated
- * sessions indistinguishable — and proposal evidence is de-duplicated by
- * `session`+`step`+`signal`, so two separate observations collapsed into one.
- * A unique id per payload keeps them apart; `sessionSynthesized` marks it so the
- * caller can say grouping was not available.
- */
-function synthesizeSession() {
-  return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-function baseRecord(raw, cwd) {
+function baseRecord(raw, tool, cwd, transcriptRequestId) {
   const given = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id
-  const session = typeof given === 'string' && given.trim() !== '' ? given : synthesizeSession()
-  return {
-    session: shortSessionId(session),
-    cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd,
-  }
+  const directory = typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd
+  const session = typeof given === 'string' && given.trim() ? shortSessionId(given)
+    : anonymousSession(raw, { tool, source: 'native-hook', cwd: directory, transcriptRequestId })
+  return { session, cwd: directory }
 }
 
 function transcriptPathOf(raw) {
@@ -572,13 +560,11 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     throw new TypeError('hook payload must be a JSON object')
   }
 
-  const base = baseRecord(raw, cwd)
-  if (tool === 'zcode' && ['UserPromptSubmit', 'PostToolUseFailure'].includes(raw.hook_event_name ?? raw.hookEventName)) {
-    return zcodeSignal(raw, base)
-  }
+  const event = raw.hook_event_name ?? raw.hookEventName
   const transcriptPath = transcriptPathOf(raw)
-
   if (tool !== 'claude-code') {
+    const base = baseRecord(raw, tool, cwd)
+    if (tool === 'zcode' && ['UserPromptSubmit', 'PostToolUseFailure'].includes(event)) return zcodeSignal(raw, base)
     const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
     const entries = read === null ? [] : parseLines(read.text)
     const acc = entries.length > 0 ? genericAccumulator(entries) : genericAccumulator(raw)
@@ -627,7 +613,7 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
   const evidenced = entries.length > 0 && hasSessionEvidence(entries)
   const usage = entries.length ? claudeUsage(entries, acc, raw.provider ?? 'anthropic', incomplete) : payloadUsage(raw)
   return {
-    ...base,
+    ...baseRecord(raw, tool, cwd, event === 'SessionEnd' ? acc.singleRequestId : undefined),
     ...hookMeasurements(raw, usage),
     ...(!incomplete && (acc.usage?.length || acc.explicit?.length) && {
       claude: { usage: acc.usage, corrections: acc.explicit },

@@ -1,23 +1,12 @@
 name: release
 
-# Publishes with npm Trusted Publishing: the registry exchanges this workflow's
-# OIDC token for a short-lived credential, so no long-lived npm token is stored.
-# A tag push is the only thing that publishes; a manual run defaults to a dry
-# run so the tarballs can be inspected without touching the registry.
-#
-# ONE-TIME SETUP, per package, on npmjs.com (six times):
-#   https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions
-#     Organization or user  CurtisTong
-#     Repository            nebis
-#     Workflow filename     release.yml
-#     Environment           (leave empty)
-# Trusted publishing can only be configured for a package that already exists,
-# which is why 0.1.0 was published by hand. Until every package has a trusted
-# publisher, the publish step fails with ENEEDAUTH and prints this checklist.
-#
-# Two version floors, both enforced below: npm CLI 11.5.1 (OIDC support) and
-# Node 22.14.0. Node 24 ships npm 11, so the job runs on 24 rather than
-# upgrading npm inside a job that setup-node already pinned.
+# 每个包各配置一次 npm Trusted Publisher（共七个）。
+# https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions
+#   Organization or user  CurtisTong
+#   Repository            nebis
+#   Workflow filename     release.yml
+#   Environment           留空
+# npm 将工作流的 OIDC 身份换为短期凭据。ENEEDAUTH 或发布时的 404 请先检查上述配置。
 
 on:
   push:
@@ -45,9 +34,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: the toolchain can do OIDC
-        # Fails here rather than at the first publish, because the error npm
-        # gives for an old client is the same one it gives for a missing trusted
-        # publisher, and that sends the reader to the wrong fix.
+        # 过旧的 npm 和缺少 Trusted Publisher 会报相同的认证错误。
         run: |
           set -eu
           npm_version=$(npm --version)
@@ -85,172 +72,24 @@ jobs:
             fi
           done
 
-      # @nebis/cli first: the `nebis` metapackage depends on it.
       - name: publish
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         run: |
           set -eu
-          # setup-node writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`
-          # into the userconfig it points npm at. Unsetting the variable is not
-          # enough: npm expands the reference to an empty string, still finds an
-          # `_authToken` key, and treats the run as token-authenticated, so it
-          # never asks the registry for an OIDC credential. The line itself has to
-          # go. `registry` stays, because that is the part we still want.
-          unset NODE_AUTH_TOKEN || true
-          unset NPM_TOKEN || true
+          if [ "$DRY_RUN" = true ]; then
+            node .github/scripts/release.mjs dry-run
+            exit 0
+          fi
+          # setup-node 写入的占位 _authToken 即使展开为空也会阻止 npm 使用 OIDC。
+          unset NODE_AUTH_TOKEN NPM_TOKEN
           if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
-            echo "removing _authToken from $NPM_CONFIG_USERCONFIG"
             grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "$NPM_CONFIG_USERCONFIG.tmp" || true
             mv "$NPM_CONFIG_USERCONFIG.tmp" "$NPM_CONFIG_USERCONFIG"
           fi
           rm -f .npmrc packages/*/.npmrc
+          node .github/scripts/release.mjs publish
 
-          # What npm will actually do, printed before anything is attempted. The
-          # failure this replaces was invisible: the job went red with an auth
-          # error that does not distinguish "no trusted publisher" from "a token
-          # shadowed it".
-          echo "npm $(npm --version), node $(node --version)"
-          echo "userconfig: ${NPM_CONFIG_USERCONFIG:-(unset)}"
-          npm config get registry
-          npm config ls -l 2>/dev/null | grep -E '_authToken|^registry' | sed 's/\(_authToken *= *\).*/\1<redacted>/' || true
-
-          if [ "$DRY_RUN" = "true" ]; then
-            extra="--dry-run"
-            echo "manual run: publishing nothing"
-          else
-            extra="--provenance"
-          fi
-
-          # A version that is already on the registry is not a failure: npm
-          # refuses to overwrite, and a rerun — or a tag pushed after a partial
-          # publish — would otherwise turn every already-good package red and
-          # bury the one that actually failed.
-          #
-          # Decided by *attempting the publish and reading its answer*, not by
-          # asking `npm view` first. That pre-check is not trustworthy here: npm
-          # resolves `name@version` against the local workspace before the
-          # registry, so a package that is in the monorepo but not yet on npm can
-          # look published and get skipped. That is exactly what cost
-          # `@nebis/nebis` a release — the run went green having published five
-          # of six. Trying costs one failed request for the packages that are
-          # already there, and cannot lie about the ones that are not.
-          skipped=""
-          failed=""
-          for pkg in cli nebis skill dsh opencode registry ledger; do
-            echo "::group::packages/$pkg"
-            name=$(node -p "require('./packages/$pkg/package.json').name")
-            version=$(node -p "require('./packages/$pkg/package.json').version")
-            # Captured, not streamed, so the reason survives into an annotation.
-            # Job logs need a signed-in reader; annotations are readable from the
-            # public API, which is the difference between "the release failed" and
-            # knowing why.
-            log="$(mktemp)"
-            if ( cd "packages/$pkg" && npm publish --access public --tag latest $extra ) > "$log" 2>&1; then
-              cat "$log"
-            # Only the two shapes npm uses for "this exact version is already
-            # there". `E422` used to be in this pattern and that is how
-            # `@nebis/skill@0.1.6` was lost: 422 covers other rejections too, so
-            # the one package that actually failed was reported as "already
-            # published" and the job went green with six of seven.
-            elif grep -qiE 'cannot publish over the previously published|EPUBLISHCONFLICT|previously published versions' "$log"; then
-              cat "$log"
-              echo "$name@$version is already published; skipping"
-              skipped="$skipped $name@$version"
-            else
-              cat "$log"
-              code=$(grep -oE 'npm error code [A-Z0-9_]+' "$log" | head -1 | awk '{print $4}')
-              detail=$(grep -E '^npm error ' "$log" | grep -vE 'npm error (code|A complete log|$)' | head -3 | sed 's/^npm error //' | tr '\n' ' ')
-              echo "::error title=$name@$version (${code:-no-code})::${detail:-no npm error lines captured}"
-              failed="$failed $name@$version"
-            fi
-            rm -f "$log"
-            echo "::endgroup::"
-          done
-          # A green job is not evidence that anything was published. Ask the
-          # registry, one version at a time, and fail if any is missing. This is
-          # the check whose absence let a release report success while skipping a
-          # package; the loop above cannot be trusted to know what it did.
-          missing=""
-          for pkg in cli nebis skill dsh opencode registry ledger; do
-            name=$(node -p "require('./packages/$pkg/package.json').name")
-            version=$(node -p "require('./packages/$pkg/package.json').version")
-            if [ "$DRY_RUN" = "true" ]; then
-              echo "dry run: not asking the registry about $name@$version"
-              continue
-            fi
-            encoded=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$name")
-            # The window is minutes, not seconds. 0.1.8 published all seven
-            # packages and this loop called three of them missing, because the
-            # registry accepts the write, then takes a while to serve the new
-            # version — and the tarball can lag the version document by longer
-            # still. Five tries 6s apart was a 30s window; the real spread seen
-            # on a normal connection was over three minutes. A check that fails a
-            # good release is the same class of defect as one that passes a bad
-            # one, so it waits: 20 tries, 15s apart, ~5 minutes.
-            # What has to be true is not "the version document exists", it is
-            # "npm i can fetch this". They are different moments: on 0.1.11
-            # `GET /@nebis%2Fopencode/0.1.11` answered 200 while that document's
-            # own `dist.tarball` still returned 404, so `npm i -g
-            # @nebis/opencode@0.1.11` failed with "is not in this registry" five
-            # minutes after a green publish. The check now reads the tarball URL
-            # out of the document and fetches it, which is the same request the
-            # install would make.
-            code=000
-            tarball=''
-            for attempt in $(seq 1 20); do
-              document=$(curl -s --max-time 20 "https://registry.npmjs.org/$encoded/$version" || echo '')
-              tarball=$(printf '%s' "$document" | node -e '
-                let raw = ""
-                process.stdin.on("data", (chunk) => (raw += chunk))
-                process.stdin.on("end", () => {
-                  try {
-                    const dist = JSON.parse(raw).dist
-                    if (!dist || typeof dist.tarball !== "string" || dist.tarball === "") {
-                      return console.log("no-tarball-url")
-                    }
-                    process.stdout.write(dist.tarball)
-                  } catch {
-                    console.log("unreadable")
-                  }
-                })
-              ' || echo unreadable)
-              case "$tarball" in
-                unreadable | no-tarball-url | '')
-                  echo "  $name@$version: version document not usable yet ($tarball), retry $attempt/20"
-                  sleep 15
-                  continue
-                  ;;
-              esac
-              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$tarball" || echo 000)
-              [ "$code" = "200" ] && break
-              echo "  $name@$version: tarball GET $code, retry $attempt/20 (registry propagation)"
-              sleep 15
-            done
-            if [ "$code" = "200" ]; then
-              echo "$name@$version is on the registry and its tarball downloads"
-            else
-              echo "::error title=$name@$version is not installable::tarball GET returned $code after ~5 minutes of retries"
-              missing="$missing $name@$version($code)"
-            fi
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::published, but missing from the registry:$missing"
-            exit 1
-          fi
-
-          if [ -n "$skipped" ]; then
-            echo "already published:$skipped"
-          fi
-          if [ -n "$failed" ]; then
-            # The common cause on a first trusted-publishing release is a package
-            # with no trusted publisher configured, and npm reports that as a
-            # plain auth failure. Name the fix instead of leaving it to be
-            # rediscovered.
-            echo "::error::publish failed for:$failed"
-            echo "If the error above was ENEEDAUTH or 404, this package likely has no" >&2
-            echo "trusted publisher yet. Configure it at" >&2
-            echo "  https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions" >&2
-            echo "  owner CurtisTong, repository nebis, workflow release.yml, environment empty" >&2
-            exit 1
-          fi
+      - name: verify registry contents and install the entry package
+        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        run: node .github/scripts/release.mjs verify

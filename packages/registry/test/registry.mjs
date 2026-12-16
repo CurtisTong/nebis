@@ -169,6 +169,21 @@ check('an operator can allow one store and deny a name', () => {
   if (denied.reason !== 'denied-by-operator') throw new Error(`reason=${denied.reason}`)
 })
 
+check('重复 --from 时拒绝发布，保留双仓库发布的清单和技能正文', () => {
+  const a = makeStore('repeat-a', { shared: undefined })
+  const b = makeStore('repeat-b', { shared: undefined })
+  const out = path.join(sandbox, 'repeat-team')
+  const publish = ['publish', '--out', out, '--write']
+  run([...publish, '--from', `${a},${b}`, '--id', 'team', '--name', 'Team'])
+  const files = [path.join(out, 'nebis-team.json'), path.join(out, 'skills', 'shared', 'SKILL.md')]
+  const before = files.map((file) => fs.readFileSync(file, 'utf8'))
+  const { stderr } = run([...publish, '--from', a, '--from', b], { expectExit: 2 })
+  if (!/duplicate flag: --from/.test(stderr)) throw new Error(stderr)
+  for (const [i, file] of files.entries()) {
+    if (fs.readFileSync(file, 'utf8') !== before[i]) throw new Error(`发布内容被改写 ${file}`)
+  }
+})
+
 check('publishing writes the directory the kernel reads, and is idempotent', () => {
   const a = makeStore('pub-a', { shared: undefined })
   const b = makeStore('pub-b', { shared: undefined })

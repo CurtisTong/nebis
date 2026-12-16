@@ -189,6 +189,8 @@ in a long window means "not retained", never "nothing happened".
 
 ## A collector, in outline
 
+`analytics --days` 只接受 1 到 3650 的十进制整数，非法值以退出码 2 拒绝。
+
 ```text
 for each machine:            nebis analytics --json --days 30  >  $machine.report.json
 merge:

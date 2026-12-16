@@ -72,12 +72,9 @@ function parse(argv) {
     else if (arg === '--json') options.json = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--version' || arg === '-v') options.version = true
-    else if (['--review', '--expect', '--consumer'].includes(arg)) {
+    else if (['--from', '--review', '--expect', '--consumer'].includes(arg)) {
       if (options[arg.slice(2)] !== undefined) die(`duplicate flag: ${arg}`)
       options[arg.slice(2)] = take(i, arg)
-      i += 1
-    } else if (arg === '--from') {
-      options.from = take(i, '--from')
       i += 1
     } else if (arg === '--out') {
       options.out = take(i, '--out')

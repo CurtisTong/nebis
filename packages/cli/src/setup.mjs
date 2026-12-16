@@ -10,7 +10,7 @@ import { readJsonl, resolveOnPath } from './util.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { initScope, layout } from './store.mjs'
 import { oneLine } from './text.mjs'
-import { applyPlan, directCommand, planWiring, setupEvents as events } from './wire.mjs'
+import { applyPlan, directCommand, planWiring, setupEvents as events, zcodeRemovalText } from './wire.mjs'
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const groups = (config, tool) => tool === 'zcode' ? config.hooks?.events : config.hooks
@@ -43,8 +43,9 @@ function planRemoval(config, before, wiring, tool, scope, refuse) {
     }
   }
   const action = removed ? 'update' : 'unchanged'
+  const after = removed && tool === 'zcode' ? zcodeRemovalText(wiring.file, config, removedEvents) : JSON.stringify(config, null, 2) + '\n'
   return {
-    plan: { file: wiring.file, exists: before !== null, action, before, after: JSON.stringify(config, null, 2) + '\n' },
+    plan: { id: tool, file: wiring.file, exists: before !== null, action, before, after },
     wiring: { ...wiring, action, removed, removedEvents, verified: !removed, status: removed ? 'installed' : 'uninstalled' },
   }
 }
@@ -313,12 +314,14 @@ export function cmdSetup(flags, args, cwd) {
       store.created = initScope(scope, opts).created
       store.initialized = initialized()
     }
-    const result = applyPlan(plan, { write })
+    const result = applyPlan({ ...plan, scopeRoot: scope === 'project' ? project : home }, { write })
     wiring.applied = result.applied
     wiring.backup = result.backup ?? null
     const check = inspectWiring(adapter, opts).wiring
     wiring.verified = !result.error && check.verified
     wiring.status = check.status
+    wiring.missingEvents = check.missingEvents
+    wiring.staleEvents = check.staleEvents
     wiring.reason = result.error ?? check.reason ?? (wiring.verified && (uninstall || store.initialized) ? null : 'Setup verification failed.')
   }
   const suggestions = []

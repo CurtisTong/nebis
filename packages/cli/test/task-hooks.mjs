@@ -5,6 +5,9 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { translateHook } from '../src/hook.mjs'
+import { normalize } from '../src/record.mjs'
+import { sha256 } from '../src/util.mjs'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 
@@ -31,6 +34,133 @@ function sandbox(t) {
     .flatMap((name) => fs.readFileSync(file(`queue/${name}`), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse))
   return { cwd, home, file, run, event, rows, env }
 }
+
+for (const [command, args, id] of [
+  ['hook', ['--tool', 'zcode'], { hook_event_name: 'Stop', event_id: 'private-event' }],
+  ['record', ['--tool', 'opencode', '--source', 'plugin'], { requestId: 'private-request' }],
+]) {
+  test(`${command} 匿名重投保留两条观测，只按稳定标识计一次任务`, (t) => {
+    const { run, rows } = sandbox(t)
+    const send = (input) => run([command, ...args], input)
+    const count = () => JSON.parse(run(['status', '--json'])).counter.n
+    send(id)
+    send(command === 'record' ? { request_id: id.requestId } : id)
+    assert.equal(count(), 1)
+    const records = rows()
+    assert.equal(records.length, 2)
+    if (command === 'record') assert.ok(records.every((row) => row.requestId === sha256(id.requestId)))
+    assert.match(records[0].session, /^anon-/)
+    assert.equal(records[1].session, records[0].session)
+    assert.doesNotMatch(JSON.stringify(records), /private-/)
+    assert.equal(JSON.parse(run(['tasks', '--json'])).summary.tasks, 0)
+    for (let i = 0; i < 2; i++) send({ hook_event_name: 'Stop', turn_id: 1, task_id: 'local', error: 'same' })
+    assert.equal(count(), 3)
+  })
+}
+
+test('匿名标识隔离来源、宿主、目录、事件和独立任务，无可核对标识时不按内容合并', () => {
+  const hook = (fields, tool = 'zcode', cwd = '/a') => translateHook({ hook_event_name: 'Stop', ...fields }, { tool, cwd }).session
+  const record = (fields, source = 'plugin') => normalize(fields, { tool: 'zcode', cwd: '/a', source }).session
+  const event = { event_id: 'evt' }
+  assert.equal(hook(event), hook({ eventId: 'evt' }))
+  assert.equal(hook({ request_id: 'req' }), hook({ requestId: 'req' }))
+  assert.equal(record({ requestId: 'req' }), record({ requestHash: sha256('req') }))
+  assert.equal(record({ requestId: 'req' }), record({ billing: { requestId: 'req' } }))
+  const failure = { hook_event_name: 'PostToolUseFailure', request_id: 'req' }
+  const ids = [hook(event), hook({ event_id: 'other' }), hook(event, 'codex'), hook(event, 'zcode', '/b'),
+    hook({ ...event, hook_event_name: 'SessionEnd' }), hook({ ...event, task_id: 'a' }), hook({ ...event, task_id: 'b' }),
+    hook({ ...failure, tool_use_id: 'a' }), hook({ ...failure, tool_use_id: 'b' }),
+    hook({ request_id: 'evt' }), record(event), record(event, 'agent')]
+  assert.equal(new Set(ids).size, ids.length)
+  assert.notEqual(hook(failure), hook(failure))
+  assert.equal(hook({ ...failure, tool_use_id: 'a' }), hook({ ...failure, toolUseId: 'a' }))
+  for (const fields of [{}, { event_id: ' ' }, { eventId: 'unknown' }, { requestId: 'unknown' },
+    { request_id: {} }, { requestHash: 'invalid' }, { turnId: 1 }]) {
+    assert.notEqual(hook(fields), hook(fields))
+    assert.notEqual(record(fields), record(fields))
+  }
+  assert.equal(hook({ ...event, session_id: 'real' }), 'real')
+  assert.equal(record({ ...event, session: 'real' }), 'real')
+})
+
+test('匿名 Claude SessionEnd 仅从完整转录的唯一真实请求识别重投', (t) => {
+  const { cwd, run, rows } = sandbox(t)
+  const transcript_path = path.join(cwd, 'transcript.jsonl')
+  const payload = { transcript_path, hook_event_name: 'SessionEnd' }
+  const assistant = (requestId) => ({ type: 'assistant', requestId, message: { role: 'assistant' } })
+  const write = (...entries) => fs.writeFileSync(transcript_path, entries.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  write(assistant('private-request'), assistant('private-request'))
+  for (let i = 0; i < 2; i++) run(['hook', '--tool', 'claude-code'], payload)
+  assert.equal(JSON.parse(run(['status', '--json'])).counter.n, 1)
+  const [first, retry] = rows()
+  assert.equal(first.session, retry.session)
+  assert.doesNotMatch(JSON.stringify(first), /private-request/)
+  const session = () => translateHook(payload, { tool: 'claude-code', cwd }).session
+  write(assistant('other'))
+  assert.notEqual(session(), first.session)
+  for (const entries of [[assistant()], [assistant('unknown')], [assistant('one'), assistant('two')],
+    [{ type: 'assistant', message: { id: 'message-only' } }]]) {
+    write(...entries)
+    assert.notEqual(session(), session())
+  }
+  write(assistant('private-request'))
+  fs.appendFileSync(transcript_path, '{')
+  assert.notEqual(session(), session())
+})
+
+test('插件上报占位请求摘要时匿名任务仍然独立', () => {
+  const session = () => normalize({ requestHash: sha256('unknown') }, { tool: 'opencode', source: 'plugin' }).session
+  assert.notEqual(session(), session())
+})
+
+test('边界日志截断时保留完整前缀并可诊断，原始字节、宿主输出和其他会话不受影响', (t) => {
+  const { event, file, run } = sandbox(t)
+  const submit = (session_id) => event('UserPromptSubmit', { session_id, prompt: '实现 private-prompt' })
+  submit('private-session')
+  const dir = file('stats/boundaries')
+  const log = path.join(dir, fs.readdirSync(dir)[0])
+  const valid = fs.readFileSync(log)
+  fs.appendFileSync(log, '{"private-tail":')
+  const before = fs.readFileSync(log)
+  assert.equal(submit('private-session'), '')
+  assert.equal(submit('independent'), '')
+  const drops = JSON.parse(run(['doctor', '--json'])).defects.droppedTurns
+  assert.deepEqual(drops.map(({ tool, reason }) => [tool, reason]), [['zcode', 'task-boundary-incomplete']])
+  const report = JSON.parse(run(['tasks', '--json']))
+  assert.equal(report.summary.tasks, 2)
+  assert.match(report.warnings.join(' '), /boundaries.*incomplete/i)
+  assert.doesNotMatch(JSON.stringify([drops, report]), /private-|nebis-native-/)
+  assert.deepEqual(fs.readFileSync(log), before)
+  fs.writeFileSync(log, valid)
+  submit('private-session')
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2)
+})
+
+test('截断前两项验收各自保留，未能划界的后续记录不覆盖最后一项，反馈拒写', (t) => {
+  const { run, event, file } = sandbox(t)
+  const tasks = () => JSON.parse(run(['tasks', '--json']))
+  for (const [task_id, accepted, humanMinutes] of [['a', false, 20], ['b', true, 10]]) {
+    event('UserPromptSubmit', { task_id, prompt: `实现 ${task_id}` })
+    event('Stop', { task_id, accepted, humanMinutes })
+  }
+  const before = tasks().tasks
+  assert.deepEqual(before.map((row) => [row.accepted, row.humanMinutes]).sort(), [[false, 20], [true, 10]])
+  const dir = file('stats/boundaries')
+  const log = path.join(dir, fs.readdirSync(dir)[0])
+  fs.appendFileSync(log, '{"private-tail":')
+  const original = fs.readFileSync(log)
+  assert.deepEqual(tasks().tasks, before)
+  event('UserPromptSubmit', { prompt: '新的独立任务' })
+  event('Stop', { accepted: false, humanMinutes: 100 })
+  const result = tasks()
+  assert.deepEqual(result.tasks, before)
+  assert.equal(result.excluded, 1)
+  assert.match(result.warnings.join(' '), /ambiguous task/)
+  const failure = run(['feedback', '--task', before[0].id, '--accepted', '--write', '--json'], undefined, 2)
+  assert.match(failure, /Incomplete task history/)
+  assert.ok(!fs.existsSync(file(`stats/feedback/${before[0].id}.jsonl`)))
+  assert.deepEqual(fs.readFileSync(log), original)
+})
 
 test('任务前按需返回有限上下文，原始输入和命中都不入队', (t) => {
   const { event, rows, file } = sandbox(t)

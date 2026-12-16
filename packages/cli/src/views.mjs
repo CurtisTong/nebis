@@ -169,6 +169,7 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
     }
   }
 
+  let memoryChanged = false
   let beforeHash = merged.beforeHash
   let afterHash = merged.afterHash
   if (merged.scope === 'skill' && (beforeHash === undefined || afterHash === undefined)) {
@@ -217,19 +218,17 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
         removeSkill(scope, merged.target, { reason: `rollback:${id}` }, { cwd })
       }
     } else if (merged.scope === 'memory') {
-      const count = rollbackMemoryProposal(scope, id, { cwd })
-      if (count === 0) {
-        return { ok: false, error: `cannot roll back ${id}: no merged memory entry carries this proposal id` }
-      }
+      rollbackMemoryProposal(scope, merged, { cwd })
+      memoryChanged = true
     }
 
     // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
     // time for every bucket instead of relying on each caller to remember.
     const moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
-    if (!moved) return { ok: false, error: `cannot roll back ${id}: proposal not found in merged` }
+    if (!moved) throw new Error('proposal not found in merged')
     return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
   } catch (err) {
-    return { ok: false, error: `cannot roll back ${id}: ${err.message}` }
+    return { ok: false, memoryChanged, error: `cannot roll back ${id}: ${err.message}` }
   }
 }
 

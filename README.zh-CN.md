@@ -415,6 +415,8 @@ Nebis 自身实现了两个知识层级，并为团队保留第三个层级供�
 
 技能正文受哈希围栏保护。`propose` 记录当前的 `baseHash`；`accept` 会拒绝针对已有技能的 `add`，以及基准已变动的 `amend`，因此人工编辑不会被悄悄覆盖。`proposal rollback <id>` 恢复先前的正文，`versions <skill> --restore <hash>` 可恢复任一已存储的版本。
 
+记忆已写入但提案仍在待审区时，修复存储后重试同一条 `proposal accept <id>`，保留原有审阅要求。内核核对提案来源、正文和版本关系后只补记合并结果。历史冲突或旧写入缺少可核实的提案摘要时保留待审状态，请人工核对 `memory.jsonl`。要撤销已生效的内容，先完成合并再执行 `proposal rollback <id>`。如果记忆已撤销但提案仍在合并区，修复存储后可重试同一命令。内核会核对记忆编号、正文和版本关系，切换分支后若同号提案对应不同记忆则拒绝写入。
+
 记忆的修改与退役属于高风险，必须指明 `memoryId`；内核会记录记忆的 `baseHash`，并拒绝陈旧的哈希。回滚会恢复被取代或已退役的条目，并把替代条目标记为 `rolled_back`。`nebis-memory` 是 `memory.jsonl` 的渲染结果，所以一次把主张留在那个文件里的回滚，并没有把它从 agent 的上下文里拿走：只要存储库已经有该文件，**`proposal rollback` 与 `audit --rollback` 会自己重建**生成技能，并说明（`nebis-memory rebuilt`）。从未导出过的存储库不在此列 —— 回滚不负责创建导出。回滚看不到的其他东西（例如工具技能目录里的链接）仍需 `nebis export --write`。
 
 ### 失败时的 `--json`
@@ -544,7 +546,7 @@ pull [text…]              读团队大脑：按词检索摘录，或用 --list
 
 升级或移动 CLI 后，重新预览并应用可修复缺失事件和旧路径。版本检查只读本地包元数据，不会联网升级。钩子已禁用、配置无效或无法安全迁移时退出 3。
 
-卸载时保持宿主和作用域一致。先预览 `nebis setup --tool zcode --uninstall`，加 `--write` 只移除能识别的直接调用，保留自定义钩子、信任设置和存储数据。配置备份包含完整原文件，可能有其他敏感设置。分享前检查诊断输出中的路径以及队列、使用记录、追踪结果中的本机会话 ID。旧库尤其要核对 Git 是否忽略 `.nebis/stats/` 和日志。
+卸载时保持宿主和作用域一致。先预览 `nebis setup --tool zcode --uninstall`，加 `--write` 只移除能识别的直接调用，保留自定义钩子、信任设置和存储数据。`setup` 和 `adapters` 检查配置路径，遇到符号链接或多重硬链接会停止写入。更新前先私密备份，再在同目录原子替换并保留权限。卸载 ZCode 时参考备份还原原有开关和空容器，保留后续自定义钩子。新建配置时，旁边的 `.nebis-<摘要>.created` 文件标明该配置由 nebis 创建。重复安装时，`.origin` 文件可关联首次安装前的备份。无法核实来源时保留现有开关和外层容器。无法保留原权限时停止替换。安装后的 `missingEvents`、`staleEvents` 反映复查结果。配置备份包含完整原文件，可能有其他敏感设置。分享前检查诊断输出中的路径以及队列、使用记录、追踪结果中的本机会话 ID。旧库尤其要核对 Git 是否忽略 `.nebis/stats/` 和日志。
 
 **复查现有知识。** 以下命令可独立运行，均不修改技能。
 
@@ -876,7 +878,9 @@ nebis outcomes --days 7 --tool opencode
 
 这份 JSON 是一份**采集格式**，而不只是输出：`nebis analytics --schema` 会打印 schema，其中每个节点都带有合并规则（`sum`、`union`、`ratio`、`derived`、`not-aggregated` 等），报告还会说明自己是哪个存储库、哪台机器、哪个内核产出的。收集方读取多台机器的报告，回答单个存储库回答不了的问题——并点明四个陷阱：绝不平均比率、绝不把两台机器的技能数相加（要合并的是 `skills.names[]`，旁边的计数都是单机的）、按同一个时钟重算衰减分桶、绝不混合窗口。契约见 [references/analytics-format.md](packages/skill/skills/nebis/references/analytics-format.md)。
 
-加上 `--projects a,b` 时，它还会列出在这些存储库中至少两个里出现过、且尚未进入用户存储库的主张：即 `nebis promote` 会处理的那批候选，以只读方式算出。它只读本地文件，因此它是审计所要的团队分析在本地的那一半；另一半也在本仓库里——`@nebis/ledger` 把这些文档从多台机器合并成一份离线、可审计的团队账本，`nebis-ledger render --html` 再把它变成一个可以带走的页面。汇总刻意留在内核之外：它只读文件、不开端口，CI 可以挨着存储库直接跑。每个计数都标明自己的窗口，因为文件会被清理。
+`analytics --days` 接受 1 到 3650 的十进制整数，非法值以退出码 2 拒绝。
+
+加上 `--projects a,b` 时，它还会列出在这些存储库中至少两个里出现过、且尚未进入用户存储库的主张：即 `nebis promote` 会处理的那批候选，以只读方式算出。它只读本地文件，因此它是审计所要的团队分析在本地的那一半；另一半也在本仓库里——`@nebis/ledger` 把这些文档从多台机器合并成一份离线、可审计的团队账本，`nebis-ledger render --from ./reports --out team.html` 再把它变成一个可以带走的页面。汇总刻意留在内核之外：它只读文件、不开端口，CI 可以挨着存储库直接跑。每个计数都标明自己的窗口，因为文件会被清理。
 
 ## 提升
 
@@ -1003,7 +1007,7 @@ nebis outcomes --days 7 --tool opencode
 | `counter.json` | `record` 从 0 重新开始，修复该文件并说明这一点；`status`/`reflect` 拒绝，因为把它读成零会跳过一次反思 |
 | `batch.json` | `record` 将其视为“没有打开的批次”并说明这一点；下次打开批次时该文件会被修复 |
 | `usage.jsonl` | 可读的行会被使用，该文件会被点名，而 `audit` 不会报告任何陈旧项——“未被使用”无法证明 |
-| `proposals/*.json` | 跳过，并在 `proposal list`/`show`/`doctor`/`audit` 中点名；`gc` 停止清理 |
+| `proposals/{pending,merged,rejected,rolled_back}/*.json` | 跳过，并在 `proposal list`/`show`/`doctor`/`audit` 中点名；`gc` 停止清理 |
 | `replay/{tasks,runs}/*.json` | 跳过并点名；可读的那些仍会被列出并运行 |
 | `stats/daily.jsonl` | 能解析的行照常使用，该文件会被点名；`report` 会说“保留窗口之前的历史未知”，而不是把它数成 0 |
 | `config.json` | 跳过，所有阈值取默认值，并由 `status`、`doctor` 与 `record` 报告 |
@@ -1037,7 +1041,7 @@ nebis outcomes --days 7 --tool opencode
 - 提案在写入时会记录 `ts`（schema 一直写着这个字段，却没有任何地方给它赋值），并且 `proposal show` 会打印 `created`/`applied`。两个从来只装着空值的字段被删掉了：`replay.cases`（恒为 1，暗示存在一个实际并不存在的多用例运行器）和账本里的 `scopeOfChange`（抄自一个无人赋值的 `changeScope`）。
 - 超过 128 个字符的会话 id 会被缩短，而不是被改名：`slice(0, 128)` 会把两个共享前缀的 id —— 带命名空间的 id 正是这个样子 —— 变成同一个会话，而证据是绑定在会话 id 上的。截断保留前 119 个字符，再加上整个值的 8 字符摘要。
 - `project` 由内核从 `cwd` 推导。负载或提案里若写了另一个仓库会被忽略，因此 `memory.jsonl` 无法声称某条主张来自它从未运行过的地方。
-- `hook --tool` 和 `record --tool` 只接受已知的适配器 id；写错会以退出码 2 结束，而不是归档一条既匹配不到适配器、也匹配不到 `doctor` 行的记录。
+- `hook` 遇到未知工具、重复选项或解析错误会跳过，退出码为 0。加 `--json` 可查看 `queued: false` 和原因。`record --tool` 仍以 2 拒绝未知工具。
 - 超过 32 MiB 的转录文本只从尾部读取，记录会以 `unknown` 而不是 `success` 归档：干净的尾部说明不了它从未读过的头部。
 - 同一处纠正按其文本只计一次。Claude 会在 `api-request-blob` 条目里重发提示历史，所以同一句“不对，重做”会在一份转录文本里出现多次。
 - 纠正必须跟在一次智能体动作之后。会话的第一条消息是需求本身，而“别动共享 DTO，只改当前模块”这类话一度被判成用户在纠正尚未发生的工作 —— 于是在之后每次反思都要读的数据里留下一个虚假的 S2。Claude 和通用转录文本的读取器，以及两个插件的摘要器，现在都要求该消息之前存在一个助手轮次或一条工具结果；DSH 插件则要求会话已经完成过一个轮次，因为它的事件切片从轮次边界开始。若一个会话除首条消息之外用户再没说过别的，就不会产生 S2，这是保守的方向：漏掉一次纠正只损失一次观察，而捏造一次纠正会给循环喂进一条没人要求过的规则。
@@ -1134,7 +1138,8 @@ nebis outcomes --days 7 --tool opencode
 - DSH 注入的每一段上下文都以 `user/message` 送到模型，区分它和人写的东西靠 `source.kind`。在本机 `~/.dsh/sessions` 的 682 个会话文件上实测：19 种 kind，只有 `user`（1246 条）是人打的字 —— `goal`（305）、`subagent-settled`（194）、`tool-jobs`（286）、`user-approval`（56）、`skill-invocation`（33）、`schedule`（15）以及另外十种都是宿主在跟模型说话。当成反馈去读，“Round 1/256 … continue working”和“do not act on it — wrong instead”都会变成 S2：本机队列里 S2 的十条 `refs` 中九条引用的是注入文本，第十条来自智能体自己用 `--source agent` 写下的记录，不是适配器产出的。适配器现在要求 `source.kind === 'user'`（kind 缺失仍算人写的，用于早于该字段的采集），`<skill_content>` 前缀检查保留为恰好这些采集的兜底。把当初产生误报的三个真实会话重放一遍：182 条注入消息，零 S2；同一个 summariser 仍然把真实纠正全部数出来。
 - 纠正会被分类，而不只是计数。`S2` 信号带有 `categories` —— 分别统计 `explicit`（“不对，重做”，“that's not what I asked”）、`instruction`（“改成…”）、`preference`（“以后都用…”）和 `negation`（“no”）—— 由读到该消息的那个适配器完成分类。若一条主张的 `S2` 证据只是弱证据，会升级 `evidence-correction-weak` 并需要人工介入，因为关键词启发式过去能证明的只是“用户说了点什么”，而一条长期偏好并不等于用户否定了智能体的工作。不做分类的适配器会让该字段缺失，这不会被视为它们的过失。`analytics` 会报告这四类。
 - 钩子对 stdin 的读取有两个上限，而第二个此前缺失。`idleMs` 约束静默；每到一个字节它就重置，于是一个细水长流的宿主 —— 或者一个因为卡死而一点点吐字节的宿主 —— 能把钩子**无限期**挂住：实测每 900 ms 一个字节时撑到了 55 秒，而同样的形态上一轮刚从锁路径里移除。现在读取还有一个总预算（`maxMs`，2.5 秒 —— 低于 Codex 对 `SessionEnd` 的 3 秒上限，那个时限还要覆盖进程启动和存储库写入），每个分块都会检查，所以持续写入的宿主无法一直占着轮次。两个上限都是靠把它们去掉来验证的：没有总预算时，一个细流主机把钩子挂了 62 秒；两个都没有时，一个静默主机把它挂了 52 秒。诚实地说：这些是定时器，被节流的进程可能睡过头 —— 预算消除的是*逻辑上*的无界性，而正常情况不付出任何代价，因为主机会立刻关闭 stdin。
-- 没有会话 id 的负载会得到一个唯一的 id（`anon-<base36>-<random>`），而不是共用的 `unknown`。证据按 `session`+`step`+`signal` 去重，所以两个都被记成 `unknown` 的无关轮次会塌缩成一次观察 —— 两个轮次会被算成提案的一条证据。
+- 缺少会话 ID 时，稳定的事件或请求 ID 可用于识别重投。内核区分来源、宿主、目录、事件、任务和轮次。工具失败仅有请求 ID 时还需工具调用 ID。重投保留队列记录，在当前复盘窗口内只计一次。Claude Code 的 `SessionEnd` 可从完整转录中取唯一的真实请求 ID。只有相同文本或局部序号时，仍按独立任务记录。
+- 任务日志末行缺少换行时，内核保留原字节并暂停该会话的边界写入。`tasks` 提示末行不完整，`doctor` 记录 `task-boundary-incomplete`。只读报告保留完整前缀，只归入显式关联或位于两个已知边界之间的事件。先备份并核对末行，修复后再继续。
 - `hook` 从不返回非零退出码，现在这一点是结构性的：整个函数体都跑在 try/catch 里，所以任何没人预料到的负载形状也走不到 `die()`。用数组、`null`、非对象、数字型 `cwd`、含 NUL 的 `cwd`、4 KB 路径和非法 JSON 做过模糊测试 —— 全部以 0 退出，并给出 `queued: true` 或一个点名的 `reason`。Claude Code 把 `Stop` 钩子上的退出码 2 当作“阻塞并继续对话”，于是一个接好的命令里的笔误、一个畸形的负载、一个损坏的队列或一个只读的存储库，都会打断用户的轮次 —— 与一个惰性内核的本意正好相反。失败默认静默，只有 `NEBIS_DEBUG=1` 时才在 stderr 上报告；`--json` 携带 `{queued: false, reason}`。
 
 ### 锁、写入与并发
@@ -1220,7 +1225,7 @@ nebis outcomes --days 7 --tool opencode
 - `versions --restore` 和 `proposal rollback` 会拒绝超过 256 KiB、不是合法 UTF-8，或 frontmatter 缺失/写了另一个技能名的正文 —— 原因与 `export` 相同：恢复它会把一个不可用的技能重新放回智能体的路径里。frontmatter 检查放在 `writeSkill` 里，所以覆盖每个写入方；恢复一个早于该规则的版本，或恢复一个手工拷贝进来的版本，过去会写出一个 `demo/SKILL.md`，其 frontmatter 写着 `name: somethingelse`。这些以 `3`（一条规则）拒绝，而不是 `2`（一次坏的调用）—— 文件不可用，命令本身没问题。每次拒绝都会点名**存下的版本**（`version aaaaaaaaaaaa of demo has no frontmatter block`）并给出出路 —— `— inspect it with \`nebis versions demo --show aaaaaaaaaaaa\`` —— 因为“demo 正文没有 frontmatter”会把操作者指向活着的技能，而问题其实在 `versions/demo/` 里。
 
 `versions --show <hash>` 就是这条出路：它打印存下的正文而不应用它，并说明 `--restore` 会不会拒绝它。它只读，所以不绕过任何闸门。对于早于 frontmatter 规则的版本，恢复流程是 `--show` → 手工修正 frontmatter → `propose --file` → `accept`，也就是说修好的正文要像任何其他改动一样再过一遍同样的闸门，而不是被直接写入。该检查先读原始字节 —— 有损的 UTF-8 解码会把非法输入变成 U+FFFD 并通过。
-- 此前的技能正文会逐字节地做版本化，其哈希也是在这些字节上计算的，所以 `versions/<name>/<hash>.md` 始终是一份忠实的副本。
+- 更新或移除技能前，内核按原始字节原子保存快照。`versions --show`、`versions --restore` 和提案回滚会核对 SHA-256 前 12 位与文件名。摘要不匹配时只能查看，现用技能保持不变。
 - 有一条规则决定什么算存下的版本 —— `^[a-f0-9]{12}\.md$` —— `versions`、`versions --restore` 和 `gc` 都用它。同样的规则也适用于 `replay/runs/`（`r-*.json`）和 `batches/`（`b-*.json`）：`gc` 过去会清理这些目录里的*每一个*文件，所以手写的 `notes.txt` 或拷贝来的 `backup.json` 因为待错了地方而被删掉。`gc` 过去还会清理 `versions/<skill>` 目录里*任何* `.md`（于是手工拷进来的 `notes.md` 被当作历史删掉），却从不碰 `…​.txt`；`versions` 把不匹配的东西全部隐藏起来，于是同一个目录看起来比实际更空。现在外来文件会被列出（JSON 里是 `foreign`，文本里是一条 `note`）并原样保留。
 - `skills/` 下没有 `SKILL.md` 的目录会由 `doctor` 报告（`problem: "no-skill-md"`）。`listSkills` 会把它过滤掉 —— 这是对的，它不是技能 —— 但这也意味着手工建的目录或一次中断的写入在任何地方都不留痕迹：`skills` 少了一个，而 `doctor` 一声不吭。
 - 已经在存储库里的技能若超过 256 KiB 或不是合法 UTF-8，会由 `doctor` 报告（`defects.unusableSkills`），并被 `export` 拒绝 —— 指向它的既有链接会被移除，而不是留在智能体的路径里。与提案正文的上限相同，所以这条规则同样约束早于它的技能。
@@ -1398,9 +1403,11 @@ DeepSeek Harness 没有钩子文件——唯一的接入面是 Cordis 插件，`
 
 七个包一起发布：`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/ledger`。裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以元包放在 scope 下，它安装的 `nebis` 命令不变。它们都带有 `publishConfig.provenance`，因此必须由 CI 发布，不能从笔记本上发布——npm 拒绝为没有 CI 身份的发布出具证明。
 
-1. 在每个包里设置版本（它们一起变动），并打上 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
+1. 同步七个包的版本和锁文件。`@nebis/nebis` 和 `@nebis/ledger` 必须精确依赖同版本的 `@nebis/cli`。先运行 `node .github/scripts/release.mjs dry-run` 做离线预检，通过后再打 `vX.Y.Z` 标签。如果标签与任何一个包的版本不一致，`.github/workflows/release.yml` 就会失败。
 2. 为七个包各配置一个受信任发布者（见 *npm：一个作用域与七个受信任发布者*）。不涉及任何密钥：工作流的 OIDC token（`id-token: write`）就是凭据。
 3. 推送标签。手动运行一次 `workflow_dispatch` 默认使用 `--dry-run`，只打包并校验，不触碰 registry。
+
+重跑同一提交时，工作流核对已发布版本的 `gitHead` 和本地打包摘要，只补发缺失包。版本冲突时先回读核对来源与摘要，所有冲突共用 12 分钟等待期。npm 明确拒绝发布时立即报错。发布成功后若注册表暂不可见，核验步骤会并行读取七包版本文档、下载 tarball 并核对 SHA-512。随后使用空缓存单装指定版本的 `@nebis/nebis`，核对 CLI 版本并运行 `init`。核验与安装共用 12 分钟期限。超时后先检查日志中的包名和阶段，再重跑同一提交。
 
 编写工作流时，这些名称在公共 registry 上尚无人认领（`@nebis/registry` 是后来加入的，按同样方式校验）；`@nebis` 作用域必须由发布账号拥有，这是 npmjs.com 上的一次手动步骤。标签校验覆盖每个包，所以一次发布不可能让七个包里有六个版本一致、一个不一致。
 

@@ -251,8 +251,7 @@ for a risk or replay-gate veto, which `accept` refuses while leaving the proposa
 waiting; it is not offered for a target fence or a structural rule, which
 `accept` settles by moving the proposal to `rejected/` with the kernel's own
 sentence, nor for a proposal the kernel could not evaluate. The gate keeps its
-cost, in attention rather than in the absence of a control. Refusing asks for a reason: it is stored as the human's own words for
-the next reader, and the page will not write `manual` in its place. A panel that
+cost, in attention rather than in the absence of a control. The panel saves your refusal reason as text, even when it starts with `-`. A panel that
 is open when its proposal leaves the list stays where it is and says what became
 of the proposal; a reason being written is kept while the reader checks where the
 proposal came from.

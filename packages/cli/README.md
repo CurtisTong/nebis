@@ -69,7 +69,7 @@ Apple's plist DTD URL, which `schedule --emit launchd` prints as an XML header.
 
 After moving or upgrading the CLI, preview and reapply to repair missing events and outdated paths. Version checks read local package metadata without downloading upgrades. Disabled, invalid or unsafe configurations exit 3.
 
-To disconnect the same host and scope, preview `nebis setup --tool zcode --uninstall` and add `--write` to remove recognized direct hook commands. Custom hooks, trust settings and stored data remain. Protect the full configuration backup, which can include unrelated secrets. Review paths in diagnostic output and local session IDs in queue, usage and trace data before sharing. Check Git exclusions for `.nebis/stats/` and logs, especially in older stores.
+To disconnect the same host and scope, preview `nebis setup --tool zcode --uninstall` and add `--write` to remove recognized direct hook commands. Custom hooks, trust settings and stored data remain. `setup` and `adapters` refuse symlinks and multiply linked files in host configuration paths. Updates keep a private backup and atomically replace the file in its directory, preserving permission bits. ZCode removal consults backups for the original switch and empty containers, preserving custom hooks added later. A sibling `.nebis-<digest>.created` marker identifies a new ZCode configuration. On reinstall, an `.origin` file can link the configuration to its original backup. Without reliable installation evidence, removal keeps the switch and outer containers. Updates stop if permissions cannot be preserved. After installation, `missingEvents` and `staleEvents` reflect the verification pass. Protect the full configuration backup, which can include unrelated secrets. Review paths in diagnostic output and local session IDs in queue, usage and trace data before sharing. Check Git exclusions for `.nebis/stats/` and logs, especially in older stores.
 
 **Review existing guidance.** Run these checks independently. Both leave skills unchanged.
 
@@ -374,6 +374,10 @@ Use `nebis recall --preview --tool zcode --session <id> -- "order export"` to pr
 Schedule templates pin the working directory and `--scope`. Audit is read-only unless `schedule --rollback` is requested. Existing jobs stay unchanged. `export --write` removes managed links after a change to on-demand loading. Budgets count visible descriptions and the index. Exit cards may set `input: "artifact-stdin"` to feed snapshots to one checker and verify its SHA-256 receipt each time.
 
 ## Commands
+
+If a memory write succeeds but the proposal stays pending, repair the store and retry `proposal accept <id>` with the original review requirements. The kernel checks the proposal link, content and version chain before completing the merge without rewriting memory. Conflicts and older writes without a verifiable proposal digest stay pending for manual inspection of `memory.jsonl`. To undo the change, finish acceptance and run `proposal rollback <id>`. If the memory was rolled back but the proposal is still marked as merged, repair the store and retry the same command. The kernel checks the memory ID, content and version history. It refuses to change a different memory with the same proposal ID after a branch switch. Skill restores and rollbacks verify the snapshot hash against the filename.
+
+`analytics --days` accepts decimal digits for a window of 1 to 3650 days. Invalid values exit with code 2.
 
 ```
 init                    create the store for a scope

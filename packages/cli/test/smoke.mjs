@@ -194,6 +194,13 @@ const MAVEN_BODY =
   '---\nname: maven-jdk8\ndescription: Maven/JDK setup for this repo.\n---\nUse Maven 3.6.3 with JDK 8.\n'
 const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
+function writeVersionFixture(vdir, body) {
+  const bytes = Buffer.from(body)
+  const hash = hash12(bytes)
+  fs.writeFileSync(path.join(vdir, `${hash}.md`), bytes)
+  return hash
+}
+
 const rec = (signals, extra = {}) =>
   JSON.stringify({
     tool: 'claude-code',
@@ -3647,10 +3654,9 @@ check('restoring an unusable version is refused, and versions keep their bytes',
   fs.mkdirSync(vdir, { recursive: true })
   const oversized = path.join(vdir, 'aaaaaaaaaaaa.md')
   const binary = path.join(vdir, 'bbbbbbbbbbbb.md')
-  const good = path.join(vdir, 'cccccccccccc.md')
   fs.writeFileSync(oversized, Buffer.alloc(300 * 1024, 0x41))
   fs.writeFileSync(binary, Buffer.from([0xff, 0xfe, 0x41]))
-  fs.writeFileSync(good, '---\nname: demo\ndescription: old\n---\nold\n')
+  const goodHash = writeVersionFixture(vdir, '---\nname: demo\ndescription: old\n---\nold\n')
 
   const big = run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa'], { cwd: dir, expectExit: 3 })
   if (!/limited to 262144/.test(big.stderr)) throw new Error(`oversized restore allowed: ${big.stderr}`)
@@ -3661,7 +3667,7 @@ check('restoring an unusable version is refused, and versions keep their bytes',
     throw new Error('a refused restore still changed the skill')
   }
 
-  run(['versions', 'demo', '--restore', 'cccccccccccc'], { cwd: dir })
+  run(['versions', 'demo', '--restore', goodHash], { cwd: dir })
   if (!fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').includes('old')) {
     throw new Error('a valid restore did not apply')
   }
@@ -7625,16 +7631,27 @@ check('help lists every command the dispatcher accepts', () => {
   }
 })
 
+function parserOptions(source) {
+  const block = /return parseArgs\(\{[\s\S]*?^([ \t]+)options: \{\r?\n([\s\S]*?)\r?\n\1\},/m.exec(source)?.[2]
+  if (!block) throw new Error('parseArgs options block not found')
+  const options = new Set()
+  for (const line of block.split('\n')) {
+    const match = /^\s*(['"]?)([a-zA-Z][a-zA-Z0-9-]*)\1:\s*\{\s*type:/.exec(line)
+    if (!match) throw new Error(`unrecognized parser option: ${line}`)
+    options.add(match[2])
+  }
+  if (options.size < 15) throw new Error(`parsed only ${options.size} options`)
+  return options
+}
+
 check('help documents every option the parser accepts', () => {
   const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
-  const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
-  const declared = [...new Set([...optionsBlock.matchAll(/^\s{8}([a-zA-Z]+):\s*\{ type:/gm)].map((m) => m[1]))]
-  if (declared.length < 15) throw new Error(`parsed only ${declared.length} options`)
+  const declared = [...parserOptions(source)]
 
   const help = run(['--help']).stdout
   const helpOptions = help.slice(help.indexOf('Options:'))
   // `-h`/`-v` are documented under their long names on the same line.
-  const missing = declared.filter((name) => !new RegExp(`(^|[\\s,])--${name}\\b`, 'm').test(helpOptions))
+  const missing = declared.filter((name) => !new RegExp(`^  (?:-[a-z], )?--${name}(?=\\s|$)`, 'm').test(helpOptions))
   // `--force`, `--reason`, `--rollback` and `--file` were all missing while the
   // messages kept telling people to use `--force`.
   if (missing.length > 0) throw new Error(`options absent from --help: ${missing.map((n) => `--${n}`).join(', ')}`)
@@ -7900,22 +7917,19 @@ await checkAsync('a restore racing gc either succeeds or refuses, never half-wri
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: live\n---\nlive\n')
   const vdir = path.join(dir, '.nebis', 'versions', 'demo')
   fs.mkdirSync(vdir, { recursive: true })
-  const bodies = {}
-  for (const hash of ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']) {
-    bodies[hash] = `---\nname: demo\ndescription: ${hash}\n---\nbody ${hash}\n`
-    fs.writeFileSync(path.join(vdir, `${hash}.md`), bodies[hash])
-  }
+  const bodies = ['v1', 'v2'].map((version) => `---\nname: demo\ndescription: ${version}\n---\nbody ${version}\n`)
+  const hashes = bodies.map((body) => writeVersionFixture(vdir, body))
   fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ VERSION_RETENTION: 1 }))
 
   // `gc` may prune the version a restore needs; the restore must then refuse
   // with a readable reason rather than write a truncated skill.
   const settled = await Promise.all(
-    ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'].flatMap((hash) => [
+    hashes.flatMap((hash) => [
       runAnyAsync(['versions', 'demo', '--restore', hash], { cwd: dir }),
       runAnyAsync(['gc', '--write'], { cwd: dir }),
     ]),
   )
-  const valid = ['live\n', bodies.aaaaaaaaaaaa, bodies.bbbbbbbbbbbb]
+  const valid = ['live\n', ...bodies]
   const live = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')
   // A restore writes the whole previous body; a skill that is none of them means
   // a half-write.
@@ -8127,8 +8141,8 @@ check('a restore cannot write a body that disagrees with the skill it is stored 
   }
 
   // A matching body restores normally.
-  fs.writeFileSync(path.join(vdir, 'dddddddddddd.md'), '---\nname: demo\ndescription: ok\n---\nrestored\n')
-  run(['versions', 'demo', '--restore', 'dddddddddddd'], { cwd: dir })
+  const hash = writeVersionFixture(vdir, '---\nname: demo\ndescription: ok\n---\nrestored\n')
+  run(['versions', 'demo', '--restore', hash], { cwd: dir })
   if (!fs.readFileSync(path.join(dir, '.nebis', 'skills', 'demo', 'SKILL.md'), 'utf8').includes('restored')) {
     throw new Error('a valid restore did not apply')
   }
@@ -8202,10 +8216,11 @@ check('a version that cannot be restored can still be read', () => {
   if (!/legacy body with no frontmatter/.test(text)) throw new Error('the text view hides the body')
 
   // A restorable version prints plainly, with no warning.
-  fs.writeFileSync(path.join(vdir, 'bbbbbbbbbbbb.md'), '---\nname: demo\ndescription: ok\n---\nbody\n')
-  const clean = JSON.parse(run(['versions', 'demo', '--show', 'bbbbbbbbbbbb', '--json'], { cwd: dir }).stdout)
+  const body = '---\nname: demo\ndescription: ok\n---\nbody\n'
+  fs.writeFileSync(path.join(vdir, `${hash12(body)}.md`), body)
+  const clean = JSON.parse(run(['versions', 'demo', '--show', hash12(body), '--json'], { cwd: dir }).stdout)
   if (clean.restorable !== true) throw new Error(`clean restorable=${clean.restorable}`)
-  if (/--restore would refuse/.test(run(['versions', 'demo', '--show', 'bbbbbbbbbbbb'], { cwd: dir }).stdout)) {
+  if (/--restore would refuse/.test(run(['versions', 'demo', '--show', hash12(body)], { cwd: dir }).stdout)) {
     throw new Error('a restorable version was warned about')
   }
 
@@ -8252,8 +8267,8 @@ check('doctor reports a merged change that can no longer be rolled back', () => 
   fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), 'legacy body\n')
   write('p-20261203-631', 'aaaaaaaaaaaa')
   // A healthy one, which must not be flagged.
-  fs.writeFileSync(path.join(vdir, 'bbbbbbbbbbbb.md'), '---\nname: demo\ndescription: v1\n---\nv1\n')
-  write('p-20261203-632', 'bbbbbbbbbbbb')
+  const beforeHash = writeVersionFixture(vdir, '---\nname: demo\ndescription: v1\n---\nv1\n')
+  write('p-20261203-632', beforeHash)
 
   const report = JSON.parse(run(['doctor', '--json'], { cwd: dir }).stdout)
   const flagged = Object.fromEntries((report.defects.unrollbackable ?? []).map((item) => [item.id, item.reason]))
@@ -8719,7 +8734,7 @@ check('every --json shape matches the documented contract', () => {
   )
   const vdir = path.join(dir, '.nebis', 'versions', 'demo')
   fs.mkdirSync(vdir, { recursive: true })
-  fs.writeFileSync(path.join(vdir, 'aaaaaaaaaaaa.md'), '---\nname: demo\ndescription: old\n---\nold\n')
+  const oldHash = writeVersionFixture(vdir, '---\nname: demo\ndescription: old\n---\nold\n')
   fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'tasks'), { recursive: true })
   fs.writeFileSync(
     path.join(dir, '.nebis', 'replay', 'tasks', 'rt-contract.json'),
@@ -8804,7 +8819,7 @@ check('every --json shape matches the documented contract', () => {
     skills: () => run(['skills', '--json'], { cwd: dir }),
     adapters: () => run(['adapters', '--json'], { cwd: dir }),
     versions: () => run(['versions', 'demo', '--json'], { cwd: dir }),
-    'versions --restore': () => run(['versions', 'demo', '--restore', 'aaaaaaaaaaaa', '--json'], { cwd: dir }),
+    'versions --restore': () => run(['versions', 'demo', '--restore', oldHash, '--json'], { cwd: dir }),
     propose: () => propose('p-20261205-400'),
     'proposal list': () => run(['proposal', 'list', '--json'], { cwd: dir }),
     'proposal show': () => run(['proposal', 'show', 'p-20261205-400', '--json'], { cwd: dir }),
@@ -9805,13 +9820,7 @@ check('SKILL.md and README describe the commands that exist', () => {
   const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
-  const optionsBlock = source.slice(source.indexOf('parsed = parseArgs'), source.indexOf('const flags = parsed.values'))
-  // Hyphenated keys are quoted (`'no-probe'`, `'any-scope'`); the pattern used to
-  // match letters only, so a documented hyphenated flag read as one that does not
-  // exist — or, worse, would have hidden one that does not.
-  const options = new Set([...optionsBlock.matchAll(/^\s{8}'?([a-zA-Z][a-zA-Z-]*)'?:\s*\{ type:/gm)].map((match) => match[1]))
-  options.add('help')
-  options.add('version')
+  const options = parserOptions(source)
 
   // `--help` has a guard that derives both lists from the parser; the two files an
   // agent and a human actually read did not. A command renamed out from under them
@@ -14495,12 +14504,17 @@ check('the repo-root skill resolves to the packaged skill', () => {
   if (!fs.existsSync(path.join(real, 'SKILL.md'))) throw new Error('the resolved skill has no SKILL.md')
 })
 
+function workspacePackages() {
+  return fs.readdirSync(path.join(REPO, 'packages'))
+    .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
+}
+
 check('every package in the workspace shares one version', () => {
-  const pkgs = ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry'].map((n) =>
-    JSON.parse(fs.readFileSync(path.join(REPO, 'packages', n, 'package.json'), 'utf8')),
-  )
-  const versions = new Set(pkgs.map((p) => p.version))
-  if (versions.size !== 1) throw new Error(`version drift: ${[...versions].join(', ')}`)
+  const root = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
+  for (const name of workspacePackages()) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8'))
+    if (pkg.version !== root.version) throw new Error(`${name}: version drift: ${pkg.version} != ${root.version}`)
+  }
 })
 
 check('no package declares a peer dependency on the kernel', () => {
@@ -14517,11 +14531,9 @@ check('the docs count the packages that actually exist, in both languages', () =
   // package table — and the Releasing section still said "Five packages", in
   // both languages. A reader following it would tag a release and then find out
   // from CI. The count is derived here, not written down twice.
-  const workspace = fs
-    .readdirSync(path.join(REPO, 'packages'))
-    .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
+  const workspace = workspacePackages()
   const names = workspace.map((name) => JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8')).name)
-  if (workspace.length < 6) throw new Error(`parsed ${workspace.length} packages; the check would be weak`)
+  if (workspace.length < 7) throw new Error(`parsed ${workspace.length} packages; the check would be weak`)
 
   const words = { 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight' }
   const zhWords = { 5: '五', 6: '六', 7: '七', 8: '八' }
@@ -14677,10 +14689,14 @@ check('the release authenticates with OIDC, not a stored token', () => {
 })
 
 check('every publishable package carries the metadata provenance needs', () => {
-  for (const n of ['cli', 'skill', 'dsh', 'opencode', 'nebis', 'registry']) {
+  for (const n of workspacePackages()) {
     const dir = path.join(REPO, 'packages', n)
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+    if (pkg.private === true) continue
     if (!pkg.repository?.url) throw new Error(`${n}: missing repository.url (required for provenance)`)
+    if (pkg.publishConfig?.access !== 'public' || pkg.publishConfig.provenance !== true) {
+      throw new Error(`${n}: expected public access and provenance`)
+    }
     if (!fs.existsSync(path.join(dir, 'README.md'))) throw new Error(`${n}: missing README.md`)
     for (const entry of pkg.files ?? []) {
       const target = path.join(dir, entry)

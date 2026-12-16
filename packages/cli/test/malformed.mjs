@@ -19,6 +19,7 @@
  * The wrapper itself is a script on disk here, so the malformed stdout is what
  * the real adapter would receive.
  */
+import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -158,6 +159,46 @@ const puts = (fx) => {
   const dir = path.join(fx.fake, 'puts')
   return fs.existsSync(dir) ? fs.readdirSync(dir).length : 0
 }
+
+check('hook 参数错误时静默跳过，显式诊断时只报告跳过原因', () => {
+  const cwd = path.join(sandbox, 'hook-args')
+  fs.mkdirSync(cwd)
+  run(['init'], { cwd })
+  const input = JSON.stringify({ session_id: 'args', hook_event_name: 'Stop', cwd })
+  const env = childEnv({ NEBIS_DEBUG: '0' })
+  for (const args of [
+    ['hook', '--tool', 'codex', '--tool=claude-code'],
+    ['hook', '--zzz'],
+    ['hook', '--tool'],
+    ['hook', '--tool', 'claude-code', '--locale', 'bad'],
+    ['hook', '--tool', 'claude-code', '--task', 'bad'],
+    ['hook', '--tool', 'claude-code', '--preview'],
+  ]) {
+    const quiet = run(args, { cwd, input, env })
+    assert.equal(quiet.stdout, '')
+    assert.equal(quiet.stderr, '')
+    const skipped = run(['--json', ...args], { cwd, input, env })
+    assert.equal(skipped.stderr, '')
+    assert.deepEqual(JSON.parse(skipped.stdout), { queued: false, reason: 'invalid-arguments' })
+  }
+  const debug = run(['hook', '--zzz'], { cwd, input, env: childEnv({ NEBIS_DEBUG: '1' }) })
+  assert.match(debug.stderr, /^nebis: hook skipped: invalid-arguments.*\n$/)
+  assert.deepEqual(fs.readdirSync(path.join(cwd, '.nebis', 'queue')), [])
+  assert.equal(json(['hook', '--tool', 'claude-code'], { cwd, input }).queued, true)
+})
+
+check('其他命令的位置参数或选项值为 hook 时仍拒绝错误参数', () => {
+  for (const args of [
+    ['record', '--tool', 'hook', '--tool', 'codex'],
+    ['--tool', 'hook', 'record', '--zzz'],
+    ['recall', 'hook', '--zzz'],
+    ['record', '--locale', 'bad'],
+    ['record', '--preview'],
+  ]) {
+    const result = run(args, { cwd: sandbox, expectExit: 2 })
+    assert.match(result.stderr, /given twice|Unknown option|invalid --locale|--preview is only for recall/)
+  }
+})
 
 /* ------------------------------------------------------- wrapper stdout */
 

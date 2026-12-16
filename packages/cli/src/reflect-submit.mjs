@@ -52,13 +52,15 @@ function validateDraft(draft, id, records) {
   return proposal
 }
 
-function allocateIds(paths, count) {
+function allocateIds(paths, count, memory) {
   const dirs = [paths.pending, paths.merged, paths.rejected, paths.rolledBack]
+  const referenced = new Set(memory.flatMap((row) => [row?.proposal, row?.retiredBy]))
   const prefix = `p-${today().replaceAll('-', '')}-`
   const ids = []
   for (let n = 1; ids.length < count; n++) {
     if (n > 999) die('proposal ids exhausted for today', 3)
     const id = prefix + String(n).padStart(3, '0')
+    if (referenced.has(id)) continue
     // 按文件名保留所有已用编号，包括正文损坏或内部 id 不一致的文件。
     if (!dirs.some((dir) => fs.lstatSync(path.join(dir, `${id}.json`), { throwIfNoEntry: false }))) ids.push(id)
   }
@@ -73,7 +75,7 @@ function prepare(scope, cwd, paths, config, drafts, records, usage) {
   const claims = new Set(pending.filter((p) => p.scope === 'memory').map((p) => claimWords(p.claim)))
   const rejected = listProposals(scope, 'rejected', opts)
   const memory = readMemory(scope, opts)
-  const ids = allocateIds(paths, drafts.length)
+  const ids = allocateIds(paths, drafts.length, memory)
   return drafts.map((draft, index) => {
     const proposal = validateDraft(draft, ids[index], records)
     applyMemoryHistory(proposal, memory)

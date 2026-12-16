@@ -902,8 +902,7 @@ export function formatReport(report) {
  * The first version passed anything through `Number()` and fell back to the
  * default on `NaN`, so `--days 7d` printed a 90-day report with nothing on screen
  * saying the window had been ignored — the reader believed a number that was not
- * the one they asked for. `analytics` still behaves that way; the new commands do
- * not have to inherit it.
+ * the one they asked for.
  */
 export function assertDays(value, command) {
   if (value === undefined) return

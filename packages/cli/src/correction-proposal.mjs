@@ -13,13 +13,14 @@ import { observedSessions, skillDescriptionUsage } from './views.mjs'
 
 const manual = (next) => ({ proposal: null, next })
 
-function nextId(paths, date) {
+function nextId(paths, date, memory) {
+  const used = new Set(memory.flatMap((row) => [row?.proposal, row?.retiredBy]))
   const prefix = `p-${today(date).replaceAll('-', '')}-`
   const dirs = [paths.pending, paths.merged, paths.rejected, paths.rolledBack]
   // 损坏或未完成移动的文件也占用编号。
   for (let n = 1; n <= 999; n++) {
     const id = prefix + String(n).padStart(3, '0')
-    if (!dirs.some((dir) => fs.lstatSync(path.join(dir, `${id}.json`), { throwIfNoEntry: false }))) return id
+    if (!used.has(id) && !dirs.some((dir) => fs.lstatSync(path.join(dir, `${id}.json`), { throwIfNoEntry: false }))) return id
   }
   return null
 }
@@ -52,11 +53,12 @@ export function prepareCorrectionProposal(scope, cwd, rule, sessions, { now = Da
   // 纠正只定位到会话，未记录宿主步骤。每个会话只引用一次，保留最近传入的至多 20 项。
   const evidence = unique.slice(-20).map((session) => ({ session, signal: 'S2', step: 0 }))
   const date = new Date(now)
-  const id = nextId(paths, date)
-  if (!id) return manual('今日提案编号已用完，请改日再试。')
   const config = loadConfig(cwd)
   const opts = { cwd, onError: () => { throw new ValidationError('无法核对已有提案或记忆。') } }
   try {
+    const memory = rule.solution === 'skill' ? [] : readMemory(scope, opts)
+    const id = nextId(paths, date, memory)
+    if (!id) return manual('今日提案编号已用完，请改日再试。')
     const pending = listProposals(scope, 'pending', opts)
     // checkProposalLimit 会直接退出 CLI，保留行动项时需要返回指引。
     if (pending.length >= Number(config.MAX_PROPOSALS_PER_BATCH ?? DEFAULTS.MAX_PROPOSALS_PER_BATCH)) {
@@ -84,7 +86,7 @@ export function prepareCorrectionProposal(scope, cwd, rule, sessions, { now = Da
       if (pending.some((p) => p.scope === 'memory' && claimWords(p.claim) === claimWords(proposal.claim))) {
         return manual('已有相同内容的待审记忆，请先审阅该提案。')
       }
-      applyMemoryHistory(proposal, readMemory(scope, opts))
+      applyMemoryHistory(proposal, memory)
     }
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))
     Object.assign(proposal, classify(proposal, config, usage))

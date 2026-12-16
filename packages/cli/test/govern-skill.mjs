@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { governSkill } from '../src/govern-skill.mjs'
 import { sha256 } from '../src/util.mjs'
+import { removeSkill, writeSkill } from '../src/store.mjs'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-govern-skill-')))
@@ -160,6 +161,15 @@ console.log(createHash('sha256').update(bytes).digest('hex'))
   assert.equal(read(skill('check')), text)
   assert.equal(read(`versions/check/${proposal.baseHash}.md`), body('check'))
   assert.ok(invoke(['versions', 'check']).versions.some((v) => v.hash === proposal.baseHash))
+  // 尾部截断后仍有合法的文件头，直接恢复和回滚都必须拒绝。
+  const snapshot = `versions/check/${proposal.baseHash}.md`
+  put(snapshot, body('check').split('读取')[0])
+  assert.equal(invoke(['versions', 'check', '--show', proposal.baseHash]).restorable, false)
+  assert.match(invoke(['versions', 'check', '--restore', proposal.baseHash], undefined, 3), /hash mismatch/)
+  assert.match(invoke(['proposal', 'rollback', proposal.id], undefined, 3), /hash mismatch/)
+  assert.equal(read(skill('check')), text)
+  assert.ok(fs.existsSync(file(`proposals/merged/${proposal.id}.json`)))
+  put(snapshot, body('check'))
   assert.equal(invoke(['proposal', 'rollback', proposal.id]).rolledBack, true)
   assert.equal(read(skill('check')), body('check'))
   invoke(['versions', 'check', '--restore', hash(text)])
@@ -179,6 +189,27 @@ console.log(createHash('sha256').update(bytes).digest('hex'))
   assert.match(invoke(['proposal', 'accept', stale.proposalId, '--force'], undefined, 3), /base hash mismatch/)
   assert.equal(read(skill('check')), edit)
   assert.ok(fs.existsSync(file(`proposals/rejected/${stale.proposalId}.json`)))
+  // 发布快照前模拟重命名失败，更新和移除都必须保留活技能。
+  const rename = fs.renameSync
+  const version = file(`versions/verify/${hash(body('verify'))}.md`)
+  try {
+    fs.renameSync = (src, dest) => {
+      if (dest !== version) return rename(src, dest)
+      assert.equal(path.dirname(src), path.dirname(dest))
+      assert.equal(fs.readFileSync(src, 'utf8'), body('verify'))
+      throw Object.assign(new Error('snapshot full'), { code: 'ENOSPC' })
+    }
+    for (const change of [
+      () => writeSkill('project', 'verify', body('verify') + '改动', {}, { cwd }),
+      () => removeSkill('project', 'verify', {}, { cwd }),
+    ]) {
+      assert.throws(change, /snapshot full/)
+      assert.equal(read(skill('verify')), body('verify'))
+      assert.deepEqual(fs.readdirSync(path.dirname(version)), [])
+    }
+  } finally {
+    fs.renameSync = rename
+  }
   assert.ok(!fs.existsSync(path.join(home, '.nebis')))
   console.log('govern skill ok')
 } finally {

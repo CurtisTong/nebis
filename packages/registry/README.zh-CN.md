@@ -54,7 +54,7 @@ feedback  将本地收据与已核验的当前版本比较
 
 | 参数 | 含义 |
 |---|---|
-| `--from <paths>` | 逗号分隔的 store 根目录或包含 `.nebis` 的仓库。`feedback` 接受收据文件列表 |
+| `--from <paths>` | 只能传一次。逗号分隔的 store 根目录或包含 `.nebis` 的仓库。`feedback` 接受收据文件列表 |
 | `--review <file>` | `plan`、`publish` 要求指定文件批准本次发布摘要 |
 | `--expect <digest>` | `verify`、`receipt`、`feedback` 额外核对可信渠道提供的完整 SHA-256 |
 | `--consumer <alias>` | `receipt` 使用的消费方代号，最多 64 位，以字母或数字开头，可包含 `.`、`_` 和 `-` |

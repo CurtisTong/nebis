@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { generateMemorySkill } from '../src/export.mjs'
 import { governMemory, memoryHistory } from '../src/govern-memory.mjs'
 import { promptContext } from '../src/recall.mjs'
 import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, writeProposal, writeSkill } from '../src/store.mjs'
@@ -62,6 +65,158 @@ function store(t, scope = 'project') {
   const recall = (prompt) => promptContext(prompt, scope, cwd, {}, null, now + 2000)?.selected.map((row) => row.knowledgeId) ?? []
   return { cwd, home, other, paths, add, rows, bytes, history, preview, write, apply, recall }
 }
+
+for (const action of ['add', 'amend', 'retire']) {
+  test(`记忆 ${action} 写入后结算失败，重试只结算一次且可回滚`, (t) => {
+    const { cwd, paths, add, bytes, rows } = store(t)
+    const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+    const run = (args, status = 0) => {
+      const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' })
+      assert.equal(result.status, status, `${args.join(' ')}\n${result.stderr}`)
+    }
+    const id = 'p-20261216-107'
+    const file = path.join(cwd, 'draft.json')
+    const pending = path.join(paths.pending, `${id}.json`)
+    const merged = path.join(paths.merged, `${id}.json`)
+    if (action !== 'add') add('m-1', '原始规则', { tags: ['base'] })
+    fs.writeFileSync(file, JSON.stringify({ id, scope: 'memory', action, target: 'memory.jsonl',
+      ...(action === 'add' ? {} : { memoryId: 'm-1' }), claim: '更新规则',
+      evidence: [{ session: 's', signal: 'S2', step: 1 }] }))
+    run(['propose', '--file', file])
+    const accept = ['proposal', 'accept', id, '--force']
+    // 阻塞目标文件的 rename，不依赖运行测试的账号权限。
+    fs.mkdirSync(merged)
+    run(accept, 2)
+    fs.rmdirSync(merged)
+    const applied = bytes()
+    const target = rows().find((row) => row.proposal === id || row.retiredBy === id)
+    assert.equal(target.status, action === 'retire' ? 'retired' : 'merged')
+    // 不允许把已经生效的内容移动到 rejected，也不能在历史有歧义时强行结算。
+    run(['proposal', 'reject', id], 3)
+    fs.appendFileSync(paths.memory, `${JSON.stringify({ ...target, id: 'm-other' })}\n`)
+    const ambiguous = bytes()
+    run(accept, 3)
+    assert.deepEqual(bytes(), ambiguous)
+    assert.ok(fs.existsSync(pending))
+    const original = fs.readFileSync(pending)
+    fs.writeFileSync(file, JSON.stringify({ id, scope: 'skill', action: 'add', target: 'other', claim: '其他提案',
+      evidence: [{ session: 's', signal: 'S2', step: 1 }], patch: { after: '---\nname: other\ndescription: 示例\n---\n内容\n' } }))
+    run(['propose', '--file', file], 3)
+    assert.deepEqual(fs.readFileSync(pending), original)
+    for (const change of [
+      (row) => row.id === target.id ? { ...row, claim: '人工改写' } : row,
+      (row) => ({ ...row, scope: 'user' }),
+      (row) => row.id === target.id ? { ...row, [action === 'retire' ? 'retirementHash' : 'proposalHash']: 'other' } : row,
+      ...(action === 'amend' ? [(row) => row.id === 'm-1' ? { ...row, retiredBy: 'p-20261216-008' } : row] : []),
+    ]) {
+      const altered = applied.toString().trimEnd().split('\n').map((line) => JSON.stringify(change(JSON.parse(line)))).join('\n') + '\n'
+      fs.writeFileSync(paths.memory, altered)
+      run(accept, 3)
+      assert.deepEqual(fs.readFileSync(pending), original)
+      assert.equal(bytes().toString(), altered)
+    }
+    fs.writeFileSync(paths.memory, applied)
+    run(accept)
+    assert.deepEqual(bytes(), applied)
+    assert.equal(JSON.parse(fs.readFileSync(merged)).memoryId, target.id)
+    assert.ok(!fs.existsSync(pending) && !fs.existsSync(path.join(paths.rejected, `${id}.json`)))
+    run(accept, 4)
+    const rollback = ['proposal', 'rollback', id]
+    const rolledBack = path.join(paths.rolledBack, `${id}.json`)
+    const digest = action === 'retire' ? 'retirementHash' : 'proposalHash'
+    const replace = (change) => fs.writeFileSync(paths.memory, rows().map((row) => JSON.stringify(change(row))).join('\n') + '\n')
+    for (const change of [
+      (row) => row.id === target.id ? { ...row, id: 'm-other' } : row,
+      (row) => row.id === target.id ? { ...row, [digest]: 'other' } : row,
+      (row) => ({ ...row, claim: '其他分支' }),
+    ]) {
+      replace(change)
+      const before = [bytes(), fs.readFileSync(merged), fs.readFileSync(paths.ledger)]
+      run(rollback, 3)
+      assert.deepEqual([bytes(), fs.readFileSync(merged), fs.readFileSync(paths.ledger)], before)
+      assert.ok(!fs.existsSync(rolledBack))
+      fs.writeFileSync(paths.memory, applied)
+    }
+    const skill = path.join(paths.skills, 'nebis-memory', 'SKILL.md')
+    if (action !== 'retire') {
+      generateMemorySkill('project', { cwd })
+      assert.match(fs.readFileSync(skill, 'utf8'), /更新规则/)
+    }
+    fs.mkdirSync(rolledBack)
+    run(rollback, 3)
+    fs.rmdirSync(rolledBack)
+    if (action === 'add') assert.ok(!fs.existsSync(skill))
+    if (action === 'amend') assert.match(fs.readFileSync(skill, 'utf8'), /原始规则/)
+    const undone = bytes()
+    assert.notDeepEqual(undone, applied)
+    const checkpoint = [fs.readFileSync(merged), fs.readFileSync(paths.ledger)]
+    replace((row) => ({ ...row, governedBy: 'later' }))
+    const changed = bytes()
+    run(rollback, 3)
+    assert.deepEqual(bytes(), changed)
+    assert.deepEqual([fs.readFileSync(merged), fs.readFileSync(paths.ledger)], checkpoint)
+    fs.writeFileSync(paths.memory, undone)
+    run(rollback)
+    assert.deepEqual(bytes(), undone)
+    assert.ok(!fs.existsSync(merged) && fs.existsSync(rolledBack))
+    const ledger = fs.readFileSync(paths.ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    assert.equal(ledger.filter((row) => row.event === 'memory:rollback' && row.proposal === id).length, 1)
+    assert.deepEqual(rows().filter((row) => row.status === 'merged').map((row) => row.claim), action === 'add' ? [] : ['原始规则'])
+    if (action !== 'retire') assert.equal(rows().find((row) => row.id === target.id).status, 'rolled_back')
+  })
+}
+
+test('连续采纳 add、amend、retire 后按逆序回滚，保留继承的生命周期', (t) => {
+  const { cwd, rows, paths } = store(t)
+  const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  const file = path.join(cwd, 'draft.json')
+  const ids = []
+  for (const action of ['add', 'amend', 'retire']) {
+    const id = `p-20261216-00${ids.length + 1}`
+    ids.push(id)
+    fs.writeFileSync(file, JSON.stringify({ id, scope: 'memory', action, target: 'memory.jsonl',
+      claim: action === 'add' ? '原始规则' : '更新规则', evidence: [{ session: 's', signal: 'S2', step: 1 }],
+      ...(action === 'add' ? { tags: ['base'], validUntil: '2028-01-01' } : { memoryId: rows().at(-1).id }) }))
+    run('propose', '--file', file)
+    run('proposal', 'accept', id, '--force')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(paths.merged, `${id}.json`))).memoryId, rows().at(-1).id)
+  }
+  assert.deepEqual(rows().map((row) => row.status), ['superseded', 'retired'])
+  for (const claims of [['更新规则'], ['原始规则'], []]) {
+    run('proposal', 'rollback', ids.pop())
+    assert.deepEqual(rows().filter((row) => row.status === 'merged').map((row) => row.claim), claims)
+    assert.ok(rows().every((row) => row.validUntil === '2028-01-01' && row.tags[0] === 'base'))
+  }
+  assert.deepEqual(fs.readdirSync(paths.merged), [])
+  assert.equal(fs.readdirSync(paths.rolledBack).length, 3)
+})
+
+test('共享记忆中的编号不能重新提交，未写完的末行不能续写或截掉', (t) => {
+  const { cwd, paths, add, bytes } = store(t)
+  const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' })
+  const id = 'p-20261216-017'
+  add('m-1', '共享规则', { proposal: id })
+  const draft = { id, scope: 'memory', action: 'add', target: 'memory.jsonl', kind: 'rule',
+    claim: '共享规则', evidence: [{ session: 'm-1', signal: 'S2', step: 0 }] }
+  const file = path.join(cwd, 'draft.json')
+  fs.writeFileSync(file, JSON.stringify(draft))
+  assert.equal(run('propose', '--file', file).status, 3)
+  assert.deepEqual(fs.readdirSync(paths.pending), [])
+  const next = 'p-20261216-018'
+  writeProposal('project', { ...draft, id: next, claim: '另一个规则' }, { cwd })
+  fs.appendFileSync(paths.memory, '{"id":')
+  const torn = bytes()
+  const attempt = run('proposal', 'accept', next, '--force')
+  assert.equal(attempt.status, 3, attempt.stderr)
+  assert.match(attempt.stderr, /incomplete/i)
+  assert.deepEqual(bytes(), torn)
+  assert.ok(fs.existsSync(path.join(paths.pending, `${next}.json`)))
+})
 
 test('未初始化时历史为空，拒绝链接指向其他项目的存储', (t) => {
   const { cwd, home, other, paths } = store(t)
@@ -155,8 +310,8 @@ function proposals(t) {
     const proposal = { id, scope: 'memory', action: prior ? 'amend' : 'add', target: 'memory.jsonl', claim,
       evidence: [{ session: id, signal: 'S2', step: 0 }] }
     if (prior) Object.assign(proposal, { memoryId: prior.id, baseHash: memoryHash(prior) })
-    writeProposal('project', proposal, { cwd })
-    const entry = prior ? amendMemory('project', proposal, { cwd }) : appendMemory('project', {
+    const pending = writeProposal('project', proposal, { cwd })
+    const entry = prior ? amendMemory('project', pending, { cwd }) : appendMemory('project', {
       claim, project: cwd, status: 'merged', proposal: id, evidence: proposal.evidence,
     }, { cwd })
     assert.ok(entry.id)
@@ -169,6 +324,60 @@ function proposals(t) {
   const active = () => rows().filter((row) => row.status === 'merged').map(version)
   return { ...lab, accept, rollback, disk, active }
 }
+
+test('无提案摘要的旧库按记忆编号及正文校验，退役回滚中断后可继续结算', (t) => {
+  const { cwd, accept, rollback, disk, paths, rows, bytes, active } = proposals(t)
+  const a = accept('p-20261216-001', '按日期导出')
+  const b = accept('p-20261216-002', '按月份导出', a)
+  const id = 'p-20261216-003'
+  writeProposal('project', { id, scope: 'memory', action: 'retire', memoryId: b.id, baseHash: memoryHash(b) }, { cwd })
+  moveProposal('project', id, 'pending', 'merged', {}, { cwd })
+  const [source] = rows()
+  delete source.scope
+  delete b.scope
+  delete b.proposalHash
+  const save = (row) => fs.writeFileSync(paths.memory, [source, row].map((item) => JSON.stringify(item)).join('\n') + '\n')
+  const retired = { ...b, status: 'retired', retiredBy: id, retiredAt: new Date(now).toISOString() }
+  for (const other of [{ ...retired, id: 'm-other' }, { ...retired, claim: '其他分支' }, { ...retired, scope: 'user' }, b]) {
+    save(other)
+    const before = disk()
+    assert.equal(rollback(id), false)
+    assert.deepEqual(disk(), before)
+  }
+  save(retired)
+  const blocked = path.join(paths.rolledBack, `${id}.json`)
+  fs.mkdirSync(blocked)
+  assert.equal(rollback(id), false)
+  fs.rmdirSync(blocked)
+  assert.deepEqual(active(), [version(b)])
+  const restored = bytes()
+  assert.equal(rollback(id), true)
+  assert.deepEqual(bytes(), restored)
+  assert.equal(rollback(b.proposal), true)
+  assert.deepEqual(active(), [version(a)])
+  assert.equal(rollback(a.proposal), true)
+  assert.deepEqual(active(), [])
+})
+
+test('回滚写盘后账本追加失败，重试只补账和结算并刷新已导出的技能', (t) => {
+  const { cwd, accept, rollback, bytes, paths, active } = proposals(t)
+  const a = accept('p-20261216-001', '按日期导出')
+  generateMemorySkill('project', { cwd })
+  const backup = `${paths.ledger}.bak`
+  fs.renameSync(paths.ledger, backup)
+  fs.mkdirSync(paths.ledger)
+  assert.equal(rollback(a.proposal), false)
+  fs.rmdirSync(paths.ledger)
+  fs.renameSync(backup, paths.ledger)
+  assert.deepEqual(active(), [])
+  const before = bytes()
+  const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [cli, 'proposal', 'rollback', a.proposal], { cwd, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(bytes(), before)
+  assert.equal(fs.readFileSync(paths.ledger, 'utf8').match(/"memory:rollback"/g)?.length, 1)
+  assert.ok(!fs.existsSync(path.join(paths.skills, 'nebis-memory', 'SKILL.md')))
+})
 
 test('治理修订和归档后拒绝越级回滚原提案，按逆序恢复后才能撤销 amend 和 add', (t) => {
   const { cwd, accept, rollback, apply, active, disk, recall } = proposals(t)

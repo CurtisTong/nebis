@@ -68,7 +68,7 @@ feedback  compare local receipts with the verified release
 
 | Flag | Meaning |
 |---|---|
-| `--from <paths>` | comma-separated stores or repositories containing `.nebis`. For `feedback`, pass receipt files |
+| `--from <paths>` | Pass once. comma-separated stores or repositories containing `.nebis`. For `feedback`, pass receipt files |
 | `--review <file>` | require approval of this exact digest on `plan` or `publish` |
 | `--expect <digest>` | check a trusted SHA-256 on `verify`, `receipt` or `feedback` |
 | `--consumer <alias>` | receipt alias, up to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit |

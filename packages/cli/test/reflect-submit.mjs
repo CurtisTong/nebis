@@ -166,6 +166,53 @@ try {
     assert.equal(f.run(['reflect', '--done']).closed, true)
   }
   {
+    const f = fixture('auto-history-ids')
+    for (const id of ['auto-a', 'auto-b', 'auto-c', 'auto-d']) f.record(id)
+    const view = f.compact()
+    const prefix = `p-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-`
+    // 共享记忆可能来自另一个副本，本机没有对应提案文件。
+    const old = { id: 'm-old', claim: '旧规则', status: 'retired', proposal: `${prefix}001`, retiredBy: `${prefix}002` }
+    fs.appendFileSync(path.join(f.root, 'memory.jsonl'), JSON.stringify(old) + '\n')
+    const result = f.submit(payload(view, [draft(view.records)], true))
+    const [original, added] = f.memory()
+    assert.deepEqual(original, old)
+    assert.equal(result.proposals[0].id, `${prefix}003`)
+    assert.equal(added.proposal, `${prefix}003`)
+    assert.deepEqual(result.autoMerge.merged, [{ id: added.proposal, memoryId: added.id }])
+  }
+  {
+    const f = fixture('auto-lifecycle')
+    f.config({ AUTO_MERGE_MEMORY_ADD: true })
+    for (const id of ['auto-a', 'auto-b', 'auto-c', 'auto-d']) f.record(id)
+    const id = 'p-20261216-107'
+    const proposal = { ...draft(f.compact().records), id, kind: 'rule', tags: ['base'],
+      validFrom: '2026-01-01', validUntil: '2026-12-31' }
+    const file = path.join(f.root, 'auto.json')
+    fs.writeFileSync(file, JSON.stringify(proposal))
+    f.run(['propose', '--file', file])
+    // 让记忆先落盘，再阻塞提案结算。重试批次不能重复写入，人工采纳应能复验原行。
+    const merged = path.join(f.root, 'proposals', 'merged', `${id}.json`)
+    fs.mkdirSync(merged)
+    f.run(['reflect', '--done'], null, true)
+    fs.rmdirSync(merged)
+    const [entry] = f.memory()
+    for (const key of ['claim', 'kind', 'evidence', 'tags', 'validFrom', 'validUntil']) {
+      assert.deepEqual(entry[key], proposal[key], key)
+    }
+    assert.equal(entry.status, 'merged')
+    assert.equal(entry.project, fs.realpathSync(f.cwd))
+    assert.equal(entry.proposal, id)
+    assert.deepEqual(f.run(['reflect', '--done']).autoMerge, {
+      enabled: true, merged: [], skipped: [{ id, reason: 'interrupted-memory-change' }],
+    })
+    assert.equal(f.list().pending[0].id, id)
+    assert.equal(f.run(['proposal', 'accept', id]).risk, 'low')
+    assert.equal(read(merged).memoryId, entry.id)
+    assert.deepEqual(f.memory(), [entry])
+    f.run(['proposal', 'rollback', id])
+    assert.equal(f.memory()[0].status, 'rolled_back')
+  }
+  {
     const f = fixture('history')
     for (const id of ['a', 'b', 'c', 'd']) f.record(id)
     const view = f.compact()

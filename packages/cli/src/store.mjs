@@ -263,6 +263,35 @@ export function droppedTurns(scope, { cwd, home, days = 7, now = Date.now() } = 
   return rows
 }
 
+// 读取报告时可以跳过残行，写入时既不能把新记录拼在残行后，也不能静默截去它。
+function assertMemoryComplete(file) {
+  if (!exists(file)) return
+  const fd = fs.openSync(file, 'r')
+  try {
+    const { size } = fs.fstatSync(fd)
+    if (!size) return
+    const last = Buffer.alloc(1)
+    fs.readSync(fd, last, 0, 1, size - 1)
+    if (last[0] !== 10) throw new ValidationError('incomplete memory.jsonl final line, inspect and repair it before writing')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+// 项目记忆可跨副本同步，提案目录却是本机的。绑定原提案，排除审阅时重算的风险字段。
+function memoryProposalHash(p) {
+  return sha256(JSON.stringify([p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
+    p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]))
+}
+
+export function appendProposalMemory(scope, proposal, project, opts = {}) {
+  return appendMemory(scope, {
+    claim: proposal.claim, evidence: proposal.evidence, status: 'merged', proposal: proposal.id,
+    proposalHash: memoryProposalHash(proposal), kind: proposal.kind ?? 'fact', project,
+    ...inheritedLifecycle(proposal, {}),
+  }, opts)
+}
+
 export function appendMemory(scope, entry, opts = {}) {
   const paths = layout(scope, opts)
   const record = {
@@ -276,6 +305,7 @@ export function appendMemory(scope, entry, opts = {}) {
     status: entry.status ?? 'proposed',
     ...entry,
   }
+  assertMemoryComplete(paths.memory)
   appendJsonl(paths.memory, record)
   return record
 }
@@ -365,6 +395,42 @@ export function memoryFence(proposal, entries) {
   return { error: null, target }
 }
 
+export function memoryWrites(entries, id) {
+  return entries.filter((row) => row?.proposal === id || row?.retiredBy === id)
+}
+
+// 旧库未记录 scope 时沿用所在存储的作用域，显式冲突始终拒绝。
+function memoryScopeMatches(row, scope) {
+  return row.scope === scope || (row.scope === undefined && row.proposalHash === undefined)
+}
+
+// 只认领本提案唯一且仍处于链尾的写入。相同正文可能来自另一条独立提案。
+export function appliedMemory(scope, proposal, entries, writes, { allowLegacy = false } = {}) {
+  const [row] = writes
+  const unique = (id) => typeof id === 'string' && id && entries.filter((item) => item?.id === id).length === 1
+  if (writes.length !== 1 || !unique(row.id) || !memoryScopeMatches(row, scope) || row.governedBy || row.supersededBy) return null
+  const hash = proposal.action === 'retire' ? row.retirementHash : row.proposalHash
+  if (hash === undefined ? !allowLegacy : hash !== memoryProposalHash(proposal)) return null
+  if (proposal.action === 'retire') {
+    return row.retiredBy === proposal.id && row.status === 'retired' && row.id === proposal.memoryId &&
+      memoryHash(row) === proposal.baseHash ? row.id : null
+  }
+  if (row.proposal !== proposal.id || row.status !== 'merged' || row.retiredBy) return null
+  let previous
+  if (proposal.action === 'amend') {
+    if (row.supersedes !== proposal.memoryId || !unique(row.supersedes)) return null
+    previous = entries.find((item) => item?.id === row.supersedes)
+    if (!memoryScopeMatches(previous, scope) || previous.retiredBy || previous.status !== 'superseded' || previous.supersededBy !== row.id || previous.governedBy ||
+        memoryHash(previous) !== proposal.baseHash) return null
+  } else if (proposal.action !== 'add' || row.supersedes) return null
+  const expected = {
+    claim: proposal.claim, kind: proposal.kind ?? previous?.kind ?? 'fact', evidence: proposal.evidence,
+    ...inheritedLifecycle(proposal, previous ?? {}),
+  }
+  if ((previous || proposal.project != null) && row.project !== (proposal.project ?? previous?.project ?? null)) return null
+  return memoryHash(row) === memoryHash(expected) ? row.id : null
+}
+
 export function amendMemory(scope, proposal, opts = {}) {
   const paths = layout(scope, opts)
   const entries = readMemory(scope, opts)
@@ -387,6 +453,7 @@ export function amendMemory(scope, proposal, opts = {}) {
     evidence: proposal.evidence ?? [],
     status: 'merged',
     proposal: proposal.id,
+    proposalHash: memoryProposalHash(proposal),
     supersedes: target.id,
     // A date the amend does not restate is inherited: "this is still the
     // JDK-8 rule, reworded" must not silently make an expiring claim permanent.
@@ -398,6 +465,7 @@ export function amendMemory(scope, proposal, opts = {}) {
       : entry,
   )
   next.push(replacement)
+  assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next)
   appendJsonl(paths.ledger, {
     ts: now,
@@ -419,9 +487,10 @@ export function retireMemory(scope, proposal, opts = {}) {
   const now = nowIso()
   const next = entries.map((entry) =>
     entry && entry.id === target.id
-      ? { ...entry, status: 'retired', retiredBy: proposal.id, retiredAt: now }
+      ? { ...entry, status: 'retired', retiredBy: proposal.id, retirementHash: memoryProposalHash(proposal), retiredAt: now }
       : entry,
   )
+  assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next)
   appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id })
   return { retired: true, id: target.id }
@@ -521,35 +590,49 @@ function inheritedLifecycle(proposal, target) {
  * history. The generated nebis-memory skill only reads status=merged, so the
  * claim disappears from consumption while memory.jsonl remains auditable.
  */
-export function rollbackMemoryProposal(scope, proposalId, opts = {}) {
-  assertProposalId(proposalId)
+export function rollbackMemoryProposal(scope, { memoryRollback, ...merged }, opts = {}) {
+  const { id, action, memoryId } = merged
+  assertProposalId(id)
   const paths = layout(scope, opts)
-  if (!exists(paths.memory)) return 0
+  const file = path.join(paths.merged, `${id}.json`)
+  if (readJson(file)?.id !== id) throw new ValidationError('cannot verify merged proposal')
+  assertMemoryComplete(paths.memory)
   const entries = readJsonl(paths.memory)
-  // 只撤销链尾的提案。先核对双向引用，避免越过后续治理或修订，单独激活前驱。
-  const matches = entries.filter((row) => row?.proposal === proposalId || row?.retiredBy === proposalId)
-  if (!matches.length) return 0
-  if (matches.length !== 1) throw new ValidationError('ambiguous memory proposal history')
-  const [target] = matches
-  const retiring = target.retiredBy === proposalId
-  if (target.governedBy || target.status !== (retiring ? 'retired' : 'merged')) {
-    throw new ValidationError('memory changed since merge, undo later changes first')
+  const matches = memoryWrites(entries, id)
+  const unique = (key) => {
+    const rows = entries.filter((row) => row?.id === key)
+    if (!key || rows.length !== 1 || !memoryScopeMatches(rows[0], scope)) throw new ValidationError('ambiguous memory proposal history')
+    return rows[0]
   }
-  let previous
-  if (!retiring && target.supersedes) {
-    const sources = entries.filter((row) => row?.id === target.supersedes)
-    previous = sources[0]
-    if (sources.length !== 1 || previous.status !== 'superseded' || previous.supersededBy !== target.id || previous.governedBy) {
-      throw new ValidationError('cannot verify the previous memory version')
-    }
-  }
-  const now = nowIso()
-  Object.assign(target, retiring ? { status: 'merged', retiredBy: null, retiredAt: null }
-    : { status: 'rolled_back', rolledBackAt: now })
-  if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
+  const target = unique(memoryId)
+  const previous = action === 'amend' ? unique(target.supersedes) : null
+  const retiring = action === 'retire'
   const count = previous ? 2 : 1
-  writeJsonl(paths.memory, entries)
-  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:rollback', proposal: proposalId, count })
+  // 回滚退役会清除 retiredBy。先在本机提案保存预期结果，重试只认领目标及前驱均未再变化的写入。
+  const digest = () => sha256(JSON.stringify([scope, merged, target, previous]))
+  const current = digest()
+  const done = memoryRollback?.after === current
+  if (matches.length !== (done && retiring ? 0 : 1) || (matches.length && matches[0] !== target)) {
+    throw new ValidationError('ambiguous memory proposal history')
+  }
+  if (done) {
+    if (readJsonl(paths.ledger).some((row) => row?.event === 'memory:rollback' && row.hash === current)) return count
+  } else {
+    // 合并时 add 才得到编号，amend 则以替代行编号覆盖原编号。旧库从双向链恢复原目标。
+    const original = { ...merged, memoryId: retiring ? memoryId : previous ? merged.sourceMemoryId ?? previous.id : null }
+    if ((memoryRollback && memoryRollback.before !== current) ||
+        appliedMemory(scope, original, entries, matches, { allowLegacy: true }) !== memoryId) {
+      throw new ValidationError('memory changed since merge, undo later changes first')
+    }
+    const now = nowIso()
+    Object.assign(target, retiring ? { status: 'merged', retiredBy: null, retiredAt: null }
+      : { status: 'rolled_back', rolledBackAt: now })
+    if (retiring) delete target.retirementHash
+    if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
+    writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } })
+    writeJsonl(paths.memory, entries)
+  }
+  appendJsonl(paths.ledger, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() })
   return count
 }
 
@@ -614,6 +697,14 @@ export function orphanSkillDirs(scope, opts = {}) {
   return skillDirNames(scope, opts).filter((name) => !exists(path.join(dir, name, 'SKILL.md')))
 }
 
+function snapshotSkill(paths, name, bytes) {
+  const hash = sha256Bytes(bytes).slice(0, 12)
+  const file = path.join(paths.versions, name, `${hash}.md`)
+  if (!exists(file)) writeTextAtomic(file, bytes)
+  else if (!fs.readFileSync(file).equals(bytes)) throw new Error(`version ${hash} of ${name} has conflicting bytes`)
+  return hash
+}
+
 /**
  * Every write is hash-fenced and leaves a version behind, so a bad proposal
  * is always one command away from being undone.
@@ -635,15 +726,7 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
   // replace invalid sequences, so the version file would stop being a faithful
   // copy of what was there.
   const beforeBytes = exists(file) ? fs.readFileSync(file) : null
-  const before = beforeBytes === null ? null : beforeBytes.toString('utf8')
-  if (beforeBytes !== null) {
-    const versionDir = path.join(paths.versions, name)
-    ensureDir(versionDir)
-    const hash = sha256Bytes(beforeBytes).slice(0, 12)
-    if (!exists(path.join(versionDir, `${hash}.md`))) {
-      fs.writeFileSync(path.join(versionDir, `${hash}.md`), beforeBytes)
-    }
-  }
+  const before = beforeBytes === null ? null : snapshotSkill(paths, name, beforeBytes)
   writeTextAtomic(file, text)
 
   const record = {
@@ -655,7 +738,7 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
     skill: name,
     reason,
     ...(memoryIds ? { memoryIds } : {}),
-    before: beforeBytes === null ? null : sha256Bytes(beforeBytes).slice(0, 12),
+    before,
     after: sha256(text).slice(0, 12),
   }
   appendJsonl(paths.ledger, record)
@@ -672,12 +755,7 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
   const dir = skillDir(scope, name, opts)
   if (!exists(dir)) return null
   const file = path.join(dir, 'SKILL.md')
-  if (exists(file)) {
-    const before = fs.readFileSync(file, 'utf8')
-    const versionDir = path.join(paths.versions, name)
-    ensureDir(versionDir)
-    writeText(path.join(versionDir, `${sha256(before).slice(0, 12)}.md`), before)
-  }
+  if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file))
   fs.rmSync(dir, { recursive: true, force: true })
   appendJsonl(paths.ledger, {
     ts: nowIso(),
@@ -723,33 +801,18 @@ export function showVersion(scope, name, hash, opts = {}) {
   } catch (err) {
     problems.push(err.message)
   }
+  const actual = sha256Bytes(raw).slice(0, 12)
+  if (actual !== hash) problems.push(`version ${hash} of ${name} has a hash mismatch (found ${actual})`)
   return { hash, file, text, bytes: raw.length, restorable: problems.length === 0, problems }
 }
 
 export function restoreSkill(scope, name, hash, { reason = 'restore' } = {}, opts = {}) {
-  assertSkillName(name)
-  assertVersionHash(hash)
-  const file = path.join(layout(scope, opts).versions, name, `${hash}.md`)
-  if (!exists(file)) return null
-  // Validate the bytes before decoding: a lossy decode would turn invalid UTF-8
-  // into U+FFFD and the body check would pass on corrupted input.
-  const raw = fs.readFileSync(file)
-  // Name the *stored version* in every refusal, not the live skill it would
-  // become: "demo body has no frontmatter" sends the operator to the wrong file
-  // when the problem is `versions/demo/<hash>.md`.
-  const hint = `— inspect it with \`nebis versions ${name} --show ${hash}\``
-  try {
-    assertSkillBody(raw, `version ${hash} of ${name}`)
-  } catch (err) {
-    throw new ValidationError(`${err.message} ${hint}`)
+  const version = showVersion(scope, name, hash, opts)
+  if (!version) return null
+  if (!version.restorable) {
+    throw new ValidationError(`${version.problems[0]} — inspect it with \`nebis versions ${name} --show ${hash}\``)
   }
-  const text = raw.toString('utf8')
-  try {
-    assertSkillFrontmatter(text, { expectedName: name, label: `version ${hash} of ${name}` })
-  } catch (err) {
-    throw new ValidationError(`${err.message} ${hint}`)
-  }
-  const skill = writeSkill(scope, name, text, { reason: `restore:${hash} (${reason})` }, opts)
+  const skill = writeSkill(scope, name, version.text, { reason: `restore:${hash} (${reason})` }, opts)
   return { name, hash, skill }
 }
 
@@ -1109,6 +1172,8 @@ export function writeProposal(scope, proposal, opts = {}) {
   // `ts` is part of the schema and was never set: the file mtime is not part of
   // the record, so a proposal had no creation time anyone could read.
   const p = { ts: proposal.ts ?? nowIso(), ...proposal, status: proposal.status ?? 'proposed' }
+  delete p.memoryRollback
+  delete p.sourceMemoryId
   // The id is a filename stem. Validation here is a second line of defence:
   // cmdPropose already checked the same thing, but writeProposal is also
   // reachable from tests and future callers.

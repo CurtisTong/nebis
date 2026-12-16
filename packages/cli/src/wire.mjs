@@ -1,9 +1,10 @@
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { oneLine } from './text.mjs'
-import { resolveOnPath } from './util.mjs'
+import { resolveOnPath, sha256 } from './util.mjs'
 
 /**
  * Wiring writes a hook entry into a tool's own configuration file.
@@ -12,7 +13,7 @@ import { resolveOnPath } from './util.mjs'
  *   2. Merging is additive and idempotent. An existing nebis entry is left
  *      alone; the file is rewritten only where we own the entry.
  *   3. Unwiring removes exactly the entries carrying our marker and cleans up
- *      the containers it emptied, so no sidecar state file is needed.
+ *      the containers it emptied.
  *   4. If the command cannot be resolved on PATH, wiring refuses rather than
  *      installing a hook that will never fire.
  *
@@ -195,8 +196,22 @@ function repointCommand(value, command) {
   return changed ? updated : null
 }
 
+// adapters 兼容旧版直接命令和附加参数。包装脚本只能凭本次显式安装的摘要认领。
+function zcodeCommand(command, scope, custom) {
+  if (typeof command !== 'string') return false
+  if (custom && sha256(command) === custom) return true
+  const normalized = command.replace(/^npx (?:-y )?@nebis\/(?:cli|nebis) /, 'nebis ')
+  if (directCommand(normalized, 'zcode', scope)) return true
+  const match = /^(.+? +(?:hook|record))((?: +[\w@%=:,./\\-]+)*(?: +#.*)?)$/.exec(normalized)
+  if (!match || !directCommand(match[1], 'zcode')) return false
+  for (const [, option, value] of match[2].matchAll(/ +--(scope|tool)(?:=| +)([^ ]+)/g)) {
+    if (value !== (option === 'tool' ? 'zcode' : scope)) return false
+  }
+  return true
+}
+
 // 任务钩子与原有结束事件独立安装。卸载时保留同一组内的第三方处理器。
-function taskEvents(events, names, command = null, tool = null) {
+function taskEvents(events, names, command = null, tool = null, accepts = null) {
   let changed = false
   for (const name of names) {
     const matcher = name === 'PostToolUse' ? '^Read$' : undefined
@@ -210,9 +225,11 @@ function taskEvents(events, names, command = null, tool = null) {
         continue
       }
       const hooks = group.hooks.filter((handler) => {
-        if (handler?.type !== 'command' || !MARK_RE.test(handler.command)) return true
-        if (tool === 'codex' && (group.matcher || !directCommand(handler.command, tool))) return true
+        if (handler?.type !== 'command') return true
         if (matcher && group.matcher !== matcher) return true
+        if (accepts && !matcher && group.matcher) return true
+        if (accepts ? !accepts(handler.command) : !MARK_RE.test(handler.command)) return true
+        if (tool === 'codex' && (group.matcher || !directCommand(handler.command, tool))) return true
         if (!command) return false
         if (!matcher && group.matcher) return true
         found = true
@@ -256,7 +273,7 @@ function mergeClaude(config, command, { explicit = false } = {}) {
 /** ZCode: config.json → hooks.enabled + hooks.events.<Event>[].hooks[]
  *  ZCode has no SessionEnd, so this wires Stop: which is why its tier is T0*.
  *  Verified against ZCode 0.18.0 with a real `zcode -p` Stop payload. */
-function mergeZcode(config, command, { explicit = false } = {}) {
+function mergeZcode(config, command, { explicit = false, accepts } = {}) {
   const cfg = clone(config)
   cfg.hooks ??= {}
   // ZCode defaults hooks to disabled; set true only when the user has not
@@ -265,12 +282,24 @@ function mergeZcode(config, command, { explicit = false } = {}) {
   if (cfg.hooks.enabled !== false) cfg.hooks.enabled = true
   cfg.hooks.events ??= {}
   cfg.hooks.events.Stop ??= []
-  const mine = cfg.hooks.events.Stop.findIndex(owns)
-  if (mine !== -1) {
-    const repointed = explicit ? repointCommand(cfg.hooks.events.Stop[mine], command) : null
-    if (!repointed) return { cfg, changed: false }
-    cfg.hooks.events.Stop[mine] = repointed
-    return { cfg, changed: true }
+  if (accepts) {
+    for (const group of cfg.hooks.events.Stop) {
+      if (group?.matcher || !Array.isArray(group?.hooks)) continue
+      const handler = group.hooks.find((h) => h?.type === 'command' && accepts(h.command))
+      if (!handler) continue
+      if (!explicit || handler.command === command) return { cfg, changed: false }
+      handler.command = command
+      return { cfg, changed: true }
+    }
+  } else {
+    // 自动升级仍由 reviewUpgrade 对照原分组，遇到包装命令或嵌套改动时拒绝。
+    const mine = cfg.hooks.events.Stop.findIndex(owns)
+    if (mine !== -1) {
+      const repointed = explicit ? repointCommand(cfg.hooks.events.Stop[mine], command) : null
+      if (!repointed) return { cfg, changed: false }
+      cfg.hooks.events.Stop[mine] = repointed
+      return { cfg, changed: true }
+    }
   }
   cfg.hooks.events.Stop.push({ hooks: [{ type: 'command', command, enabled: true, timeout: 60 }] })
   return { cfg, changed: true }
@@ -327,20 +356,64 @@ function unwireClaude(config, names = ['SessionEnd', 'UserPromptSubmit', 'PostTo
   return { cfg, changed: taskEvents(cfg.hooks, names) }
 }
 
-function unwireZcode(config) {
+function unwireZcode(config, { scope, file }) {
   const cfg = clone(config)
-  if (!taskEvents(cfg.hooks?.events, ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'])) return { cfg, changed: false }
-  // If nebis was the only config-file hook source, restore a pristine wrapper
-  // instead of leaving hooks.enabled:true behind.
-  const remaining = Object.keys(cfg.hooks.events ?? {}).filter(
-    (event) => Array.isArray(cfg.hooks.events[event]) && cfg.hooks.events[event].length > 0,
-  )
-  if (remaining.length === 0) {
-    delete cfg.hooks.events
-    if (cfg.hooks.enabled === true) delete cfg.hooks.enabled
-    if (Object.keys(cfg.hooks).length === 0) delete cfg.hooks
+  const { custom } = zcodeOrigin(file, fs.lstatSync(file))
+  const accepts = (command) => zcodeCommand(command, scope, custom)
+  return { cfg, changed: taskEvents(cfg.hooks?.events, setupEvents.zcode, null, 'zcode', accepts) }
+}
+
+// 只采信与本次安装文件身份相符的备份。新建配置没有原件，用独占凭据标识。
+const createdTag = 'nebis.zcode.created.v1\n'
+const fileKey = (stat) => sha256(`${stat.dev}:${stat.ino}:${stat.birthtimeMs}`).slice(0, 24)
+const receiptPath = (file, stat, created) => `${file}.nebis-${fileKey(stat)}.${created ? 'created' : 'origin'}`
+
+// 重装只传递首次备份的身份，不复制或覆盖原件。自定义命令只记录摘要。
+function zcodeOrigin(file, stat) {
+  const key = fileKey(stat)
+  for (const created of [true, false]) {
+    const receipt = receiptPath(file, stat, created)
+    try {
+      const info = fs.lstatSync(receipt)
+      if (!info.isFile() || info.nlink !== 1 || info.size > 256) continue
+      const text = fs.readFileSync(receipt, 'utf8')
+      if (created && text === createdTag) return { receipt, created }
+      const match = /^nebis\.zcode\.origin\.v1\n([a-f0-9]{24})\n([a-f0-9]{64})?\n$/.exec(text)
+      if (match) return { receipt, created, key: match[1], custom: match[2] }
+    } catch { /* 无凭据时只核对当前文件身份 */ }
   }
-  return { cfg, changed: true }
+  return { key }
+}
+
+function originBackup(file, key) {
+  return nebisBackups(file).find((name) => name.endsWith(`${key}.bak`))
+}
+
+// 两种卸载只共享外层清理。保留各自的命令匹配规则，不从备份覆盖用户后续编辑。
+export function zcodeRemovalText(file, cfg, removedEvents) {
+  const stat = fs.lstatSync(file)
+  let original
+  let text
+  try {
+    const origin = zcodeOrigin(file, stat)
+    if (origin.created) text = '{}\n'
+    else {
+      const backup = originBackup(file, origin.key)
+      if (backup) text = fs.readFileSync(backup, 'utf8')
+    }
+    if (text) original = JSON.parse(text)
+  } catch { /* 缺失或损坏的备份不能参与还原 */ }
+  if (!original) return JSON.stringify(cfg, null, 2) + '\n'
+  const hooks = cfg.hooks
+  const previous = original?.hooks
+  for (const name of removedEvents) {
+    if (!(name in hooks.events) && isDeepStrictEqual(previous?.events?.[name], [])) hooks.events[name] = []
+  }
+  if (hooks.enabled === true && previous?.enabled !== true &&
+      (!Object.keys(hooks.events).length || isDeepStrictEqual(hooks.events, previous?.events))) delete hooks.enabled
+  if (!Object.keys(hooks.events).length && !previous?.events) delete hooks.events
+  if (!Object.keys(hooks).length && !previous) delete cfg.hooks
+  return isDeepStrictEqual(cfg, original) ? text : JSON.stringify(cfg, null, 2) + '\n'
 }
 
 function unwireCodex(config) {
@@ -386,6 +459,20 @@ const STRATEGIES = {
 
 /* ------------------------------------------------------------- planning */
 
+// 规划前拒绝读取重定向的宿主文件，落盘前再检查一次，避免 rename 替换链接本身。
+function wiringPathError(file, base = path.resolve(file, '../..')) {
+  let entry = path.resolve(base)
+  const target = path.resolve(file)
+  for (const segment of path.relative(entry, target).split(path.sep)) {
+    entry = path.join(entry, segment)
+    const stat = fs.lstatSync(entry, { throwIfNoEntry: false })
+    if (!stat) break
+    if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) return 'Review linked configuration paths before wiring.'
+    if (entry === target ? !stat.isFile() : !stat.isDirectory()) return 'Check configuration path types before wiring.'
+  }
+  return null
+}
+
 function planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verifyPath, env }) {
   const base = { id: adapter.id, label: adapter.label, tier: adapter.tier, mechanism: adapter.mechanism }
   if (!kernelRoot) {
@@ -403,7 +490,10 @@ function planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verif
     }
   }
 
-  const file = plugin[scope](scope === 'user' ? home : cwd)
+  const scopeRoot = scope === 'user' ? home : cwd
+  const file = plugin[scope](scopeRoot)
+  const reason = wiringPathError(file, scopeRoot)
+  if (reason) return { ...base, file, action: 'error', reason }
   let before = null
   try {
     before = fs.readFileSync(file, 'utf8')
@@ -437,6 +527,7 @@ function planPluginWiring(adapter, plugin, { cwd, home, scope, kernelRoot, verif
   return {
     ...base,
     file,
+    scopeRoot,
     exists: before !== null,
     action,
     verified: false,
@@ -480,11 +571,14 @@ export function planWiring(
     }
   }
 
-  const file = adapter.wire?.[scope]?.(scope === 'user' ? home : cwd) ?? null
+  const scopeRoot = scope === 'user' ? home : cwd
+  const file = adapter.wire?.[scope]?.(scopeRoot) ?? null
   if (!file) {
     return { id: adapter.id, label: adapter.label, action: 'unsupported', reason: `no ${scope}-scope config path` }
   }
 
+  const reason = wiringPathError(file, scopeRoot)
+  if (reason) return { id: adapter.id, label: adapter.label, file, action: 'error', reason }
   const exists = fs.existsSync(file)
   let before = null
   let parsed = {}
@@ -518,9 +612,14 @@ export function planWiring(
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
   }
   if (autoRecall && scope === 'project') cmd += ' --scope project'
-  const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command || pinned) })
+  let accepts
+  if (adapter.id === 'zcode' && !pinned) {
+    const custom = exists && zcodeOrigin(file, fs.lstatSync(file)).custom
+    accepts = (value) => value === cmd || zcodeCommand(value, scope, custom)
+  }
+  const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command || pinned), accepts })
   const taskHooks = autoRecall && taskEvents(adapter.id === 'zcode' ? cfg.hooks.events : cfg.hooks,
-    setupEvents[adapter.id].slice(1), cmd, adapter.id)
+    setupEvents[adapter.id].slice(1), cmd, adapter.id, accepts)
   const review = autoRecall && !command ? reviewUpgrade(parsed, cfg, adapter.id, scope, cmd) : null
   if (review?.reason) return { id: adapter.id, label: adapter.label, file, action: 'error', ...review }
   const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
@@ -560,6 +659,7 @@ export function planWiring(
     label: adapter.label,
     tier: adapter.tier,
     file,
+    scopeRoot,
     exists,
     action: changed ? (exists ? 'update' : 'create') : 'unchanged',
     ...review,
@@ -627,8 +727,11 @@ export function planUnwiring(
 ) {
   const strategy = STRATEGIES[adapter.id]
   const plugin = PLUGIN_INSTALL[adapter.id]
+  const scopeRoot = scope === 'user' ? home : cwd
+  const file = plugin ? plugin[scope](scopeRoot) : adapter.wire?.[scope]?.(scopeRoot) ?? null
+  const reason = file && wiringPathError(file, scopeRoot)
+  if (reason) return { id: adapter.id, label: adapter.label, file, action: 'error', reason, ...provenance(strategy) }
   if (!strategy && plugin) {
-    const file = plugin[scope](scope === 'user' ? home : cwd)
     let before = null
     try {
       before = fs.readFileSync(file, 'utf8')
@@ -659,6 +762,7 @@ export function planUnwiring(
       id: adapter.id,
       label: adapter.label,
       file,
+      scopeRoot,
       exists: true,
       action: 'remove',
       before,
@@ -669,7 +773,6 @@ export function planUnwiring(
   if (!strategy) {
     return { id: adapter.id, label: adapter.label, action: 'unsupported', reason: 'nothing to unwire' }
   }
-  const file = adapter.wire?.[scope]?.(scope === 'user' ? home : cwd) ?? null
   if (!file || !fs.existsSync(file)) {
     return { id: adapter.id, label: adapter.label, file, action: 'unchanged', reason: 'no config file' }
   }
@@ -681,19 +784,21 @@ export function planUnwiring(
   } catch (err) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `not valid JSON (${err.message})` }
   }
-  const { cfg, changed } = strategy.unwire(parsed)
+  const { cfg, changed } = strategy.unwire(parsed, adapter.id === 'zcode' ? { scope, file } : undefined)
+  const after = changed && adapter.id === 'zcode'
+    ? zcodeRemovalText(file, cfg, setupEvents.zcode.filter((name) => parsed.hooks.events[name]?.length))
+    : JSON.stringify(cfg, null, 2) + '\n'
   return {
     id: adapter.id,
     label: adapter.label,
     file,
+    scopeRoot,
+    scope,
     exists: true,
     action: changed ? 'update' : 'unchanged',
     // How many entries went away, so the text view can say it instead of printing
     // `+ undefined` for a rewrite that adds no command.
-    removed:
-      typeof strategy.unwire === 'function'
-        ? countMarkedEntries(JSON.parse(before)) - countMarkedEntries(cfg)
-        : 0,
+    removed: countCommands(parsed) - countCommands(cfg),
     ...provenance(strategy),
     // "unchanged" alone leaves the operator guessing. The common cause is a
     // command edited by hand: it no longer carries the mark nebis looks for, so
@@ -706,7 +811,7 @@ export function planUnwiring(
             ' (if the command was edited by hand, remove that entry yourself)',
         }),
     before,
-    after: JSON.stringify(cfg, null, 2) + '\n',
+    after,
   }
 }
 
@@ -726,36 +831,40 @@ function randomSuffix() {
 export function nebisBackups(file) {
   try {
     const dir = path.dirname(file)
-    const base = path.basename(file)
+    const prefix = `${path.basename(file)}.nebis-`
     return fs
       .readdirSync(dir)
-      .filter((name) => name.startsWith(`${base}.nebis-`) && name.endsWith('.bak'))
+      .filter((name) => name.startsWith(prefix) && /^\d+(?:-[a-z0-9]+)?\.bak$/.test(name.slice(prefix.length)))
       .map((name) => path.join(dir, name))
+      .filter((backup) => {
+        const stat = fs.lstatSync(backup, { throwIfNoEntry: false })
+        return stat?.isFile() && stat.nlink === 1
+      })
       .sort()
   } catch {
     return []
   }
 }
 
-/**
- * Remove the backups that hold a nebis-era snapshot, keeping the user's original.
- *
- * `--uninstall` says "take it back out", and it left one more backup per run
- * instead: five `settings.json.nebis-*.bak` beside a config the command had just
- * cleaned. The ones that contain our marker are intermediate states of a config we
- * no longer wire; the one that does **not** is the file as it was before nebis ever
- * touched it, which is the only copy worth keeping.
- */
-function pruneNebisBackups(file) {
+// 混合快照可能是用户修改的唯一副本，只清理纯受管事件的备份。
+function onlyZcodeHooks(text, scope) {
+  const entries = Object.entries(JSON.parse(text)?.hooks?.events ?? {})
+  return entries.length > 0 && entries.every(([name, groups]) => setupEvents.zcode.includes(name) &&
+    Array.isArray(groups) && groups.length > 0 && groups.every((group) =>
+      (name === 'PostToolUse' ? group.matcher === '^Read$' : [undefined, ''].includes(group.matcher)) &&
+      group.hooks.length > 0 && group.hooks.every((handler) => handler.type === 'command' && directCommand(handler.command, 'zcode', scope))))
+}
+
+function pruneNebisBackups({ file, id, scope }) {
   let removed = 0
   for (const backup of nebisBackups(file)) {
     let text
     try {
       text = fs.readFileSync(backup, 'utf8')
+      if (!(id === 'zcode' ? onlyZcodeHooks(text, scope) : MARK_RE.test(text))) continue
     } catch {
       continue
     }
-    if (!MARK_RE.test(text)) continue
     try {
       fs.rmSync(backup, { force: true })
       removed += 1
@@ -766,64 +875,140 @@ function pruneNebisBackups(file) {
   return removed
 }
 
+// Node 的 stat 不含扩展 ACL。只在写入时调用固定系统程序，不经 shell 或 PATH。
+function hasExtendedPermissions(file, stat) {
+  if (stat.mode & 0o7000) return true
+  if (!['darwin', 'linux'].includes(process.platform)) return false
+  const flags = process.platform === 'darwin' ? '-lde' : '-ld'
+  const { status, stdout } = spawnSync('/bin/ls', [flags, path.resolve(file)], { encoding: 'utf8', env: { LC_ALL: 'C' } })
+  return status !== 0 || stdout[10] === '+' || /\n\s*\d+:/.test(stdout)
+}
+
+function sameFile(a, b) {
+  return a && b && a.dev === b.dev && a.ino === b.ino
+}
+
+function writePrivate(file, text) {
+  const fd = fs.openSync(file, 'wx', 0o600)
+  let original
+  try {
+    try {
+      original = fs.fstatSync(fd)
+      fs.writeFileSync(fd, text, 'utf8')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch (err) {
+    if (sameFile(original, fs.lstatSync(file, { throwIfNoEntry: false }))) fs.unlinkSync(file)
+    throw err
+  }
+}
+
+function saveBackup(file, before, now, key) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const suffix = (attempt ? randomSuffix() : '') + key
+    const candidate = `${file}.nebis-${now}${suffix ? `-${suffix}` : ''}.bak`
+    try {
+      writePrivate(candidate, before)
+      return candidate
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err
+    }
+  }
+  return null
+}
+
+function checkWiringTarget(plan, initial) {
+  const reason = wiringPathError(plan.file, plan.scopeRoot)
+  if (reason) return reason
+  const stat = fs.lstatSync(plan.file, { throwIfNoEntry: false })
+  const changed = initial && ['dev', 'ino', 'mode', 'uid', 'gid', 'ctimeMs'].some((key) => stat?.[key] !== initial[key])
+  if (changed || (plan.action === 'create' ? stat : !stat || (plan.scopeRoot && fs.readFileSync(plan.file, 'utf8') !== plan.before))) {
+    return 'Host configuration changed since planning. Review it and retry.'
+  }
+  return null
+}
+
 export function applyPlan(plan, { write = false, now = Date.now(), pruneBackups = false } = {}) {
+  if (!['create', 'update', 'remove'].includes(plan.action)) return { ...plan, applied: false }
+  if (!write) return { ...plan, applied: false, dryRun: true }
+  const error = checkWiringTarget(plan)
+  if (error) return { ...plan, applied: false, error, reason: error }
   if (plan.action === 'remove') {
-    if (!write) return { ...plan, applied: false, dryRun: true }
     fs.rmSync(plan.file, { force: true })
     return { ...plan, applied: true, backup: null }
   }
-  if (!['create', 'update'].includes(plan.action)) return { ...plan, applied: false }
-  if (!write) return { ...plan, applied: false, dryRun: true }
 
   fs.mkdirSync(path.dirname(plan.file), { recursive: true })
+  const stat = fs.lstatSync(plan.file, { throwIfNoEntry: false })
+  const refuse = (reason) => ({ ...plan, applied: false, error: reason, reason })
+  const permissions = 'Cannot safely preserve host configuration ACL or special permissions.'
+  if (stat && hasExtendedPermissions(plan.file, stat)) return refuse(permissions)
+  if (stat) fs.accessSync(plan.file, fs.constants.W_OK)
+  const zcode = plan.id === 'zcode'
+  const previous = zcode && stat ? zcodeOrigin(plan.file, stat) : null
+  const installing = zcode && plan.command
+  const created = !stat || previous?.created
+  const origin = installing && !created && originBackup(plan.file, previous.key) ? previous.key : null
+  const custom = installing && !directCommand(plan.command, 'zcode') ? sha256(plan.command) : ''
+  const tmp = `${plan.file}.tmp-${process.pid}-${randomSuffix()}`
+  const fd = fs.openSync(tmp, 'wx', 0o600)
   let backup = null
-  if (plan.exists && plan.before !== null) {
-    // Two rewires in the same millisecond asked for the same name, and the second
-    // silently overwrote the first backup — a safety net that can be replaced is
-    // not one. The random suffix makes the name unique and `wx` makes the
-    // uniqueness a guarantee rather than an assumption.
-    const base = `${plan.file}.nebis-${now}`
-    for (let attempt = 0; attempt < 20 && backup === null; attempt += 1) {
-      const candidate = attempt === 0 ? `${base}.bak` : `${base}-${randomSuffix()}.bak`
-      try {
-        fs.writeFileSync(candidate, plan.before, { encoding: 'utf8', flag: 'wx' })
-        backup = candidate
-      } catch (err) {
-        if (err.code !== 'EEXIST') throw err
+  let receipt = null
+  let next
+  let replaced = false
+  try {
+    try {
+      next = fs.fstatSync(fd)
+      if (hasExtendedPermissions(tmp, next)) return refuse(permissions)
+      if (stat && (next.uid !== stat.uid || next.gid !== stat.gid)) return refuse('Cannot preserve host configuration ownership.')
+      if (plan.exists && plan.before !== null) {
+        const key = installing && !created && !origin ? fileKey(next) : ''
+        backup = saveBackup(plan.file, plan.before, now, key)
+        if (!backup) return { ...plan, applied: false, error: `cannot write a backup beside ${plan.file}; the file was left untouched` }
       }
+      fs.writeFileSync(fd, plan.after, 'utf8')
+      if (stat) fs.fchmodSync(fd, stat.mode & 0o777)
+      fs.fsyncSync(fd)
+      if (installing && (created || origin || custom)) {
+        const candidate = receiptPath(plan.file, next, created)
+        const text = created && !custom ? createdTag : `nebis.zcode.origin.v1\n${origin ?? fileKey(next)}\n${custom}\n`
+        writePrivate(candidate, text)
+        receipt = candidate
+      }
+    } finally {
+      fs.closeSync(fd)
     }
-    if (backup === null) {
-      // Better to refuse than to write the config without a copy of what it was.
-      return {
-        ...plan,
-        applied: false,
-        error: `cannot write a backup beside ${plan.file}; the file was left untouched`,
-      }
+    const conflict = checkWiringTarget(plan, stat)
+    if (conflict) return { ...refuse(conflict), backup }
+    const staged = fs.lstatSync(tmp)
+    if (!staged.isFile() || staged.nlink !== 1 || !sameFile(staged, next)) {
+      return { ...refuse('Temporary configuration changed during wiring.'), backup }
+    }
+    fs.renameSync(tmp, plan.file)
+    replaced = true
+  } finally {
+    if (!replaced) {
+      const staged = fs.lstatSync(tmp, { throwIfNoEntry: false })
+      if (sameFile(staged, next)) fs.unlinkSync(tmp)
+      if (receipt && zcodeOrigin(plan.file, next).receipt === receipt) fs.unlinkSync(receipt)
     }
   }
-  fs.writeFileSync(plan.file, plan.after, 'utf8')
+  if (previous?.receipt && zcodeOrigin(plan.file, stat).receipt === previous.receipt) fs.unlinkSync(previous.receipt)
   // Only after the file is safely written: a failure above must leave every backup
   // where it was.
-  const pruned = pruneBackups ? pruneNebisBackups(plan.file) : 0
+  const pruned = pruneBackups ? pruneNebisBackups(plan) : 0
   return { ...plan, applied: true, backup, prunedBackups: pruned }
 }
 
 /* --------------------------------------------------------------- report */
 
-/**
- * How many entries in a hook config carry the nebis mark.
- *
- * Used to describe an unwiring: the plan rewrites a file rather than adding a
- * command, so "1 entry removed" is the fact the operator needs. Counts command
- * objects, so a wrapper holding one marked command counts once.
- */
-function countMarkedEntries(cfg) {
-  if (Array.isArray(cfg)) return cfg.reduce((sum, item) => sum + countMarkedEntries(item), 0)
-  if (cfg && typeof cfg === 'object') {
-    if (typeof cfg.command === 'string' && MARK_RE.test(cfg.command)) return 1
-    return Object.values(cfg).reduce((sum, item) => sum + countMarkedEntries(item), 0)
-  }
-  return 0
+// 按卸载前后的处理器数量计算差值，显式安装的包装命令也只计一次。
+function countCommands(cfg) {
+  if (!cfg || typeof cfg !== 'object') return 0
+  if (typeof cfg.command === 'string') return 1
+  return Object.values(cfg).reduce((sum, item) => sum + countCommands(item), 0)
 }
 
 export function formatPlan(plan) {

@@ -46,6 +46,46 @@ function sandbox(t, tool = 'zcode') {
   return { cwd, prompt, expose, read, event, review, effects, tasks, session }
 }
 
+test('截断后只按完整时间区间或明确关联归属，缺少有效前缀时不回退到会话', (t) => {
+  const { cwd, prompt, event, read, expose } = sandbox(t)
+  const a = prompt(-100, '检查导出')
+  event(-90, { accepted: false, humanMinutes: 20 })
+  const b = prompt(-80, '检查登录')
+  event(-70, { taskId: b.id, accepted: true, humanMinutes: 10 })
+  const dir = taskDirectory('project', cwd, 'boundaries')
+  const log = path.join(dir, fs.readdirSync(dir)[0])
+  fs.appendFileSync(log, '{')
+  event(-60, { accepted: false, humanMinutes: 100 })
+  read(-50)
+  expose(-40)
+  const report = () => buildTasks('project', cwd, { now })
+  const result = report()
+  assert.equal(result.excluded, 1)
+  assert.deepEqual([a, b].map(({ id }) => {
+    const task = result.tasks.find((r) => r.id === id)
+    return [task.accepted, task.humanMinutes, task.used, task.exposed]
+  }), [[false, 20, null, null], [true, 10, null, null]])
+  for (const text of ['{', 'invalid\n{']) {
+    fs.writeFileSync(log, text)
+    const empty = report()
+    assert.deepEqual(empty.tasks, [])
+    assert.equal(empty.excluded, 3)
+    assert.match(empty.warnings.join(' '), /boundaries/)
+  }
+})
+
+test('截断后只有一条完整边界时，显式验收仍归原任务，会话累计用量不能归给它', (t) => {
+  const { cwd, prompt, event } = sandbox(t, 'claude-code')
+  const first = prompt(-100, '检查导出')
+  const dir = taskDirectory('project', cwd, 'boundaries')
+  fs.appendFileSync(path.join(dir, fs.readdirSync(dir)[0]), '{')
+  event(-50, { event: 'SessionEnd', taskId: first.id, accepted: true, tokens: { in: 100, out: 0 } })
+  const { tasks, sessionUsage } = buildTasks('project', cwd, { now })
+  assert.equal(tasks[0].accepted, true)
+  assert.equal(tasks[0].tokens, null)
+  assert.equal(sessionUsage[0].tokens, 100)
+})
+
 test('同会话 A 的导出经验保留会话信号，B 的登录纠正和读取只归 B', (t) => {
   const { prompt, expose, read, event, effects, tasks } = sandbox(t)
   const a = prompt(-90, '实现订单导出')
@@ -189,6 +229,29 @@ test('DSH 中途开启召回后保留首个边界前按任务和轮次验收的�
   const a = observeTask('project', cwd, { tool, session, taskId: 'A', turnId: 4, prompt: '继续', now: now - 50 })
   assert.equal(tasks().find((task) => task.id === a.id).accepted, true)
   assert.equal(buildTasks('project', cwd, { now }).periodFeedback.summary.accepted, 2)
+})
+
+test('DSH 边界截断后保留首个完整提示前的显式交付，不猜测会话归属', (t) => {
+  const { cwd, prompt, event } = sandbox(t, 'deepseek-harness')
+  event(-100, { source: 'plugin', taskHash: turnDigest('A'), accepted: true, humanMinutes: 15, tokens: { in: 100, out: 10 } })
+  event(-90, { source: 'plugin', turn: turnDigest(2), accepted: false })
+  const a = prompt(-70, '继续检查导出', 'A')
+  const report = () => buildTasks('project', cwd, { now })
+  const before = report().tasks
+  assert.equal(before.length, 2)
+  const task = before.find((row) => row.id === a.id)
+  assert.deepEqual([task.accepted, task.humanMinutes, task.tokens], [true, 15, 110])
+  event(-80, { source: 'plugin', accepted: false })
+  const dir = taskDirectory('project', cwd, 'boundaries')
+  const log = path.join(dir, fs.readdirSync(dir)[0])
+  fs.appendFileSync(log, '{')
+  const partial = report()
+  assert.deepEqual(partial.tasks, before)
+  assert.equal(partial.excluded, 1)
+  fs.writeFileSync(log, '{')
+  const empty = report()
+  assert.deepEqual(empty.tasks, [])
+  assert.equal(empty.excluded, 3)
 })
 
 test('ZCode 同轮纠正重送沿用原边界时间，独立新轮仍需复验', (t) => {
