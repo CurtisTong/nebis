@@ -170,14 +170,31 @@ test('来源缺失、无可核对会话或批次不唯一时不请求模型、�
   }
   const skipped = fixture(t, { reflector: Object.assign(async () => [], { reportsUsage: true }) })
   await skipped.enable()
-  paused(skipped, 'source')
+  paused(skipped, 'observations')
   assert.deepEqual(skipped.calls, ['status', 'reflect'])
-  for (const options of [{ receipt: { id: 'b-other' } }, { receipt: { attempts: 3 } }, { batch: { attempts: 1 } }]) {
+  for (const options of [{ receipt: { id: 'b-other' } }, { receipt: { attempts: 3 } }]) {
     const f = fixture(t, options)
     await f.enable()
     paused(f, 'ambiguous')
     assert.ok(!f.calls.includes('model'))
   }
+  const attempted = fixture(t, { batch: { attempts: 1 } })
+  await attempted.enable()
+  paused(attempted, 'stale')
+  assert.ok(!attempted.calls.includes('reflect'))
+})
+
+test('无可发送观测而暂停后，批次已被读取，恢复时报批次待处理且不重读', async (t) => {
+  const f = fixture(t, { reflector: Object.assign(async () => [], { reportsUsage: true }) })
+  await f.enable()
+  paused(f, 'observations')
+  assert.equal(f.assistant.snapshot().used, 0)
+  const before = f.calls.length
+  await f.enable()
+  paused(f, 'stale')
+  assert.deepEqual(f.calls.slice(before), ['status'])
+  assert.equal(f.assistant.snapshot().used, 0)
+  assert.match(f.assistant.snapshot().error, /reflect or cancel/i)
 })
 
 test('重复或矛盾的采纳回执不触发导出，混合审核结果仍保留已采纳项', async (t) => {

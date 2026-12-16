@@ -942,7 +942,10 @@ await checkAsync('DSH apply tells the kernel which skills a turn read', async ()
     handler(session, { type: 'turn/end', data: { turn: 1 } })
     let answered = await waitForCalls(calls, 1)
     if (!answered[0].line.includes(`cwd=${physical(elsewhere)}`)) throw new Error(`usage ran in the wrong directory: ${answered[0].line}`)
-    if (!answered[0].line.endsWith(`argv: usage skill nebis-memory --session dsh-usage --any-scope --delivery turn-${createHash('sha256').update('1').digest('hex').slice(0, 24)}`)) {
+    // 工具与来源随每一行读取一起写入：没有它们，这一行进不了采纳证据。
+    const usageArgs = (name, turn) =>
+      `argv: usage skill ${name} --session dsh-usage --any-scope --tool deepseek-harness --source plugin --delivery turn-${createHash('sha256').update(turn).digest('hex').slice(0, 24)}`
+    if (!answered[0].line.endsWith(usageArgs('nebis-memory', '1'))) {
       throw new Error(`usage argv=${answered[0].line}`)
     }
 
@@ -959,7 +962,7 @@ await checkAsync('DSH apply tells the kernel which skills a turn read', async ()
     handler(session, { type: 'turn/end', data: { turn: 3 } })
     answered = await waitForCalls(calls, 3)
     const usage = answered.filter((call) => call.line.includes(' usage skill '))
-    if (usage.length !== 2 || !usage.some((call) => call.line.endsWith(`argv: usage skill precommit --session dsh-usage --any-scope --delivery turn-${createHash('sha256').update('3').digest('hex').slice(0, 24)}`))) {
+    if (usage.length !== 2 || !usage.some((call) => call.line.endsWith(usageArgs('precommit', '3')))) {
       throw new Error(`usage calls=${JSON.stringify(usage.map((call) => call.line))}`)
     }
     const recordCall = answered.find((call) => call.line.includes(' record --tool deepseek-harness --source plugin --json'))

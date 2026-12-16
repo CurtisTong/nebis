@@ -41,6 +41,14 @@ is recorded even when clean. These fields are optional extensions and may be
 absent on DSH. Turn completion never implies acceptance or human time. Request
 IDs and user corrections are sent to the kernel as digests. Complete turn bills carry `usageKind: "turn"`. The kernel deduplicates known request IDs and counts each anonymous turn separately.
 
+DSH reports usage per message, not per turn: each `assistant/message` carries
+`data.usage` (`inputTokens` uncached, `outputTokens`, optional
+`cacheReadTokens`/`cacheWriteTokens`) and `model/selection` names the route. The
+summariser adds them for the turn and emits `billing` only when every message
+reports input and output and the route did not change; otherwise the turn is
+recorded without a bill. Without that accumulation every DSH turn reached
+`nebis cost` as `incompleteBilling`.
+
 Recording runs asynchronously with a 30-second timeout. Set `NEBIS_DEBUG=1`
 to see the exit status and last stderr line when recording fails.
 
@@ -81,7 +89,7 @@ carries no error), and the user invoking one directly (a `user/message` whose
 call that failed loaded nothing.
 
 At `turn/end` the plugin runs `nebis usage skill <names…> --session <id>
---any-scope` in the session's own working directory, which is where the host
+--any-scope --tool <id> --source plugin` in the session's own working directory, which is where the host
 looked for skills. That is the same row a person writes by hand, so `audit`,
 `analytics`, `report` and `trace` need no change; a name the store does not hold
 (`dsh-doc`, `graphify`…) is reported and skipped. The reads are tracked outside
@@ -106,6 +114,8 @@ Older hosts keep their existing controls.
 ### Task reviews, knowledge impact and reflection history
 
 Automation is off by default and can be paused at any time. Enabling it binds the host model and common dependency manifest and lockfile digests. Unverifiable identity, model or dependency changes, uncertain sources or submission results and export conflicts require manual review. Check activity and current versions and reassess on independent new tasks before reauthorizing. Saving limits leaves paused automation paused. Reversible changes survive beyond the latest 30 events. Governance suggestions require manual confirmation.
+
+An open batch that automation already read is not retried: reflect it manually or cancel it (`nebis reflect --cancel`) before resuming automation.
 
 **Knowledge governance.** In Knowledge → Knowledge impact, or `governance` in `nebis knowledge --json`, review the leading suggestion before expanding others. Check conflicts, expiry, duplicate claims, overlapping skill descriptions and uncertain effects. Only independent sessions with adoption proof and explicit rejection of that version count as sustained negative evidence. Two suggest lower priority, three suggest a pause and five suggest archiving a memory. These are manual checks. Overlapping descriptions do not prove identical behavior. Reads or corrections following exposure alone cannot change policy.
 

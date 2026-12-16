@@ -13,13 +13,26 @@ const CORRECTION = `只判断两条用户授权的纠正摘要能否归为同一
 // 只发送可辨认的工具错误类型和反馈类别。旧版 refs 可能含用户原话、命令或凭据。
 const ERROR_NAME = /^(?:Bash|Read|Write|Edit|Tool|File|Timeout|Network|Permission|Syntax|Type|Reference|Range|Validation)Error$/
 const ERROR_CODE = /^(?:ENOENT|EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOSPC|EADDRINUSE|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|MODULE_NOT_FOUND|SKILL_UNAVAILABLE|exit [1-9]\d{0,2})$/
+// 宿主固定工具的故障写成 `SomeError(UPPER_SNAKE)`，名称和错误码都是常量。按形状放行，
+// 新增一类错误（WebError、ToolArgsError…）不会让整条观测被丢弃，把批次留成空转。
+const HOST_ERROR = /^[A-Z][A-Za-z0-9]{0,40}Error$/
+const HOST_CODE = /^[A-Z][A-Z0-9_]{2,39}$/
+const TOOL_NAME = /^(?:Error|bash|read|write|edit|shell|exec)$/
+
+// 固定错误码按形状放行，但凭据形状的标识符仍拒绝：错误的 code 字段由工具填写，
+// 不能因为它是大写下划线就把密钥一类的内容发出去。
+function safeCode(code) {
+  return ERROR_CODE.test(code) || (HOST_CODE.test(code) && !SECRET.test(code))
+}
 
 function safeError(ref) {
   if (typeof ref !== 'string' || ref.length > 80) return false
   if (ERROR_NAME.test(ref) || ERROR_CODE.test(ref)) return true
-  const match = /^([a-z]+)\(([^()]+)\)$/i.exec(ref)
-  if (!match || !(ERROR_NAME.test(match[1]) || /^(?:Error|bash|read|write|edit|shell|exec)$/.test(match[1]))) return false
-  return match[2].split(', ').every((code) => ERROR_CODE.test(code))
+  const match = /^([A-Za-z][A-Za-z0-9]{0,40})\(([^()]+)\)$/.exec(ref)
+  if (!match || !(ERROR_NAME.test(match[1]) || HOST_ERROR.test(match[1]) || TOOL_NAME.test(match[1]))) return false
+  // 用户主动中止不是机械失败：旧记录里仍有这类 refs，不能当作可学习的证据发出去。
+  if (match[1] === 'AbortError' || match[2] === 'ABORTED') return false
+  return match[2].split(', ').every(safeCode)
 }
 
 const CATEGORIES = ['explicit', 'preference', 'instruction', 'negation']

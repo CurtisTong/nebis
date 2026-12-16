@@ -37,6 +37,12 @@ npm i -D @nebis/dsh
 这些扩展字段不保证由 DSH 提供。轮次结束不能推断验收或人工耗时。请求 ID 和用户纠正
 仅以摘要传给内核。完整轮次账单标记为 `usageKind: "turn"`，内核按请求 ID 去重，缺少 ID 时逐轮累加。
 
+DSH 的用量按消息上报，不在 `turn/end` 上：每条 `assistant/message` 携带
+`data.usage`（`inputTokens` 为非缓存输入、`outputTokens`，另有可选的
+`cacheReadTokens`/`cacheWriteTokens`），`model/selection` 给出路由。总结器在回合内累加，
+只有每条消息都报了输入和输出、且模型未变时才写入 `billing`，否则该轮不带账单。
+没有这层累加时，每一轮 DSH 记录在 `nebis cost` 里都算 `incompleteBilling`。
+
 轮次记录异步执行，超时为 30 秒。设置 `NEBIS_DEBUG=1` 可在记录失败时查看子进程退出状态和最后一行标准错误。
 
 ## 可选的任务前召回
@@ -61,7 +67,8 @@ npm i -D @nebis/dsh
 的 `source.kind` 是 `skill-invocation`）。技能目录不是读取，失败的调用什么也没加载。
 
 在 `turn/end`，插件会在**会话自己的工作目录**里运行
-`nebis usage skill <名字…> --session <id> --any-scope`——宿主就是在那里找技能的。这与人手工
+`nebis usage skill <名字…> --session <id> --any-scope --tool <id> --source plugin`——宿主就是在那里找技能的。
+工具和来源让这行读取能作为宿主证据计入 Knowledge impact；缺了它们只会被排除并提示。这与人手工
 敲出来的是同一行记录，所以 `audit`、`analytics`、`report`、`trace` 都不用改；存储库里没有的
 名字（`dsh-doc`、`graphify`…）会被报出来并跳过。读取记录在有上限的事件窗口之外单独追踪，
 因此长回合开头读到的技能不会随最老的事件一起被丢掉。把 `usage` 设为 `false`，就只记录轮次、
@@ -83,6 +90,7 @@ npm i -D @nebis/dsh
 - **全自动**。点击面板顶部的「人工审阅」，选择「全自动」并确认开启。可随时暂停或切回人工。
   插件随 DSH 运行，无需额外守护进程。它只接管已打开且未处理的批次，不会为未达 `N_TASKS`
   的记录自动开批。默认每天最多复盘 3 次（可设 1–20），自动模式连续失败 2 次暂停（可设 1–5）。
+  已经读取过一次的批次不会被重读：请先用「立即复盘」处理或执行 `nebis reflect --cancel`，再恢复自动化。
 - **审核和导出**。只自动合并本次提交中证据来自不同可信会话、声明和推导置信度均为 `high`、
   低风险且无风险升级的新增记忆。未通过自动审核的提案交给人工。自动导出仅限无冲突的 DSH
   `nebis-memory` 新建或更新。其他技能、移除和冲突需要人工预览，解决冲突后重新预览再确认。

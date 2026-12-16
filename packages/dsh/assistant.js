@@ -11,7 +11,9 @@ const usageError = 'Unable to record reflection-usage. Check the nebis version a
 const reasons = {
   environment: 'Review the model and project environment before resuming automation.',
   source: 'Review the reflection sources and sessions.',
+  observations: 'The batch had nothing this host could send to the model. Reflect it manually or cancel it before resuming automation.',
   ambiguous: 'Check the batch and proposal receipts before resuming automation.',
+  stale: 'The open batch was already read by automation. Reflect or cancel it before resuming automation.',
   usage: usageError,
   export: 'Review DSH export changes',
   storage: 'Check the DSH automation settings and store before resuming.',
@@ -394,7 +396,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     // 宿主过滤掉全部观测时不会调用模型，自动模式不能凭空数组关闭批次。
     if (automatic && !invoked) {
       guard()
-      handoff('source', { retry: null })
+      handoff('observations', { retry: null })
     }
     return drafts
   }
@@ -431,6 +433,11 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const status = valueOf(await run(['status']))
     guard()
     const current = status?.batch
+    // 已被读取过、又不是本窗口自己的重试回执：批次已经处理过，重读只会再消耗一次尝试。
+    if (automatic && current && identified(current.id) && Number.isSafeInteger(current.attempts) &&
+        current.attempts > 0 && !ownsBatch(current, state.retry)) {
+      return handoff('stale', { retry: null })
+    }
     if (automatic && (current === undefined || (status.activeScope && status.activeScope !== scope) ||
         status.configErrors?.length || status.warnings?.length || !ownsBatch(current, state.retry))) {
       return handoff('ambiguous', { retry: null })

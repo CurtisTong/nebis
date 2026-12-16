@@ -250,6 +250,47 @@ function turnMeasurements(data) {
   return fields
 }
 
+/**
+ * 整轮用量在 DSH 里不在 `turn/end` 上，而在每条 `assistant/message` 的
+ * `data.usage` 里（`inputTokens` 不含缓存，`totalTokens` 含输出）。只累加宿主
+ * 报过输入和输出的消息；任何一条缺这两项就整轮不记，未知好过记错。模型取本轮
+ * 最后一次 `model/selection`，换过模型时不合并。
+ */
+function accumulateUsage(events) {
+  let route = null
+  const conflicts = new Set()
+  const totals = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  let messages = 0
+  let complete = true
+  for (const event of events) {
+    const data = event?.data ?? event
+    if (event?.type === 'model/selection') {
+      const { provider, model } = data ?? {}
+      if (!validIdentifier(provider) || !validIdentifier(model)) continue
+      const key = JSON.stringify([provider, model])
+      if (route && JSON.stringify([route.provider, route.model]) !== key) conflicts.add(key)
+      route = { provider, model }
+      continue
+    }
+    if (event?.type !== 'assistant/message' || data?.message?.role !== 'assistant') continue
+    messages += 1
+    const usage = data?.usage
+    const input = usage?.inputTokens
+    const output = usage?.outputTokens
+    if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) { complete = false; continue }
+    const cacheRead = usage?.cacheReadTokens ?? 0
+    const cacheWrite = usage?.cacheWriteTokens ?? 0
+    if (![cacheRead, cacheWrite].every((n) => Number.isSafeInteger(n) && n >= 0)) { complete = false; continue }
+    totals.input += input
+    totals.cacheRead += cacheRead
+    totals.cacheWrite += cacheWrite
+    totals.output += output
+  }
+  if (!complete || messages === 0 || !route || conflicts.size > 0) return {}
+  if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return {}
+  return { billing: { provider: route.provider, model: route.model, ...totals }, usageKind: 'turn' }
+}
+
 /** Collapse one finished turn's events into the signals the kernel understands. */
 export function summarizeTurn(turn, config = {}) {
   // `events` is the real shape; a bare array is accepted so a captured stream
@@ -294,7 +335,8 @@ export function summarizeTurn(turn, config = {}) {
       skillCalls.delete(callId)
       // A tool failure is `data.error`, not a non-zero exit in the message: DSH
       // reports the error object beside the result message.
-      if (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0) {
+      if (!abortedToolError(data) &&
+          (data?.error || data?.message?.isError === true || Number(data?.exitCode) > 0)) {
         toolErrors += 1
         errorRefs.push(toolErrorRef(data, skill))
       }
@@ -314,6 +356,9 @@ export function summarizeTurn(turn, config = {}) {
       }
     }
   }
+
+  // 宿主只在 `turn/end` 报整轮用量时直接采用；DSH 逐条消息报，就在回合内累加。
+  if (!measurements.billing) measurements = { ...accumulateUsage(events), ...measurements }
 
   if (toolErrors > 0) {
     signals.push({
@@ -344,6 +389,15 @@ export function summarizeTurn(turn, config = {}) {
     ...measurements,
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
   }
+}
+
+/**
+ * 用户主动中止的调用不是机械失败：它没有可复用的教训，只有中止记录的批次
+ * 也没有任何可发送的观测，会让自动复盘停在“来源不明”上。
+ */
+function abortedToolError(data) {
+  const err = data?.error
+  return err?.name === 'AbortError' || err?.code === 'ABORTED'
 }
 
 /**
@@ -530,7 +584,11 @@ function emit(record, command, commandArgs, timeoutMs) {
 function emitUsage(names, sessionId, cwd, command, commandArgs, record) {
   const id = record.task_id ?? record.turn_id
   const delivery = id == null ? [] : ['--delivery', `${record.task_id == null ? 'turn' : 'task'}-${createHash('sha256').update(String(id)).digest('hex').slice(0, 24)}`]
-  return spawnQuiet(command, [...commandArgs, 'usage', 'skill', ...names, '--session', sessionId, '--any-scope', ...delivery], {
+  // 工具与来源是这行记录的出处：缺了它们，宿主真正观察到的读取就只能在
+  // Knowledge impact 里被排除，并让「缺少版本或宿主证据」永远报下去。
+  const tool = typeof record.tool === 'string' && record.tool ? record.tool : 'deepseek-harness'
+  return spawnQuiet(command, [...commandArgs, 'usage', 'skill', ...names, '--session', sessionId, '--any-scope',
+    '--tool', tool, '--source', 'plugin', ...delivery], {
     cwd: cwd ?? os.homedir(),
     label: 'usage',
   })

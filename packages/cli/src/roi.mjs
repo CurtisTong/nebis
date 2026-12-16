@@ -40,7 +40,10 @@ export function warningZh(text) {
   if (text.startsWith('Example data')) return '仅为示例，请替换成真实配对。'
   if (text.startsWith('Insufficient sample')) return '双通过的独立任务不足三项，暂不判断趋势。'
   if (text.startsWith('Quality regression')) return '出现验收退化，请先复查未通过的交付。'
-  if (text.startsWith('No prices')) return '未配置价格，可用 nebis cost --examples 生成模板。'
+  if (text.startsWith('No price')) return '未配置价格，可用 nebis cost --examples 生成模板，存成存储库根目录的 prices.json。'
+  if (text.startsWith('Excluded ') && text.includes('adoption evidence')) {
+    return `有${text.split(' ')[1]}条读取缺少版本或出处，未计入采纳证据，仍保留在读取记录中。`
+  }
   if (text.startsWith('Unpriced comparison')) return `无法计算可比金额，请核对价格、币种及用量（${text.split(' ')[2].slice(0, -1)}）。`
   if (text.startsWith('ZCode usage is missing')) return 'ZCode 同步明细未覆盖全部用量。当前仅有小计，请按报告窗口重新同步。'
   if (text.includes('host queue')) return '宿主记录缺失或无法完整读取。'

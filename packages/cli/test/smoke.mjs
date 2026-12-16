@@ -15578,6 +15578,23 @@ check('usage --any-scope records each read in the store that holds the skill', (
   if (second.recorded.map((row) => `${row.name}:${row.scope}`).join(',') !== 'both:user') throw new Error(`plain recorded=${JSON.stringify(second.recorded)}`)
   if (second.unknown.join(',') !== 'project-only') throw new Error(`plain unknown=${second.unknown}`)
 
+  // 宿主插件连出处一起写：没有 tool 和 source，这行读取永远进不了采纳证据。
+  const hosted = JSON.parse(run(['usage', 'skill', 'both', '--any-scope', '--session', 's-2', '--tool', 'deepseek-harness',
+    '--source', 'plugin', '--json'], { cwd: repo, env }).stdout)
+  const hostedRow = hosted.recorded[0]
+  if (hostedRow.tool !== 'deepseek-harness' || hostedRow.source !== 'plugin') {
+    throw new Error(`hosted row=${JSON.stringify(hostedRow)}`)
+  }
+  // 没有会话就没有可核对的出处，工具和来源不单独写入。
+  const anonymous = JSON.parse(run(['usage', 'skill', 'both', '--any-scope', '--tool', 'deepseek-harness',
+    '--source', 'plugin', '--json'], { cwd: repo, env }).stdout)
+  if (anonymous.recorded[0].tool !== undefined || anonymous.recorded[0].source !== undefined) {
+    throw new Error(`anonymous row=${JSON.stringify(anonymous.recorded[0])}`)
+  }
+  // `native-hook` 只能由 `nebis hook` 写，人工调用不能自称宿主观测。
+  run(['usage', 'skill', 'both', '--any-scope', '--session', 's-3', '--source', 'native-hook'], { cwd: repo, env, expectExit: 2 })
+  run(['usage', 'skill', 'both', '--any-scope', '--session', 's-3', '--source', 'guess'], { cwd: repo, env, expectExit: 2 })
+
   // An explicit --scope is a constraint, not a preference: no fallback.
   const third = JSON.parse(run(['usage', 'skill', 'user-only', 'both', '--any-scope', '--scope', 'project', '--json'], { cwd: repo, env }).stdout)
   if (third.recorded.map((row) => `${row.name}:${row.scope}`).join(',') !== 'both:project') throw new Error(`scoped recorded=${JSON.stringify(third.recorded)}`)

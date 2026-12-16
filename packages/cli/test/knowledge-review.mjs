@@ -86,6 +86,21 @@ test('空库、日志缺失、同版本注入和读取后的重复失败依次�
   assert.deepEqual(snapshot(), before)
 })
 
+test('读取出处不全时排除并说明条数，宿主观测的读取仍计入采纳证据', (t) => {
+  const { put, event, read, report } = sandbox(t)
+  put('skills/demo/SKILL.md', body)
+  // 宿主观测：tool、source、version 齐全，就能计入读取。
+  read('host-seen')
+  event('host-seen')
+  assert.equal(report().versions[0].readSessions, 1)
+  // 人工补记的读取没有 source，就不能冒充宿主观测；提示要说出被排除的条数。
+  read('agent-claim', { source: undefined })
+  read('agent-claim-2', { source: 'agent' })
+  const mixed = report()
+  assert.equal(mixed.versions[0].readSessions, 1)
+  assert.ok(mixed.warnings.some((w) => /Excluded 2 read\(s\)/.test(w) && /without host evidence/.test(w)))
+})
+
 test('未召回需要同指纹关联和后续会话的召回观测，记忆注入不要求打开，失效按有效期核对', (t) => {
   const { put, event, expose, report } = sandbox(t)
   const memory = { id: 'm-1', ts: at(6), status: 'merged', claim: 'private-claim', evidence: [{ session: 'prior', signal: 'S1' }] }

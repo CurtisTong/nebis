@@ -259,7 +259,15 @@ export function buildCost(scope, cwd, { days = 7, now = Date.now(), pricesFile, 
   usage.costs = [...parts].map(([currency, values]) => ({ currency,
     ...Object.fromEntries(Object.entries(values).map(([k, units]) => [k, prices.amount(units)])) }))
   if (unpriced.incompleteSync) warnings.add(syncWarning)
-  if (!prices.size) warnings.add('No prices configured. Use cost --examples to prepare prices.json.')
+  // 只报条数，不报模型名：未计价的 provider/model 可能是私有路由，报告会外发。
+  const unrate = unpriced.missingPrice ?? 0
+  if (!prices.size) {
+    warnings.add(unrate
+      ? `No prices configured: ${unrate} request(s) need one. Run \`nebis cost --examples\` and save the entries as prices.json in the store root.`
+      : 'No prices configured. Run `nebis cost --examples` and save the entries as prices.json in the store root.')
+  } else if (unrate) {
+    warnings.add(`No price for ${unrate} request(s) in prices.json. \`nebis cost --examples\` shows the shape.`)
+  }
   const status = !coverage.priced ? 'unknown' : coverage.unpriced || warnings.size ? 'partial' : 'complete'
   const subtotals = [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, units]) => ({ currency, amount: prices.amount(units) }))
   const details = [...groups.values()].map(({ units, ...group }) => ({ ...group, amount: prices.amount(units) }))
@@ -292,7 +300,7 @@ export function cmdCost(flags, args, cwd) {
         ...Object.entries(report.unpriced).map(([reason, count]) => `未计价 ${reason} ${count}`),
         '仅统计有明确用量和价格的宿主与复盘记录。各币种分列，请以供应商账单为准。',
         ...warnings.map((w) => w === syncWarning ? 'ZCode 同步明细未覆盖全部用量，小计仅含已计价部分。请按报告窗口重新执行 nebis sync --tool zcode --db <路径> --write。' :
-          w.startsWith('No prices') ? '缺少价格，请用 nebis cost --examples 生成模板。' : w),
+          w.startsWith('No price') ? '缺少价格，请用 nebis cost --examples 生成模板，存成存储库根目录的 prices.json。' : w),
       ].join('\n'))
     }
     const lines = [`Cost (${report.scope}, last ${report.window.days}d) · ${report.basis} · ${status} · priced ${coverage.priced}/${coverage.observed}`,

@@ -176,7 +176,8 @@ Options:
   --command <cmd>         override the hook command (default: nebis hook --tool ...);
                           taken verbatim, so a path with spaces must be quoted
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
-  --source <id>           with record: native-hook, plugin or agent (default: agent)
+  --source <id>           with record: native-hook, plugin or agent (default: agent);
+                          with usage: plugin or agent, and only beside --session
   --all                   with export: every known skill target, not just detected ones
   --runs <n>              with replay run: executions per variant (3..10, default 3)
   --examples              with preflight, cost, replay or impact: print examples without writing files
@@ -188,7 +189,8 @@ Options:
   --projects <a,b>        with promote or insights: comma-separated project roots
   --session <id>          with usage: session id to attach
   --delivery <digest>     DSH usage skill --any-scope task or turn reference
-  --any-scope             with usage skill: record each read in whichever store holds the skill
+  --any-scope             with usage skill: record each read in whichever store holds the skill;
+                          pass --tool and --source so the row can count as host evidence
   --list                  with pull: the team's most recently updated pages instead of a search
   --db <path>             local ZCode SQLite database for sync
   --task <id>             task digest from tasks for feedback
@@ -1331,6 +1333,10 @@ function usageAnyScope(flags, names, scope, cwd) {
         if (!skill) { unknown.push(name); continue }
         const record = { ts: nowIso(), scope: target, kind: 'skill', name, session,
           version: skill.hash.slice(0, 12), projectHash: projectDigest(cwd) }
+        // 宿主插件每次都带 --tool/--source：没有这两项，读取永远进不了采纳证据，
+        // 只能让 Knowledge impact 一直报“缺少版本或宿主证据”。
+        if (session && flags.tool) record.tool = oneLine(flags.tool, 64)
+        if (session && flags.source) record.source = flags.source
         if (flags.delivery) {
           const [kind, hash] = flags.delivery.split('-')
           record.tool = 'deepseek-harness'
@@ -1362,6 +1368,11 @@ function usageAnyScope(flags, names, scope, cwd) {
 function cmdUsage(flags, args, cwd) {
   if (flags.delivery !== undefined && (!flags['any-scope'] || !flags.session || args[0] !== 'skill' ||
       !/^(task|turn)-[a-f0-9]{24}$/.test(flags.delivery))) die('Invalid DSH skill delivery reference', 2)
+  // 读取来源决定这条记录能不能作为采纳证据。`native-hook` 只能由 `nebis hook` 写，
+  // 和 `record` 的同一道门槛：否则人工调用就能把自己冒充成宿主观测。
+  if (flags.source !== undefined && !['plugin', 'agent'].includes(flags.source)) {
+    die('usage --source is plugin or agent; native-hook is written by `nebis hook`', 2)
+  }
   const scope = resolvedScope(flags, cwd)
   const home = os.homedir()
 
@@ -1459,6 +1470,7 @@ function cmdUsage(flags, args, cwd) {
       ts: nowIso(), scope, kind, name, session,
       ...(session ? { projectHash: projectDigest(cwd) } : {}),
       ...(session && flags.tool ? { tool: oneLine(flags.tool, 64) } : {}),
+      ...(session && flags.source ? { source: flags.source } : {}),
       ...(version ? { version } : {}),
     }
     appendUsage(scope, record, { cwd })

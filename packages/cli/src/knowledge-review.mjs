@@ -45,6 +45,9 @@ function observations(scope, cwd, rows, groups, start, now, warnings) {
     for (const item of e.items) s.exposures.push({ at: time(e.ts), id: item.scope ? null : item.knowledgeId })
   }
   const reads = new Map()
+  // 每行都要给出处，否则无法区分“宿主看到模型打开了它”和“有人说自己读过”。
+  // 计数留在最后：只说“有一些”既不告诉读者多少条，也不知道该去补哪一层。
+  const unverified = { rows: 0, version: 0, host: 0 }
   for (const r of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete usage history.') })) {
     const at = time(r?.ts)
     if (!(at >= start && at <= now) || isFixture(r) || r.scope !== scope || typeof r.session !== 'string' ||
@@ -54,12 +57,21 @@ function observations(scope, cwd, rows, groups, start, now, warnings) {
     const id = `${r.kind}:${r.name}@${r.version}`
     const k = key(root, r.tool, r.source, digest(shortSessionId(r.session)))
     if (!versionedId.test(id) || !r.tool || !['native-hook', 'plugin'].includes(r.source)) {
-      warnings.add('Some reads lack version or host evidence.')
+      unverified.rows += 1
+      if (!versionedId.test(id)) unverified.version += 1
+      if (!r.tool || !['native-hook', 'plugin'].includes(r.source)) unverified.host += 1
       continue
     }
     session(k).reads.push({ at, id })
     if (!reads.has(id)) reads.set(id, new Set())
     reads.get(id).add(k)
+  }
+  if (unverified.rows > 0) {
+    const parts = [
+      unverified.version > 0 ? `${unverified.version} without a version` : '',
+      unverified.host > 0 ? `${unverified.host} without host evidence` : '',
+    ].filter(Boolean)
+    warnings.add(`Excluded ${unverified.rows} read(s) from adoption evidence: ${parts.join(', ')}. They stay in the read log.`)
   }
   const byEvent = new Map()
   for (const g of groups.values()) for (const row of g.rows) byEvent.set(row, g)

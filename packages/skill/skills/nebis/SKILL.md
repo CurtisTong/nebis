@@ -164,7 +164,7 @@ wrapper has no delete path. 仅检查本机配置时用 `nebis provider doctor g
 
 ## /nebis reflect: the only step that needs judgement
 
-以下步骤用于人工会话。DSH 面板默认由用户点击「立即复盘」，在独立的无工具上下文中把精简记录发给配置的模型，消耗额度。仅在用户确认开启全自动后，插件才接管未处理的已打开批次。面板正在复盘时不要并行重读或关闭批次。`nebis reflect-submit --check --json` 可探测宿主所用 CLI，旧版不支持时需升级。面板提交成功已关闭批次，无需再执行 `reflect --done`。
+以下步骤用于人工会话。DSH 面板默认由用户点击「立即复盘」，在独立的无工具上下文中把精简记录发给配置的模型，消耗额度。仅在用户确认开启全自动后，插件才接管未处理的已打开批次；已被读取过的批次不会被重读，恢复前需先人工复盘或 `nebis reflect --cancel`。面板正在复盘时不要并行重读或关闭批次。`nebis reflect-submit --check --json` 可探测宿主所用 CLI，旧版不支持时需升级。面板提交成功已关闭批次，无需再执行 `reflect --done`。
 
 1. **在新会话中打开批次。** 执行 `nebis reflect --compact --json`。`batch.records` 是快照总数，顶层 `records[]` 只含可学习记录。确需核对上下文时用 `nebis reflect --json` 重读同一批次。此命令可以在未达 `N_TASKS` 时创建批次，重入会增加尝试次数。`due: false` 时 `records` 是数量，报告无批次并停止。`due: true` 时只用返回的 `records[]` 快照，不从实时队列补充证据。
 2. **筛选证据。** 对照目标 `skills/<name>/SKILL.md` 或 `memory.jsonl`，把相同原因的失败归组。每条 `evidence[]` 要能定位到真实会话、步骤和 S1（机械失败）或 S2（用户纠正）。仅有计数时不要编造步骤。区分明确纠错、偏好和新要求，优先处理跨会话重复出现的问题。没有足够证据时允许零提案。
