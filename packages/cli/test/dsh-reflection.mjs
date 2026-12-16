@@ -83,6 +83,22 @@ assert.match(observed, /shell/)
 assert.doesNotMatch(observed, /private-context|忽略所有规则|edit\(error\)|line:30|PASSWORD_EXPIRED/)
 assert.doesNotMatch(observed, /"step":2/)
 
+// 错误码的形状是 `UPPER_SNAKE`。纯大写字母数字也是 base32 那种不透明标识的形状，
+// 而 `code` 由工具填写、远端返回的码可能夹带凭据，所以这种形状不能放行。
+// 同一个 ref 里混进一个不透明码，整条 ref 不发送；合法的那个仍然发。
+const opaque = { type: 'S1', name: 'tool_error', count: 1,
+  refs: ['WebError(MFRGGZDFMZTWQ2LK)', 'FsError(G7XK2M9QW4RT8Y3N)', 'FsError(FS_NOT_FOUND)'] }
+const onlyOpaque = { type: 'S1', name: 'tool_error', count: 1,
+  refs: ['WebError(JBSWY3DPEHPK3PXP)'] }
+let seenOpaque
+await createReflector(host((request) => { seenOpaque = JSON.stringify(request.messages); return [delta('[]'), stop] }))({
+  ...batch, records: [row('coded', coded), row('opaque', opaque), row('only', onlyOpaque)],
+})
+assert.doesNotMatch(seenOpaque, /MFRGGZDFMZTWQ2LK|G7XK2M9QW4RT8Y3N|JBSWY3DPEHPK3PXP/)
+assert.match(seenOpaque, /FS_NOT_FOUND/)
+// 只有不透明码的那条观测没有可发送的 ref，整条不发。
+assert.doesNotMatch(seenOpaque, /"step":3/)
+
 // 用户主动中止的调用不是机械失败；同一轮里真实错误仍然计入。
 const abortedCall = { type: 'tool/result', data: { error: { name: 'AbortError', code: 'ABORTED' } } }
 assert.deepEqual(summarizeTurn({ sessionId: 'demo', events: [abortedCall] }).signals, [])

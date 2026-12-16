@@ -16,13 +16,18 @@ const ERROR_CODE = /^(?:ENOENT|EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOSPC|EADDRIN
 // 宿主固定工具的故障写成 `SomeError(UPPER_SNAKE)`，名称和错误码都是常量。按形状放行，
 // 新增一类错误（WebError、ToolArgsError…）不会让整条观测被丢弃，把批次留成空转。
 const HOST_ERROR = /^[A-Z][A-Za-z0-9]{0,40}Error$/
-const HOST_CODE = /^[A-Z][A-Z0-9_]{2,39}$/
+// 错误码的形状是 `UPPER_SNAKE`，至少要一个下划线。纯大写字母数字放行不了：那正是
+// base32 这类不透明标识的形状，而 `code` 由工具填写，远端返回的码可能夹带凭据
+// （`WebError(<32 位 base32>)`）。本机 813 个会话、166 个真实错误里出现过的 23 个码
+// 全是 UPPER_SNAKE，唯一没有下划线的 `ABORTED` 下面会单独拒绝，所以收紧不损失覆盖。
+const HOST_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
 const TOOL_NAME = /^(?:Error|bash|read|write|edit|shell|exec)$/
+const MAX_CODE = 40
 
 // 固定错误码按形状放行，但凭据形状的标识符仍拒绝：错误的 code 字段由工具填写，
 // 不能因为它是大写下划线就把密钥一类的内容发出去。
 function safeCode(code) {
-  return ERROR_CODE.test(code) || (HOST_CODE.test(code) && !SECRET.test(code))
+  return ERROR_CODE.test(code) || (code.length <= MAX_CODE && HOST_CODE.test(code) && !SECRET.test(code))
 }
 
 function safeError(ref) {
