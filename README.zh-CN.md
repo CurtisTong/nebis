@@ -857,7 +857,7 @@ nebis outcomes --days 7 --tool opencode
 
 除非给出 `--write`，否则导出是试运行。已存在的真实目录视为冲突，绝不会被覆盖。`nebis export --uninstall --write` 只移除它自己拥有的符号链接。这一步让学到的技能或记忆可供下一次普通会话使用，而它之所以需要显式执行，是因为它会写到存储库之外。
 
-读取由 `nebis usage` 记录，DSH 适配器会自己记录技能读取。它认得两种意味着“读了一个技能”的形态——成功返回的 `skill` 工具调用，以及 `source.kind` 为 `skill-invocation` 的用户消息——并在回合结束时于**会话自己的工作目录**里运行 `nebis usage skill <名字…> --session <id> --any-scope`。`--any-scope` 会把每个名字记进持有它的那个存储库（先看解析出的作用域，再看另一个），并报出两个存储库里都没有的名字，因为适配器没法像人一样补一个 `--scope`。技能目录不是读取，失败的调用什么也没加载。
+读取由 `nebis usage` 记录，DSH 适配器会自己记录技能读取。它认得两种意味着“读了一个技能”的形态——成功返回的 `skill` 工具调用，以及 `source.kind` 为 `skill-invocation` 的用户消息——并在回合结束时于**会话自己的工作目录**里运行 `nebis usage skill <名字…> --session <id> --any-scope`。`--any-scope` 会把每个名字记进持有它的那个存储库（先看解析出的作用域，再看另一个），并报出两个存储库里都没有的名字，因为适配器没法像人一样补一个 `--scope`。适配器还会带上 `--tool` 和 `--source plugin`：没有来源的读取不算采纳证据，Knowledge impact 会把它排除在外，而循环里没有任何别的步骤能把它补回来。人自己敲这条命令时不必带这两项，得到的就是一行普通读取记录。这里 `--source` 只接受 `plugin` 或 `agent`——`native-hook` 由 `nebis hook` 写入，否则手工调用就能把自己冒充成宿主观测，传 `native-hook` 会以 2 退出。技能目录不是读取，失败的调用什么也没加载。
 
 ## 它度量什么
 

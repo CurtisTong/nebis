@@ -39,9 +39,12 @@ npm i -D @nebis/dsh
 
 DSH 的用量按消息上报，不在 `turn/end` 上：每条 `assistant/message` 携带
 `data.usage`（`inputTokens` 为非缓存输入、`outputTokens`，另有可选的
-`cacheReadTokens`/`cacheWriteTokens`），`model/selection` 给出路由。总结器在回合内累加，
-只有每条消息都报了输入和输出、且模型未变时才写入 `billing`，否则该轮不带账单。
-没有这层累加时，每一轮 DSH 记录在 `nebis cost` 里都算 `incompleteBilling`。
+`cacheReadTokens`/`cacheWriteTokens`）。路由先取本轮的 `model/selection`，没有就取
+`request/header.data.header.config`，再没有就沿用上一轮的路由——`model/selection` 只在**换模型**
+时触发，大多数回合都没有它。总结器在回合内累加，只有每条消息都报了输入和输出、且本轮没跑在两个
+路由上时才写入 `billing`，否则该轮不带账单。在 189 个保留回合上实测：带 `model/selection` 的
+只有 3.2%，只按它累加时只有 1.1% 的回合有账单。没有这层累加时，每一轮 DSH 记录在 `nebis cost`
+里都算 `incompleteBilling`。
 
 轮次记录异步执行，超时为 30 秒。设置 `NEBIS_DEBUG=1` 可在记录失败时查看子进程退出状态和最后一行标准错误。
 

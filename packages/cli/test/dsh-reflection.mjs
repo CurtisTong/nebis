@@ -121,6 +121,36 @@ const explicit = summarizeTurn({ sessionId: 'demo', events: [
 ] })
 assert.deepEqual(explicit.billing, { provider: 'sy', model: 'm', input: 1, cacheRead: 0, cacheWrite: 0, output: 2 })
 
+// `model/selection` 是“换模型”的事件，不是每轮都有：本机 189 个真实回合里只有
+// 6 个带它。真实路由随每个 `request/header` 到达，所以只读选型会让 98.9% 的
+// 回合没有账单。这里钉住另外两条来源。
+const header = (provider, model) => ({ type: 'request/header', data: { header: { config: { provider, model } } } })
+const viaHeader = summarizeTurn({ sessionId: 'demo', events: [
+  header('sy', 'coding/deepseek-v4.1-flash'),
+  message({ inputTokens: 100, outputTokens: 20 }),
+] })
+assert.deepEqual(viaHeader.billing, { provider: 'sy', model: 'coding/deepseek-v4.1-flash',
+  input: 100, cacheRead: 0, cacheWrite: 0, output: 20 })
+assert.deepEqual(viaHeader.route, { provider: 'sy', model: 'coding/deepseek-v4.1-flash' })
+
+// 没换模型的一轮不会自己再报一次选型：沿用上一轮的路由，账单才连得起来。
+const first = summarizeTurn({ sessionId: 'demo', events: [header('sy', 'm1'), message({ inputTokens: 10, outputTokens: 1 })] })
+const inherited = summarizeTurn({ sessionId: 'demo',
+  events: [message({ inputTokens: 5, outputTokens: 2 })], previousRoute: first.route })
+assert.deepEqual(inherited.billing, { provider: 'sy', model: 'm1', input: 5, cacheRead: 0, cacheWrite: 0, output: 2 })
+// 没有可继承的路由时仍然不记，未知好过记错。
+assert.equal(summarizeTurn({ sessionId: 'demo', events: [message({ inputTokens: 5, outputTokens: 2 })] }).billing, undefined)
+// 一轮里换过模型就不合并：两笔账单记到一个模型上是错的。
+assert.equal(summarizeTurn({ sessionId: 'demo', events: [
+  header('sy', 'm1'), message({ inputTokens: 1, outputTokens: 1 }), header('sy', 'm2'), message({ inputTokens: 1, outputTokens: 1 }),
+] }).billing, undefined)
+assert.equal(summarizeTurn({ sessionId: 'demo', events: [
+  route('sy', 'm1'), header('sy', 'm2'), message({ inputTokens: 1, outputTokens: 1 }),
+] }).billing, undefined)
+// `route` 是适配器跨轮继承用的返回值，`apply` 取走后会从发给内核的记录里删掉。
+assert.deepEqual(summarizeTurn({ sessionId: 'demo',
+  events: [header('sy', 'm'), message({ inputTokens: 1, outputTokens: 1 })] }).route, { provider: 'sy', model: 'm' })
+
 const calls = []
 const ctx = host((options) => {
   calls.push(options)

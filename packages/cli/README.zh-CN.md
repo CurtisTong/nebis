@@ -542,6 +542,6 @@ pull [text…]            读团队大脑：按词检索摘录，或用 --list �
 人读完一条已合并的技能时，敲的是 `nebis usage skill <name> --session <id>`。适配器没法像人
 一样补一个 `--scope`，所以 `--any-scope` 会把每个名字记进持有它的那个存储库——先看解析出的
 作用域，再看另一个——并把两个存储库里都没有的名字（`unknown`）和不是技能名的名字
-（`invalid`）报出来，而不是整条调用都拒绝。DSH 适配器用它记录宿主每一回合实际加载了什么。
+（`invalid`）报出来，而不是整条调用都拒绝。DSH 适配器用它记录宿主每一回合实际加载了什么，并带上 `--tool` 与 `--source plugin`，让这条记录能算作采纳证据：没有来源的读取会被 Knowledge impact 排除，只留在读取记录里。这里 `--source` 只接受 `plugin` 或 `agent`；`native-hook` 属于 `nebis hook`，传它会以 2 退出，所以手工调用无法冒充宿主观测。
 
 MIT。见[主 README](https://github.com/CurtisTong/nebis#readme)。

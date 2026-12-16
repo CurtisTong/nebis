@@ -433,13 +433,18 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const status = valueOf(await run(['status']))
     guard()
     const current = status?.batch
+    // 配置、作用域或批次本身有问题时先报那个：批次恰好被读过一次，也不能让
+    // “已读”盖住“这个存储库根本没有可读的配置”这种真正的原因。
+    if (automatic && (current === undefined || (status.activeScope && status.activeScope !== scope) ||
+        status.configErrors?.length || status.warnings?.length)) {
+      return handoff('ambiguous', { retry: null })
+    }
     // 已被读取过、又不是本窗口自己的重试回执：批次已经处理过，重读只会再消耗一次尝试。
     if (automatic && current && identified(current.id) && Number.isSafeInteger(current.attempts) &&
         current.attempts > 0 && !ownsBatch(current, state.retry)) {
       return handoff('stale', { retry: null })
     }
-    if (automatic && (current === undefined || (status.activeScope && status.activeScope !== scope) ||
-        status.configErrors?.length || status.warnings?.length || !ownsBatch(current, state.retry))) {
+    if (automatic && !ownsBatch(current, state.retry)) {
       return handoff('ambiguous', { retry: null })
     }
     if (background && !current) return

@@ -564,6 +564,11 @@ a merged skill. Adapters cannot answer a scope question the way a person can, so
 `--any-scope` records each name in whichever store holds it — the resolved scope
 first, then the other — and reports the names that are in neither (`unknown`) or
 not skill names (`invalid`) instead of refusing the whole call. The DSH adapter
-uses it to record what the host actually loaded each turn.
+uses it to record what the host actually loaded each turn, and passes `--tool`
+and `--source plugin` so the row can count as adoption evidence: a read without
+a source is excluded from Knowledge impact, and stays only in the read log.
+`--source` accepts `plugin` or `agent` here; `native-hook` belongs to
+`nebis hook` and exits 2, so a manual call cannot impersonate a host
+observation.
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

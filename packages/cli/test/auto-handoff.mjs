@@ -31,7 +31,7 @@ function fixture(t, options = {}) {
         reports.push(input)
         return ok({ recorded: input.outcome !== options.failUsage })
       }
-      if (args[0] === 'status') return ok({ batch })
+      if (args[0] === 'status') return ok({ batch, ...options.statusExtra })
       if (args[0] === 'reflect') {
         batch = { ...batch, attempts: batch.attempts + 1, ...options.receipt }
         return ok({ due: true, batch, records: options.records ?? [record] })
@@ -182,6 +182,12 @@ test('来源缺失、无可核对会话或批次不唯一时不请求模型、�
   await attempted.enable()
   paused(attempted, 'stale')
   assert.ok(!attempted.calls.includes('reflect'))
+  // 批次恰好被读过一次，也不能把“这个存储库的配置读不出来”盖成“已经读过了”：
+  // 两种问题的下一步完全不同，报错的那一条才是读者要处理的。
+  const broken = fixture(t, { batch: { attempts: 1 }, statusExtra: { configErrors: [{ scope: 'project', error: 'unparsable' }] } })
+  await broken.enable()
+  paused(broken, 'ambiguous')
+  assert.ok(!broken.calls.includes('reflect'))
 })
 
 test('无可发送观测而暂停后，批次已被读取，恢复时报批次待处理且不重读', async (t) => {

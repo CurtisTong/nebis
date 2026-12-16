@@ -43,10 +43,14 @@ IDs and user corrections are sent to the kernel as digests. Complete turn bills 
 
 DSH reports usage per message, not per turn: each `assistant/message` carries
 `data.usage` (`inputTokens` uncached, `outputTokens`, optional
-`cacheReadTokens`/`cacheWriteTokens`) and `model/selection` names the route. The
-summariser adds them for the turn and emits `billing` only when every message
-reports input and output and the route did not change; otherwise the turn is
-recorded without a bill. Without that accumulation every DSH turn reached
+`cacheReadTokens`/`cacheWriteTokens`). The route comes from `model/selection`
+when the turn has one, otherwise from `request/header.data.header.config`, and
+otherwise from the route the previous turn used — `model/selection` fires when
+the model *changes*, so most turns have none. The summariser adds the messages
+and emits `billing` only when every message reports input and output and the turn
+did not run on two routes; otherwise the turn is recorded without a bill. Measured
+on 189 retained turns: 3.2% carried `model/selection`, and accumulating from it
+alone billed 1.1% of turns. Without that accumulation every DSH turn reached
 `nebis cost` as `incompleteBilling`.
 
 Recording runs asynchronously with a 30-second timeout. Set `NEBIS_DEBUG=1`
@@ -90,8 +94,10 @@ call that failed loaded nothing.
 
 At `turn/end` the plugin runs `nebis usage skill <names…> --session <id>
 --any-scope --tool <id> --source plugin` in the session's own working directory, which is where the host
-looked for skills. That is the same row a person writes by hand, so `audit`,
-`analytics`, `report` and `trace` need no change; a name the store does not hold
+looked for skills. The tool and the source are what let that row count as host
+evidence in Knowledge impact; without them it is excluded and reported, and it
+stays only in the read log. The row is otherwise the same one a person writes by
+hand, so `audit`, `analytics`, `report` and `trace` need no change; a name the store does not hold
 (`dsh-doc`, `graphify`…) is reported and skipped. The reads are tracked outside
 the capped event window, so a skill read at the start of a long turn is not
 dropped with the oldest events. Set `usage: false` to record turns without a log

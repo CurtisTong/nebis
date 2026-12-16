@@ -251,27 +251,49 @@ function turnMeasurements(data) {
 }
 
 /**
+ * Which route one event names, or null when it names none.
+ *
+ * DSH reports the model in two places. `model/selection` is the *change* event —
+ * it fires when a person or a preset switches models, not on every turn — so
+ * 189 turns sampled from this machine carried one in 6. `request/header` carries
+ * the route with every request, which is what a turn is actually billed against.
+ * Reading only `model/selection` left 98.9% of real turns with no bill at all.
+ */
+function routeOf(event) {
+  const data = event?.data ?? event
+  const source = event?.type === 'model/selection' ? data
+    : event?.type === 'request/header' ? data?.header?.config
+      : null
+  if (!source) return null
+  const { provider, model } = source
+  if (!validIdentifier(provider) || !validIdentifier(model)) return null
+  return { provider, model }
+}
+
+/**
  * 整轮用量在 DSH 里不在 `turn/end` 上，而在每条 `assistant/message` 的
  * `data.usage` 里（`inputTokens` 不含缓存，`totalTokens` 含输出）。只累加宿主
- * 报过输入和输出的消息；任何一条缺这两项就整轮不记，未知好过记错。模型取本轮
- * 最后一次 `model/selection`，换过模型时不合并。
+ * 报过输入和输出的消息；任何一条缺这两项就整轮不记，未知好过记错。
+ *
+ * 路由按 `model/selection`、`request/header`、上一轮继承的顺序取用；本轮内
+ * 观察到两个不同路由时整轮不记（换过模型，合并会把两笔账单记到一个模型上）。
  */
-function accumulateUsage(events) {
+function accumulateUsage(events, previousRoute = null) {
+  const routes = new Set()
   let route = null
-  const conflicts = new Set()
   const totals = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
   let messages = 0
   let complete = true
   for (const event of events) {
-    const data = event?.data ?? event
-    if (event?.type === 'model/selection') {
-      const { provider, model } = data ?? {}
-      if (!validIdentifier(provider) || !validIdentifier(model)) continue
-      const key = JSON.stringify([provider, model])
-      if (route && JSON.stringify([route.provider, route.model]) !== key) conflicts.add(key)
-      route = { provider, model }
+    const named = routeOf(event)
+    if (named) {
+      // `model/selection` wins over `request/header` when both name a route this
+      // turn: it is the explicit choice, and the header is what it resolved to.
+      if (!route || event?.type === 'model/selection') route = named
+      routes.add(JSON.stringify([named.provider, named.model]))
       continue
     }
+    const data = event?.data ?? event
     if (event?.type !== 'assistant/message' || data?.message?.role !== 'assistant') continue
     messages += 1
     const usage = data?.usage
@@ -286,9 +308,12 @@ function accumulateUsage(events) {
     totals.cacheWrite += cacheWrite
     totals.output += output
   }
-  if (!complete || messages === 0 || !route || conflicts.size > 0) return {}
-  if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return {}
-  return { billing: { provider: route.provider, model: route.model, ...totals }, usageKind: 'turn' }
+  // A turn with no route of its own runs on whatever was chosen last; that is the
+  // route the host is still billed against, and the session carried it forward.
+  const resolved = route ?? (routes.size === 0 ? previousRoute : null)
+  if (!complete || messages === 0 || !resolved || routes.size > 1) return { route: resolved }
+  if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return { route: resolved }
+  return { billing: { provider: resolved.provider, model: resolved.model, ...totals }, usageKind: 'turn', route: resolved }
 }
 
 /** Collapse one finished turn's events into the signals the kernel understands. */
@@ -358,7 +383,13 @@ export function summarizeTurn(turn, config = {}) {
   }
 
   // 宿主只在 `turn/end` 报整轮用量时直接采用；DSH 逐条消息报，就在回合内累加。
-  if (!measurements.billing) measurements = { ...accumulateUsage(events), ...measurements }
+  // 上一轮的路由一并传进去：没换模型的那一轮不会自己再报一次选型。
+  if (!measurements.billing) {
+    measurements = {
+      ...accumulateUsage(events, turn?.previousRoute ?? config.previousRoute ?? null),
+      ...measurements,
+    }
+  }
 
   if (toolErrors > 0) {
     signals.push({
@@ -381,12 +412,15 @@ export function summarizeTurn(turn, config = {}) {
     })
   }
 
+  // `route` 是给适配器跨轮记住选型用的，不属于要发给内核的记录。
+  const { route: resolvedRoute, ...measured } = measurements
   return {
     tool: config.tool ?? 'deepseek-harness',
     session: String(turn?.sessionId ?? 'unknown'),
     outcome: toolErrors > 0 ? 'partial' : 'success',
     signals,
-    ...measurements,
+    ...measured,
+    ...(resolvedRoute ? { route: resolvedRoute } : {}),
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
   }
 }
@@ -845,7 +879,15 @@ export function apply(ctx, config = {}) {
     const skillsUsed = state.reads.drain()
     // Turns already finished in this session: a user message that opens the
     // next turn follows one, so it can be feedback rather than a request.
-    const record = summarizeTurn({ sessionId, events, priorTurns: state.turns ?? 0, skillsUsed }, config)
+    const record = summarizeTurn(
+      { sessionId, events, priorTurns: state.turns ?? 0, skillsUsed, previousRoute: state.route ?? null },
+      config,
+    )
+    // 记下这一轮的路由，供还没换模型的下一轮继承；它不进发给内核的记录。
+    if (record.route) {
+      state.route = record.route
+      delete record.route
+    }
     // 子进程仍从主目录写用户库，任务归属以宿主报告的项目为准。
     const origin = state.recallCwd ?? state.cwd
     if (origin && path.isAbsolute(origin)) record.cwd = origin

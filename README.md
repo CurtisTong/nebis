@@ -1084,8 +1084,14 @@ call that succeeded, and a user message whose `source.kind` is `skill-invocation
 --any-scope` in the session's own working directory. `--any-scope` records each
 name in whichever store holds it (the resolved scope first, then the other) and
 reports the names that are in neither, because an adapter cannot re-run with a
-different `--scope` the way a person can. The skill catalog is not a read, and a
-call that failed loaded nothing.
+different `--scope` the way a person can. The adapter also passes `--tool` and
+`--source plugin`, because a read with no source cannot become adoption evidence:
+Knowledge impact excludes it, and nothing else in the loop can put that record
+back. A person typing the command by hand omits both and gets a plain read log.
+`--source` takes `plugin` or `agent` here — `native-hook` is written by
+`nebis hook`, so a manual call cannot pass itself off as a host observation, and
+`native-hook` exits 2. The skill catalog is not a read, and a call that failed
+loaded nothing.
 
 ## What it measures
 
