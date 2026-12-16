@@ -3644,6 +3644,7 @@ await checkAsync('插件与 CLI 版本不一致时，首页和检查状态都点
   page.store.set({ today: { value: { ...summary, pluginVersion: '0.6.1', kernelVersion: '0.5.1', versionMismatch: true } } })
   const inbox = page.render().text
   assert(inbox.includes('插件为 0.6.1') && inbox.includes('CLI 为 0.5.1'), inbox)
+  assert(inbox.split('插件为 0.6.1').length === 2, `同一页重复提示：${inbox}`)
   const click = (label) => page.render().button(label).props.onClick()
   await click('更多')
   const doctor = page.render().button('检查状态')

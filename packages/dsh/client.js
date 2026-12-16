@@ -3813,7 +3813,7 @@ window.__ModuleLoader__.load({
       const check = status === 'failed' || status === 'unknown'
       // 混装的插件与 CLI 只按旧能力工作，提示必须出现在收件箱本身而不是藏进检查页。
       const mismatch = version?.versionMismatch
-        ? h('div', { className: 'nb-note', role: 'status' },
+        ? h('div', { className: 'nb-note' },
           fill(t('quick.versionMismatch'), { plugin: version.pluginVersion, cli: version.kernelVersion }))
         : null
       return h(React.Fragment, null,
@@ -4163,7 +4163,7 @@ window.__ModuleLoader__.load({
         lines.map((line, i) => h('div', { key: i }, line))) : null
       // 插件和 CLI 混装时按旧能力静默降级，容易被误读成“没有数据”，因此直接点名两版。
       const versionNote = (value) => value?.versionMismatch
-        ? h('div', { className: 'nb-approve__warnings', role: 'status' },
+        ? h('div', { className: 'nb-approve__warnings' },
           fill(t('quick.versionMismatch'), { plugin: value.pluginVersion, cli: value.kernelVersion }))
         : null
       const link = (key) => shortcutButton(t(`quick.${key}`), () => show(key), { disabled: !!busy })
@@ -4425,7 +4425,6 @@ window.__ModuleLoader__.load({
         !hasBatch && day?.counter != null && day.threshold != null && fill(t('quick.progress'), { n: day.counter, limit: day.threshold }),
         !hasBatch && day?.learnable > 0 && fill(t('quick.learnable'), { n: day.learnable }),
         day?.degraded && t('quick.degraded'),
-        day?.versionMismatch && fill(t('quick.versionMismatch'), { plugin: day.pluginVersion, cli: day.kernelVersion }),
       ].filter(Boolean)
       return h('div', { className: 'nb-quick' },
         h('div', { className: `nb-spot nb-spot--${next}` },
