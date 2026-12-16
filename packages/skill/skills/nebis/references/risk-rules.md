@@ -83,6 +83,11 @@ escalation from a serious one without opening the file.
   nothing ties its numbers to the patch. `--force` still lets a human decide.
 - `evidence-not-observed(<sessions>)`: the evidence cites a session the queue never
   saw. The kernel keeps the observations, so invented evidence is detectable.
+- `evidence-unverifiable(<sessions>)`: the store has no retained observations at
+  all, so there is nothing to check the cited session against. Different from
+  `evidence-not-observed` on purpose: that one says the queue saw other traffic
+  and not this session; this one says there was nothing to compare against. Both
+  need a human, and neither accuses the proposal of inventing the session.
 - `evidence-signal-unobserved(<session:signal>)`: the session exists but never
   produced that signal
 - `evidence-agent-asserted(<session:signal>)`: the signal exists, but every

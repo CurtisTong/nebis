@@ -94,6 +94,29 @@ function run(args, { input = null, expectExit = 0, cwd = work, env = process.env
 }
 
 /**
+ * Give a store one observation of `session`, so a proposal citing it is backed by
+ * something the kernel can check.
+ *
+ * The evidence gate refuses to vouch for a session when the store retains no
+ * observations at all (`evidence-unverifiable`). A fixture that only cares about
+ * a later step — export, audit, rollback — still has to start from a store where
+ * the evidence it cites is real, or it is testing a proposal the gate correctly
+ * sends to a human.
+ */
+function observe(dir, session = 's', env = process.env) {
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    env,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session,
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'x', count: 1 }],
+    }),
+  })
+}
+
+/**
  * The quoting rule under test, mirrored here so the test does not import the very
  * function it is checking the output of.
  *
@@ -260,6 +283,7 @@ await checkAsync('two processes cannot accept the same proposal twice', async ()
   const dir = path.join(sandbox, 'raceaccept')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'race.json')
   fs.writeFileSync(
     file,
@@ -338,6 +362,7 @@ await checkAsync('concurrent promote does not duplicate a claim', async () => {
     [b, 'p-20261201-997'],
   ]) {
     run(['init', '--json'], { cwd: repo, env })
+    observe(repo, 's', env)
     const file = path.join(repo, 'promote2.json')
     fs.writeFileSync(
       file,
@@ -1184,6 +1209,7 @@ check('a duplicate pending copy cannot apply a proposal twice', () => {
   const dir = path.join(sandbox, 'dupid')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'dup.json')
   const proposal = {
     id: 'p-20261201-996',
@@ -1270,6 +1296,7 @@ check('export prunes a link whose store skill was removed', () => {
   const dir = path.join(sandbox, 'exportdangle')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'dangle.json')
   fs.writeFileSync(
     file,
@@ -1452,6 +1479,7 @@ check('--force overrides risk and the gate, never the fences', () => {
   const dir = path.join(sandbox, 'fencelab')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const skillFile = path.join(dir, '.nebis', 'skills', 'fenced', 'SKILL.md')
   fs.mkdirSync(path.dirname(skillFile), { recursive: true })
   fs.writeFileSync(skillFile, '---\nname: fenced\ndescription: v1\n---\nv1\n')
@@ -1591,6 +1619,7 @@ check('status counts active claims, not history rows', () => {
   const dir = path.join(sandbox, 'statusmem')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   for (const [id, claim] of [
     ['p-20261201-922', 'kept claim'],
     ['p-20261201-923', 'rolled back claim'],
@@ -1623,6 +1652,7 @@ check('export removes a link it just made if the skill vanished', () => {
   const dir = path.join(sandbox, 'exportrace')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'race.json')
   fs.writeFileSync(
     file,
@@ -1855,6 +1885,7 @@ check('an unknown confidence word cannot skip the threshold', () => {
   const dir = path.join(sandbox, 'confidencelab')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   fs.writeFileSync(
     path.join(dir, '.nebis', 'config.json'),
     JSON.stringify({ MIN_CONFIDENCE: 'high' }),
@@ -1961,6 +1992,7 @@ check('a merge with no readable timestamp is reported, not exempted', () => {
 for (const change of [true, false]) check(`批量审批核对确认时的提案并保留重复项，正文变化=${change}`, () => {
   const cwd = fs.mkdtempSync(path.join(sandbox, 'bulk-'))
   run(['init'], { cwd })
+  observe(cwd)
   const ids = ['p-20261215-001', 'p-20261215-002']
   for (const [index, id] of ids.entries()) {
     fs.writeFileSync(path.join(cwd, 'draft.json'), JSON.stringify({
@@ -2262,6 +2294,7 @@ check('a rolled-back promotion stays rolled back until forced', () => {
     [b, 'p-20261201-951'],
   ]) {
     run(['init', '--json'], { cwd: repo, env })
+    observe(repo, 's', env)
     const file = path.join(repo, 'keep.json')
     fs.writeFileSync(
       file,
@@ -2348,6 +2381,7 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
   const counter = path.join(dir, 'counter')
   fs.mkdirSync(counter, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const base = `n=$(cat ${counter}/b 2>/dev/null || echo 0); echo $n; echo $((n+1)) > ${counter}/b`
   const cand = `m=$(cat ${counter}/c 2>/dev/null || echo 100); echo $m; echo $((m+1)) > ${counter}/c`
   const body = '---\nname: weakonly\ndescription: x\n---\nb\n'
@@ -2404,6 +2438,7 @@ check('reviving a retired claim needs a human, and duplicates are named', () => 
   const dir = path.join(sandbox, 'revive')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const write = (name, value) => {
     const file = path.join(dir, name)
     fs.writeFileSync(file, JSON.stringify(value))
@@ -2707,6 +2742,7 @@ check('a read before the merge does not count as using the merged item', () => {
   const dir = path.join(sandbox, 'staleread')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'm.json')
   fs.writeFileSync(
     file,
@@ -3256,6 +3292,7 @@ check('a torn usage log does not disable audit, usage or gc', () => {
   const dir = path.join(sandbox, 'tornusage')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'm.json')
   fs.writeFileSync(
     file,
@@ -5106,6 +5143,7 @@ check('one project spelled two ways is still one project', () => {
   fs.mkdirSync(repo, { recursive: true })
   const env = { ...process.env, HOME: home }
   run(['init', '--json'], { cwd: repo, env })
+  observe(repo, 's', env)
   const file = path.join(repo, 'p.json')
   fs.writeFileSync(
     file,
@@ -5137,6 +5175,7 @@ check('one project spelled two ways is still one project', () => {
   const other = path.join(sandbox, 'promospellother')
   fs.mkdirSync(other, { recursive: true })
   run(['init', '--json'], { cwd: other, env })
+  observe(other, 's', env)
   const otherFile = path.join(other, 'p.json')
   fs.writeFileSync(
     otherFile,
@@ -5360,6 +5399,7 @@ check('a settled proposal exits 4 with a useful message', () => {
   const dir = path.join(sandbox, 'settledcodes')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(
     file,
@@ -5442,6 +5482,7 @@ check('a read-only store is one actionable line, whichever command hit it', () =
     [other, 'p-20261202-051'],
   ]) {
     run(['init', '--json'], { cwd: root, env })
+    observe(root, 's', env)
     const file = path.join(root, 'p.json')
     fs.writeFileSync(
       file,
@@ -5986,12 +6027,20 @@ check('evidence that cites a session the store never saw is escalated', () => {
     return file
   }
 
-  // Nothing observed yet: the kernel cannot vouch either way, so it stays quiet
-  // rather than inventing a verdict.
+  // Nothing observed yet: the kernel cannot vouch either way. It says exactly that
+  // (`evidence-unverifiable`) instead of staying quiet — silence read as support —
+  // and instead of `evidence-not-observed`, which the empty queue cannot prove.
+  // Escalating here is what stops a proposal's risk from depending on unrelated
+  // data: it used to be `low` on an empty store and `high` as soon as one
+  // unrelated record existed.
   const unverifiable = JSON.parse(run(['propose', '--file', write('p-20261202-142', 'fake-1'), '--json'], { cwd: dir }).stdout)
+  if (!unverifiable.escalate.some((reason) => reason.startsWith('evidence-unverifiable(fake-1)'))) {
+    throw new Error(`an empty queue did not report that it cannot vouch: ${JSON.stringify(unverifiable.escalate)}`)
+  }
   if (unverifiable.escalate.includes('evidence-not-observed(fake-1)')) {
     throw new Error('an empty queue cannot prove a session is fabricated')
   }
+  if (unverifiable.risk !== 'high') throw new Error(`an unverifiable claim ranked ${unverifiable.risk}`)
 
   // An observation exists, and it is not this one: the proposal is resting on
   // evidence the store has never seen.
@@ -7447,6 +7496,7 @@ check('ids generated in one burst are distinct', () => {
   // lock. With a time-only id every one of them received the same `m-<base36>`.
   for (const root of [a, b]) {
     run(['init', '--json'], { cwd: root, env })
+    observe(root, 's', env)
     for (let i = 1; i <= 8; i += 1) {
       const file = path.join(root, `claim-${i}.json`)
       fs.writeFileSync(
@@ -7993,6 +8043,7 @@ check('a promotion is written to the audit trail', () => {
     [b, 'p-20261203-212'],
   ]) {
     run(['init', '--json'], { cwd: root, env })
+    observe(root, 's', env)
     const file = path.join(root, 'p.json')
     fs.writeFileSync(
       file,
@@ -8706,6 +8757,7 @@ check('every --json shape matches the documented contract', () => {
   for (const root of [promoteHome, promoteA, promoteB]) fs.mkdirSync(root, { recursive: true })
   for (const root of [promoteA, promoteB]) {
     run(['init', '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
+    observe(root, 's', { ...process.env, HOME: promoteHome })
     const file = path.join(root, 'p.json')
     fs.writeFileSync(
       file,
@@ -12279,6 +12331,113 @@ check('an amend records hashes, rollback restores, and versions --restore works'
   if (!fs.readFileSync(skillFile, 'utf8').includes('(v2)')) throw new Error('versions --restore failed')
 })
 
+check('a partially applied accept is finished or undone, never left applied and rejected', () => {
+  const dir = path.join(sandbox, 'partial-accept')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's-real', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  const body = (name) => `---\nname: ${name}\ndescription: d\n---\nbody of ${name}\n`
+  const proposeAdd = (id, target) => {
+    const file = path.join(dir, `${id}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        scope: 'skill',
+        action: 'add',
+        target,
+        confidence: 'high',
+        claim: 'Add it.',
+        evidence: [{ session: 's-real', step: 1, signal: 'S1' }],
+        patch: { after: body(target) },
+      }),
+    )
+    run(['propose', '--file', file], { cwd: dir })
+  }
+  const at = (...parts) => path.join(dir, '.nebis', ...parts)
+  const skillFile = (name) => at('skills', name, 'SKILL.md')
+
+  // A crash between writing the body and settling the proposal leaves the body on
+  // disk and the id pending. Retrying is the same change, so it must be finished —
+  // refusing it as `add-over-existing` filed a live change under `rejected/`, where
+  // no rollback ever looks.
+  proposeAdd('p-20261222-101', 'interrupted')
+  fs.mkdirSync(path.dirname(skillFile('interrupted')), { recursive: true })
+  fs.writeFileSync(skillFile('interrupted'), body('interrupted'))
+  run(['proposal', 'accept', 'p-20261222-101', '--force'], { cwd: dir })
+  if (!fs.existsSync(at('proposals', 'merged', 'p-20261222-101.json'))) {
+    throw new Error('an already-applied body was not settled as merged')
+  }
+  if (fs.existsSync(at('proposals', 'rejected', 'p-20261222-101.json'))) {
+    throw new Error('an already-applied body was recorded as rejected')
+  }
+
+  // If the settle step fails after the body was written, the body has to come back
+  // out. Otherwise the change is live, the record says it never happened, and the
+  // next attempt refuses it as `add-over-existing` — the state this test names.
+  proposeAdd('p-20261222-102', 'undone')
+  const mergedDir = at('proposals', 'merged')
+  fs.chmodSync(mergedDir, 0o555)
+  try {
+    run(['proposal', 'accept', 'p-20261222-102', '--force'], { cwd: dir, expectExit: 2 })
+  } finally {
+    fs.chmodSync(mergedDir, 0o755)
+  }
+  if (fs.existsSync(skillFile('undone'))) throw new Error('a failed accept left the new body in the store')
+  if (!fs.existsSync(at('proposals', 'pending', 'p-20261222-102.json'))) {
+    throw new Error('a failed accept moved the proposal')
+  }
+  run(['proposal', 'accept', 'p-20261222-102', '--force'], { cwd: dir })
+  if (!fs.existsSync(at('proposals', 'merged', 'p-20261222-102.json'))) {
+    throw new Error('the retry after a failed settle did not merge')
+  }
+
+  // The same interruption one action over. An `amend` that wrote its body and died
+  // before the settle leaves the store holding the patch, so the recorded base hash
+  // no longer matches — and the fence read that mismatch as "a human edited it",
+  // settling a live change into `rejected/`. The version snapshot is written by the
+  // interrupted `writeSkill`, which is why the rollback below can still find v1.
+  const amendBody = (mark) => `---\nname: amended\ndescription: d\n---\n${mark} body\n`
+  fs.mkdirSync(path.dirname(skillFile('amended')), { recursive: true })
+  fs.writeFileSync(skillFile('amended'), amendBody('v1'))
+  const v1Hash = hash12(amendBody('v1'))
+  fs.mkdirSync(at('versions', 'amended'), { recursive: true })
+  fs.writeFileSync(at('versions', 'amended', `${v1Hash}.md`), amendBody('v1'))
+  const amendFile = path.join(dir, 'amend.json')
+  fs.writeFileSync(
+    amendFile,
+    JSON.stringify({
+      id: 'p-20261222-103',
+      scope: 'skill',
+      action: 'amend',
+      target: 'amended',
+      confidence: 'high',
+      claim: 'Amend it.',
+      baseHash: v1Hash,
+      evidence: [{ session: 's-real', step: 1, signal: 'S1' }],
+      patch: { after: amendBody('v2') },
+    }),
+  )
+  run(['propose', '--file', amendFile], { cwd: dir })
+  fs.writeFileSync(skillFile('amended'), amendBody('v2'))
+  run(['proposal', 'accept', 'p-20261222-103', '--force'], { cwd: dir })
+  const settledAmend = JSON.parse(fs.readFileSync(at('proposals', 'merged', 'p-20261222-103.json'), 'utf8'))
+  if (fs.existsSync(at('proposals', 'rejected', 'p-20261222-103.json'))) {
+    throw new Error('an already-applied amend was recorded as rejected')
+  }
+  if (settledAmend.beforeHash !== v1Hash) {
+    throw new Error(`an interrupted amend lost its base hash: ${settledAmend.beforeHash}`)
+  }
+  // Rolling it back has to reach v1, not rewrite the v2 it exists to undo.
+  run(['proposal', 'rollback', 'p-20261222-103'], { cwd: dir })
+  if (!fs.readFileSync(skillFile('amended'), 'utf8').includes('v1 body')) {
+    throw new Error('rolling back an interrupted amend did not restore the prior body')
+  }
+})
+
 check('a memory rollback takes the claim out of the generated skill too', () => {
   // `nebis-memory` is a rendering of `memory.jsonl`, and only `export --write`
   // rebuilds it — so a rollback used to leave the retired claim in the one file
@@ -12455,6 +12614,7 @@ check('promote moves a claim seen in two project stores to user scope', () => {
     [b, 'p-20261201-961'],
   ]) {
     run(['init', '--json'], { cwd: repo, env })
+    observe(repo, 's', env)
     const file = path.join(repo, 'promote-memory.json')
     fs.writeFileSync(
       file,
@@ -12491,6 +12651,7 @@ check('audit reports stale merged items and usage clears them', () => {
   const dir = path.join(sandbox, 'auditlab')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'audit-memory.json')
   fs.writeFileSync(
     file,
@@ -12532,6 +12693,7 @@ check('audit --rollback rolls back a stale merged memory item', () => {
   const dir = path.join(sandbox, 'auditroll')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'audit-rollback.json')
   fs.writeFileSync(
     file,
@@ -12575,6 +12737,7 @@ check('audit --rollback keeps going when one item cannot be rolled back', () => 
   const dir = path.join(sandbox, 'auditpartial')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const ids = ['p-20261201-982', 'p-20261201-983']
   for (const [index, id] of ids.entries()) {
     const file = path.join(dir, `${id}.json`)
@@ -13187,6 +13350,7 @@ check('export --write is byte-identical across two runs on the same entries', ()
   const dir = path.join(sandbox, 'exportstable')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'stable.json')
   fs.writeFileSync(
     file,
@@ -14556,6 +14720,7 @@ check('a repeated replay run is escalated as selected evidence', () => {
   const dir = path.join(sandbox, 'runselected')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const body = writeSkillBody(dir, 'selected')
   writeTask(dir, {
     id: 'rt-sel',
@@ -14629,6 +14794,7 @@ check('a new candidate body starts a new measurement group', () => {
   const dir = path.join(sandbox, 'runregroup')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   writeSkillBody(dir, 'regroup')
   writeTask(dir, {
     id: 'rt-regroup',
@@ -14710,6 +14876,7 @@ check('a second card on the same body is reported, not escalated', () => {
   const dir = path.join(sandbox, 'runcards')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const body = writeSkillBody(dir, 'twocards')
   const card = (id, candidate) => ({
     id,
@@ -14786,6 +14953,7 @@ check('a copied card running the same commands is the same measurement', () => {
   const dir = path.join(sandbox, 'runcopies')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const body = writeSkillBody(dir, 'copied')
   const card = (id) => ({
     id,
@@ -14824,6 +14992,7 @@ check('two cards measuring different things are not copies', () => {
   const dir = path.join(sandbox, 'runaspects')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const body = writeSkillBody(dir, 'aspects')
   // Two aspects of one change: same body, different commands. That is a
   // legitimate reason to keep two cards, so it is reported and not escalated.
@@ -15022,6 +15191,7 @@ check('memory proposals are counted by claim, not by the shared target', () => {
   const dir = path.join(sandbox, 'repeatmemory')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const file = path.join(dir, 'p.json')
   const fileIt = (id, claim) => {
     fs.writeFileSync(
@@ -15101,6 +15271,7 @@ check('a card that asks for a smallest effect is held to it', () => {
   const dir = path.join(sandbox, 'mineffect')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  observe(dir)
   const body = writeSkillBody(dir, 'mineff')
   writeTask(dir, {
     id: 'rt-mineff',

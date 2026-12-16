@@ -131,7 +131,10 @@ try {
   const preference = save('memory', 'user')
   const other = path.join(tmp, 'other')
   fs.mkdirSync(other)
-  review('user', 'accept', preference.id, { dir: other })
+  // Accepted from a directory that has no project store, so the queue this evidence
+  // was recorded in is not visible from here: the gate cannot vouch and asks for a
+  // human. The point of the step is that a user-scope proposal is still machine-wide.
+  review('user', 'accept', preference.id, { dir: other, force: true })
   const [personal] = readMemory('user', { cwd })
   assert.equal(personal.project, cwd)
   assert.equal(version(preference.id, 'user'), `memory:${personal.id}@${memoryHash(personal)}`)

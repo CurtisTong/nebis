@@ -79,7 +79,9 @@ test('审阅风险升级后令牌失效，不能恢复含审阅干预的记忆',
   const input = revise(a, '发布时保留部署配置')
   const first = preview(input)
   assert.equal(first.risk, 'high')
-  assert.deepEqual(first.escalate, ['confidence-below-threshold'])
+  // The queue holds nothing for `private-session`, so the gate cannot vouch for it.
+  // That is a second, separate reason to look — the assertion is about the token.
+  assert.deepEqual(first.escalate, ['confidence-below-threshold', 'evidence-unverifiable'])
   const before = bytes()
   appendQueue('project', { session: 'other', source: 'native-hook', signals: [{ type: 'S2' }] }, { cwd })
   assert.throws(() => write(input, first.reviewToken))

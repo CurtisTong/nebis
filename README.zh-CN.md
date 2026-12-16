@@ -217,7 +217,7 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 **闸门通过时所确立的事**
 
-- 提案引用的会话确实是存储库观测到的，且这些会话确实产生过那些信号（`evidence-not-observed`、`evidence-signal-unobserved`）。
+- 提案引用的会话确实是存储库观测到的，且这些会话确实产生过那些信号（`evidence-not-observed`、`evidence-signal-unobserved`）。完全没有保留观测的存储库两者都核对不了，会明说这一点（`evidence-unverifiable`），而不是保持沉默——沉默会被读成背书。
 - 对技能而言：存在一次由 `nebis replay run` 写下的运行，其判决为 `improved`，运行强度与任务卡要求一致，任务卡此后未被改动，且它哈希的正文与即将写入的正文逐字节相同（`candidateHash === sha256(patch.after)`）。
 - 提案提交之后被人工编辑过的正文永远不会被覆盖（`baseHash`），`--force` 也不行。
 - 内核以结构方式执行的规则没有被越过：预设变更、风险规则本身、试图支配自身审阅的正文。
@@ -1025,7 +1025,7 @@ nebis outcomes --days 7 --tool opencode
 - JSON 与 `SKILL.md` 的写入会先落到临时文件再重命名；崩溃之后留下的要么是旧文件、要么是新文件，而不会是截断的文件。
 - 一个提案 id 只能存在于一个桶里。中断的桶迁移可能留下重复项，因此 `propose` 和 `proposal accept` 会拒绝已经定论的 id —— 重放一次 accept 无法把改动应用两次。
 - 意外失败会打印一行，包含原因和 `set NEBIS_DEBUG=1 to see the stack trace`；默认绝不倾倒调用栈。`NEBIS_DEBUG=1` 可以把它恢复出来。
-- 如果存储库无法写入（只读、磁盘已满），`proposal accept` 会带着原因以退出码 2 结束，并说明提案仍处于待处理状态 —— 什么都没有应用，所以修好存储库后重试是安全的。同样的失败过去会打印一段 Node 调用栈。
+- 如果存储库无法写入（只读、磁盘已满），`proposal accept` 会带着原因以退出码 2 结束，并说明它停在哪一步。技能正文会先被放回，所以修好存储库后重试是安全的。记忆条目是追加式的、没有逆操作：那一行会说明改动已经写入，再跑一次会再应用一遍。同样的失败过去会打印一段 Node 调用栈。
 
 ### 什么算证据
 
@@ -1100,7 +1100,7 @@ nebis outcomes --days 7 --tool opencode
 - 普通卡的全零基线会标记 `baselineUnscored`，采纳时拒绝。历史记录缺少标记时，按逐次得分或退出码通过数核验。`artifact-stdin` 允许有有效回执的零通过基线。
 - 失败命令打印出的数字不算测量。`echo 99; exit 1` 每次都拿到 99 分，于是一个从未成功过的候选也能过闸门；现在 `number` 运行会记录 `runError: non-zero-exit(N)`（或 `terminated-by-signal`），运行记录写 `command-failed(...)`，闸门会以这个名字拒绝它。若某张卡片的指标确实能在非零退出下成立，可以用 `score.allow_nonzero_exit: true` 显式开启。
 - 置信度有两半，而且它们不是同一件事。提案里的 `confidence` 词是作者自己贴的标签，`MIN_CONFIDENCE` 阈值读的就是它：写下 `high` 的提案就能越过默认门槛，所以这个阈值只是决定走哪条复核路径，而不是证明什么。`audit` 显示的数字由主张引用的东西推导（观察最多算四条、其中是否有机械信号 `S1` 而非人的纠正、该主张是否在两个及以上仓库里被独立看到过），并且从不读那个词。在没有人看着的地方——`AUTO_MERGE_MEMORY_ADD`——推导出的词也必须是 `high`，声明高于证据所能支撑的会被跳过并记为 `confidence-not-earned(<推导值>)`。有人参与的 `accept` 仍然接受声明的词，因为那正是有人在读。
-- 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，于是保持沉默而不是编造一个判定；两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
+- 证据要对照存储库实际看到过的东西来校验。引用队列从未观察到的会话的提案会升级（`evidence-not-observed(<session>)`），引用了该会话从未产生的信号的提案同样会升级（`evidence-signal-unobserved(s1:S2)`）—— 同一类过度声称，只是低了一层 —— 依赖一个不存在的会话的主张是编造的证据，不是有力的证据。队列为空时内核无法替哪一方背书，现在会以 `evidence-unverifiable(<sessions>)` 升级，而不是保持沉默：沉默会被读成背书，而且它让提案的风险取决于无关数据——同一份证据在空库上是 `low`，只要出现一条无关记录就变成 `high`。这个码刻意不用 `evidence-not-observed`，后者说的是队列看到了别的流量而不是这个会话。两个作用域的会话都算数，时间戳不可读的行仍然能为其会话背书。
 - 每个提案桶都会记录它何时被决定：`appliedAt`（已合并）、`rejectedAt`、`rolledBackAt` —— 由 `moveProposal` 自己盖上，因为有七处调用会把提案移到 `rejected`，而一个每个调用方都必须记得的字段，就是第八个调用方会忘掉的字段。`proposal show` 会打印适用的那个，所以“这是什么时候定的”不再需要查账本。
 - `proposal accept` 会说明它刚写入的技能在当前仓库里被遮蔽了（`shadowWarning` / 一行 `WARNING:`）。遮蔽的副本可能在提案等待期间出现，所以提案阶段的 `shadows-<scope>-skill` 升级覆盖不到；没有这一点，一个用户作用域技能可能被接受进一个本仓库永远不会读取的位置。
 - 同一个主张或技能反复被拒是循环，不是洞见。`propose` 会统计**同一主体**在审计窗口（`AUTO_MERGE_ROLLBACK_DAYS`）内被拒的次数，达到三次即升级（`repeat-rejected(n)`），于是数字在任何人重读正文之前就已经进了 `proposal list`。主体在技能提案里是技能名，在记忆提案里是主张文本：记忆提案的 `target` 一律是字面量 `memory.jsonl`，按 target 计数会让三条无关主张把第四条全新的主张升成高风险——而记忆 `add` 正是应该保持增量、低风险的那类改动。时间解析不出来的拒绝记录不计入：一份没有日期的旧副本既无法证明它很近，猜一下要么掩盖了一次重复、要么凭空造出一次。

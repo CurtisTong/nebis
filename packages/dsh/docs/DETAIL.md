@@ -130,13 +130,17 @@ requests and rejects reports in the wrong language.
 
 The eight fixed POST routes under `/api/nebis/` are `revision`, `report`,
 `trace`, `proposal`, `explain`, `team`, `action` and `shortcut`. Same-origin
-JSON requests to `/api/nebis/shortcut` accept only `today`, `doctor`, `search`,
-`pending`, `feedbackPreview`, `feedbackConfirm`, `knowledge`, `preview`, `apply`, `settings`, `reflect` and `rollback` as `op`. Applying a
+JSON requests to `/api/nebis/shortcut` accept `today`, `doctor`, `search`,
+`pending`, `receiptReview`, `reviewDisplayed`, `feedbackPreview`,
+`feedbackConfirm`, `knowledge`, `corrections`, `correctionSuggest`,
+`correctionPreview`, `correctionConfirm`, `governInspect`, `governPreview`,
+`governConfirm`, `preview`, `apply`, `settings`, `reflect` and `rollback` as
+`op`, and nothing else; an op also rejects any field it does not take. Applying a
 preview requires its single-use token and an unchanged, conflict-free plan.
 
 ### Task reviews, knowledge impact and reflection history
 
-- **Task review** shows pending work for the configured task directory. Choose a verdict or request a correction, then check the host, time, task ID and test evidence before confirming. Confirmation expires after five minutes and can be used once. New activity or another review requires a fresh preview. Corrected tasks stay pending. An older CLI without review digests is read-only here.
+- **Task review** shows pending work for the configured task directory. Choose a verdict or request a correction, then check the host, time, task ID and test evidence before confirming. Confirmation expires after five minutes and can be used once. New activity or another review requires a fresh preview. Corrected tasks stay pending. An older CLI without review digests is read-only here. A recorded receipt pins the review to the task it delivered and to that task's current snapshot, and `receiptReview` offers it only while that receipt is still the current one. A sampled card can additionally confirm that it was visible to the user (`reviewDisplayed`); a display is stored apart from any verdict and neither implies the other.
 - **Knowledge impact** filters by name, version, task ID, skill, memory or maintenance priority. Expand the evidence to see the last 30 days of exposure, reads, adoption, recurrence, cost and up to ten linked tasks. Shared tasks are excluded from per-version costs. Missing amounts and ratios appear as a dash.
 - **Activity history** shows the trigger, review mode, usage, duration, draft count and outcome of a reflection. The 24-hour subtotal uses local prices and lists unpriced attempts separately. Unsent calls do not consume quota. Failed receipts are retried with the original ID. A new model call counts separately. Automatic mode requires confirmation. Returning to manual mode preserves the daily count.
 

@@ -14,7 +14,7 @@ import { replayTaskHash, validateReplayTask } from './replay.mjs'
 import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendMemory, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -406,13 +406,35 @@ export function cmdProposal(flags, args, cwd) {
     let beforeHash = null
     let afterHash = null
     let memoryId = null
+    // The body `accept` replaced, kept so a settle that fails can put it back.
+    let previousSkill = null
+    // False when the target already held this patch: an apply that died between the
+    // write and the settle. There is then nothing to put back, and saying so is the
+    // difference between a rollback and a claim of one.
+    let wroteSkill = false
     if (proposal.scope === 'skill') {
       const text = proposal.patch?.after
       if (!text) die(`${id} has no patch.after to apply`)
+      // What the target holds now, captured before the write: it is the only copy
+      // of the previous body that does not depend on the version snapshot landing,
+      // and it is what an interrupted apply has to put back.
+      previousSkill = readSkill(scope, proposal.target, { cwd })
       try {
-        const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
-        beforeHash = written.before
-        afterHash = written.after
+        if (previousSkill !== null && previousSkill.text === text) {
+          // This proposal's own body is already on disk: finish it with the hashes
+          // apply would have recorded, without writing again. For `add` there is no
+          // prior body, so a rollback still removes the skill instead of restoring
+          // an identical one; for `amend` the prior body is the one the proposal
+          // recorded, and the interrupted write already stored it as a version — so
+          // a rollback restores that instead of rewriting what it means to undo.
+          afterHash = previousSkill.hash.slice(0, 12)
+          beforeHash = proposal.action === 'amend' ? (proposal.baseHash ?? null) : null
+        } else {
+          const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+          beforeHash = written.before
+          afterHash = written.after
+          wroteSkill = true
+        }
       } catch (err) {
         if (err instanceof ValidationError) {
           // Defence in depth: the judge already refuses an unusable body, so
@@ -472,25 +494,54 @@ export function cmdProposal(flags, args, cwd) {
       }
     }
 
-    moveProposal(
-      scope,
-      id,
-      'pending',
-      'merged',
-      {
-        reason: 'accepted',
-        risk: risk.risk,
-        beforeHash,
-        afterHash,
-        memoryId,
-        // `--force` is a human override, not a pass. Record which rule was
-        // overridden, or a forced merge is indistinguishable afterwards from
-        // one that cleared the gate on its own evidence.
-        forced: Boolean(flags.force),
-        overrode: overrideReason,
-      },
-      { cwd },
-    )
+    try {
+      moveProposal(
+        scope,
+        id,
+        'pending',
+        'merged',
+        {
+          reason: 'accepted',
+          risk: risk.risk,
+          beforeHash,
+          afterHash,
+          memoryId,
+          // `--force` is a human override, not a pass. Record which rule was
+          // overridden, or a forced merge is indistinguishable afterwards from
+          // one that cleared the gate on its own evidence.
+          forced: Boolean(flags.force),
+          overrode: overrideReason,
+        },
+        { cwd },
+      )
+    } catch (err) {
+      // The change is already in the store and the proposal is not settled. Left
+      // there, it is live but the record says it never happened: the next `accept`
+      // refuses it as `add-over-existing` and files it under `rejected/`, and a
+      // rollback that only looks at `merged/` will never find it. Put the target
+      // back so the retry starts from the store the proposal was reviewed against.
+      //
+      // Only a skill has a good inverse here. A memory entry is append-only, so it
+      // is left in place and named instead — claiming a rollback that did not
+      // happen would be worse than the failure.
+      const left = proposal.scope !== 'skill' ? 'not-undoable'
+        : wroteSkill ? undoSkillWrite(scope, proposal.target, previousSkill, cwd) : 'nothing-to-undo'
+      const where = `${id} not settled: the store could not record the merge (${err.code ?? err.message}). `
+      die(
+        where +
+          (proposal.scope !== 'skill'
+            ? `The ${proposal.scope} change was written but the proposal is still pending; ` +
+              `inspect it before re-running, since a second attempt applies it again.`
+            : left === 'nothing-to-undo'
+              ? `Skill ${proposal.target} already carried this patch before this run; the proposal is still ` +
+                `pending. Fix the store and re-run to settle it.`
+              : left === null
+                ? `Skill ${proposal.target} was put back; the proposal is still pending. Fix the store and re-run.`
+                : `Skill ${proposal.target} could not be put back either (${left}) — it now carries this patch ` +
+                  `while the proposal is still pending. Inspect it before re-running.`),
+        2,
+      )
+    }
     // Accepting over a body that cannot be restored creates a merge that can
     // never be undone. Nothing said so at write time, and `doctor` only found it
     // afterwards — an operator should hear it while the change is in front of
@@ -801,6 +852,23 @@ export function noProposalHere(id, scope, cwd) {
 }
 
 /**
+ * Put a skill back the way `accept` found it, after a settle that failed.
+ *
+ * Returns `null` when the store is where the review left it, or the reason it is
+ * not. The caller must not claim a rollback it did not perform: a half-restored
+ * store reported as clean is worse than the failure itself.
+ */
+function undoSkillWrite(scope, target, previous, cwd) {
+  try {
+    if (previous === null) removeSkill(scope, target, { reason: 'accept:settle-failed' }, { cwd })
+    else writeSkill(scope, target, previous.text, { reason: 'accept:settle-failed' }, { cwd })
+    return null
+  } catch (err) {
+    return err.code ?? err.message
+  }
+}
+
+/**
  * The target-state fences an accepted skill change has to clear.
  *
  * These are not risk rules — `--force` cannot carry them either — because they
@@ -819,6 +887,12 @@ export function noProposalHere(id, scope, cwd) {
 export function skillFence(proposal, currentSkill) {
   if (proposal?.scope !== 'skill') return null
   if (proposal.action === 'add' && currentSkill) {
+    // A body identical to the patch is this proposal's own interrupted apply, not
+    // a target a human took meanwhile. Refusing that as `add-over-existing` filed
+    // a change that is already live under `rejected/` — finishing it is the only
+    // outcome that leaves the record matching the store. Anything else is the
+    // fence's job.
+    if (proposal.patch?.after === currentSkill.text) return null
     return 'add-over-existing: the target now exists; re-propose it as amend'
   }
   if (proposal.action === 'amend' && !currentSkill) {
@@ -826,6 +900,16 @@ export function skillFence(proposal, currentSkill) {
   }
   if ((proposal.baseHash === null || proposal.baseHash === undefined) && currentSkill) {
     return 'base hash is null but the target exists'
+  }
+  // The same interrupted apply one action over: an `amend` that wrote its body and
+  // died before the settle. The store now holds the patch, so the recorded base
+  // hash cannot match — that mismatch is this proposal's own doing, not a human's
+  // edit. Without this the change stays live and the record says `rejected`, which
+  // is the state the `add` branch above exists to prevent. A body that differs
+  // from the patch is still the fence's job.
+  if (proposal.action === 'amend' && proposal.baseHash && currentSkill &&
+      proposal.patch?.after === currentSkill.text) {
+    return null
   }
   if (proposal.baseHash) {
     if (!currentSkill) return `base hash ${proposal.baseHash} was recorded but the target is missing`

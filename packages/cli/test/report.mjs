@@ -571,6 +571,12 @@ check('a proposal `accept` would settle is previewed with the code it stores', (
   const dir = path.join(sandbox, 'settled')
   fs.mkdirSync(dir, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  // These proposals cite `s-live`; the gate only vouches for a session the queue
+  // holds, so the store has to hold one observation of it.
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's-live', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
   const root = path.join(dir, '.nebis')
   const shape = 'p-20261210-803'
   writeJson(path.join(root, 'proposals', 'pending', `${shape}.json`), {
@@ -717,6 +723,12 @@ check('a memory amend is refused by risk first, and by the fence where accept wo
   const dir = path.join(sandbox, 'fence')
   fs.mkdirSync(dir, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  // These proposals cite `s-live`; the gate only vouches for a session the queue
+  // holds, so the store has to hold one observation of it.
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's-live', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
   const root = path.join(dir, '.nebis')
   const add = 'p-20261210-810'
   writeJson(path.join(root, 'proposals', 'pending', `${add}.json`), {

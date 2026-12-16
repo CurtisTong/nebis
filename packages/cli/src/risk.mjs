@@ -347,6 +347,23 @@ export function classify(proposal, config = {}, usage = {}) {
         `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
+  } else {
+    // Nothing has been retained, so none of the checks above can run against what
+    // the store actually saw. That is not proof the session was invented, and it is
+    // not proof it was real either — but the two land on the same answer: the
+    // kernel cannot vouch, so a human looks.
+    //
+    // Staying quiet was the old behaviour, and it made the gate depend on unrelated
+    // data: the same proposal ranked `low` on an empty store and `high` as soon as
+    // one unrelated record existed. A different code from `evidence-not-observed`
+    // keeps the distinction — that one says the queue saw other traffic and not
+    // this session, this one says there was nothing to compare against.
+    const cited = (Array.isArray(proposal.evidence) ? proposal.evidence : [])
+      .map((entry) => entry?.session)
+      .filter((session) => typeof session === 'string' && session !== '')
+    if (cited.length > 0) {
+      escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
+    }
   }
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)

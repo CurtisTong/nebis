@@ -39,6 +39,14 @@ export const REFUSAL_CATEGORIES = {
     tone: 'defect',
     label: { en: 'the evidence does not describe this change', zh: '证据对不上这次改动' },
   },
+  // Its own kind because it is its own situation: the evidence may describe the
+  // change perfectly — the store simply holds nothing to check it against. Filing
+  // it under `evidence` would print "the evidence does not describe this change"
+  // over a proposal nothing is known to be wrong with, and colour it as a defect.
+  unverifiable: {
+    tone: 'expected',
+    label: { en: 'nothing was retained to check the evidence against', zh: '保留的记录不足以核对这条证据' },
+  },
   stale: { tone: 'defect', label: { en: 'the target moved under the proposal', zh: '提案写好之后目标变了' } },
   malformed: { tone: 'defect', label: { en: 'the proposal was not a usable shape', zh: '提案的结构不能用' } },
   repeat: { tone: 'defect', label: { en: 'the same thing keeps coming back', zh: '同一件事又来了' } },
@@ -140,6 +148,10 @@ export const REFUSAL_ADVICE = {
   'evidence-not-observed': {
     en: 'the cited session is not in the retained queue, so the kernel cannot vouch for it',
     zh: '引用的那次会话不在保留的队列里，内核无法为它作证',
+  },
+  'evidence-unverifiable': {
+    en: 'nothing is retained to check the cited session against, so the kernel cannot vouch for it either way',
+    zh: '保留的观测里没有任何可对照的记录，内核既无法证实也无法否定这条证据',
   },
   'evidence-signal-unobserved': {
     en: 'that session did not produce the signal the proposal claims',
@@ -263,6 +275,7 @@ const RULES = [
   [/^replay-not-isolated/i, 'replay-not-isolated', 'evidence'],
   [/^replay-run-missing/i, 'replay-run-missing', 'evidence'],
   [/^evidence-not-observed/i, 'evidence-not-observed', 'evidence'],
+  [/^evidence-unverifiable/i, 'evidence-unverifiable', 'unverifiable'],
   [/^evidence-signal-unobserved/i, 'evidence-signal-unobserved', 'evidence'],
   [/^evidence-agent-asserted/i, 'evidence-agent-asserted', 'evidence'],
   [/^evidence-correction-weak/i, 'evidence-correction-weak', 'evidence'],

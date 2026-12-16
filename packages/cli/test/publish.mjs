@@ -221,6 +221,13 @@ function fixture({ config = null } = {}) {
   fs.mkdirSync(fake, { recursive: true })
   fs.writeFileSync(path.join(dir, 'README.md'), '# fixture\n')
   run(['init', '--json'], { cwd: dir })
+  // Every merge fixture cites session `s`, and the gate only vouches for a session
+  // the queue actually holds. One observation keeps these fixtures about
+  // publishing rather than about the evidence gate.
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
   if (config) fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify(config))
   return { dir, fake, env: { ...process.env, HOME: home, NEBIS_FAKE_DIR: fake }, file: (name) => path.join(dir, name) }
 }
@@ -724,6 +731,14 @@ check('the deny list and the skill switch refuse locally, before any write', () 
 check('a user-scope claim publishes only when its origin is a real project', () => {
   const env = { ...process.env, HOME: home }
   run(['init', '--json', '--scope', 'user'], { cwd: work, env })
+  // These proposals are accepted from directories that hold no project store, so
+  // the observation they cite has to live in the user queue — the one place the
+  // gate can always look.
+  run(['record', '--json', '--source', 'plugin', '--scope', 'user'], {
+    cwd: work,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
   const fileIt = (dir, id, claim) => {
     const file = path.join(dir, `${id}.json`)
     fs.writeFileSync(

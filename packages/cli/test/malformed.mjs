@@ -57,10 +57,11 @@ function check(name, fn) {
   }
 }
 
-function run(args, { cwd, env = childEnv(), expectExit = 0 } = {}) {
+function run(args, { cwd, env = childEnv(), expectExit = 0, input = null } = {}) {
   const result = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     env,
+    input: input ?? undefined,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -108,6 +109,12 @@ function project() {
   const fake = path.join(sandbox, `f-${fixtures}`)
   fs.mkdirSync(fake, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  // The approved fixture cites session `s`; the gate only vouches for sessions the
+  // queue holds. One observation keeps these tests about damaged files.
+  run(['record', '--json', '--source', 'plugin'], {
+    cwd: dir,
+    input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
   const env = childEnv({
     NEBIS_FAKE_DIR: fake,
     NEBIS_GBRAIN_PUT: putRecorder(fake),
