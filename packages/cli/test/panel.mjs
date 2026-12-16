@@ -3632,4 +3632,24 @@ check('the adapter JSON names what the plugin does now', () => {
 
 fs.rmSync(sandbox, { recursive: true, force: true })
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
+
+await checkAsync('插件与 CLI 版本不一致时，首页和检查状态都点名两版并提示一起升级', async () => {
+  const summary = { scope: 'user', counter: 0, threshold: 5, tasks: 0, pending: 0, proposals: 0, warnings: [], degraded: false }
+  const answer = (body) => ({ ok: true, value: body.op === 'doctor'
+    ? { status: 'live', verdict: 'live', recorded: 1, lastSeen: null, version: '0.5.1', pluginVersion: '0.6.1', kernelVersion: '0.5.1', versionMismatch: true, warnings: [] }
+    : { ...summary, pluginVersion: '0.6.1', kernelVersion: '0.5.1', versionMismatch: true } })
+  const assistant = { version: 1, scope: 'user', mode: 'manual', available: true, phase: 'idle', dailyLimit: 3, used: 0, failures: 0, history: [] }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant }, routes: { shortcut: answer } })
+  // 模拟 readToday 已写入的汇总；渲染本身不等待内核。
+  page.store.set({ today: { value: { ...summary, pluginVersion: '0.6.1', kernelVersion: '0.5.1', versionMismatch: true } } })
+  const inbox = page.render().text
+  assert(inbox.includes('插件为 0.6.1') && inbox.includes('CLI 为 0.5.1'), inbox)
+  const click = (label) => page.render().button(label).props.onClick()
+  await click('更多')
+  const doctor = page.render().button('检查状态')
+  assert(doctor, page.render().text)
+  await doctor.props.onClick()
+  assert(page.render().text.includes('请将两者升级到同一版本'), page.render().text)
+})
+
 process.exit(failed > 0 ? 1 : 0)

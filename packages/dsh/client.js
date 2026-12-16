@@ -259,6 +259,7 @@ window.__ModuleLoader__.load({
         'quick.feedback': '{n} awaiting feedback',
         'quick.due': 'Review due',
         'quick.degraded': 'Some figures are unavailable',
+        'quick.versionMismatch': 'The nebis plugin is {plugin} but the CLI is {cli}. Upgrade both to the same version.',
         'quick.review': 'Review next proposal',
         'quick.search': 'Search experience',
         'quick.query': 'Search memories and skills',
@@ -845,6 +846,7 @@ window.__ModuleLoader__.load({
         'quick.feedback': '待反馈 {n} 项',
         'quick.due': '已到复盘时间',
         'quick.degraded': '部分数据暂不可用',
+        'quick.versionMismatch': 'nebis 插件为 {plugin}，CLI 为 {cli}，请将两者升级到同一版本。',
         'quick.review': '审阅下一条',
         'quick.search': '搜索经验',
         'quick.query': '搜索记忆和技能',
@@ -3806,19 +3808,26 @@ window.__ModuleLoader__.load({
       return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
     }
 
-    function TurnReceipt({ receipt, t, controls, writing }) {
+    function TurnReceipt({ receipt, t, controls, writing, version }) {
       const status = receipt?.status ?? 'unknown'
       const check = status === 'failed' || status === 'unknown'
-      return h('div', { className: 'nb-quick__row nb-receipt' },
-        h('div', { className: 'nb-quick__line', role: 'status', 'aria-live': 'polite' },
-          t('receipt.label'),
-          h('strong', null, word(t, `receipt.${status}`, t('receipt.unknown'))),
-          receipt?.at ? h('time', { dateTime: receipt.at, title: receipt.at }, formatters.time(receipt.at)) : null,
-          receipt?.reason ? word(t, `receipt.${receipt.reason}`, '') : null),
-        status === 'recorded' ? receipt.canReview === true
-          ? shortcutButton(t('quick.receiptReview'), () => controls.show('receiptReview', { receiptId: receipt.id }), { disabled: !!writing })
-          : shortcutButton(t('task.review'), controls.toggle('pending'), { disabled: !!writing }) : null,
-        check ? shortcutButton(t('receipt.check'), controls.toggle('doctor'), { disabled: !!writing }) : null)
+      // 混装的插件与 CLI 只按旧能力工作，提示必须出现在收件箱本身而不是藏进检查页。
+      const mismatch = version?.versionMismatch
+        ? h('div', { className: 'nb-note', role: 'status' },
+          fill(t('quick.versionMismatch'), { plugin: version.pluginVersion, cli: version.kernelVersion }))
+        : null
+      return h(React.Fragment, null,
+        h('div', { className: 'nb-quick__row nb-receipt' },
+          h('div', { className: 'nb-quick__line', role: 'status', 'aria-live': 'polite' },
+            t('receipt.label'),
+            h('strong', null, word(t, `receipt.${status}`, t('receipt.unknown'))),
+            receipt?.at ? h('time', { dateTime: receipt.at, title: receipt.at }, formatters.time(receipt.at)) : null,
+            receipt?.reason ? word(t, `receipt.${receipt.reason}`, '') : null),
+          status === 'recorded' ? receipt.canReview === true
+            ? shortcutButton(t('quick.receiptReview'), () => controls.show('receiptReview', { receiptId: receipt.id }), { disabled: !!writing })
+            : shortcutButton(t('task.review'), controls.toggle('pending'), { disabled: !!writing }) : null,
+          check ? shortcutButton(t('receipt.check'), controls.toggle('doctor'), { disabled: !!writing }) : null),
+        mismatch)
     }
 
     function ReceiptHistory({ receipt, t }) {
@@ -4152,6 +4161,11 @@ window.__ModuleLoader__.load({
         assistant.scope === 'project' ? fill(t('next.inProject'), { label: report?.project?.label || t('next.projectDir') }) : null)
       const warnings = (lines) => lines?.length ? h('div', { className: 'nb-approve__warnings' },
         lines.map((line, i) => h('div', { key: i }, line))) : null
+      // 插件和 CLI 混装时按旧能力静默降级，容易被误读成“没有数据”，因此直接点名两版。
+      const versionNote = (value) => value?.versionMismatch
+        ? h('div', { className: 'nb-approve__warnings', role: 'status' },
+          fill(t('quick.versionMismatch'), { plugin: value.pluginVersion, cli: value.kernelVersion }))
+        : null
       const link = (key) => shortcutButton(t(`quick.${key}`), () => show(key), { disabled: !!busy })
       const title = modePanel ? t('mode.title') : t(`quick.${view === 'rollback' ? 'undo' : view === 'apply' ? 'preview' : view}`)
       let content = null
@@ -4197,7 +4211,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'nb-note' }, fill(t('quick.health'), {
               recorded: formatters.count(value.recorded), last: formatters.time(value.lastSeen), version: value.version ?? '—',
             })),
-            value.warnings?.length ? h('details', null, h('summary', null, t('diagnosis.details')), warnings(value.warnings)) : null) : null,
+            value.warnings?.length ? h('details', null, h('summary', null, t('diagnosis.details')), warnings(value.warnings)) : null,
+            versionNote(value)) : null,
           assistant.mode === 'paused' || assistant.error ? h(React.Fragment, null,
             h('div', null, t('mode.recover')),
             h('div', { className: 'nb-quick__row' }, shortcutButton(t('mode.title'), () => show('mode')), link('history'),
@@ -4410,6 +4425,7 @@ window.__ModuleLoader__.load({
         !hasBatch && day?.counter != null && day.threshold != null && fill(t('quick.progress'), { n: day.counter, limit: day.threshold }),
         !hasBatch && day?.learnable > 0 && fill(t('quick.learnable'), { n: day.learnable }),
         day?.degraded && t('quick.degraded'),
+        day?.versionMismatch && fill(t('quick.versionMismatch'), { plugin: day.pluginVersion, cli: day.kernelVersion }),
       ].filter(Boolean)
       return h('div', { className: 'nb-quick' },
         h('div', { className: `nb-spot nb-spot--${next}` },
@@ -4999,7 +5015,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           modern ? h(Navigation, { state, t, controls }) : null,
-          modern && inbox ? h(TurnReceipt, { t, receipt: meta.receipt, controls, writing: state.shortcut?.writing }) : null,
+          modern && inbox ? h(TurnReceipt, { t, receipt: meta.receipt, controls, writing: state.shortcut?.writing, version: state.today?.value }) : null,
           // Why the page is not live, when the Host could not watch the store:
           // "polling" is the fallback, not the whole story.
           meta.error ? h('p', { className: 'nb-note nb-note--quiet' }, formatters.text(meta.error, 300)) : null,

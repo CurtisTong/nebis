@@ -27,6 +27,24 @@ function shortcut(fn) {
   }
 }
 
+// 插件与内核必须同版：新命令只存在于配套版本，混装时静默降级最容易被当成“没有数据”。
+const pluginVersion = (() => {
+  try {
+    const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+    return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(version) ? version : null
+  } catch { return null }
+})()
+
+// 无法读取内核版本时不推断不一致，避免把探测失败报成版本问题。
+function compatibility(kernel) {
+  const known = typeof kernel === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(kernel)
+  return {
+    pluginVersion,
+    kernelVersion: known ? kernel : null,
+    versionMismatch: pluginVersion !== null && known && kernel !== pluginVersion,
+  }
+}
+
 function validText(value, limit) {
   return typeof value === 'string' && value.length <= limit && value.trim() !== '' &&
     !value.trimStart().startsWith('-') && !/[\u0000-\u001f\u007f]/.test(value)
@@ -417,6 +435,7 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
         taskProject, proposals: day?.proposals ?? null,
         reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,
+        ...compatibility(status.version),
       }
     }),
 
@@ -428,6 +447,7 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
         status: row.status, verdict: row.verdict ?? row.status, recorded: row.recorded ?? 0,
         lastSeen: row.lastSeen ?? null, version: row.packageVersion ?? null,
         warnings: strings([row.note, data.kernel?.pathWarning, ...(row.gaps ?? [])]),
+        ...compatibility(row.packageVersion),
       }
     }),
 

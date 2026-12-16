@@ -265,3 +265,25 @@ try {
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })
 }
+
+// 插件与 CLI 混装时按旧能力静默降级，用户只会看到“没有数据”。自检要点名两版。
+{
+  const plugin = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../dsh/package.json', import.meta.url)), 'utf8')).version
+  const panel = (kernel) => createShortcuts({ scope: 'user', run: async (args) => {
+    if (args[0] === 'status') return { ok: true, value: { scope: 'user', version: kernel, counters: { user: { n: 0 } }, config: {} } }
+    if (args[0] === 'doctor') return { ok: true, value: { adapters: [{ id: 'deepseek-harness', status: 'live', verdict: 'live', recorded: 1, packageVersion: kernel }] } }
+    return { ok: true, value: { scope: 'user', tasks: { tasks: 0 }, pending: { total: 0, recent: [] }, warnings: [] } }
+  } })
+  const matching = ok(await panel(plugin).today())
+  assert.deepEqual([matching.versionMismatch, matching.pluginVersion, matching.kernelVersion], [false, plugin, plugin])
+  assert.equal(ok(await panel(plugin).doctor()).versionMismatch, false)
+  for (const kernel of ['9.9.9', '0.5.1']) {
+    const day = ok(await panel(kernel).today())
+    assert.deepEqual([day.versionMismatch, day.pluginVersion, day.kernelVersion], [true, plugin, kernel])
+    assert.equal(ok(await panel(kernel).doctor()).versionMismatch, true)
+  }
+  const unknown = ok(await panel(undefined).today())
+  assert.deepEqual([unknown.versionMismatch, unknown.kernelVersion], [false, null])
+  assert.equal(ok(await panel(undefined).doctor()).versionMismatch, false)
+  console.log('DSH 版本一致性自检通过')
+}

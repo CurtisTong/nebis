@@ -12,7 +12,7 @@ nebis --version
 nebis demo --locale en
 ```
 
-> **Version requirements.** Use 0.6.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.6.1 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
 
 **Review a delivery in 0.6.0.** Open the review card from the current DSH receipt. In ZCode or a terminal, run `nebis today` or `nebis feedback --pending`, check the project, time and task ID, then copy the preview command. Confirm to save your verdict or choose Skip.
 
@@ -128,7 +128,10 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.6.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.6.1 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+
+
+**Version self-check.** A mixed plugin and CLI silently work with the older capability, which reads as missing data. When their versions differ, the inbox and the status view name both versions and ask for a matching upgrade. An unreadable kernel version stays unknown rather than being reported as a mismatch.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
 
@@ -146,7 +149,7 @@ Run `nebis corrections --json` for candidate IDs, evidence and reviewed rules. S
 
 The DSH inbox shows the time and receipt for the current turn. It distinguishes a missing event, a pending write, a configured skip, a failed command and an unconfirmed result. Only a successful command with a matching receipt confirms recording. First observation may differ from first installation. Open the connection check from the inbox to investigate.
 
-**Review from a DSH receipt.** This shortcut uses the user store with the 0.6.0 plugin and CLI. The host matches the project, session, task or turn ID and corresponding queue entry locally. A unique match to the pending snapshot lets you click **Review this delivery** within five minutes of receipt. The click only opens that card. If the receipt expires, is ambiguous or fails to match, select the task manually in **Inbox → Review tasks**. A late receipt for an order export cannot replace a login page task under review.
+**Review from a DSH receipt.** This shortcut uses the user store with the 0.6.1 plugin and CLI. The host matches the project, session, task or turn ID and corresponding queue entry locally. A unique match to the pending snapshot lets you click **Review this delivery** within five minutes of receipt. The click only opens that card. If the receipt expires, is ambiguous or fails to match, select the task manually in **Inbox → Review tasks**. A late receipt for an order export cannot replace a login page task under review.
 
 Choose **Pass**, **Fail**, **Needs correction** or **Skip**. Check the project, time and task ID in the preview, then click **Confirm decision**. The panel checks both the task ID and `reviewToken` at preview and write time. If the snapshot changes or the receipt expires, preview again from the manual list. Skipping leaves acceptance unknown. A passing test alone cannot establish acceptance.
 

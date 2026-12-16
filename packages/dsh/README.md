@@ -135,7 +135,10 @@ The DSH inbox shows the time and receipt for the current turn. It distinguishes 
 
 `recordTimeoutMs` accepts a positive integer with a default and maximum of 30000 ms. The first eligible receipt is stored under `~/.dsh/nebis/` by profile digest. Skip and missing counts start at plugin startup. A new turn can reveal a missing end event for the preceding turn. With recall off, reviews use host task IDs or turn IDs when available and fall back to session grouping when both are missing. The plugin passes a digest to `usage skill --any-scope --delivery` to bind late reads.
 
-**Review from a DSH receipt.** This shortcut uses the user store with the 0.6.0 plugin and CLI. The host matches the project, session, task or turn ID and corresponding queue entry locally. A unique match to the pending snapshot lets you click **Review this delivery** within five minutes of receipt. The click only opens that card. If the receipt expires, is ambiguous or fails to match, select the task manually in **Inbox → Review tasks**. A late receipt for an order export cannot replace a login page task under review.
+**Review from a DSH receipt.** This shortcut uses the user store with the 0.6.1 plugin and CLI. The host matches the project, session, task or turn ID and corresponding queue entry locally. A unique match to the pending snapshot lets you click **Review this delivery** within five minutes of receipt. The click only opens that card. If the receipt expires, is ambiguous or fails to match, select the task manually in **Inbox → Review tasks**. A late receipt for an order export cannot replace a login page task under review.
+
+
+**Version self-check.** A mixed plugin and CLI silently work with the older capability, which reads as missing data. When their versions differ, the inbox and the status view name both versions and ask for a matching upgrade. An unreadable kernel version stays unknown rather than being reported as a mismatch.
 
 Choose **Pass**, **Fail**, **Needs correction** or **Skip**. Check the project, time and task ID in the preview, then click **Confirm decision**. The panel checks both the task ID and `reviewToken` at preview and write time. If the snapshot changes or the receipt expires, preview again from the manual list. Skipping leaves acceptance unknown. A passing test alone cannot establish acceptance.
 
