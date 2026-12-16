@@ -11,6 +11,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { correctionCategory, looksLikeCorrection } from '../src/hook.mjs'
+import { observeTask } from '../src/boundaries.mjs'
+import { assignExperiment } from '../src/experiment.mjs'
+import { pendingFeedback } from '../src/feedback.mjs'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
 import {
@@ -8720,6 +8723,16 @@ check('every --json shape matches the documented contract', () => {
     run(['proposal', 'accept', 'p-20261205-401', '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
   }
 
+  const reviewDir = path.join(sandbox, 'review-contract')
+  fs.mkdirSync(reviewDir)
+  run(['init'], { cwd: reviewDir })
+  run(['experiment', 'start', '--write'], { cwd: reviewDir })
+  for (let i = 0; i < 200; i++) {
+    const task = observeTask('project', reviewDir, { tool: 'zcode', session: `contract-${i}`, prompt: 'Check totals' })
+    if (assignExperiment('project', reviewDir, task)?.reviewSampled) break
+  }
+  const { review } = pendingFeedback('project', reviewDir)
+  if (!review) throw new Error('Missing sampled task for the review contract')
   const execute = {
     init: () => {
       // `init` needs a directory it has not initialised yet.
@@ -8766,7 +8779,9 @@ check('every --json shape matches the documented contract', () => {
     effects: () => run(['effects', '--json'], { cwd: dir }),
     sync: () => run(['sync', '--tool', 'zcode', '--json'], { cwd: dir }),
     experiment: () => run(['experiment', 'plan', '--json'], { cwd: dir }),
-    'experiment report': () => run(['experiment', 'report', '--json'], { cwd: dir }),
+    'experiment report': () => run(['experiment', 'report', '--json'], { cwd: reviewDir }),
+    'feedback --displayed': () => run(['feedback', '--task', review.taskId, '--review-token', review.reviewToken,
+      '--displayed', '--write', '--json'], { cwd: reviewDir }),
     feedback: () => {
       const cwd = path.join(sandbox, 'feedback-contract')
       fs.mkdirSync(cwd)
@@ -8779,9 +8794,9 @@ check('every --json shape matches the documented contract', () => {
     'skills optimize': () => run(['skills', 'optimize', '--json'], { cwd: dir }),
     cost: () => run(['cost', '--json'], { cwd: dir }),
     tasks: () => run(['tasks', '--json'], { cwd: dir }),
-    today: () => run(['today', '--json'], { cwd: dir }),
+    today: () => run(['today', '--json'], { cwd: reviewDir }),
     knowledge: () => run(['knowledge', '--json'], { cwd: dir }),
-    'feedback --pending': () => run(['feedback', '--pending', '--json'], { cwd: dir }),
+    'feedback --pending': () => run(['feedback', '--pending', '--json'], { cwd: reviewDir }),
     daily: () => run(['daily', '--json'], { cwd: dir }),
     weekly: () => run(['weekly', '--json'], { cwd: dir }),
     roi: () => run(['roi', '--json'], { cwd: dir }),

@@ -49,12 +49,26 @@ const experimentKeys = ['action', 'scope', 'status', 'write', 'experiment', 'arm
 const syncKeys = ['scope', 'tool', 'days', 'write', 'sessions', 'requests', 'inserted', 'updated', 'unchanged', 'warnings']
 const feedbackKeys = ['scope', 'taskId', 'status', 'source', 'evidence', 'minutes', 'knowledgeId', 'written', 'duplicate']
 
+const reviewProbes = (key) => [
+  [key, 'object|null'], [`${key}.taskId`, 'string'], [`${key}.reviewToken`, 'string'], [`${key}.project`, 'string'],
+  [`${key}.tokens`, 'number|null'], [`${key}.humanMinutes`, 'number|null'], [`${key}.syncPreview`, 'string|null'],
+  ...['knowledgeIds', 'readIds', 'adoptedIds'].map((name) => [`${key}.${name}`, 'array']),
+  ...['accepted', 'corrected', 'rejected', 'skip'].map((name) => [`${key}.previewCommands.${name}`, 'string']),
+]
+const displayKeys = ['scope', 'taskId', 'status', 'written', 'duplicate']
+const samplingProbes = ['baseline', 'candidate'].flatMap((arm) =>
+  ['eligible', 'unobserved', 'sampled', 'displayed', 'displayUnknown', 'responded', 'skipped', 'unknown', 'missing',
+    'other.responded', 'diagnostic.responded', 'displayRate', 'responseRate'].map((name) =>
+    [`arms.${arm}.reviewSampling.${name}`, name.endsWith('Rate') ? 'number|null' : 'number']))
+
 export const JSON_CONTRACT = {
   sync: { required: syncKeys, allowed: [...syncKeys, 'snapshotOnly'], probes: [['requests', 'number'], ['write', 'boolean']] },
-  feedback: { required: feedbackKeys, allowed: [...feedbackKeys, 'maintenanceMinutes', 'purpose', 'proofHash'],
+  feedback: { required: feedbackKeys, allowed: [...feedbackKeys, 'maintenanceMinutes', 'purpose', 'proofHash', 'writeCommand'],
     probes: [['written', 'boolean'], ['taskId', 'string'], ['status', 'enum:accepted|rejected|corrected|skip']] },
+  'feedback --displayed': { required: displayKeys, allowed: displayKeys,
+    probes: [['taskId', 'string'], ['status', 'enum:displayed'], ['written', 'boolean'], ['duplicate', 'boolean']] },
   experiment: { required: experimentKeys, allowed: [...experimentKeys, 'plan'], probes: [['status', 'string'], ['plan.days', 'number'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
-  'experiment report': { required: experimentKeys, allowed: experimentKeys, probes: [['daily', 'array'], ['arms', 'object|null'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
+  'experiment report': { required: experimentKeys, allowed: experimentKeys, probes: [['daily', 'array'], ['arms', 'object|null'], ...samplingProbes, ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
   'skills audit': skillAudit,
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
@@ -62,7 +76,7 @@ export const JSON_CONTRACT = {
   today: {
     required: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
     allowed: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
-    probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ['actions', 'array']],
+    probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ...reviewProbes('pending.review'), ['actions', 'array']],
   },
   knowledge: {
     required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
@@ -70,8 +84,8 @@ export const JSON_CONTRACT = {
     probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array']],
   },
   'feedback --pending': {
-    required: ['scope', 'total', 'sample', 'tasks', 'warnings'], allowed: ['scope', 'total', 'sample', 'tasks', 'warnings'],
-    probes: [['total', 'number|null'], ['tasks', 'array']],
+    required: ['scope', 'total', 'sample', 'tasks', 'review', 'warnings'], allowed: ['scope', 'total', 'sample', 'tasks', 'review', 'warnings'],
+    probes: [['total', 'number|null'], ['tasks', 'array'], ['tasks[].deliveryKey', 'string|null'], ...reviewProbes('review')],
   },
   daily: review,
   weekly: review,

@@ -14,7 +14,7 @@ import { appendJsonl, sha256 } from './util.mjs'
 import { activeReviewExperiment } from './experiment.mjs'
 import { reviewHistory, reviewKind } from './review-sampling.mjs'
 
-const statuses = ['accepted', 'rejected', 'corrected', 'skip']
+const statuses = ['accepted', 'rejected', 'corrected', 'skip', 'displayed']
 const details = ['minutes', 'purpose', 'maintenance', 'evidence', 'knowledge']
 const listing = ['scope', 'json', 'locale', 'pending', 'sample']
 const allowed = [...listing, ...statuses, ...details, 'task', 'latest', 'batch', 'proof', 'test-result', 'review-token', 'write']
@@ -87,6 +87,12 @@ function parseFeedback(flags, args) {
   }
   if (!selected.length && flags['test-result'] !== undefined && ![...details, 'proof'].some((name) => flags[name] !== undefined)) return null
   if (selected.length !== 1) die('feedback requires exactly one of --accepted, --rejected, --corrected or --skip', 2)
+  if (flags.displayed) {
+    if (!flags['review-token'] || !flags.write || [...details, 'proof', 'test-result'].some((key) => flags[key] !== undefined)) {
+      die('Use --displayed --write only for a visible sampled card with --task and --review-token', 2)
+    }
+    return { status: 'displayed' }
+  }
   if (flags.skip) {
     if (!flags['review-token'] || [...details, 'proof', 'test-result'].some((key) => flags[key] !== undefined)) {
       die('feedback --skip requires --task and --review-token without review details', 2)
@@ -109,11 +115,37 @@ function parseFeedback(flags, args) {
   return review
 }
 
+// 只把有明确宿主标识的那一条入队记录交给回执核对。时间只用于排除过期记录。
+function deliveryKey(group, endedAt, turns) {
+  if (group.tool !== 'deepseek-harness' || group.source !== 'plugin') return null
+  // 轮次在同一会话内必须只对应一个任务，且只能有一条交付记录。
+  for (const row of [...group.prompts, ...group.rows]) {
+    if (!row.turn) continue
+    const key = `${group.session}:${row.turn}`
+    const seen = turns.get(key) ?? { group, deliveries: 0 }
+    if (seen.group !== group) seen.group = null
+    if (row.source === 'plugin') seen.deliveries++
+    turns.set(key, seen)
+  }
+  const rows = group.rows.filter((row) => row.ts === endedAt)
+  if (rows.length !== 1) return null
+  const [row] = rows
+  if ((!row.taskHash && !row.turn) || !row.cwd || !path.isAbsolute(row.cwd)) return null
+  if (!row.taskHash && group.prompts.length && !group.prompts.some((p) => p.turn === row.turn)) return null
+  return { turn: row.turn && `${group.session}:${row.turn}`,
+    hash: sha256(JSON.stringify([row.cwd, row.session, row.taskHash, row.turn, row.ts])) }
+}
+
 function projectTasks(scope, cwd, now) {
   const project = projectDigest(cwd)
   const tasks = []
-  let experiment
-  try { experiment = activeReviewExperiment(scope, cwd, now) } catch { return { error: 'Unable to verify the project experiment.' } }
+  const turns = new Map()
+  let experiment, studying
+  try {
+    const active = findProjectRoot(cwd) && activeReviewExperiment('project', cwd, now)
+    studying = Boolean(active)
+    experiment = scope === 'project' ? active : null
+  } catch { return { error: 'Unable to verify the project experiment.' } }
   const days = loadConfig(cwd).QUEUE_RETENTION_DAYS
   const synced = readSynced(scope, cwd, { days, now })
   if (synced.warnings.length) return { error: 'Invalid synced usage. No feedback recorded.' }
@@ -138,12 +170,22 @@ function projectTasks(scope, cwd, now) {
       const reviewToken = sha256(JSON.stringify([activity, task, experimentId, kind, skipped]))
       const recheck = task.accepted === null && task.corrected === true &&
         (task.feedback.some((row) => row.status !== 'corrected') || group.rows.some((row) => typeof row.accepted === 'boolean'))
-      tasks.push({ ...task, project, endedAt, reviewToken, recheck, skipped, activity, historyFile: history.file,
+      const delivery = deliveryKey(group, endedAt, turns)
+      tasks.push({ ...task, project, endedAt, reviewToken, recheck, skipped, activity, historyFile: history.file, displayFile: history.displayFile,
+        delivery, bounded: group.prompts.length > 0, displayed: history.rows.some((row) => row.status === 'displayed' && row.experimentId === experimentId),
         reviewKind: kind, experimentId, sampleProbability: assignment?.reviewProbability ?? null })
     },
   })
   if (warnings.some((warning) => /host queue|boundaries|manual feedback|conflicting host|ambiguous task/.test(warning))) {
     return { error: 'Incomplete task history. No feedback recorded.' }
+  }
+  for (const task of tasks) {
+    const delivery = task.delivery
+    const seen = delivery?.turn && turns.get(delivery.turn)
+    task.deliveryKey = delivery && (!seen || (seen.group && seen.deliveries === 1)) ? delivery.hash : null
+    task.suggest = (task.bounded || !!task.deliveryKey) && (!studying || task.reviewKind === 'sample')
+    // 新出现的轮次冲突或项目实验会使已绑定的用户库回执失效。
+    if (delivery) task.reviewToken = sha256(JSON.stringify([task.reviewToken, task.deliveryKey, task.suggest]))
   }
   tasks.sort((a, b) => b.endedAt.localeCompare(a.endedAt) || a.id.localeCompare(b.id))
   return { tasks, warnings }
@@ -152,18 +194,49 @@ function projectTasks(scope, cwd, now) {
 export function pendingFeedback(scope, cwd, { sample = 100, now = Date.now() } = {}) {
   if (!Number.isInteger(sample) || sample < 1 || sample > 100) throw new RangeError('Invalid sample percentage.')
   const report = projectTasks(scope, cwd, now)
-  if (report.error) return { scope, total: null, sample, tasks: [], warnings: [report.error] }
+  if (report.error) return { scope, total: null, sample, tasks: [], review: null, warnings: [report.error] }
   const pending = report.tasks.filter((task) => task.accepted === null && !task.skipped)
-  const featured = pending.find((task) => task.reviewKind === 'sample') ?? pending.find((task) => task.recheck) ??
-    pending.find((task) => task.corrected || task.failed || task.testResult?.status === 'failed') ??
-    pending.find((task) => task.reviewKind === 'routine')
+  const candidates = pending.filter((task) => task.suggest)
+  const featured = candidates.find((task) => task.recheck) ?? candidates[0]
   if (featured && featured !== pending[0]) pending.unshift(...pending.splice(pending.indexOf(featured), 1))
   // --sample 只过滤当前视图，不改变实验分配时锁定的概率，也不触发补抽。
   const tasks = pending.filter((task) => parseInt(task.id.slice(0, 8), 16) % 100 < sample)
-    .map(({ id, project, tool, type, startedAt, endedAt, corrected, testResult, reviewToken, reviewKind, sampleProbability, recheck }) =>
+    .map(({ id, project, tool, type, startedAt, endedAt, corrected, testResult, reviewToken, reviewKind, sampleProbability, recheck, deliveryKey, suggest }) =>
       ({ taskId: id, project, tool, type, startedAt, endedAt, corrected, reviewToken, testResult: testResult ?? null,
-        reviewKind, sampleProbability, recheck, featured: featured?.id === id }))
-  return { scope, total: pending.length, sample, tasks, warnings: report.warnings }
+        reviewKind, sampleProbability, recheck, deliveryKey: suggest ? deliveryKey : null, featured: featured?.id === id }))
+  const card = tasks.find((task) => task.featured)
+  let review = null
+  if (card) {
+    const { tokens, humanMinutes, knowledgeIds, readIds, adoptedIds } = featured
+    const base = `nebis feedback --scope ${scope} --task ${card.taskId} --review-token ${card.reviewToken}`
+    const previewCommands = Object.fromEntries(['accepted', 'corrected', 'rejected', 'skip'].map((key) => [key, `${base} --${key}`]))
+    const syncPreview = scope === 'project' && card.tool === 'zcode' && tokens === null
+      ? 'nebis sync --tool zcode --db "<local-file>" --scope project' : null
+    review = { ...card, tokens, humanMinutes, knowledgeIds, readIds, adoptedIds, previewCommands, syncPreview }
+  }
+  return { scope, total: pending.length, sample, tasks, review, warnings: report.warnings }
+}
+
+export function reviewGuide(card, zh) {
+  if (!card) return []
+  const t = (cn, en) => zh ? cn : en
+  const unknown = t('未知', 'unknown')
+  const lines = [
+    `${t('可选核对', 'Optional review')} · ${card.project} · ${card.tool} · ${card.type} · ${card.endedAt} · ${card.taskId}`,
+    `${t('人工干预分钟', 'Human minutes')} ${card.humanMinutes ?? unknown} · Token ${card.tokens ?? unknown}`,
+    t('预览示例，可改用 --corrected、--rejected 或 --skip。非跳过时可加 --minutes 记录实际干预分钟，核对后再保存。',
+      'Preview example. Choose --corrected, --rejected or --skip as appropriate. Optionally add --minutes for measured intervention time unless skipping. Confirm separately.'),
+    card.previewCommands.accepted,
+  ]
+  const versions = [...new Set([...card.knowledgeIds, ...card.readIds])]
+  if (versions.length) {
+    lines.push(`${t('可核对的经验', 'Versions to check')} ${versions.join(', ')} · ${t('已核验采用', 'Verified adoption')} ${card.adoptedIds.join(', ') || unknown}`)
+    lines.push(t('如确实采用，预览时附上版本与本地凭证', 'For actual adoption, include the version and local proof in the preview') +
+      ` · --knowledge ${versions[0]} --evidence test --proof proof.json`)
+  }
+  if (card.syncPreview) lines.push(t('可选同步当前项目 ZCode 根会话及子请求的用量元数据。自行指定数据库预览，确认后加 --write 导入，再刷新验收。',
+    'Optional ZCode usage metadata for project root sessions and child requests. Select a database to preview, add --write to import, then refresh the review.'), card.syncPreview)
+  return lines
 }
 
 // 全部目标先校验，追加过程中发生 I/O 错误时在同一把锁内恢复原长度。
@@ -199,8 +272,17 @@ function record(scope, cwd, dir, flags, review) {
   if (ids.some((id) => !byId.has(id))) return { error: 'No matching task in this project. Check tasks for retained ids.' }
   if (!flags.batch && !flags.task && !flags.latest && tasks.length > 1) return { error: 'Ambiguous task. Choose one with --task from tasks.' }
   const first = byId.get(ids[0])
+  if (flags.latest && ((!first.bounded && !first.deliveryKey) || first.skipped || first.accepted !== null)) {
+    return { error: 'No stable pending delivery. Choose an explicit --task.' }
+  }
   if (flags['review-token'] && (first.skipped || first.accepted !== null || first.reviewToken !== flags['review-token'])) {
     return { error: 'Pending task changed. Refresh the review before submitting feedback.' }
+  }
+  if (flags.displayed) {
+    if (!first.experimentId || first.reviewKind !== 'sample') return { error: 'Only sampled cards can confirm display.' }
+    if (!first.displayed) appendReviews([{ file: first.displayFile, row: { ts, status: 'displayed', kind: 'sample',
+      experimentId: first.experimentId, activity: first.activity } }])
+    return { scope, taskId: first.id, status: 'displayed', written: !first.displayed, duplicate: first.displayed }
   }
   if (flags.proof !== undefined) {
     review.proofHash = proofFor(cwd, flags.proof, first, review.knowledgeId)
@@ -229,7 +311,8 @@ function record(scope, cwd, dir, flags, review) {
     const written = Boolean(review && flags.write && !duplicate)
     if (written && review.status !== 'skip') changes.push({ file: taskFile(dir, taskId), row: { ts, ...review } })
     if (written && (review.status === 'skip' || task.experimentId)) {
-      changes.push({ file: task.historyFile, row: { ts, status: review.status, kind: task.reviewKind,
+      const kind = task.reviewKind === 'sample' && !flags['review-token'] ? 'other' : task.reviewKind
+      changes.push({ file: task.historyFile, row: { ts, status: review.status, kind,
         experimentId: task.experimentId, activity: task.activity } })
     }
     return { scope, taskId, ...review, written: written || Boolean(testResult?.written),
@@ -237,9 +320,9 @@ function record(scope, cwd, dir, flags, review) {
   })
   if (changes.length) appendReviews(changes)
   if (flags.batch) return { scope, results, written: changes.length > 0, duplicate: results.every((row) => row.duplicate) }
-  if (flags.latest) {
+  if (!flags.write && (flags.latest || flags['review-token']) && !flags.proof && !flags['test-result']) {
     const options = details.filter((name) => flags[name] !== undefined).map((name) => `--${name} ${flags[name]}`)
-    results[0].writeCommand = ['nebis feedback --scope', scope, '--task', first.id, `--${review.status}`, ...options, '--write'].join(' ')
+    results[0].writeCommand = ['nebis feedback --scope', scope, '--task', first.id, '--review-token', first.reviewToken, `--${review.status}`, ...options, '--write'].join(' ')
   }
   return results[0]
 }
@@ -273,13 +356,14 @@ export function cmdFeedback(flags, args, cwd) {
         task.reviewKind === 'diagnostic' && (zh ? '单独诊断' : 'Diagnostic'),
         task.recheck && (zh ? '重新核对' : 'Recheck'), task.corrected && (zh ? '纠正后待验收' : 'After correction'),
         task.testResult && `test=${task.testResult.status}`].filter(Boolean).join('  '))
-      return out(result, flags.json, [heading, ...lines, ...result.warnings].join('\n'))
+      return out(result, flags.json, [heading, ...reviewGuide(result.review, zh), ...lines, ...result.warnings].join('\n'))
     }
     // 写入与任务选择共用锁，防止两次提交同时把同一条反馈判作新增。
     const run = () => record(scope, cwd, dir, flags, review)
     result = flags.write ? withStoreLock(scope, run, { cwd }) : run()
   } catch { die('Unable to access local feedback history.', 1) }
   if (result.error) die(result.error, 2)
+  if (flags.displayed) return out(result, flags.json, `${zh ? '已确认展示' : 'Display confirmed'} · ${result.taskId}`)
   const lines = (result.results ?? [result]).map((row) => reviewText(row, zh))
   if (result.writeCommand) lines.push(result.writeCommand)
   out(result, flags.json, lines.join('\n'))

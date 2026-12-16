@@ -151,8 +151,8 @@ in a long window means "not retained", never "nothing happened".
 - DSH 的 `reflection-usage` 回执属于当前库的维护开销。`cost.usage.reflection` 中 `attempts` 为调用次数，`knownTokens` 为已知 Token 小计，`unknownTokens` 为缺失总量的调用次数，`tokens` 仅在完整时有值。`costs` 按币种列出已计价小计。调用不增加任务数或验收分母。复盘费用已经包含在 `accounting` 和两期单位成本中，不得再扣一次。配对附件仍以自身的 `overhead` 为准。该数据不进入 `nebis.analytics` v1 或团队 ledger。
 
 - `pilot` 独立核对单用户、单周、同宿主项目与验收口径。先报覆盖、两组缺失与独立任务数。人工时间、实际费用和 Token 各自去除最佳任务后仍保留整批额外开销，未知不补零。它与日常实验、历史配对和 `nebis.analytics` v1 分开报告。
-- 自 0.3.2 起，`effects.items[].taskEvidence` 与会话统计分开，无法归属的曝光单列，未确认读取保留未知。实验新分配的任务按组预抽样，`reviewSampling` 分列缺失和诊断。旧样本不补抽，跳过不计入明确验收。
-- `today` 汇总近 24 小时和跨日待办，`knowledge` 按版本关联问题、采用凭证和复发。`workflows` 只给下一步复查动作，不执行任务卡。
+- `effects.items[].taskEvidence` 与会话统计分开，无法归属的曝光单列，未确认读取保留未知。`knowledge` 按版本关联问题、采用凭证和复发。任务验收通过不能证明采用了知识。只有 `--knowledge` 匹配该任务的 `knowledgeIds` 或 `readIds`，同时指定 `--evidence test|ci|commit` 中的一种并通过 `--proof` 清单核验，才有采用凭证。`workflows` 只给下一步复查动作，不执行任务卡。
+- `today` 汇总近 24 小时和跨日待办。0.6.0 的 `today` 和 `feedback --pending` 用固定任务 ID、`reviewToken` 和可复制的预览命令指向待核对快照。预览及后台读取不计展示。缺少 ZCode 用量时由用户选择是否用 `sync` 导入，不自动读取个人数据库。
 - `periodFeedback` 按反馈时间列出补录，避免重复计算旧任务费用。`sessionUsage` 保留无法拆分的 Claude Code 和 Codex 会话数据，结合 `attribution` 识别未知值。`cost.unpriced.incompleteSync` 提示 ZCode 需重新同步报告窗口。
 - `recall.reasons` 按提示计数。实验组中 `exposed`、`used` 的 `recordedCoverage` 是已记录正例占全部分组任务的比例，`observationCoverage` 是已知比例，`rate` 仅以已知任务为分母。无读记录仍为未知。`recallReasons` 区分基线跳过、未命中和按策略过滤。
 - `dashboard.summaries[].monthly` 按 UTC 月列出任务类型和信号复发。异常行与知识使用摘要编号。`breakdown.transfer.projects` 按本批匿名目标列出本地和跨项目配对。分组不分摊共同维护费用。
@@ -173,6 +173,19 @@ in a long window means "not retained", never "nothing happened".
 `accounting.purposes` 分列交付、维护、实验用量与金额。`perAcceptedDelivery` 用含维护、实验、失败在内的全部尝试总金额除以明确验收通过的交付任务数。非交付任务不计入此分母。缺交付判定、分母为零、混币、计价不全或总额无法核对时保留未知，时间单列。
 
 `adoption` 按知识版本分别统计曝光、读取、有匹配文件凭证的采纳、采纳任务中验收通过的数量。只有同项目、宿主、来源、版本的后续独立会话有可比观测时才能报告复发率。这里的分组与按提案计算的效率复发项不同。每日 `priority` 以动作和对象去重，最多三条，逐项核查证据后再决定是否处理。
+
+### 日常实验的验收覆盖
+
+在 `nebis experiment report --json` 中分组读取 `reviewSampling`。任务分配时按组以 20% 概率预抽样，仅向已入样任务主动提示。保留原分组，历史数据不补抽，`feedback --pending --sample` 不影响入样。
+
+| 观察项 | 计算与缺失处理 |
+| --- | --- |
+| 抽样覆盖 | `sampled / eligible`。未观测到抽样决定的任务单列为 `unobserved`。 |
+| 展示率下界 | `displayed / sampled`。仅计宿主确认用户实际看到的卡片。`displayUnknown` 包含没有展示回执的旧数据，不能判定为未展示。 |
+| 明确应答率 | `responded / sampled`。通过、未通过、需纠正都算明确应答。展示与应答独立统计，彼此不能推断。 |
+| 应答缺失 | `missing = sampled - responded`，其中 `skipped` 是主动跳过，`unknown` 是其余未获应答的任务。后续复验不能覆盖首次跳过。 |
+
+展示未知、跳过或未应答的任务均保留在原入样分母。未带 `--review-token` 的手工反馈、未入样反馈和诊断反馈与抽样应答分开报告。任一组 `responded` 为零时停止效果判定，先检查卡片是否可见，再检查应答负担。两组都有应答时仍要核对缺失、污染和独立会话数。比较已知结果时按独立会话等权，不将同一会话内的多个任务当成独立样本。
 
 ## A collector, in outline
 

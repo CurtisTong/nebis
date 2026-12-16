@@ -29,7 +29,7 @@ export function taskKeyFromDigest(key, external) {
 
 // 统计文件只允许位于已有库中。目录和文件都不跟随链接，也不在只读查询中建目录。
 export function taskDirectory(scope, cwd, kind) {
-  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback', 'decisions', 'test-results', 'reflection-usage', 'review-history'].includes(kind)) return null
+  if (!['user', 'project'].includes(scope) || !['boundaries', 'feedback', 'decisions', 'test-results', 'reflection-usage', 'review-history', 'review-displays'].includes(kind)) return null
   const { root, stats } = layout(scope, { cwd })
   const dir = path.join(stats, kind)
   const info = (file) => fs.lstatSync(file, { throwIfNoEntry: false })

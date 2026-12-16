@@ -20,7 +20,9 @@ npx @nebis/nebis demo --locale zh
 - 想找出反复纠正的问题，先看[重复问题与收益评估](#从重复问题到收益评估)，再按[工作原理](#工作原理)复盘并提交提案。
 - 想判断改动有没有帮助，先[核对任务与验收](#导入本地用量与核对任务)，再看[效率评分](#解读效率评分)和[配对对比](#离线报告与任务成本)。
 
-> **版本要求。** 本节新功能需使用 0.5.1 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+> **版本要求。** 本节新功能需使用 0.6.0 或对应源码。npm 0.2.0 尚不支持 `today`、`knowledge`、`setup --uninstall`、`sync`、`feedback`、`experiment` 和部分任务、技能及费用报告扩展。下文以当前源码为准。在仓库根目录用 `node packages/cli/bin/nebis.mjs --help` 核对命令。在其他项目试用源码时，进入目标项目，将示例中的 `nebis` 换成 `node /path/to/nebis/packages/cli/bin/nebis.mjs`。
+
+**0.6.0 验收本次交付。** 在 DSH 从本轮回执打开验收卡。在 ZCode 或终端运行 `nebis today` 或 `nebis feedback --pending`，核对项目、时间和任务 ID，再复制预览命令。确认后才保存判定，也可以跳过。
 
 **0.5.1 修复说明**
 
@@ -441,6 +443,8 @@ today                     查看今日工作、待办与实验进度
 knowledge [--days <n>]    复查知识版本、反复问题与技能改进
 feedback --pending [--sample <percent>]  查看待验收任务
 feedback [--task <id>] --accepted|--rejected|--corrected [--write]  预览或记录一项判定或纠正
+feedback --task <id> --review-token <hash> --skip [--write]  跳过当前快照
+feedback --task <id> --review-token <hash> --displayed --write  宿主确认已展示入样卡片
 experiment plan|start|stop|report [--days 14..30]  观察项目召回，启动或停止需加 --write
 cost [--days 7] [--prices prices.json]  按币种估算已记录的成本
 cost --examples          输出本地价目表模板
@@ -571,7 +575,7 @@ nebis insights --impact pairs.json --locale zh --html --write
 
 ```bash
 nebis today --locale zh
-nebis feedback --pending --sample 20
+nebis feedback --pending
 nebis feedback --latest --accepted
 nebis feedback --batch 0123456789abcdef01234567,123456789abcdef012345678 --accepted
 nebis feedback --task 0123456789abcdef01234567 --test-result checks.json
@@ -579,7 +583,15 @@ nebis knowledge --days 30 --json
 nebis insights --days 90 --html --locale zh
 ```
 
-`today` 只读汇总近 24 小时、跨日待验收、待审提案和实验进度，最多建议三项操作。`--pending` 列出待验收任务，`--sample` 按任务摘要稳定抽取 1–100% 的任务。`--latest` 只预览并给出带固定任务 ID 的写入命令，最近时间并列则要求指定 ID。`--batch` 先检查所有 ID，分钟数按每项分别记录。核对后加 `--write`。再次纠正会让之前通过的任务回到待验收，复验通过也不恢复首次通过。
+`today` 只读汇总近 24 小时、跨日待验收、待审提案和实验进度，最多建议三项操作。`feedback --pending` 列出待验收任务。有合适的交付时，两者会突出一项，显示固定任务 ID、`reviewToken` 和可复制的预览命令。使用 `--json` 时分别查看 `pending.review` 和 `review` 中的 `previewCommands`。没有可靠标识时，从列表手动核对，别按最近时间猜测。
+
+1. 核对项目、宿主、时间和任务号。复制该项的预览命令，例如 `nebis feedback --scope project --task <id> --review-token <hash> --accepted`。也可改为 `--rejected`、`--corrected` 或 `--skip`。
+2. 如需记录实测时间或用途，在判定预览中加入 `--minutes 8 --maintenance 2 --purpose delivery`，换成实际值。跳过时省略这些参数。
+3. 核对预览，再运行它给出的固定确认命令（JSON 中的 `writeCommand`）。保留作用域、任务 ID 和 `--review-token`，只有带 `--write` 才保存。任务有新活动、测试结果或反馈时，重新读取列表并预览。跳过只针对当前快照，验收保持未知。纠正后需重新验收，复验通过也不恢复首次通过。
+
+缺少 ZCode 用量时，可自行选择 `nebis sync --tool zcode --db <file>` 预览当前项目根会话及子请求的用量元数据，确认后加 `--write` 导入，再刷新验收卡。查看待办不会自动查找或读取个人数据库。仅导入用量无法补出验收或知识采用凭证。
+
+`feedback --pending --sample 20` 按任务摘要稳定筛选当前列表的 20%（可选 1–100%）。`--latest` 仅预览，最近时间并列时须指定 ID。`--batch` 在写入前核对全部 ID，分钟数按每项分别记录。
 
 `--test-result` 读取项目根下不超过 64 KiB 的 JSON，例如 `{"status":"passed"}` 或 `{"status":"failed"}`，也识别带 `success`、`numPassedTests` 和 `numFailedTests` 的 Jest/Vitest 摘要。若提供 `taskId` 必须匹配。只保留摘要、时间、状态与任务 ID，不运行脚本。单独导入测试结果不会判定业务验收。
 
@@ -591,7 +603,7 @@ nebis insights --days 90 --html --locale zh
 
 ### 复盘用量与面板验收
 
-DSH 插件和 CLI 要使用配套的 0.5.1 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
+DSH 插件和 CLI 要使用配套的 0.6.0 版本。`nebis reflection-usage --scope user|project --json` 是插件接口。插件用随机调用 ID 先登记开始，再提交同一调用的完成、失败或取消回执。未发送的调用不计费。重送同一回执不会重复计费，实际重试使用新 ID。计量独立写入所选库的 `stats/reflection-usage/`，不保存提示、模型正文或原始调用 ID，不触发新复盘。
 
 `cost.usage.reflection` 是维护费用中来自复盘的部分。`today --json` 可直接查看 `reflectionUsage`。按请求开始时间计入窗口，自动与手动分列。总量已知而缓存分项未知时仅报告 Token。缺少用量、费率或完整回执时，已计价部分仍显示小计，单位交付成本和成本评分保留未知。配对文件中的 `overhead` 仍由实验方独立提供，不会再次扣除本地复盘开销。
 
@@ -609,11 +621,17 @@ DSH 插件和 CLI 要使用配套的 0.5.1 版本。`nebis reflection-usage --sc
 
 DSH 待办按本轮事件显示时间和回执。未收到事件、正在记录、配置跳过、写入失败和无法确认分别显示。只有命令成功且回执匹配才显示已记录。首次观测未必对应新安装，不能据此计算安装成功率。出现异常可从待办打开接入检查。
 
-任务验收优先展示一项，同一用户的 DSH 窗口按本地日历日最多主动提示一次。手动列表始终可用。用 `nebis feedback --pending --json` 获取 ID 和 `reviewToken`，预览 `nebis feedback --task <id> --skip --review-token <hash>`，确认后加 `--write`。跳过只针对当前快照，验收保持未知。技术测试只作佐证。`effects --json` 保留会话统计，按版本查看 `taskEvidence` 和无法归属的曝光。同一会话中的其他任务不能替代该任务的证据。
+**从 DSH 回执验收。** 配套的 0.6.0 插件和 CLI 在用户库中使用此入口。宿主在本地按项目、会话、任务号或轮次号及对应的入队记录精确匹配。只有唯一匹配当前待验收快照时，才能在收到回执后 5 分钟内点击「验收本次交付」。点击只打开这张卡。回执过期、归属有歧义或不匹配时，只能从「待办 → 任务验收」手动选择。例如，订单导出的回执晚到时，不会替换正在核对的登录页任务。
 
-实验按组在任务分配时以 20% 概率抽样。`experiment report --json` 分组查看 `reviewSampling` 中的应答和缺失，诊断与未入样反馈单列。原分组保持不变，历史任务不补抽。`feedback --pending --sample` 仅筛选当前列表。
+选择「通过」「未通过」「需纠正」或「跳过」后，先核对预览中的项目、时间和任务号，再点「确认记录」。面板在预览和写入时都核对任务 ID 和 `reviewToken`。快照已变或回执已过期时，从手动列表重新预览。跳过保留未知，技术测试通过也不能代替人工验收。
 
-面板读取 `feedback --pending` 后，使用 `--task <id> --review-token <hash>` 在预览和写入时核对任务快照。新活动、技术测试或反馈会使旧确认失效。日常命令行仍可按任务 ID 直接反馈。`knowledge --json` 中每个版本的 `tasks.rows` 最多列出最近 10 项仅关联该版本的任务，省略提示正文和路径。
+**实验提醒与统计。** 同一用户的 DSH 窗口按本地日历日合计最多主动提示一次。实验期间只主动提示已入样任务，手动列表始终可用。每组在任务分配时按 20% 概率预抽样，保留原分组，不补抽。`feedback --pending --sample` 只筛选列表。
+
+只有宿主能确认用户实际看到入样验收卡时，才可运行 `nebis feedback --task <id> --review-token <hash> --displayed --write` 记录展示。后台查询、预取和预览命令都不算展示。无法确认时保留未知。展示和应答独立记录，不能从一项推断另一项。
+
+用 `nebis experiment report --json` 分组查看 `reviewSampling` 的抽中、确认展示、明确应答、跳过和缺失。展示率下界与应答率都以原入样任务数为分母，保留展示未知、跳过和未应答的任务。未带 `--review-token` 的手工反馈、未入样反馈和诊断反馈与抽样应答分开统计。**任一组零应答时停止效果判定**，先排查卡片展示和应答缺失。
+
+`effects --json` 保留会话统计，按版本查看 `taskEvidence` 和无法归属的曝光。同一会话中的其他任务不能替代该任务的证据。`knowledge --json` 中每个版本的 `tasks.rows` 最多列出最近 10 项仅关联该版本的任务，省略提示正文和路径。
 
 ### 选择召回来源和排查漏召回
 
@@ -654,7 +672,7 @@ nebis sync --tool zcode --db ./usage.db --session root-id --days 7
 
 ZCode、Claude Code 和 Codex CLI 的 `UserPromptSubmit` 钩子记录任务边界，不保存提示正文。显式任务 ID 优先，同轮重试去重。没有 ID 时，新请求开启任务，识别到的继续或纠正沿用前一任务，推断边界需核查。事件先按任务或轮次关联，再按时间归属。没有边界的旧记录按项目、宿主、会话合为一个任务，轮次未知。
 
-**记录人工反馈。** 将示例 ID 和分钟数替换为实际值。下例预览一次纠正。
+**记录人工反馈。** 下例不带 `--review-token`，在实验中单列。要回应入样任务，请保留验收卡预览命令中的任务 ID 和令牌。将示例 ID 和分钟数替换为实际值，预览一次纠正。
 
 ```bash
 nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
@@ -662,13 +680,13 @@ nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --mainten
 
 从 `tasks` 复制当前项目保留任务的完整 24 位十六进制 ID，只有唯一匹配时才能省略 `--task`。`--accepted`、`--rejected`、`--corrected` 三选一，先预览，加 `--write` 才追加。纠正排除首次通过，已验收的任务需再次确认。无纠正时看首次明确判定。仅执行成功时验收仍未知。验收、人工分钟（`--minutes`）与维护分钟（`--maintenance`）分别取最近明确值。分钟非负，实测为零时填零，缺失不能当零。`--purpose` 标注任务费用用途，可选 `delivery`（默认）、`maintenance`、`experiment`。
 
-**可选绑定验收凭证。** 仅导入历史用量无法补出知识版本。先确认提示钩子记录了任务边界，并在 `tasks --json` 中找到该任务实际曝光或读取的版本。若 `knowledgeIds` 和 `readIds` 都为空，仍可记录人工反馈，请省略 `--proof`。
+**可选绑定知识采用凭证。** 仅导入历史用量无法补出知识版本。先确认提示钩子记录了任务边界，并在 `tasks --json` 中找到该任务实际曝光或读取的版本。若 `knowledgeIds` 和 `readIds` 都为空，仍可记录人工反馈，请省略 `--proof`。
 
 ```bash
 nebis feedback --task 0123456789abcdef01234567 --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json
 ```
 
-`--evidence` 默认为 `user`。只填 `test`、`ci` 或 `commit` 标签及版本化 `--knowledge` 仍属人工声明。使用 `--proof` 须同时传入上述三种标签之一、`--task` 及该任务 `knowledgeIds` 或 `readIds` 里的确切版本（如 `skill:orders@0123456789ab`、`memory:build@0123456789ab`）。`proof.json` 只含以下四个字段，摘要替换为产物实际的小写 SHA-256。
+附带 `--proof` 或 `--test-result` 时，核对文件路径和预览后，在原命令上加 `--write`，保留已有的任务 ID 和令牌。`--evidence` 默认为 `user`。只填 `test`、`ci` 或 `commit` 标签及版本化 `--knowledge` 仍属人工声明。使用 `--proof` 须同时传入上述三种标签之一、`--task` 及该任务 `knowledgeIds` 或 `readIds` 里的确切版本（如 `skill:orders@0123456789ab`、`memory:build@0123456789ab`）。`proof.json` 只含以下四个字段，摘要替换为产物实际的小写 SHA-256。
 
 ```json
 {"taskId":"0123456789abcdef01234567","knowledgeId":"skill:orders@0123456789ab","file":"checks/result.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}

@@ -1,7 +1,7 @@
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { correctionCount } from './corrections.mjs'
 import { experimentProgress } from './experiment.mjs'
-import { pendingFeedback } from './feedback.mjs'
+import { pendingFeedback, reviewGuide } from './feedback.mjs'
 import { buildKnowledgeReview, knowledgeActionsZh } from './knowledge-review.mjs'
 import { chineseText } from './locale.mjs'
 import { buildReview, warningZh } from './roi.mjs'
@@ -22,7 +22,7 @@ export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
     try { experiment = experimentProgress(cwd, now) } catch { warnings.add('Unable to verify the project experiment.') }
   }
   const actions = []
-  if (pending.total) actions.push({ action: 'review-deliveries', count: pending.total, command: `nebis feedback --pending --scope ${scope}` })
+  if (pending.review) actions.push({ action: 'review-deliveries', count: pending.total, command: `nebis feedback --pending --scope ${scope}` })
   if (proposals.length) actions.push({ action: 'review-proposals', count: proposals.length, command: `nebis proposal list --scope ${scope}` })
   try {
     const count = correctionCount(scope, cwd, now)
@@ -34,7 +34,7 @@ export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
   }
   const { window, tasks, recall, accounting, periodFeedback } = daily
   return { scope, window, tasks, recall, accounting, reflectionUsage: daily.cost.usage.reflection, periodFeedback: periodFeedback.summary,
-    adoptedTasks: daily.adoptedTasks, pending: { total: pending.total, recent: pending.tasks.slice(0, 5) },
+    adoptedTasks: daily.adoptedTasks, pending: { total: pending.total, review: pending.review, recent: pending.tasks.slice(0, 5) },
     proposals: proposals.length, experiment, actions, warnings: [...warnings] }
 }
 
@@ -60,6 +60,7 @@ export function cmdToday(flags, args, cwd) {
   ] : [t('近 24 小时没有任务记录。', 'No tasks recorded in the last 24 hours.')]
   lines.push(t(`本期补录历史任务 ${result.periodFeedback.historicalTasks}，累计待验收 ${pending.total ?? unknown}，待审提案 ${proposals}`,
     `Feedback on ${result.periodFeedback.historicalTasks} earlier tasks, ${pending.total ?? unknown} pending reviews, ${proposals} pending proposals`))
+  lines.push(...reviewGuide(pending.review, chineseText(flags)))
   const ref = result.reflectionUsage
   if (ref.attempts || ref.incomplete) {
     const costs = ref.costs.map((c) => `${c.currency} ${c.amount}`).join(', ') || unknown

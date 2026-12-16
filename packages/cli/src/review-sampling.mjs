@@ -10,23 +10,34 @@ export function drawReview(id, { arm, taskId }) {
   return parseInt(hash.slice(0, 13), 16) / 2 ** 52 < samplingRule.probability
 }
 
-// 跳过和抽样渠道与人工验收分开存放。仅用任务活动摘要识别跳过的那一版。
+// 旧版严格校验验收状态，展示回执单独存放，读取时按各自的格式校验。
 export function reviewHistory(scope, cwd, taskId, now) {
   const file = taskFile(taskDirectory(scope, cwd, 'review-history'), taskId)
-  const rows = readTaskLog(file)
-  for (const row of rows) {
-    if (!row || Object.keys(row).length !== 5 || typeof row.ts !== 'string' || !Number.isFinite(Date.parse(row.ts)) ||
-        new Date(row.ts).toISOString() !== row.ts || !/^[a-f0-9]{64}$/.test(row.activity) ||
-        !['skip', 'accepted', 'rejected', 'corrected'].includes(row.status) ||
-        !['routine', 'sample', 'diagnostic', 'other'].includes(row.kind) ||
-        !(row.experimentId === null || /^[a-f0-9]{32}$/.test(row.experimentId))) throw new Error('Invalid review history.')
+  const displayFile = taskFile(taskDirectory(scope, cwd, 'review-displays'), taskId)
+  const rows = []
+  for (const source of [file, displayFile]) {
+    for (const row of readTaskLog(source)) {
+      if (!row || Object.keys(row).length !== 5 || typeof row.ts !== 'string' || !Number.isFinite(Date.parse(row.ts)) ||
+          new Date(row.ts).toISOString() !== row.ts || typeof row.activity !== 'string' || !/^[a-f0-9]{64}$/.test(row.activity) ||
+          !(row.experimentId === null || (typeof row.experimentId === 'string' && /^[a-f0-9]{32}$/.test(row.experimentId)))) {
+        throw new Error('Invalid review history.')
+      }
+      const valid = source === displayFile
+        ? row.status === 'displayed' && row.kind === 'sample' && row.experimentId !== null
+        : ['skip', 'accepted', 'rejected', 'corrected'].includes(row.status) && ['routine', 'sample', 'diagnostic', 'other'].includes(row.kind)
+      if (!valid) throw new Error('Invalid review history.')
+      if (Date.parse(row.ts) <= now) rows.push(row)
+    }
   }
-  return { file, rows: rows.filter((row) => Date.parse(row.ts) <= now) }
+  return { file, displayFile, rows }
 }
+
+// 展示回执不消耗样本，只有跳过或明确应答才结束本次抽样。
+const consumesSample = (event) => event.kind === 'sample' && event.status !== 'displayed'
 
 export function reviewKind(task, experiment, assignment, history) {
   if (!experiment) return 'routine'
-  if (assignment?.reviewSampled && !history.some((row) => row.experimentId === experiment.id && row.kind === 'sample')) return 'sample'
+  if (assignment?.reviewSampled && !history.some((row) => row.experimentId === experiment.id && consumesSample(row))) return 'sample'
   return task.corrected || task.failed || task.testResult?.status === 'failed' ? 'diagnostic' : 'other'
 }
 
@@ -34,13 +45,17 @@ export function reviewKind(task, experiment, assignment, history) {
 export function attachReviews(cwd, state, rows, cutoff, groups) {
   for (const row of rows) {
     const { task, taskId } = row
-    if (!task || !/^[a-f0-9]{24}$/.test(taskId)) continue
+    if (!/^[a-f0-9]{24}$/.test(taskId)) continue
     const { rows: history } = reviewHistory('project', cwd, taskId, cutoff)
-    const feedback = Array.isArray(task.feedback) ? task.feedback : []
+    // 任务已超出保留期时，仍可按原分配核对独立的展示与跳过回执。
+    const feedback = Array.isArray(task?.feedback) ? task.feedback : []
     const matches = (event, f) => f.ts === event.ts && f.status === event.status
     const events = history.filter((event) => event.experimentId === state.id && event.ts >= row.assignedAt &&
-      (event.status === 'skip' || feedback.some((f) => matches(event, f))))
-    if (row.reviewSampled) row.response = events.find((event) => event.kind === 'sample')?.status
+      (event.status === 'displayed' || event.status === 'skip' || feedback.some((f) => matches(event, f))))
+    if (row.reviewSampled) {
+      row.displayed = events.some((event) => event.status === 'displayed')
+      row.response = events.find(consumesSample)?.status
+    }
     for (const kind of ['diagnostic', 'other']) {
       const reviews = events.filter((event) => event.kind === kind)
       row[kind] = reviews.find((event) => event.status !== 'skip')?.status ?? reviews[0]?.status
@@ -73,10 +88,13 @@ export function reviewSummary(rows) {
   const eligible = rows.filter((row) => typeof row.reviewSampled === 'boolean').length
   const selected = rows.filter((row) => row.reviewSampled)
   const sampled = selected.length
+  const displayed = selected.filter((row) => row.displayed).length
   const result = outcomes(selected.map((row) => row.response))
+  const missing = sampled - result.responded
   return {
     eligible, unobserved: rows.length - eligible, sampled, coverage: eligible ? sampled / eligible : null,
-    ...result, responseRate: sampled ? result.responded / sampled : null, missing: sampled - result.responded,
+    displayed, displayUnknown: sampled - displayed, displayRate: sampled ? displayed / sampled : null,
+    ...result, responseRate: sampled ? result.responded / sampled : null, missing, unknown: missing - result.skipped,
     diagnostic: outcomes(rows.map((row) => row.diagnostic)), other: outcomes(rows.map((row) => row.other)),
   }
 }

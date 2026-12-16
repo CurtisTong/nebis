@@ -233,6 +233,53 @@ test('到期立即停止分配，窗口和每日进度封顶，读取和过期�
   assert.equal(fs.readFileSync(file, 'utf8'), snapshot)
 })
 
+test('同一会话按任务去重展示，忽略跨实验和窗口外回执，跳过后复验不改首次应答', (t) => {
+  const { cwd, run, assign, task, stats } = sandbox(t)
+  const { experiment } = run('start', { write: true })
+  const selected = []
+  const tasks = []
+  let arm
+  for (let i = 0; i < 128 && selected.length < 3; i++) {
+    const entry = task(String(i), { session: 'same-session' })
+    tasks.push(entry)
+    const row = assign(entry, now + 1)
+    arm = row.arm
+    if (row.reviewSampled) selected.push(entry)
+  }
+  assert.equal(selected.length, 3)
+  const record = (entry, status, extra) => {
+    const dir = path.join(stats, status === 'displayed' ? 'review-displays' : 'review-history')
+    fs.mkdirSync(dir, { recursive: true })
+    const row = { activity: sha256(entry.id), experimentId: experiment.id, kind: 'sample', status, ts: iso(now + 2), ...extra }
+    fs.appendFileSync(path.join(dir, `${entry.id}.jsonl`), `${JSON.stringify(row)}\n`)
+  }
+  const [a, b, c] = selected
+  record(a, 'displayed')
+  record(a, 'displayed')
+  record(a, 'skip')
+  record(a, 'accepted', { ts: iso(now + 3) })
+  a.feedback = [{ status: 'accepted', ts: iso(now + 3) }]
+  record(b, 'displayed', { ts: iso(now) })
+  record(b, 'displayed', { experimentId: 'b'.repeat(32) })
+  record(b, 'displayed', { ts: iso(now + 4) })
+  record(c, 'rejected')
+  c.feedback = [{ status: 'rejected', ts: iso(now + 2) }]
+  const report = buildExperiment('project', cwd, { now: now + 3, tasks })
+  assert.equal(report.arms[arm].sessions, 1)
+  const r = report.arms[arm].reviewSampling
+  assert.deepEqual(report.strata[0].arms[arm].reviewSampling, r)
+  assert.equal(r.sampled, 3)
+  assert.equal(r.displayed, 1)
+  assert.equal(r.displayUnknown, 2)
+  assert.equal(r.displayRate, 1 / 3)
+  assert.equal(r.responded, 1)
+  assert.equal(r.rejected, 1)
+  assert.equal(r.responseRate, 1 / 3)
+  assert.equal(r.skipped, 1)
+  assert.equal(r.unknown, 1)
+  assert.equal(r.missing, 2)
+})
+
 test('按任务关联全部分配并计入缺失，按会话等权比较已知质量、轮次、成本和污染', (t) => {
   const { run, assign, task, cwd, file } = sandbox(t)
   run('start', { write: true })
@@ -298,6 +345,11 @@ test('按任务关联全部分配并计入缺失，按会话等权比较已知�
   assert.deepEqual(buildExperiment('project', cwd, { now: time, tasks: tasks.reverse() }), report)
   assert.equal(fs.readFileSync(file, 'utf8'), snapshot)
   const text = run('report', { json: false, locale: 'zh' }, { time, tasks, expected: { now: time, days: 14 } })
+  assert.match(report.warnings.join(' '), /zero sampled responses.*descriptive/i)
+  assert.match(text, /停止效果判定.*描述统计/)
+  assert.match(text, /确认展示.*展示未知/)
+  assert.match(text, /明确应答.*跳过.*应答未知/)
+  assert.match(text, /手工反馈.*诊断反馈/)
   assert.match(text, /基线污染 1/)
   assert.match(text, /会话等权/)
   assert.doesNotMatch(JSON.stringify(report), new RegExp(`${a.id}|${a.session}|${a.project}`))

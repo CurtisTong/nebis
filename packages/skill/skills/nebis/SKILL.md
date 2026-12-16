@@ -1,6 +1,6 @@
 ---
 name: nebis
-description: Use nebis for recall, costs, feedback, experiments, reflection, proposals, replay and hook audits. 用 nebis 查经验、核对用量、复盘纠正、审阅提案、评测技能或诊断拒绝时使用。普通代码审查、修复测试或编辑本仓库文档无需启动复盘。
+description: Use nebis for recall, costs, delivery feedback, experiments, reflection, proposals, replay and hook audits. 用 nebis 查经验、核对用量、验收本次交付、检查实验应答、复盘纠正、审阅提案、评测技能或诊断拒绝时使用。普通代码审查、修复测试或编辑本仓库文档无需启动复盘。
 license: MIT
 ---
 
@@ -8,7 +8,7 @@ license: MIT
 
 ## 先判断用户要做什么
 
-本技能面向 0.5.1 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+本技能面向 0.6.0 及对应源码。npm 0.2.0 不含本轮同步、反馈、实验及扩展报告。先用 `nebis --help` 核对。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 查询任务经验时直接运行 `nebis recall --json -- "任务关键词"`，不要为了检索打开复盘批次。其他操作先运行 `nebis status --json`，核对 `activeScope` 和 `scopes` 中的路径。项目缺少 `.nebis/` 时常规写入会落到 `user`。用户指定项目或个人范围时，从查询到写入都带上 `--scope project` 或 `--scope user`。提案里的 `scope` 表示变更类型，存储位置看 `storeScope`。
 
@@ -16,6 +16,7 @@ license: MIT
 | --- | --- |
 | 任务开始前查找相关经验 | `nebis recall --json -- "任务关键词"` 默认取 3 条。只查本地有效记忆和技能描述。看来源，按需打开命中的技能文件，核对当前代码。没有命中就继续任务。 |
 | 比较纠正和失败趋势 | `nebis outcomes --days 7 --json` 按宿主对照相邻两个窗口。报告样本分母、缺失记录和 Token 覆盖，不能把差异直接归因于 nebis。 |
+| 验收本次交付 | 用 `nebis today` 或 `nebis feedback --pending` 核对项目、时间、任务 ID 和 `reviewToken`。先预览，用户确认后才写入。无法唯一匹配时请用户从列表手动选择。 |
 | 现在需要复盘吗 | 只读状态。`reflectionDue` 表示已有批次，`reflectWouldOpen` 表示现在执行复盘会新建批次。不要用 `reflect` 探测。 |
 | 复盘失败或纠正 | 由未参与原任务的新会话按下文处理。当前会话参与过原任务时，只交接作用域和批次状态。 |
 | 评审提案、解释卡点 | 用 `nebis proposal list --json`、`nebis proposal show <id> --json` 和 `nebis explain <id> --json` 给出建议，保留待审状态。 |
@@ -41,17 +42,20 @@ license: MIT
 - `nebis knowledge --json` 中先核对 `governance.first`。治理时用 `knowledge inspect` 查看本地来源，`knowledge govern` 从标准输入预览，人工核对旧版本与恢复方式后才能带 `reviewToken` 和 `--write`。模型或依赖变化后重新评估，不主动恢复自动化。
 - `nebis pilot --examples` 查看清单，`nebis pilot --file pilot.json --json` 核对独立配对的质量、人时、实付和 Token。只计实测、互斥的时间，分开报告各宿主和去最佳任务结果。
 - `nebis corrections --json` 查独立会话的明确纠正。先由用户核对对象、约束和适用范围，不能从指纹还原原文。`corrections review --json` 从标准输入预览，人工确认后带 `reviewToken` 和 `--write`。代码、配置和提案另审。后续独立任务须分别复查匹配、提供、采用、验收和同类复发。
-- DSH 本轮状态以对应写入回执为准。`feedback --task <id> --skip --review-token <hash>` 预览跳过，确认加 `--write`，不算通过。实验用分组预抽样 `reviewSampling`，单列诊断，按版本核对 `effects` 的 `taskEvidence`。
-- DSH 面板可直接验收任务、查看知识效果与复盘历史。确认前核对任务和宿主目录，旧预览失效后重新读取 `feedback --pending`，不绕过 `--review-token` 校验。未经用户明确授权，不开启自动模式或向外部模型发送验收数据。
+- DSH 按项目、会话、任务号或轮次号和对应入队记录精确匹配本轮写入回执。收到回执后 5 分钟内，「验收本次交付」只导航到唯一匹配的卡片。过期、歧义、不匹配或缺少稳定标识时仅用手动列表，不按时间猜任务。核对项目、宿主、时间和任务号，选择判定或跳过，预览后由用户二次确认。未经明确授权，不开启自动模式或向外部模型发送验收数据。
+- ZCode 和 CLI 优先用 `nebis today --locale zh` 看近 24 小时、跨日待办与实验进度，或用 `nebis feedback --pending` 展开列表。复制目标项的预览命令，例如 `nebis feedback --task <id> --review-token <hash> --accepted`。保留固定任务 ID、`reviewToken` 和作用域，用户确认后才运行预览给出的固定 `--write` 命令。新活动、测试结果或反馈使旧快照失效，重新读取列表并预览。`nebis feedback --task <id> --review-token <hash> --skip` 只预览跳过当前快照，确认写入后验收仍未知。
 - `today.reflectionUsage` 和 `daily.cost.usage.reflection` 是同一窗口的复盘用量，费用已计入维护开销。不要重复相加。回执缺失时先核对操作历史，不手工补造账单。
 
-- 优先用 `nebis today --locale zh` 查看近 24 小时、跨日待办和实验进度。用 `nebis feedback --pending --sample 20` 稳定抽样，`nebis feedback --latest --accepted` 只预览。核对固定任务 ID 后按授权写入，批量传 `--batch <id,id>`，分钟按每项计算。`--task <id> --test-result checks.json` 独立关联技术报告，不能代替业务验收。
+- `nebis feedback --latest --accepted` 只预览，不能代替核对回执。批量传 `--batch <id,id>`，分钟按每项计算。`--task <id> --test-result checks.json` 独立关联技术报告，不能代替业务验收。按版本核对 `effects --json` 的 `taskEvidence`，同会话的其他任务不能代替本次交付的证据。
 - 用 `nebis knowledge --days 30 --json` 查看 `issues`、`versions` 和 `workflows`，核对具体版本、指纹、草稿、回放和提案。缺少证据时保留未知，不根据曝光次数自动改规则。先审查任务卡及脚本，再决定是否运行回放。
 
-- 仅在用户要求且指定数据库后，运行 `nebis sync --tool zcode --db <file> [--session <id>] [--write]`。先省略 `--write` 预览。仅项目作用域，只读查询本地 SQLite 指定列，按当前项目根会话纳入子孙请求。每次显式调用重查 `--days` 窗口（默认 7 天），写入时按请求摘要合并，同会话同步用量替代快照，不后台轮询。保留标识摘要、时间、模型与计数，不导入消息、工具正文、原始会话 ID 或配置。不要自动搜索数据库或分享路径、终端历史、原始队列与配置备份。
+- 缺少 ZCode 用量时，告知用户可自行选择 `sync` 补充项目根会话与子请求的用量元数据，导入后重新读取验收卡。仅在用户要求且指定数据库后，运行 `nebis sync --tool zcode --db <file> [--session <id>] [--write]`。先省略 `--write` 预览。仅项目作用域，只读查询本地 SQLite 指定列，按当前项目根会话纳入子孙请求。每次显式调用重查 `--days` 窗口（默认 7 天），写入时按请求摘要合并，同会话同步用量替代快照，不后台轮询。保留标识摘要、时间、模型与计数，不导入消息、工具正文、原始会话 ID 或配置。不要自动搜索数据库或分享路径、终端历史、原始队列与配置备份。
 - `nebis tasks --days 7 --prices prices.json --json` 查任务边界。ZCode、Claude Code 和 Codex 提示钩子优先用任务 ID，同轮去重，缺 ID 时按新请求切分，继续或纠正可能沿用前一任务。核查推断，旧记录无边界时按项目、宿主、会话回退，轮次未知。执行成功不能代替验收。
-- 用当前项目 `tasks` 的完整 24 位任务 ID 预览 `nebis feedback --task <id> --corrected --minutes 8 --maintenance 2 --purpose delivery`。`--accepted`、`--rejected`、`--corrected` 三选一。纠正后重新等待验收，不再计作首次通过。首次通过看首次判定和纠正，验收、人工与维护分钟分别取最近明确值。分钟非负，缺失不填零。任务用途为 `delivery`（默认）、`maintenance` 或 `experiment`。只在用户明确要求记录时加 `--write`。
-- `nebis feedback --task <id> --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json` 中的版本须来自该任务的 `knowledgeIds` 或 `readIds`。`--evidence` 默认 `user`，核验要求 `test`、`ci` 或 `commit`。清单仅含 `taskId`、`knowledgeId`、`file`、`sha256`，上限 64 KiB。清单和产物都用项目根相对路径，拒绝链接和越界。核对产物完整小写 SHA-256，反馈保留清单摘要。标签或口头主张无法证明采纳，摘要匹配也不能代替测试或证明因果。
+- 记录实测时间和用途时预览 `nebis feedback --task <id> --review-token <hash> --corrected --minutes 8 --maintenance 2 --purpose delivery`。用当前项目的完整 24 位任务 ID，跳过时省略明细。`--accepted`、`--rejected`、`--corrected` 三选一。纠正后重新等待验收，不再计作首次通过。首次通过看首次判定和纠正，验收、人工与维护分钟分别取最近明确值。分钟非负，缺失不填零。任务用途为 `delivery`（默认）、`maintenance` 或 `experiment`。只在用户明确要求记录时加 `--write`。
+- 只有版本匹配且通过产物核验才有知识采用凭证。`nebis feedback --task <id> --review-token <hash> --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json` 中的版本须来自该任务的 `knowledgeIds` 或 `readIds`。`--evidence` 默认 `user`，核验要求 `test`、`ci` 或 `commit`。清单仅含 `taskId`、`knowledgeId`、`file`、`sha256`，上限 64 KiB。清单和产物都用项目根相对路径，拒绝链接和越界。附带 `--proof` 或 `--test-result` 时核对原命令与文件路径，用户确认后原样加 `--write`，保留已有的任务 ID 和令牌。核对产物完整小写 SHA-256，反馈保留清单摘要。标签或口头主张无法证明采纳，摘要匹配也不能代替测试或证明因果。
+- 同一用户的 DSH 窗口按本地日历日合计最多主动提示一次。实验按组在任务分配时以 20% 概率预抽样，只向已入样任务主动提示，不补抽。`nebis feedback --pending --sample 20` 仅稳定筛选当前列表。
+- 只有能确认用户实际看到入样卡片的宿主，才可执行 `nebis feedback --task <id> --review-token <hash> --displayed --write`。后台查询、预取和命令预览都不算展示。无法确认就留未知，不能根据应答补记展示，展示也不代表应答。
+- 在 `nebis experiment report --json` 中按组核对 `reviewSampling` 的抽中、展示、明确应答、跳过和缺失。无 `--review-token` 的手工反馈与诊断分列。保留原分组和全部入样任务作分母，跳过不算应答。任一组零应答时停止效果判定，先排查展示与应答缺失。详见[本地报告的解读](references/analytics-format.md#本地报告的解读)。
 - 项目实验先用 `nebis experiment plan --days 14`，经授权用 `nebis experiment start --days 14 --write` 启动，锁定 14–30 天。提示钩子按类型和工具为符合条件的新会话分组，目标 1:1，同会话不换组。基线跳过自动召回，候选遵循正常策略。每项真实任务只做一次，禁止用旧记录事后分组。用 `nebis experiment report --prices prices.json --json` 报告分母、缺失、基线污染和进度。差值按已知会话等权，候选减基线。金额带价格依据：`estimate` 是本地费率乘实测用量，`scenario` 是假设金额，`unknown` 是没有价目来源，`mixed` 是同币种混用依据；情景金额不能当实测费用，费用差值要求双方依据一致且已知，否则留空。二元指标逐项 95% Hoeffding 区间假设会话独立，排除缺失结果。模型分层属事后分析，反复查看或早停会影响解释。需提前结束时先预览 `nebis experiment stop`，有授权再加 `--write`。
 
 ## 找出重复问题，验证收益

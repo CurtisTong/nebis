@@ -678,11 +678,12 @@ function installPanel(ctx, config, { command, commandArgs, readReceipt }) {
 
 // 只取宿主轮次事件和首步提供的标识。同一轮来源冲突时不猜测归属。
 function hostIds(...sources) {
+  if (sources.includes(null)) return null
   const ids = {}
   for (const key of ['turn', 'task']) {
     const values = sources.flatMap((data) => [data?.[`${key}_id`], data?.[`${key}Id`], key === 'turn' ? data?.turn : null])
       .filter((id) => Number.isSafeInteger(id) || (typeof id === 'string' && id.trim() && id.length <= 256))
-    if (new Set(values.map(String)).size > 1) return {}
+    if (new Set(values.map(String)).size > 1) return null
     if (values.length) ids[`${key}_id`] = values[0]
   }
   return ids
@@ -736,7 +737,7 @@ export function apply(ctx, config = {}) {
   const receipts = createReceipts({ persist: typeof ctx.inject === 'function' || !!process.env.DSH_PROFILE_DIR })
   const timeoutMs = Number.isSafeInteger(config.recordTimeoutMs) && config.recordTimeoutMs > 0
     ? Math.min(config.recordTimeoutMs, 30_000) : 30_000
-  installPanel(ctx, config, { command, commandArgs, readReceipt: receipts.read })
+  const panel = installPanel(ctx, config, { command, commandArgs, readReceipt: receipts.read })
   // Per session, the events since the last `turn/end`. Insertion order is LRU
   // order: re-inserting on write keeps the oldest session at the front.
   const sessions = new Map()
@@ -759,7 +760,7 @@ export function apply(ctx, config = {}) {
     const state = sessionState(sessionId, session)
     if (event.type === 'turn/start') {
       const ids = hostIds(event.data ?? event)
-      if (state.started && (ids.turn_id === undefined || ids.turn_id !== state.startIds?.turn_id)) {
+      if (state.started && (ids?.turn_id === undefined || ids.turn_id !== state.startIds?.turn_id)) {
         state.events = []
         state.reads.drain()
         delete state.recallIds
@@ -797,7 +798,8 @@ export function apply(ctx, config = {}) {
     state.turns = (state.turns ?? 0) + 1
     // 没有纠正或失败的轮次也可能携带真实用量或验收。
     const shouldWrite = record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined
-    receipts.finish(state, shouldWrite ? (ts) => emit({ ...record, ts }, command, commandArgs, timeoutMs) : null)
+    receipts.finish(state, shouldWrite ? (ts) => emit({ ...record, ts }, command, commandArgs, timeoutMs) : null,
+      panel && record.cwd && (record.task_id != null || record.turn_id != null) && ((id, ts) => panel.bindReceipt(id, record, ts)))
     if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, origin, command, commandArgs, record)
   })
 

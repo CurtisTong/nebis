@@ -352,6 +352,8 @@ const warningText = {
   contaminated: ['Baseline exposure or use detected. Assignments retained.', '基线组存在曝光或使用记录，保留原分组。'],
   incomplete: ['Planned observation window incomplete.', '尚未完成计划观测期。'],
   sparse: ['One or both arms lack explicit acceptance feedback.', '至少一组缺少明确验收反馈。'],
+  noResponses: ['At least one arm has zero sampled responses. Stop effect assessment. Statistics are descriptive only.',
+    '至少一组的抽样明确应答为零，停止效果判定，仅保留描述统计。'],
   scenario: ['Scenario prices. Amounts are hypothetical, not measured charges.', '情景价：金额为假设值，不代表实测费用。'],
   unknown: ['Unknown price basis. Amounts have no price source and deltas stay empty.', '未知价格依据：金额缺少价目来源，差值留空。'],
   mixed: ['Mixed price bases within a currency. Amounts are not comparable and deltas stay empty.', '同一币种混用价格依据，金额不可比，差值留空。'],
@@ -387,6 +389,7 @@ function report(state, now, tasks, cwd, groups) {
     if (row.task?.accepted === true) day.accepted++
     if (row.task?.corrected === true) day.corrected++
   }
+  if (Object.values(arms).some((arm) => arm.reviewSampling.responded === 0)) result.warnings.push(warningText.noResponses[0])
   if (linkage.missing) result.warnings.push(warningText.missing[0])
   if (linkage.baselineContaminated) result.warnings.push(warningText.contaminated[0])
   if (completedDays < state.days) result.warnings.push(warningText.incomplete[0])
@@ -476,8 +479,8 @@ function format(result, zh) {
   const sampling = experiment?.reviewSampling ?? plan?.reviewSampling
   if (sampling) {
     const percent = `${sampling.probability * 100}%`
-    lines.push(zh ? `任务分配时在每组独立随机抽样 ${percent}，跳过计入缺失，诊断反馈单列。` :
-      `Random review sample of ${percent} per arm at assignment. Skips count as missing. Diagnostic feedback is separate.`)
+    lines.push(zh ? `任务分配时在每组独立随机抽样 ${percent}，跳过计入缺失，手工和诊断反馈单列。` :
+      `Random review sample of ${percent} per arm at assignment. Skips count as missing. Manual and diagnostic feedback are separate.`)
     if (sampling.addedDuringExperiment) lines.push(zh ? `中途新增抽样观测 ${sampling.startedAt}，保留原分组，历史任务不补抽。` :
       `Review sampling added mid-experiment at ${sampling.startedAt}. Earlier assignments retained without retrospective sampling.`)
   }
@@ -498,13 +501,16 @@ function format(result, zh) {
       const label = arm === a ? (zh ? '基线' : 'Baseline') : (zh ? '候选' : 'Candidate')
       const r = arm.reviewSampling
       const rate = (n) => n === null ? na : `${(100 * n).toFixed(1)}%`
-      lines.push(zh ? `${label}抽样覆盖 ${r.sampled}/${r.eligible}（${rate(r.coverage)}），未观测 ${r.unobserved}，应答 ${r.responded}/${r.sampled}（${rate(r.responseRate)}），缺失 ${r.missing}，其中跳过 ${r.skipped}` :
-        `${label} sample coverage ${r.sampled}/${r.eligible} (${rate(r.coverage)}), unobserved ${r.unobserved}, responses ${r.responded}/${r.sampled} (${rate(r.responseRate)}), missing ${r.missing} including ${r.skipped} skips`)
-      lines.push(zh ? `${label}另列诊断反馈 ${r.diagnostic.responded}，其他未入样反馈 ${r.other.responded}` :
-        `${label} separate feedback counts for diagnostics ${r.diagnostic.responded} and other reviews ${r.other.responded}`)
+      lines.push(zh ? `${label}抽样覆盖 ${r.sampled}/${r.eligible}（${rate(r.coverage)}），未观测 ${r.unobserved}，确认展示 ${r.displayed}/${r.sampled}（下界 ${rate(r.displayRate)}），展示未知 ${r.displayUnknown}` :
+        `${label} sample coverage ${r.sampled}/${r.eligible} (${rate(r.coverage)}), unobserved ${r.unobserved}, confirmed displays ${r.displayed}/${r.sampled} (lower bound ${rate(r.displayRate)}), display unknown ${r.displayUnknown}`)
+      lines.push(zh ? `${label}明确应答 ${r.responded}/${r.sampled}（${rate(r.responseRate)}），缺失 ${r.missing}，其中跳过 ${r.skipped}，应答未知 ${r.unknown}` :
+        `${label} explicit responses ${r.responded}/${r.sampled} (${rate(r.responseRate)}), missing ${r.missing} including ${r.skipped} skips and ${r.unknown} unknown responses`)
+      lines.push(zh ? `${label}另列手工反馈 ${r.other.responded}，诊断反馈 ${r.diagnostic.responded}` :
+        `${label} separate manual reviews ${r.other.responded}, diagnostic reviews ${r.diagnostic.responded}`)
       lines.push(zh ? `${label}已记录曝光 ${arm.exposed.positive}/${arm.assigned}，读取 ${arm.used.positive}/${arm.assigned}（全部分组任务，覆盖率下界）` :
         `${label} recorded exposure ${arm.exposed.positive}/${arm.assigned}, reads ${arm.used.positive}/${arm.assigned} (all assigned tasks, lower bounds)`)
     }
+    for (const warning of warnings) lines.push(zh ? Object.values(warningText).find(([en]) => en === warning)[1] : warning)
     lines.push(zh ? `金额依据 ${basisLabels[costBasis]}` : `Cost basis ${basisLabels[costBasis]}`)
     lines.push(zh ? '指标  基线组 / 候选组 / 差值（已知任务数/分组任务数）' : 'Metric  baseline / candidate / delta (known/assigned tasks)')
     const item = (v) => `${v.sessionMean ?? na} (${v.known}/${v.known + v.missing})`
@@ -529,7 +535,6 @@ function format(result, zh) {
     }
     lines.push(zh ? '每日任务数（基线/候选/已关联）' : 'Daily tasks (baseline/candidate/matched)')
     lines.push(result.daily.map((d) => `D${d.day} ${d.baseline}/${d.candidate}/${d.matched}`).join('  '))
-    for (const warning of warnings) lines.push(zh ? Object.values(warningText).find(([en]) => en === warning)[1] : warning)
   }
   lines.push(zh ? '仅观测 14–30 天内的正常任务，每项执行一次。基线组跳过自动召回，候选组照常召回。所有分组任务计入覆盖率，差值按有记录的会话等权计算（候选减基线）。模型为事后分层。95% 区间假设会话独立，仅涵盖已知反馈。金额标明价格依据：情景金额为假设值，费用差值要求双方依据一致且已知。多次查看、缺失和污染会影响判断，不能据此断言因果。' : note)
   return lines.join('\n')

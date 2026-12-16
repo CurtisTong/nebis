@@ -41,7 +41,8 @@ test('今日入口只读，展示未命中、实验进度和待验收，确认�
   assert.equal(report.recall.exposed.known, 1)
   assert.equal(report.recall.exposed.positive, 0)
   assert.equal(report.pending.total, 1)
-  assert.equal(report.actions[0].action, 'review-deliveries')
+  assert.equal(report.pending.review, null)
+  assert.ok(!report.actions.some((item) => item.action === 'review-deliveries'))
   assert.doesNotMatch(JSON.stringify(report), /private-|nebis-daily-/)
   const text = run(['today', '--locale', 'zh'])
   assert.match(text, /累计待验收 1/)
@@ -51,6 +52,37 @@ test('今日入口只读，展示未命中、实验进度和待验收，确认�
   assert.deepEqual(snapshot(), before)
   json(['feedback', '--task', report.pending.recent[0].taskId, '--accepted', '--write'])
   assert.equal(json(['today']).pending.total, 0)
+})
+
+test('ZCode 单项验收固定快照，查询不确认展示，导入用量必须另行选择', (t) => {
+  const { cwd, run, json } = project(t)
+  const submit = (turn) => run(['hook', '--tool', 'zcode'], { hook_event_name: 'UserPromptSubmit',
+    session_id: 'private-session', task_id: 'orders', turn_id: turn, prompt: '修复导出' })
+  submit('one')
+  const { review } = json(['feedback', '--pending'])
+  assert.deepEqual(json(['today']).pending.review, review)
+  assert.match(review.syncPreview, /sync --tool zcode --db/)
+  assert.equal(review.tokens, null)
+  assert.equal(review.humanMinutes, null)
+  assert.deepEqual(review.adoptedIds, [])
+  for (const args of [['today'], ['feedback', '--pending']]) {
+    const text = run([...args, '--locale', 'zh'])
+    for (const part of [review.taskId, review.reviewToken, '--minutes', '--skip', review.syncPreview]) assert.ok(text.includes(part), text)
+    assert.doesNotMatch(text, /private-|nebis-daily-/)
+  }
+  const stats = path.join(cwd, '.nebis', 'stats')
+  assert.ok(!fs.existsSync(path.join(stats, 'review-displays')))
+  const preview = () => json([...json(['today']).pending.review.previewCommands.accepted.split(' ').slice(1), '--minutes', '2.5'])
+  const before = preview()
+  assert.equal(before.written, false)
+  assert.ok(before.writeCommand.includes(`--task ${review.taskId} --review-token ${review.reviewToken}`))
+  submit('two')
+  const confirm = (result, code) => json(result.writeCommand.split(' ').slice(1), undefined, code)
+  confirm(before, 2)
+  assert.ok(!fs.existsSync(path.join(stats, 'feedback')))
+  assert.equal(confirm(preview()).written, true)
+  assert.equal(json(['tasks']).tasks[0].humanMinutes, 2.5)
+  assert.equal(json(['today']).pending.review, null)
 })
 
 test('维护和实验开销进入分子，不能增加交付成功分母，缺失明细不估总价', () => {
@@ -162,7 +194,12 @@ test('真实入口贯通自动召回、显式验收、采用凭证、日报及�
   const body = 'delivery evidence'
   fs.writeFileSync(file('result.txt'), body)
   put('proof.json', { taskId: task.id, knowledgeId: version, file: 'result.txt', sha256: sha256(body) })
-  const review = ['feedback', '--task', task.id, '--accepted', '--knowledge', version, '--evidence', 'test', '--proof', 'proof.json', '--minutes', '2', '--maintenance', '1']
+  const card = json(['today']).pending.review
+  assert.deepEqual(card.knowledgeIds, [version])
+  assert.deepEqual(card.adoptedIds, [])
+  assert.equal(card.syncPreview, null)
+  assert.ok(run(['feedback', '--pending']).includes(`--knowledge ${version} --evidence test --proof proof.json`))
+  const review = [...card.previewCommands.accepted.split(' ').slice(1), '--knowledge', version, '--evidence', 'test', '--proof', 'proof.json', '--minutes', '2', '--maintenance', '1']
   assert.equal(json(review).written, false)
   json([...review, '--purpose', 'oops', '--write'], undefined, 2)
   assert.equal(json([...review, '--purpose', 'delivery', '--write']).written, true)

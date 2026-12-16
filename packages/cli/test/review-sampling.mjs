@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { observeTask } from '../src/boundaries.mjs'
 import { assignExperiment, buildExperiment } from '../src/experiment.mjs'
 import { pendingFeedback } from '../src/feedback.mjs'
+import { reviewHistory } from '../src/review-sampling.mjs'
 import { appendQueue } from '../src/store.mjs'
 import { buildTasks } from '../src/tasks.mjs'
 import { sha256 } from '../src/util.mjs'
@@ -124,6 +125,32 @@ test('用户库仅隔离已知外项目的任务歧义，本项目归属不明�
   assert.equal(fs.readFileSync(file, 'utf8'), before)
 })
 
+test('展示只接受带实验标识的抽样事件，旧跳过记录仍可读取', (t) => {
+  const { cwd, stats, observe } = sandbox(t)
+  const { id } = observe(1)
+  const read = () => reviewHistory('project', cwd, id, Date.now())
+  const { file, displayFile } = read()
+  assert.equal(file, path.join(stats, 'review-history', `${id}.jsonl`))
+  assert.equal(displayFile, path.join(stats, 'review-displays', `${id}.jsonl`))
+  for (const target of [file, displayFile]) fs.mkdirSync(path.dirname(target))
+  const write = (target, row) => fs.writeFileSync(target, `${JSON.stringify(row)}\n`)
+  const legacy = { ts: new Date().toISOString(), activity: sha256('activity'), status: 'skip', kind: 'routine', experimentId: null }
+  const display = { ...legacy, kind: 'sample', status: 'displayed', experimentId: 'a'.repeat(32) }
+  write(file, display)
+  assert.throws(read, /Invalid review history/)
+  write(file, legacy)
+  assert.deepEqual(read().rows, [legacy])
+  for (const change of [{ status: 'skip' }, { kind: 'routine' }, { kind: 'other' }, { kind: 'diagnostic' }, { experimentId: null }]) {
+    write(displayFile, { ...display, ...change })
+    assert.throws(read, /Invalid review history/)
+  }
+  write(displayFile, display)
+  assert.deepEqual(read().rows, [legacy, display])
+  fs.unlinkSync(displayFile)
+  fs.symlinkSync(file, displayFile)
+  assert.throws(read, /Invalid task log/)
+})
+
 test('两组在分配时独立入样，跳过与诊断不充当随机应答，缺失保留分母', (t) => {
   const { cwd, run, file, observe, pending, state } = sandbox(t)
   run(['experiment', 'start', '--write'])
@@ -150,11 +177,32 @@ test('两组在分配时独立入样，跳过与诊断不充当随机应答，�
     assert.equal(card.sampleProbability, 0.2)
   }
   const [a, b] = samples.baseline
-  const [c] = samples.candidate
+  const [c, d] = samples.candidate
   const submit = (task, status) => run([...review(pending().find((r) => r.taskId === task.id), status), '--write'])
-  submit(a, 'accepted')
+  const before = run(['experiment', 'report']).arms.baseline.reviewSampling
+  assert.equal(before.displayed, 0)
+  assert.equal(before.displayUnknown, before.sampled)
+  const card = cards.find((r) => r.taskId === a.id)
+  const display = [...review(card, 'displayed'), '--write']
+  run(review(card, 'displayed'), 2)
+  run(['feedback', '--task', a.id, '--displayed', '--write'], 2)
+  run([...review(cards.find((r) => r.taskId === control.task.id), 'displayed'), '--write'], 2)
+  assert.equal(fs.existsSync(reviewHistory('project', cwd, a.id, Date.now()).displayFile), false)
+  assert.equal(run(display).written, true)
+  assert.equal(run(display).duplicate, true)
+  const history = reviewHistory('project', cwd, a.id, Date.now())
+  assert.equal(fs.existsSync(history.file), false)
+  assert.deepEqual(history.rows.map((row) => [row.status, row.kind]), [['displayed', 'sample']])
+  assert.equal(pending().find((r) => r.taskId === a.id).reviewToken, card.reviewToken)
+  const shown = run(['experiment', 'report']).arms.baseline.reviewSampling
+  assert.equal(shown.displayed, 1)
+  assert.equal(shown.responded, 0)
+  assert.equal(shown.unknown, shown.sampled)
+  run([...review(card, 'accepted'), '--write'])
   submit(b, 'skip')
+  assert.match(run(['experiment', 'report']).warnings.join(' '), /zero sampled responses/i)
   submit(c, 'corrected')
+  run(['feedback', '--task', d.id, '--accepted', '--write'])
   observe(control.n, '不对，应该导出全部订单')
   assert.equal(pending().find((r) => r.taskId === control.task.id).reviewKind, 'diagnostic')
   submit(control.task, 'rejected')
@@ -164,9 +212,14 @@ test('两组在分配时独立入样，跳过与诊断不充当随机应答，�
     const { assigned, reviewSampling: review } = report.arms[arm]
     assert.equal(review.eligible, assigned)
     assert.equal(review.sampled, samples[arm].length)
+    assert.equal(review.displayed, Number(arm === 'baseline'))
+    assert.equal(review.displayUnknown, review.sampled - review.displayed)
+    assert.equal(review.displayRate, review.displayed / review.sampled)
     assert.equal(review.responded, 1)
     assert.equal(review.missing, review.sampled - 1)
     assert.equal(review.skipped, Number(arm === 'baseline'))
+    assert.equal(review.unknown, review.missing - review.skipped)
+    assert.equal(review.other.accepted, Number(arm === 'candidate'))
     assert.ok(Math.abs(review.responseRate - 1 / review.sampled) < 1e-10)
     assert.ok(Math.abs(review.coverage - review.sampled / review.eligible) < 1e-10)
     assert.equal(review.diagnostic.rejected, Number(arm === control.arm))
@@ -175,13 +228,36 @@ test('两组在分配时独立入样，跳过与诊断不充当随机应答，�
     assert.equal(report.arms[arm].accepted.known, Number(arm === 'baseline'))
   }
   assert.equal(report.delta.accepted, null)
+  assert.doesNotMatch(report.warnings.join(' '), /zero sampled responses/i)
   const all = run(['tasks']).tasks
   assert.equal(all.find((task) => task.id === control.task.id).accepted, false)
   assert.equal(all.find((task) => task.id === other.task.id).corrected, true)
   const absent = buildExperiment('project', cwd, { tasks: [] })
   assert.equal(absent.arms.baseline.reviewSampling.missing, samples.baseline.length)
+  assert.equal(absent.arms.baseline.reviewSampling.displayed, 1)
+  assert.equal(absent.arms.baseline.reviewSampling.skipped, 1)
   assert.equal(fs.readFileSync(file, 'utf8'), initial)
   assert.doesNotMatch(initial, /private-/)
+})
+
+test('项目实验覆盖用户库入口，历史任务和无标识轮次可手选但不能主动推荐', (t) => {
+  const { cwd, run } = sandbox(t)
+  fs.mkdirSync(path.join(os.homedir(), '.nebis'))
+  const row = { ts: new Date().toISOString(), session: 'private-session', tool: 'deepseek-harness',
+    project: path.basename(cwd), cwd, source: 'plugin', signals: [] }
+  const read = () => pendingFeedback('user', cwd)
+  appendQueue('user', row, { cwd })
+  assert.equal(read().review, null)
+  appendQueue('user', { ...row, turn: sha256('turn').slice(0, 24) }, { cwd })
+  const card = read().review
+  assert.ok(card.deliveryKey)
+  run(['experiment', 'start', '--write'])
+  const manual = read()
+  assert.equal(manual.total, 2)
+  assert.equal(manual.review, null)
+  assert.ok(manual.tasks.every((task) => !task.featured && !task.deliveryKey))
+  run([...review(card, 'accepted'), '--scope', 'user', '--write'], 2)
+  assert.ok(!fs.existsSync(path.join(os.homedir(), '.nebis', 'stats', 'feedback')))
 })
 
 test('实验结束使旧确认失效，跳过日志被替换为链接或损坏时拒绝写入', (t) => {
@@ -223,6 +299,8 @@ test('运行中旧实验不回填历史抽样，旧会话沿用原组，增加�
   assert.equal(pending()[0].sampleProbability, null)
   assert.equal(assignExperiment('project', cwd, first).arm, original.arm)
   const old = run(['experiment', 'report'])
+  assert.equal(old.arms[original.arm].reviewSampling.displayRate, null)
+  assert.equal(old.arms[original.arm].reviewSampling.displayUnknown, 0)
   assert.equal(old.arms[original.arm].reviewSampling.responseRate, null)
   assert.equal(old.arms[original.arm].reviewSampling.coverage, null)
   assert.equal(fs.readFileSync(file, 'utf8'), legacy)

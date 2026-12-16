@@ -539,7 +539,7 @@ export function createPanel({
     }
   }
 
-  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, now, reminderDir: stateFile && path.dirname(stateFile) })
+  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, readReceipt, now, reminderDir: stateFile && path.dirname(stateFile) })
   const assistant = createAssistant({
     run: kernel, scope, shortcuts, stateFile, reflector, now, environment,
     due,
@@ -555,7 +555,7 @@ export function createPanel({
       watching: Boolean(watcher?.watching),
       watchers: watcher?.watchers ?? 0,
       due: due(),
-      receipt: readReceipt(),
+      receipt: shortcuts.receipt(),
       assistant: assistant.snapshot(),
       error: lastError,
     }
@@ -770,6 +770,7 @@ export function createPanel({
       return storeRoot
     },
     revisionState,
+    bindReceipt: shortcuts.bindReceipt,
     assistant,
     report,
     trace,
@@ -849,11 +850,15 @@ export function createPanel({
               case 'corrections':
               case 'correctionPreview':
               case 'correctionConfirm':
+              case 'receiptReview':
+              case 'reviewDisplayed':
               case 'pending':
               case 'knowledge':
               case 'feedbackPreview':
               case 'feedbackConfirm': {
-                const fields = body.op === 'feedbackPreview' ? ['taskId', 'status', 'reviewToken']
+                const fields = body.op === 'feedbackPreview' ? ['taskId', 'status', 'reviewToken', 'receiptId']
+                  : body.op === 'receiptReview' ? ['receiptId']
+                  : body.op === 'reviewDisplayed' ? ['taskId', 'reviewToken']
                   : body.op === 'governInspect' ? ['ids']
                   : ['governPreview', 'correctionPreview'].includes(body.op) ? ['decision']
                     : ['feedbackConfirm', 'correctionConfirm', 'governConfirm'].includes(body.op) ? ['token'] : []

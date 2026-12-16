@@ -67,7 +67,7 @@ export function createReceipts({ persist = true } = {}) {
       } else if (state.pending) return
       current = state.pending = { status: 'waiting', at: now(), reason: null, id: randomUUID() }
     },
-    finish(state, write) {
+    finish(state, write, bind) {
       const at = now()
       const pending = state.pending ?? { id: randomUUID() }
       const latest = !state.pending || current === pending
@@ -83,7 +83,11 @@ export function createReceipts({ persist = true } = {}) {
       const result = write(at).then((reason) => {
         const status = reason === null ? 'recorded' : reason === 'unconfirmed' ? 'unknown' : 'failed'
         const done = { ...receipt, at: now(), status, reason }
-        if (current === receipt) current = done
+        if (current === receipt) {
+          current = done
+          // 导航失败不影响写入回执或首轮证据。旧轮异步查询不能替换当前轮。
+          if (bind && status === 'recorded') void bind(done.id, at).catch(() => {})
+        }
         return done
       })
       if (!loaded || claimed) return

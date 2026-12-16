@@ -14,6 +14,8 @@ npx skills add CurtisTong/nebis
 - **setup** 预览安装和升级，**preflight** 在派发前校验两臂。
 - **conflicts**、**improve** 与 **lessons** 用于人工复核，**ranking** 预览收益权重。
 - **recall** 在任务前查找有效记忆和技能描述，只打开相关正文。
+- **today** 和 **feedback --pending** 在 0.6.0 中提供固定任务 ID 和 `reviewToken`，先预览，用户确认后再写入。
+- **experiment report** 分组核对抽样、展示、应答和跳过。任一组零应答时停止效果判定。
 - **outcomes** 按宿主比较两个窗口中的失败和明确纠正。
 - **gaps** 从不同会话找出重复信号并提示已有提案。
 - **health** 根据真实读取及关联的失败和纠正安排技能复查。

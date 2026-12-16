@@ -3066,6 +3066,26 @@ check('待办回执随本轮事件更新，未收到或超时不能沿用成功�
   }
 })
 
+await checkAsync('回执按钮只传宿主回执号，打开单项卡，预览绑定原回执，失效后可手动核对', async () => {
+  const receipt = { id: 'current', status: 'recorded', canReview: true }
+  const task = { ...reviewTask, tool: 'deepseek-harness', reviewKind: 'routine', featured: true }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT,
+    meta: { assistant: createPanel().assistant.snapshot(), receipt },
+    routes: { shortcut: ({ op, receiptId }) => op === 'receiptReview'
+      ? { ok: true, value: { receiptId, taskProject: 'demo', tasks: [task] } }
+      : { ok: false, errorKey: 'task.stale' } } })
+  await page.render().button('验收本次交付').props.onClick()
+  const opened = page.requests.at(-1).body
+  assert(opened.receiptId === receipt.id && Object.keys(opened).sort().join(',') === 'locale,op,receiptId', '导航不得指定目录或任务')
+  assert(page.render().text.includes(task.taskId) && !page.render().button('确认记录'), '回执只打开卡片')
+  await page.render().button('通过').props.onClick()
+  const preview = page.requests.at(-1).body
+  assert(preview.op === 'feedbackPreview' && preview.receiptId === receipt.id && preview.reviewToken === task.reviewToken, '预览丢失绑定')
+  assert(page.render().button('返回任务列表') && !page.render().button('确认记录'), '失效预览必须回到手选')
+  page.store.set({ meta: { ...page.store.get().meta, receipt: { ...receipt, canReview: false } } })
+  assert(!page.render().button('验收本次交付') && page.render().button('审阅任务'), '失效回执不得保留直达入口')
+})
+
 await checkAsync('任务验收限制范围和参数，预览后仅能确认一次', async () => {
   const calls = []
   const { page, click, panel, post } = reviewPage({

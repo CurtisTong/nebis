@@ -14,6 +14,8 @@ The skill guides the agent through these tasks.
 - **setup** previews wiring and upgrades. **preflight** checks both arms before dispatch.
 - **conflicts**, **improve** and **lessons** guide review. **ranking** previews measured weights.
 - **recall** searches active memory and skill descriptions before work. Only open relevant results.
+- **today** and **feedback --pending** in 0.6.0 provide a fixed task ID and `reviewToken`. Preview the review and wait for user confirmation before saving.
+- **experiment report** separates sampling, displays, responses and skips by arm. Stop assessing effects if either arm has zero responses.
 - **outcomes** compares observed failures and explicit corrections by tool across two windows.
 - **gaps** finds recurring signals and related proposals across sessions.
 - **health** prioritizes skills using recorded reads, failures and corrections.

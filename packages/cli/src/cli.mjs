@@ -114,6 +114,7 @@ Usage: nebis <command> [options]
   sync --tool zcode --db <path>  preview local project usage, --write imports metadata
   tasks [--days <n>]      inspect task boundaries, host usage and explicit acceptance
   feedback --pending [--sample <percent>]  list deliveries awaiting review
+  feedback --task <id> --review-token <hash> --displayed --write  confirm a visible sampled card
   feedback --latest --accepted  preview a review and get a pinned task ID
   feedback --batch <id,id> --accepted  preview several reviews, --write saves them
   feedback --task <id> --test-result <path>  attach a local test summary
@@ -192,6 +193,7 @@ Options:
   --db <path>             local ZCode SQLite database for sync
   --task <id>             task digest from tasks for feedback
   --pending               list tasks awaiting feedback
+  --displayed             confirm visibility of the sampled task card
   --latest                preview feedback for the latest task
   --sample <percent>      stable share of pending tasks (1..100)
   --batch <id,id>         explicit task digests for feedback
@@ -2492,7 +2494,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--displayed', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2534,6 +2536,7 @@ export async function main(argv = process.argv.slice(2)) {
         db: { type: 'string' },
         task: { type: 'string' },
         pending: { type: 'boolean' },
+        displayed: { type: 'boolean' },
         latest: { type: 'boolean' },
         sample: { type: 'string' },
         batch: { type: 'string' },
@@ -2623,7 +2626,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 async function dispatch(command, flags, args, cwd) {
   const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
-    pending: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
+    pending: 'feedback', displayed: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
     purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) die(`--${flag} is only for ${owner}`, 2)

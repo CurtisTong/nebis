@@ -20,7 +20,9 @@ The example checker looks for `npm test` in the skill text. Expect `0/3 → 3/3`
 - To find recurring corrections, [investigate repeated signals](#investigate-repeated-signals-and-measure-costs), then [review the evidence and file a proposal](#how-it-works).
 - To evaluate a change, [check task outcomes](#import-local-usage-and-review-tasks) before interpreting [efficiency scores](#reading-the-efficiency-score) or [paired comparisons](#offline-reports-and-task-costs).
 
-> **Version requirements.** Use 0.5.1 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+> **Version requirements.** Use 0.6.0 or the corresponding checkout for these features. npm 0.2.0 predates `today`, `knowledge`, `setup --uninstall`, `sync`, `feedback`, `experiment` and some task, skill and cost report extensions. This guide describes the current checkout. Check `node packages/cli/bin/nebis.mjs --help` from the repository root. To try this build elsewhere, run the examples in the target project and replace `nebis` with `node /path/to/nebis/packages/cli/bin/nebis.mjs`.
+
+**Review a delivery in 0.6.0.** Open the review card from the current DSH receipt. In ZCode or a terminal, run `nebis today` or `nebis feedback --pending`, check the project, time and task ID, then copy the preview command. Confirm to save your verdict or choose Skip.
 
 **0.5.1 fixes**
 
@@ -653,6 +655,8 @@ today                     review daily work, pending reviews and experiment prog
 knowledge [--days <n>]    review guidance versions, recurring issues and skill changes
 feedback --pending [--sample <percent>]  list tasks awaiting review
 feedback [--task <id>] --accepted|--rejected|--corrected [--write]  preview or record one verdict or correction
+feedback --task <id> --review-token <hash> --skip [--write]  skip this snapshot
+feedback --task <id> --review-token <hash> --displayed --write  host confirms a sampled card was visible
 experiment plan|start|stop|report [--days 14..30]  study project recall, add --write to start or stop
 cost [--days 7] [--prices prices.json]  estimate observed costs by currency
 cost --examples          print a local price table template
@@ -783,7 +787,7 @@ Annotate task pairs with both anonymous `sourceProject` and `targetProject` code
 
 ```bash
 nebis today
-nebis feedback --pending --sample 20
+nebis feedback --pending
 nebis feedback --latest --accepted
 nebis feedback --batch 0123456789abcdef01234567,123456789abcdef012345678 --accepted
 nebis feedback --task 0123456789abcdef01234567 --test-result checks.json
@@ -791,7 +795,15 @@ nebis knowledge --days 30 --json
 nebis insights --days 90 --html
 ```
 
-`today` shows the last 24 hours, outstanding reviews and proposals, experiment progress and up to three actions. It is read-only. `--pending` lists tasks awaiting review. `--sample` selects a stable 1–100% share by task digest. `--latest` previews a command with a pinned task ID and refuses ties. `--batch` checks all IDs before writing. Minutes apply to each task. Add `--write` after review. A new correction reopens a previously accepted task. A later pass keeps the original first-pass failure.
+`today` is a read-only summary of the last 24 hours, outstanding reviews and proposals, experiment progress and up to three actions. `feedback --pending` lists tasks awaiting review. When a delivery qualifies, both highlight one task with a fixed task ID, `reviewToken` and a preview command you can copy. With `--json`, look for `previewCommands` under `pending.review` in `today` or `review` in `feedback --pending`. If the delivery lacks a reliable identifier, check the list manually. Avoid guessing by recency.
+
+1. Check the project, host, time and task ID. Copy the preview command for that task, for example `nebis feedback --scope project --task <id> --review-token <hash> --accepted`. You can choose `--rejected`, `--corrected` or `--skip` instead.
+2. To record measured time or cost purpose, include `--minutes 8 --maintenance 2 --purpose delivery` in the verdict preview with your actual values. Omit these options when skipping.
+3. Check the preview, then run the confirmation command it supplies (`writeCommand` in JSON). Keep the scope, task ID and `--review-token` intact. Only `--write` saves the decision. Refresh the list and preview again after new activity, test results or feedback. Skipping leaves acceptance unknown for this snapshot. A correction reopens review and rules out a first pass even if the next review succeeds.
+
+If ZCode usage is missing, you can choose `nebis sync --tool zcode --db <file>` to preview usage metadata for this project’s root sessions and child requests. Add `--write` to import after checking it, then refresh the review card. Opening the review list never searches for or reads a personal database. Usage alone cannot establish acceptance or knowledge adoption.
+
+`feedback --pending --sample 20` filters the current list to a stable 20% by task digest (range 1–100%). `--latest` only previews and requires an explicit ID for ties. `--batch` checks all IDs before writing. Minutes apply to each task.
 
 `--test-result` accepts a project-relative JSON file up to 64 KiB, such as `{"status":"passed"}` or `{"status":"failed"}`, or a Jest/Vitest summary with `success`, `numPassedTests` and `numFailedTests`. An optional `taskId` must match. Only the digest, time, status and task ID are retained. The CLI runs no scripts. A test receipt alone leaves business acceptance unchanged.
 
@@ -803,7 +815,7 @@ Dashboard trends use UTC months and task types. Boundary months can be partial. 
 
 ### Reflection usage and panel reviews
 
-Use matching 0.5.1 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
+Use matching 0.6.0 versions of the DSH plugin and CLI. The plugin uses `nebis reflection-usage --scope user|project --json` to register a random request ID before invoking a model and finalize it on success, failure or cancellation. Unsent calls are excluded. Replaying a receipt is idempotent. A new model retry has its own ID. The selected store retains measurements under `stats/reflection-usage/` without prompts, responses or raw request IDs. Receipts do not open new batches.
 
 `cost.usage.reflection` identifies the reflection share of maintenance costs. `today --json` exposes `reflectionUsage`. Windows use the call start time and distinguish automatic and manual runs. A reported total without cache details can supply tokens alone. Missing usage, rates or receipts leave cost per accepted delivery and its score unknown. Priced subtotals remain visible. Paired comparisons use only the supplied `overhead` and do not subtract these local charges again.
 
@@ -821,11 +833,17 @@ Run `nebis corrections --json` for candidate IDs, evidence and reviewed rules. S
 
 The DSH inbox shows the time and receipt for the current turn. It distinguishes a missing event, a pending write, a configured skip, a failed command and an unconfirmed result. Only a successful command with a matching receipt confirms recording. First observation may differ from first installation. Open the connection check from the inbox to investigate.
 
-Task review highlights one item. DSH windows share one optional prompt per user per local calendar day. The full list remains available. Get the ID and `reviewToken` from `nebis feedback --pending --json`, preview `nebis feedback --task <id> --skip --review-token <hash>` and add `--write` to confirm. Skipping leaves acceptance unknown for that snapshot. Tests are supporting evidence. `effects --json` retains session summaries and lists `taskEvidence` and unassigned exposures by version. Evidence from another task in the session cannot stand in for this task.
+**Review from a DSH receipt.** This shortcut uses the user store with the 0.6.0 plugin and CLI. The host matches the project, session, task or turn ID and corresponding queue entry locally. A unique match to the pending snapshot lets you click **Review this delivery** within five minutes of receipt. The click only opens that card. If the receipt expires, is ambiguous or fails to match, select the task manually in **Inbox → Review tasks**. A late receipt for an order export cannot replace a login page task under review.
 
-Each experiment arm samples tasks at assignment with probability 20%. Check `reviewSampling` in `experiment report --json` for responses and missing data by arm. Review diagnostics and unsolicited feedback separately. Existing assignments remain intact without retrospective sampling. `feedback --pending --sample` only filters the current list.
+Choose **Pass**, **Fail**, **Needs correction** or **Skip**. Check the project, time and task ID in the preview, then click **Confirm decision**. The panel checks both the task ID and `reviewToken` at preview and write time. If the snapshot changes or the receipt expires, preview again from the manual list. Skipping leaves acceptance unknown. A passing test alone cannot establish acceptance.
 
-After reading `feedback --pending`, the panel supplies `--task <id> --review-token <hash>` at preview and write time. New activity, test results or feedback invalidate the confirmation. Direct CLI feedback by task ID remains available. Each version in `knowledge --json` includes up to ten recent single-version tasks under `tasks.rows` without prompts or paths.
+**Experiment prompts and reporting.** DSH windows share at most one proactive prompt per user per local calendar day. During an experiment only sampled tasks qualify for prompts. The manual list stays available. Each arm samples tasks at assignment with probability 20%. Assignments stay fixed and there are no retrospective draws. `feedback --pending --sample` only filters the list.
+
+Only a host that can confirm the sampled review card was visible to the user may run `nebis feedback --task <id> --review-token <hash> --displayed --write`. Background queries, prefetches and preview commands do not count as displays. Leave visibility unknown if unconfirmed. Record displays and responses independently. Neither implies the other.
+
+Check `reviewSampling` by arm in `nebis experiment report --json` for sampled tasks, confirmed displays, explicit responses, skips and missing responses. The display rate lower bound and response rate both use the original sampled count, including unknown displays, skips and nonresponses. Manual feedback without `--review-token`, feedback on unsampled tasks and diagnostic reviews are reported separately from sampled responses. **If either arm has zero responses, stop assessing effects** and investigate visibility and missing responses first.
+
+`effects --json` retains session summaries and lists `taskEvidence` and unassigned exposures by version. Evidence from another task in the session cannot stand in for this task. Each version in `knowledge --json` includes up to ten recent single-version tasks under `tasks.rows` without prompts or paths.
 
 ### Recall sources and missed matches
 
@@ -866,7 +884,7 @@ Only selected session, request and turn columns are queried. Stored rows contain
 
 ZCode, Claude Code and Codex CLI `UserPromptSubmit` hooks record task boundaries without prompt text. An explicit task ID takes precedence. A repeated turn is deduplicated. Without an ID, a new request starts a task while recognized continuations and corrections stay with the previous task. Check inferred boundaries. Events use task or turn links before timestamps. Older records without boundaries fall back to one task per project, host and session, with unknown turns.
 
-**Record manual feedback.** Substitute the task ID and measured minutes. This previews a correction.
+**Record manual feedback.** The example omits `--review-token`, so the experiment counts it separately. To respond to a sampled review, keep the task ID and token from the card’s preview command. Substitute the task ID and measured minutes. This previews a correction.
 
 ```bash
 nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --maintenance 2 --purpose delivery
@@ -874,13 +892,13 @@ nebis feedback --task 0123456789abcdef01234567 --corrected --minutes 8 --mainten
 
 Choose a retained task in this project by its full 24-hex `tasks` ID. Omit `--task` only for a unique match. Choose exactly one of `--accepted`, `--rejected` or `--corrected`. Preview first, then add `--write` to append. A correction rules out first pass and reopens a reviewed task. Otherwise the first explicit verdict determines first pass. Execution success alone leaves acceptance unknown. The latest explicit verdict, human minutes (`--minutes`) and maintenance minutes (`--maintenance`) are independent. Use nonnegative minutes, including zero when measured. Omitted values do not imply zero. `--purpose` labels task costs as `delivery` (default), `maintenance` or `experiment`.
 
-**Optionally attach proof.** Importing usage alone cannot reconstruct knowledge versions. Check for a prompt hook task boundary and a version actually shown or read in `tasks --json`. If both `knowledgeIds` and `readIds` are empty, record manual feedback without `--proof`.
+**Optionally attach proof of knowledge adoption.** Importing usage alone cannot reconstruct knowledge versions. Check for a prompt hook task boundary and a version actually shown or read in `tasks --json`. If both `knowledgeIds` and `readIds` are empty, record manual feedback without `--proof`.
 
 ```bash
 nebis feedback --task 0123456789abcdef01234567 --accepted --evidence test --knowledge skill:orders@0123456789ab --proof proof.json
 ```
 
-`--evidence` defaults to `user`. A `test`, `ci` or `commit` label and a versioned `--knowledge` ID alone are manual claims. For `--proof`, supply one of these three labels, `--task` and an exact version from that task’s `knowledgeIds` or `readIds` (`skill:orders@0123456789ab` or `memory:build@0123456789ab`). Use exactly four fields in `proof.json` and substitute the artifact’s actual lowercase SHA-256.
+For `--proof` or `--test-result`, check the file path and preview, then add `--write` to the same command, keeping the original task ID and any token. `--evidence` defaults to `user`. A `test`, `ci` or `commit` label and a versioned `--knowledge` ID alone are manual claims. For `--proof`, supply one of these three labels, `--task` and an exact version from that task’s `knowledgeIds` or `readIds` (`skill:orders@0123456789ab` or `memory:build@0123456789ab`). Use exactly four fields in `proof.json` and substitute the artifact’s actual lowercase SHA-256.
 
 ```json
 {"taskId":"0123456789abcdef01234567","knowledgeId":"skill:orders@0123456789ab","file":"checks/result.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
