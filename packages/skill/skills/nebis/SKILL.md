@@ -43,7 +43,7 @@ license: MIT
 - `nebis pilot --examples` 查看清单，`nebis pilot --file pilot.json --json` 核对独立配对的质量、人时、实付和 Token。只计实测、互斥的时间，分开报告各宿主和去最佳任务结果。
 - `nebis corrections --json` 查独立会话的明确纠正。先由用户核对对象、约束和适用范围，不能从指纹还原原文。`corrections review --json` 从标准输入预览，人工确认后带 `reviewToken` 和 `--write`。代码、配置和提案另审。后续独立任务须分别复查匹配、提供、采用、验收和同类复发。
 - DSH 按项目、会话、任务号或轮次号和对应入队记录精确匹配本轮写入回执。收到回执后 5 分钟内，「验收本次交付」只导航到唯一匹配的卡片。过期、歧义、不匹配或缺少稳定标识时仅用手动列表，不按时间猜任务。核对项目、宿主、时间和任务号，选择判定或跳过，预览后由用户二次确认。未经明确授权，不开启自动模式或向外部模型发送验收数据。
-- ZCode 和 CLI 优先用 `nebis today --locale zh` 看近 24 小时、跨日待办与实验进度，或用 `nebis feedback --pending` 展开列表。复制目标项的预览命令，例如 `nebis feedback --task <id> --review-token <hash> --accepted`。保留固定任务 ID、`reviewToken` 和作用域，用户确认后才运行预览给出的固定 `--write` 命令。新活动、测试结果或反馈使旧快照失效，重新读取列表并预览。`nebis feedback --task <id> --review-token <hash> --skip` 只预览跳过当前快照，确认写入后验收仍未知。
+- ZCode 和 CLI 优先用 `nebis today --locale zh` 看近 24 小时、跨日待办与实验进度，或用 `nebis feedback --pending` 展开列表。复制目标项的预览命令，例如 `nebis feedback --task <id> --review-token <hash> --accepted`。保留固定任务 ID、`reviewToken` 和作用域，用户确认后才运行预览给出的固定 `--write` 命令。用户在终端里希望直接逐步确认时，可运行 `nebis today --review`（交互；仅处理突出的一项，最后确认才写入，非终端或 `--json` 拒绝）。新活动、测试结果或反馈使旧快照失效，重新读取列表并预览。`nebis feedback --task <id> --review-token <hash> --skip` 只预览跳过当前快照，确认写入后验收仍未知。
 - `today.reflectionUsage` 和 `daily.cost.usage.reflection` 是同一窗口的复盘用量，费用已计入维护开销。不要重复相加。回执缺失时先核对操作历史，不手工补造账单。
 
 - `nebis feedback --latest --accepted` 只预览，不能代替核对回执。批量传 `--batch <id,id>`，分钟按每项计算。`--task <id> --test-result checks.json` 独立关联技术报告，不能代替业务验收。按版本核对 `effects --json` 的 `taskEvidence`，同会话的其他任务不能代替本次交付的证据。

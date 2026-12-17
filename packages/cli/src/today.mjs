@@ -1,7 +1,7 @@
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { correctionCount } from './corrections.mjs'
 import { experimentProgress } from './experiment.mjs'
-import { pendingFeedback, reviewGuide } from './feedback.mjs'
+import { pendingFeedback, reviewGuide, reviewPendingInteractively } from './feedback.mjs'
 import { buildKnowledgeReview, knowledgeActionsZh } from './knowledge-review.mjs'
 import { chineseText } from './locale.mjs'
 import { buildReview, warningZh } from './roi.mjs'
@@ -38,11 +38,17 @@ export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
     proposals: proposals.length, experiment, actions, warnings: [...warnings] }
 }
 
-export function cmdToday(flags, args, cwd) {
-  if (args.length || Object.entries(flags).some(([key, v]) => v !== false && !['scope', 'locale', 'json', 'prices'].includes(key))) {
-    die('today [--scope project|user] [--prices <path>] [--locale en|zh] [--json]', 2)
+export async function cmdToday(flags, args, cwd) {
+  if (args.length || Object.entries(flags).some(([key, v]) => v !== false && !['scope', 'locale', 'json', 'prices', 'review'].includes(key))) {
+    die('today [--scope project|user] [--prices <path>] [--locale en|zh] [--review] [--json]', 2)
   }
-  const result = buildToday(resolvedScope(flags, cwd), cwd, { pricesFile: flags.prices })
+  const scope = resolvedScope(flags, cwd)
+  if (flags.review) {
+    if (flags.json || flags.prices) die('today --review is interactive; run today without --review for a report', 2)
+    await reviewPendingInteractively(scope, cwd, { zh: chineseText(flags) })
+    return
+  }
+  const result = buildToday(scope, cwd, { pricesFile: flags.prices })
   const { tasks, pending, recall, accounting, proposals, experiment, actions, warnings } = result
   const t = (zh, en) => chineseText(flags) ? zh : en
   const unknown = t('未知', 'unknown')

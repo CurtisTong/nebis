@@ -106,7 +106,7 @@ nebis knowledge --days 30 --json
 nebis insights --days 90 --html --locale zh
 ```
 
-`today` 只读汇总近 24 小时、跨日待验收、待审提案和实验进度，最多建议三项操作。`feedback --pending` 列出待验收任务。有合适的交付时，两者会突出一项，显示固定任务 ID、`reviewToken` 和可复制的预览命令。使用 `--json` 时分别查看 `pending.review` 和 `review` 中的 `previewCommands`。没有可靠标识时，从列表手动核对，别按最近时间猜测。
+`today` 只读汇总近 24 小时、跨日待验收、待审提案和实验进度，最多建议三项操作。`feedback --pending` 列出待验收任务。有合适的交付时，两者会突出一项，显示固定任务 ID、`reviewToken` 和可复制的预览命令。使用 `--json` 时分别查看 `pending.review` 和 `review` 中的 `previewCommands`。没有可靠标识时，从列表手动核对，别按最近时间猜测。需要交互式验收时，在终端运行 `nebis today --review`。它只显示 突出的一项，选择判定（通过 / 需纠正 / 未通过 / 跳过）、可留空填写实际干预分钟，确认后才写入；跳过不询问分钟，取消或输入结束不写入。即使确认后，快照变化仍会被 `reviewToken` 复核拒绝，且只处理这一项，其他待验收任务保持不变。非终端或搭配 `--json` 时拒绝执行，可回到 `today` 的预览命令流程。
 
 1. 核对项目、宿主、时间和任务号。复制该项的预览命令，例如 `nebis feedback --scope project --task <id> --review-token <hash> --accepted`。也可改为 `--rejected`、`--corrected` 或 `--skip`。
 2. 如需记录实测时间或用途，在判定预览中加入 `--minutes 8 --maintenance 2 --purpose delivery`，换成实际值。跳过时省略这些参数。

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { createInterface } from 'node:readline/promises'
 import { findProjectRoot } from './scope.mjs'
 import { taskDirectory, taskFile } from './boundaries.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -215,6 +216,75 @@ export function pendingFeedback(scope, cwd, { sample = 100, now = Date.now() } =
     review = { ...card, tokens, humanMinutes, knowledgeIds, readIds, adoptedIds, previewCommands, syncPreview }
   }
   return { scope, total: pending.length, sample, tasks, review, warnings: report.warnings }
+}
+
+
+// 交互式验收：只处理 today 突出的那一项。展示、选判定、再确认才写；令牌失效仍会拒绝。
+export async function reviewPendingInteractively(scope, cwd, { zh = false } = {}) {
+  const t = (cn, en) => zh ? cn : en
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    die(t('交互式验收需要终端。可先用 today 显示的预览命令，核对后加 --write 保存。',
+      'Interactive review needs a terminal. Use the preview command shown by today and add --write to save.'), 2)
+  }
+  const pending = pendingFeedback(scope, cwd)
+  if (pending.total === null) die(pending.warnings[0] ?? 'Pending tasks unavailable', 2)
+  const card = pending.review
+  if (!card) { process.stdout.write(`${t('没有待验收任务。', 'No pending reviews.')}\n`); return null }
+  const unknown = t('未知', 'unknown')
+  process.stdout.write([
+    `${t('待核对', 'Pending review')} · ${card.project} · ${card.tool} · ${card.type} · ${card.endedAt} · ${card.taskId}`,
+    `${t('人工干预分钟', 'Human minutes')} ${card.humanMinutes ?? unknown} · Token ${card.tokens ?? unknown}`,
+    t('只记录这一项，其他待验收任务保持不变。判定后还需确认才写入。',
+      'Only this task is recorded; other pending reviews stay untouched. You still confirm before anything is saved.'),
+  ].join('\n') + '\n')
+  // 逐行读取并缓冲：输入在问题提出前到达也不会丢行；输入结束时按取消处理。
+  const prompt = createInterface({ input: process.stdin, output: process.stdout, terminal: false })
+  const lines = prompt[Symbol.asyncIterator]()
+  const ask = async (text) => {
+    process.stdout.write(text)
+    const { value, done } = await lines.next()
+    return done ? null : String(value)
+  }
+  try {
+    let status = null
+    const verdicts = { a: 'accepted', accepted: 'accepted', c: 'corrected', corrected: 'corrected', r: 'rejected', rejected: 'rejected', s: 'skip', skip: 'skip' }
+    for (let attempt = 0; attempt < 3 && status === null; attempt++) {
+      const line = await ask(t('判定 [a]通过 / [c]需纠正 / [r]未通过 / [s]跳过，直接回车取消： ',
+        'Verdict [a]accepted / [c]corrected / [r]rejected / [s]skip, Enter to cancel: '))
+      if (line === null) return null
+      const answer = line.trim().toLowerCase()
+      if (answer === '') return null
+      status = verdicts[answer] ?? null
+      if (status === null) process.stdout.write(`${t('未识别的判定。', 'Unknown verdict.')}\n`)
+    }
+    if (status === null) return null
+    let minutes = null
+    if (status !== 'skip') {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const line = await ask(t('实际人工干预分钟（可留空）： ', 'Measured human minutes (optional): '))
+        if (line === null) return null
+        const raw = line.trim()
+        if (raw === '') break
+        if (/^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(Number(raw)) && Number(raw) <= Number.MAX_SAFE_INTEGER) { minutes = Number(raw); break }
+        process.stdout.write(`${t('请输入非负数字，或留空跳过。', 'Enter a nonnegative number, or leave blank.')}\n`)
+      }
+    }
+    const label = zh ? { accepted: '验收通过', rejected: '未通过', corrected: '需纠正', skip: '跳过（验收保持未知）' }[status] : status
+    const line = await ask(t(
+      `将保存：${card.taskId} · ${label}${minutes === null ? '' : ` · ${minutes} 分钟`}。确认写入？[y/N] `,
+      `About to save: ${card.taskId} · ${label}${minutes === null ? '' : ` · ${minutes} min`}. Write? [y/N] `))
+    if (line === null || !/^y(es)?$/.test(line.trim().toLowerCase())) return null
+    const flags = { scope, task: card.taskId, 'review-token': card.reviewToken, [status]: true, write: true }
+    if (minutes !== null) flags.minutes = String(minutes)
+    const review = parseFeedback(flags, [])
+    const dir = taskDirectory(scope, cwd, 'feedback')
+    const result = withStoreLock(scope, () => record(scope, cwd, dir, flags, review), { cwd })
+    if (result.error) die(result.error, 2)
+    process.stdout.write(`${reviewText(result, zh)}\n`)
+    return result
+  } finally {
+    prompt.close()
+  }
 }
 
 export function reviewGuide(card, zh) {

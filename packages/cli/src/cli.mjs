@@ -122,6 +122,7 @@ Usage: nebis <command> [options]
   experiment plan|start|stop|report  inspect or manage the project recall study
   roi [--file <path>]     check net savings and sensitivity, or review coverage without pairs
   today                   review outstanding work, recall and experiment progress
+  today --review          interactively review the featured pending task (terminal only)
   pilot --file <path>     compare independent weekly strategy pairs offline (--examples for input)
   knowledge inspect       read selected local versions by IDs from stdin
   knowledge govern        preview versioned changes from stdin, --write requires reviewToken
@@ -205,6 +206,7 @@ Options:
   --rejected              mark the selected delivery rejected
   --corrected             record an explicit correction
   --skip                  defer feedback for this task snapshot (requires --task and --review-token)
+  --review                with today: interactively review the featured pending task in a terminal
   --minutes <n>           human review minutes for feedback
   --purpose <kind>        feedback cost category: delivery, maintenance or experiment
   --maintenance <n>       knowledge maintenance minutes for feedback
@@ -2503,7 +2505,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--displayed', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--displayed', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--review', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2562,6 +2564,7 @@ export async function main(argv = process.argv.slice(2)) {
         rejected: { type: 'boolean' },
         corrected: { type: 'boolean' },
         skip: { type: 'boolean' },
+        review: { type: 'boolean' },
         draft: { type: 'boolean' },
         model: { type: 'string' },
         'task-type': { type: 'string' },
@@ -2648,7 +2651,7 @@ export async function main(argv = process.argv.slice(2)) {
 function commandFlagError(command, flags, args) {
   const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', displayed: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
-    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
+    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', review: 'today', skill: 'improve', draft: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
   }
