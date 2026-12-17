@@ -84,6 +84,17 @@ function outcomes(statuses) {
   return { responded: accepted + rejected + corrected, accepted, rejected, corrected, skipped: count('skip') }
 }
 
+// 只有面板型宿主能自动确认用户已看到卡片。命令行 --displayed 仍可主动确认，
+// 但其他宿主默认没有展示通道，零应答不能当成用户拒绝。
+const panelHosts = new Set(['deepseek-harness'])
+
+export function displayChannelOf(rows) {
+  const tools = new Set(rows.map((row) => typeof row.tool === 'string' && row.tool ? row.tool : null))
+  if (!tools.size || tools.has(null)) return 'unknown'
+  const panel = [...tools].filter((tool) => panelHosts.has(tool)).length
+  return panel === tools.size ? 'panel' : panel === 0 ? 'none' : 'mixed'
+}
+
 export function reviewSummary(rows) {
   const eligible = rows.filter((row) => typeof row.reviewSampled === 'boolean').length
   const selected = rows.filter((row) => row.reviewSampled)
@@ -94,6 +105,7 @@ export function reviewSummary(rows) {
   return {
     eligible, unobserved: rows.length - eligible, sampled, coverage: eligible ? sampled / eligible : null,
     displayed, displayUnknown: sampled - displayed, displayRate: sampled ? displayed / sampled : null,
+    displayChannel: displayChannelOf(rows),
     ...result, responseRate: sampled ? result.responded / sampled : null, missing, unknown: missing - result.skipped,
     diagnostic: outcomes(rows.map((row) => row.diagnostic)), other: outcomes(rows.map((row) => row.other)),
   }

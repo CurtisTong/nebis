@@ -200,7 +200,7 @@ test('两组在分配时独立入样，跳过与诊断不充当随机应答，�
   assert.equal(shown.unknown, shown.sampled)
   run([...review(card, 'accepted'), '--write'])
   submit(b, 'skip')
-  assert.match(run(['experiment', 'report']).warnings.join(' '), /zero sampled responses/i)
+  assert.match(run(['experiment', 'report']).warnings.join(' '), /no display channel/i)
   submit(c, 'corrected')
   run(['feedback', '--task', d.id, '--accepted', '--write'])
   observe(control.n, '不对，应该导出全部订单')
@@ -215,6 +215,7 @@ test('两组在分配时独立入样，跳过与诊断不充当随机应答，�
     assert.equal(review.displayed, Number(arm === 'baseline'))
     assert.equal(review.displayUnknown, review.sampled - review.displayed)
     assert.equal(review.displayRate, review.displayed / review.sampled)
+    assert.equal(review.displayChannel, 'none')
     assert.equal(review.responded, 1)
     assert.equal(review.missing, review.sampled - 1)
     assert.equal(review.skipped, Number(arm === 'baseline'))
@@ -313,4 +314,31 @@ test('运行中旧实验不回填历史抽样，旧会话沿用原组，增加�
   assert.equal(report.arms[original.arm].reviewSampling.eligible, 1)
   assert.equal(report.arms[original.arm].reviewSampling.unobserved, 1)
   assert.equal(report.experiment.id, saved.id)
+})
+
+test('面板宿主有展示通道时零应答仍提示停止效果判定，无通道宿主改用验收口径', (t) => {
+  for (const [tool, pattern, channel] of [['deepseek-harness', /zero sampled responses/i, 'panel'], ['zcode', /no display channel/i, 'none']]) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-channel-')))
+    const home = path.join(root, 'home'), cwd = path.join(root, 'project')
+    fs.mkdirSync(home); fs.mkdirSync(path.join(cwd, '.git'), { recursive: true })
+    const saved = {}
+    for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR']) { saved[key] = process.env[key]; if (['HOME', 'USERPROFILE'].includes(key)) process.env[key] = home; else delete process.env[key] }
+    t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } fs.rmSync(root, { recursive: true, force: true }) })
+    const run = (args) => { const p = spawnSync(process.execPath, [cli, ...args, '--json'], { cwd, encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); return JSON.parse(p.stdout) }
+    run(['experiment', 'start', '--write'])
+    let found = null
+    for (let n = 0; n < 512 && !found; n++) {
+      const task = observeTask('project', cwd, { tool, session: `s-${n}`, taskId: `t-${n}`, prompt: '检查导出' })
+      const row = assignExperiment('project', cwd, task)
+      if (row.reviewSampled) found = { task, arm: row.arm }
+    }
+    assert.ok(found, tool)
+    const report = run(['experiment', 'report'])
+    assert.equal(report.arms[found.arm].reviewSampling.displayChannel, channel)
+    assert.equal(report.arms[found.arm].reviewSampling.sampled, 1)
+    assert.equal(report.arms[found.arm].reviewSampling.responded, 0)
+    assert.match(report.warnings.join(' '), pattern)
+    assert.doesNotMatch(report.warnings.join(' '), channel === 'panel' ? /no display channel/i : /zero sampled responses/i)
+    found = null
+  }
 })

@@ -304,6 +304,11 @@ test('按任务关联全部分配并计入缺失，按会话等权比较已知�
     { ...d, accepted: true, failed: false, corrected: false, exposed: false, tokens: null, turns: null, firstPass: true },
     { ...duplicate, accepted: true }, { ...duplicate, accepted: false }, { id: 'orphan', exposed: true, tokens: 999 }, null,
   ].map((row) => (row && row.currency ? { ...row, basis: 'estimate' } : row))
+  // 本用例只核对关联与差值；清除抽样字段模拟抽样功能加入前留下的旧分配记录。
+  const { checksum, ...state } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  for (const row of state.assignments) { delete row.reviewSampled; delete row.reviewProbability }
+  delete state.reviewSampling
+  fs.writeFileSync(file, JSON.stringify({ ...state, checksum: sha256(JSON.stringify(state)) }))
   const snapshot = fs.readFileSync(file, 'utf8')
   const time = now + day + 1
   const report = buildExperiment('project', cwd, { now: time, tasks })
@@ -345,8 +350,9 @@ test('按任务关联全部分配并计入缺失，按会话等权比较已知�
   assert.deepEqual(buildExperiment('project', cwd, { now: time, tasks: tasks.reverse() }), report)
   assert.equal(fs.readFileSync(file, 'utf8'), snapshot)
   const text = run('report', { json: false, locale: 'zh' }, { time, tasks, expected: { now: time, days: 14 } })
-  assert.match(report.warnings.join(' '), /zero sampled responses.*descriptive/i)
-  assert.match(text, /停止效果判定.*描述统计/)
+  // 没有任何抽中任务时不再提示“抽样零应答”；有抽样记录却零应答才判断通道。
+  assert.doesNotMatch(report.warnings.join(' '), /zero sampled responses|no display channel/i)
+  assert.doesNotMatch(text, /停止效果判定|无展示通道/)
   assert.match(text, /确认展示.*展示未知/)
   assert.match(text, /明确应答.*跳过.*应答未知/)
   assert.match(text, /手工反馈.*诊断反馈/)
