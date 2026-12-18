@@ -53,6 +53,7 @@ demo                     try the full workflow in a temporary store
 sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  preview or merge project usage
 tasks [--days 7] [--prices prices.json]  inspect task boundaries, usage and acceptance
 today                     review daily work, pending reviews and experiment progress
+today --review            interactively review the featured pending task (terminal only)
 knowledge [--days <n>]    review guidance versions, recurring issues and skill changes
 feedback --pending [--sample <percent>]  list tasks awaiting review
 feedback [--task <id>] --accepted|--rejected|--corrected [--write]  preview or record one verdict or correction

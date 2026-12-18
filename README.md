@@ -113,7 +113,7 @@ Note: manual `nebis record` defaults to `source: "agent"` and does not verify ho
 ### Daily review and task feedback
 
 ```bash
-nebis today                        # 24h summary, pending reviews, and next actions
+nebis today                        # 24h summary, pending reviews, and next actions (add --review in a terminal)
 nebis feedback --pending           # List tasks awaiting acceptance review
 ```
 
@@ -144,7 +144,7 @@ nebis experiment report --prices prices.json --json
 ```
 
 - **Paired evaluation**: Use `nebis preflight --examples` and `nebis preflight --file manifest.json --json` to verify isolated baseline/candidate task folders before dispatch, then evaluate with `nebis impact`, `nebis lessons`, `nebis ranking`, and `nebis pilot`.
-- **Experiment sampling**: During an experiment, DSH samples 20% of tasks per arm for proactive prompts. Stop assessing effects if either arm has zero responses in `reviewSampling`.
+- **Experiment sampling**: During an experiment, DSH samples 20% of tasks per arm for proactive prompts. Stop assessing effects if an arm with a display channel (`reviewSampling.displayChannel` != `none`) has zero responses; when `none`, rely on explicit acceptance and correction evidence.
 
 ### Costs, analytics, and governance
 

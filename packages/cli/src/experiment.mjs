@@ -354,6 +354,8 @@ const warningText = {
   sparse: ['One or both arms lack explicit acceptance feedback.', '至少一组缺少明确验收反馈。'],
   noResponses: ['At least one arm has zero sampled responses. Stop effect assessment. Statistics are descriptive only.',
     '至少一组的抽样明确应答为零，停止效果判定，仅保留描述统计。'],
+  noDisplayChannel: ['No display channel on this host: sampled cards cannot be confirmed as shown. Judge effects from explicit acceptance and correction evidence, not sampled responses.',
+    '该宿主无展示通道，抽中任务无法确认是否展示。效果判断改用明确验收与纠正证据，不按抽样应答计分。'],
   scenario: ['Scenario prices. Amounts are hypothetical, not measured charges.', '情景价：金额为假设值，不代表实测费用。'],
   unknown: ['Unknown price basis. Amounts have no price source and deltas stay empty.', '未知价格依据：金额缺少价目来源，差值留空。'],
   mixed: ['Mixed price bases within a currency. Amounts are not comparable and deltas stay empty.', '同一币种混用价格依据，金额不可比，差值留空。'],
@@ -389,7 +391,14 @@ function report(state, now, tasks, cwd, groups) {
     if (row.task?.accepted === true) day.accepted++
     if (row.task?.corrected === true) day.corrected++
   }
-  if (Object.values(arms).some((arm) => arm.reviewSampling.responded === 0)) result.warnings.push(warningText.noResponses[0])
+  // 没有展示通道的宿主（如 ZCode）本就无法确认卡片展示；零应答不能读成用户拒绝。
+  // 只有抽中且确实存在展示通道时才用抽样应答评估效果；否则改用验收与纠正证据。
+  const zeroSampled = Object.values(arms).filter((arm) => arm.reviewSampling.sampled > 0 && arm.reviewSampling.responded === 0)
+  if (zeroSampled.length && zeroSampled.every((arm) => arm.reviewSampling.displayChannel === 'none')) {
+    result.warnings.push(warningText.noDisplayChannel[0])
+  } else if (zeroSampled.length) {
+    result.warnings.push(warningText.noResponses[0])
+  }
   if (linkage.missing) result.warnings.push(warningText.missing[0])
   if (linkage.baselineContaminated) result.warnings.push(warningText.contaminated[0])
   if (completedDays < state.days) result.warnings.push(warningText.incomplete[0])
@@ -505,6 +514,9 @@ function format(result, zh) {
         `${label} sample coverage ${r.sampled}/${r.eligible} (${rate(r.coverage)}), unobserved ${r.unobserved}, confirmed displays ${r.displayed}/${r.sampled} (lower bound ${rate(r.displayRate)}), display unknown ${r.displayUnknown}`)
       lines.push(zh ? `${label}明确应答 ${r.responded}/${r.sampled}（${rate(r.responseRate)}），缺失 ${r.missing}，其中跳过 ${r.skipped}，应答未知 ${r.unknown}` :
         `${label} explicit responses ${r.responded}/${r.sampled} (${rate(r.responseRate)}), missing ${r.missing} including ${r.skipped} skips and ${r.unknown} unknown responses`)
+      if (r.displayChannel === 'none' && r.sampled > 0) lines.push(zh
+        ? `${label}宿主无展示通道，展示与应答只来自用户主动确认（--displayed 或明确反馈），零应答不推断用户拒绝。`
+        : `${label} host has no display channel; displays and responses come only from explicit confirmation (--displayed or feedback); zero responses do not imply refusal.`)
       lines.push(zh ? `${label}另列手工反馈 ${r.other.responded}，诊断反馈 ${r.diagnostic.responded}` :
         `${label} separate manual reviews ${r.other.responded}, diagnostic reviews ${r.diagnostic.responded}`)
       lines.push(zh ? `${label}已记录曝光 ${arm.exposed.positive}/${arm.assigned}，读取 ${arm.used.positive}/${arm.assigned}（全部分组任务，覆盖率下界）` :

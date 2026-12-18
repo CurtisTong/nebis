@@ -235,3 +235,40 @@ test('面板验收摘要绑定原作用域和活动，过期、跨任务和并�
   assert.deepEqual(history(id).map((r) => r.status), ['corrected', 'accepted'])
   assert.deepEqual(history(other), [])
 })
+
+function interactiveToday(cwd, input, extra = []) {
+  const script = `process.stdin.isTTY = process.stdout.isTTY = true; import(require('node:url').pathToFileURL(process.argv[1]).href)`
+  return spawnSync(process.execPath, ['-e', script, cli, 'today', '--review', '--scope', 'project', '--locale', 'zh', ...extra], {
+    cwd, input, encoding: 'utf8', timeout: 15000,
+  })
+}
+
+test('today --review 交互验收：显示一张卡，选判定并确认后才写入', (t) => {
+  const { cwd, task, history } = sandbox(t)
+  const id = task(1)
+  const result = interactiveToday(cwd, 'a\n3\ny\n')
+  assert.equal(result.status, 0, result.stderr + result.stdout)
+  assert.match(result.stdout, /待核对/)
+  assert.match(result.stdout, /验收通过/)
+  assert.match(result.stdout, /已保存/)
+  assert.deepEqual(history(id).map((row) => [row.status, row.minutes]), [['accepted', 3]])
+})
+
+test('today --review 交互验收：按键取消不写入，跳过不询问分钟，非终端拒绝', (t) => {
+  const { cwd, task, history, run } = sandbox(t)
+  const id = task(1)
+  const cancelled = interactiveToday(cwd, 'a\n\nn\n')
+  assert.equal(cancelled.status, 0, cancelled.stderr + cancelled.stdout)
+  assert.deepEqual(history(id), [])
+  const skipped = interactiveToday(cwd, 's\ny\n')
+  assert.equal(skipped.status, 0, skipped.stderr + skipped.stdout)
+  assert.match(skipped.stdout, /已保存/)
+  assert.equal(run(['--pending']).tasks.some((item) => item.taskId === id), false)
+  assert.deepEqual(readTaskLog(taskFile(taskDirectory('project', cwd, 'review-history'), id)).map((row) => row.status), ['skip'])
+  assert.deepEqual(history(id), [])
+  const plain = spawnSync(process.execPath, [cli, 'today', '--review', '--scope', 'project'], { cwd, encoding: 'utf8' })
+  assert.equal(plain.status, 2)
+  assert.match(plain.stderr, /terminal|终端/i)
+  const json = interactiveToday(cwd, '', ['--json'])
+  assert.equal(json.status, 2)
+})

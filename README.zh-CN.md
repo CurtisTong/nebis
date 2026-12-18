@@ -115,7 +115,7 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 ### 每日验收与任务反馈
 
 ```bash
-nebis today                        # 近 24 小时摘要、待验收项与建议动作
+nebis today                        # 近 24 小时摘要、待验收项与建议动作（终端内可加 --review 交互验收）
 nebis feedback --pending           # 列出等待验收的交付任务
 ```
 
@@ -146,7 +146,7 @@ nebis experiment report --prices prices.json --json
 ```
 
 - **配对评测**：派发前先运行 `nebis preflight --examples` 与 `nebis preflight --file manifest.json --json` 校验隔离目录与哈希，完成后用 `nebis impact`、`nebis lessons`、`nebis ranking`、`nebis pilot` 评估收益。
-- **实验抽样**：实验期间 DSH 每组按 20% 抽样主动提示验收；若 `reviewSampling` 中任一组零应答，应先停止效果判定并排查展示与应答缺失。
+- **实验抽样**：实验期间 DSH 每组按 20% 抽样主动提示验收；存在展示通道（`reviewSampling.displayChannel` 非 `none`）且零应答时应先停止效果判定并排查展示与应答缺失，`displayChannel` 为 `none` 时改用明确验收与纠正证据判断。
 
 ### 费用、分析与知识治理
 
