@@ -33,6 +33,8 @@ window.__ModuleLoader__.load({
     const TEAM_ROUTE = 'api/nebis/team'
     const ACTION_ROUTE = 'api/nebis/action'
     const SHORTCUT_ROUTE = 'api/nebis/shortcut'
+    const ASSETS_ROUTE = 'api/nebis/assets'
+    const CAPTURE_ROUTE = 'api/nebis/capture'
     const POLL_MS = 1500
     const POLL_ERROR_MS = 5000
     // A percentage over a handful of rows is noise dressed as a fact: "100% of
@@ -638,6 +640,129 @@ window.__ModuleLoader__.load({
         'error.proposalFailed': 'the proposal could not be read',
         'error.traceFailed': 'the chain could not be read',
         'error.language': 'the report keeps coming back in another language',
+        'nav.assets': 'Assets',
+        'assets.title': 'AI Asset Library',
+        'assets.loading': 'Reading the asset library…',
+        'assets.failed': 'The asset library could not be read',
+        'assets.retry': 'Retry',
+        'assets.realBadge': 'Local store',
+        'assets.addManual': '+ Add manually',
+        'assets.importBtn': 'Import chat',
+        'assets.monthlyCard': 'Monthly card',
+        'assets.statTotal': 'Saved assets',
+        'assets.statTotalSub': '{rules} rules · {playbooks} playbooks',
+        'assets.statReuse': 'Reused in {days}d',
+        'assets.statReuseSub': '{total} total{mem}',
+        'assets.statReuseMem': ' (incl. {n} bundle reads)',
+        'assets.statPending': 'To capture',
+        'assets.statPendingSub': 'From corrections and proposals',
+        'assets.statVerified': 'With verification',
+        'assets.statVerifiedSub': 'of {total} assets',
+        'assets.tab.assets': 'My assets',
+        'assets.tab.pending': 'To capture',
+        'assets.tab.team': 'Team & sharing',
+        'assets.cat.all': 'All',
+        'assets.cat.dev': 'Dev',
+        'assets.cat.doc': 'Docs',
+        'assets.cat.review': 'Review',
+        'assets.cat.comms': 'Comms',
+        'assets.cat.general': 'General',
+        'assets.kind.all': 'All types',
+        'assets.kind.rule': 'Rule / guidance',
+        'assets.kind.playbook': 'Playbook / SOP',
+        'assets.searchPh': 'Search title or body…',
+        'assets.kindRule': 'Rule',
+        'assets.kindPlaybook': 'Playbook',
+        'assets.tier.T3': 'Verified',
+        'assets.tier.T2': 'Examples verified',
+        'assets.tier.T1': 'Evidence-backed',
+        'assets.tier.T0': 'Manually added',
+        'assets.reuse': 'Reused {n} times{last}',
+        'assets.reuseLast': ' · last {when}',
+        'assets.today': 'today',
+        'assets.yesterday': 'yesterday',
+        'assets.daysAgo': '{n}d ago',
+        'assets.copyAi': 'Copy for AI',
+        'assets.copied': 'Copied',
+        'assets.copyFailed': 'Copy failed',
+        'assets.invalidCapture': 'The capture is too long or has an invalid field',
+        'assets.dismissedLocal': 'Hidden in this view only — nothing was written',
+        'assets.undefer': 'Show again',
+        'assets.details': 'Details',
+        'assets.collapse': 'Collapse',
+        'assets.before': 'Before (AI answer)',
+        'assets.after': 'After (expected answer)',
+        'assets.audit': 'Trust & audit',
+        'assets.copyShare': 'Copy share card',
+        'assets.copyCmd': 'Copy command',
+        'assets.downloadDraft': 'Download draft JSON',
+        'assets.downloaded': 'Downloaded {name}',
+        'assets.accept': 'Accept into library',
+        'assets.defer': 'Later',
+        'assets.dismiss': 'Not needed',
+        'assets.askAi': 'Copy for AI to refine',
+        'assets.titleLabel': 'One-line title',
+        'assets.bodyLabel': 'Reusable rule or playbook',
+        'assets.beforeOpt': 'Before example (optional)',
+        'assets.afterOpt': 'After example (optional)',
+        'assets.saveDraft': 'Save as pending proposal',
+        'assets.cancel': 'Cancel',
+        'assets.close': 'Close',
+        'assets.manualTitle': 'Add an asset manually',
+        'assets.manualHint': 'Works for any closed or web AI tool. Saving creates a pending proposal; it is not merged into memory or skills automatically.',
+        'assets.importTitle': 'Paste a chat snippet',
+        'assets.importHint': 'Paste a correction or excerpt from any AI chat to queue it under “To capture”.',
+        'assets.importLabel': 'Chat excerpt',
+        'assets.importHost': 'Source tool (optional)',
+        'assets.importSubmit': 'Add to capture queue',
+        'assets.emptyAssetsTitle': 'No matching assets yet',
+        'assets.emptyAssetsDesc': 'Try “To capture” for conversation leads, or use “+ Add manually”.',
+        'assets.emptyPendingTitle': 'Nothing to capture right now',
+        'assets.emptyPendingDesc': 'When you repeatedly correct an AI in the same way, the lead appears here.',
+        'assets.teamShareable': 'Ready to recommend',
+        'assets.teamCatalog': 'Team library',
+        'assets.teamImport': 'Queue for review',
+        'assets.teamCopyCard': 'Copy share card',
+        'assets.teamNotConfiguredTitle': 'No team library configured',
+        'assets.teamNotConfiguredDesc': 'Set NEBIS_TEAM_DIR or TEAM_DIR in .nebis/config.json to show team-shared playbooks and rules.',
+        'assets.teamEmptyTitle': 'The team library has no published assets yet',
+        'assets.mgrSummary': 'Efficiency & audit overview (manager view)',
+        'assets.digestTitle': 'My AI asset monthly report',
+        'assets.digestCopyMd': 'Copy Markdown report',
+        'assets.digestTopTitle': 'Top 3 by reuse',
+        'assets.evidenceTitle': 'Evidence',
+        'assets.noEvidence': 'No session evidence linked',
+        'assets.toastCaptured': 'Saved as a pending proposal — it still needs review',
+        'assets.toastCopied': 'Copied',
+        'assets.toastTeamAdded': 'Added to “To capture” as a pending proposal',
+        'assets.captureFailed': 'Could not save the capture',
+        'assets.saving': 'Saving…',
+        'assets.needTitleBody': 'Please enter both a title and a body',
+        'assets.needPaste': 'Please paste some text first',
+        'assets.reason': 'Why this was captured',
+        'assets.reviewBeforeAccept': 'Read the full proposal before accepting it.',
+        'assets.deferred': 'Deferred',
+        'assets.noShareReady': 'No assets meet the sharing checklist yet.',
+        'assets.refinePrompt': 'Distill this AI conversation correction into one reusable rule (short title, concise constraint under 200 chars, category):\n\nSource: {tool}\nContent: {body}',
+        'assets.shareType': 'Type',
+        'assets.shareVerification': 'Verification',
+        'assets.shareReuse': 'Reused',
+        'assets.shareExample': 'Before / after',
+        'assets.evidenceMore': '+{n} more',
+        'assets.digestLine': '{total} saved assets · {reuses} reuses in {days}d · {pending} to capture',
+        'assets.digestEmpty': 'No assets yet',
+        'assets.teamAuditKernel': 'Kernel',
+        'assets.teamAuditScope': 'Scope',
+        'assets.teamAuditQueue': 'Queue records ({days}d)',
+        'assets.teamAuditTokensIn': 'Tokens in',
+        'assets.teamAuditTokensOut': 'Tokens out',
+        'assets.teamAuditUsage': 'Usage rows',
+        'assets.teamAuditReads': 'nebis-memory reads ({days}d)',
+        'assets.teamAuditMerged': 'Merged proposals',
+        'assets.teamAuditBatch': 'Open batch',
+        'assets.teamAuditStore': 'Store',
+        'assets.teamAuditNone': 'none',
+        'assets.notAvailable': 'The installed nebis CLI does not offer `ui` yet. Upgrade @nebis/cli and @nebis/dsh to the same version.',
       },
       zh: {
         'tab.label': 'nebis',
@@ -1225,6 +1350,129 @@ window.__ModuleLoader__.load({
         'error.proposalFailed': '提案读不出来',
         'error.traceFailed': '这条链读不出来',
         'error.language': '报告总是用另一种语言返回',
+        'nav.assets': '资产库',
+        'assets.title': 'AI 资产库',
+        'assets.loading': '正在读取资产库…',
+        'assets.failed': '资产库读不出来',
+        'assets.retry': '重试',
+        'assets.realBadge': '真实本地库',
+        'assets.addManual': '+ 手动记一条',
+        'assets.importBtn': '导入对话',
+        'assets.monthlyCard': '月度资产卡',
+        'assets.statTotal': '已沉淀资产',
+        'assets.statTotalSub': '{rules} 条经验 · {playbooks} 个模板',
+        'assets.statReuse': '近 {days} 天复用',
+        'assets.statReuseSub': '累计 {total} 次{mem}',
+        'assets.statReuseMem': '（含汇总记忆读取 {n} 次）',
+        'assets.statPending': '待沉淀线索',
+        'assets.statPendingSub': '来自对话纠偏与提案',
+        'assets.statVerified': '已有核验依据',
+        'assets.statVerifiedSub': '共 {total} 条资产',
+        'assets.tab.assets': '我的资产',
+        'assets.tab.pending': '待沉淀',
+        'assets.tab.team': '团队与流转',
+        'assets.cat.all': '全部',
+        'assets.cat.dev': '开发',
+        'assets.cat.doc': '文档',
+        'assets.cat.review': '审核',
+        'assets.cat.comms': '沟通',
+        'assets.cat.general': '通用',
+        'assets.kind.all': '全部类型',
+        'assets.kind.rule': '经验 / 口径',
+        'assets.kind.playbook': '模板 / 流程',
+        'assets.searchPh': '搜索标题或正文…',
+        'assets.kindRule': '经验',
+        'assets.kindPlaybook': '模板',
+        'assets.tier.T3': '实测通过',
+        'assets.tier.T2': '案例已验',
+        'assets.tier.T1': '有据可查',
+        'assets.tier.T0': '人工直录',
+        'assets.reuse': '复用 {n} 次{last}',
+        'assets.reuseLast': ' · 最近 {when}',
+        'assets.today': '今天',
+        'assets.yesterday': '昨天',
+        'assets.daysAgo': '{n} 天前',
+        'assets.copyAi': '复制给 AI',
+        'assets.copied': '已复制',
+        'assets.copyFailed': '复制失败',
+        'assets.invalidCapture': '内容过长或字段无效',
+        'assets.dismissedLocal': '已从当前视图隐藏（不会写入存储）',
+        'assets.undefer': '取消稍后',
+        'assets.details': '详情',
+        'assets.collapse': '收起',
+        'assets.before': '之前（AI 原回答）',
+        'assets.after': '之后（期望回答）',
+        'assets.audit': '信任与审计信息',
+        'assets.copyShare': '复制分享卡',
+        'assets.copyCmd': '复制命令',
+        'assets.downloadDraft': '下载草案 JSON',
+        'assets.downloaded': '已下载 {name}',
+        'assets.accept': '收进资产库',
+        'assets.defer': '稍后再说',
+        'assets.dismiss': '不需要',
+        'assets.askAi': '复制给 AI 提炼',
+        'assets.titleLabel': '一句话标题',
+        'assets.bodyLabel': '可复用正文 / 约束',
+        'assets.beforeOpt': '之前示例（可选）',
+        'assets.afterOpt': '之后示例（可选）',
+        'assets.saveDraft': '保存为待审提案',
+        'assets.cancel': '取消',
+        'assets.close': '关闭',
+        'assets.manualTitle': '手动记一条资产',
+        'assets.manualHint': '适用于任何封闭或网页端 AI。保存后先生成待审提案，不会自动合入记忆或技能。',
+        'assets.importTitle': '粘贴对话快速提炼',
+        'assets.importHint': '把来自 WorkBuddy、网页端或其他 AI 的对话片段粘在下面，作为待沉淀线索加入列表。',
+        'assets.importLabel': '对话片段',
+        'assets.importHost': '来源工具（可选）',
+        'assets.importSubmit': '加入待沉淀',
+        'assets.emptyAssetsTitle': '还没有匹配的资产',
+        'assets.emptyAssetsDesc': '可以先切到「待沉淀」看看对话线索，或点「+ 手动记一条」。',
+        'assets.emptyPendingTitle': '当前没有待沉淀线索',
+        'assets.emptyPendingDesc': '当你在使用 AI 过程中反复纠正同一件事，这里会自动收集并提示沉淀。',
+        'assets.teamShareable': '可推荐给团队的资产',
+        'assets.teamCatalog': '团队资产库',
+        'assets.teamImport': '收进待审',
+        'assets.teamCopyCard': '复制分享卡',
+        'assets.teamNotConfiguredTitle': '尚未配置团队资产目录',
+        'assets.teamNotConfiguredDesc': '设置 NEBIS_TEAM_DIR 或在 .nebis/config.json 配置 TEAM_DIR 后，这里会显示团队共享的模板与经验。',
+        'assets.teamEmptyTitle': '团队目录暂无已发布资产',
+        'assets.mgrSummary': '效能与审计概览（管理者视图）',
+        'assets.digestTitle': '我的 AI 资产月报',
+        'assets.digestCopyMd': '复制 Markdown 汇报',
+        'assets.digestTopTitle': '高频复用 TOP 3',
+        'assets.evidenceTitle': '依据来源',
+        'assets.noEvidence': '暂无关联会话记录',
+        'assets.toastCaptured': '已生成待审提案——仍需人工审阅',
+        'assets.toastCopied': '已复制',
+        'assets.toastTeamAdded': '已加入「待沉淀」的待审提案',
+        'assets.captureFailed': '写入失败',
+        'assets.saving': '保存中…',
+        'assets.needTitleBody': '请填写标题和正文',
+        'assets.needPaste': '请先粘贴一段对话内容',
+        'assets.reason': '为什么收进待沉淀',
+        'assets.reviewBeforeAccept': '收进前先读完这份提案。',
+        'assets.deferred': '稍后处理',
+        'assets.noShareReady': '暂无满足共享门槛的资产（建议先补充来源依据或前后对比案例）。',
+        'assets.refinePrompt': '下面是我和 AI 对话中的一条纠偏/信号，请帮我提炼成 1 条可复用的经验（包含：一句话标题、不超过 200 字的具体约束、适用场景标签）：\n\n来源：{tool}\n内容：{body}',
+        'assets.shareType': '类型',
+        'assets.shareVerification': '核验',
+        'assets.shareReuse': '复用',
+        'assets.shareExample': '对比示例',
+        'assets.evidenceMore': '还有 {n} 条',
+        'assets.digestLine': '已沉淀 {total} 条资产 · 近 {days} 天复用 {reuses} 次 · 待沉淀 {pending} 条',
+        'assets.digestEmpty': '暂无资产',
+        'assets.teamAuditKernel': '内核',
+        'assets.teamAuditScope': '范围',
+        'assets.teamAuditQueue': '队列记录（{days} 天）',
+        'assets.teamAuditTokensIn': 'Token 入',
+        'assets.teamAuditTokensOut': 'Token 出',
+        'assets.teamAuditUsage': '用量记录',
+        'assets.teamAuditReads': 'nebis-memory 读取（{days} 天）',
+        'assets.teamAuditMerged': '已合并提案',
+        'assets.teamAuditBatch': '进行中的批次',
+        'assets.teamAuditStore': '存储库',
+        'assets.teamAuditNone': '无',
+        'assets.notAvailable': '当前安装的 nebis CLI 还不支持 `ui`。请把 @nebis/cli 与 @nebis/dsh 升级到同一版本。',
       },
     }
 
@@ -1566,6 +1814,76 @@ window.__ModuleLoader__.load({
       '.nb-tool--history li .nb-btn--danger{margin-left:0;}',
       '}',
       '@container (max-width:340px){.nb-nav svg{display:none;}.nb-hub .nb-title{font-size:16px;}.nb-hub .nb-title svg{display:none;}}',
+      // The asset library view. Layout and hierarchy follow the standalone
+      // `nebis ui` page; every colour still comes from a host theme token.
+      '.nb-assets{margin-top:16px;display:grid;gap:16px;}',
+      '.nb-assets__bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;}',
+      '.nb-assets__scope{font-size:12px;font-weight:600;color:var(--dsw-alias-state-success-primary,#0f7b6c);}',
+      '.nb-atoast{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 35%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 8%,transparent);font-size:var(--dsh-content-font-size-secondary,13px);}',
+      '.nb-astats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}',
+      '.nb-astat{padding:12px 14px;border:1px solid var(--nb-line);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);min-width:0;}',
+      '.nb-astat__label{font-size:12px;color:var(--nb-muted);}',
+      '.nb-astat__value{font-size:26px;font-weight:650;line-height:1.25;font-variant-numeric:tabular-nums;}',
+      '.nb-astat__sub{font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);overflow-wrap:anywhere;}',
+      '.nb-atabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--nb-line);}',
+      '.nb-atab{font:inherit;font-size:var(--dsh-content-font-size,14px);color:var(--nb-muted);background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;}',
+      '.nb-atab:hover{color:var(--nb-ink);}',
+      '.nb-atab--on{color:var(--nb-ink);border-color:var(--nb-ink);font-weight:600;}',
+      '.nb-atab:focus-visible,.nb-apill:focus-visible,.nb-acard .nb-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:2px;}',
+      '.nb-atab__count{font-size:11px;font-weight:600;line-height:18px;padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#f6f8fa);color:var(--nb-muted);font-variant-numeric:tabular-nums;}',
+      '.nb-atoolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;}',
+      '.nb-apills{display:flex;flex-wrap:wrap;gap:6px;}',
+      '.nb-apill{font:inherit;font-size:12px;color:var(--nb-muted);background:transparent;border:1px solid transparent;border-radius:999px;padding:3px 12px;min-height:28px;cursor:pointer;}',
+      '.nb-apill:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,0.05));}',
+      '.nb-apill--on{background:var(--dsw-alias-label-primary,#19212e);color:var(--dsw-alias-bg-base,#fff);}',
+      '.nb-asearch{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 260px;justify-content:flex-end;}',
+      '.nb-asearch .nb-lookup__input{flex:1 1 160px;max-width:320px;min-width:0;}',
+      '.nb-select{font:inherit;font-size:12px;color:var(--nb-ink);background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--nb-line);border-radius:8px;padding:5px 8px;min-height:32px;max-width:100%;}',
+      '.nb-alist{display:grid;gap:10px;}',
+      '.nb-acard{border:1px solid var(--nb-line);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);padding:14px 16px;min-width:0;}',
+      '.nb-acard--deferred{opacity:.7;}',
+      '.nb-acard__head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 14px;flex-wrap:wrap;}',
+      '.nb-acard__main{min-width:0;flex:1 1 240px;}',
+      '.nb-acard__title{font-size:15px;font-weight:650;margin:0 0 4px;overflow-wrap:anywhere;}',
+      '.nb-acard__summary{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--nb-muted);margin:0 0 8px;overflow-wrap:anywhere;}',
+      '.nb-ameta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:12px;color:var(--nb-muted);}',
+      '.nb-ameta__plain{font-size:12px;color:var(--nb-muted);}',
+      '.nb-abadge{display:inline-flex;align-items:center;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:20px;border:1px solid transparent;white-space:nowrap;}',
+      '.nb-abadge--rule{color:var(--nb-accent);background:var(--nb-wash);}',
+      '.nb-abadge--playbook{color:var(--dsw-alias-brand-primary,#2563eb);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,transparent);}',
+      '.nb-abadge--t3{color:var(--dsw-alias-state-success-primary,#0f7b6c);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
+      '.nb-abadge--t2{color:var(--nb-accent);background:var(--nb-wash);}',
+      '.nb-abadge--t1{color:var(--dsw-alias-state-warn-label,#b45309);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
+      '.nb-abadge--t0{color:var(--nb-muted);background:var(--dsw-alias-bg-layer-2,#f6f8fa);}',
+      '.nb-acard__actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;}',
+      '.nb-acard__actions--split{justify-content:space-between;gap:8px 14px;margin-top:10px;}',
+      '.nb-acard__detail{margin-top:12px;display:grid;gap:10px;}',
+      '.nb-abody{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--dsh-content-font-size-secondary,13px);background:var(--dsw-alias-bg-layer-2,#f6f8fa);border-radius:8px;padding:10px 12px;}',
+      '.nb-aba{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
+      '.nb-aba__box{border:1px solid var(--nb-line);border-radius:8px;padding:8px 10px;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;}',
+      '.nb-aba__box--after{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 7%,transparent);}',
+      '.nb-aba__label{font-weight:600;color:var(--nb-muted);margin-bottom:3px;}',
+      '.nb-aevid{font-size:12px;color:var(--nb-muted);overflow-wrap:anywhere;}',
+      '.nb-aaudit{font-size:12px;color:var(--nb-muted);}',
+      '.nb-aaudit summary{cursor:pointer;padding:2px 0;}',
+      '.nb-aaudit__grid{display:grid;gap:2px;margin-top:4px;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;overflow-wrap:anywhere;}',
+      '.nb-aempty{border:1px dashed var(--nb-line);border-radius:12px;padding:24px 16px;text-align:center;}',
+      '.nb-aempty h3{font-size:14px;margin:0 0 4px;}',
+      '.nb-asub{font-size:14px;font-weight:600;margin:6px 0 0;display:flex;align-items:center;gap:8px;}',
+      '.nb-areason{font-size:12px;color:var(--dsw-alias-state-warn-label,#b45309);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 9%,transparent);border-radius:8px;padding:6px 10px;margin-bottom:8px;overflow-wrap:anywhere;}',
+      '.nb-afield{display:grid;gap:4px;margin-top:8px;}',
+      '.nb-afield label{font-size:12px;font-weight:600;color:var(--nb-muted);}',
+      '.nb-afield .nb-lookup__input,.nb-afield .nb-select{width:100%;max-width:none;font-size:var(--dsh-content-font-size-secondary,13px);}',
+      '.nb-textarea{font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--dsw-alias-label-primary,#1f2328);background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:7px 9px;width:100%;resize:vertical;line-height:1.5;}',
+      '.nb-textarea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px;}',
+      '.nb-amback{position:fixed;inset:0;z-index:50;background:color-mix(in srgb,var(--dsw-alias-label-primary,#000) 35%,transparent);display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 24px;overflow:auto;}',
+      '.nb-amodal{width:min(640px,100%);max-height:84vh;overflow:auto;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2328);border:1px solid var(--nb-line);border-radius:14px;padding:16px 18px;box-shadow:0 18px 48px color-mix(in srgb,var(--dsw-alias-label-primary,#000) 22%,transparent);}',
+      '.nb-amodal__head{display:flex;align-items:center;justify-content:space-between;gap:10px;}',
+      '.nb-amodal__head h2{font-size:16px;margin:0;}',
+      '.nb-amodal__foot{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:14px;}',
+      '.nb-adigest{display:grid;gap:6px;margin-top:10px;}',
+      '.nb-adigest__list{margin:0;padding-left:18px;}',
+      '@container (max-width:640px){.nb-astats{grid-template-columns:repeat(2,minmax(0,1fr));}.nb-aba{grid-template-columns:1fr;}.nb-asearch{justify-content:flex-start;}}',
     ].join('')
 
     /**
@@ -1604,7 +1922,7 @@ window.__ModuleLoader__.load({
         meta: null,
         today: null,
         shortcut: null,
-        page: 'inbox',
+        page: 'assets',
         knowledgeView: 'search',
         savedPanels: {},
         // A failure is either the kernel's own sentence (`error`) or a key for
@@ -1636,10 +1954,29 @@ window.__ModuleLoader__.load({
         // The team account: absent until the reader asks, because reading it is a
         // file read and most visits are about this machine.
         team: null,
+        // The asset library document (`nebis ui --json`) and the page state the
+        // asset view owns. `assetsAttemptKey` is the one-attempt latch: a failed
+        // read is retried when the revision or language changes, not per poll.
+        assets: null,
+        assetsAttemptKey: null,
+        assetsLoadingKey: null,
+        assetsError: null,
+        assetsErrorKey: null,
+        assetTab: 'assets',
+        assetCat: 'all',
+        assetKind: 'all',
+        assetQuery: '',
+        assetOpen: {},
+        assetDeferred: {},
+        assetEdits: {},
+        assetCapture: null,
+        assetDigest: false,
+        assetToast: null,
+        assetBusy: false,
       }
       // One opener per kind of panel: a chain opened from inside a summary must
       // not take the summary's own way back.
-      const openers = { action: null, trace: null, chain: null, shortcut: null }
+      const openers = { action: null, trace: null, chain: null, shortcut: null, asset: null }
       const listeners = new Set()
       return {
         get: () => state,
@@ -1765,6 +2102,49 @@ window.__ModuleLoader__.load({
       if (store.get().today !== loading) return
       if (localeOf() !== locale) return store.set({ today: null })
       store.set({ today: { key, date, loading: false, ...(answer.ok ? { value: answer.value } : failure(answer, 'quick.failed')) } })
+    }
+
+    /**
+     * Read the asset library for this revision and language.
+     *
+     * This is `nebis ui --json`, the same document the standalone asset page is
+     * built from. The attempt key makes a failed read one attempt per revision
+     * and language rather than one kernel spawn per poll; a forced read is how
+     * a capture asks again immediately after its write.
+     */
+    async function readAssets(store, localeOf, revision, force = false) {
+      const current = store.get()
+      const locale = localeOf()
+      const key = JSON.stringify([
+        revision,
+        locale,
+        current.meta?.root ?? null,
+        current.meta?.assistant?.scope ?? null,
+      ])
+      if (!force && current.assetsAttemptKey === key) return
+      if (current.assetsLoadingKey === key) return
+      store.set({ assetsAttemptKey: key, assetsLoadingKey: key })
+      try {
+        const answer = await request(ASSETS_ROUTE, { locale })
+        if (store.get().assetsLoadingKey !== key) return
+        if (localeOf() !== locale) {
+          store.set({ assetsLoadingKey: null, assetsAttemptKey: null })
+          return
+        }
+        if (answer.ok) {
+          store.set({ assets: answer.value, assetsLoadingKey: null, assetsError: null, assetsErrorKey: null })
+        } else {
+          store.set({
+            assetsLoadingKey: null,
+            assetsError: typeof answer.error === 'string' ? answer.error : null,
+            assetsErrorKey: typeof answer.error === 'string' ? null : (typeof answer.errorKey === 'string' ? answer.errorKey : 'assets.failed'),
+          })
+        }
+      } catch (err) {
+        if (store.get().assetsLoadingKey === key) {
+          store.set({ assetsLoadingKey: null, assetsError: String((err && err.message) || err), assetsErrorKey: null })
+        }
+      }
     }
 
     /** A document written for a reader in another language is not an answer. */
@@ -3808,6 +4188,828 @@ window.__ModuleLoader__.load({
       return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
     }
 
+    /* ------------------------------------------------------------------ assets */
+
+    const ASSET_CATS = ['all', 'dev', 'doc', 'review', 'comms', 'general']
+    const ASSET_TABS = ['assets', 'pending', 'team']
+
+    function copyValue(text) {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(String(text)).then(() => true, () => false)
+        }
+      } catch {
+        /* the clipboard is a convenience; the page keeps working without it */
+      }
+      return Promise.resolve(false)
+    }
+
+    function downloadJsonFile(name, payload) {
+      try {
+        if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' ||
+            typeof URL.createObjectURL !== 'function' || typeof document.createElement !== 'function') return false
+        const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }))
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = name
+        anchor.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function assetWhen(iso, t) {
+      if (typeof iso !== 'string' || iso.length < 10) return ''
+      const when = Date.parse(iso)
+      if (!Number.isFinite(when)) return ''
+      const days = Math.floor((Date.now() - when) / 86400000)
+      if (days <= 0) return t('assets.today')
+      if (days === 1) return t('assets.yesterday')
+      return fill(t('assets.daysAgo'), { n: days })
+    }
+
+    function assetKindLabel(kind, t) {
+      return kind === 'playbook' ? t('assets.kindPlaybook') : t('assets.kindRule')
+    }
+
+    function assetCatLabel(cat, t) {
+      return ASSET_CATS.includes(cat) && cat !== 'all' ? t('assets.cat.' + cat) : String(cat ?? '')
+    }
+
+    function assetTierText(asset, t) {
+      const base = word(t, `assets.tier.${asset.tier}`, asset.tier ?? '')
+      return asset.tierDetail && asset.tierDetail !== base ? `${base} · ${asset.tierDetail}` : base
+    }
+
+    function assetReuseText(asset, t) {
+      const last = asset.lastUsedAt ? fill(t('assets.reuseLast'), { when: assetWhen(asset.lastUsedAt, t) }) : ''
+      return fill(t('assets.reuse'), { n: num(asset.reusesTotal), last })
+    }
+
+    function assetShareMarkdown(asset, t) {
+      const lines = [
+        `## ${asset.title}`,
+        '',
+        `- ${t('assets.shareType')}: ${assetKindLabel(asset.kind, t)}`,
+        `- ${t('assets.shareVerification')}: ${assetTierText(asset, t)}`,
+        `- ${t('assets.shareReuse')}: ${num(asset.reusesTotal)}`,
+        '',
+        asset.body || '',
+      ]
+      if (asset.beforeAfter && (asset.beforeAfter.before || asset.beforeAfter.after)) {
+        lines.push('', `### ${t('assets.shareExample')}`, '', `**${t('assets.before')}**: ${asset.beforeAfter.before || ''}`, '', `**${t('assets.after')}**: ${asset.beforeAfter.after || ''}`)
+      }
+      return lines.join('\n')
+    }
+
+    function assetRefinePrompt(item, t) {
+      return fill(t('assets.refinePrompt'), {
+        tool: item.tool || (t('assets.kindRule')),
+        body: item.body || item.title || '',
+      })
+    }
+
+    function AssetBeforeAfter(props) {
+      const { value, t } = props
+      if (!value || (!value.before && !value.after)) return null
+      return h('div', { className: 'nb-aba' },
+        h('div', { className: 'nb-aba__box nb-aba__box--before' },
+          h('div', { className: 'nb-aba__label' }, t('assets.before')),
+          h('div', null, value.before || '—')),
+        h('div', { className: 'nb-aba__box nb-aba__box--after' },
+          h('div', { className: 'nb-aba__label' }, t('assets.after')),
+          h('div', null, value.after || '—')),
+      )
+    }
+
+    function AssetCard(props) {
+      const { asset, t, open, onToggle, onCopy, onShare, onDownload } = props
+      const evidence = Array.isArray(asset.evidence) ? asset.evidence : []
+      const shown = evidence.slice(0, 6)
+      const evidenceText = evidence.length
+        ? shown.map((entry) => `${entry.signal || 'S?'} · ${entry.session || '—'}`).join(', ') +
+          (evidence.length > shown.length ? ` · ${fill(t('assets.evidenceMore'), { n: evidence.length - shown.length })}` : '')
+        : t('assets.noEvidence')
+      const audit = asset.audit || {}
+      const auditRows = [
+        `id: ${asset.id || '—'}`,
+        `tier: ${asset.tier || '—'}`,
+        `kind: ${audit.storageKind || asset.kind || '—'}`,
+        `hash: ${audit.hash || '—'}`,
+        `proposal: ${audit.proposalId || '—'}`,
+        `updated: ${asset.updatedAt ? String(asset.updatedAt).slice(0, 10) : '—'}`,
+      ]
+      return h('article', { className: 'nb-acard' + (open ? ' nb-acard--open' : '') },
+        h('div', { className: 'nb-acard__head' },
+          h('div', { className: 'nb-acard__main' },
+            h('h3', { className: 'nb-acard__title' }, asset.title),
+            asset.summary && asset.summary !== asset.title ? h('p', { className: 'nb-acard__summary' }, asset.summary) : null,
+            h('div', { className: 'nb-ameta' },
+              h('span', { className: `nb-abadge nb-abadge--${asset.kind}` }, assetKindLabel(asset.kind, t)),
+              h('span', { className: `nb-abadge nb-abadge--${String(asset.tier || '').toLowerCase()}` }, assetTierText(asset, t)),
+              asset.category ? h('span', { className: 'nb-ameta__plain' }, assetCatLabel(asset.category, t)) : null,
+              h('span', { className: 'nb-ameta__plain' }, assetReuseText(asset, t)),
+            ),
+          ),
+          h('div', { className: 'nb-acard__actions' },
+            h('button', {
+              type: 'button', className: 'nb-btn nb-btn--primary',
+              'aria-label': `${t('assets.copyAi')}: ${asset.title}`,
+              onClick: () => onCopy(asset.copyPrompt || asset.body || ''),
+            }, t('assets.copyAi')),
+            h('button', {
+              type: 'button', className: 'nb-btn', 'aria-expanded': open ? 'true' : 'false',
+              'aria-label': `${open ? t('assets.collapse') : t('assets.details')}: ${asset.title}`,
+              onClick: onToggle,
+            }, open ? t('assets.collapse') : t('assets.details')),
+          ),
+        ),
+        open ? h('div', { className: 'nb-acard__detail' },
+          h('div', { className: 'nb-abody' }, asset.body || ''),
+          h(AssetBeforeAfter, { value: asset.beforeAfter, t }),
+          h('div', { className: 'nb-aevid' }, h('strong', null, `${t('assets.evidenceTitle')}: `), h('span', null, evidenceText)),
+          h('div', { className: 'nb-acard__actions' },
+            h('button', {
+              type: 'button', className: 'nb-btn',
+              'aria-label': `${t('assets.copyShare')}: ${asset.title}`,
+              onClick: () => onShare(asset),
+            }, t('assets.copyShare')),
+            h('button', {
+              type: 'button', className: 'nb-btn',
+              'aria-label': `${t('assets.downloadDraft')}: ${asset.title}`,
+              onClick: () => onDownload(asset),
+            }, t('assets.downloadDraft')),
+          ),
+          h('details', { className: 'nb-aaudit' },
+            h('summary', null, t('assets.audit')),
+            h('div', { className: 'nb-aaudit__grid' }, auditRows.map((line, index) => h('div', { key: index }, line))),
+          ),
+        ) : null,
+      )
+    }
+
+    /**
+     * The asset library page, from the same `nebis ui --json` document the
+     * standalone page renders. It is a React view in the host slot, not a
+     * framed document: the host's theme, language and focus rules still apply.
+     */
+    function AssetsPage(props) {
+      const {
+        store, state, t, openAction, runAction, closeAction, retryAction, setReason,
+        why, openWhy, refuseFromSummary, pendingRows, outcomes, dismissOutcome, actionError, reload,
+      } = props
+      const d = state.assets
+      const action = state.action
+      const modal = state.assetCapture
+
+      React.useEffect(() => {
+        if (!modal && !state.assetDigest) return undefined
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') store.set({ assetCapture: null, assetDigest: false })
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [Boolean(modal), Boolean(state.assetDigest)])
+
+      const modalRef = React.useRef(null)
+      const set = (patch) => store.set(patch)
+      const toast = (message) => store.set({ assetToast: message })
+      const copy = (text, message) => {
+        copyValue(text).then((ok) => {
+          if (ok) toast(message || t('assets.toastCopied'))
+          else toast(t('assets.copyFailed'))
+        })
+      }
+
+      const closeModal = () => {
+        store.set({ assetCapture: null, assetDigest: false })
+        const opener = store.opener('asset')
+        if (opener !== null && opener !== undefined && opener.isConnected !== false && typeof opener.focus === 'function') opener.focus()
+      }
+
+      const captureEntry = async (entry) => {
+        if (store.get().assetBusy) return false
+        store.set({ assetBusy: true })
+        try {
+          const answer = await request(CAPTURE_ROUTE, entry)
+          if (!answer.ok) {
+            toast(answer.error === 'invalid capture'
+              ? t('assets.invalidCapture')
+              : (typeof answer.error === 'string' ? answer.error : t('assets.captureFailed')))
+            return false
+          }
+          toast(t('assets.toastCaptured'))
+          await reload()
+          return true
+        } catch (err) {
+          toast(String((err && err.message) || err))
+          return false
+        } finally {
+          store.set({ assetBusy: false })
+        }
+      }
+
+      const openCapture = (mode, opener = null) => {
+        store.rememberOpener('asset', opener)
+        set({ assetCapture: { mode, kind: 'rule', title: '', body: '', before: '', after: '', host: '', text: '', busy: false, error: null } })
+      }
+
+      const openDigest = (opener = null) => {
+        store.rememberOpener('asset', opener)
+        set({ assetDigest: true })
+      }
+
+      const sendCapture = async (m, entry) => {
+        set({ assetCapture: { ...m, busy: true, error: null } })
+        try {
+          const answer = await request(CAPTURE_ROUTE, entry)
+          if (!answer.ok) {
+            const current = store.get().assetCapture
+            if (current !== null) {
+              set({
+                assetCapture: {
+                  ...current,
+                  busy: false,
+                  error: answer.error === 'invalid capture'
+                    ? t('assets.invalidCapture')
+                    : (typeof answer.error === 'string' ? answer.error : t('assets.captureFailed')),
+                },
+              })
+            }
+            return
+          }
+          closeModal()
+          toast(t('assets.toastCaptured'))
+          await reload()
+        } catch (err) {
+          const current = store.get().assetCapture
+          if (current !== null) set({ assetCapture: { ...current, busy: false, error: String((err && err.message) || err) } })
+        }
+      }
+
+      const saveCapture = () => {
+        const m = store.get().assetCapture
+        if (!m || m.busy) return undefined
+        if (m.mode === 'manual') {
+          const title = m.title.trim()
+          const body = m.body.trim()
+          if (title === '' || body === '') {
+            set({ assetCapture: { ...m, error: t('assets.needTitleBody') } })
+            return undefined
+          }
+          const before = m.before.trim()
+          const after = m.after.trim()
+          const entry = {
+            scope: m.kind === 'playbook' ? 'skill' : 'memory',
+            kind: m.kind,
+            title,
+            claim: body.slice(0, 2000),
+            body,
+            tool: 'ui-manual',
+          }
+          if (before !== '' && after !== '' && before !== after) entry.beforeAfter = { before, after }
+          return sendCapture(m, entry)
+        }
+        const text = m.text.trim()
+        if (text === '') {
+          set({ assetCapture: { ...m, error: t('assets.needPaste') } })
+          return undefined
+        }
+        const host = m.host.trim()
+        const tool = /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(host) ? host.toLowerCase() : 'ui-import'
+        const first = text.split(/\r?\n/).find((line) => line.trim() !== '') || text
+        return sendCapture(m, {
+          scope: 'memory',
+          kind: 'rule',
+          title: first.trim().slice(0, 80),
+          claim: text.slice(0, 2000),
+          body: text,
+          tool,
+        })
+      }
+
+      React.useEffect(() => {
+        if (!modal && !state.assetDigest) return undefined
+        const node = modalRef.current
+        if (node && typeof node.querySelectorAll === 'function') {
+          const list = Array.from(node.querySelectorAll('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
+            .filter((element) => !element.disabled)
+          if (list.length > 0 && typeof document !== 'undefined' && !node.contains(document.activeElement)) list[0].focus()
+        }
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') {
+            closeModal()
+            return
+          }
+          if (event.key !== 'Tab' || !node || typeof node.querySelectorAll !== 'function') return
+          const list = Array.from(node.querySelectorAll('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
+            .filter((element) => !element.disabled)
+          if (list.length === 0) return
+          const first = list[0]
+          const last = list[list.length - 1]
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault?.()
+            last.focus()
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault?.()
+            first.focus()
+          }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [Boolean(modal), Boolean(state.assetDigest)])
+
+      React.useEffect(() => {
+        if (!state.assetToast) return undefined
+        const timer = setTimeout(() => store.set({ assetToast: null }), 4000)
+        return () => clearTimeout(timer)
+      }, [state.assetToast])
+
+      if (!d) {
+        const failed = state.assetsError !== null || state.assetsErrorKey !== null
+        const errorText = state.assetsErrorKey !== null ? t(state.assetsErrorKey) : state.assetsError
+        return h('div', { className: 'nb-assets' },
+          failed
+            ? h('div', { className: 'nb-error', role: 'alert' },
+                h('div', { style: { fontWeight: 600 } }, t('assets.failed')),
+                h('div', null, formatters.text(errorText, 400)),
+                /unknown command/i.test(String(errorText)) ? h('div', { className: 'nb-note' }, t('assets.notAvailable')) : null,
+                h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: reload }, t('assets.retry')))
+            : h('div', { className: 'nb-skeleton', 'aria-busy': 'true', 'aria-label': t('assets.loading') },
+                h('div', { className: 'nb-skeleton__row' }),
+                h('div', { className: 'nb-skeleton__row' }),
+                h('div', { className: 'nb-skeleton__row' })),
+        )
+      }
+
+      const summary = d.summary ?? {}
+      const days = Number.isFinite(d.days) ? d.days : 30
+      const assets = Array.isArray(d.assets) ? d.assets : []
+      const pending = Array.isArray(d.pending) ? d.pending : []
+      const team = d.team ?? { configured: false, assets: [] }
+      const teamAssets = Array.isArray(team.assets) ? team.assets : []
+      const memReads = num(d.audit?.memorySkillReads)
+      const tab = ASSET_TABS.includes(state.assetTab) ? state.assetTab : 'assets'
+      const pendingRowsSafe = Array.isArray(pendingRows) ? pendingRows : []
+
+      const stats = [
+        { label: t('assets.statTotal'), value: num(summary.totalAssets), sub: fill(t('assets.statTotalSub'), { rules: num(summary.rules), playbooks: num(summary.playbooks) }) },
+        {
+          label: fill(t('assets.statReuse'), { days }),
+          value: num(summary.reusesInWindow),
+          sub: fill(t('assets.statReuseSub'), {
+            total: formatters.count(num(summary.reusesTotal)),
+            mem: memReads > 0 ? fill(t('assets.statReuseMem'), { n: formatters.count(memReads) }) : '',
+          }),
+        },
+        { label: t('assets.statPending'), value: num(summary.pendingCount), valueCount: pending.length, sub: t('assets.statPendingSub') },
+        { label: t('assets.statVerified'), value: num(summary.verifiedCount), sub: fill(t('assets.statVerifiedSub'), { total: num(summary.totalAssets) }) },
+      ]
+
+      const renderAssetsTab = () => {
+        const cat = ASSET_CATS.includes(state.assetCat) ? state.assetCat : 'all'
+        const kind = ['all', 'rule', 'playbook'].includes(state.assetKind) ? state.assetKind : 'all'
+        const query = String(state.assetQuery ?? '').trim().toLowerCase()
+        const filtered = assets.filter((asset) => {
+          if (cat !== 'all' && asset.category !== cat) return false
+          if (kind !== 'all' && asset.kind !== kind) return false
+          if (query && !(`${asset.title ?? ''} ${asset.body ?? ''} ${asset.summary ?? ''}`.toLowerCase().includes(query))) return false
+          return true
+        })
+        const downloadAsset = (asset) => {
+          const name = `${String(asset.id || 'asset').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
+          const payload = {
+            scope: asset.kind === 'playbook' ? 'skill' : 'memory',
+            kind: asset.kind === 'playbook' ? 'playbook' : (asset.subkind || 'rule'),
+            title: asset.title,
+            claim: asset.body,
+            body: asset.body,
+            tool: 'ui-manual',
+          }
+          if (asset.beforeAfter) {
+            payload.beforeAfter = asset.beforeAfter
+            if (asset.kind === 'playbook') payload.verification = 'before-after'
+          }
+          if (downloadJsonFile(name, payload)) toast(fill(t('assets.downloaded'), { name }))
+        }
+        return h(React.Fragment, null,
+          h('div', { className: 'nb-atoolbar' },
+            h('div', { className: 'nb-apills', role: 'group', 'aria-label': t('assets.tab.assets') },
+              ASSET_CATS.map((key) => h('button', {
+                key, type: 'button',
+                className: 'nb-apill' + (cat === key ? ' nb-apill--on' : ''),
+                'aria-pressed': cat === key ? 'true' : 'false',
+                onClick: () => set({ assetCat: key }),
+              }, t('assets.cat.' + key)))),
+            h('div', { className: 'nb-asearch' },
+              h('select', {
+                className: 'nb-select', value: kind, 'aria-label': t('assets.kind.all'),
+                onChange: (event) => set({ assetKind: event.target.value }),
+              }, ['all', 'rule', 'playbook'].map((key) => h('option', { key, value: key }, t('assets.kind.' + key)))),
+              h('input', {
+                type: 'search', className: 'nb-lookup__input', placeholder: t('assets.searchPh'),
+                value: state.assetQuery ?? '', 'aria-label': t('assets.searchPh'),
+                onChange: (event) => set({ assetQuery: event.target.value }),
+              }),
+            ),
+          ),
+          filtered.length === 0
+            ? h('div', { className: 'nb-aempty' },
+                h('h3', null, t('assets.emptyAssetsTitle')),
+                h('p', { className: 'nb-note' }, t('assets.emptyAssetsDesc')))
+            : h('div', { className: 'nb-alist' }, filtered.map((asset) => h(AssetCard, {
+                key: asset.id,
+                asset,
+                t,
+                open: Boolean(state.assetOpen?.[asset.id]),
+                onToggle: () => set({ assetOpen: { ...(state.assetOpen ?? {}), [asset.id]: !state.assetOpen?.[asset.id] } }),
+                onCopy: (text) => copy(text),
+                onShare: (item) => copy(assetShareMarkdown(item, t)),
+                onDownload: downloadAsset,
+              }))),
+        )
+      }
+
+      const renderPendingTab = () => {
+        const deferred = state.assetDeferred ?? {}
+        const edits = state.assetEdits ?? {}
+        const ordered = pending.filter((item) => deferred[item.id] === undefined)
+          .concat(pending.filter((item) => deferred[item.id] === true))
+        const titleOf = (item) => edits[item.id]?.title ?? item.title
+        const bodyOf = (item) => edits[item.id]?.body ?? item.body
+        const change = (item, patch) => set({
+          assetEdits: { ...edits, [item.id]: { title: titleOf(item), body: bodyOf(item), ...patch } },
+        })
+        return h(React.Fragment, null,
+          h('div', { className: 'nb-atoolbar' },
+            h('div', { className: 'nb-note' }, t('assets.statPendingSub')),
+            h('div', { className: 'nb-acard__actions' },
+              h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openCapture('import', event?.currentTarget ?? null) }, t('assets.importBtn')),
+              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))),
+          ),
+          ordered.length === 0
+            ? h('div', { className: 'nb-aempty' },
+                h('h3', null, t('assets.emptyPendingTitle')),
+                h('p', { className: 'nb-note' }, t('assets.emptyPendingDesc')))
+            : h('div', { className: 'nb-alist' }, ordered.map((item) => {
+                const title = titleOf(item)
+                const body = bodyOf(item)
+                const isDeferred = deferred[item.id] === true
+                const acting = action?.id === item.id
+                const row = pendingRowsSafe.find((candidate) => candidate?.id === item.id) ?? null
+                const downloadDraft = () => {
+                  const draft = JSON.parse(JSON.stringify(item.draftProposal || {
+                    id: item.id, scope: 'memory', action: 'add', target: 'memory.jsonl',
+                  }))
+                  if (item.sourceType === 'signal') draft.claim = body
+                  const name = `${String(item.id || 'proposal').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
+                  if (downloadJsonFile(name, draft)) toast(fill(t('assets.downloaded'), { name }))
+                }
+                const accept = (event) => {
+                  if (item.sourceType === 'proposal') {
+                    openAction('approve', item.id, event?.currentTarget ?? null)
+                    return
+                  }
+                  const entry = {
+                    scope: item.kind === 'playbook' ? 'skill' : 'memory',
+                    kind: item.kind === 'playbook' ? 'playbook' : 'rule',
+                    title: title.trim() || body.trim().slice(0, 80),
+                    claim: body.trim().slice(0, 2000),
+                    body: body.trim(),
+                    tool: item.tool || 'ui-bridge',
+                  }
+                  if (item.beforeAfter) entry.beforeAfter = item.beforeAfter
+                  void captureEntry(entry).then((ok) => {
+                    if (ok) set({ assetDeferred: { ...(store.get().assetDeferred ?? {}), [item.id]: 'dismissed' } })
+                  })
+                }
+                const dismiss = (event) => {
+                  if (item.sourceType === 'proposal') {
+                    openAction('reject', item.id, event?.currentTarget ?? null)
+                    return
+                  }
+                  set({ assetDeferred: { ...deferred, [item.id]: 'dismissed' } })
+                  toast(t('assets.dismissedLocal'))
+                }
+                const defer = () => {
+                  const next = { ...deferred }
+                  if (isDeferred) delete next[item.id]
+                  else next[item.id] = true
+                  set({ assetDeferred: next })
+                }
+                return h('article', { key: item.id, className: 'nb-acard' + (isDeferred ? ' nb-acard--deferred' : '') },
+                  item.reason ? h('div', { className: 'nb-areason' }, item.reason) : null,
+                  h('div', { className: 'nb-ameta' },
+                    h('span', { className: `nb-abadge nb-abadge--${item.kind}` }, assetKindLabel(item.kind, t)),
+                    h('span', { className: `nb-abadge nb-abadge--${String(item.tier || '').toLowerCase()}` }, word(t, `assets.tier.${item.tier}`, item.tier ?? '')),
+                    item.tool ? h('span', { className: 'nb-ameta__plain' }, item.tool) : null,
+                    item.signalType ? h('span', { className: 'nb-ameta__plain' }, item.signalType) : null,
+                    item.createdAt ? h('span', { className: 'nb-ameta__plain' }, assetWhen(item.createdAt, t)) : null,
+                    isDeferred ? h('span', { className: 'nb-ameta__plain' }, t('assets.deferred')) : null,
+                  ),
+                  item.sourceType === 'proposal'
+                    ? h(React.Fragment, null,
+                        h('h3', { className: 'nb-acard__title' }, item.title),
+                        h('div', { className: 'nb-abody' }, item.body || ''))
+                    : h(React.Fragment, null,
+                        h('div', { className: 'nb-afield' },
+                          h('label', { htmlFor: `nb-asset-title-${slugOf(item.id)}` }, t('assets.titleLabel')),
+                          h('input', {
+                            id: `nb-asset-title-${slugOf(item.id)}`, className: 'nb-lookup__input', value: title,
+                            maxLength: 200,
+                            onChange: (event) => change(item, { title: event.target.value }),
+                          })),
+                        h('div', { className: 'nb-afield' },
+                          h('label', { htmlFor: `nb-asset-body-${slugOf(item.id)}` }, t('assets.bodyLabel')),
+                          h('textarea', {
+                            id: `nb-asset-body-${slugOf(item.id)}`, className: 'nb-textarea', rows: 3, value: body,
+                            maxLength: 64000,
+                            onChange: (event) => change(item, { body: event.target.value }),
+                          }))),
+                  h(AssetBeforeAfter, { value: item.beforeAfter, t }),
+                  h('div', { className: 'nb-acard__actions nb-acard__actions--split' },
+                    h('div', { className: 'nb-acard__actions' },
+                      item.sourceType === 'signal'
+                        ? h('button', { type: 'button', className: 'nb-btn', onClick: () => copy(assetRefinePrompt(item, t)) }, t('assets.askAi'))
+                        : null,
+                      item.commandHint
+                        ? h('button', { type: 'button', className: 'nb-btn', onClick: () => copy(item.commandHint) }, t('assets.copyCmd'))
+                        : null,
+                      h('button', { type: 'button', className: 'nb-btn', onClick: downloadDraft }, t('assets.downloadDraft')),
+                    ),
+                    h('div', { className: 'nb-acard__actions' },
+                      h('button', { type: 'button', className: 'nb-btn', onClick: dismiss, 'aria-label': `${t('assets.dismiss')}: ${item.title}` }, t('assets.dismiss')),
+                      h('button', {
+                        type: 'button', className: 'nb-btn', onClick: defer,
+                        'aria-pressed': isDeferred ? 'true' : 'false',
+                        'aria-label': `${isDeferred ? t('assets.undefer') : t('assets.defer')}: ${item.title}`,
+                      }, isDeferred ? t('assets.undefer') : t('assets.defer')),
+                      h('button', {
+                        type: 'button', className: 'nb-btn nb-btn--primary',
+                        disabled: action?.busy === true || state.assetBusy === true,
+                        'aria-label': `${t('assets.accept')}: ${item.title}`,
+                        onClick: accept,
+                      }, t('assets.accept')),
+                    ),
+                  ),
+                  acting ? h(ActionDrawer, {
+                    action, row, error: actionError, t,
+                    onReason: setReason, onConfirm: runAction, onCancel: closeAction, onRetry: retryAction,
+                    onRefuse: refuseFromSummary, onChain: undefined, why, onWhy: openWhy,
+                  }) : null,
+                )
+              })),
+        )
+      }
+
+      const renderTeamTab = () => {
+        const shareable = assets.filter((asset) => asset.shareReady)
+        const audit = d.audit ?? {}
+        const auditRows = [
+          [t('assets.teamAuditKernel'), audit.version || '—'],
+          [t('assets.teamAuditScope'), d.scope || '—'],
+          [fill(t('assets.teamAuditQueue'), { days }), formatters.count(num(audit.queueRecords))],
+          [t('assets.teamAuditTokensIn'), formatters.count(num(audit.queueTokensIn))],
+          [t('assets.teamAuditTokensOut'), formatters.count(num(audit.queueTokensOut))],
+          [t('assets.teamAuditUsage'), formatters.count(num(audit.usageRows))],
+          [fill(t('assets.teamAuditReads'), { days }), formatters.count(memReads)],
+          [t('assets.teamAuditMerged'), formatters.count(num(audit.mergedProposals))],
+          [t('assets.teamAuditBatch'), audit.batch ? `${audit.batch.id} · ${audit.batch.records} / ${audit.batch.learnable}` : t('assets.teamAuditNone')],
+          [t('assets.teamAuditStore'), audit.storePath || '—'],
+        ]
+        return h(React.Fragment, null,
+          h('h3', { className: 'nb-asub' }, t('assets.teamShareable'), h('span', { className: 'nb-atab__count' }, formatters.count(shareable.length))),
+          shareable.length === 0
+            ? h('div', { className: 'nb-aempty' }, h('p', { className: 'nb-note' }, t('assets.noShareReady')))
+            : h('div', { className: 'nb-alist' }, shareable.map((asset) => h('article', { key: asset.id, className: 'nb-acard' },
+                h('div', { className: 'nb-acard__head' },
+                  h('div', { className: 'nb-acard__main' },
+                    h('h3', { className: 'nb-acard__title' }, asset.title),
+                    h('p', { className: 'nb-acard__summary' }, asset.shareReason || ''),
+                    h('div', { className: 'nb-ameta' },
+                      h('span', { className: 'nb-abadge nb-abadge--' + asset.kind }, assetKindLabel(asset.kind, t)),
+                      h('span', { className: `nb-abadge nb-abadge--${String(asset.tier || '').toLowerCase()}` }, assetTierText(asset, t)),
+                      h('span', { className: 'nb-ameta__plain' }, assetReuseText(asset, t))),
+                  ),
+                  h('div', { className: 'nb-acard__actions' },
+                    h('button', {
+                      type: 'button', className: 'nb-btn',
+                      'aria-label': `${t('assets.teamCopyCard')}: ${asset.title}`,
+                      onClick: () => copy(assetShareMarkdown(asset, t)),
+                    }, t('assets.teamCopyCard'))),
+                ),
+              ))),
+          h('h3', { className: 'nb-asub' }, t('assets.teamCatalog'), h('span', { className: 'nb-atab__count' }, formatters.count(teamAssets.length))),
+          !team.configured
+            ? h('div', { className: 'nb-aempty' },
+                h('h3', null, t('assets.teamNotConfiguredTitle')),
+                h('p', { className: 'nb-note' }, t('assets.teamNotConfiguredDesc')))
+            : teamAssets.length === 0
+              ? h('div', { className: 'nb-aempty' }, h('h3', null, t('assets.teamEmptyTitle')))
+              : h('div', { className: 'nb-alist' }, teamAssets.map((asset) => h('article', { key: asset.id, className: 'nb-acard' },
+                  h('div', { className: 'nb-acard__head' },
+                    h('div', { className: 'nb-acard__main' },
+                      h('h3', { className: 'nb-acard__title' }, asset.title),
+                      h('p', { className: 'nb-acard__summary' }, asset.summary || ''),
+                      h('div', { className: 'nb-ameta' },
+                        h('span', { className: 'nb-abadge nb-abadge--playbook' }, t('assets.kindPlaybook')),
+                        h('span', { className: 'nb-abadge nb-abadge--t2' }, asset.tierDetail || t('assets.tier.T2'))),
+                    ),
+                    h('div', { className: 'nb-acard__actions' },
+                      h('button', {
+                        type: 'button', className: 'nb-btn',
+                        'aria-label': `${t('assets.copyAi')}: ${asset.title}`,
+                        onClick: () => copy(asset.copyPrompt || asset.body || ''),
+                      }, t('assets.copyAi')),
+                      h('button', {
+                        type: 'button', className: 'nb-btn nb-btn--primary',
+                        disabled: state.assetBusy === true,
+                        'aria-label': `${t('assets.teamImport')}: ${asset.title}`,
+                        onClick: () => {
+                          void captureEntry({
+                            scope: 'skill', kind: 'playbook', title: asset.title,
+                            claim: String(asset.body || '').slice(0, 2000),
+                            body: asset.body, tool: 'ui-team',
+                          }).then((ok) => { if (ok) toast(t('assets.toastTeamAdded')) })
+                        },
+                      }, t('assets.teamImport'))),
+                  ),
+                ))),
+          h('details', { className: 'nb-aaudit' },
+            h('summary', null, t('assets.mgrSummary')),
+            h('div', { className: 'nb-aaudit__grid' }, auditRows.map(([key, value], index) => h('div', { key: index }, `${key}: ${value}`)))),
+        )
+      }
+
+      const digestMarkdown = () => {
+        const top = [...assets].sort((a, b) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
+        return [
+          `# ${t('assets.digestTitle')} · ${d.projectName || ''}`,
+          '',
+          String(d.generatedAt || '').slice(0, 10),
+          '',
+          fill(t('assets.digestLine'), {
+            total: num(summary.totalAssets), reuses: num(summary.reusesInWindow), days, pending: num(summary.pendingCount),
+          }),
+          '',
+          `## ${t('assets.digestTopTitle')}`,
+          ...(top.length > 0
+            ? top.map((asset, index) => `${index + 1}. ${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)
+            : [`- ${t('assets.digestEmpty')}`]),
+        ].join('\n')
+      }
+
+      const renderDigest = () => {
+        const top = [...assets].sort((a, b) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
+        return h('div', {
+          className: 'nb-amback', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('assets.digestTitle'),
+          onClick: (event) => { if (event.target === event.currentTarget) closeModal() },
+        },
+          h('div', { className: 'nb-amodal', ref: modalRef },
+            h('div', { className: 'nb-amodal__head' },
+              h('h2', null, t('assets.digestTitle')),
+              h('button', { type: 'button', className: 'nb-btn', onClick: closeModal }, t('assets.close'))),
+            h('div', { className: 'nb-adigest' },
+              h('div', { className: 'nb-astat__label' }, `${d.projectName || ''} · ${String(d.generatedAt || '').slice(0, 10)}`),
+              h('p', { className: 'nb-note' }, fill(t('assets.digestLine'), {
+                total: num(summary.totalAssets), reuses: num(summary.reusesInWindow), days, pending: num(summary.pendingCount),
+              })),
+              h('h3', { className: 'nb-asub' }, t('assets.digestTopTitle')),
+              top.length > 0
+                ? h('ol', { className: 'nb-adigest__list' }, top.map((asset) => h('li', { key: asset.id }, `${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)))
+                : h('p', { className: 'nb-note' }, t('assets.digestEmpty'))),
+            h('div', { className: 'nb-amodal__foot' },
+              h('button', { type: 'button', className: 'nb-btn', onClick: closeModal }, t('assets.close')),
+              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: () => copy(digestMarkdown()) }, t('assets.digestCopyMd'))),
+          ),
+        )
+      }
+
+      const renderCapture = () => {
+        const m = modal
+        const manual = m.mode === 'manual'
+        const setM = (patch) => set({ assetCapture: { ...store.get().assetCapture, ...patch } })
+        return h('div', {
+          className: 'nb-amback', role: 'dialog', 'aria-modal': 'true',
+          'aria-label': manual ? t('assets.manualTitle') : t('assets.importTitle'),
+          onClick: (event) => { if (event.target === event.currentTarget) closeModal() },
+        },
+          h('div', { className: 'nb-amodal', ref: modalRef },
+            h('div', { className: 'nb-amodal__head' },
+              h('h2', null, manual ? t('assets.manualTitle') : t('assets.importTitle')),
+              h('button', { type: 'button', className: 'nb-btn', onClick: closeModal }, t('assets.close'))),
+            h('p', { className: 'nb-note' }, manual ? t('assets.manualHint') : t('assets.importHint')),
+            manual
+              ? h(React.Fragment, null,
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-kind' }, t('assets.kind.rule') + ' / ' + t('assets.kind.playbook')),
+                    h('select', { id: 'nb-asset-kind', className: 'nb-select', value: m.kind, onChange: (event) => setM({ kind: event.target.value }) },
+                      h('option', { value: 'rule' }, t('assets.kind.rule')),
+                      h('option', { value: 'playbook' }, t('assets.kind.playbook')))),
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-title' }, t('assets.titleLabel')),
+                    h('input', {
+                      id: 'nb-asset-title', className: 'nb-lookup__input', value: m.title, maxLength: 200,
+                      autoFocus: true,
+                      onChange: (event) => setM({ title: event.target.value }),
+                    })),
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-body' }, t('assets.bodyLabel')),
+                    h('textarea', {
+                      id: 'nb-asset-body', className: 'nb-textarea', rows: 5, value: m.body, maxLength: 64000,
+                      onChange: (event) => setM({ body: event.target.value }),
+                    })),
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-before' }, t('assets.beforeOpt')),
+                    h('textarea', {
+                      id: 'nb-asset-before', className: 'nb-textarea', rows: 2, value: m.before, maxLength: 4000,
+                      onChange: (event) => setM({ before: event.target.value }),
+                    })),
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-after' }, t('assets.afterOpt')),
+                    h('textarea', {
+                      id: 'nb-asset-after', className: 'nb-textarea', rows: 2, value: m.after, maxLength: 4000,
+                      onChange: (event) => setM({ after: event.target.value }),
+                    })),
+                )
+              : h(React.Fragment, null,
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-host' }, t('assets.importHost')),
+                    h('input', {
+                      id: 'nb-asset-host', className: 'nb-lookup__input', value: m.host,
+                      onChange: (event) => setM({ host: event.target.value }),
+                    })),
+                  h('div', { className: 'nb-afield' },
+                    h('label', { htmlFor: 'nb-asset-text' }, t('assets.importLabel')),
+                    h('textarea', {
+                      id: 'nb-asset-text', className: 'nb-textarea', rows: 6, value: m.text, maxLength: 64000,
+                      autoFocus: true,
+                      onChange: (event) => setM({ text: event.target.value }),
+                    })),
+                ),
+            m.error ? h('div', { className: 'nb-error', role: 'alert' }, m.error) : null,
+            h('div', { className: 'nb-amodal__foot' },
+              h('button', { type: 'button', className: 'nb-btn', onClick: closeModal }, t('assets.cancel')),
+              h('button', {
+                type: 'button', className: 'nb-btn nb-btn--primary', disabled: m.busy === true, onClick: saveCapture,
+              }, m.busy ? t('assets.saving') : (manual ? t('assets.saveDraft') : t('assets.importSubmit')))),
+          ),
+        )
+      }
+
+      return h('div', { className: 'nb-assets' },
+        state.assetToast
+          ? h('div', { className: 'nb-atoast', role: 'status', 'aria-live': 'polite' },
+              h('span', null, state.assetToast),
+              h('button', { type: 'button', className: 'nb-btn', 'aria-label': t('assets.close'), onClick: () => set({ assetToast: null }) }, '×'))
+          : null,
+        h('div', { className: 'nb-assets__bar' },
+          h('span', { className: 'nb-assets__scope' }, `${t('assets.realBadge')} · ${d.projectName || ''}`),
+          h('div', { className: 'nb-acard__actions' },
+            h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openDigest(event?.currentTarget ?? null) }, t('assets.monthlyCard')),
+            h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual')))),
+        Array.isArray(d.warnings) && d.warnings.length > 0
+          ? h('div', { className: 'nb-note nb-note--quiet' }, d.warnings.join(' · '))
+          : null,
+        h('div', { className: 'nb-astats' }, stats.map((stat, index) => h('div', { key: index, className: 'nb-astat' },
+          h('div', { className: 'nb-astat__label' }, stat.label),
+          h('div', { className: 'nb-astat__value' }, formatters.count(stat.valueCount ?? stat.value)),
+          h('div', { className: 'nb-astat__sub' }, stat.sub)))),
+        h('div', {
+          className: 'nb-atabs', role: 'tablist',
+          onKeyDown: (event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+            event.preventDefault?.()
+            const at = ASSET_TABS.indexOf(tab)
+            const next = event.key === 'Home' ? 0
+              : event.key === 'End' ? ASSET_TABS.length - 1
+                : (at + (event.key === 'ArrowRight' ? 1 : -1) + ASSET_TABS.length) % ASSET_TABS.length
+            set({ assetTab: ASSET_TABS[next] })
+            const node = ownElement(`nb-asset-tab-${ASSET_TABS[next]}`)
+            if (node && typeof node.focus === 'function') node.focus()
+          },
+        }, ASSET_TABS.map((key) => {
+          const count = key === 'assets' ? assets.length : key === 'pending' ? pending.length : null
+          return h('button', {
+            key, id: `nb-asset-tab-${key}`, type: 'button', role: 'tab',
+            'aria-selected': tab === key ? 'true' : 'false',
+            'aria-controls': 'nb-asset-panel',
+            tabIndex: tab === key ? 0 : -1,
+            className: 'nb-atab' + (tab === key ? ' nb-atab--on' : ''), onClick: () => set({ assetTab: key }),
+          }, t('assets.tab.' + key), count === null ? null : h('span', { className: 'nb-atab__count' }, formatters.count(count)))
+        })),
+        outcomes && outcomes.length > 0 ? h(Outcomes, { outcomes, t, onDismiss: dismissOutcome }) : null,
+        h('div', { id: 'nb-asset-panel', role: 'tabpanel', 'aria-labelledby': `nb-asset-tab-${tab}` },
+          tab === 'assets' ? renderAssetsTab() : tab === 'pending' ? renderPendingTab() : renderTeamTab()),
+        state.assetDigest ? renderDigest() : null,
+        modal ? renderCapture() : null,
+      )
+    }
+
     function TurnReceipt({ receipt, t, controls, writing, version }) {
       const status = receipt?.status ?? 'unknown'
       const check = status === 'failed' || status === 'unknown'
@@ -4279,6 +5481,7 @@ window.__ModuleLoader__.load({
       inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l2 3h4l2-3h5',
       knowledge: 'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14',
       activity: 'M2 12h5l3-8 4 16 3-8h5',
+      assets: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
       review: 'M6 3h12v18H6zM9 8h6m-6 4h3m-3 4 2 2 4-4',
       pending: 'M9 6h12M9 12h12M9 18h12M3 6l1 1 2-3M3 12l1 1 2-3M3 18l1 1 2-3',
       preview: 'M12 16V3M7 8l5-5 5 5M4 14v6h16v-6',
@@ -4298,7 +5501,7 @@ window.__ModuleLoader__.load({
     function Navigation({ state, t, controls }) {
       const { page, action, shortcut } = state
       return h('nav', { className: 'nb-nav', 'aria-label': t('nav.label') },
-        ['inbox', 'knowledge', 'activity'].map((key) => h('button', {
+        ['assets', 'inbox', 'knowledge', 'activity'].map((key) => h('button', {
           type: 'button', className: 'nb-btn', key, id: `nb-nav-${key}`, 'aria-current': page === key ? 'page' : undefined,
           disabled: !!(shortcut?.writing || action?.busy), onClick: () => controls.navigate(key),
         }, t(`nav.${key}`), h(Glyph, { name: key }))),
@@ -4512,8 +5715,16 @@ window.__ModuleLoader__.load({
                 meta.root === previous.root && meta.assistant.scope === previous.assistant.scope &&
                 meta.assistant.version <= previous.assistant.version) meta.assistant = previous.assistant
             if (!sameMeta(meta, previous)) {
-              const changed = meta.root !== previous?.root || meta.assistant?.scope !== previous?.assistant?.scope
-              store.set({ meta, ...(changed ? { today: null, shortcut: null, page: 'inbox', knowledgeView: 'search', savedPanels: {} } : {}) })
+              // The first metadata answer is not a scope change: the reader may
+              // already have navigated while it was loading. Reset only when a
+              // store this page was showing has actually been replaced.
+              const changed = previous != null && (meta.root !== previous.root || meta.assistant?.scope !== previous?.assistant?.scope)
+              store.set({ meta, ...(changed ? {
+                today: null, shortcut: null, page: 'assets', knowledgeView: 'search', savedPanels: {},
+                assets: null, assetsAttemptKey: null, assetsLoadingKey: null, assetsError: null, assetsErrorKey: null,
+                assetTab: 'assets', assetCat: 'all', assetKind: 'all', assetQuery: '', assetOpen: {}, assetDeferred: {},
+                assetEdits: {}, assetCapture: null, assetDigest: false, assetToast: null, assetBusy: false,
+              } : {}) })
             }
             const now = store.get()
             // Three reasons to refetch: the store moved, the page is cold, or
@@ -4587,6 +5798,9 @@ window.__ModuleLoader__.load({
               // one: that would be a page showing stale numbers as current.
               store.set({ phase: now.report === null ? 'loading' : 'ready', error: null, errorKey: null })
             }
+            // The asset library follows the same revision the report does. The
+            // helper's attempt key keeps a failed read to one spawn per revision.
+            if (!stopped) void readAssets(store, localeOf, lastRevision ?? meta.revision)
             if (!stopped && meta.assistant && (due || now.today?.date !== new Date().toDateString() || meta.due !== previous?.due)) {
               void readToday(store, localeOf, lastRevision ?? meta.revision)
             }
@@ -4970,6 +6184,8 @@ window.__ModuleLoader__.load({
       const recentRows = Array.isArray(report?.gate?.recent?.rows) ? report.gate.recent.rows : []
       const controls = shortcutControls(store, localeOf, restoreFocus)
       const modern = !!meta.assistant
+      const assetPage = modern && state.page === 'assets'
+      const reloadAssets = () => readAssets(store, localeOf, store.get().meta?.revision ?? 1, true)
       const inbox = !modern || state.page === 'inbox'
       const activity = !modern || state.page === 'activity'
       const sources = !modern || (state.page === 'knowledge' && state.knowledgeView === 'source')
@@ -4996,7 +6212,7 @@ window.__ModuleLoader__.load({
           h(
             'header',
             { className: 'nb-head' },
-            h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t(modern ? 'home.title' : 'subtitle'))),
+            h('h1', { className: 'nb-title' }, h(Icon, { size: 21 }), t('title'), h('span', { className: 'nb-sub' }, t(assetPage ? 'assets.title' : modern ? 'home.title' : 'subtitle'))),
             meta.assistant ? shortcutButton(t(`mode.${meta.assistant.mode ?? 'manual'}`), modeOpen ? controls.close : controls.toggle('mode'), {
               className: 'nb-btn nb-mode', 'aria-expanded': modeOpen ? 'true' : 'false', 'aria-controls': modeOpen ? 'nb-shortcut' : undefined,
               disabled: !!state.shortcut?.writing, title: t('mode.title'),
@@ -5036,7 +6252,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'nb-skeleton__row' }),
               )
             : null,
-          report || modern
+          assetPage
+            ? h(AssetsPage, {
+                store, state, t,
+                openAction, runAction, closeAction, retryAction, setReason,
+                why: state.why, openWhy, refuseFromSummary, pendingRows,
+                outcomes, dismissOutcome, actionError, reload: reloadAssets,
+              })
+            : report || modern
             ? h(
                 React.Fragment,
                 null,

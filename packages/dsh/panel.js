@@ -34,6 +34,8 @@ export const PANEL_ROUTES = {
   team: '/api/nebis/team',
   action: '/api/nebis/action',
   shortcut: '/api/nebis/shortcut',
+  assets: '/api/nebis/assets',
+  capture: '/api/nebis/capture',
 }
 
 /**
@@ -122,6 +124,62 @@ export function safeReason(value) {
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
   if (cleaned === '') return null
   return cleaned.length > MAX_REASON ? cleaned.slice(0, MAX_REASON) : cleaned
+}
+
+/**
+ * What one capture from the asset page may say.
+ *
+ * The asset page can add an asset manually or queue a pasted conversation
+ * excerpt. Both end in `nebis import --draft --write`, which only ever creates
+ * a pending proposal: a capture is not an acceptance. The route therefore
+ * forwards a small, closed document — title, claim/body, kind, scope, tool and
+ * an optional before/after pair — and refuses every other key. Nothing here is
+ * an argv element; `import` reads the document from stdin, so this fence is
+ * about the size and shape of what the kernel will read, not about shell
+ * quoting.
+ */
+const CAPTURE_FIELDS = new Set(['scope', 'kind', 'title', 'claim', 'body', 'tool', 'beforeAfter', 'locale'])
+const CAPTURE_TEXT_LIMITS = { title: 200, claim: 2000, body: 64000 }
+const CAPTURE_EXAMPLE_LIMIT = 4000
+const SAFE_CAPTURE_KIND = /^[a-z][a-z0-9-]{0,31}$/
+const SAFE_CAPTURE_TOOL = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+
+export function safeCaptureInput(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  if (Object.keys(value).some((key) => !CAPTURE_FIELDS.has(key))) return null
+  const out = {}
+  if (value.scope !== undefined) {
+    if (value.scope !== 'memory' && value.scope !== 'skill') return null
+    out.scope = value.scope
+  }
+  if (value.kind !== undefined) {
+    if (typeof value.kind !== 'string' || !SAFE_CAPTURE_KIND.test(value.kind)) return null
+    out.kind = value.kind
+  }
+  for (const field of ['title', 'claim', 'body']) {
+    if (value[field] === undefined) continue
+    if (typeof value[field] !== 'string') return null
+    const text = value[field].trim()
+    if (text === '' || text.length > CAPTURE_TEXT_LIMITS[field]) return null
+    out[field] = text
+  }
+  if (out.title === undefined && out.claim === undefined && out.body === undefined) return null
+  if (value.tool !== undefined) {
+    if (typeof value.tool !== 'string' || !SAFE_CAPTURE_TOOL.test(value.tool.trim())) return null
+    out.tool = value.tool.trim().toLowerCase()
+  }
+  if (value.beforeAfter !== undefined) {
+    const pair = value.beforeAfter
+    if (pair === null || typeof pair !== 'object' || Array.isArray(pair)) return null
+    if (Object.keys(pair).some((key) => key !== 'before' && key !== 'after')) return null
+    if (typeof pair.before !== 'string' || typeof pair.after !== 'string') return null
+    const before = pair.before.trim()
+    const after = pair.after.trim()
+    if (before === '' || after === '' || before === after) return null
+    if (before.length > CAPTURE_EXAMPLE_LIMIT || after.length > CAPTURE_EXAMPLE_LIMIT) return null
+    out.beforeAfter = { before, after }
+  }
+  return out
 }
 
 /**
@@ -445,6 +503,8 @@ export function createPanel({
   let lastFailure = null
   let resolving = null
   let tracesInFlight = 0
+  let assetsCache = null
+  let assetsInflight = null
 
   const kernel = run ?? runKernelJson({ scope })
   // A client that reloads twice in a second must not fork two kernels; a report
@@ -636,6 +696,63 @@ export function createPanel({
     return ticket.promise
   }
 
+  /**
+   * The asset library document, in one language.
+   *
+   * This is the same `nebis ui --json` a standalone page is built from: the
+   * panel does not keep a second definition of "asset", "tier" or "reuse".
+   * A revision answers once, and an in-flight read is shared, so a poll loop
+   * cannot fork a kernel per tick. A failure is not cached; the page records
+   * the attempt and asks again only when the revision or language changes.
+   */
+  const assets = async (locale = null) => {
+    void ensureRoot()
+    const key = `${revision}|${locale ?? ''}`
+    if (assetsCache !== null && assetsCache.key === key) {
+      return { ok: true, value: assetsCache.value, revision, cached: true }
+    }
+    if (assetsInflight !== null && assetsInflight.locale === locale) return assetsInflight.promise
+    const at = revision
+    const ticket = { locale, promise: null }
+    assetsInflight = ticket
+    ticket.promise = (async () => {
+      try {
+        const result = await kernel(locale === null ? ['ui'] : ['ui', '--locale', locale])
+        if (result.ok) {
+          assetsCache = { key, revision: at, locale, value: result.value }
+          return { ok: true, value: result.value, revision: at, ms: result.ms }
+        }
+        return { ok: false, error: result.error ?? 'the asset library could not be read', code: result.code ?? null, revision: at, ms: result.ms }
+      } finally {
+        if (assetsInflight === ticket) assetsInflight = null
+      }
+    })()
+    return ticket.promise
+  }
+
+  /**
+   * Queue one capture as a pending proposal.
+   *
+   * The only write this route performs is `nebis import --draft --write`. It
+   * never passes `--force`, never accepts a path, and never merges: the
+   * proposal it creates still goes through the ordinary review gate.
+   */
+  const capture = async (input, locale = null) => {
+    const entry = safeCaptureInput(input)
+    if (entry === null) return { ok: false, error: 'invalid capture', code: 400 }
+    const args = ['import', '--draft', '--write']
+    if (locale !== null) args.push('--locale', locale)
+    const result = await kernel(args, entry)
+    if (result.ok) {
+      // A write happened even when the watcher has not reported it yet (or is
+      // unavailable). Advancing the revision lets the page's immediate re-read
+      // see the new proposal instead of the cached document it just replaced.
+      revision += 1
+      return { ok: true, value: result.value, ms: result.ms }
+    }
+    return { ok: false, error: result.error ?? 'the capture could not be saved', code: result.code ?? null, ms: result.ms }
+  }
+
   const trace = async (ref, locale = null) => {
     const safe = safeRef(ref)
     if (safe === null) return { ok: false, error: 'ref is not a proposal id, a skill name or a session id', code: 400 }
@@ -777,6 +894,8 @@ export function createPanel({
     proposal,
     explain,
     team,
+    assets,
+    capture,
     action,
     /** Called by the plugin's effect; the returned function removes the watcher. */
     start() {
@@ -802,6 +921,27 @@ export function createPanel({
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           return json(await report(safeLocale(body?.locale)))
+        },
+        // The same asset document the standalone page is built from. Read-only,
+        // one language per answer, and keyed by revision on the host side.
+        [PANEL_ROUTES.assets]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await assets(safeLocale(body?.locale))
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
+        },
+        // A capture only ever becomes a pending proposal. `--force` is not in
+        // the argv and the document is fenced by `safeCaptureInput` above.
+        [PANEL_ROUTES.capture]: async (request) => {
+          if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
+          if (!/^application\/json(?:\s*;|$)/i.test(request?.headers?.get('content-type') ?? '')) {
+            return json({ ok: false, error: 'JSON required', code: 415 }, 415)
+          }
+          const body = await readBody(request)
+          if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
+          const answer = await capture(body, safeLocale(body?.locale))
+          return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : answer.code === 403 ? 403 : 200)
         },
         [PANEL_ROUTES.trace]: async (request) => {
           const body = await readBody(request)

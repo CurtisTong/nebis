@@ -39,6 +39,7 @@ Register in `cordis.patch.yml` (reload the profile after editing; restart DSH if
 
 Open from the Web UI sidebar (`client.js` + `panel.js`, polling `/api/nebis/revision` while visible):
 
+- **Assets** (default): The same `nebis ui --json` document the standalone AI asset library renders, shown as a React view in the host slot. Summary cards (saved assets, 30-day reuse, pending leads, verification), **My assets** with category/type filters and search, **To capture** (capture a lead, edit a draft, accept into the library, or reject), and **Team & sharing** (share-ready assets, team catalog, manager audit). Captures go through `nebis import --draft --write` and only ever create a pending proposal; accepting a proposal still opens the full summary before the existing confirm action.
 - **Inbox**: Shows connection status, turn receipts, pending task reviews (**Review this delivery** shortcut within 5 min of a unique match, or manual list), and pending proposals. Actions use `nebis feedback` / `nebis proposal accept` under the hood (no `--force` or bulk approval).
 - **Knowledge**: Search local experience, inspect **Knowledge impact** (30-day exposures, reads, adoption, recurrence, and governance), review **Repeated corrections**, and run **Source lookup** (`nebis trace`).
 - **Activity**: Shows reflection usage, **Reflect now** (or opt-in **Fully automatic** mode, off by default, max 3 runs/day, pauses after 2 consecutive failures), reversible memory **Undo**, recent decisions, run overview, and optional **Team ledger**.
@@ -46,5 +47,6 @@ Open from the Web UI sidebar (`client.js` + `panel.js`, polling `/api/nebis/revi
 Notes:
 - **Experiments**: Proactive delivery review prompts appear at most once per local day and only for the 20% sampled tasks per arm.
 - **Version check**: Keep `@nebis/dsh` and `@nebis/cli` at matching versions (`0.6.1`); mismatches are surfaced in the inbox and status bar.
+- **Asset data model**: The asset view reads `nebis ui --json` (cached per revision and language on the host); it does not maintain a second definition of asset, tier, or reuse. `nebis ui --write` and `packages/cli/ui/server.mjs` remain the standalone/cross-host page and local write-back bridge.
 
 MIT. See [the main README](../../README.md).

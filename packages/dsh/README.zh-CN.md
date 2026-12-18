@@ -39,6 +39,7 @@ npm i -D @nebis/dsh
 
 从 Web UI 侧边栏打开（由 `client.js` 与 `panel.js` 驱动，可见时轮询 `/api/nebis/revision`）：
 
+- **资产库（默认）**：与独立 AI 资产库页共用同一份 `nebis ui --json` 数据模型，在宿主插槽内以 React 视图呈现。包含摘要卡（已沉淀资产、近 30 天复用、待沉淀线索、核验依据）、**我的资产**（场景/类型筛选与搜索）、**待沉淀**（收进线索、编辑草稿、收进资产库或拒绝）和**团队与流转**（可推荐资产、团队目录、管理者审计）。收进走 `nebis import --draft --write`，只生成待审提案；采纳提案仍先打开完整摘要，再走原有的确认动作。
 - **Inbox（收件箱）**：显示连接状态、本轮回执、待验收任务（5 分钟内唯一匹配可直接点 **Review this delivery**，否则走手动列表）及待审提案；底层调用 `nebis feedback` 与 `nebis proposal accept`（不提供 `--force` 或批量合入）。
 - **Knowledge（知识）**：包含经验检索、**Knowledge impact**（30 天曝光/读取/采纳/复发与治理建议）、**Repeated corrections**（重复纠正归类与跟进）及 **Source lookup**（`nebis trace` 链路追踪）。
 - **Activity（活动）**：展示复盘用量、**Reflect now**（以及默认关闭的 **Fully automatic** 全自动模式，默认每日最多 3 次、连续失败 2 次自动暂停）、可撤销记忆的 **Undo**、近期决策、漏斗概览及可选 **Team ledger**。
@@ -46,6 +47,6 @@ npm i -D @nebis/dsh
 说明：
 - **实验抽样**：同一用户每个自然日最多主动弹出 1 次验收提示，且仅向实验各组 20% 抽样任务展示。
 - **版本匹配**：请保持 `@nebis/dsh` 与 `@nebis/cli` 版本一致（`0.6.1`），版本不一致时收件箱与状态栏会提示升级。
-- **与通用资产页的关系**：当前侧边栏保留 Inbox / Knowledge / Activity 以兼容既有验收与回执流程；如需跨宿主或面向职能同事展示，可直接运行 `nebis ui --write`（离线只读）或 `node packages/cli/ui/server.mjs`（本机 `127.0.0.1` 写回模式），后续版本将逐步复用同一套 `nebis ui` 数据模型（`nebis ui --json`）。
+- **与通用资产页的关系**：侧边栏的资产库直接读取 `nebis ui --json`（宿主按修订号与语言缓存），不另立一套资产、核验档位或复用次数的定义；Inbox / Knowledge / Activity 继续保留以兼容既有验收与回执流程。跨宿主或面向职能同事展示时，仍可运行 `nebis ui --write`（离线只读）或 `node packages/cli/ui/server.mjs`（本机 `127.0.0.1` 写回模式）。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

@@ -4,9 +4,20 @@ Open the panel from the DeepSeek Harness Web UI sidebar to check progress,
 review proposals and update the skills available to DSH.
 
 When the host provides `assistant`, the top bar keeps the current mode and
-**Check status** visible on all three tabs. Use **Check status** to verify DSH
+**Check status** visible on every tab. Use **Check status** to verify DSH
 recording. Older hosts keep their existing controls.
 
+- **Assets** is the default page. It renders the same `nebis ui --json` document
+  as the standalone AI asset library: summary cards (saved assets, reuse in the
+  last 30 days, leads to capture, verification), **My assets** with category
+  pills, type filter, search, per-asset details, before/after examples, evidence
+  and audit metadata, **To capture** with manual and chat-import capture, and
+  **Team & sharing** with share-ready assets, the team catalog and a manager
+  audit overview. The host caches the document per revision and language, so a
+  poll at the same revision starts no kernel. Capturing calls
+  `nebis import --draft --write` through the host: it only ever creates a
+  pending proposal. Accepting a proposal opens the ordinary summary and confirm
+  flow; the browser never asks for `--force`.
 - **Inbox** suggests a next action based on the current status and shows progress
   toward the next batch. Review tasks and pending proposals here. Open **More**
   for **Reflect now** or **Preview DSH export**.
@@ -45,6 +56,26 @@ npm installation if the command is missing. Without model services you can still
 review proposals, check status and search.
 
 ## Screens
+
+### Asset library
+
+The asset page reads `nebis ui --json`; it does not recompute a number the
+kernel already computed. **My assets** filters by category and type and searches
+title, body and summary. **Details** reveals the full body, before/after
+examples, evidence and trust/audit metadata, plus copy-for-AI, share-card and
+draft-JSON actions. **To capture** lists pending proposals and open-batch
+signals; accepting a signal sends one capture to the host route, accepting a
+proposal opens the existing summary panel, and rejecting a proposal asks for a
+reason there. **Team & sharing** lists share-ready local assets, the configured
+team catalog and the manager audit fields from the same document. The page uses
+the host's theme tokens and language; it is a React view in the slot, not a
+framed HTML page.
+
+The asset route and the capture route are both same-origin POSTs. Capture
+accepts only a closed document (scope, kind, title, claim/body, tool and an
+optional distinct before/after pair) and has a fixed argv: `import --draft
+--write` (plus the requested `--locale`). No path, command, or `--force` from
+the browser reaches the kernel.
 
 **Pending proposals** shows how many proposals are
 waiting, including any filed before the reporting window, and the oldest wait
@@ -192,7 +223,9 @@ The user store filters pending reviews by the plugin startup directory. Set `pan
   refusals. There is no `--force` or bulk approval on the page.
 - **Data sources.** Reports, traces and proposal summaries come from
   `nebis report --json`, `nebis trace --json` and `nebis proposal show --json`.
-  The CLI kernel stays offline. DSH handles model requests for reflection.
+  The asset page comes from `nebis ui --json`, and a capture from the browser is
+  one `nebis import --draft --write` document on stdin — never a merge. The CLI
+  kernel stays offline. DSH handles model requests for reflection.
 - **Team ledger.** When `panel.ledger` names a
   file, a section reads it and prints the document `nebis-ledger merge` wrote: the
   window, how many reports went in, the team's records/skills/proposals, the weekly

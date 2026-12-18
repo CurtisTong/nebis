@@ -16,7 +16,8 @@
     "session id is session.header.id; a tool/result failure is data.error",
     "Turn records use the user store with the host session directory for project attribution. Optional autoRecall: true uses agent/pre-step and subagents.rootOf with the user store in the session directory",
     "skill reads are recognised on two measured shapes \u2014 a `skill` tool call that succeeded, and a user message whose source.kind is skill-invocation \u2014 and recorded with `nebis usage skill \u2026 --any-scope` in the session's own directory; the skill catalog and a failed call are not reads",
-    "The panel registers eight exact POST routes under /api/nebis/ (revision, report, trace, proposal, explain, team, action, shortcut). The browser polls revision for store and reflection status. The host uses fs.watch. The same-origin action route offers no --force.",
+    "The panel registers ten exact POST routes under /api/nebis/ (revision, report, trace, proposal, explain, team, action, shortcut, assets, capture). The browser polls revision for store and reflection status. The host uses fs.watch. The same-origin action route offers no --force.",
+    "The default Assets page renders the same nebis ui --json document as the standalone asset library. The host caches it per revision and language. Capture accepts a closed document and calls nebis import --draft --write on stdin; it only creates a pending proposal and never merges.",
     "The same-origin /api/nebis/shortcut route accepts today, doctor, search, pending, feedbackPreview, feedbackConfirm, knowledge, preview, apply, settings, reflect and rollback. Reflection sends compact observations to the configured DSH model without tools and uses quota. It starts manually by default. Automatic processing requires user confirmation and only takes over unprocessed open batches.",
     "Turn recording uses a 30s timeout and never blocks a turn on failure."
   ]

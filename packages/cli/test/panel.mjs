@@ -18,8 +18,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { initScope, listProposals, writeProposal } from '../src/store.mjs'
+import { exampleAssetView } from '../src/assets-ui.mjs'
 import { apply } from '../../dsh/index.js'
-import { createPanel, createRootResolver, runKernelJson, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
+import { createPanel, createRootResolver, runKernelJson, safeCaptureInput, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DSH = path.resolve(HERE, '..', '..', 'dsh')
@@ -459,7 +460,7 @@ await checkAsync('the store root is asked of the kernel once, and remembered', a
   assert(missing === 2, 'the retry never happened')
 })
 
-await checkAsync('Web 宿主注册八个面板路由，含独立的快捷操作入口', async () => {
+await checkAsync('Web 宿主注册十个面板路由，含资产库、捕获与独立的快捷操作入口', async () => {
   // The registration path itself, with a Cordis-shaped context: `inject` hands the
   // callback a scoped context only when `connection` is present, which is what
   // makes the panel optional for a composition without a browser.
@@ -493,11 +494,11 @@ await checkAsync('Web 宿主注册八个面板路由，含独立的快捷操作�
   }
   apply(ctx, { command: 'nebis-not-installed-anywhere', panel: { enabled: true } })
 
-  assert(routes.length === 8, `registered ${routes.length} route(s)`)
+  assert(routes.length === 10, `registered ${routes.length} route(s)`)
   const paths = routes.map((route) => route.path).sort()
   assert(
     paths.join(',') ===
-      '/api/nebis/action,/api/nebis/explain,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/shortcut,/api/nebis/team,/api/nebis/trace',
+      '/api/nebis/action,/api/nebis/assets,/api/nebis/capture,/api/nebis/explain,/api/nebis/proposal,/api/nebis/report,/api/nebis/revision,/api/nebis/shortcut,/api/nebis/team,/api/nebis/trace',
     JSON.stringify(paths),
   )
   for (const route of routes) {
@@ -613,6 +614,7 @@ function mountPage({
   locale = 'en',
   report = null,
   meta = { revision: 1, watching: true },
+  page = 'inbox',
   timers = null,
   effects = [],
   // Folded sections are folded by state this stub never changes; `open`
@@ -631,6 +633,7 @@ function mountPage({
     Fragment: 'fragment',
     useState: (initial) => [open ? true : typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: (fn) => effects.push(fn),
+    useRef: (value) => ({ current: value }),
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   }
   let registration = null
@@ -662,6 +665,10 @@ function mountPage({
   const element = main.component({})
   const store = element.props.store
   if (report !== null) store.set({ phase: 'ready', report, meta })
+  // Most of these tests are about the review flow, which lives on the inbox
+  // page. The asset library is the real default; tests that exercise it ask for
+  // it by name instead of making every older test start on a different page.
+  if (page !== null) store.set({ page })
 
   const render = () => {
     const tree = element.type(element.props)
@@ -3585,11 +3592,13 @@ check('the browser half keeps to the client-plugin rules', () => {
     'api/nebis/team',
     'api/nebis/action',
     'api/nebis/shortcut',
+    'api/nebis/assets',
+    'api/nebis/capture',
   ]
   const routes = [...source.matchAll(/request\(([A-Z_]+)/g)].map((match) => match[1])
   assert(routes.length > 0, 'the page never calls the host')
   const constants = [
-    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE|SHORTCUT_ROUTE) = '([^']+)'/g),
+    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE|SHORTCUT_ROUTE|ASSETS_ROUTE|CAPTURE_ROUTE) = '([^']+)'/g),
   ].map((match) => match[1])
   assert(constants.length === allowed.length, JSON.stringify(constants))
   for (const route of constants) {
@@ -3628,6 +3637,193 @@ check('the adapter JSON names what the plugin does now', () => {
   assert(meta.meta?.title && meta.meta?.description, 'the plugin manager has no title or description')
   assert(fs.existsSync(path.join(DSH, meta.meta.detail)), 'the detail document it names does not exist')
   assert(fs.existsSync(path.join(DSH, 'icon.svg')), 'no icon')
+})
+
+/* ------------------------------------------------------------------ asset library */
+
+await checkAsync('the asset route is nebis ui --json, cached per revision and language', async () => {
+  const calls = []
+  const panel = createPanel({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      return { ok: true, value: { locale: args.includes('zh') ? 'zh' : 'en', marker: calls.length }, ms: 1 }
+    },
+    watch: null,
+    resolveRoot: async () => null,
+  })
+  const first = await panel.assets()
+  assert(first.ok === true && first.value.marker === 1, JSON.stringify(first))
+  assert(calls.length === 1 && calls[0] === 'ui', calls.join(' | '))
+  const again = await panel.assets()
+  assert(again.cached === true && calls.length === 1, 'a repeated asset poll spawned a kernel')
+  const zh = await panel.assets('zh')
+  assert(zh.ok && zh.value.locale === 'zh', JSON.stringify(zh))
+  assert(calls.length === 2 && calls[1] === 'ui --locale zh', calls.join(' | '))
+
+  // The registered route answers the same document, and refuses another origin.
+  const route = panel.routes()['/api/nebis/assets']
+  const answer = await (await route(new Request('http://host/api/nebis/assets', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'zh' }),
+  }))).json()
+  assert(answer.ok === true && answer.value.locale === 'zh', JSON.stringify(answer))
+  const cross = await route(new Request('http://host/api/nebis/assets', {
+    method: 'POST', headers: { origin: 'http://evil.example' }, body: '{}',
+  }))
+  assert(cross.status === 403, `cross-origin asset read: ${cross.status}`)
+
+  const broken = createPanel({ run: async () => ({ ok: false, error: 'unknown command: ui', code: 2, ms: 1 }), watch: null })
+  const failed = await broken.assets()
+  assert(failed.ok === false && /unknown command: ui/.test(failed.error), JSON.stringify(failed))
+})
+
+check('a capture can only carry the closed capture document', () => {
+  assert(safeCaptureInput({ title: 't', body: 'b', scope: 'memory', kind: 'rule', tool: 'ui-manual' }) !== null)
+  assert(safeCaptureInput({ title: 't', body: 'b', command: '--force' }) === null, 'an extra key was accepted')
+  assert(safeCaptureInput({ title: 't', body: 'b', tool: '--force' }) === null, 'a flag-shaped tool was accepted')
+  assert(safeCaptureInput({ title: '', body: 'b' }) === null, 'an empty title was accepted')
+  assert(safeCaptureInput({ title: 't', body: 'b', beforeAfter: { before: 'a', after: 'a' } }) === null, 'an identical pair was accepted')
+  assert(safeCaptureInput({ title: 't', body: 'b', beforeAfter: { before: 'a', after: 'b', extra: 1 } }) === null, 'an extra pair key was accepted')
+  const ok = safeCaptureInput({
+    title: ' t ', claim: ' c ', scope: 'skill', kind: 'playbook', tool: 'UI-Manual',
+    beforeAfter: { before: 'a', after: 'b' }, locale: 'zh',
+  })
+  assert(ok !== null && ok.title === 't' && ok.claim === 'c' && ok.tool === 'ui-manual', JSON.stringify(ok))
+  assert(ok.beforeAfter.after === 'b' && !('locale' in ok), JSON.stringify(ok))
+})
+
+await checkAsync('the capture route writes a pending proposal through import --draft --write', async () => {
+  const calls = []
+  const panel = createPanel({
+    run: async (args, input) => {
+      calls.push({ args, input })
+      return { ok: true, value: { written: { queue: 1, proposals: ['p-20261218-101'] } }, ms: 1 }
+    },
+    watch: null,
+  })
+  const route = panel.routes()['/api/nebis/capture']
+  const post = (body, headers = {}) => route(new Request('http://host/api/nebis/capture', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://host', ...headers },
+    body: JSON.stringify(body),
+  }))
+  const cross = await post({ title: 't', body: 'b' }, { origin: 'http://evil.example' })
+  assert(cross.status === 403, `cross-origin capture: ${cross.status}`)
+  const noJson = await route(new Request('http://host/api/nebis/capture', {
+    method: 'POST', headers: { origin: 'http://host' }, body: '{}',
+  }))
+  assert(noJson.status === 415, `missing content-type: ${noJson.status}`)
+  const bad = await post({ title: 't', body: 'b', force: true })
+  assert(bad.status === 400 && calls.length === 0, `an extra key reached the kernel: ${bad.status}`)
+  const res = await post({ title: 'T', claim: 'C', body: 'B', scope: 'memory', kind: 'rule', tool: 'ui-manual', locale: 'zh' })
+  const payload = await res.json()
+  assert(payload.ok === true, JSON.stringify(payload))
+  assert(calls.length === 1, `capture spawned ${calls.length} kernels`)
+  assert(calls[0].args.join(' ') === 'import --draft --write --locale zh', calls[0].args.join(' '))
+  assert(!calls[0].args.includes('--force'), 'capture passed --force')
+  assert(calls[0].input.title === 'T' && calls[0].input.locale === undefined, JSON.stringify(calls[0].input))
+})
+
+const assetFixture = exampleAssetView('zh')
+const ASSET_META = { revision: 1, watching: true, assistant: { mode: 'manual', scope: 'user', history: [] } }
+
+check('the asset library is the panel default and renders the nebis ui document', () => {
+  const fresh = mountPage({ locale: 'zh', page: null, report: FIXTURE_REPORT, meta: ASSET_META })
+  assert(fresh.store.get().page === 'assets', `default page is ${fresh.store.get().page}`)
+  fresh.store.set({ assets: assetFixture })
+  const view = fresh.render()
+  assert(view.text.includes('AI 资产库'), view.text.slice(0, 200))
+  assert(view.button('资产库'), 'no asset navigation entry')
+  assert(view.withClass('nb-atab').length === 3, `tabs=${view.withClass('nb-atab').length}`)
+  assert(view.withClass('nb-acard').length >= 6, `cards=${view.withClass('nb-acard').length}`)
+  assert(view.text.includes('已沉淀资产') && view.text.includes('待沉淀线索'), view.text.slice(0, 200))
+  // Every colour is a host token, never a standalone page's literal palette.
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  assert(!/\.nb-assets\{[^}]*background:#/.test(source), 'asset styles hard-code a background colour')
+})
+
+check('the asset filters, details and team tab use the same fields as nebis ui', () => {
+  const page = mountPage({ locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META })
+  page.store.set({ assets: assetFixture })
+  const search = page.render().nodes.find((node) => node.type === 'input' && node.props.type === 'search')
+  assert(search, 'no asset search control')
+  search.props.onChange({ target: { value: '合同' } })
+  let view = page.render()
+  assert(view.withClass('nb-acard').length === 1 && view.text.includes('合同初审'), `filter: ${view.withClass('nb-acard').length}`)
+  const details = view.button('详情')
+  assert(details, 'no details control')
+  details.props.onClick()
+  view = page.render()
+  assert(view.text.includes('信任与审计信息') && view.text.includes('proposal:'), view.text.slice(0, 300))
+  view.button('团队与流转').props.onClick()
+  view = page.render()
+  assert(view.text.includes('可推荐给团队的资产') && view.text.includes('团队资产库'), 'team tab is missing')
+  assert(view.withClass('nb-acard').length >= 2, `team cards=${view.withClass('nb-acard').length}`)
+})
+
+await checkAsync('pending capture goes through the capture route; accepting a proposal still reads its summary first', async () => {
+  const page = mountPage({
+    locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META,
+    routes: {
+      assets: () => ({ ok: true, value: assetFixture }),
+      capture: () => ({ ok: true, value: { written: { queue: 1, proposals: ['p-20261218-101'] } } }),
+      proposal: () => ({ ok: true, value: {} }),
+    },
+  })
+  page.store.set({ assets: assetFixture })
+  const tab = page.render().button('待沉淀')
+  assert(tab, 'no pending tab')
+  tab.props.onClick()
+  let view = page.render()
+  let accept = view.buttons.filter((button) => button.label === '收进资产库')
+  assert(accept.length === 2, `accept buttons=${accept.length}`)
+  // A second click while the first capture is in flight must not queue another.
+  accept[0].props.onClick()
+  accept[0].props.onClick()
+  await settle()
+  const captureRequests = page.requests.filter((entry) => entry.name === 'capture')
+  assert(captureRequests.length === 1, `two clicks queued ${captureRequests.length} captures`)
+  const capture = captureRequests[0]
+  assert(capture, 'a signal capture sent no capture request')
+  assert(capture.body.scope === 'memory' && capture.body.kind === 'rule' && capture.body.tool === 'workbuddy', JSON.stringify(capture.body))
+  assert(capture.body.title.includes('含税价') && capture.body.body.includes('含税'), JSON.stringify(capture.body).slice(0, 200))
+  assert(page.requests.some((entry) => entry.name === 'assets'), 'capture did not refresh the asset library')
+
+  view = page.render()
+  assert(!view.nodes.some((node) => node.props?.id === 'nb-asset-title-ex-p-2'), 'a proposal-backed row offers edits it will discard')
+  accept = view.buttons.filter((button) => button.label === '收进资产库')
+  assert(accept.length === 1, `after capture there should be one pending item, got ${accept.length}`)
+  accept[0].props.onClick({ currentTarget: null })
+  const action = page.store.get().action
+  assert(action && action.kind === 'approve' && action.id === 'ex-p-2', JSON.stringify(action))
+  assert(!page.requests.some((entry) => entry.name === 'action'), 'accept wrote before the summary was confirmed')
+})
+
+await checkAsync('manual capture creates a pending proposal and never merges', async () => {
+  const page = mountPage({
+    locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META,
+    routes: {
+      assets: () => ({ ok: true, value: assetFixture }),
+      capture: () => ({ ok: true, value: { written: { queue: 1, proposals: ['p-20261218-101'] } } }),
+    },
+  })
+  page.store.set({ assets: assetFixture })
+  const add = page.render().button('+ 手动记一条')
+  assert(add, 'no manual capture control')
+  add.props.onClick()
+  assert(page.store.get().assetCapture?.mode === 'manual', JSON.stringify(page.store.get().assetCapture))
+  page.store.set({
+    assetCapture: { ...page.store.get().assetCapture, title: '报价口径', body: '对外报价写明含税与有效期' + '。'.repeat(2500), before: '旧', after: '新' },
+  })
+  const save = page.render().button('保存为待审提案')
+  assert(save, 'no save control in the capture modal')
+  await save.props.onClick()
+  await settle()
+  const capture = page.requests.find((entry) => entry.name === 'capture')
+  assert(capture && capture.body.scope === 'memory' && capture.body.kind === 'rule', JSON.stringify(capture?.body))
+  assert(capture.body.claim.length === 2000 && capture.body.body.length > 2000, 'claim is capped without truncating the body')
+  assert(capture.body.beforeAfter.before === '旧' && capture.body.beforeAfter.after === '新', JSON.stringify(capture.body))
+  assert(page.store.get().assetCapture === null, 'the capture modal stayed open after saving')
+  assert(page.render().text.includes('已生成待审提案'), 'no captured feedback')
 })
 
 fs.rmSync(sandbox, { recursive: true, force: true })
