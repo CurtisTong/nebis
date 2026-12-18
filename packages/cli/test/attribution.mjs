@@ -22,7 +22,7 @@ const assistant = (delta, input, id = input) => ({
     input_tokens: input, cache_read_input_tokens: 3, cache_creation_input_tokens: 1, output_tokens: 2,
   } },
 })
-const correction = (delta) => ({ type: 'user', timestamp: iso(delta), message: { content: '不对，重做 private-message' } })
+const correction = (delta) => ({ type: 'user', timestamp: iso(delta), message: { content: '不对，重做一遍' } })
 
 function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-attribution-')))
@@ -112,7 +112,7 @@ test('Claude 纠正按原消息时间重开验收，重复转录不能撤销后�
 test('按消息时间分配 Claude 的请求和纠正，重发、提示与转录只计一次', (t) => {
   const { prompt, feedback, end, report } = sandbox(t)
   const a = prompt('修复导出', -100)
-  prompt('不对，重做 private-message', -80)
+  prompt('不对，重做一遍', -80)
   const b = prompt('检查样式', -50)
   const first = assistant(-90, 10)
   const row = end(first, first, correction(-80), assistant(-40, 20))
