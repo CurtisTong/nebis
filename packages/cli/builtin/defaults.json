@@ -38,5 +38,6 @@
   "PUBLISH_ENABLED": true,
   "PUBLISH_ALLOW_SKILLS": false,
   "PUBLISH_DENY_PROJECTS": [],
-  "PUBLISH_SLUG_PREFIX": "nebis"
+  "PUBLISH_SLUG_PREFIX": "nebis",
+  "REMOTE_PROVIDER": null
 }

@@ -545,6 +545,26 @@ export const JSON_CONTRACT = {
     allowed: ['name', 'version', 'transport', 'protocolVersion', 'tools', 'configExample'],
     probes: [['transport', 'enum:stdio'], ['tools', 'array'], ['configExample', 'object']],
   },
+  asset: {
+    required: ['group', 'status', 'description', 'commands'],
+    allowed: ['group', 'status', 'description', 'commands'],
+    probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
+  },
+  eval: {
+    required: ['group', 'status', 'description', 'commands'],
+    allowed: ['group', 'status', 'description', 'commands'],
+    probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
+  },
+  remote: {
+    required: ['group', 'status', 'description', 'commands'],
+    allowed: ['group', 'status', 'description', 'commands'],
+    probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
+  },
+  ops: {
+    required: ['group', 'status', 'description', 'commands'],
+    allowed: ['group', 'status', 'description', 'commands'],
+    probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
+  },
   effects: {
     required: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
     allowed: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],

@@ -71,6 +71,7 @@ export const DEFAULTS = {
   PUBLISH_ALLOW_SKILLS: false,
   PUBLISH_DENY_PROJECTS: [],
   PUBLISH_SLUG_PREFIX: 'nebis',
+  REMOTE_PROVIDER: null,
 }
 
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
@@ -744,6 +745,9 @@ export function checkConfigValues(raw = {}) {
   }
   if ('SKILL_VERIFICATION' in raw && !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION)) {
     bad('SKILL_VERIFICATION', 'must be replay or before-after')
+  }
+  if ('REMOTE_PROVIDER' in raw && raw.REMOTE_PROVIDER !== null && (typeof raw.REMOTE_PROVIDER !== 'string' || !raw.REMOTE_PROVIDER.trim())) {
+    bad('REMOTE_PROVIDER', 'must be a non-empty command/path string or null')
   }
   if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
     bad('REPLAY_IMAGE', 'must be an image reference or null')

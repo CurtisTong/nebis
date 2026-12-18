@@ -428,6 +428,10 @@ insights                gaps, skill health, knowledge effects and paired costs i
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
 mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+asset <cmd>             command group: skills, knowledge, proposals, replay, quality checks
+eval <cmd>              command group: experiments, ROI, cost, feedback, reports (frozen)
+remote <cmd>            command group: provider, publish, pull, promote
+ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, hooks
 impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)

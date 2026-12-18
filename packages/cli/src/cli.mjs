@@ -63,9 +63,62 @@ import { cmdExplain } from './explain.mjs'
 import { cmdTrace } from './trace.mjs'
 import { configErrors, observedSessions } from './views.mjs'
 
-const HELP = `nebis ${VERSION}: a self-iterating loop for AI coding agents
+const HELP_SHORT = `nebis ${VERSION}: a local, auditable asset layer for AI collaboration
 
 Usage: nebis <command> [options]
+
+Core commands:
+  setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
+  demo                    try the full loop in an isolated temp directory
+  status                  show active scopes, counts and pending batches
+  ui [--write]            open/save the offline AI asset library page (--examples)
+  recall <text…>          search local rules and skill descriptions
+  import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
+  reflect                 open or inspect the pending reflection batch
+  proposal list|show|accept  review and adopt pending proposals
+  export [--write]        export active rules and skills into host directories
+  mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+
+Command groups:
+  asset <cmd>             skills, knowledge, proposals, replay, versions, gaps, health
+  eval <cmd>              experiments, ROI, cost, feedback, reports, insights (frozen)
+  remote <cmd>            provider, publish, pull, promote
+  ops <cmd>               init, adapters, doctor, gc, audit, schedule, trace, explain
+
+Run \`nebis --help --all\` to list all legacy top-level commands and every flag.
+`
+
+const COMMAND_GROUPS = {
+  asset: {
+    status: 'active',
+    description: 'Manage assets, proposals, skills, replay verification and quality checks.',
+    commands: ['skills', 'knowledge', 'propose', 'proposal', 'replay', 'versions', 'gaps', 'health', 'conflicts', 'stale', 'corrections', 'improve', 'patterns', 'recurrence'],
+  },
+  eval: {
+    status: 'frozen',
+    description: 'Evaluation, experiments, cost, feedback and BI reports (frozen; planned for @nebis/eval).',
+    commands: ['experiment', 'pilot', 'preflight', 'roi', 'impact', 'cost', 'tasks', 'feedback', 'sync', 'daily', 'weekly', 'insights', 'report', 'analytics', 'outcomes', 'effects', 'compare', 'lessons', 'ranking', 'today'],
+  },
+  remote: {
+    status: 'active',
+    description: 'Team and remote knowledge provider operations.',
+    commands: ['provider', 'publish', 'pull', 'promote'],
+  },
+  ops: {
+    status: 'active',
+    description: 'Store initialization, adapter wiring, maintenance, audit and low-level hooks.',
+    commands: ['init', 'adapters', 'doctor', 'gc', 'audit', 'schedule', 'trace', 'explain', 'usage', 'hook', 'record', 'reflect-submit', 'reflection-usage'],
+  },
+}
+
+const HELP = `nebis ${VERSION}: a local, auditable asset layer for AI collaboration
+
+Usage: nebis <command> [options]
+
+  asset <cmd>             group: skills, knowledge, proposals, replay, quality checks
+  eval <cmd>              group: experiments, ROI, cost, feedback, reports (frozen)
+  remote <cmd>            group: provider, publish, pull, promote
+  ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, hooks
 
   init                    create the store for a scope (default: project)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
@@ -161,7 +214,7 @@ Usage: nebis <command> [options]
   versions <skill> --restore <hash>  restore a stored version
   versions <skill> --show <hash>     print a stored version's body (read-only)
   provider list           knowledge providers and whether this machine can write
-  provider doctor [gbrain]  check the publish prerequisites, read-only
+  provider doctor [name]  check the publish prerequisites, read-only
   publish plan            what could be published: kind, hash, slug, policy, risk
   publish <proposal-id>   show the plan for one approved proposal (writes nothing)
   publish <id> --write    publish it through the team wrapper, then verify by query
@@ -2637,7 +2690,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (flags.version) return out(VERSION, flags.json, VERSION)
   if (flags.help || !command) {
-    process.stdout.write(HELP)
+    process.stdout.write(flags.all ? HELP : HELP_SHORT)
     return
   }
 
@@ -2681,12 +2734,35 @@ function commandFlagError(command, flags, args) {
 }
 
 async function dispatch(command, flags, args, cwd) {
+  if (Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, command)) {
+    const group = COMMAND_GROUPS[command]
+    const [sub, ...rest] = args
+    if (!sub) {
+      const payload = { group: command, status: group.status, description: group.description, commands: group.commands }
+      const text = [
+        `nebis ${command} (${group.status}) — ${group.description}`,
+        '',
+        'Subcommands:',
+        ...group.commands.map((c) => `  nebis ${command} ${c}`),
+      ].join('\n')
+      return out(payload, flags.json, text)
+    }
+    if (!group.commands.includes(sub)) {
+      die(`unknown ${command} subcommand: ${oneLine(sub)} (known: ${group.commands.join(', ')})`, 2)
+    }
+    return dispatch(sub, flags, rest, cwd)
+  }
   const error = commandFlagError(command, flags, args)
   if (error) {
     if (command === 'hook') return reportHookSkip(flags.json, 'invalid-arguments')
     die(error, 2)
   }
   switch (command) {
+    case 'asset':
+    case 'eval':
+    case 'remote':
+    case 'ops':
+      return dispatch(command, flags, args, cwd)
     case 'today':
       return cmdToday(flags, args, cwd)
     case 'pilot':

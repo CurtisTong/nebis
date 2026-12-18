@@ -148,3 +148,18 @@ A provider that needs atomicity, signing, approval trails, per-project
 assignment or usage analytics should keep that state in its own system and
 publish only the resulting directory. That is the interface this level was
 reserved for.
+
+## External remote provider (`NEBIS_REMOTE_PROVIDER`)
+
+For hosted team backends (Git PR bots, wikis, internal knowledge bases) used by
+`nebis remote pull` / `nebis remote provider` / `nebis remote publish`, point
+`NEBIS_REMOTE_PROVIDER` (or `REMOTE_PROVIDER` in `config.json`) at any
+executable script. The kernel communicates strictly over stdin/stdout JSON and
+never makes network calls of its own:
+
+```json
+{ "schema": 1, "action": "doctor|detect|query|listPages|verify|put|withdraw", "payload": {} }
+```
+
+The wrapper returns a single JSON object on stdout (e.g. `{ "ok": true, "checks": [...] }`
+for `doctor`, or `{ "ok": true, "teamSeen": true, "hits": [...] }` for `query`).

@@ -27,6 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import * as gbrain from './gbrain.mjs'
+import { EXTERNAL_PROVIDER_ID, configuredRemoteProvider, createExternalProvider, resolveRemoteProvider } from './remote-provider.mjs'
 import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
@@ -1024,39 +1025,53 @@ function jobLines(job) {
 
 export function cmdProvider(flags, args, cwd) {
   const action = args[0] ?? 'list'
+  const config = loadConfig(cwd)
+  const extCmd = configuredRemoteProvider({ config, env: process.env })
   if (action === 'list') {
     const detected = gbrain.detect({})
-    const payload = {
-      providers: [
-        {
-          id: detected.id,
-          label: detected.label,
-          available: detected.available,
-          capabilities: gbrain.CAPABILITIES,
-          wrappers: {
-            put: detected.wrappers.put,
-            query: detected.wrappers.query,
-            // Where the platform would install them, so "missing" names a path
-            // even when PATH cannot supply one.
-            expectedPut: detected.wrappers.configured.put,
-            expectedQuery: detected.wrappers.configured.query,
-          },
-          routing: {
-            file: detected.routing.file,
-            present: detected.routing.present,
-            enabled: detected.routing.enabled,
-            credentials: detected.routing.credentials,
-          },
-          credentials: {
-            file: detected.credentials.file,
-            present: detected.credentials.present,
-            userBound: detected.credentials.userBound,
-            expired: detected.credentials.expired,
-          },
+    const providers = [
+      {
+        id: detected.id,
+        label: detected.label,
+        available: detected.available,
+        capabilities: gbrain.CAPABILITIES,
+        wrappers: {
+          put: detected.wrappers.put,
+          query: detected.wrappers.query,
+          // Where the platform would install them, so "missing" names a path
+          // even when PATH cannot supply one.
+          expectedPut: detected.wrappers.configured.put,
+          expectedQuery: detected.wrappers.configured.query,
         },
-      ],
+        routing: {
+          file: detected.routing.file,
+          present: detected.routing.present,
+          enabled: detected.routing.enabled,
+          credentials: detected.routing.credentials,
+        },
+        credentials: {
+          file: detected.credentials.file,
+          present: detected.credentials.present,
+          userBound: detected.credentials.userBound,
+          expired: detected.credentials.expired,
+        },
+      },
+    ]
+    if (extCmd) {
+      const ext = createExternalProvider(extCmd)
+      const extDet = ext.detect({ env: process.env })
+      providers.push({
+        id: extDet.id,
+        label: extDet.label,
+        available: extDet.available,
+        capabilities: ext.CAPABILITIES,
+        wrappers: extDet.wrappers,
+        routing: extDet.routing,
+        credentials: extDet.credentials,
+      })
     }
-    const text = [
+    const payload = { providers }
+    const textLines = [
       `${detected.id}  ${detected.label}`,
       `  available:      ${detected.available ? 'yes' : 'no'}`,
       `  put wrapper:    ${detected.wrappers.put ?? `missing (${detected.wrappers.configured.put})`}`,
@@ -1064,17 +1079,21 @@ export function cmdProvider(flags, args, cwd) {
       `  team routing:   ${detected.routing.present ? (detected.routing.enabled ? 'enabled' : 'disabled') : 'no routing file'}`,
       `  credentials:    ${detected.routing.credentials ?? 'not configured'}`,
       `  token cache:    ${detected.credentials.present ? (detected.credentials.userBound ? 'user-bound' : 'present, no user binding') : 'missing'}`,
-      '',
-      'run `nebis provider doctor gbrain` for the checks and their fixes',
-    ].join('\n')
-    out(payload, flags.json, text)
+    ]
+    if (extCmd) {
+      textLines.push('', `${EXTERNAL_PROVIDER_ID}  external remote provider (${extCmd})`, `  available:      ${providers[1].available ? 'yes' : 'no'}`)
+    }
+    textLines.push('', `run \`nebis provider doctor ${extCmd ? EXTERNAL_PROVIDER_ID : DEFAULT_PROVIDER}\` for the checks and their fixes`)
+    out(payload, flags.json, textLines.join('\n'))
     return
   }
 
   if (action === 'doctor') {
-    const id = args[1] ?? DEFAULT_PROVIDER
-    if (id !== DEFAULT_PROVIDER) die(`unknown provider: ${oneLine(id)} (known: ${DEFAULT_PROVIDER})`, 2)
-    const report = gbrain.doctor({ probe: flags['no-probe'] !== true })
+    const id = args[1] ?? (extCmd ? EXTERNAL_PROVIDER_ID : DEFAULT_PROVIDER)
+    const active = resolveRemoteProvider({ config, env: process.env, id })
+    const known = extCmd ? `${DEFAULT_PROVIDER}, ${EXTERNAL_PROVIDER_ID}` : DEFAULT_PROVIDER
+    if (!active) die(`unknown provider: ${oneLine(id)} (known: ${known})`, 2)
+    const report = active.doctor({ probe: flags['no-probe'] !== true, env: process.env })
     const width = report.checks.reduce((max, check) => Math.max(max, check.id.length), 0)
     const text = [
       `provider: ${report.provider}  ${report.ok ? 'ok' : 'not ready'}`,

@@ -7619,7 +7619,14 @@ check('help lists every command the dispatcher accepts', () => {
   const handled = [...new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))].sort()
   if (handled.length < 15) throw new Error(`parsed only ${handled.length} commands`)
 
-  const help = run(['--help']).stdout
+  const shortHelp = run(['--help']).stdout
+  if (Buffer.byteLength(shortHelp) > 3072) throw new Error(`default --help is too large: ${Buffer.byteLength(shortHelp)} bytes`)
+  if (!shortHelp.includes('--help --all')) throw new Error('default --help must point to --help --all')
+  for (const name of ['setup', 'ui', 'import', 'mcp', 'asset', 'eval', 'remote', 'ops']) {
+    if (!new RegExp(`^\\s{2}${name}\\b`, 'm').test(shortHelp)) throw new Error(`${name} missing from short --help`)
+  }
+
+  const help = run(['--help', '--all']).stdout
   const missing = handled.filter((name) => !new RegExp(`^\\s{2}${name}\\b`, 'm').test(help))
   // `propose` was the command that files every proposal and was absent from the
   // one place a person looks for it.
@@ -7648,7 +7655,7 @@ check('help documents every option the parser accepts', () => {
   const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
   const declared = [...parserOptions(source)]
 
-  const help = run(['--help']).stdout
+  const help = run(['--help', '--all']).stdout
   const helpOptions = help.slice(help.indexOf('Options:'))
   // `-h`/`-v` are documented under their long names on the same line.
   const missing = declared.filter((name) => !new RegExp(`^  (?:-[a-z], )?--${name}(?=\\s|$)`, 'm').test(helpOptions))
@@ -8895,6 +8902,10 @@ check('every --json shape matches the documented contract', () => {
     ui: () => run(['ui', '--json'], { cwd: dir }),
     import: () => run(['import', '--json'], { cwd: dir, input: 'Always note tax and expiry on quotes.' }),
     mcp: () => run(['mcp', '--json'], { cwd: dir }),
+    asset: () => run(['asset', '--json'], { cwd: dir }),
+    eval: () => run(['eval', '--json'], { cwd: dir }),
+    remote: () => run(['remote', '--json'], { cwd: dir }),
+    ops: () => run(['ops', '--json'], { cwd: dir }),
     'recall --preview': () => run(['recall', '--preview', 'contract', '--json'], { cwd: dir }),
     health: () => run(['health', '--json'], { cwd: dir }),
     pilot: () => {

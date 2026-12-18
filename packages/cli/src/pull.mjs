@@ -31,7 +31,7 @@
 
 import os from 'node:os'
 
-import * as gbrain from './gbrain.mjs'
+import { resolveRemoteProvider } from './remote-provider.mjs'
 import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
 import { listJobs, readPolicy } from './publish.mjs'
 import { oneLine } from './text.mjs'
@@ -162,14 +162,16 @@ export function cmdPull(flags, args, cwd) {
   if (limit === null) die(`--limit must be an integer from ${LIMITS.min} to ${LIMITS.max}`, 2)
 
   const scope = resolvedScope(flags, cwd)
-  const prefix = readPolicy(loadConfig(cwd)).prefix
+  const config = loadConfig(cwd)
+  const provider = resolveRemoteProvider({ config, env: process.env })
+  const prefix = readPolicy(config).prefix
   const { jobs, unreadable } = listJobs(scope, { cwd })
   const options = { home: os.homedir(), env: process.env, limit }
 
   const result =
     mode === 'query'
-      ? gbrain.query({ ...options, text })
-      : gbrain.listPages({ ...options, term: 'recent' })
+      ? provider.query({ ...options, text })
+      : provider.listPages({ ...options, term: 'recent' })
   const state = stateOf(result)
   const context = { prefix, jobs }
 
@@ -182,7 +184,7 @@ export function cmdPull(flags, args, cwd) {
       ? `excerpts are the chunks the team brain ranked for this query, not whole pages; a page that is not among ${limit} hits is not proven absent (full text: --json)`
       : 'the listing carries no body; `nebis pull <words>` searches for excerpts'
   const document = {
-    provider: gbrain.PROVIDER_ID,
+    provider: provider.PROVIDER_ID,
     mode,
     ...(mode === 'query' ? { text } : {}),
     limit,
@@ -204,8 +206,8 @@ export function cmdPull(flags, args, cwd) {
 
   const head =
     mode === 'query'
-      ? `team brain · ${gbrain.PROVIDER_ID} · query ${JSON.stringify(oneLine(text, 120))} · ${hits.length} hit(s) · ${Math.round((result.durationMs ?? 0) / 100) / 10}s`
-      : `team brain · ${gbrain.PROVIDER_ID} · ${pages.length} most recently updated page(s) · ${Math.round((result.durationMs ?? 0) / 100) / 10}s`
+      ? `team brain · ${provider.PROVIDER_ID} · query ${JSON.stringify(oneLine(text, 120))} · ${hits.length} hit(s) · ${Math.round((result.durationMs ?? 0) / 100) / 10}s`
+      : `team brain · ${provider.PROVIDER_ID} · ${pages.length} most recently updated page(s) · ${Math.round((result.durationMs ?? 0) / 100) / 10}s`
   const body = mode === 'query' ? hits.flatMap(hitLines) : pages.flatMap(pageLines)
   const lines = answered
     ? [head, ...body, '', note]
