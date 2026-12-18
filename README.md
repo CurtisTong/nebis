@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-nebis records recurring coding-agent failures and user corrections locally, then proposes auditable updates to project memory and skills. The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
+nebis is a local, auditable asset layer for AI collaboration (both engineering and non-engineering teams). It captures recurring failures and user corrections, and turns them into verifiable rules, playbooks, and skills. The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
 
 ## Quick start
 
@@ -18,7 +18,8 @@ To start using nebis in a project:
 
 1. **Install & connect a host**: `npm i -g @nebis/cli`, then see [Install](#install).
 2. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
-3. **Review & adopt**: Run `nebis today` or `nebis proposal list` to review changes, or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
+3. **Review & reuse**: Run `nebis ui --write` for the offline AI asset library page (`--examples` for sample engineering + non-engineering data), `nebis today` / `nebis proposal list` to review changes, or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
+4. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, Cursor, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture`, `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
 
 ## Contents
 
@@ -224,6 +225,8 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
+| `SKILL_VERIFICATION` | `"replay"` (default scripted gate) or `"before-after"` (opt-in T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) |
+| `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; defaults to built-in `gbrain` |
 
 ## What the kernel guarantees
 
@@ -278,10 +281,11 @@ With `--json`, errors emit `{"error": "...", "code": <exit>}` on stdout while ke
 
 ## Commands
 
-See [packages/cli/README.md](packages/cli/README.md) for the complete command table, or run `nebis --help`.
+See [packages/cli/README.md](packages/cli/README.md) for the complete command table. Run `nebis --help` for the 10 core commands and 4 groups (`asset`, `eval` [frozen], `remote`, `ops`), or `nebis --help --all` for every legacy command and flag.
 
 | Group | Key commands |
 |---|---|
+| Asset library & capture | `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`), `recall` |
 | Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` |
 | Capture & reflect | `hook`, `record`, `reflect`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
 | Daily review & feedback | `today`, `feedback`, `tasks`, `sync`, `experiment` |

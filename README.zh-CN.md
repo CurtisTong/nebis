@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-nebis 在本地记录编码智能体反复出现的失败与你的纠正，并生成可审计的项目记忆和技能更新建议。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
+nebis 是一个本地、可审计的人机协作资产层（同时服务研发与职能团队）。它记录使用 AI 过程中反复出现的失败与纠正，并将其沉淀为可核验的经验、模板/SOP 与技能。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
 
 ## 快速上手
 
@@ -18,7 +18,8 @@ npx @nebis/nebis demo --locale zh
 
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
 2. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-3. **验收与审阅**：运行 `nebis today` 或 `nebis proposal list` 审阅改动，或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+3. **验收与复用**：运行 `nebis ui --write` 生成离线 AI 资产库页面（加 `--examples` 查看研发 + 职能混合示例），运行 `nebis today` 或 `nebis proposal list` 审阅改动，或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+4. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`、`list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -226,6 +227,8 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
+| `SKILL_VERIFICATION` | `"replay"`（默认脚本回放闸门）或 `"before-after"`（可选 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过） |
+| `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；默认回退内置 `gbrain` |
 
 ## 内核保证什么
 
@@ -280,10 +283,11 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 
 ## 命令概览
 
-完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)，或直接运行 `nebis --help`。
+完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)。运行 `nebis --help` 查看精简的 10 个核心命令与 4 个分组（`asset`、`eval`[已冻结]、`remote`、`ops`），运行 `nebis --help --all` 查看全部兼容命令与参数。
 
 | 分类 | 核心命令 |
 |---|---|
+| 资产库与通用捕获 | `ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`）、`recall` |
 | 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export` |
 | 采集与复盘 | `hook`、`record`、`reflect`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
 | 验收与实验 | `today`、`feedback`、`tasks`、`sync`、`experiment` |

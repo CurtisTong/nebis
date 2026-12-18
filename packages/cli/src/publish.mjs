@@ -551,7 +551,13 @@ function recordAttempt(job, attempt) {
  * Kept separate from `provider doctor` on purpose: doctor is a report, this is a
  * gate. Both read the same files; only this one refuses to run the wrapper.
  */
-export function preflight({ home = os.homedir(), env = process.env } = {}) {
+export function preflight({ home = os.homedir(), env = process.env, provider = gbrain } = {}) {
+  if (provider?.external === true) {
+    const check = provider.doctor({ probe: false, env })
+    if (check.ok) return { ok: true, wrappers: null, routing: null, credentials: null }
+    const firstFail = (check.checks ?? []).find((c) => c.status === 'fail')
+    return { ok: false, reason: 'provider-not-ready', detail: firstFail?.detail ?? 'external remote provider is not ready' }
+  }
   const wrappers = gbrain.resolveWrappers({ home, env })
   if (!wrappers.put) return { ok: false, reason: 'wrapper-missing', detail: 'the put wrapper is not installed or not executable' }
   if (!wrappers.query) {
@@ -811,7 +817,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
     return { job, item, write: false, result: null, verified: null, refused: 'body-changed-since-publish' }
   }
 
-  const gate = preflight({ home, env })
+  const gate = preflight({ home, env, provider })
 
   // A job recorded as verified is not a licence to skip the team brain forever.
   // The recorded answer is a fact about a moment: a team admin can delete the
@@ -1122,6 +1128,7 @@ export function cmdPublish(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
   const policy = readPolicy(config)
+  const activeProvider = resolveRemoteProvider({ config, env: process.env })
   const action = args[0] ?? 'status'
 
   if (action === 'status') {
@@ -1143,11 +1150,12 @@ export function cmdPublish(flags, args, cwd) {
           // `get_page` answered `id 4113` for the page this command had just
           // declined to confirm.
           const anchor = job.remote?.updatedAt ?? job.remote?.verifiedAt ?? null
-          const now = gbrain.verify({
+          const now = activeProvider.verify({
             proposalId: job.proposalId,
             bodyHash: job.bodyHash,
             slug: job.slug,
             writtenAfter: anchor,
+            env: process.env,
           })
           return {
             proposalId: job.proposalId,
@@ -1349,7 +1357,7 @@ export function cmdPublish(flags, args, cwd) {
 
     const results = []
     for (const [index, { proposal, item }] of ready.entries()) {
-      const outcome = publishItem({ scope, cwd, proposal, item, policy, auto: true })
+      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider, auto: true })
       if (outcome.busy) {
         skipped.push({
           proposalId: item.proposalId,
@@ -1456,7 +1464,7 @@ export function cmdPublish(flags, args, cwd) {
         skipped.push({ proposalId: job.proposalId, reason: item.reasons.join(' ') })
         continue
       }
-      const outcome = publishItem({ scope, cwd, proposal, item, policy, auto: true })
+      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider, auto: true })
       if (outcome.busy) {
         skipped.push({ proposalId: job.proposalId, reason: 'publish-in-progress (another Nebis process has this job)' })
         continue
@@ -1486,7 +1494,7 @@ export function cmdPublish(flags, args, cwd) {
     if (!['verified', 'withdrawal-pending'].includes(job.state)) {
       die(`${id} is ${job.state}; only a verified publication can be withdrawn`, 3)
     }
-    const capability = gbrain.withdraw()
+    const capability = activeProvider.withdraw({ proposalId: id, slug: job.remote?.slug ?? job.slug, env: process.env })
     const locked = withPublishLock(scope, id, cwd, () =>
       saveJob(
         scope,
@@ -1562,7 +1570,7 @@ export function cmdPublish(flags, args, cwd) {
   if (found.bucket !== 'merged') die(`${id} is ${found.bucket}; only a merged (approved) proposal can be published`, 3)
   if (item.reasons.length > 0) die(`${id} refused by the publish policy: ${item.reasons.join(' ')}`, 3)
 
-  const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy, force: flags.force === true })
+  const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy, provider: activeProvider, force: flags.force === true })
   if (outcome.busy) {
     die(`${id} is already being published by another Nebis process; wait for it to finish and re-run \`publish ${id}\``, 1)
   }

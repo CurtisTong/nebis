@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+/**
+ * Optional local-only write-back bridge server for `nebis ui`.
+ *
+ * Lives outside `packages/cli/src` and `packages/cli/bin` so the core CLI
+ * stays 100% free of network imports and background servers.
+ *
+ * Security boundaries:
+ *   - Binds strictly to 127.0.0.1 (never 0.0.0.0).
+ *   - Rejects cross-origin API calls (checks Origin against localhost/127.0.0.1:<port>)
+ *     and requires `X-Nebis-UI: 1` + `application/json` on every POST.
+ *   - Delegates every read/write to `nebis` CLI with fixed `cwd` and never passes `--force`.
+ *
+ * Usage:
+ *   node packages/cli/ui/server.mjs [--port 4173] [--scope project|user] [--locale zh|en]
+ */
+
+import { spawnSync } from 'node:child_process'
+import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'nebis.mjs')
+const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
+const MAX_BODY = 256 * 1024
+
+function runCli(args, { cwd, input } = {}) {
+  return spawnSync(process.execPath, [CLI_BIN, ...args], {
+    cwd,
+    input: input ?? undefined,
+    encoding: 'utf8',
+    timeout: 15000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+}
+
+function parseJsonResult(res) {
+  const stdout = String(res.stdout ?? '').trim()
+  const stderr = String(res.stderr ?? '').trim()
+  if (stdout) {
+    try {
+      return { ok: res.status === 0, status: res.status === 0 ? 200 : 400, data: JSON.parse(stdout) }
+    } catch {
+      /* fall through */
+    }
+  }
+  return { ok: false, status: 400, data: { error: stderr || `nebis exited with ${res.status}`, code: res.status ?? 1 } }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let bytes = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BODY) {
+        reject(new Error('payload too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(body)
+}
+
+const BRIDGE_JS = `
+(function () {
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify(body || {}),
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        return d;
+      });
+    });
+  }
+  window.__nebisBridge = {
+    mode: 'local-write',
+    reload: function () {
+      return fetch('/api/data', { headers: { 'x-nebis-ui': '1' } }).then(function (r) { return r.json(); });
+    },
+    capture: function (entry) { return post('/api/capture', entry); },
+    accept: function (id) { return post('/api/accept', { id: id }); },
+    reject: function (id, reason) { return post('/api/reject', { id: id, reason: reason || 'dismissed in UI' }); },
+    exportNow: function () { return post('/api/export', {}); },
+  };
+  window.dispatchEvent(new Event('nebis-bridge-ready'));
+})();
+`
+
+export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh', days = 30 } = {}) {
+  const baseArgs = () => {
+    const a = []
+    if (scope === 'project' || scope === 'user') a.push('--scope', scope)
+    if (locale === 'zh' || locale === 'en') a.push('--locale', locale)
+    return a
+  }
+
+  let boundPort = 0
+  const isAllowedOrigin = (origin) => {
+    if (!origin) return true
+    return origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = (req.url ?? '/').split('?')[0]
+    const method = req.method ?? 'GET'
+
+    if (method === 'GET' && url === '/') {
+      const rendered = runCli(['ui', '--html', '--days', String(days), ...baseArgs()], { cwd })
+      if (rendered.status !== 0) {
+        return sendJson(res, 500, { error: rendered.stderr.trim() || 'failed to render UI' })
+      }
+      const html = rendered.stdout
+        .replace(
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:",
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src data:",
+        )
+        .replace('</body>', '<script src="/bridge.js"></script>\n</body>')
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(html)
+      return
+    }
+
+    if (method === 'GET' && url === '/bridge.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(BRIDGE_JS)
+      return
+    }
+
+    if (url.startsWith('/api/')) {
+      const origin = req.headers.origin
+      if (!isAllowedOrigin(origin)) return sendJson(res, 403, { error: 'cross-origin request refused' })
+      if (method === 'POST') {
+        if (req.headers['x-nebis-ui'] !== '1') return sendJson(res, 403, { error: 'missing X-Nebis-UI header' })
+        const ctype = String(req.headers['content-type'] ?? '')
+        if (!ctype.startsWith('application/json')) return sendJson(res, 415, { error: 'expected application/json' })
+      }
+    }
+
+    if (method === 'GET' && url === '/api/data') {
+      const out = parseJsonResult(runCli(['ui', '--json', '--days', String(days), ...baseArgs()], { cwd }))
+      return sendJson(res, out.status, out.data)
+    }
+
+    if (method === 'POST' && url === '/api/capture') {
+      try {
+        const raw = await readBody(req)
+        const entry = JSON.parse(raw || '{}')
+        const out = parseJsonResult(
+          runCli(['import', '--draft', '--write', '--json', ...baseArgs()], { cwd, input: JSON.stringify(entry) }),
+        )
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/accept') {
+      try {
+        const { id } = JSON.parse((await readBody(req)) || '{}')
+        if (typeof id !== 'string' || !PROPOSAL_ID.test(id)) return sendJson(res, 400, { error: 'invalid proposal id' })
+        const out = parseJsonResult(runCli(['proposal', 'accept', id, '--json', ...baseArgs()], { cwd }))
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/reject') {
+      try {
+        const { id, reason } = JSON.parse((await readBody(req)) || '{}')
+        if (typeof id !== 'string' || !PROPOSAL_ID.test(id)) return sendJson(res, 400, { error: 'invalid proposal id' })
+        const safeReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 200) : 'dismissed in UI'
+        const out = parseJsonResult(runCli(['proposal', 'reject', id, '--reason', safeReason, '--json', ...baseArgs()], { cwd }))
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/export') {
+      const out = parseJsonResult(runCli(['export', '--write', '--json', ...baseArgs()], { cwd }))
+      return sendJson(res, out.status, out.data)
+    }
+
+    sendJson(res, 404, { error: 'not found' })
+  })
+
+  return {
+    server,
+    listen(port = 4173) {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', () => {
+          boundPort = server.address().port
+          resolve({ host: '127.0.0.1', port: boundPort, url: `http://127.0.0.1:${boundPort}` })
+        })
+      })
+    },
+    close() {
+      return new Promise((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  const parsed = parseArgs({
+    options: {
+      port: { type: 'string', default: '4173' },
+      scope: { type: 'string' },
+      locale: { type: 'string', default: 'zh' },
+      days: { type: 'string', default: '30' },
+    },
+  })
+  const port = Number(parsed.values.port)
+  const ui = createUiServer({
+    cwd: process.cwd(),
+    scope: parsed.values.scope ?? null,
+    locale: parsed.values.locale,
+    days: Number(parsed.values.days) || 30,
+  })
+  const info = await ui.listen(Number.isInteger(port) && port >= 0 ? port : 4173)
+  process.stdout.write(`nebis UI bridge listening on ${info.url} (127.0.0.1 only, Ctrl+C to stop)\n`)
+}

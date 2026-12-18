@@ -46,5 +46,6 @@ npm i -D @nebis/dsh
 说明：
 - **实验抽样**：同一用户每个自然日最多主动弹出 1 次验收提示，且仅向实验各组 20% 抽样任务展示。
 - **版本匹配**：请保持 `@nebis/dsh` 与 `@nebis/cli` 版本一致（`0.6.1`），版本不一致时收件箱与状态栏会提示升级。
+- **与通用资产页的关系**：当前侧边栏保留 Inbox / Knowledge / Activity 以兼容既有验收与回执流程；如需跨宿主或面向职能同事展示，可直接运行 `nebis ui --write`（离线只读）或 `node packages/cli/ui/server.mjs`（本机 `127.0.0.1` 写回模式），后续版本将逐步复用同一套 `nebis ui` 数据模型（`nebis ui --json`）。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

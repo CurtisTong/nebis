@@ -1282,6 +1282,7 @@ const CLIENT_JS = `
     yesterday: '昨天',
     daysAgo: function (d) { return d + ' 天前'; },
     previewNote: '离线预览页 · 不联网 · 不直接改动 .nebis/',
+    liveNote: '本机写回模式（仅限本机）· 操作将直接写入 .nebis/（不自动合入待审草稿）',
     needTitleBody: '请填写标题和正文',
     needPaste: '请先粘贴一段对话内容',
     evidenceTitle: '依据来源',
@@ -1372,6 +1373,7 @@ const CLIENT_JS = `
     yesterday: 'yesterday',
     daysAgo: function (d) { return d + 'd ago'; },
     previewNote: 'Offline preview · No network · Does not modify .nebis/',
+    liveNote: 'Local write-back mode (loopback only) · writes directly to .nebis/',
     needTitleBody: 'Please enter both title and body',
     needPaste: 'Please paste some text first',
     evidenceTitle: 'Evidence',
@@ -1396,6 +1398,17 @@ const CLIENT_JS = `
   };
 
   function cur() { return state.stores[mode]; }
+  function bridge() { return mode === 'real' && window.__nebisBridge ? window.__nebisBridge : null; }
+  function syncFromBridge() {
+    var b = bridge();
+    if (!b || !b.reload) return;
+    b.reload().then(function (fresh) {
+      if (fresh && fresh.assets) {
+        state.stores.real = fresh;
+        render();
+      }
+    }).catch(function () { /* keep current view */ });
+  }
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -1703,6 +1716,33 @@ const CLIENT_JS = `
       ];
 
       var accept = function () {
+        var b = bridge();
+        if (b && item.sourceType === 'proposal') {
+          b.accept(item.id).then(function () {
+            showToast(locale === 'zh' ? '已采纳并写入存储' : 'Accepted into store');
+            syncFromBridge();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '采纳失败：' : 'Accept failed: ') + err.message);
+          });
+          return;
+        }
+        if (b && item.sourceType === 'signal') {
+          b.capture({
+            scope: item.kind === 'playbook' ? 'skill' : 'memory',
+            kind: item.kind === 'playbook' ? 'playbook' : 'rule',
+            title: item.title,
+            claim: item.body,
+            body: item.body,
+            tool: item.tool || 'ui-bridge',
+            beforeAfter: item.beforeAfter || undefined,
+          }).then(function () {
+            showToast(locale === 'zh' ? '已生成待审提案并写入 .nebis/' : 'Saved as pending proposal in .nebis/');
+            syncFromBridge();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+          });
+          return;
+        }
         var idx = d.pending.indexOf(item);
         if (idx < 0) return;
         d.pending.splice(idx, 1);
@@ -1741,6 +1781,16 @@ const CLIENT_JS = `
       };
 
       var dismiss = function () {
+        var b = bridge();
+        if (b && item.sourceType === 'proposal') {
+          b.reject(item.id, 'dismissed in UI').then(function () {
+            showToast(T.toastRemoved);
+            syncFromBridge();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '拒绝失败：' : 'Reject failed: ') + err.message);
+          });
+          return;
+        }
         var idx = d.pending.indexOf(item);
         if (idx < 0) return;
         d.pending.splice(idx, 1);
@@ -2003,7 +2053,7 @@ const CLIENT_JS = `
     else app.appendChild(renderTeamTab(d));
 
     app.appendChild(el('footer', { class: 'foot' }, [
-      el('span', { text: T.previewNote }),
+      el('span', { text: bridge() ? T.liveNote : T.previewNote, style: bridge() ? 'color: var(--t3); font-weight: 500;' : '' }),
       el('span', { text: 'nebis ' + (d.audit && d.audit.version ? d.audit.version : '') + ' · ' + d.generatedAt.slice(0, 16).replace('T', ' ') + ' UTC' }),
     ]));
 
@@ -2046,6 +2096,27 @@ const CLIENT_JS = `
       var before = mBefore.value.trim();
       var after = mAfter.value.trim();
       var hasBa = Boolean(before && after);
+      var b = bridge();
+      if (b) {
+        b.capture({
+          scope: mKind.value === 'playbook' ? 'skill' : 'memory',
+          kind: mKind.value === 'playbook' ? 'playbook' : 'rule',
+          title: title,
+          claim: body,
+          body: body,
+          tool: 'ui-manual',
+          beforeAfter: hasBa ? { before: before, after: after } : undefined,
+        }).then(function () {
+          mTitle.value = ''; mBody.value = ''; mBefore.value = ''; mAfter.value = '';
+          closeModal('modal-manual');
+          state.tab = 'pending';
+          showToast(locale === 'zh' ? '已写入待审提案（可在「待沉淀」核验采纳）' : 'Saved as pending proposal');
+          syncFromBridge();
+        }).catch(function (err) {
+          showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+        });
+        return;
+      }
       var asset = {
         id: 'manual-' + Date.now(),
         kind: mKind.value,
@@ -2134,6 +2205,7 @@ const CLIENT_JS = `
     });
   }
 
+  window.addEventListener('nebis-bridge-ready', function () { render(); });
   setupModals();
   render();
 })();

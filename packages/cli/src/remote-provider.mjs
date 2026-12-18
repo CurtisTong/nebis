@@ -77,7 +77,7 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
   return {
     PROVIDER_ID: id,
     LABEL: label,
-    CAPABILITIES: { put: true, query: true, verify: true, list: true, withdraw: false },
+    CAPABILITIES: { put: true, publish: true, query: true, verify: true, list: true, withdraw: false },
     command,
     external: true,
     detect({ env } = {}) {
@@ -125,6 +125,15 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
     },
     verify(payload) {
       return invokeExternal(command, 'verify', payload, { env: payload?.env })
+    },
+    publish(payload) {
+      const res = invokeExternal(command, 'publish', { body: payload?.body, slug: payload?.slug, type: payload?.type }, { env: payload?.env })
+      return {
+        rc: typeof res.rc === 'number' ? res.rc : (res.ok ? 0 : 1),
+        timedOut: Boolean(res.timedOut),
+        durationMs: res.durationMs ?? 0,
+        ...res,
+      }
     },
     put(payload) {
       return invokeExternal(command, 'put', payload, { env: payload?.env })
