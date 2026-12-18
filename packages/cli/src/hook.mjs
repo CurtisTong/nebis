@@ -4,6 +4,32 @@ import { anonymousSession, billingOf, hostIdDigest, measurements } from './recor
 import { sha256, shortSessionId } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
 
+const SECRET_TOKEN_RE = /(?:\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[A-Za-z0-9_-]{6,}\b|\bBearer\s+\S+)/gi
+const HOME_PATH_RE = /\/(?:Users|home)\/[^/\s]+/g
+
+function refSnippet(value, max = 96) {
+  if (typeof value !== 'string') return ''
+  const cleaned = value
+    .replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(SECRET_TOKEN_RE, '[redacted]')
+    .replace(HOME_PATH_RE, '~')
+  if (!cleaned) return ''
+  return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`
+}
+
+function firstErrorText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (typeof part === 'string' && part.trim()) return part
+      if (part && typeof part === 'object' && typeof part.text === 'string' && part.text.trim()) return part.text
+    }
+  }
+  return ''
+}
+
 /**
  * Native hook payload -> normalized record.
  *
@@ -340,6 +366,7 @@ function claudeAccumulator(entries) {
     tokens: { in: 0, out: 0 },
   }
   const seenCorrections = new Set()
+  const toolNames = new Map()
   // A user message is feedback only if something the agent did came before it.
   // The opening message of a session is the request: "don't touch the shared
   // DTO" used to be filed as the user correcting work that had not happened yet.
@@ -372,13 +399,24 @@ function claudeAccumulator(entries) {
 
     const content = entry.message?.content
     let hadToolResult = false
+    let errorDetail = ''
     if (Array.isArray(content)) {
       for (const block of content) {
+        if (block?.type === 'tool_use') {
+          if (typeof block.id === 'string' && typeof block.name === 'string') toolNames.set(block.id, block.name)
+          if (WRITE_TOOLS.has(block.name)) acc.writes += 1
+        }
         if (block?.type === 'tool_result') {
           hadToolResult = true
-          if (block.is_error === true) entryErrors += 1
+          if (block.is_error === true) {
+            entryErrors += 1
+            if (!errorDetail) {
+              const name = typeof block.tool_use_id === 'string' ? toolNames.get(block.tool_use_id) : ''
+              const msg = refSnippet(firstErrorText(block.content), 80)
+              errorDetail = [name, msg].filter(Boolean).join(': ')
+            }
+          }
         }
-        if (block?.type === 'tool_use' && WRITE_TOOLS.has(block.name)) acc.writes += 1
       }
     }
 
@@ -400,7 +438,13 @@ function claudeAccumulator(entries) {
 
     if (entryErrors > 0) {
       acc.errors += entryErrors
-      acc.errorRefs.push(ref)
+      if (!errorDetail) {
+        const rawErr = typeof entry.toolUseResult?.error === 'string'
+          ? entry.toolUseResult.error
+          : (typeof entry.error === 'string' ? entry.error : (typeof entry.message === 'string' ? entry.message : ''))
+        errorDetail = refSnippet(rawErr, 80)
+      }
+      acc.errorRefs.push(errorDetail ? `${ref}: ${errorDetail}` : ref)
     }
 
     if ((entry.type === 'user' || entry.message?.role === 'user') && !hadToolResult) {
@@ -413,7 +457,8 @@ function claudeAccumulator(entries) {
         if (seenCorrections.has(key)) continue
         seenCorrections.add(key)
         acc.corrections += 1
-        acc.correctionRefs.push(ref)
+        const snippet = refSnippet(text, 80)
+        acc.correctionRefs.push(snippet ? `${ref}: ${snippet}` : ref)
         const category = correctionCategory(text)
         if (category) acc.correctionCategories[category] += 1
         if (category === 'explicit') acc.explicit.push(link)
@@ -459,6 +504,7 @@ function genericAccumulator(root) {
     tokens: { in: 0, out: 0 },
   }
   const seenCorrections = new Set()
+  const toolNames = new Map()
   let index = 0
   let sawAgentAction = false
   const seenUsers = new WeakSet()
@@ -488,7 +534,13 @@ function genericAccumulator(root) {
       toolOutputExitFailure(node)
     ) {
       acc.errors += 1
-      acc.errorRefs.push(ref)
+      const detail = refSnippet(
+        typeof node.error === 'string'
+          ? node.error
+          : (typeof node.message === 'string' ? node.message : (typeof node.output === 'string' ? node.output : (typeof node.name === 'string' ? node.name : ''))),
+        80,
+      )
+      acc.errorRefs.push(detail ? `${ref}: ${detail}` : ref)
     }
     // Prefer the message object (role === 'user') over its containing entry:
     // counting both would double a single correction in JSONL transcripts.
@@ -505,7 +557,8 @@ function genericAccumulator(root) {
         if (seenCorrections.has(key)) continue
         seenCorrections.add(key)
         acc.corrections += 1
-        acc.correctionRefs.push(ref)
+        const snippet = refSnippet(text, 80)
+        acc.correctionRefs.push(snippet ? `${ref}: ${snippet}` : ref)
         const category = correctionCategory(text)
         if (category) acc.correctionCategories[category] += 1
       }

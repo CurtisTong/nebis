@@ -18,7 +18,7 @@ To start using nebis in a project:
 
 1. **Install & connect a host**: `npm i -g @nebis/cli`, then see [Install](#install).
 2. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
-3. **Review & reuse**: Run `nebis ui --write` for the offline AI asset library page (`--examples` for sample engineering + non-engineering data), `nebis today` / `nebis proposal list` to review changes, or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
+3. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--skill <name>` for a playbook, `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes, `nebis ui --write` for the offline AI asset library page, or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
 4. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, Cursor, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture`, `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
 
 ## Contents
@@ -225,7 +225,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
-| `SKILL_VERIFICATION` | `"replay"` (default scripted gate) or `"before-after"` (opt-in T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) |
+| `SKILL_VERIFICATION` | `"before-after"` (default T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) or `"replay"` (strict scripted gate) |
 | `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; defaults to built-in `gbrain` |
 
 ## What the kernel guarantees

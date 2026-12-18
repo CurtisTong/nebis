@@ -334,11 +334,12 @@ report, then run `nebis audit --rollback` for the stale set or
 auto-delete. Usage is explicit; the adapter/agent records it when it reads a
 skill or memory.
 
-## Before-after verification (T2, opt-in)
+## Before-after verification (T2, default)
 
-By default, `SKILL_VERIFICATION` is `replay`, so every skill proposal requires
-a `nebis replay run` measurement bound to `patch.after`. When a store sets
-`SKILL_VERIFICATION` to `before-after`, a skill or playbook proposal with
-`verification: "before-after"` (and no replay run) may pass the gate with a
-distinct, non-empty `beforeAfter: { before, after }` example pair. If the pair
-is missing or identical, the gate escalates/refuses with `before-after-missing`.
+By default, `SKILL_VERIFICATION` is `before-after`, so a skill or playbook
+proposal with `verification: "before-after"` (and no replay run) passes the gate
+with a distinct, non-empty `beforeAfter: { before, after }` example pair. If the
+pair is missing or identical, the gate escalates/refuses with
+`before-after-missing`. Set `SKILL_VERIFICATION` to `replay` (or omit
+`verification: "before-after"`) to require a `nebis replay run` measurement
+bound to `patch.after`.

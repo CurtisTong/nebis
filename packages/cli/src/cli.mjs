@@ -68,16 +68,18 @@ const HELP_SHORT = `nebis ${VERSION}: a local, auditable asset layer for AI coll
 Usage: nebis <command> [options]
 
 Core commands:
-  setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
-  demo                    try the full loop in an isolated temp directory
+  add <text…>             record a rule or skill (--skill) and apply it right away
+  today [--review]        show pending items and review deliveries interactively
+  recall <text…>          search local rules and skill descriptions
   status                  show active scopes, counts and pending batches
   ui [--write]            open/save the offline AI asset library page (--examples)
-  recall <text…>          search local rules and skill descriptions
   import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
   reflect                 open or inspect the pending reflection batch
   proposal list|show|accept  review and adopt pending proposals
   export [--write]        export active rules and skills into host directories
+  setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
   mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+  demo                    try the full loop in an isolated temp directory
 
 Command groups:
   asset <cmd>             skills, knowledge, proposals, replay, versions, gaps, health
@@ -121,6 +123,7 @@ Usage: nebis <command> [options]
   ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, hooks
 
   init                    create the store for a scope (default: project)
+  add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
   setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode, claude-code or codex (project by default)
@@ -300,6 +303,10 @@ Options:
   --force                 override risk and the replay gate (never a hash fence or rule-tampering)
   --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
   --rollback              with audit: roll back the items it reports stale
+  --no-export             with add or proposal accept: skip refreshing exported nebis-memory/links
+  --title <text>          with add: optional human-readable title for a skill
+  --before <text>         with add --skill: original undesired output example (T2 before-after)
+  --after <text>          with add --skill: expected improved output example (T2 before-after)
   --json                  machine-readable output
   -h, --help
   -v, --version
@@ -569,6 +576,9 @@ async function cmdRecord(flags, cwd) {
   // claim that level would make the distinction meaningless.
   if (flags.source === 'native-hook') {
     die('--source native-hook is written by `nebis hook`; `record` takes plugin or agent', 2)
+  }
+  if (flags.source === 'human') {
+    die('--source human is written by `nebis add` or `nebis import`; `record` takes plugin or agent', 2)
   }
 
   const text = await readStdin()
@@ -2561,7 +2571,7 @@ function assertNoRepeatedFlags(argv) {
     // Short aliases are booleans in this CLI; skipping them keeps `-h` from
     // being counted as a value flag.
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--displayed', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--review', '--draft', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--pending', '--displayed', '--latest', '--accepted', '--rejected', '--corrected', '--skip', '--review', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -2622,6 +2632,10 @@ export async function main(argv = process.argv.slice(2)) {
         skip: { type: 'boolean' },
         review: { type: 'boolean' },
         draft: { type: 'boolean' },
+        'no-export': { type: 'boolean', default: false },
+        title: { type: 'string' },
+        before: { type: 'string' },
+        after: { type: 'string' },
         model: { type: 'string' },
         'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
@@ -2707,12 +2721,18 @@ export async function main(argv = process.argv.slice(2)) {
 function commandFlagError(command, flags, args) {
   const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', displayed: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
-    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', review: 'today', skill: 'improve', dir: 'skills' }
+    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', review: 'today', dir: 'skills', title: 'add', before: 'add', after: 'add' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
   }
-  if (flags.draft !== undefined && command !== 'improve' && command !== 'import') {
-    return '--draft is only for improve or import'
+  if (flags.skill !== undefined && command !== 'improve' && command !== 'add') {
+    return '--skill is only for improve or add'
+  }
+  if (flags.draft !== undefined && command !== 'improve' && command !== 'import' && command !== 'add') {
+    return '--draft is only for improve, import or add'
+  }
+  if (flags['no-export'] && command !== 'add' && command !== 'proposal') {
+    return '--no-export is only for add or proposal accept'
   }
   if (flags['review-token'] !== undefined && command !== 'feedback' &&
       !(command === 'proposal' && args[0] === 'accept' && args.length === 2 && !flags.all)) {
@@ -2814,6 +2834,10 @@ async function dispatch(command, flags, args, cwd) {
     case 'ui': {
       const { cmdUi } = await import('./assets-ui.mjs')
       return cmdUi(flags, args, cwd)
+    }
+    case 'add': {
+      const { cmdAdd } = await import('./add.mjs')
+      return cmdAdd(flags, args, cwd, readStdin)
     }
     case 'import': {
       const { cmdImport } = await import('./import.mjs')

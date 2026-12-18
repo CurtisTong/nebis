@@ -152,7 +152,7 @@ export function callMcpTool(name, rawArgs, { cwd = process.cwd(), defaultScope =
         entry.beforeAfter = { before: args.before.trim(), after: args.after.trim() }
         if (isPlaybook) entry.verification = 'before-after'
       }
-      const cliArgs = ['import', '--draft', '--json', '--tool', entry.tool]
+      const cliArgs = ['import', '--draft', '--json', '--tool', entry.tool, '--source', 'agent']
       if (scope) cliArgs.push('--scope', scope)
       if (args.write === true) cliArgs.push('--write')
       const parsed = parseCliJson(runCli(cliArgs, { cwd, input: JSON.stringify(entry) }))

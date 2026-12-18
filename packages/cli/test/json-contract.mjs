@@ -195,7 +195,7 @@ export const JSON_CONTRACT = {
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
-    allowed: ['id', 'applied', 'risk', 'rollbackWarning', 'shadowWarning'],
+    allowed: ['id', 'applied', 'risk', 'memoryRefreshed', 'rollbackWarning', 'shadowWarning'],
   },
   // `ledger` is what the append-only ledger remembers about replay runs, which is
   // the only history that survives `REPLAY_RETENTION_DAYS`; `pruned` is how much
@@ -535,10 +535,15 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written'],
     probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array']],
   },
+  add: {
+    required: ['scope', 'id', 'kind', 'target', 'claim', 'applied', 'exported'],
+    allowed: ['scope', 'id', 'kind', 'target', 'claim', 'draft', 'risk', 'forced', 'applied', 'exported', 'exportNote'],
+    probes: [['applied', 'boolean'], ['exported', 'boolean']],
+  },
   import: {
-    required: ['scope', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
-    allowed: ['scope', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
-    probes: [['write', 'boolean'], ['draft', 'boolean'], ['count', 'number'], ['items', 'array']],
+    required: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
+    allowed: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
+    probes: [['source', 'enum:human|agent'], ['write', 'boolean'], ['draft', 'boolean'], ['count', 'number'], ['items', 'array']],
   },
   mcp: {
     required: ['name', 'version', 'transport', 'protocolVersion', 'tools', 'configExample'],

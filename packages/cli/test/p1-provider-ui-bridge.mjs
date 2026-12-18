@@ -129,7 +129,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     })
     assert.equal(noHdr.status, 403)
 
-    // 4. Valid capture writes pending proposal (never auto-merges)
+    // 4. Valid capture writes pending proposal (never auto-merges) and can be accepted without --force
     const capRes = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
       headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
@@ -137,14 +137,32 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     })
     assert.equal(capRes.status, 200)
     const capData = await capRes.json()
+    assert.equal(capData.source, 'human')
     assert.equal(capData.written.proposals.length, 1)
     const id = capData.written.proposals[0]
 
+    const accRes = await fetch(`${info.url}/api/accept`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({ id }),
+    })
+    assert.equal(accRes.status, 200)
+    const accData = await accRes.json()
+    assert.equal(accData.applied, true)
+    assert.equal(fs.readdirSync(path.join(project, '.nebis', 'proposals', 'pending')).length, 0)
+
     // 5. Reject moves proposal out of pending
+    const cap2 = await fetch(`${info.url}/api/capture`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({ claim: '临时测试草稿待拒绝', tool: 'ui-manual' }),
+    })
+    assert.equal(cap2.status, 200)
+    const id2 = (await cap2.json()).written.proposals[0]
     const rejRes = await fetch(`${info.url}/api/reject`, {
       method: 'POST',
       headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
-      body: JSON.stringify({ id, reason: 'test cleanup' }),
+      body: JSON.stringify({ id: id2, reason: 'test cleanup' }),
     })
     assert.equal(rejRes.status, 200)
     assert.equal(fs.readdirSync(path.join(project, '.nebis', 'proposals', 'pending')).length, 0)

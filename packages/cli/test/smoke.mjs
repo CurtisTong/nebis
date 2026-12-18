@@ -2070,7 +2070,7 @@ check('a memory claim counts as read when the skill carrying it was read', () =>
       }),
     )
     run(['propose', '--file', file], { cwd: dir })
-    run(['proposal', 'accept', id, '--force'], { cwd: dir })
+    run(['proposal', 'accept', id, '--force', ...(id.endsWith('932') ? ['--no-export'] : [])], { cwd: dir })
     if (id.endsWith('931')) run(['export', '--write'], { cwd: dir })
   }
   // Long past the T+7 window, so only the read can keep it out of the rollback.
@@ -8900,6 +8900,14 @@ check('every --json shape matches the documented contract', () => {
     conflicts: () => run(['conflicts', '--json'], { cwd: dir }),
     insights: () => run(['insights', '--json'], { cwd: dir }),
     ui: () => run(['ui', '--json'], { cwd: dir }),
+    add: () => {
+      const scratch = fs.mkdtempSync(path.join(path.dirname(dir), 'add-probe-'))
+      try {
+        return run(['add', '--scope', 'project', '--json', 'Always note tax and expiry on quotes.'], { cwd: scratch })
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true })
+      }
+    },
     import: () => run(['import', '--json'], { cwd: dir, input: 'Always note tax and expiry on quotes.' }),
     mcp: () => run(['mcp', '--json'], { cwd: dir }),
     asset: () => run(['asset', '--json'], { cwd: dir }),
@@ -12921,7 +12929,7 @@ check('export writes links and a generated memory skill', () => {
   if (!result.memory.written) throw new Error(`memory=${JSON.stringify(result.memory)}`)
   const memorySkill = fs.readFileSync(path.join(work, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
   if (!memorySkill.includes('Maven 3.9')) throw new Error('memory claim missing from generated skill')
-  if (!memorySkill.includes('nebis usage skill nebis-memory')) throw new Error('usage reminder missing')
+  if (memorySkill.includes('nebis usage skill nebis-memory')) throw new Error('manual usage reminder should not be embedded')
   if (memorySkill.includes('Temporary claim for rollback')) throw new Error('rolled-back memory leaked into nebis-memory')
   if (!memorySkill.includes('Original memory claim.')) throw new Error('restored memory entry missing from nebis-memory')
   if (memorySkill.includes('Amended memory claim.')) throw new Error('rolled-back amended claim leaked into nebis-memory')
@@ -13003,7 +13011,7 @@ check('a dry run reports a store change it would make', () => {
     }),
   )
   run(['propose', '--file', file], { cwd: work })
-  run(['proposal', 'accept', 'p-20261208-001'], { cwd: work })
+  run(['proposal', 'accept', 'p-20261208-001', '--no-export'], { cwd: work })
 
   const plan = run(['export', '--tool', 'agents'], { cwd: work }).stdout
   if (/nothing to change/.test(plan)) {
@@ -13086,7 +13094,7 @@ check('export names a removal as a removal', () => {
       }),
     )
     run(['propose', '--file', file], { cwd: work })
-    run(['proposal', 'accept', `p-20261208-${String(20 + index).padStart(3, '0')}`, '--force'], { cwd: work })
+    run(['proposal', 'accept', `p-20261208-${String(20 + index).padStart(3, '0')}`, '--force', '--no-export'], { cwd: work })
   })
   const plan = run(['export', '--tool', 'agents'], { cwd: work }).stdout
   if (!/store file\(s\) would be removed/.test(plan)) {

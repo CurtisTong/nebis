@@ -776,11 +776,6 @@ asks for, so a claim can be well-sourced and still be something to refuse.
 A claim ending in \u2026 was shortened for rendering. The store has the full text —
 check the matching entry in \`${scope === 'user' ? '~/.nebis' : '.nebis'}/memory.jsonl\` before relying on it.
 ${omitted > 0 ? `\nThis file lists the newest ${count}; ${omitted} older ${omitted === 1 ? 'entry is' : 'entries are'} in the store but not here.\n` : ''}
-
-After reading this file, record the read:
-
-nebis usage${scope === 'user' ? ' --scope user' : ''} skill nebis-memory
-
 ${items.join('\n')}
 `
 }

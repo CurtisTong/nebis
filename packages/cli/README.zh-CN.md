@@ -51,6 +51,7 @@ recall / gaps / health / effects / conflicts / improve      召回、健康度�
 lessons / preflight / ranking / impact / pilot / compare    配对评测与权重预览
 cost / roi / daily / weekly / insights / knowledge          成本、报告与知识治理
 ui                                                          汇总或导出离线 AI 资产库页面
+add <text…>                                                 一步记录、采纳并导出规则或技能（--skill、--draft、--no-export）
 import [--file <path>]                                      导入 JSON/文本或对话片段（--draft、--write）
 mcp [--list|--examples]                                     启动 stdio MCP 服务（recall、capture、list_assets）
 asset / eval / remote / ops                                 分组命名空间（资产、评测[已冻结]、远端、运维）

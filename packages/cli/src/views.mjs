@@ -270,7 +270,7 @@ export function observedSessions(scope, cwd) {
         // Records written before the field cannot be classified; `unknown` is
         // not `agent`, so they neither vouch nor accuse.
         const source =
-          record.source === 'agent' || record.source === 'plugin' || record.source === 'native-hook'
+          record.source === 'agent' || record.source === 'human' || record.source === 'plugin' || record.source === 'native-hook'
             ? record.source
             : 'unknown'
         const bySignal = seen.get(record.session) ?? new Map()

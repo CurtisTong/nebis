@@ -59,9 +59,9 @@ export const DEFAULTS = {
   REPLAY_EXECUTOR: 'local',
   REPLAY_IMAGE: null,
   REPLAY_REQUIRE_ISOLATION: false,
-  // Default stays `replay` (scripted measurement). Setting `before-after` lets
-  // non-scripted playbooks/SOPs pass the gate with a distinct before/after pair.
-  SKILL_VERIFICATION: 'replay',
+  // Default is `before-after` so non-scripted playbooks/SOPs can pass the gate
+  // with a distinct before/after pair. Set `replay` to require scripted runs.
+  SKILL_VERIFICATION: 'before-after',
   // Publishing to a hosted team knowledge base is the one path that leaves the
   // machine, so every default here is the conservative side of the switch.
   // Publishing itself is allowed (it is always an explicit `publish <id> --write`
@@ -346,6 +346,8 @@ export function classify(proposal, config = {}, usage = {}) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || entry?.signal !== 'S2') continue
       if (!observed.has(session)) continue
+      const layers = sources[session]?.S2
+      if (Array.isArray(layers) && layers.includes('human')) continue
       const categories = observedCategories[session]?.S2
       if (!categories || typeof categories !== 'object') continue
       const total = Object.values(categories).reduce((sum, value) => sum + (Number(value) || 0), 0)

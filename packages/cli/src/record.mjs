@@ -39,6 +39,7 @@ export const CORRECTION_CATEGORIES = ['explicit', 'instruction', 'preference', '
 export const SOURCES = {
   'native-hook': "the tool's own hook payload or transcript, parsed by the kernel",
   plugin: 'a plugin adapter summarised the session and called `nebis record`',
+  human: 'an explicit entry written directly by the user (`nebis add`, `nebis import`, or local UI)',
   agent: 'the caller asserted the signal; nothing was measured by the kernel',
 }
 

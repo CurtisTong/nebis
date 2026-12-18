@@ -1354,6 +1354,10 @@ await checkAsync('OpenCode 1.x 重复空闲事件不重复计费，旧 tokens �
     }
     assert.equal((await idle()).billing.input, 3)
     assert.equal((await idle()).billing, undefined)
+    // A third identical idle event (no new messages, no billing delta) must not re-emit.
+    fs.unlinkSync(capture)
+    await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'billing' } } })
+    assert.equal(fs.existsSync(capture), false)
     messages.push({ info: { ...info, id: 'second' } })
     const next = await idle()
     assert.equal(next.billing.input, 3)

@@ -12,12 +12,14 @@ license: MIT
 
 | 用户意图 | 操作与停止条件 |
 | --- | --- |
+| 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能）。 |
+| 查看今日待办 / 审阅 | `nebis today`（或 `nebis today --review` 交互验收）。 |
 | 任务开始前查经验 | `nebis recall --json -- "任务关键词"`（默认 3 条）。不触发复盘批次；无命中直接继续任务。 |
 | 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例）。 |
-| 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（绝不自动合入）。 |
+| 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次。 |
 | 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`，提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`。 |
-| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`、`nebis explain <id> --json`。用户明确确认后才执行 `proposal accept <id>` 或 `proposal reject <id> --reason <text>`。 |
+| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`、`nebis explain <id> --json`。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。 |
 | 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具）。 |
@@ -51,14 +53,14 @@ license: MIT
 
 | 档位 | 适用资产 | 核验要求 |
 | --- | --- | --- |
-| **T0** | 人工直录 / 导入 | `source: "agent"`，不冒充内核观测；可先入待审或个人库。 |
+| **T0** | 人工直录 / 导入 | CLI/UI 显式录入标记为 `source: "human"`（可正常采纳）；MCP 等 Agent 调用标记为 `source: "agent"`，不冒充内核观测。 |
 | **T1** | 经验 / 口径（`memory`） | 关联真实会话 `evidence[]`（S1/S2）；新增为 `low` 风险，修改/退役为 `high` 风险。 |
-| **T2** | 模板 / SOP（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "before-after"` 且提案声明 `verification: "before-after"` 时，需附非空且不同的 `beforeAfter: { before, after }` 对比案例。 |
-| **T3** | 自动化/代码技能（`skill`，默认） | 需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；`exit` 全过且基线有失败，`number` 提升 `> 2 SE`）。 |
+| **T2** | 模板 / SOP（`skill`，默认） | 默认 `SKILL_VERIFICATION: "before-after"`；提案声明 `verification: "before-after"` 且附非空且不同的 `beforeAfter: { before, after }` 对比案例即可通过。 |
+| **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"` 或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；`exit` 全过且基线有失败，`number` 提升 `> 2 SE`）。 |
 
 - **复盘要点**：`due: false` 时直接停止；仅使用当前批次快照，不从实时队列补证据；无足够证据允许零提案；提交前核对 `references/risk-rules.md` 与 `references/proposal.schema.json`，ID 格式为 `p-YYYYMMDD-NNN`（不得复用已结案 ID）。
 - **审阅与回滚**：`nebis proposal show <id> --json` 核对完整正文与 `evidenceProvenance`；接受失败退出码 `3` 时先查 `bucket`，不盲目重试；回滚用 `nebis proposal rollback <id>` 或 `nebis versions <skill> --restore <hash>`。
-- **使用记录**：仅在确实打开技能正文或参考记忆时记录 `nebis usage skill <name>`（宿主已自动上报时勿重复）。
+- **使用记录**：由已接入的宿主插件自动上报，无需每次手动执行 `nebis usage skill`。
 
 ## 作用域与优先级
 

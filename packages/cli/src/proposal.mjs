@@ -580,16 +580,20 @@ export function cmdProposal(flags, args, cwd) {
         'loads first, so this copy is not read in this repository'
       )
     })()
+    const memoryRefreshed = proposal.scope === 'memory' && !flags['no-export'] ? refreshMemorySkill(scope, cwd) : undefined
     out(
       {
         id,
         applied: true,
         risk: risk.risk,
+        ...(memoryRefreshed !== undefined ? { memoryRefreshed } : {}),
         ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}),
         ...(shadowNote ? { shadowWarning: shadowNote } : {}),
       },
       flags.json,
       `${id} applied (${risk.risk})` +
+        (memoryRefreshed?.written ? '\nExported nebis-memory.' : '') +
+        (memoryRefreshed === null ? '\nRun `nebis export --write` once to expose it to hosts.' : '') +
         (rollbackNote ? `\nWARNING: ${rollbackNote}` : '') +
         (shadowNote ? `\nWARNING: ${shadowNote}` : ''),
     )

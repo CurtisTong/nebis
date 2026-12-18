@@ -461,6 +461,15 @@ async function recordTurn({ command, commandArgs, sessionID, messages, cwd, stat
   if (eventType === 'session.execution.failed') record.outcome = 'failed'
   if (eventType === 'session.execution.interrupted') record.outcome = 'aborted'
   if (state) state.sawAgentAction ||= turn.some(hasAgentAction)
+  // 1.x `session.idle` may fire repeatedly with no new messages or billing change;
+  // skip emitting byte-identical snapshots so one session does not flood `queue/`.
+  if (billingState) {
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ outcome: record.outcome, signals: record.signals, tokens: record.tokens, billing: record.billing ?? null }))
+      .digest('hex')
+    if (billingState.lastDigest === digest) return
+    billingState.lastDigest = digest
+  }
   await emit(record, command, commandArgs, cwd)
 }
 

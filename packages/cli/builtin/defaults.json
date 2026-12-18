@@ -34,7 +34,7 @@
   "REPLAY_EXECUTOR": "local",
   "REPLAY_IMAGE": null,
   "REPLAY_REQUIRE_ISOLATION": false,
-  "SKILL_VERIFICATION": "replay",
+  "SKILL_VERIFICATION": "before-after",
   "PUBLISH_ENABLED": true,
   "PUBLISH_ALLOW_SKILLS": false,
   "PUBLISH_DENY_PROJECTS": [],

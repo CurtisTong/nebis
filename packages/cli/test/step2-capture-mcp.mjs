@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { translateHook } from '../src/hook.mjs'
 import { parseImportInput } from '../src/import.mjs'
 import { handleMcpMessage } from '../src/mcp.mjs'
 import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
@@ -59,7 +60,7 @@ test('T2 before-after validation rejects identical/empty pairs and accepts disti
   )
 })
 
-test('T2 gate requires opt-in SKILL_VERIFICATION=before-after and stays replay by default', () => {
+test('T2 gate defaults to before-after and blocks when SKILL_VERIFICATION=replay is set', () => {
   const proposal = {
     id: 'p-20261218-002',
     scope: 'skill',
@@ -73,27 +74,28 @@ test('T2 gate requires opt-in SKILL_VERIFICATION=before-after and stays replay b
     beforeAfter: { before: 'Had many meetings.', after: '1. Blocker: legal copy pending.' },
   }
 
-  // Default (replay) still blocks without a replay run
+  // Default (before-after) passes without replay run when beforeAfter is valid
   const defaultRisk = classify(proposal, {})
-  assert.ok(defaultRisk.escalate.includes('replay-missing'))
-  assert.equal(passesGate(proposal, {}, null).pass, false)
-
-  // Opt-in before-after passes without replay run
-  const t2Cfg = { SKILL_VERIFICATION: 'before-after' }
-  const t2Risk = classify(proposal, t2Cfg)
-  assert.ok(!t2Risk.escalate.includes('replay-missing'))
-  assert.ok(!t2Risk.escalate.includes('before-after-missing'))
-  const gate = passesGate(proposal, t2Cfg, null)
+  assert.ok(!defaultRisk.escalate.includes('replay-missing'))
+  assert.ok(!defaultRisk.escalate.includes('before-after-missing'))
+  const gate = passesGate(proposal, {}, null)
   assert.equal(gate.pass, true)
   assert.equal(gate.reason, 'before-after-reviewed')
 
-  // Missing beforeAfter under opt-in fails with before-after-missing
+  // Opt-in strict replay still blocks without a replay run
+  const replayCfg = { SKILL_VERIFICATION: 'replay' }
+  const replayRisk = classify(proposal, replayCfg)
+  assert.ok(replayRisk.escalate.includes('replay-missing'))
+  assert.equal(passesGate(proposal, replayCfg, null).pass, false)
+
+  // Missing beforeAfter under default fails with before-after-missing
   const missing = { ...proposal, beforeAfter: undefined }
-  assert.ok(classify(missing, t2Cfg).escalate.includes('before-after-missing'))
-  assert.equal(passesGate(missing, t2Cfg, null).reason, 'before-after-missing')
+  assert.ok(classify(missing, {}).escalate.includes('before-after-missing'))
+  assert.equal(passesGate(missing, {}, null).reason, 'before-after-missing')
 
   // Config check validates SKILL_VERIFICATION
   assert.equal(checkConfigValues({ SKILL_VERIFICATION: 'before-after' }).length, 0)
+  assert.equal(checkConfigValues({ SKILL_VERIFICATION: 'replay' }).length, 0)
   assert.equal(checkConfigValues({ SKILL_VERIFICATION: 'invalid' }).length, 1)
 })
 
@@ -143,11 +145,18 @@ test('nebis import previews by default, writes queue + pending draft with --draf
     const saved = runCli(['import', '--scope', 'project', '--draft', '--write', '--json'], { cwd: project, env, input })
     assert.equal(saved.status, 0, saved.stderr)
     const savedPayload = JSON.parse(saved.stdout)
+    assert.equal(savedPayload.source, 'human')
     assert.equal(savedPayload.written.queue, 1)
     assert.equal(savedPayload.written.proposals.length, 1)
     assert.equal(fs.readdirSync(path.join(project, '.nebis', 'proposals', 'pending')).length, 1)
     // Never auto-merged into skills/
     assert.equal(fs.readdirSync(path.join(project, '.nebis', 'skills')).length, 0)
+
+    // Human-imported T2 playbook can be accepted without --force
+    const id = savedPayload.written.proposals[0]
+    const acc = runCli(['proposal', 'accept', id, '--scope', 'project', '--json'], { cwd: project, env })
+    assert.equal(acc.status, 0, acc.stderr)
+    assert.equal(JSON.parse(acc.stdout).applied, true)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -180,6 +189,7 @@ test('MCP stdio server handles initialize, tools/list, capture, list_assets, and
 
     const cap = JSON.parse(lines[2].result.content[0].text)
     assert.equal(lines[2].result.isError, false)
+    assert.equal(cap.source, 'agent')
     assert.equal(cap.written.proposals.length, 1)
 
     const list = JSON.parse(lines[3].result.content[0].text)
@@ -187,6 +197,73 @@ test('MCP stdio server handles initialize, tools/list, capture, list_assets, and
     assert.equal(list.pendingCount, 1)
 
     assert.equal(lines[4].result.isError, false)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('nebis add records, accepts, and exports in one step and proposal accept refreshes nebis-memory', () => {
+  const { root, project, env } = makeTempEnv()
+  try {
+    // 1. Direct memory add auto-inits and generates nebis-memory without --force
+    const addMem = runCli(['add', '--scope', 'project', '--json', '先跑局部测试再决定是否全量'], { cwd: project, env })
+    assert.equal(addMem.status, 0, addMem.stderr)
+    const memData = JSON.parse(addMem.stdout)
+    assert.equal(memData.applied, true)
+    assert.equal(memData.forced, false)
+    assert.equal(memData.exported, true)
+    assert.match(memData.id, /^p-\d{8}-\d{3}$/)
+    const memSkillPath = path.join(project, '.nebis', 'skills', 'nebis-memory', 'SKILL.md')
+    assert.ok(fs.readFileSync(memSkillPath, 'utf8').includes('先跑局部测试再决定是否全量'))
+
+    // 2. --draft writes pending without accepting; single proposal accept refreshes nebis-memory automatically
+    const addDraft = runCli(['add', '--scope', 'project', '--draft', '--json', '提交前检查版本号一致'], { cwd: project, env })
+    assert.equal(addDraft.status, 0, addDraft.stderr)
+    const draftData = JSON.parse(addDraft.stdout)
+    assert.equal(draftData.draft, true)
+    assert.equal(draftData.applied, false)
+
+    const acc = runCli(['proposal', 'accept', draftData.id, '--scope', 'project', '--json'], { cwd: project, env })
+    assert.equal(acc.status, 0, acc.stderr)
+    const accData = JSON.parse(acc.stdout)
+    assert.equal(accData.applied, true)
+    assert.equal(accData.memoryRefreshed?.written, true)
+    assert.ok(fs.readFileSync(memSkillPath, 'utf8').includes('提交前检查版本号一致'))
+
+    // 3. Skill add with --before/--after passes cleanly without --force
+    const bodyFile = path.join(root, 'checklist.md')
+    fs.writeFileSync(bodyFile, '# release\n\n1. Run tests\n2. Tag\n')
+    const addSkill = runCli(
+      ['add', '--scope', 'project', '--skill', 'release-check', '--file', bodyFile, '--before', 'Forgot tag', '--after', '1. Run tests\n2. Tag', '--json', '发布前检查'],
+      { cwd: project, env },
+    )
+    assert.equal(addSkill.status, 0, addSkill.stderr)
+    const skillData = JSON.parse(addSkill.stdout)
+    assert.equal(skillData.applied, true)
+    assert.equal(skillData.forced, false)
+    assert.ok(fs.existsSync(path.join(project, '.nebis', 'skills', 'release-check', 'SKILL.md')))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('translateHook appends short redacted snippets to error and correction refs', () => {
+  const { root } = makeTempEnv()
+  try {
+    const transcript = path.join(root, 'claude.jsonl')
+    fs.writeFileSync(transcript, [
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'run tests' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Error in /Users/example/app: failed with sk-secret123456' }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '不对，请先跑局部测试' } }),
+    ].join('\n') + '\n')
+    const rec = translateHook({ session_id: 's-hook-1', transcript_path: transcript, cwd: root }, { tool: 'claude-code', cwd: root })
+    const s1 = rec.signals.find((s) => s.type === 'S1')
+    const s2 = rec.signals.find((s) => s.type === 'S2')
+    assert.ok(s1.refs[0].startsWith('line:3: Bash: Error in ~/app:'), s1.refs[0])
+    assert.ok(!s1.refs[0].includes('sk-secret123456'), s1.refs[0])
+    assert.ok(!s1.refs[0].includes('/Users/example'), s1.refs[0])
+    assert.ok(s2.refs[0].includes('line:4: 不对，请先跑局部测试'), s2.refs[0])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

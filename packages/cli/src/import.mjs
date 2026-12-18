@@ -222,7 +222,7 @@ function ensureFrontmatter(target, title, body) {
   return `---\nname: ${target}\ndescription: "${desc}"\n---\n\n${body.trim()}\n`
 }
 
-function buildRecord(item, session, cwd, ts) {
+function buildRecord(item, session, cwd, ts, source = 'human') {
   const ref = oneLine(item.claim || item.body).slice(0, MAX_REF)
   return normalize(
     {
@@ -238,11 +238,11 @@ function buildRecord(item, session, cwd, ts) {
           name: 'imported_note',
           count: 1,
           refs: ref ? [ref] : [],
-          categories: { instruction: 1 },
+          categories: source === 'human' ? { explicit: 1 } : { instruction: 1 },
         },
       ],
     },
-    { source: 'agent', tool: item.tool, cwd },
+    { source, tool: item.tool, cwd },
   )
 }
 
@@ -273,8 +273,10 @@ function buildDraftProposal(item, id, session, ts) {
 
 export async function cmdImport(flags, args, cwd, readStdin) {
   if (args.length || flags.rollback || flags.apply || flags.uninstall || flags.html) {
-    die('import accepts [--file <path>] [--tool <id>] [--kind <slug>] [--draft] [--write] [--scope project|user] [--json]', 2)
+    die('import accepts [--file <path>] [--tool <id>] [--kind <slug>] [--source human|agent] [--draft] [--write] [--scope project|user] [--json]', 2)
   }
+  const source = flags.source !== undefined ? String(flags.source).trim() : 'human'
+  if (source !== 'human' && source !== 'agent') die(`invalid --source for import: ${flags.source} (use human or agent)`, 2)
   const tool = flags.tool !== undefined ? String(flags.tool).trim().toLowerCase() : 'import'
   if (!SAFE_TOOL.test(tool)) die(`invalid --tool: ${flags.tool}`, 2)
   const kind = flags.kind !== undefined ? String(flags.kind).trim() : 'rule'
@@ -324,7 +326,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
   }
 
   const prepared = plan.map(({ item, session }, idx) => {
-    const record = buildRecord(item, session, cwd, ts)
+    const record = buildRecord(item, session, cwd, ts, source)
     let proposal = null
     if (draft) {
       proposal = buildDraftProposal(item, previewIds[idx], session, ts)
@@ -391,6 +393,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
 
   const payload = {
     scope,
+    source,
     write,
     draft,
     tool,
@@ -411,8 +414,8 @@ export async function cmdImport(flags, args, cwd, readStdin) {
     written,
     warnings,
     note: zh
-      ? '导入记录统一标记为 source="agent"（内核未直接观测）。未加 --write 时仅预览，不会写入存储；加 --draft 也仅生成待审提案，不会自动合入。'
-      : 'Imported rows are marked source="agent" (not directly observed by the kernel). Dry-run without --write; --draft only writes pending proposals and never auto-merges.',
+      ? `导入记录标记为 source="${source}"（${source === 'human' ? '人工显式录入' : '内核未直接观测'}）。未加 --write 时仅预览，不会写入存储；加 --draft 也仅生成待审提案，不会自动合入。`
+      : `Imported rows are marked source="${source}" (${source === 'human' ? 'explicitly entered by the user' : 'not directly observed by the kernel'}). Dry-run without --write; --draft only writes pending proposals and never auto-merges.`,
   }
 
   if (flags.json) return out(payload, true)
