@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+import { buildAssetView, exampleAssetView, renderAssetsHtml } from '../src/assets-ui.mjs'
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')
+
+function makeTempEnv() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-assets-ui-'))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(project, { recursive: true })
+  const env = { ...process.env, HOME: home, USERPROFILE: home, NEBIS_TEAM_DIR: '', DSH_PROFILE_DIR: '' }
+  delete env.NEBIS_TEAM_DIR
+  delete env.DSH_PROFILE_DIR
+  return { root, home, project, env }
+}
+
+function runCli(args, { cwd, env }) {
+  return spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8' })
+}
+
+test('buildAssetView handles empty/uninitialized project store safely', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    const view = buildAssetView('project', project, { home, env, locale: 'zh' })
+    assert.equal(view.source, 'store')
+    assert.equal(view.summary.totalAssets, 0)
+    assert.equal(view.summary.pendingCount, 0)
+    assert.equal(view.audit.storeExists, false)
+    assert.deepEqual(view.assets, [])
+    assert.deepEqual(view.pending, [])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('buildAssetView reads memory, skills, usage, replay tier, pending proposal and open batch signals', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+    assert.equal(init.status, 0, init.stderr)
+
+    const store = path.join(project, '.nebis')
+    const nowIso = new Date().toISOString()
+
+    // 1. Memory with evidence (T1) and memory without evidence (T0)
+    fs.writeFileSync(path.join(store, 'memory.jsonl'), [
+      JSON.stringify({
+        id: 'm-1',
+        ts: nowIso,
+        scope: 'project',
+        kind: 'gotcha',
+        claim: '调用写入脚本后必须回读确认结果，不能只看退出码。',
+        evidence: [{ session: 's-1', step: 1, signal: 'S1' }],
+        status: 'merged',
+      }),
+      JSON.stringify({
+        id: 'm-2',
+        ts: nowIso,
+        scope: 'project',
+        kind: 'preference',
+        claim: '会议纪要末尾必须列出负责人和截止日期。',
+        evidence: [],
+        status: 'merged',
+      }),
+    ].join('\n') + '\n')
+
+    // 2. Real skill + generated nebis-memory skill (should be skipped)
+    fs.mkdirSync(path.join(store, 'skills', 'weekly-check'), { recursive: true })
+    fs.writeFileSync(path.join(store, 'skills', 'weekly-check', 'SKILL.md'), '---\nname: weekly-check\ndescription: 周报检查模板\n---\n先写阻塞项，再写完成项。\n')
+    fs.mkdirSync(path.join(store, 'skills', 'nebis-memory'), { recursive: true })
+    fs.writeFileSync(path.join(store, 'skills', 'nebis-memory', 'SKILL.md'), '---\nname: nebis-memory\ndescription: generated\n---\n')
+
+    // 3. Merged replay proposal (promotes skill to T3)
+    fs.writeFileSync(path.join(store, 'proposals', 'merged', 'p-merged-1.json'), JSON.stringify({
+      id: 'p-merged-1',
+      scope: 'skill',
+      target: 'weekly-check',
+      replay: { passed: true, runs: 3 },
+      appliedAt: nowIso,
+    }))
+
+    // 4. Pending proposal
+    fs.writeFileSync(path.join(store, 'proposals', 'pending', 'p-pend-1.json'), JSON.stringify({
+      id: 'p-pend-1',
+      ts: nowIso,
+      scope: 'memory',
+      action: 'add',
+      claim: '对外报价必须标注含税价与有效期。',
+      evidence: [{ session: 's-2', step: 2, signal: 'S2' }],
+    }))
+
+    // 5. Open batch with 1 learnable S2 record and 1 non-learnable record
+    fs.writeFileSync(path.join(store, 'batch.json'), JSON.stringify({
+      id: 'b-test-1',
+      created: nowIso,
+      records: [
+        {
+          ts: nowIso,
+          source: 'native-hook',
+          tool: 'claude-code',
+          session: 's-3',
+          outcome: 'partial',
+          signals: [{ type: 'S2', name: 'user_correction', count: 1, refs: ['不要使用内部缩写'] }],
+        },
+        {
+          ts: nowIso,
+          source: 'native-hook',
+          tool: 'codex',
+          session: 's-4',
+          outcome: 'success',
+          signals: [],
+        },
+      ],
+      attempts: 0,
+    }))
+
+    // 6. Usage rows
+    fs.writeFileSync(path.join(store, 'usage.jsonl'), [
+      JSON.stringify({ ts: nowIso, scope: 'project', kind: 'skill', name: 'weekly-check' }),
+      JSON.stringify({ ts: nowIso, scope: 'project', kind: 'skill', name: 'weekly-check' }),
+      JSON.stringify({ ts: nowIso, scope: 'project', kind: 'memory', name: 'm-1' }),
+      JSON.stringify({ ts: nowIso, scope: 'project', kind: 'skill', name: 'nebis-memory' }),
+    ].join('\n') + '\n')
+
+    const view = buildAssetView('project', project, { home, env, locale: 'zh' })
+    assert.equal(view.summary.totalAssets, 3)
+    assert.equal(view.summary.rules, 2)
+    assert.equal(view.summary.playbooks, 1)
+    assert.equal(view.summary.generatedSkipped, 1)
+    assert.equal(view.summary.pendingCount, 2)
+    assert.equal(view.summary.verifiedCount, 2)
+
+    const skill = view.assets.find((a) => a.id === 'skill:weekly-check')
+    assert.equal(skill.tier, 'T3')
+    assert.equal(skill.reusesTotal, 2)
+    assert.equal(skill.shareReady, true)
+
+    const mem1 = view.assets.find((a) => a.id === 'm-1')
+    assert.equal(mem1.tier, 'T1')
+    assert.equal(mem1.reusesTotal, 1)
+
+    const mem2 = view.assets.find((a) => a.id === 'm-2')
+    assert.equal(mem2.tier, 'T0')
+    assert.equal(mem2.shareReady, false)
+
+    assert.equal(view.pending.some((p) => p.sourceType === 'proposal' && p.id === 'p-pend-1'), true)
+    assert.equal(view.pending.some((p) => p.sourceType === 'signal' && p.body.includes('不要使用内部缩写')), true)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('renderAssetsHtml escapes script-breaking characters, stays CSP-locked, and emits valid JS', () => {
+  const view = exampleAssetView('zh')
+  view.assets[0].title = '</script><img src=x onerror=alert(1)> & "test"'
+  const html = renderAssetsHtml(view)
+  assert.ok(html.includes("default-src 'none'"))
+  assert.ok(!html.includes('</script><img src=x'))
+  assert.ok(html.includes('\\u003c/script\\u003e\\u003cimg src=x'))
+
+  const dataMatch = /<script type="application\/json" id="nebis-data">([\s\S]*?)<\/script>/.exec(html)
+  assert.ok(dataMatch, 'missing nebis-data script block')
+  const parsed = JSON.parse(dataMatch[1])
+  assert.equal(parsed.initialMode, 'example')
+  assert.equal(parsed.example.assets[0].title, '</script><img src=x onerror=alert(1)> & "test"')
+
+  const jsMatch = /<\/script>\s*<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(html)
+  assert.ok(jsMatch, 'missing inline client script block')
+  assert.doesNotThrow(() => new vm.Script(jsMatch[1]))
+})
+
+test('nebis ui CLI supports --json, --html, --examples, --write and rejects bad flag combos', () => {
+  const { root, project, env } = makeTempEnv()
+  try {
+    runCli(['init', '--scope', 'project'], { cwd: project, env })
+
+    const jsonRes = runCli(['ui', '--scope', 'project', '--json'], { cwd: project, env })
+    assert.equal(jsonRes.status, 0, jsonRes.stderr)
+    const parsed = JSON.parse(jsonRes.stdout)
+    assert.equal(parsed.source, 'store')
+    assert.equal(parsed.summary.totalAssets, 0)
+
+    const exRes = runCli(['ui', '--examples', '--html', '--locale', 'zh'], { cwd: project, env })
+    assert.equal(exRes.status, 0, exRes.stderr)
+    assert.ok(exRes.stdout.includes('<!doctype html>'))
+    assert.ok(exRes.stdout.includes('nebis-data'))
+
+    const outFile = path.join(root, 'custom', 'assets.html')
+    const writeRes = runCli(['ui', '--scope', 'project', '--write', '--file', outFile, '--json'], { cwd: project, env })
+    assert.equal(writeRes.status, 0, writeRes.stderr)
+    const written = JSON.parse(writeRes.stdout).written
+    assert.equal(written.path, outFile)
+    assert.ok(fs.existsSync(outFile))
+    assert.ok(fs.readFileSync(outFile, 'utf8').includes('<!doctype html>'))
+
+    // Default store memory untouched
+    const memBefore = fs.readFileSync(path.join(project, '.nebis', 'memory.jsonl'), 'utf8')
+    assert.equal(memBefore, '')
+
+    // Invalid flag combinations
+    const bad1 = runCli(['ui', '--file', outFile], { cwd: project, env })
+    assert.equal(bad1.status, 2)
+    const bad2 = runCli(['ui', '--html', '--json'], { cwd: project, env })
+    assert.equal(bad2.status, 2)
+    const bad3 = runCli(['ui', 'extra-arg'], { cwd: project, env })
+    assert.equal(bad3.status, 2)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

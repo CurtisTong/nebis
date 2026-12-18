@@ -116,6 +116,10 @@ export const REFUSAL_ADVICE = {
     en: 'the run the proposal cites is not in the store; the evidence cannot be read at all',
     zh: '提案引用的那次运行不在存储库里，证据根本无法读取',
   },
+  'before-after-missing': {
+    en: 'a before-after skill proposal needs distinct, non-empty before and after examples',
+    zh: '前后对比核验（before-after）提案需要提供非空且不同的 before 和 after 示例',
+  },
   'replay-target-mismatch': { en: 'the run measured a different target', zh: '那次运行测的是另一个目标' },
   'replay-candidate-mismatch': {
     en: 'the run measured a different body than the one about to be written',
@@ -274,6 +278,7 @@ const RULES = [
   [/^replay-task-changed/i, 'replay-task-changed', 'evidence'],
   [/^replay-not-isolated/i, 'replay-not-isolated', 'evidence'],
   [/^replay-run-missing/i, 'replay-run-missing', 'evidence'],
+  [/^before-after-missing/i, 'before-after-missing', 'evidence'],
   [/^evidence-not-observed/i, 'evidence-not-observed', 'evidence'],
   [/^evidence-unverifiable/i, 'evidence-unverifiable', 'unverifiable'],
   [/^evidence-signal-unobserved/i, 'evidence-signal-unobserved', 'evidence'],

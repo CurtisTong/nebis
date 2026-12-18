@@ -425,6 +425,9 @@ health                  prioritize skills for review (default 30 days)
 impact --examples       print editable paired task data as JSON
 effects                 exposure, matched reads and later S1/S2 per knowledge version
 insights                gaps, skill health, knowledge effects and paired costs in one view
+ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
+import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
+mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
 impact --file <path>    compare quality and costs after review overhead
 recurrence <id>         compare matching failures and corrections around a merge
 outcomes                compare observed sessions in two windows (default 7 days each)

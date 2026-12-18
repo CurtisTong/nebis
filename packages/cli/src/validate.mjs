@@ -20,6 +20,8 @@ const SCOPES = new Set(['memory', 'skill', 'preset'])
 const ACTIONS = new Set(['add', 'amend', 'retire', 'config'])
 const EVIDENCE_SIGNALS = new Set(['S1', 'S2'])
 const CONFIDENCE = new Set(['low', 'medium', 'high'])
+const VERIFICATIONS = new Set(['replay', 'before-after'])
+const MAX_BEFORE_AFTER_BYTES = 8 * 1024
 // A record stores `session` at most 128 characters, so a longer id can never
 // name a real record: it is uncheckable by construction.
 const MAX_SESSION = 128
@@ -202,6 +204,20 @@ export function assertMemoryLifecycle(proposal) {
   return proposal
 }
 
+/** Returns true when a proposal carries a distinct, non-empty before/after pair. */
+export function hasValidBeforeAfter(proposal) {
+  const ba = proposal?.beforeAfter
+  if (!ba || typeof ba !== 'object' || Array.isArray(ba)) return false
+  if (typeof ba.before !== 'string' || typeof ba.after !== 'string') return false
+  const before = ba.before.trim()
+  const after = ba.after.trim()
+  if (!before || !after || before === after) return false
+  return (
+    Buffer.byteLength(ba.before, 'utf8') <= MAX_BEFORE_AFTER_BYTES &&
+    Buffer.byteLength(ba.after, 'utf8') <= MAX_BEFORE_AFTER_BYTES
+  )
+}
+
 export function assertProposalShape(proposal) {
   if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
     throw new ValidationError('proposal must be a JSON object')
@@ -230,6 +246,29 @@ export function assertProposalShape(proposal) {
   }
   if (proposal.kind !== undefined && (typeof proposal.kind !== 'string' || !KIND.test(proposal.kind))) {
     throw new ValidationError(`invalid kind: ${JSON.stringify(proposal.kind)} (expected a short lowercase slug)`)
+  }
+  if (proposal.verification !== undefined && !VERIFICATIONS.has(proposal.verification)) {
+    throw new ValidationError(
+      `invalid verification: ${JSON.stringify(proposal.verification)} (expected replay or before-after)`,
+    )
+  }
+  if (proposal.beforeAfter !== undefined && proposal.beforeAfter !== null) {
+    const ba = proposal.beforeAfter
+    if (!ba || typeof ba !== 'object' || Array.isArray(ba)) {
+      throw new ValidationError('beforeAfter must be an object with before and after strings')
+    }
+    if (typeof ba.before !== 'string' || typeof ba.after !== 'string') {
+      throw new ValidationError('beforeAfter.before and beforeAfter.after must be strings')
+    }
+    if (Buffer.byteLength(ba.before, 'utf8') > MAX_BEFORE_AFTER_BYTES || Buffer.byteLength(ba.after, 'utf8') > MAX_BEFORE_AFTER_BYTES) {
+      throw new ValidationError(`beforeAfter fields are limited to ${MAX_BEFORE_AFTER_BYTES} bytes each`)
+    }
+    if (!ba.before.trim() || !ba.after.trim()) {
+      throw new ValidationError('beforeAfter.before and beforeAfter.after must be non-empty')
+    }
+    if (ba.before.trim() === ba.after.trim()) {
+      throw new ValidationError('beforeAfter.before and beforeAfter.after must differ')
+    }
   }
   if (proposal.scope === 'skill') {
     const after = proposal.patch?.after

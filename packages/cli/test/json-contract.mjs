@@ -530,6 +530,21 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'dashboard', 'coverage', 'warnings', 'note'],
     probes: [['counts.suggestions', 'number'], ['suggestions', 'array'], ['impact', 'object|null']],
   },
+  ui: {
+    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note'],
+    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written'],
+    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array']],
+  },
+  import: {
+    required: ['scope', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
+    allowed: ['scope', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
+    probes: [['write', 'boolean'], ['draft', 'boolean'], ['count', 'number'], ['items', 'array']],
+  },
+  mcp: {
+    required: ['name', 'version', 'transport', 'protocolVersion', 'tools', 'configExample'],
+    allowed: ['name', 'version', 'transport', 'protocolVersion', 'tools', 'configExample'],
+    probes: [['transport', 'enum:stdio'], ['tools', 'array'], ['configExample', 'object']],
+  },
   effects: {
     required: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
     allowed: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],

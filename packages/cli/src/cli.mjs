@@ -98,6 +98,9 @@ Usage: nebis <command> [options]
   export                  show what skill export would change (dry run)
   export --write          symlink store skills into tool dirs + generate nebis-memory
   export --uninstall      remove the exported symlinks again
+  ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
+  import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
+  mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
   gc                      plan history retention (dry run)
   gc --write              remove old queue/versions/replay/batches/reports
   schedule                print the external daily/weekly/audit scheduler plan
@@ -2648,15 +2651,18 @@ export async function main(argv = process.argv.slice(2)) {
 function commandFlagError(command, flags, args) {
   const owners = { delivery: 'usage', check: 'reflect-submit', db: 'sync', task: 'feedback', minutes: 'feedback', evidence: 'feedback', knowledge: 'feedback',
     pending: 'feedback', displayed: 'feedback', latest: 'feedback', batch: 'feedback', sample: 'feedback', 'test-result': 'feedback',
-    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', draft: 'improve', dir: 'skills' }
+    purpose: 'feedback', maintenance: 'feedback', proof: 'feedback', accepted: 'feedback', rejected: 'feedback', corrected: 'feedback', skip: 'feedback', skill: 'improve', dir: 'skills' }
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
+  }
+  if (flags.draft !== undefined && command !== 'improve' && command !== 'import') {
+    return '--draft is only for improve or import'
   }
   if (flags['review-token'] !== undefined && command !== 'feedback' &&
       !(command === 'proposal' && args[0] === 'accept' && args.length === 2 && !flags.all)) {
     return '--review-token requires feedback --task or proposal accept <id>'
   }
-  if (flags.html && command !== 'insights') return '--html is only for insights'
+  if (flags.html && command !== 'insights' && command !== 'ui') return '--html is only for insights or ui'
   if (flags.impact !== undefined && !['insights', 'daily', 'weekly'].includes(command)) return '--impact is only for insights, daily or weekly'
   if (flags.prices !== undefined && !['cost', 'roi', 'daily', 'weekly', 'ranking', 'tasks', 'experiment', 'insights', 'today', 'knowledge'].includes(command)) return 'unsupported --prices'
   if (flags.model !== undefined && !['cost', 'tasks'].includes(command)) return '--model is only for cost or tasks'
@@ -2726,6 +2732,18 @@ async function dispatch(command, flags, args, cwd) {
       return cmdConflicts(flags, args, cwd)
     case 'insights':
       return cmdInsights(flags, args, cwd)
+    case 'ui': {
+      const { cmdUi } = await import('./assets-ui.mjs')
+      return cmdUi(flags, args, cwd)
+    }
+    case 'import': {
+      const { cmdImport } = await import('./import.mjs')
+      return cmdImport(flags, args, cwd, readStdin)
+    }
+    case 'mcp': {
+      const { cmdMcp } = await import('./mcp.mjs')
+      return cmdMcp(flags, args, cwd)
+    }
     case 'effects':
       return cmdEffects(flags, args, cwd)
     case 'gaps':

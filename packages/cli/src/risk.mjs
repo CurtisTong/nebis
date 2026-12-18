@@ -7,6 +7,7 @@
  */
 
 import { oneLine } from './text.mjs'
+import { hasValidBeforeAfter } from './validate.mjs'
 
 export const DEFAULTS = {
   N_TASKS: 5,
@@ -58,6 +59,9 @@ export const DEFAULTS = {
   REPLAY_EXECUTOR: 'local',
   REPLAY_IMAGE: null,
   REPLAY_REQUIRE_ISOLATION: false,
+  // Default stays `replay` (scripted measurement). Setting `before-after` lets
+  // non-scripted playbooks/SOPs pass the gate with a distinct before/after pair.
+  SKILL_VERIFICATION: 'replay',
   // Publishing to a hosted team knowledge base is the one path that leaves the
   // machine, so every default here is the conservative side of the switch.
   // Publishing itself is allowed (it is always an explicit `publish <id> --write`
@@ -213,9 +217,14 @@ export function classify(proposal, config = {}, usage = {}) {
   // Replay only carries meaning for skill bodies. A memory entry is additive
   // and individually reversible, so it is not held to the same bar.
   if (proposal.scope === 'skill') {
-    const verdict = proposal.replay?.verdict
-    if (!verdict || verdict === 'not_run' || verdict === 'tie' || verdict === 'regressed') {
-      escalate.push(`replay-${verdict ?? 'missing'}`)
+    const allowBeforeAfter = cfg.SKILL_VERIFICATION === 'before-after' && proposal.verification === 'before-after' && !proposal.replay
+    if (allowBeforeAfter) {
+      if (!hasValidBeforeAfter(proposal)) escalate.push('before-after-missing')
+    } else {
+      const verdict = proposal.replay?.verdict
+      if (!verdict || verdict === 'not_run' || verdict === 'tie' || verdict === 'regressed') {
+        escalate.push(`replay-${verdict ?? 'missing'}`)
+      }
     }
     // A run measures a body. If the body changed after the run, the numbers are
     // about something else, and a gate that reads them anyway is not a gate. A
@@ -561,6 +570,12 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     // risk table (amend/retire are high and need a human/--force), not by 2σ.
     return { pass: true, reason: 'memory-review-is-human' }
   }
+  if (proposal.scope === 'skill' && !replayRun && cfg.SKILL_VERIFICATION === 'before-after' && proposal.verification === 'before-after') {
+    if (hasValidBeforeAfter(proposal)) {
+      return { pass: true, reason: 'before-after-reviewed', verification: 'before-after' }
+    }
+    return { pass: false, reason: 'before-after-missing' }
+  }
   if (!replayRun) return { pass: false, reason: 'replay-run-missing' }
   // A run whose samples never executed is not a measurement of the change: the
   // surviving samples were compared against zeros, whatever the verdict says.
@@ -726,6 +741,9 @@ export function checkConfigValues(raw = {}) {
   // team that asked for isolation must not get by accident.
   if ('REPLAY_EXECUTOR' in raw && !['local', 'docker'].includes(raw.REPLAY_EXECUTOR)) {
     bad('REPLAY_EXECUTOR', 'must be local or docker')
+  }
+  if ('SKILL_VERIFICATION' in raw && !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION)) {
+    bad('SKILL_VERIFICATION', 'must be replay or before-after')
   }
   if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
     bad('REPLAY_IMAGE', 'must be an image reference or null')
