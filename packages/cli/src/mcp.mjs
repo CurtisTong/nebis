@@ -64,6 +64,10 @@ export const MCP_TOOLS = [
         tool: { type: 'string', description: 'Source host name (defaults to the configured MCP host, usually mcp).' },
         before: { type: 'string', description: 'Optional before example (original undesired AI output) for T2 review.' },
         after: { type: 'string', description: 'Optional after example (expected output) for T2 review.' },
+        when: { type: 'string', description: 'Optional applicability condition or tech stack for memory rules (max 200 chars).' },
+        notWhen: { type: 'string', description: 'Optional counter-example or where a memory rule does not apply (max 200 chars).' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional short lowercase tags for memory rules.' },
+        validUntil: { type: 'string', description: 'Optional expiry date (YYYY-MM-DD) for memory rules.' },
         scope: { type: 'string', enum: ['project', 'user'], description: 'Optional store scope override.' },
         write: { type: 'boolean', description: 'When true, persist queue record and pending proposal. Defaults to false (preview only).' },
       },
@@ -224,6 +228,12 @@ export function callMcpTool(
       }
       if (typeof args.title === 'string' && args.title.trim()) entry.title = args.title.trim()
       if (typeof args.body === 'string' && args.body.trim()) entry.body = args.body.trim()
+      if (!isPlaybook) {
+        if (typeof args.when === 'string' && args.when.trim()) entry.when = args.when.trim()
+        if (typeof args.notWhen === 'string' && args.notWhen.trim()) entry.notWhen = args.notWhen.trim()
+        if (Array.isArray(args.tags) && args.tags.length > 0) entry.tags = args.tags
+        if (typeof args.validUntil === 'string' && args.validUntil.trim()) entry.validUntil = args.validUntil.trim()
+      }
       if (typeof args.before === 'string' && typeof args.after === 'string' && args.before.trim() && args.after.trim()) {
         entry.beforeAfter = { before: args.before.trim(), after: args.after.trim() }
         if (isPlaybook) entry.verification = 'before-after'

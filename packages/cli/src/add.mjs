@@ -43,7 +43,7 @@ function parseJson(res) {
 
 export async function cmdAdd(flags, args, cwd, readStdin) {
   if (flags.apply || flags.uninstall || flags.rollback || flags.html || flags.all || flags.done || flags.cancel) {
-    die('add accepts <claim…> [--kind <slug>] [--skill <name> [--file <path>] [--before <text> --after <text>]] [--title <text>] [--draft] [--no-export] [--scope project|user] [--json]', 2)
+    die('add accepts <claim…> [--kind <slug>] [--when <text>] [--not-when <text>] [--tags a,b] [--valid-until YYYY-MM-DD] [--skill <name> [--file <path>] [--before <text> --after <text>]] [--title <text>] [--draft] [--no-export] [--scope project|user] [--json]', 2)
   }
 
   const zh = resolveLocale(flags.locale) === 'zh'
@@ -86,6 +86,23 @@ export async function cmdAdd(flags, args, cwd, readStdin) {
     confidence: 'high',
   }
   if (flags.title && String(flags.title).trim()) entry.title = String(flags.title).trim()
+  const memoryMeta = [
+    ['when', flags.when],
+    ['notWhen', flags['not-when']],
+    ['tags', flags.tags],
+    ['validUntil', flags['valid-until']],
+  ].filter(([, val]) => val !== undefined)
+  if (isSkill && memoryMeta.length > 0) {
+    die('--when, --not-when, --tags, and --valid-until apply to memory rules, not --skill playbooks', 2)
+  }
+  if (!isSkill) {
+    if (typeof flags.when === 'string' && flags.when.trim()) entry.when = oneLine(flags.when).trim()
+    if (typeof flags['not-when'] === 'string' && flags['not-when'].trim()) entry.notWhen = oneLine(flags['not-when']).trim()
+    if (typeof flags.tags === 'string' && flags.tags.trim()) {
+      entry.tags = flags.tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
+    }
+    if (typeof flags['valid-until'] === 'string' && flags['valid-until'].trim()) entry.validUntil = flags['valid-until'].trim()
+  }
   if (isSkill) {
     entry.target = targetSkill
     entry.body = bodyText || effectiveClaim

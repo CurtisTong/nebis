@@ -282,8 +282,10 @@ function assertMemoryComplete(file) {
 
 // 项目记忆可跨副本同步，提案目录却是本机的。绑定原提案，排除审阅时重算的风险字段。
 function memoryProposalHash(p) {
-  return sha256(JSON.stringify([p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
-    p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]))
+  const fields = [p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
+    p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]
+  if (p.when !== undefined || p.notWhen !== undefined) fields.push(p.when, p.notWhen)
+  return sha256(JSON.stringify(fields))
 }
 
 export function appendProposalMemory(scope, proposal, project, opts = {}) {
@@ -358,7 +360,7 @@ export function memoryHash(entry) {
     kind: entry.kind ?? 'fact',
     evidence: entry.evidence ?? [],
   };
-  for (const field of ['tags', 'validFrom', 'validUntil']) {
+  for (const field of ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']) {
     if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]
   }
   return sha256(JSON.stringify(payload)).slice(0, 12)
@@ -580,7 +582,7 @@ export function replayLedger(scope, opts = {}) {
  */
 function inheritedLifecycle(proposal, target) {
   const out = {}
-  for (const field of ['validFrom', 'validUntil', 'tags']) {
+  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen']) {
     if (proposal[field] !== undefined) out[field] = proposal[field]
     else if (target[field] !== undefined) out[field] = target[field]
   }

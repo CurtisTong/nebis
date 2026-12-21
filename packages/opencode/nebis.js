@@ -83,7 +83,11 @@ function correctionCategory(text) {
  */
 function isInjectedBlock(text) {
   const value = String(text ?? '').trimStart()
-  return /^<skill_(content|resources)\b/i.test(value)
+  return (
+    /^<(skill_content|skill_resources|system-reminder|command-message|local-command-stdout|goal_round|goal_complete|subagent-settled|tool-jobs|user-approval|schedule)\b/i.test(value) ||
+    value.startsWith('Background subagent ') ||
+    value.startsWith('[SCHEDULE REMINDER BATCH]')
+  )
 }
 
 function looksLikeCorrection(text) {

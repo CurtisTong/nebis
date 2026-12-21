@@ -154,6 +154,11 @@ check('opencode does not read a loaded skill as a correction', () => {
     [
       { role: 'assistant', parts: [{ type: 'tool', state: { status: 'completed' } }] },
       { role: 'user', parts: [{ type: 'text', text: skillBody }] },
+      { role: 'user', parts: [{ type: 'text', text: '<system-reminder>Do not redo this step, wrong instead.</system-reminder>' }] },
+      { role: 'user', parts: [{ type: 'text', text: '<command-message>改为执行 npm test</command-message>' }] },
+      { role: 'user', parts: [{ type: 'text', text: '<goal_round>Round 1/10: redo if wrong</goal_round>' }] },
+      { role: 'user', parts: [{ type: 'text', text: 'Background subagent reviewer finished: wrong instead.' }] },
+      { role: 'user', parts: [{ type: 'text', text: '[SCHEDULE REMINDER BATCH] redo the report instead.' }] },
       { role: 'user', parts: [{ type: 'text', text: '不对，这里应该用 npm test' }] },
     ],
     'opencode-injected',

@@ -133,11 +133,14 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         if (!claim || !key || seenClaims.has(key)) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
-        const relevance = rank(tags.join(' '), claim)
+        const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
+        const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
+        const relevance = rank([tags.join(' '), when].filter(Boolean).join(' '), claim)
         if (relevance.score || (documents && scopes.length > 1)) seenClaims.add(key)
         if (!relevance.score) continue
         candidates.push({ kind: 'memory', id: documents ? entry.id : oneLine(entry.id), scope, ...relevance, version: memoryHash(entry),
-          text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim, truncated: claim.length > 500 })
+          text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim, truncated: claim.length > 500,
+          ...(when ? { when } : {}), ...(notWhen ? { notWhen } : {}) })
       }
     }
     weights.set(scope, rankingFor(scope, cwd, warnings, now, taskType))
@@ -285,6 +288,8 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
       continue
     }
     const item = { scope: hit.scope, kind: hit.tier ?? hit.kind, id: hit.id, text: hit.text }
+    if (hit.when) item.when = hit.when
+    if (hit.notWhen) item.notWhen = hit.notWhen
     if (hit.kind === 'skill') {
       const roots = { project: '.nebis', user: '~/.nebis', team: '$NEBIS_TEAM_DIR', builtin: 'builtin' }
       item.file = `${roots[hit.scope]}/skills/${hit.id}/SKILL.md`
@@ -376,7 +381,10 @@ export function cmdRecall(flags, args, cwd) {
   const config = loadConfig(cwd)
   const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
   const { hits, warnings } = lookup(text, cwd, scopes, limit, { config, groups })
-  const lines = hits.map((hit) => `[${hit.scope}/${hit.tier ?? hit.kind}] ${hit.id} — ${hit.text}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`)
+  const lines = hits.map((hit) => {
+    const bounds = `${hit.when ? ` [when: ${hit.when}]` : ''}${hit.notWhen ? ` [not: ${hit.notWhen}]` : ''}`
+    return `[${hit.scope}/${hit.tier ?? hit.kind}] ${hit.id} — ${hit.text}${bounds}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`
+  })
   if (!hits.length) lines.push('No matching knowledge.')
   out({ hits, limit, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
 }

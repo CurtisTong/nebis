@@ -736,7 +736,10 @@ export function memorySkillText(entries, date = null, scope = 'project') {
       // repo uses Maven 3.6.3" is wrong in the pnpm one. The store already
       // knows the project; the skill has to carry it.
       const origin = scope === 'user' ? projectTag(entry) : ''
-      return `- [${kind}]${day ? ` (${day})` : ''}${origin} ${claim}`
+      const when = typeof entry.when === 'string' ? entry.when.replace(/\s+/g, ' ').trim() : ''
+      const notWhen = typeof entry.notWhen === 'string' ? entry.notWhen.replace(/\s+/g, ' ').trim() : ''
+      const bounds = `${when ? ` (when: ${when})` : ''}${notWhen ? ` (not: ${notWhen})` : ''}`
+      return `- [${kind}]${day ? ` (${day})` : ''}${origin} ${claim}${bounds}`
     })
     .filter(Boolean)
 

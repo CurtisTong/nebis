@@ -115,18 +115,23 @@ function inferCategory(text, meta = {}) {
   return 'general'
 }
 
-function buildCopyPrompt(title, body, kind, locale) {
+function buildCopyPrompt(title, body, kind, locale, { when = '', notWhen = '' } = {}) {
   const zh = locale === 'zh'
   const cleanTitle = oneLine(title)
   const cleanBody = String(body ?? '').trim()
+  const bounds = [
+    when ? (zh ? `适用场景：${oneLine(when)}` : `Applies when: ${oneLine(when)}`) : '',
+    notWhen ? (zh ? `不适用：${oneLine(notWhen)}` : `Does not apply when: ${oneLine(notWhen)}`) : '',
+  ].filter(Boolean)
+  const suffix = bounds.length > 0 ? `\n${bounds.map((line) => `- ${line}`).join('\n')}` : ''
   if (zh) {
     return kind === 'playbook'
       ? `请按以下模板/流程执行本次任务（${cleanTitle}）：\n\n${cleanBody}`
-      : `请在本轮任务中遵守以下经验约束：\n- ${cleanBody}`
+      : `请在本轮任务中遵守以下经验约束：\n- ${cleanBody}${suffix}`
   }
   return kind === 'playbook'
     ? `Follow this playbook (${cleanTitle}) for the current task:\n\n${cleanBody}`
-    : `Apply this rule during the current task:\n- ${cleanBody}`
+    : `Apply this rule during the current task:\n- ${cleanBody}${suffix}`
 }
 
 function countUsage(rows, sinceMs) {
@@ -303,6 +308,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     const category = inferCategory(`${entry.kind ?? ''} ${claim}`)
     const ev = safeEvidence(entry.evidence)
     const shareReady = ev.length >= 1 && !/[/\\](Users|home)[/\\]|[A-Z]:\\/i.test(claim)
+    const when = typeof entry.when === 'string' && entry.when.trim() ? oneLine(entry.when).trim() : null
+    const notWhen = typeof entry.notWhen === 'string' && entry.notWhen.trim() ? oneLine(entry.notWhen).trim() : null
+    const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string' && tag.trim()) : []
+    const validUntil = typeof entry.validUntil === 'string' && entry.validUntil.trim() ? entry.validUntil.trim() : null
     assets.push({
       id: entry.id,
       kind: 'rule',
@@ -310,6 +319,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       title,
       summary: distinctSummary(title, summary),
       body: claim,
+      ...(when ? { when } : {}),
+      ...(notWhen ? { notWhen } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(validUntil ? { validUntil } : {}),
       category,
       tier,
       tierDetail,
@@ -324,7 +337,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       shareReason: shareReady
         ? (zh ? '已有来源记录且不含本机路径，可推荐给团队' : 'Backed by evidence with no local path; ready to share')
         : (zh ? '建议先补充来源或移除本机路径后再分享' : 'Add evidence and strip local paths before sharing'),
-      copyPrompt: buildCopyPrompt(title, claim, 'rule', locale),
+      copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: when ?? '', notWhen: notWhen ?? '' }),
       audit: {
         storageKind: 'memory',
         rawKind: entry.kind ?? 'memory',

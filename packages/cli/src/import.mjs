@@ -95,6 +95,21 @@ function normalizeEntry(raw, defaults) {
     ? oneLine(raw.session.trim()).slice(0, 128)
     : null
   const confidence = ['low', 'medium', 'high'].includes(raw.confidence) ? raw.confidence : 'medium'
+  const cleanBoundary = (value) => {
+    if (typeof value !== 'string') return undefined
+    const cleaned = oneLine(value).trim()
+    return cleaned ? cleaned.slice(0, 200) : undefined
+  }
+  const cleanTags = (value) => {
+    const list = Array.isArray(value)
+      ? value
+      : typeof value === 'string'
+        ? value.split(',')
+        : []
+    const cleaned = [...new Set(list.map((tag) => String(tag ?? '').trim().toLowerCase()).filter(Boolean))]
+    return cleaned.length > 0 ? cleaned : undefined
+  }
+  const cleanDate = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
 
   return {
     scope: isSkill ? 'skill' : 'memory',
@@ -109,6 +124,13 @@ function normalizeEntry(raw, defaults) {
     beforeAfter,
     verification: raw.verification === 'before-after' || (isSkill && beforeAfter) ? 'before-after' : undefined,
     patchAfter: typeof raw.patch?.after === 'string' ? raw.patch.after : null,
+    ...(!isSkill ? {
+      ...(cleanBoundary(raw.when) ? { when: cleanBoundary(raw.when) } : {}),
+      ...(cleanBoundary(raw.notWhen) ? { notWhen: cleanBoundary(raw.notWhen) } : {}),
+      ...(cleanTags(raw.tags) ? { tags: cleanTags(raw.tags) } : {}),
+      ...(cleanDate(raw.validFrom) ? { validFrom: cleanDate(raw.validFrom) } : {}),
+      ...(cleanDate(raw.validUntil) ? { validUntil: cleanDate(raw.validUntil) } : {}),
+    } : {}),
   }
 }
 
@@ -259,6 +281,11 @@ function buildDraftProposal(item, id, session, ts) {
     evidence: [{ session, step: 1, signal: 'S2' }],
   }
   if (item.beforeAfter) base.beforeAfter = item.beforeAfter
+  if (item.scope === 'memory') {
+    for (const field of ['when', 'notWhen', 'tags', 'validFrom', 'validUntil']) {
+      if (item[field] !== undefined) base[field] = item[field]
+    }
+  }
   if (item.scope === 'skill') {
     const after = item.patchAfter && item.patchAfter.trim()
       ? item.patchAfter

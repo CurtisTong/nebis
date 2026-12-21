@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 import { translateHook } from '../src/hook.mjs'
 import { parseImportInput } from '../src/import.mjs'
-import { handleMcpMessage } from '../src/mcp.mjs'
+import { callMcpTool, handleMcpMessage } from '../src/mcp.mjs'
 import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
 import { ValidationError, assertProposalShape, hasValidBeforeAfter } from '../src/validate.mjs'
 
@@ -264,6 +264,93 @@ test('translateHook appends short redacted snippets to error and correction refs
     assert.ok(!s1.refs[0].includes('sk-secret123456'), s1.refs[0])
     assert.ok(!s1.refs[0].includes('/Users/example'), s1.refs[0])
     assert.ok(s2.refs[0].includes('line:4: 不对，请先跑局部测试'), s2.refs[0])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('memory applicability fields (when/notWhen/tags/validUntil) flow through add, recall, export, mcp, and ui', () => {
+  const { root, project, env } = makeTempEnv()
+  try {
+    assert.equal(runCli(['init', '--scope', 'project', '--json'], { cwd: project, env }).status, 0)
+
+    // 1. nebis add with --when, --not-when, --tags, --valid-until
+    const addRes = runCli(
+      [
+        'add', '--scope', 'project', '--json',
+        '--when', 'Java 8 Maven 多模块构建',
+        '--not-when', 'Gradle 或单模块项目',
+        '--tags', 'java,maven',
+        '--valid-until', '2099-12-31',
+        '统一在父 POM 的 dependencyManagement 锁定版本',
+      ],
+      { cwd: project, env },
+    )
+    assert.equal(addRes.status, 0, addRes.stderr)
+    const addData = JSON.parse(addRes.stdout)
+    assert.equal(addData.applied, true)
+
+    // 2. Skill add rejects memory-only applicability flags
+    const badSkill = runCli(
+      ['add', '--scope', 'project', '--skill', 'bad-skill', '--when', 'Java 8', 'rule'],
+      { cwd: project, env },
+    )
+    assert.notEqual(badSkill.status, 0)
+
+    // 3. Exported nebis-memory carries (when: ...) and (not: ...)
+    const memSkill = fs.readFileSync(path.join(project, '.nebis', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8')
+    assert.ok(memSkill.includes('(when: Java 8 Maven 多模块构建)'), memSkill)
+    assert.ok(memSkill.includes('(not: Gradle 或单模块项目)'), memSkill)
+
+    // 4. Recall matches `when` positively and returns both `when` and `notWhen`,
+    //    while NOT boosting a query that only mentions `notWhen`.
+    const recallHit = runCli(['recall', '--scope', 'project', '--json', 'Java 8'], { cwd: project, env })
+    assert.equal(recallHit.status, 0, recallHit.stderr)
+    const hitData = JSON.parse(recallHit.stdout)
+    assert.equal(hitData.hits.length, 1)
+    assert.equal(hitData.hits[0].when, 'Java 8 Maven 多模块构建')
+    assert.equal(hitData.hits[0].notWhen, 'Gradle 或单模块项目')
+
+    const recallNotWhen = runCli(['recall', '--scope', 'project', '--json', 'Gradle'], { cwd: project, env })
+    assert.equal(recallNotWhen.status, 0, recallNotWhen.stderr)
+    assert.equal(JSON.parse(recallNotWhen.stdout).hits.length, 0)
+
+    // 5. UI JSON exposes when/notWhen/tags/validUntil and includes bounds in copyPrompt
+    const uiRes = runCli(['ui', '--scope', 'project', '--json', '--locale', 'zh'], { cwd: project, env })
+    assert.equal(uiRes.status, 0, uiRes.stderr)
+    const uiAsset = JSON.parse(uiRes.stdout).assets.find((a) => a.body.includes('dependencyManagement'))
+    assert.ok(uiAsset)
+    assert.equal(uiAsset.when, 'Java 8 Maven 多模块构建')
+    assert.equal(uiAsset.notWhen, 'Gradle 或单模块项目')
+    assert.deepEqual(uiAsset.tags, ['java', 'maven'])
+    assert.equal(uiAsset.validUntil, '2099-12-31')
+    assert.ok(uiAsset.copyPrompt.includes('适用场景：Java 8 Maven 多模块构建'))
+    assert.ok(uiAsset.copyPrompt.includes('不适用：Gradle 或单模块项目'))
+
+    // 6. MCP capture passes when/notWhen/tags/validUntil into pending proposal
+    const mcpRes = callMcpTool(
+      'capture',
+      {
+        claim: '接口返回金额统一用字符串表示分',
+        when: '支付与交易接口',
+        notWhen: '内部统计报表',
+        tags: ['payment', 'api'],
+        validUntil: '2099-06-30',
+        scope: 'project',
+        write: true,
+      },
+      {
+        cwd: project,
+        runCli: (args, opts) => runCli(args, { ...opts, env }),
+      },
+    )
+    assert.equal(mcpRes.isError, false, JSON.stringify(mcpRes.payload))
+    const pid = mcpRes.payload.written.proposals[0]
+    const pending = JSON.parse(fs.readFileSync(path.join(project, '.nebis', 'proposals', 'pending', `${pid}.json`), 'utf8'))
+    assert.equal(pending.when, '支付与交易接口')
+    assert.equal(pending.notWhen, '内部统计报表')
+    assert.deepEqual(pending.tags, ['payment', 'api'])
+    assert.equal(pending.validUntil, '2099-06-30')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

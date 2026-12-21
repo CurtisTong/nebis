@@ -1,6 +1,6 @@
 {
   "name": "@nebis/provider-gbrain",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "The gbrain remote knowledge provider for nebis: adapts gbrain-put-smart / gbrain-query-smart to the remote-provider/v1 stdin/stdout JSON protocol. Separate from the offline CLI kernel.",
   "type": "module",
   "bin": {

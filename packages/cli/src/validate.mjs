@@ -159,7 +159,7 @@ export function assertSkillBody(text, label = 'skill body') {
  * dropped is a field the author believes is in effect.
  */
 export function assertMemoryLifecycle(proposal) {
-  const fields = ['validFrom', 'validUntil', 'tags']
+  const fields = ['validFrom', 'validUntil', 'tags', 'when', 'notWhen']
   const present = fields.filter((field) => proposal[field] !== undefined)
   if (present.length === 0) return proposal
   if (proposal.scope !== 'memory') {
@@ -199,6 +199,16 @@ export function assertMemoryLifecycle(proposal) {
     }
     if (new Set(proposal.tags).size !== proposal.tags.length) {
       throw new ValidationError('tags list a duplicate; one tag is one filter')
+    }
+  }
+  for (const field of ['when', 'notWhen']) {
+    const value = proposal[field]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new ValidationError(`${field} must be a non-empty string`)
+    }
+    if (value.trim().length > 200) {
+      throw new ValidationError(`${field} is too long (${value.trim().length} > 200)`)
     }
   }
   return proposal
