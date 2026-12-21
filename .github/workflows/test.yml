@@ -20,15 +20,15 @@ jobs:
         run: npm test
       - name: kernel stays offline
         # A gate on the letters "http" is not a gate on the network. The launchd
-        # plist `schedule --emit` prints carries Apple's DTD URL in its XML header:
-        # a string, not a request, and a plain `fetch|http` grep failed the build on
-        # that one line. The check now looks for what could actually reach the
-        # network — the APIs and the imports — plus any URL, with the plist DTD named
-        # as the single exception.
+        # plist `schedule --emit` prints carries Apple's DTD URL, and the inline
+        # SVG data URI in `assets-ui.mjs` carries the W3C SVG XML namespace: both
+        # are static XML identifiers, not requests. The check looks for what could
+        # actually reach the network — the APIs and the imports — plus any URL,
+        # with those two XML identifiers named as the only exceptions.
         run: |
           set -eu
           hits=$(grep -R -n -E "fetch\(|node-fetch|undici|node:https?>|node:net|node:tls|node:dgram|XMLHttpRequest|WebSocket|https?://" \
-            packages/cli/src packages/cli/bin | grep -v "PropertyList-1.0.dtd" || true)
+            packages/cli/src packages/cli/bin | grep -vE "PropertyList-1.0\.dtd|http://www\.w3\.org/2000/svg" || true)
           if [ -n "$hits" ]; then
             echo "kernel source must not contain network calls:" >&2
             printf '%s\n' "$hits" >&2
