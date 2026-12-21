@@ -34,6 +34,9 @@ import { exists } from './util.mjs'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
+const INLINE_ICON_SVG =
+  '<svg class="mark" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#0F172A"/><circle cx="246" cy="256" r="146" fill="none" stroke="#F8FAFC" stroke-width="28"/><circle cx="246" cy="256" r="94" fill="none" stroke="#38BDF8" stroke-width="26"/><path d="M274 282 L332 340 L432 240" fill="none" stroke="#0F172A" stroke-width="58" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="6"/><path d="M282 290 L332 340 L424 248" fill="none" stroke="#FBBF24" stroke-width="30" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6"/></svg>'
+
 /** Text from the store, made safe for the one place a reader will not expect it. */
 function esc(value) {
   return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (char) => ESCAPES[char])
@@ -413,7 +416,9 @@ export function renderReportHtml(report) {
   *{box-sizing:border-box}
   body{margin:0;padding:28px 22px 40px;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif}
   main{max-width:920px;margin:0 auto}
-  h1{font-size:20px;margin:0 0 4px}
+  .head{display:flex;align-items:center;gap:10px;margin:0 0 4px}
+  .mark{width:24px;height:24px;border-radius:6px;flex:none}
+  h1{font-size:20px;margin:0}
   h2{font-size:14px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:26px 0 8px}
   .sub{color:var(--muted);font-size:13px;margin:0}
   .stages{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0}
@@ -433,7 +438,7 @@ export function renderReportHtml(report) {
 </style>
 </head>
 <body><main>
-<h1>${esc(labels.title)}</h1>
+<div class="head">${INLINE_ICON_SVG}<h1>${esc(labels.title)}</h1></div>
 <p class="sub">${esc(
     fill(labels.meta, {
       scope: labels.scope[report.store.scope] ?? report.store.scope,

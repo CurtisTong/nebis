@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/icon.svg" alt="nebis 图标" width="64" height="64">
+</p>
+
 # nebis
 
 [English](README.md) | **简体中文**

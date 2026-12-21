@@ -40,6 +40,9 @@ import { exists } from './util.mjs'
 
 const GENERATED_SKILLS = new Set([MEMORY_SKILL, INDEX_SKILL])
 
+const ICON_DATA_URI =
+  'data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%20512%20512%27%3E%3Crect%20width=%27512%27%20height=%27512%27%20rx=%27112%27%20fill=%27%230F172A%27/%3E%3Ccircle%20cx=%27246%27%20cy=%27256%27%20r=%27146%27%20fill=%27none%27%20stroke=%27%23F8FAFC%27%20stroke-width=%2728%27/%3E%3Ccircle%20cx=%27246%27%20cy=%27256%27%20r=%2794%27%20fill=%27none%27%20stroke=%27%2338BDF8%27%20stroke-width=%2726%27/%3E%3Cpath%20d=%27M274%20282%20L332%20340%20L432%20240%27%20fill=%27none%27%20stroke=%27%230F172A%27%20stroke-width=%2758%27%20stroke-linecap=%27square%27%20stroke-linejoin=%27miter%27%20stroke-miterlimit=%276%27/%3E%3Cpath%20d=%27M282%20290%20L332%20340%20L424%20248%27%20fill=%27none%27%20stroke=%27%23FBBF24%27%20stroke-width=%2730%27%20stroke-linecap=%27butt%27%20stroke-linejoin=%27miter%27%20stroke-miterlimit=%276%27/%3E%3C/svg%3E'
+
 function parseFrontmatter(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text ?? ''))
   if (!match) return { meta: {}, body: String(text ?? '').trim() }
@@ -1019,9 +1022,7 @@ header.top {
 }
 .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .brand-mark {
-  width: 30px; height: 30px; border-radius: 8px; background: var(--text); color: #fff;
-  display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px;
-  letter-spacing: -0.03em;
+  width: 30px; height: 30px; border-radius: 7px; display: block; flex: none;
 }
 .brand h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
 .scope-pill {
@@ -2037,7 +2038,7 @@ const CLIENT_JS = `
 
     app.appendChild(el('header', { class: 'top' }, [
       el('div', { class: 'brand' }, [
-        el('span', { class: 'brand-mark', text: 'n' }),
+        el('img', { class: 'brand-mark', src: '${ICON_DATA_URI}', alt: 'nebis', width: '30', height: '30' }),
         el('h1', { text: 'nebis · ' + T.title }),
         el('span', { class: 'scope-pill' + (mode === 'example' ? ' example' : ''), text: (mode === 'example' ? T.exampleBadge : T.realBadge) + ' · ' + d.projectName }),
       ]),
@@ -2270,6 +2271,7 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" type="image/svg+xml" href="${ICON_DATA_URI}">
 <title>nebis · ${t('AI 资产库', 'AI Asset Library')}</title>
 <style>${CSS}</style>
 </head>
