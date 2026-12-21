@@ -40,6 +40,16 @@ import path from 'node:path'
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
 
+// 宿主钩子的能力声明。内核按这些字段决定走哪条路径，不再按 adapter id 判断；
+// 未声明的字段按 false 处理。
+//   taskIds       Stop / SessionEnd / PostToolUseFailure 带任务、轮次标识和事件名
+//   skillRead     PostToolUse 报告受管技能的读取
+//   promptSubmit  UserPromptSubmit 可注入提示上下文
+//   promptIngest  UserPromptSubmit 载荷本身可成为一条记录（zcode 的纠正）
+//   autoRecall    `adapters --apply --auto-recall` 可添加任务钩子
+// KNOWN_EXTERNAL 的声明是内核的兜底：已安装的清单可以补齐字段，但旧版本清单
+// 缺少的字段不会因此丢失。
+
 // 任务前注入和轮次结束记录分开报告。这里描述可用契约，不推断本机已启用或授信。
 const recallCapabilities = {
   'claude-code': { event: 'UserPromptSubmit', optIn: 'nebis setup --tool claude-code --write' },
@@ -59,19 +69,31 @@ const recallCapabilities = {
   },
 }
 
+// `translator` 是 hook.mjs 里 translator 注册表的键（claude / zcode / generic）。
+// 原生 Hook 载荷由哪个 translator 解释，是 adapter descriptor 的属性，内核不按宿主 id 分支；
+// 未声明或声明了未知值的 descriptor 落到 generic。
 export const BUILTIN_ADAPTERS = [
   {
     id: 'claude-code',
     label: 'Claude Code',
     tier: 'T0',
     mechanism: 'config',
+    translator: 'claude',
+    binary: 'claude',
+    capabilities: { taskIds: true, skillRead: true, promptSubmit: true, autoRecall: true },
     resume: 'Stop hook exit code 2 continues the conversation',
     projectFiles: (cwd) => [path.join(cwd, '.claude', 'settings.json')],
     homeFiles: (home) => [path.join(home, '.claude', 'settings.json')],
     wire: {
       project: (cwd) => path.join(cwd, '.claude', 'settings.json'),
       user: (home) => path.join(home, '.claude', 'settings.json'),
+      events: ['SessionEnd', 'UserPromptSubmit', 'PostToolUse'],
+      hooksPath: ['hooks'],
+      recallNote: 'Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit.',
+      // `disableAllHooks: true` is the user's explicit global opt-out.
+      enableSwitch: { path: ['disableAllHooks'], off: true, reason: 'Claude Code disableAllHooks is true.' },
     },
+    exportTargets: { project: ['.claude', 'skills'], user: ['.claude', 'skills'] },
     notes: ['no native memory — notes live in the nebis store'],
   },
   {
@@ -79,6 +101,8 @@ export const BUILTIN_ADAPTERS = [
     label: 'Codex CLI',
     tier: 'T0',
     mechanism: 'config',
+    translator: 'generic',
+    capabilities: { taskIds: true, promptSubmit: true, autoRecall: true },
     resume: 'Stop hook returning decision:"block" continues',
     projectFiles: (cwd) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
     homeFiles: (home) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
@@ -87,7 +111,22 @@ export const BUILTIN_ADAPTERS = [
     wire: {
       project: (cwd) => path.join(cwd, '.codex', 'hooks.json'),
       user: (home) => path.join(home, '.codex', 'hooks.json'),
+      events: ['SessionEnd', 'UserPromptSubmit'],
+      hooksPath: ['hooks'],
+      strictTaskHooks: true,
+      recallNote: 'Return local matches on UserPromptSubmit. Review both prompt and session hooks in /hooks.',
+      // Codex runs an untrusted hook as a silent no-op until /hooks is reviewed.
+      trust: {
+        user: true,
+        project: true,
+        plan: 'run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change',
+        hint: {
+          en: 'Use /hooks in Codex to trust UserPromptSubmit and SessionEnd. Review trust after command changes.',
+          zh: '请在 Codex 的 /hooks 中审查并信任 UserPromptSubmit 和 SessionEnd。命令变更后需重新审查。',
+        },
+      },
     },
+    exportTargets: { project: ['.codex', 'skills'], user: ['.codex', 'skills'] },
     notes: [
       'parsed by Codex 0.172.0 hooks/list: eventName sessionEnd, handlerType command, no warnings',
       'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
@@ -102,13 +141,17 @@ export const BUILTIN_ADAPTERS = [
     label: 'Cursor',
     tier: 'T0',
     mechanism: 'config',
+    translator: 'generic',
+    capabilities: {},
     resume: 'stop hook followup_message (loop_limit defaults to 5)',
     projectFiles: (cwd) => [path.join(cwd, '.cursor', 'hooks.json')],
     homeFiles: (home) => [path.join(home, '.cursor', 'hooks.json')],
     wire: {
       project: (cwd) => path.join(cwd, '.cursor', 'hooks.json'),
       user: (home) => path.join(home, '.cursor', 'hooks.json'),
+      hooksPath: ['hooks'],
     },
+    exportTargets: { project: ['.cursor', 'skills'], user: ['.cursor', 'skills'] },
     notes: [
       'schema per vendor docs: version 1 + flat hooks.sessionEnd[{command}]; not run on an install',
       'hooks fail open by default — absence of output is not evidence of a run',
@@ -119,13 +162,39 @@ export const BUILTIN_ADAPTERS = [
     label: 'ZCode',
     tier: 'T0*',
     mechanism: 'config',
+    translator: 'zcode',
+    capabilities: { taskIds: true, skillRead: true, promptSubmit: true, promptIngest: true, autoRecall: true },
     resume: 'Stop hook block, at most 3 consecutive times',
     projectFiles: (cwd) => [path.join(cwd, '.zcode', 'config.json')],
     homeFiles: (home) => [path.join(home, '.zcode', 'cli', 'config.json')],
     wire: {
       project: (cwd) => path.join(cwd, '.zcode', 'config.json'),
       user: (home) => path.join(home, '.zcode', 'cli', 'config.json'),
+      events: ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
+      hooksPath: ['hooks', 'events'],
+      recallNote: 'Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit and collect correction and failure fingerprints.',
+      // ZCode nests hook groups under hooks.events and defaults hooks to disabled.
+      enableSwitch: {
+        path: ['hooks', 'enabled'], off: false, on: true, reason: 'ZCode hooks.enabled is false.',
+        planReason: 'ZCode hooks.enabled is false; enable hooks in ZCode Settings before wiring (nebis will not override a global opt-out)',
+      },
+      trust: {
+        user: false,
+        project: true,
+        plan: 'review workspace hook trust in ZCode Settings before use',
+        hint: {
+          en: 'Review workspace hook trust in ZCode Settings. Setup never grants trust.',
+          zh: '请在 ZCode 设置中审查工作区钩子信任，setup 不会自动授信。',
+        },
+      },
+      // The host-specific strategy internals in wire.mjs read these flags
+      // instead of branching on the adapter id.
+      legacyCommandAccept: true,
+      unwireArgs: true,
+      pruneOwnHooksOnly: true,
+      originReceipt: true,
     },
+    exportTargets: { project: ['.zcode', 'skills'], user: ['.zcode', 'skills'] },
     notes: [
       'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
       'Stop alone only sees the final reply. Use --apply --tool zcode --auto-recall for prompt context, explicit corrections and tool failures.',
@@ -162,21 +231,42 @@ function readJsonIf(p) {
 
 /* ------------------------------------------------------------ discovery */
 
+/**
+ * The two environment variables that add adapter search roots, both
+ * colon-separated lists of node_modules directories (the same shape as a
+ * `node_modules` folder: `@nebis/<adapter>` or a third-party package directly
+ * beneath it). Empty entries are ignored and relative entries resolve against
+ * the kernel's working directory.
+ *
+ *   NEBIS_ADAPTERS       deliberate override by a developer or script; scanned
+ *                        first so it beats everything below.
+ *   NEBIS_ADAPTER_PATHS  roots declared by the host that loads the adapter
+ *                        (for DSH, the profile's node_modules). The host knows
+ *                        where its own copy lives; the kernel does not.
+ *
+ * Order is precedence: NEBIS_ADAPTERS > NEBIS_ADAPTER_PATHS > roots walked up
+ * from cwd > the kernel's own install root. First manifest for an id wins.
+ */
+function envRoots(value) {
+  const roots = []
+  for (const dir of String(value ?? '').split(path.delimiter)) {
+    if (dir.trim()) roots.push(path.resolve(dir))
+  }
+  return roots
+}
+
 function nodeModulesRoots(cwd, kernelRoot) {
   const roots = new Set()
-  if (process.env.NEBIS_ADAPTERS) {
-    for (const dir of process.env.NEBIS_ADAPTERS.split(':')) {
-      if (dir.trim()) roots.add(path.resolve(dir))
-    }
-  }
-  // The profile root comes before anything derived from cwd, because it is the
-  // copy the host actually loads. Walking up from cwd first meant that running
-  // `nebis` inside its own checkout reported the workspace link (the version in
-  // the source tree) as the installed adapter — `doctor` said 0.1.1 with four
-  // ticks while DSH was executing 0.1.0 from the profile, which is the one
-  // question the row exists to answer. `NEBIS_ADAPTERS` stays ahead of it so a
-  // developer can still point the kernel at a checkout deliberately.
-  if (process.env.DSH_PROFILE_DIR) roots.add(path.join(process.env.DSH_PROFILE_DIR, 'node_modules'))
+  for (const dir of envRoots(process.env.NEBIS_ADAPTERS)) roots.add(dir)
+  // Host-declared roots come before anything derived from cwd, because the
+  // host-declared copy is the one actually loaded. Walking up from cwd first
+  // meant that running `nebis` inside its own checkout reported the workspace
+  // link (the version in the source tree) as the installed adapter — `doctor`
+  // said 0.1.1 with four ticks while DSH was executing 0.1.0 from the profile,
+  // which is the one question the row exists to answer. `NEBIS_ADAPTERS` stays
+  // ahead of them so a developer can still point the kernel at a checkout
+  // deliberately.
+  for (const dir of envRoots(process.env.NEBIS_ADAPTER_PATHS)) roots.add(dir)
   let dir = path.resolve(cwd)
   for (;;) {
     roots.add(path.join(dir, 'node_modules'))
@@ -247,7 +337,13 @@ export const KNOWN_EXTERNAL = [
     label: 'DeepSeek Harness',
     tier: 'T1',
     mechanism: 'plugin',
+    translator: 'generic',
+    capabilities: { promptSubmit: true },
+    // 受保护的宿主配置树。声明在这里而不是风控模块，宿主未安装时也照样生效。
+    protectedPaths: ['/.dsh/profiles/', '.dsh/profiles/'],
     packageName: '@nebis/dsh',
+    // 技能导出目录（相对 cwd / home）。宿主未安装时也照样列出目标。
+    exportTargets: { project: ['.dsh', 'skills'], user: ['.dsh', 'skills'] },
     resume: 'Cordis plugin on session/event (turn/end), or schedule_create for a timed batch',
     notes: [
       'no hooks.json surface — a plugin is required',
@@ -260,7 +356,10 @@ export const KNOWN_EXTERNAL = [
     label: 'opencode',
     tier: 'T1',
     mechanism: 'plugin',
+    translator: 'generic',
+    capabilities: { promptSubmit: true },
     packageName: '@nebis/opencode',
+    exportTargets: { project: ['.opencode', 'skill'], user: ['.config', 'opencode', 'skill'] },
     // `adapters --apply` installs this file, so `doctor` has to look at the
     // same paths or the two commands disagree about whether it is installed.
     projectFiles: (cwd) => [path.join(cwd, '.opencode', 'plugin', 'nebis.js')],
@@ -339,7 +438,22 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
 
   const known = KNOWN_EXTERNAL.map((stub) => {
     const installed = byId.get(stub.id)
-    if (installed) return installed
+    if (installed) {
+      const declared = installed.capabilities && typeof installed.capabilities === 'object' ? installed.capabilities : {}
+      return {
+        ...installed,
+        // 已安装清单可能早于新字段：内核随包声明的能力与保护路径仍然成立。
+        capabilities: { ...stub.capabilities, ...declared },
+        protectedPaths: [...new Set([
+          ...(Array.isArray(stub.protectedPaths) ? stub.protectedPaths : []),
+          ...(Array.isArray(installed.protectedPaths) ? installed.protectedPaths : []),
+        ])],
+        // 内核注册表保留导出目录：旧版已安装清单未声明该字段时也不丢。
+        exportTargets: installed.exportTargets ?? stub.exportTargets,
+        // 同上：旧清单没有 `translator` 时沿用随包声明，未声明则落到 generic。
+        translator: installed.translator ?? stub.translator,
+      }
+    }
     return { ...stub, source: 'external-missing', packageVersion: null, installed: false }
   })
 
@@ -354,6 +468,16 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
 
 export function getAdapter(id, opts = {}) {
   return allAdapters(opts).find((a) => a.id === id || a.label === id) ?? null
+}
+
+/**
+ * 一条观测是插件进程内写的（plugin），还是宿主执行的钩子写的（native-hook）。
+ * 记录自带的 source 优先；老记录没有该字段时回退到 adapter 声明的 mechanism。
+ * 未知 id 保持历史上的 native-hook 默认值。
+ */
+export function observationSource(row, mechanisms) {
+  if (row?.source === 'plugin' || row?.source === 'native-hook') return row.source
+  return mechanisms?.get?.(row?.tool) === 'plugin' ? 'plugin' : 'native-hook'
 }
 
 /* ------------------------------------------------------------- inspect */

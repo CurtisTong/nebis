@@ -225,6 +225,26 @@ function json(value, status = 200) {
 }
 
 /**
+ * Environment for a kernel child process.
+ *
+ * The kernel discovers host adapters from node_modules roots it is told about
+ * (`NEBIS_ADAPTER_PATHS`, a colon-separated list). DSH installs its plugins
+ * under its profile, which is not on the kernel's default search path when the
+ * host process runs from an arbitrary cwd — so the plugin, as the L2 adapter
+ * that knows the profile root, declares that node_modules directory here.
+ * Existing entries keep their priority; `NEBIS_ADAPTERS` still beats them all
+ * inside the kernel. Without a profile the environment is passed through as-is.
+ */
+export function kernelEnv(env = process.env) {
+  const profile = env.DSH_PROFILE_DIR
+  if (!profile) return env
+  const entries = String(env.NEBIS_ADAPTER_PATHS ?? '').split(path.delimiter).filter((entry) => entry.trim() !== '')
+  const root = path.join(profile, 'node_modules')
+  if (!entries.includes(root)) entries.push(root)
+  return { ...env, NEBIS_ADAPTER_PATHS: entries.join(path.delimiter) }
+}
+
+/**
  * Run the kernel once and read its JSON.
  *
  * `--scope` and `--json` are added here rather than by each caller: a route that
@@ -242,7 +262,7 @@ export function runKernelJson({
   scope = 'user',
   cwd = os.homedir(),
   timeoutMs = 15000,
-  env = process.env,
+  env = kernelEnv(process.env),
 } = {}) {
   return (args, input = null) =>
     new Promise((resolve) => {

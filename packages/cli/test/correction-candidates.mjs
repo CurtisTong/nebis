@@ -163,3 +163,17 @@ test('ZCode 在摘要前区分临时要求，DSH 插件晚到的明确纠正按�
   assert.equal(candidates[0].tool, tool)
   assert.deepEqual(candidates[0].evidence.map((e) => e.taskId), tasks)
 })
+
+test('没有提示边界的插件记录凭 source 和 taskHash 归属任务，不依赖宿主名', (t) => {
+  const { cwd, record, discover } = sandbox(t)
+  const tool = 'other-plugin'
+  for (const [i, session] of ['a', 'b'].entries()) {
+    const delivery = normalize({ session, taskId: `task-${i}`, signals: [correction('explicit#1234567890abcdef')] },
+      { tool, source: 'plugin', cwd })
+    assert.equal(delivery.source, 'plugin')
+    record(session, -30 + i, delivery.signals, { tool, source: delivery.source, taskHash: delivery.taskHash })
+  }
+  const { candidates } = discover()
+  assert.equal(candidates.length, 1)
+  assert(candidates[0].evidence.every((e) => typeof e.taskId === 'string' && e.taskId.length === 24))
+})

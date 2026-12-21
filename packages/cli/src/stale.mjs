@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.mjs'
-import { versionedId } from './exposure.mjs'
+import { versionedId } from './exposure-key.mjs'
 import { isFixture, lifecycleOf } from './lifecycle.mjs'
 import { resolveLocale } from './locale.mjs'
 import { assertDays } from './report.mjs'

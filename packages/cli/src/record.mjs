@@ -130,7 +130,8 @@ export function measurements(raw) {
 }
 
 // 转录明细和顶层记录采用相同的白名单；明细中的标识已由钩子摘要。
-function claudeDetails(value) {
+// 字段名 `claude` 是 payload 的 schema，接受与否只看形状，不看宿主名。
+function transcriptDetails(value) {
   if (!Array.isArray(value?.usage) || !Array.isArray(value.corrections)) return {}
   const link = (row) => {
     const valid = (v) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
@@ -205,9 +206,11 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     if (task) fields.taskHash = task
     if (turn) fields.turn = turn
   }
-  if (source === 'plugin' && raw.usageKind === 'turn' && ['opencode', 'deepseek-harness'].includes(adapterTool)) {
-    // OpenCode 1.x 的账单若校验失败，不能把同一行的累计 tokens 当成本轮增量。
-    const turnTokens = adapterTool === 'opencode' && raw.billing === undefined &&
+  if (source === 'plugin' && raw.usageKind === 'turn') {
+    // 逐轮用量是插件对 payload 的声明，只保留账本能核对的两类形状：校验通过的
+    // billing，或没有 billing 时才给出的非负整数 tokens。billing 校验失败时，
+    // 同一行的累计 tokens 不能当成本轮增量。
+    const turnTokens = raw.billing === undefined &&
       [raw.tokens?.in, raw.tokens?.out].every((n) => Number.isSafeInteger(n) && n >= 0)
     if (fields.billing || turnTokens) fields.usageKind = 'turn'
   }
@@ -228,7 +231,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     outcome,
     signals: cleaned,
     ...fields,
-    ...(adapterTool === 'claude-code' && source === 'native-hook' && claudeDetails(raw.claude)),
+    ...(source === 'native-hook' && transcriptDetails(raw.claude)),
     artifacts: {
       skills_used: Array.isArray(raw.artifacts?.skills_used)
         ? raw.artifacts.skills_used.slice(0, 20).map(String)

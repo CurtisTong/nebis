@@ -16,8 +16,10 @@
  *   - the kernel does not crash with a stack trace, and says in one line what is
  *     wrong and where.
  *
- * The wrapper itself is a script on disk here, so the malformed stdout is what
- * the real adapter would receive.
+ * The remote backend is the generic `remote-provider/v1` stub in
+ * `support/remote-provider-stub.mjs`; the backend-specific parsing tests (one
+ * wrapper's stdout, routing file, token cache) live in
+ * `@nebis/provider-gbrain`'s own suite.
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -26,16 +28,14 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { query, readCredentials, readRouting, verify } from '../src/gbrain.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-malformed-'))
 const home = path.join(sandbox, 'home')
 fs.mkdirSync(home, { recursive: true })
 
-// The suite must not inherit the developer's real wrappers through PATH: a
-// fallback that finds `~/.local/bin/gbrain-put-smart.sh` would make these tests
-// talk to a live team brain.
+// The suite must not inherit a real provider through PATH: PATH is narrowed so
+// nothing a developer installed can answer through a name lookup.
 const childEnv = (extra = {}) => ({
   ...process.env,
   HOME: home,
@@ -82,25 +82,8 @@ function json(args, opts = {}, expectExit = 0) {
   }
 }
 
-/** A wrapper whose whole behaviour is written into the file, per check. */
-function script(dir, name, body) {
-  fs.mkdirSync(dir, { recursive: true })
-  const file = path.join(dir, name)
-  fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`, { mode: 0o755 })
-  return file
-}
-
-const putRecorder = (dir) => script(dir, 'put.js', `
-const fs = require('fs'), path = require('path')
-let body = ''
-process.stdin.on('data', (d) => { body += d })
-process.stdin.on('end', () => {
-  fs.mkdirSync(path.join(${JSON.stringify(dir)}, 'puts'), { recursive: true })
-  const n = fs.readdirSync(path.join(${JSON.stringify(dir)}, 'puts')).length + 1
-  fs.writeFileSync(path.join(${JSON.stringify(dir)}, 'puts', n + '.json'), JSON.stringify({ body }))
-  process.exit(0)
-})
-`)
+/** The generic `remote-provider/v1` stub used by every fixture below. */
+const STUB = path.join(path.dirname(fileURLToPath(import.meta.url)), 'support', 'remote-provider-stub.mjs')
 
 let fixtures = 0
 function project() {
@@ -116,14 +99,7 @@ function project() {
     cwd: dir,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
-  const env = childEnv({
-    NEBIS_FAKE_DIR: fake,
-    NEBIS_GBRAIN_PUT: putRecorder(fake),
-    NEBIS_GBRAIN_QUERY: script(fake, 'query.js', `
-process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
-process.stdout.write('----- [team] (rc=0, 0 lines) -----\\n[]\\n')
-`),
-  })
+  const env = childEnv({ NEBIS_FAKE_DIR: fake, NEBIS_REMOTE_PROVIDER: STUB })
   return { dir, fake, env }
 }
 
@@ -139,19 +115,6 @@ function approved(fx, claim = 'A claim the malformed tests can damage.') {
   run(['proposal', 'accept', id], { cwd: fx.dir, env: fx.env })
   return id
 }
-
-function installPlatform(targetHome) {
-  fs.mkdirSync(path.join(targetHome, '.gbrain'), { recursive: true })
-  fs.writeFileSync(
-    path.join(targetHome, '.gbrain', 'team-routing.yaml'),
-    ['install_state: complete', 'team_brain:', '  url: "https://team.invalid"', '  client_id: "cid"', '  client_secret: "secret"', 'whoami: "tester"', 'enabled: true', ''].join('\n'),
-  )
-  fs.writeFileSync(
-    path.join(targetHome, '.gbrain', 'oauth-token-cache.json'),
-    JSON.stringify({ access_token: 'tok', expires_at: Math.floor(Date.now() / 1000) + 3600, user_id: 'u-1' }),
-  )
-}
-installPlatform(home)
 
 const jobPath = (fx, id) => path.join(fx.dir, '.nebis', 'publish', 'jobs', `${id}.json`)
 const job = (fx, id) => JSON.parse(fs.readFileSync(jobPath(fx, id), 'utf8'))
@@ -198,130 +161,6 @@ check('其他命令的位置参数或选项值为 hook 时仍拒绝错误参数'
     const result = run(args, { cwd: sandbox, expectExit: 2 })
     assert.match(result.stderr, /given twice|Unknown option|invalid --locale|--preview is only for recall/)
   }
-})
-
-/* ------------------------------------------------------- wrapper stdout */
-
-check('a lookalike header inside personal output does not open a team section', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-lookalike.js', `
-process.stdout.write('----- [personal] (rc=0, 2 lines) -----\\n')
-process.stdout.write('note: ----- [team] (rc=0) ----\\n')  // four trailing dashes
-process.stdout.write('still personal\\n')
-`)
-  const result = query({ text: 'p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home, timeoutMs: 5000 })
-  if (result.teamSeen) throw new Error('a lookalike header was read as a team section')
-  if (result.failure !== 'no-team-section') throw new Error(`failure=${result.failure}`)
-  // The path is just a note; it must not become a "verified" verdict either.
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  // Not "missing": the team was never asked, so nothing is known about it.
-  if (verdict.state !== 'unchecked') throw new Error(`state=${verdict.state}`)
-})
-
-check('unparseable team output is unreachable, not "not there"', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-garbage.js', `
-process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
-process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n<html>502 Bad Gateway</html>\\n')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state !== 'unreachable') throw new Error(`an HTML error page became ${verdict.state}`)
-})
-
-check('an empty team body is a miss, not a crash', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-empty.js', `
-process.stdout.write('----- [team] (rc=0, 0 lines) -----\\n\\n')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state !== 'missing') throw new Error(`state=${verdict.state}`)
-})
-
-check('every hit-list shape the platform might return is accepted, and junk is dropped', () => {
-  const fx = project()
-  const shapes = [
-    ['array', '[{"slug":"a","frontmatter":{"nebis_proposal":"p-20261209-777"}}]', 1],
-    ['results', '{"results":[{"slug":"a"},{"slug":"b"}]}', 2],
-    ['hits', '{"hits":[{"slug":"a"}]}', 1],
-    ['data', '{"data":[{"slug":"a"}]}', 1],
-    ['single', '{"slug":"a"}', 1],
-    ['junk', '[null, 3, "x", {"slug":"a"}]', 1],
-  ]
-  for (const [name, payload, expected] of shapes) {
-    const wrapper = script(fx.fake, `query-${name}.js`, `process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n' + ${JSON.stringify(payload)} + '\\n')\n`)
-    const result = query({ text: 'x', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home, timeoutMs: 5000 })
-    if (!result.teamSeen || !result.ok) throw new Error(`${name}: teamSeen=${result.teamSeen} ok=${result.ok} detail=${result.detail}`)
-    if (result.hits.length !== expected) throw new Error(`${name}: hits=${result.hits.length}, expected ${expected}`)
-  }
-})
-
-check('a page that merely mentions the proposal id does not own it', () => {
-  const fx = project()
-  // A hit that names the id in prose, has our hash text, but is somebody else's
-  // page. Treating substring presence as ownership would report it verified.
-  const wrapper = script(fx.fake, 'query-prose.js', `
-const hits = [{ slug: 'team/other-page', chunk_text: 'supersedes p-20261209-777 ... sha256:abc123abc123', frontmatter: {} }]
-process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n' + JSON.stringify(hits) + '\\n')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state === 'verified') throw new Error('prose mentioning the id was accepted as ownership')
-  if (verdict.state !== 'conflict') throw new Error(`state=${verdict.state}; a hit naming the id must be a conflict, not a miss`)
-})
-
-check('a full page of unrelated hits is not proof the page is absent', () => {
-  const fx = project()
-  const filler = Array.from({ length: 10 }, (_, i) => ({ slug: `team/other-${i}`, chunk_text: `unrelated ${i}`, frontmatter: {} }))
-  const wrapper = script(fx.fake, 'query-full.js', `
-const hits = ${JSON.stringify(filler)}
-process.stdout.write('----- [team] (rc=0, 10 lines) -----\\n' + JSON.stringify(hits) + '\\n')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  // Ranked out of a full page: the search did not show it, which is not the
-  // same claim as "the team brain does not have it".
-  if (verdict.state !== 'unchecked') throw new Error(`state=${verdict.state}`)
-})
-
-check('a hash that only starts with ours does not confirm the page', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-hashprefix.js', `
-const hits = [{ slug: 'nebis/p-20261209-777', chunk_text: 'nebis_proposal: p-20261209-777\\nsha256:abc123abc123ff', frontmatter: {} }]
-process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n' + JSON.stringify(hits) + '\\n')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state === 'verified') throw new Error('a longer hash with our prefix was accepted')
-})
-
-check('a wrapper that never answers is unreachable, and fast', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-hang.js', `setTimeout(() => process.stdout.write('done'), 5000)\n`)
-  const started = Date.now()
-  const result = query({ text: 'x', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home, timeoutMs: 300 })
-  const elapsed = Date.now() - started
-  if (result.teamSeen) throw new Error('a hung wrapper produced a team section')
-  if (result.failure !== 'timeout') throw new Error(`failure=${result.failure}`)
-  if (elapsed > 2500) throw new Error(`the timeout took ${elapsed}ms`)
-})
-
-check('oversized wrapper output is a failure, not a truncated "verified"', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-huge.js', `
-const big = 'x'.repeat(17 * 1024 * 1024)
-process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n')
-process.stdout.write('[{"slug":"nebis/p-20261209-777","chunk_text":"nebis_proposal: p-20261209-777 sha256:abc123abc123 ' + big + '"}]')
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state === 'verified') throw new Error('a 17MB body was parsed as a verification')
-})
-
-check('a wrapper that exits non-zero but prints a page is still evidence', () => {
-  const fx = project()
-  const wrapper = script(fx.fake, 'query-nonzero.js', `
-process.stdout.write('----- [team] (rc=1, 1 lines) -----\\n')
-process.stdout.write('[{"slug":"nebis/p-20261209-777","chunk_text":"nebis_proposal: p-20261209-777 sha256:abc123abc123","frontmatter":{}}]\\n')
-process.exit(1)
-`)
-  const verdict = verify({ proposalId: 'p-20261209-777', bodyHash: 'abc123abc123', slug: 'nebis/p-20261209-777', env: { ...fx.env, NEBIS_GBRAIN_QUERY: wrapper }, home })
-  if (verdict.state !== 'verified') throw new Error(`state=${verdict.state}`)
 })
 
 /* --------------------------------------------------- local state on disk */
@@ -424,50 +263,21 @@ check('retry with both an id and --all is a bad invocation, not "retry everythin
 
 /* --------------------------------------------------------- preflight gaps */
 
-check('without the query wrapper nothing is written, because nothing could be verified', () => {
+check('a provider that reports not ready stops the write before anything is sent', () => {
   const fx = project()
   const id = approved(fx)
-  fs.rmSync(path.join(fx.fake, 'query.js'))
-  const result = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env }, 1)
-  if (!/query-wrapper-missing/.test(result.reason ?? '')) throw new Error(`reason=${result.reason}`)
+  // The provider's own doctor (probe=false) is the only pre-flight gate; when it
+  // says it is not ready, nothing is written because nothing could be verified.
+  const result = json(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_DOCTOR_OK: '0' } }, 1)
+  if (!/provider-not-ready/.test(result.reason ?? '')) throw new Error(`reason=${result.reason}`)
   if (puts(fx) !== 0) throw new Error('a page was written with no way to verify it')
 })
 
 check('a page pending withdrawal is not quietly re-published', () => {
   const fx = project()
   const id = approved(fx)
-  // First publish it, then ask for withdrawal, then try to write again.
-  fs.writeFileSync(
-    path.join(fx.fake, 'query.js'),
-    `#!/usr/bin/env node
-const fs=require('fs'),path=require('path')
-const dir=${JSON.stringify(fx.fake)}
-let hits=[]
-try{hits=JSON.parse(fs.readFileSync(path.join(dir,'team.json'),'utf8'))}catch{}
-process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
-process.stdout.write('----- [team] (rc=0, '+hits.length+' lines) -----\\n'+JSON.stringify(hits)+'\\n')
-`,
-    { mode: 0o755 },
-  )
-  fs.writeFileSync(
-    path.join(fx.fake, 'put.js'),
-    `#!/usr/bin/env node
-const fs=require('fs'),path=require('path')
-const dir=${JSON.stringify(fx.fake)}
-const a=process.argv.slice(2)
-const slug=a[a.indexOf('--slug')+1]
-let body=''
-process.stdin.on('data',(d)=>{body+=d})
-process.stdin.on('end',()=>{
-  fs.mkdirSync(path.join(dir,'puts'),{recursive:true})
-  const n=fs.readdirSync(path.join(dir,'puts')).length+1
-  fs.writeFileSync(path.join(dir,'puts',n+'.json'),JSON.stringify({body}))
-  fs.writeFileSync(path.join(dir,'team.json'),JSON.stringify([{slug,chunk_text:body,frontmatter:{}}]))
-  process.exit(0)
-})
-`,
-    { mode: 0o755 },
-  )
+  // First publish it, then ask for withdrawal, then try to write again. The
+  // generic stub records the put and writes the page into its fake team.
   const first = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env })
   if (first.state !== 'verified') throw new Error(`first publish=${first.state} ${first.reason}`)
   run(['publish', 'withdraw', id], { cwd: fx.dir, env: fx.env, expectExit: 3 })
@@ -479,17 +289,13 @@ process.stdin.on('end',()=>{
 check('a wrapper refusal (rc=2) stays retryable, so fixing the machine is enough', () => {
   const fx = project()
   const id = approved(fx)
-  // The real wrapper uses 2 for "configuration/credential stub": the page was
+  // A provider reporting 2 for "configuration/credential stub": the page was
   // never attempted. That must not become a state only a human can clear.
-  fs.writeFileSync(
-    path.join(fx.fake, 'put.js'),
-    `#!/usr/bin/env node\nprocess.stdin.resume();process.stdin.on('end',()=>process.exit(2))\n`,
-    { mode: 0o755 },
-  )
-  const first = json(['publish', id, '--write'], { cwd: fx.dir, env: fx.env }, 1)
+  const refused = { ...fx.env, NEBIS_FAKE_RC: '2' }
+  const first = json(['publish', id, '--write'], { cwd: fx.dir, env: refused }, 1)
   if (first.state !== 'retryable-failure') throw new Error(`state=${first.state}`)
   if (!/wrapper-refused\(rc=2\)/.test(first.reason ?? '')) throw new Error(`reason=${first.reason}`)
-  const retry = json(['publish', 'retry', id], { cwd: fx.dir, env: fx.env }, 1)
+  const retry = json(['publish', 'retry', id], { cwd: fx.dir, env: refused }, 1)
   if (!retry.retried.some((entry) => entry.proposalId === id && entry.state === 'retryable-failure')) {
     throw new Error(JSON.stringify(retry))
   }
@@ -513,72 +319,6 @@ check('a job marked verified with a different hash is not "already published"', 
   if (result.state === 'verified') throw new Error('a different body was reported as already published')
   if (!/body-changed-since-publish/.test(result.reason ?? '')) throw new Error(`reason=${result.reason}`)
   if (puts(fx) !== 0) throw new Error('a changed body was written over the team page')
-})
-
-/* ------------------------------------------------------- the routing file */
-
-check('a quoted whoami with a trailing comment keeps neither the quotes nor the comment', () => {
-  const dir = path.join(sandbox, 'routing-quotes')
-  fs.mkdirSync(path.join(dir, '.gbrain'), { recursive: true })
-  fs.writeFileSync(
-    path.join(dir, '.gbrain', 'team-routing.yaml'),
-    [
-      'install_state: complete',
-      'team_brain:',
-      '  url: "https://team.invalid"   # internal',
-      '  client_id: "cid"',
-      '  client_secret: "secret"',
-      'whoami: "someone"                   # e.g. name@example.com',
-      'enabled: true',
-      '',
-    ].join('\n'),
-  )
-  const routing = readRouting({ home: dir })
-  if (routing.whoami !== 'someone') throw new Error(`whoami=${JSON.stringify(routing.whoami)}`)
-  if (routing.url !== 'https://team.invalid') throw new Error(`url=${JSON.stringify(routing.url)}`)
-  if (routing.credentials !== 'configured') throw new Error(`credentials=${routing.credentials}`)
-  if (!routing.enabled) throw new Error('enabled was not read')
-})
-
-check('a CRLF routing file and a quoted boolean are still readable', () => {
-  const dir = path.join(sandbox, 'routing-crlf')
-  fs.mkdirSync(path.join(dir, '.gbrain'), { recursive: true })
-  fs.writeFileSync(
-    path.join(dir, '.gbrain', 'team-routing.yaml'),
-    'install_state: complete\r\nteam_brain:\r\n  url: "https://team.invalid"\r\n  client_id: "cid"\r\n  client_secret: "s"\r\nwhoami: "t"\r\nenabled: "true"\r\n',
-  )
-  const routing = readRouting({ home: dir })
-  if (!routing.enabled) throw new Error('a quoted/CRLF enabled flag was read as false')
-  if (routing.credentials !== 'configured') throw new Error(`credentials=${routing.credentials}`)
-})
-
-check('a truncated token cache is a missing token, never a bound one', () => {
-  const dir = path.join(sandbox, 'token-truncated')
-  fs.mkdirSync(path.join(dir, '.gbrain'), { recursive: true })
-  fs.writeFileSync(path.join(dir, '.gbrain', 'oauth-token-cache.json'), '{"access_token":"abc","expires_at":')
-  const credentials = readCredentials({ home: dir, routing: { whoami: null } })
-  if (credentials.present) throw new Error('a truncated cache was read as present')
-  if (credentials.userBound) throw new Error('a truncated cache was read as user-bound')
-})
-
-check('a token cache that is an array has no user binding', () => {
-  const dir = path.join(sandbox, 'token-array')
-  fs.mkdirSync(path.join(dir, '.gbrain'), { recursive: true })
-  fs.writeFileSync(path.join(dir, '.gbrain', 'oauth-token-cache.json'), '[{"access_token":"abc"}]')
-  const credentials = readCredentials({ home: dir, routing: { whoami: null } })
-  if (credentials.userBound) throw new Error('an array cache was read as user-bound')
-  if (credentials.expired !== null) throw new Error(`expired=${credentials.expired}`)
-})
-
-check('a _broken cache is reported broken even when it still carries a token', () => {
-  const dir = path.join(sandbox, 'token-broken')
-  fs.mkdirSync(path.join(dir, '.gbrain'), { recursive: true })
-  fs.writeFileSync(
-    path.join(dir, '.gbrain', 'oauth-token-cache.json'),
-    JSON.stringify({ access_token: 'still-here', expires_at: Date.now() / 1000 + 3600, user_id: 'u', _broken: 'refresh failed' }),
-  )
-  const credentials = readCredentials({ home: dir, routing: { whoami: 't' } })
-  if (!credentials.broken) throw new Error('the _broken marker was ignored')
 })
 
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)

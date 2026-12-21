@@ -3,6 +3,9 @@
   "label": "opencode",
   "tier": "T1",
   "mechanism": "plugin",
+  "capabilities": {
+    "promptSubmit": true
+  },
   "resume": "no blocking end-of-turn hook — records on session execution end or session.idle, or use an external scheduler",
   "projectFiles": [".opencode/plugin/nebis.js"],
   "homeFiles": [".config/opencode/plugin/nebis.js"],

@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { createExternalProvider } from '../src/remote-provider.mjs'
 import { createUiServer } from '../ui/server.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -65,6 +66,16 @@ test('reference directory remote provider completes doctor, publish, verify, and
     assert.equal(doc.status, 0, doc.stderr)
     assert.equal(JSON.parse(doc.stdout).ok, true)
 
+    // Provider list still reports generic info: publish, not the removed put alias.
+    const list = runCli(['remote', 'provider', 'list', '--json'], { cwd: project, env: extEnv })
+    assert.equal(list.status, 0, list.stderr)
+    const custom = JSON.parse(list.stdout).providers.find((provider) => provider.id === 'custom')
+    assert.ok(custom, 'external provider is listed')
+    assert.equal(custom.capabilities.publish, true)
+    assert.equal('put' in custom.capabilities, false)
+    assert.equal('put' in custom.wrappers, false)
+    assert.equal('put' in custom.wrappers.configured, false)
+
     // Publish --write
     const pub = runCli(['remote', 'publish', 'p-20261218-101', '--write', '--scope', 'project', '--json'], { cwd: project, env: extEnv })
     assert.equal(pub.status, 0, pub.stderr)
@@ -78,6 +89,56 @@ test('reference directory remote provider completes doctor, publish, verify, and
     assert.equal(pullData.provider, 'custom')
     assert.equal(pullData.state, 'answered')
     assert.equal(pullData.hits.length, 1)
+    assert.equal(pullData.hits[0].score, 1)
+    assert.equal(pullData.hits[0].chunkIndex, 0)
+    assert.match(pullData.hits[0].text, /validity/i)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('remote-provider/v1 contract exposes publish and not put', () => {
+  const provider = createExternalProvider(DIR_PROVIDER)
+  assert.equal(typeof provider.publish, 'function')
+  assert.equal(provider.put, undefined)
+  assert.equal(provider.CAPABILITIES.publish, true)
+  assert.equal('put' in provider.CAPABILITIES, false)
+  const detected = provider.detect({ env: process.env })
+  assert.equal(detected.wrappers.publish, DIR_PROVIDER)
+  assert.equal('put' in detected.wrappers, false)
+  assert.equal('put' in detected.wrappers.configured, false)
+
+  function assertActionEnum(line) {
+    const value = /"action":\s*(.+?),\s*"payload"/.exec(line)?.[1]
+    assert.ok(value, `action enum not found: ${line}`)
+    const actions = value.replaceAll('"', '').split('|').map((action) => action.trim())
+    assert.ok(actions.includes('publish'), `publish is not an action: ${value}`)
+    assert.ok(!actions.includes('put'), `put is still an action: ${value}`)
+  }
+
+  // Both protocol action enums name publish and not put.
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'remote-provider.mjs'), 'utf8')
+  const sourceEnum = source.split('\n').find((line) => line.includes('"action"'))
+  assertActionEnum(sourceEnum)
+  const doc = fs.readFileSync(path.join(REPO, 'packages', 'skill', 'skills', 'nebis', 'references', 'team-provider.md'), 'utf8')
+  const docEnum = doc.split('\n').find((line) => line.includes('"action"'))
+  assertActionEnum(docEnum)
+
+  // The reference provider rejects the removed action instead of treating it as publish.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-provider-contract-'))
+  try {
+    const remoteDir = path.join(root, 'remote')
+    const req = JSON.stringify({ schema: 1, action: 'put', payload: { slug: 'nebis/should-not-exist', body: '# nope' } })
+    const res = spawnSync(process.execPath, [DIR_PROVIDER], {
+      input: req,
+      encoding: 'utf8',
+      env: { ...process.env, NEBIS_REMOTE_DIR: remoteDir },
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const reply = JSON.parse(res.stdout)
+    assert.equal(reply.ok, false)
+    assert.match(reply.detail, /unsupported action: put/)
+    assert.equal(fs.existsSync(remoteDir), false)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

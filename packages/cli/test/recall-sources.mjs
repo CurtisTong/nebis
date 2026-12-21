@@ -93,7 +93,7 @@ test('项目默认单库，扩展来源只接纳有效晋升记忆、已发布�
   assert(!fs.existsSync(path.join(project, 'stats/recalls')))
   assert.equal(hook(prompt), first.text)
   assert.equal(hook(prompt), '')
-  assert.equal(preview(prompt, '--session', 'one').policy.usedSessionBytes, Buffer.byteLength(first.text))
+  assert.equal(preview(prompt, '--tool', 'zcode', '--session', 'one').policy.usedSessionBytes, Buffer.byteLength(first.text))
   assert.equal(hook(prompt, 'two'), first.text)
   assert(!fs.existsSync(path.join(user, 'stats')))
   assert(!fs.existsSync(path.join(team, 'stats')))

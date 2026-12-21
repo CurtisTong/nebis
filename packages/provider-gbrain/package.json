@@ -1,0 +1,42 @@
+{
+  "name": "@nebis/provider-gbrain",
+  "version": "0.6.1",
+  "description": "The gbrain remote knowledge provider for nebis: adapts gbrain-put-smart / gbrain-query-smart to the remote-provider/v1 stdin/stdout JSON protocol. Separate from the offline CLI kernel.",
+  "type": "module",
+  "bin": {
+    "nebis-provider-gbrain": "./bin/nebis-provider-gbrain.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "test": "node --test test/adapter.mjs test/protocol.mjs"
+  },
+  "keywords": [
+    "nebis",
+    "remote-provider",
+    "gbrain",
+    "team-knowledge",
+    "provider"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CurtisTong/nebis.git"
+  },
+  "homepage": "https://github.com/CurtisTong/nebis#readme",
+  "bugs": {
+    "url": "https://github.com/CurtisTong/nebis/issues"
+  },
+  "author": "nebis contributors"
+}

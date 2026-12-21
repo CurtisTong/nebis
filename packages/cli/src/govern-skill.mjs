@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig } from './cli-core.mjs'
-import { projectDigest, versionedId } from './exposure.mjs'
+import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, isFixture } from './lifecycle.mjs'
 import { applyRejectionHistory, hydrateReplay } from './proposal.mjs'
 import { classify, DEFAULTS, passesGate } from './risk.mjs'

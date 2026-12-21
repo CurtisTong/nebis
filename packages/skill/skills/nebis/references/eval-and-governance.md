@@ -1,6 +1,8 @@
 # nebis · 评测、治理、发布与回放细则（按需查阅）
 
 > 本文档承接自原 `SKILL.md` 的高密度扩展口径，仅在执行自动召回调优、任务验收、A/B 实验、ROI 计价、团队发布或脚本回放时按需阅读。主闭环见 `../SKILL.md`。
+>
+> **0.7.x 冻结期**：本文中的 `nebis <eval 命令>` 顶层写法仍 100% 兼容，但非 `--json` 调用会向 stderr 输出弃用提示；新写法是 `nebis eval <命令>`（分组内命令清单见 `nebis eval --json`）。`reflection-usage` 同样冻结，计划迁入 `@nebis/dsh`。
 ## 任务前召回与采纳后复查
 
 用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code` 或 `codex`。用 `nebis adapters --json` 查看各宿主的 `autoRecall` 能力。项目默认只查本库，`RECALL_SOURCES` 显式增加团队、已晋升的用户记忆或内置技能，`RECALL_SEMANTIC_GROUPS` 可定义本地同义词。先核对来源和发送授权。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。
@@ -62,11 +64,13 @@ export:
 1. only a proposal already in `merged/` can be published — the human gate has
    happened, and publishing does not re-decide it;
 2. `nebis publish <id>` prints the plan (slug, body hash, policy, every refusal
-   reason) and writes nothing; `--write` is what runs the platform's
-   team-routing wrapper;
-3. success is `verified`, which means `gbrain-query-smart` returned the page
-   with this proposal's id and body hash. A wrapper exit code is never enough:
-   the platform can report `0` while the team side failed.
+   reason) and writes nothing; `--write` is what runs the configured remote
+   provider (`NEBIS_REMOTE_PROVIDER` / `REMOTE_PROVIDER`, e.g.
+   `@nebis/provider-gbrain`). There is no built-in provider: with none
+   configured the command says so instead of falling back to a backend;
+3. success is `verified`, which means the provider's `verify` read the page
+   back with this proposal's id and body hash. A provider exit code is never
+   enough: it can report `0` while the remote side failed.
 
 `nebis publish all [--write]` applies the same decision to every merged proposal
 that is eligible and not published yet. It never overrides anything: a job parked
@@ -77,8 +81,11 @@ store. `nebis pull` only prints what the team brain returns; it writes nothing.
 
 Run it only when the user asks you to publish, and never to "share" something
 you decided was useful. Skills are refused unless the team turned
-`PUBLISH_ALLOW_SKILLS` on, and a withdrawn page needs a team admin — the
-wrapper has no delete path. 仅检查本机配置时用 `nebis provider doctor gbrain --no-probe`。省略 `--no-probe` 会发起团队查询。`nebis publish retry` 可能重新发送内容，只有在用户授权的发布范围内才能执行。
+`PUBLISH_ALLOW_SKILLS` on, and a withdrawn page needs a team admin when the
+provider has no delete path (the gbrain provider's wrapper does not). 仅检查本机
+provider 配置时用 `nebis provider doctor --no-probe`（已配置的 provider id 是
+`custom`）。省略 `--no-probe` 会发起团队查询。`nebis publish retry` 可能重新发送
+内容，只有在用户授权的发布范围内才能执行。
 
 
 ## /nebis replay: measure, don't type numbers
@@ -140,4 +147,3 @@ express. A `number` command that exits non-zero is not scored at all; set
 
 Do not type `baseline`, `candidate` or `sigma` into a proposal. The kernel
 ignores them and reads the run file.
-

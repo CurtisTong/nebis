@@ -1,7 +1,7 @@
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { detectConflicts } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
-import { versionedId } from './exposure.mjs'
+import { versionedId } from './exposure-key.mjs'
 import { memoryHistory, governMemory } from './govern-memory.mjs'
 import { policyHistory, governPolicy } from './govern-policy.mjs'
 import { governSkill } from './govern-skill.mjs'

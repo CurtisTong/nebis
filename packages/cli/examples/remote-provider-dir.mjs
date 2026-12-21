@@ -89,7 +89,7 @@ if (action === 'detect') {
       checks: [{ id: 'remote-dir', status: 'ok', detail: `target directory: ${dir}` }],
     })
   }
-} else if (action === 'publish' || action === 'put') {
+} else if (action === 'publish') {
   if (!dir) {
     reply({ ok: false, rc: 1, detail: 'NEBIS_REMOTE_DIR is not set' })
   } else {

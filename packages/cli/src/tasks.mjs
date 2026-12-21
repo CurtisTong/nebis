@@ -5,7 +5,7 @@ import { explicitTaskKey, readBoundaries, readTaskLog, taskDirectory, taskFile, 
 import { attachDecisions } from './decisions.mjs'
 import { readSynced } from './sync.mjs'
 import { readTestResult } from './test-results.mjs'
-import { exposureWindow, versionedId } from './exposure.mjs'
+import { exposureWindow, versionedId } from './exposure-key.mjs'
 import { chineseText } from './locale.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { isExplicitCorrection, origin, projectOf } from './observations.mjs'

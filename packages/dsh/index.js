@@ -6,7 +6,7 @@ import os from 'node:os'
 
 import path from 'node:path'
 
-import { createPanel, createRootResolver, runKernelJson } from './panel.js'
+import { createPanel, createRootResolver, kernelEnv, runKernelJson } from './panel.js'
 import { createReflector } from './reflection.js'
 import { createReceipts } from './receipts.js'
 
@@ -537,6 +537,8 @@ function spawnQuiet(command, args, { cwd, input = null, label, timeoutMs = 30_00
     const child = spawn(command, args, {
       stdio: [input === null ? 'ignore' : 'pipe', input === null ? 'ignore' : 'pipe', 'pipe'],
       cwd,
+      // Tell the kernel where this host's adapter lives (the DSH profile).
+      env: kernelEnv(process.env),
     })
     // 持续排空输出，超过上限即无法核对整份回包。
     let stdout = ''
@@ -802,7 +804,10 @@ function installRecall(ctx, sessionState, command, commandArgs) {
         state.recallCwd = cwd
         state.recallIds = hostIds(payload)
         const args = [...commandArgs, 'hook', '--tool', 'deepseek-harness', '--source', 'plugin', '--scope', 'user']
-        const run = promisify(execFile)(command, args, { cwd, signal, timeout: 2500, killSignal: 'SIGKILL', maxBuffer: 65536 })
+        const run = promisify(execFile)(command, args, {
+          cwd, signal, timeout: 2500, killSignal: 'SIGKILL', maxBuffer: 65536,
+          env: kernelEnv(process.env),
+        })
         run.child.stdin.on('error', () => {})
         run.child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, ...hostIds(state.startIds, state.recallIds), prompt }))
         const { stdout } = await run

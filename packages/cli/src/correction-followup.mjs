@@ -1,6 +1,6 @@
 import { loadConfig } from './cli-core.mjs'
 import { activeReviewExperiment } from './experiment.mjs'
-import { exposureWindow } from './exposure.mjs'
+import { exposureWindow } from './exposure-key.mjs'
 import { fingerprintsFor, origin, withinProject } from './observations.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { buildTasks } from './tasks.mjs'

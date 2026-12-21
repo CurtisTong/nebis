@@ -1,0 +1,95 @@
+/**
+ * `init` and `gc` command implementations.
+ *
+ * Store creation and retention, both in the ops group.
+ *
+ * Extracted from cli.mjs (batch 7b) without behaviour changes.
+ */
+
+import os from 'node:os'
+import { applyGc, planGc } from './gc.mjs'
+import { initScope, layout, withStoreLock } from './store.mjs'
+import { exists } from './util.mjs'
+import { assertProjectDirectory, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+
+export function cmdInit(flags, cwd) {
+  // `init` creates a store, so it defaults to project rather than following
+  // the write heuristic (which would look for an already-initialised root).
+  const scope = flags.scope ?? 'project'
+  if (scope === 'team') die('the team source is read-only; nothing writes to it', 2)
+  if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
+  assertProjectDirectory(scope, cwd)
+  const { created, root } = initScope(scope, { cwd })
+  out({ scope, root, created }, flags.json, `${created ? 'created' : 'exists'}  ${scope}  ${root}`)
+}
+
+export function cmdGc(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  if (!exists(layout(scope, { cwd, home }).root)) {
+    die(`no ${scope} store at ${layout(scope, { cwd, home }).root} — run nebis init first`, 2)
+  }
+  const config = loadConfig(cwd)
+  const result = withStoreLock(
+    scope,
+    () => applyGc(planGc(scope, { cwd, home, config }), { write: flags.write }),
+    { cwd },
+  )
+  const planned = Object.values(result.plans).reduce((sum, files) => sum + files.length, 0)
+  const text = [
+    flags.write
+      ? result.failed > 0
+        ? `gc (${result.removed.length - (result.usageDropped > 0 ? 1 : 0)} of ${planned} removed, ${result.failed} failed)`
+        : 'gc (files removed)'
+      : 'gc plan (dry run — add --write to apply)',
+    `scope: ${scope}`,
+    ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
+    `usage        ${String(result.usage.dropped).padStart(4)}`,
+    // What `gc` kept of the removed files: the only record of a window that
+    // retention just deleted. A dry run prints the count it would write.
+    `stats        ${String(result.stats?.planned ?? 0).padStart(4)}` +
+      `${flags.write ? `  (${result.stats?.recorded ?? 0} recorded)` : '  (planned rows)'}`,
+    '',
+    result.failed > 0
+      ? `${result.failed} file(s) could not be removed; they are still in the store.`
+      : result.removed.length > 0
+        ? `${result.removed.length} file(s) updated/removed.`
+        : 'nothing removed.',
+    ...(result.unmanagedReports?.length
+      ? [
+          '',
+          `note — ${result.unmanagedReports.length} director${result.unmanagedReports.length === 1 ? 'y' : 'ies'} in reports/ ${result.unmanagedReports.length === 1 ? 'is' : 'are'} not pruned:`,
+          ...result.unmanagedReports.map((entry) => `  ${entry}`),
+          '  the retention window covers files directly inside reports/ only',
+        ]
+      : []),
+    ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
+  ].join('\n')
+  out(
+    {
+      dryRun: !flags.write,
+      scope,
+      counts: {
+        ...Object.fromEntries(Object.entries(result.plans).map(([name, files]) => [name, files.length])),
+        usage: result.usage.dropped,
+      },
+      plans: result.plans,
+      usage: { file: result.usage.file, dropped: result.usage.dropped },
+      // `planned` counts the rows this run would write, `recorded` the ones it
+      // wrote: a difference is a store the report will under-count, and saying
+      // which is which is the whole point of keeping the count at all.
+      stats: result.stats ?? { file: null, planned: 0, recorded: 0 },
+      removed: result.removed,
+      // Directories in reports/ are outside the retention window; saying so is
+      // better than a count that reads as "the whole directory is managed".
+      unmanagedReports: result.unmanagedReports ?? [],
+      warnings: result.warnings ?? [],
+      failed: result.failed ?? 0,
+    },
+    flags.json,
+    text,
+  )
+  // A deletion that did not happen is a runtime failure, not a success with a
+  // warning: a cron job pruning the store needs to notice.
+  if (result.failed > 0) process.exit(1)
+}

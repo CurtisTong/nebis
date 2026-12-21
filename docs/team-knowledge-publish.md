@@ -1,5 +1,15 @@
 # 发布到托管团队知识库：实现记录与阶段 A 清单
 
+> **0.7.x Phase 2a 迁移（2026-12-18）**：gbrain 适配器已迁出内核，现位于独立包
+> `packages/provider-gbrain/`（`@nebis/provider-gbrain`，bin `nebis-provider-gbrain`），
+> 通过 `remote-provider/v1` stdin/stdout 协议接入。内核
+> `packages/cli/src/remote-provider.mjs` 不再静态导入 gbrain：未配置
+> `NEBIS_REMOTE_PROVIDER` / `REMOTE_PROVIDER` 时返回 `null`，需要远端 provider 的命令
+> 会提示“未配置远端 provider”。本文以下为迁移前的实现记录，其中
+> `packages/cli/src/gbrain.mjs` 与 `packages/cli/test/support/team-stub.mjs`
+> 已分别移至 `packages/provider-gbrain/src/gbrain.mjs` 与
+> `packages/provider-gbrain/test/support/team-stub.mjs`。
+
 > **状态**：V1（阶段 B + C）已实现并通过本地测试；阶段 A 的平台契约仍有五项需要真实团队库实测。
 > 本文是设计稿的实施记录：哪些事情现在为真、依据是什么、哪些还不能声称。
 >

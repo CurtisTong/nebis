@@ -158,8 +158,31 @@ executable script. The kernel communicates strictly over stdin/stdout JSON and
 never makes network calls of its own:
 
 ```json
-{ "schema": 1, "action": "doctor|detect|query|listPages|verify|put|withdraw", "payload": {} }
+{ "schema": 1, "action": "detect|doctor|query|listPages|verify|publish|withdraw", "payload": {} }
 ```
 
 The wrapper returns a single JSON object on stdout (e.g. `{ "ok": true, "checks": [...] }`
 for `doctor`, or `{ "ok": true, "teamSeen": true, "hits": [...] }` for `query`).
+
+With neither `NEBIS_REMOTE_PROVIDER` nor `REMOTE_PROVIDER` set there is no remote
+provider: `resolveRemoteProvider()` is `null`, `nebis remote provider list` is
+empty, and the commands that need one (`pull`, `publish all --write`, `publish <id> --write`, `remote
+provider doctor`) say “no remote provider configured”. The kernel has no
+built-in backend. The former built-in gbrain adapter is now the separate package
+[`@nebis/provider-gbrain`](../../../../../packages/provider-gbrain/README.md),
+which speaks this protocol; configure it like any other provider:
+
+```bash
+export NEBIS_REMOTE_PROVIDER="$(command -v nebis-provider-gbrain)"
+nebis remote provider doctor
+```
+
+Two optional response fields carry information the kernel must not hardcode:
+
+- `publish` may return `terminalRefusal: "<code>"` with a human `reason` when the
+  same body will meet the same refusal on every retry. The kernel parks the job
+  as `needs-review` (`wrapper-refused(<code>): <reason>`) instead of retrying it.
+  The gbrain provider returns this for its wrapper's `revision_required` refusal.
+- `verify` may return `consulted: false` when the remote was not actually asked
+  (for example the team query was not routed). The kernel then records the miss
+  as `team-not-consulted`, not as evidence that the page is absent.

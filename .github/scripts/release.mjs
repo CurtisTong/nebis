@@ -16,7 +16,7 @@ async function localPackages({ run, readManifest = readJson }) {
   const sha = (await run('git', ['rev-parse', 'HEAD'])).trim()
   const packed = JSON.parse(await run('npm', ['pack', '--workspaces', '--offline', '--dry-run', '--ignore-scripts', '--json']))
   // npm pack 的顺序不保证依赖在前，cli 必须先于入口和 ledger 发布。
-  const packages = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger'].map((dir) => {
+  const packages = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger', 'provider-gbrain'].map((dir) => {
     const name = `@nebis/${dir}`
     const pkg = packed.find((item) => item.name === name)
     if (!pkg?.integrity?.startsWith('sha512-') || !pkg.version) throw new Error(`无法打包 ${name}`)

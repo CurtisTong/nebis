@@ -10,13 +10,15 @@ import { readJsonl, resolveOnPath } from './util.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { initScope, layout } from './store.mjs'
 import { oneLine } from './text.mjs'
-import { applyPlan, directCommand, planWiring, setupEvents as events, zcodeRemovalText } from './wire.mjs'
+import { applyPlan, directCommand, planWiring, removalText, requiresTrust, setupEvents as events } from './wire.mjs'
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const groups = (config, tool) => tool === 'zcode' ? config.hooks?.events : config.hooks
+const valueAt = (object, keys) => keys.reduce((node, key) => node?.[key], object)
+const hooksOf = (config, adapter) => valueAt(config, adapter.wire?.hooksPath ?? ['hooks'])
 
-function planRemoval(config, before, wiring, tool, scope, refuse) {
-  const current = groups(config, tool)
+function planRemoval(config, before, wiring, adapter, scope, refuse) {
+  const tool = adapter.id
+  const current = hooksOf(config, adapter)
   const removedEvents = []
   let removed = 0
   for (const name of events[tool]) {
@@ -43,7 +45,7 @@ function planRemoval(config, before, wiring, tool, scope, refuse) {
     }
   }
   const action = removed ? 'update' : 'unchanged'
-  const after = removed && tool === 'zcode' ? zcodeRemovalText(wiring.file, config, removedEvents) : JSON.stringify(config, null, 2) + '\n'
+  const after = removed ? removalText(adapter, wiring.file, config, removedEvents) : JSON.stringify(config, null, 2) + '\n'
   return {
     plan: { id: tool, file: wiring.file, exists: before !== null, action, before, after },
     wiring: { ...wiring, action, removed, removedEvents, verified: !removed, status: removed ? 'installed' : 'uninstalled' },
@@ -54,7 +56,7 @@ function inspectWiring(adapter, opts) {
   const tool = adapter.id
   const file = adapter.wire[opts.scope](opts.scope === 'project' ? opts.cwd : opts.home)
   const wiring = { file, action: 'error', status: 'invalid', missingEvents: [], staleEvents: [],
-    uninstall: opts.uninstall, removed: 0, removedEvents: [], needsTrust: !opts.uninstall && (tool === 'codex' || (tool === 'zcode' && opts.scope === 'project')),
+    uninstall: opts.uninstall, removed: 0, removedEvents: [], needsTrust: !opts.uninstall && requiresTrust(adapter, opts.scope),
     applied: false, backup: null, verified: false, reason: null }
   let pathsChecked = false
   const refuse = (reason, status = 'invalid') => ({ pathsChecked, wiring: { ...wiring, status, reason } })
@@ -84,12 +86,11 @@ function inspectWiring(adapter, opts) {
     return refuse('Invalid JSON. Repair the host configuration before running setup.')
   }
   if (!object(config) || ('hooks' in config && !object(config.hooks))) return refuse('Invalid configuration or hooks object.')
-  const enabled = tool === 'zcode' ? config.hooks?.enabled : tool === 'claude-code' ? config.disableAllHooks : undefined
+  const hookSwitch = adapter.wire?.enableSwitch
+  const enabled = hookSwitch ? valueAt(config, hookSwitch.path) : undefined
   if (enabled !== undefined && typeof enabled !== 'boolean') return refuse('Invalid hook enable switch.')
-  if (tool === 'zcode' ? enabled === false : enabled === true) {
-    return refuse(tool === 'zcode' ? 'ZCode hooks.enabled is false.' : 'Claude Code disableAllHooks is true.', 'disabled')
-  }
-  const current = groups(config, tool)
+  if (hookSwitch && enabled === hookSwitch.off) return refuse(hookSwitch.reason, 'disabled')
+  const current = hooksOf(config, adapter)
   if (current !== undefined && !object(current)) return refuse('Invalid hook events object.')
   for (const name of events[tool]) {
     const list = current?.[name]
@@ -100,7 +101,7 @@ function inspectWiring(adapter, opts) {
     }
   }
 
-  if (opts.uninstall) return { pathsChecked, ...planRemoval(config, before, wiring, tool, opts.scope, refuse) }
+  if (opts.uninstall) return { pathsChecked, ...planRemoval(config, before, wiring, adapter, opts.scope, refuse) }
   const plan = planWiring(adapter, opts)
   if (plan.action === 'error') return refuse(plan.reason, plan.disabled ? 'disabled' : 'invalid')
   if (plan.before !== before) return refuse('Cannot plan hooks. Check the configuration and retry.')
@@ -160,11 +161,11 @@ function activity(scope, tool, opts, readable) {
 }
 
 function detectTools(project, home, scope, uninstall) {
-  return BUILTIN_ADAPTERS.filter(({ id }) => Object.hasOwn(events, id)).map(({ id, projectFiles, homeFiles }) => {
+  return BUILTIN_ADAPTERS.filter(({ id }) => Object.hasOwn(events, id)).map(({ id, binary, projectFiles, homeFiles }) => {
     const detectedBy = []
     if (projectFiles(project).some(fs.existsSync)) detectedBy.push('project')
     if (homeFiles(home).some(fs.existsSync)) detectedBy.push('user')
-    const command = resolveOnPath(id === 'claude-code' ? 'claude' : id)
+    const command = resolveOnPath(binary ?? id)
     if (command && fs.statSync(command, { throwIfNoEntry: false })?.isFile()) detectedBy.push('PATH')
     return { tool: id, detectedBy, command: `nebis setup --tool ${id} --scope ${scope}${uninstall ? ' --uninstall' : ''}` }
   })
@@ -219,8 +220,9 @@ function setupReason(reason) {
   return `安装失败，请检查权限和本地环境（${reason}）`
 }
 
-function report({ version, tool, scope, write, store, wiring, activity, suggestions }, zh) {
+function report({ version, tool, scope, write, store, wiring, activity, suggestions }, zh, adapter) {
   const { environment, upgrade, compatibility, uninstall } = wiring
+  const skillReads = adapter.capabilities?.skillRead === true
   const states = { installed: '已安装', uninstalled: '无受管命令', missing: '未安装', outdated: '需要更新', disabled: '已禁用', invalid: '无效', create: '新建', update: '更新', unchanged: '无需修改', error: '拒绝', current: '版本一致', 'local-newer': '本地版本较新', 'local-older': '本地版本较旧', unknown: '无法确认本地版本' }
   const sources = { project: '项目配置', user: '用户配置', PATH: 'PATH' }
   const recommendations = environment.recommendations.map(({ detectedBy, command }) => {
@@ -235,7 +237,7 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
     ...recommendations,
     `离线版本检查  ${states[upgrade.status]} ${upgrade.local ?? ''}`,
     '隐私范围  接入后，真实 UserPromptSubmit 在本地记录任务摘要统计，不保存提示正文。召回的资料可能发送给宿主模型。',
-    `本地记录包含会话信号、用量${tool === 'codex' ? '' : '和受管技能读取'}。sync 仅在显式指定 --db 时读取数据库。实验需要主动启用。`,
+    `本地记录包含会话信号、用量${skillReads ? '和受管技能读取' : ''}。sync 仅在显式指定 --db 时读取数据库。实验需要主动启用。`,
     `存储${store.initialized ? '已初始化' : '未初始化'}  ${store.root}`,
     `钩子${states[wiring.status]}（${states[wiring.action]}）  ${wiring.file}`,
     wiring.command && `目标命令  ${wiring.command}`,
@@ -254,7 +256,7 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
     ...recommendations,
     `Offline version check  ${upgrade.status} ${upgrade.local ?? ''}`,
     'Privacy  Live UserPromptSubmit hooks store local task summaries with no prompt text. Recalled material may reach the host model.',
-    `Local records include session signals${tool === 'codex' ? ' and usage' : ', usage and managed skill reads'}. sync requires an explicit --db. Experiments are opt-in.`,
+    `Local records include session signals${skillReads ? ', usage and managed skill reads' : ' and usage'}. sync requires an explicit --db. Experiments are opt-in.`,
     `Store ${store.initialized ? 'initialized' : 'missing'}  ${store.root}`,
     `Hooks ${wiring.status} (${wiring.action})  ${wiring.file}`,
     wiring.command && `Target  ${wiring.command}`,
@@ -275,7 +277,7 @@ export function cmdSetup(flags, args, cwd) {
   const zh = chineseText(flags)
   const extra = Object.keys(flags).find((key) => flags[key] !== false && !['tool', 'scope', 'write', 'uninstall', 'json', 'locale'].includes(key))
   if (args.length || extra || (flags.tool !== undefined && !Object.hasOwn(events, flags.tool)) || !['project', 'user'].includes(scope)) {
-    die('usage: nebis setup [--tool zcode|claude-code|codex] [--scope project|user] [--uninstall] [--write] [--json]', 2)
+    die(`usage: nebis setup [--tool ${Object.keys(events).join('|')}] [--scope project|user] [--uninstall] [--write] [--json]`, 2)
   }
   assertProjectDirectory(scope, cwd)
   const home = os.homedir()
@@ -338,9 +340,8 @@ export function cmdSetup(flags, args, cwd) {
   } else {
     suggest(`After upgrading or moving the CLI, check the pinned path with nebis setup ${target}.`, `升级或移动 CLI 后，请运行 nebis setup ${target} 检查固定路径。`)
   }
-  if (wiring.needsTrust && tool === 'codex') {
-    suggest('Use /hooks in Codex to trust UserPromptSubmit and SessionEnd. Review trust after command changes.', '请在 Codex 的 /hooks 中审查并信任 UserPromptSubmit 和 SessionEnd。命令变更后需重新审查。')
-  } else if (wiring.needsTrust) suggest('Review workspace hook trust in ZCode Settings. Setup never grants trust.', '请在 ZCode 设置中审查工作区钩子信任，setup 不会自动授信。')
+  const trustHint = wiring.needsTrust ? adapter.wire?.trust?.hint : null
+  if (trustHint) suggest(trustHint.en, trustHint.zh)
   const seen = activity(scope, tool, opts, pathsChecked)
   if (!uninstall && wiring.upgrade.status.startsWith('local-')) suggest('Check the local CLI version with nebis --version before re-wiring.', '本地版本与当前 CLI 不同，请先用 nebis --version 核对版本和路径。')
   if (!uninstall && !wiring.reason) {
@@ -349,5 +350,5 @@ export function cmdSetup(flags, args, cwd) {
     suggest('Run nebis doctor to diagnose hooks and nebis status to review recorded activity.', '运行 nebis doctor 诊断钩子，运行 nebis status 查看记录状态。')
   }
   const result = { version: VERSION, tool, scope, write, store, wiring, activity: seen, suggestions }
-  out(result, flags.json, flags.json ? undefined : report(result, zh))
+  out(result, flags.json, flags.json ? undefined : report(result, zh, adapter))
 }

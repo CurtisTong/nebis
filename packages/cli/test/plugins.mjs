@@ -702,18 +702,21 @@ check('DSH 仅取 turn/end 的实际字段，不信任工具返回值', () => {
   for (const key of ['billing', 'accepted', 'humanMinutes', 'requestHash', 'usageKind']) assert(!Object.hasOwn(empty, key))
 })
 
-check('record 仅保留 OpenCode 和 DSH 插件的有效逐轮用量标记', () => {
+check('record 仅保留插件 payload 中符合 schema 的逐轮用量标记', () => {
   const billing = { provider: 'p', model: 'm', input: 7, output: 3, cacheRead: 12, cacheWrite: 0 }
   const raw = { tool: 'opencode', source: 'plugin', usageKind: 'turn', tokens: { in: 7, out: 3 } }
   const plugin = { source: 'plugin', tool: 'opencode' }
   const dsh = { source: 'plugin', tool: 'deepseek-harness' }
+  const other = { source: 'plugin', tool: 'some-other-plugin' }
   assert.equal(normalize(raw, plugin).usageKind, 'turn')
   assert.equal(normalize({ billing, usageKind: 'turn' }, dsh).usageKind, 'turn')
+  assert.equal(normalize({ ...raw, billing }, other).usageKind, 'turn')
   assert.equal(normalize(raw).usageKind, undefined)
   assert.equal(normalize(raw, { ...plugin, source: 'native-hook' }).usageKind, undefined)
-  assert.equal(normalize({ ...raw, billing }, { ...plugin, tool: 'claude-code' }).usageKind, undefined)
   assert.equal(normalize({ ...raw, usageKind: 'session' }, plugin).usageKind, undefined)
+  assert.equal(normalize({ ...raw, usageKind: undefined }, plugin).usageKind, undefined)
   assert.equal(normalize({ ...raw, tokens: { in: -1, out: 3 } }, plugin).usageKind, undefined)
+  assert.equal(normalize({ ...raw, tokens: { in: 1.5, out: 3 } }, plugin).usageKind, undefined)
   for (const host of [plugin, dsh]) {
     assert.equal(normalize({ ...raw, billing: { ...billing, output: -1 } }, host).usageKind, undefined)
   }

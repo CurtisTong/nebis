@@ -1,9 +1,12 @@
 /**
  * The gbrain adapter: the only module that talks to the hosted team brain.
  *
- * Everything the kernel knows about the platform is here, so the rest of the
- * kernel can keep the promise that it never opens a socket. The contract below
- * was read off the wrapper templates the platform ships
+ * This file lives in its own package (`@nebis/provider-gbrain`) and is reached
+ * from the kernel through the `remote-provider/v1` stdin/stdout protocol
+ * (`src/protocol.mjs` + `bin/nebis-provider-gbrain.mjs`). Nothing in
+ * `@nebis/cli` imports it any more, so the kernel keeps the promise that it
+ * never opens a socket or knows one backend's wording. The contract below was
+ * read off the wrapper templates the platform ships
  * (`setup-team-gbrain/templates/gbrain-put-smart.sh.template`, wrapper
  * 0.59.1.0) rather than guessed, and the parts that were *not* verified on a
  * live team brain are marked. Phase A of `docs/team-knowledge-publish.md` is
@@ -465,13 +468,13 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
   // neither presence nor absence: an absence claim would be made without asking
   // the team, and a success claim without hearing from it.
   if (!first.teamSeen && first.failure === 'no-team-section') {
-    return { state: 'unchecked', detail: first.detail, remote: null, durationMs: first.durationMs }
+    return { state: 'unchecked', consulted: false, detail: first.detail, remote: null, durationMs: first.durationMs }
   }
   if (!first.teamSeen) {
-    return { state: 'unreachable', detail: first.detail, remote: null, durationMs: first.durationMs }
+    return { state: 'unreachable', consulted: false, detail: first.detail, remote: null, durationMs: first.durationMs }
   }
   if (first.teamSeen && !first.ok) {
-    return { state: 'unreachable', detail: first.detail, remote: null, durationMs: first.durationMs }
+    return { state: 'unreachable', consulted: true, detail: first.detail, remote: null, durationMs: first.durationMs }
   }
 
   const owns = first.hits.filter((hit) => ownsProposal(hit, proposalId))
@@ -484,6 +487,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
     if (confirmed) {
       return {
         state: 'verified',
+        consulted: true,
         detail: null,
         durationMs: first.durationMs,
         remote: {
@@ -498,6 +502,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
     }
     return {
       state: 'conflict',
+      consulted: true,
       detail: `${proposalId} is in the team brain with a different body hash`,
       durationMs: first.durationMs,
       remote: { slug: typeof owns[0]?.slug === 'string' ? owns[0].slug : null, bodyHash: null },
@@ -512,6 +517,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
   if (mentions.length > 0) {
     return {
       state: 'conflict',
+      consulted: true,
       detail: `${proposalId} is mentioned by ${typeof mentions[0]?.slug === 'string' ? mentions[0].slug : 'a team page'} without the proposal marker`,
       durationMs: first.durationMs,
       remote: { slug: typeof mentions[0]?.slug === 'string' ? mentions[0].slug : null, bodyHash: null },
@@ -522,10 +528,10 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
   // same page first, so ask once by slug before calling it missing.
   const second = query({ text: slug, home, env, timeoutMs })
   if (!second.teamSeen && second.failure === 'no-team-section') {
-    return { state: 'unchecked', detail: second.detail, remote: null, durationMs: second.durationMs }
+    return { state: 'unchecked', consulted: false, detail: second.detail, remote: null, durationMs: second.durationMs }
   }
   if (!second.teamSeen || (second.teamSeen && !second.ok)) {
-    return { state: 'unreachable', detail: second.detail, remote: null, durationMs: second.durationMs }
+    return { state: 'unreachable', consulted: Boolean(second.teamSeen), detail: second.detail, remote: null, durationMs: second.durationMs }
   }
   // The one question the semantic engine cannot answer is the one that matters
   // right after a write: is the page that was just posted there? Ask the listing,
@@ -555,6 +561,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
       if (Number.isFinite(oldest) && Number.isFinite(floor) && oldest <= floor - CLOCK_SKEW_MS) {
         return {
           state: 'missing',
+          consulted: true,
           detail: `the page is not among the team's ${listing.pages.length} most recently updated pages, and that window reaches back to before this write, so it was removed`,
           remote: null,
           durationMs: listing.durationMs,
@@ -564,6 +571,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
     if (page && Number.isFinite(floor) && Number.isFinite(at) && at >= floor - CLOCK_SKEW_MS) {
       return {
         state: 'verified',
+        consulted: true,
         detail: null,
         durationMs: listing.durationMs,
         remote: {
@@ -584,6 +592,7 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
     // it", and writing again on that evidence is how a duplicate gets made.
     return {
       state: 'unchecked',
+      consulted: true,
       detail: 'the team search returned a full page and this page was not among the hits, which does not prove it is absent',
       remote: null,
       durationMs: second.durationMs,
@@ -592,15 +601,33 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
   if (taken) {
     return {
       state: 'conflict',
+      consulted: true,
       detail: `slug ${slug} already exists in the team brain without this proposal's marker`,
       durationMs: second.durationMs,
       remote: { slug, bodyHash: null },
     }
   }
-  return { state: 'missing', detail: null, remote: null, durationMs: second.durationMs }
+  return { state: 'missing', consulted: true, detail: null, remote: null, durationMs: second.durationMs }
 }
 
 /* --------------------------------------------------------------- the write */
+
+/**
+ * Refusals the wrapper prints that will not change by being retried.
+ *
+ * Each entry is a string the wrapper prints and the reason it is terminal. The
+ * list is deliberately short and measured: a refusal that *might* clear on its
+ * own belongs in a retryable failure, and putting one here would hide a real
+ * transient from `retry`. The kernel never sees these strings: `publish`
+ * returns `terminalRefusal` + `reason`, and the kernel parks the job on those
+ * fields instead of hardcoding one provider's wording.
+ */
+const TERMINAL_REFUSALS = [
+  {
+    needle: 'revision_required',
+    why: 'the personal brain already holds this page and `capture` cannot overwrite it without an expected revision; delete that page (`gbrain delete <slug>`) or publish under a new slug',
+  },
+]
 
 /**
  * Hand one markdown body to the wrapper.
@@ -627,19 +654,24 @@ export function publish({ body, slug, type, home = os.homedir(), env = process.e
   const durationMs = Date.now() - started
   const timedOut = result.error?.code === 'ETIMEDOUT' || result.signal === 'SIGKILL'
   const rc = typeof result.status === 'number' ? result.status : null
+  const stderr = String(result.stderr ?? '')
+  const refusal = typeof rc === 'number' && rc !== 0 ? TERMINAL_REFUSALS.find((entry) => stderr.includes(entry.needle)) : null
   return {
     ok: rc === 0 && !result.error,
     rc,
     timedOut,
     durationMs,
     signal: result.signal ?? null,
+    // A refusal that repeats on every attempt is declared to the kernel so it
+    // can park the job for a person without knowing this provider's words.
+    ...(refusal ? { terminalRefusal: refusal.needle, reason: refusal.why } : {}),
     // The short tail is what a job record carries; the wider `stderr` is what
     // classification reads. A live refusal (`revision_required`) printed its
     // reason before a deprecation warning and a queue line, so a 400-character
     // tail from the end never contained it and the refusal was misfiled as a
     // transient.
-    stderrTail: tail(result.stderr),
-    stderr: String(result.stderr ?? '').slice(-8000),
+    stderrTail: tail(stderr),
+    stderr: stderr.slice(-8000),
     detail: result.error ? String(result.error.message ?? result.error) : null,
   }
 }

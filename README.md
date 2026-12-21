@@ -146,6 +146,7 @@ nebis experiment report --prices prices.json --json
 
 - **Paired evaluation**: Use `nebis preflight --examples` and `nebis preflight --file manifest.json --json` to verify isolated baseline/candidate task folders before dispatch, then evaluate with `nebis impact`, `nebis lessons`, `nebis ranking`, and `nebis pilot`.
 - **Experiment sampling**: During an experiment, DSH samples 20% of tasks per arm for proactive prompts. Stop assessing effects if an arm with a display channel (`reviewSampling.displayChannel` != `none`) has zero responses; when `none`, rely on explicit acceptance and correction evidence.
+- **Frozen eval aliases**: the 20 `eval` commands are frozen in 0.7.x. Their legacy top-level names still work and remain 100% compatible, but a non-`--json` call prints a one-line deprecation notice to stderr and points to `nebis eval <cmd>`; prefer the group form. `reflection-usage` is frozen too and is planned to move to `@nebis/dsh`.
 
 ### Costs, analytics, and governance
 
@@ -203,11 +204,21 @@ A team directory holds `nebis-team.json` and `skills/<name>/SKILL.md` (see [refe
 
 ### Publishing to a hosted team brain
 
-`nebis publish` pushes approved items through platform wrappers (`gbrain-put-smart` / `gbrain-query-smart`) and verifies publication by querying the embedded proposal ID and hash rather than trusting wrapper exit codes:
+`nebis publish` pushes approved items through the configured **remote provider** and verifies publication by querying the embedded proposal ID and hash rather than trusting the provider's exit codes:
 
 - Only `merged/` items can publish; skills require `PUBLISH_ALLOW_SKILLS=true` plus a passing replay gate.
 - User-scope memory claims require an originating repository and cannot reference local paths.
 - Preview with `nebis publish plan` or `nebis publish <id>`; pass `--write` to execute. Read back with `nebis pull`.
+
+The kernel has **no built-in remote backend**: point `NEBIS_REMOTE_PROVIDER` (environment) or `REMOTE_PROVIDER` (config) at any executable that speaks the `remote-provider/v1` stdin/stdout JSON protocol ([contract](packages/skill/skills/nebis/references/team-provider.md)). With neither set, `nebis remote provider list` is empty and `nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` say “no remote provider configured”.
+
+The former built-in gbrain wrappers (`gbrain-put-smart` / `gbrain-query-smart`) are now the separate package [@nebis/provider-gbrain](packages/provider-gbrain/README.md), configured like any other provider:
+
+```bash
+npm install -g @nebis/provider-gbrain
+export NEBIS_REMOTE_PROVIDER="$(command -v nebis-provider-gbrain)"
+nebis remote provider doctor
+```
 
 ### Config
 
@@ -226,7 +237,10 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
 | `SKILL_VERIFICATION` | `"before-after"` (default T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) or `"replay"` (strict scripted gate) |
-| `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; defaults to built-in `gbrain` |
+| `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; unset means no remote provider (no built-in fallback) |
+| `NEBIS_ADAPTER_PATHS` | Colon-separated `node_modules` roots a host declares for adapter discovery (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` remains the higher-priority deliberate override |
+
+Adapter metadata comes from `adapters.mjs` and any discovered `nebis-adapter.json` manifest. A manifest may declare `capabilities`, `protectedPaths`, `exportTargets: { project, user }` (relative path segments beneath the project root / home; targets with `..`, absolute paths or separators inside a segment are ignored) and `translator` (`claude`, `zcode` or `generic`; missing or unknown values use `generic`).
 
 ## What the kernel guarantees
 
@@ -281,7 +295,7 @@ With `--json`, errors emit `{"error": "...", "code": <exit>}` on stdout while ke
 
 ## Commands
 
-See [packages/cli/README.md](packages/cli/README.md) for the complete command table. Run `nebis --help` for the 10 core commands and 4 groups (`asset`, `eval` [frozen], `remote`, `ops`), or `nebis --help --all` for every legacy command and flag.
+See [packages/cli/README.md](packages/cli/README.md) for the complete command table. Run `nebis --help` for the 12 core commands and 4 groups (`asset`, `eval` [frozen], `remote`, `ops`), or `nebis --help --all` for every legacy command and flag.
 
 | Group | Key commands |
 |---|---|
@@ -344,7 +358,7 @@ command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is imp
 - **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store).
 - **ZCode**: Desktop test (`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, and uninstall with a loopback model stub.
 
-### npm: a scope and seven trusted publishers
+### npm: a scope and eight trusted publishers
 
 Releases publish via `.github/workflows/release.yml` using npm **Trusted Publisher** (OIDC `id-token: write`, Node 24 / npm ≥ 11.5.1), without stored tokens.
 
@@ -368,7 +382,7 @@ Releases publish via `.github/workflows/release.yml` using npm **Trusted Publish
 
 ## Packages
 
-Seven packages live in this workspace. All seven share one version until 1.0:
+Eight packages live in this workspace. All eight share one version until 1.0:
 
 | Package | Role |
 |---|---|
@@ -379,12 +393,13 @@ Seven packages live in this workspace. All seven share one version until 1.0:
 | `@nebis/opencode` | opencode plugin |
 | `@nebis/registry` | Offline team knowledge registry |
 | `@nebis/ledger` | Multi-machine analytics merger & HTML renderer |
+| `@nebis/provider-gbrain` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
 
 ## Releasing
 
-All seven packages (`@nebis/cli`, `@nebis/nebis`, `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/ledger`) publish together via CI (`Trusted Publisher` OIDC, provenance enabled):
+All eight packages (`@nebis/cli`, `@nebis/nebis`, `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/ledger`, `@nebis/provider-gbrain`) publish together via CI (`Trusted Publisher` OIDC, provenance enabled):
 
-1. Bump all seven versions and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
+1. Bump all eight versions and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
 2. Ensure each package has a Trusted Publisher configured on npmjs.com.
 3. Push tag `vX.Y.Z` to trigger `.github/workflows/release.yml`.
 

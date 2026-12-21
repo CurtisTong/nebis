@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 
+import { getAdapter } from './adapters.mjs'
 import { anonymousSession, billingOf, hostIdDigest, measurements } from './record.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
@@ -608,36 +609,47 @@ function zcodeSignal(raw, base) {
   return { ...base, outcome: 'partial', signals: makeSignals(1, 0, [ref], []) }
 }
 
-export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {}) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new TypeError('hook payload must be a JSON object')
+/**
+ * The generic payload/transcript scanner, also the fallback for a missing or
+ * unknown descriptor. `measurePayload` additionally records the raw billing /
+ * request fields for hosts whose own hook events carry them.
+ */
+function translateGeneric(raw, { tool, cwd, measurePayload = false }) {
+  const transcriptPath = transcriptPathOf(raw)
+  const base = baseRecord(raw, tool, cwd)
+  const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
+  const entries = read === null ? [] : parseLines(read.text)
+  const acc = entries.length > 0 ? genericAccumulator(entries) : genericAccumulator(raw)
+  // A tool may put the error on the event itself ("error": "...") without an
+  // is_error flag. Treat a top-level error as one S1, not as a clean run.
+  if (acc.errors === 0 && raw.error != null && raw.error !== '') {
+    acc.errors = 1
+    acc.errorRefs.push('payload:error')
   }
+  const evidenced = entries.length > 0 && hasSessionEvidence(entries)
+  return {
+    ...base,
+    ...(measurePayload ? hookMeasurements(raw, payloadUsage(raw)) : {}),
+    outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
+    signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs, acc.correctionCategories),
+    artifacts: { files_written: acc.writes },
+    tokens: acc.tokens,
+  }
+}
 
+// Events the zcode translator reads as a standalone signal instead of scanning
+// the transcript.
+const ZCODE_SIGNAL_EVENTS = new Set(['UserPromptSubmit', 'PostToolUseFailure'])
+
+function translateZcode(raw, { tool, cwd }) {
+  const event = raw.hook_event_name ?? raw.hookEventName
+  if (ZCODE_SIGNAL_EVENTS.has(event)) return zcodeSignal(raw, baseRecord(raw, tool, cwd))
+  return translateGeneric(raw, { tool, cwd, measurePayload: true })
+}
+
+function translateClaude(raw, { tool, cwd }) {
   const event = raw.hook_event_name ?? raw.hookEventName
   const transcriptPath = transcriptPathOf(raw)
-  if (tool !== 'claude-code') {
-    const base = baseRecord(raw, tool, cwd)
-    if (tool === 'zcode' && ['UserPromptSubmit', 'PostToolUseFailure'].includes(event)) return zcodeSignal(raw, base)
-    const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
-    const entries = read === null ? [] : parseLines(read.text)
-    const acc = entries.length > 0 ? genericAccumulator(entries) : genericAccumulator(raw)
-    // A tool may put the error on the event itself ("error": "...") without an
-    // is_error flag. Treat a top-level error as one S1, not as a clean run.
-    if (acc.errors === 0 && raw.error != null && raw.error !== '') {
-      acc.errors = 1
-      acc.errorRefs.push('payload:error')
-    }
-    const evidenced = entries.length > 0 && hasSessionEvidence(entries)
-    return {
-      ...base,
-      ...(tool === 'zcode' ? hookMeasurements(raw, payloadUsage(raw)) : {}),
-      outcome: acc.errors > 0 ? 'partial' : read?.truncated || !evidenced ? 'unknown' : 'success',
-      signals: makeSignals(acc.errors, acc.corrections, acc.errorRefs, acc.correctionRefs, acc.correctionCategories),
-      artifacts: { files_written: acc.writes },
-      tokens: acc.tokens,
-    }
-  }
-
   const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
   let incomplete = read?.truncated
   const entries = read === null ? [] : parseLines(read.text, () => { incomplete = true })
@@ -678,4 +690,26 @@ export function translateHook(raw, { tool = 'unknown', cwd = process.cwd() } = {
     artifacts: { files_written: acc.writes },
     tokens: acc.tokens,
   }
+}
+
+// Translator names are declared by adapter descriptors in adapters.mjs. The
+// registry is keyed by that name, never by the host id, so a third-party
+// manifest can choose a translator (or inherit `generic` when it declares none).
+const TRANSLATORS = { claude: translateClaude, zcode: translateZcode, generic: translateGeneric }
+
+/**
+ * The translator name an adapter descriptor declares. A descriptor without the
+ * field, or with a name this kernel does not implement, stays on `generic`.
+ */
+export function translatorFor(tool, { cwd = process.cwd(), kernelRoot = null } = {}) {
+  const declared = getAdapter(tool, { cwd, kernelRoot })?.translator
+  return typeof declared === 'string' && Object.hasOwn(TRANSLATORS, declared) ? declared : 'generic'
+}
+
+export function translateHook(raw, { tool = 'unknown', cwd = process.cwd(), kernelRoot = null } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('hook payload must be a JSON object')
+  }
+
+  return TRANSLATORS[translatorFor(tool, { cwd, kernelRoot })](raw, { tool, cwd })
 }

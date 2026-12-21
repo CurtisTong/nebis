@@ -8,7 +8,7 @@ import { release } from './release.mjs'
 const registry = 'https://registry.npmjs.org'
 const version = '1.2.3'
 const sha = 'a'.repeat(40)
-const names = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger']
+const names = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger', 'provider-gbrain']
 const packages = names.map((dir) => {
   const name = `@nebis/${dir}`
   const integrity = `sha512-${createHash('sha512').update(name).digest('base64')}`
@@ -111,7 +111,7 @@ test('部分已发布时重新读取缺失项，只发布仍为 404 的包，完
   }
   await release('publish', io)
   assert.deepEqual(writes, ['packages/cli', 'packages/ledger'])
-  assert.equal(calls.length, 10)
+  assert.equal(calls.length, 11)
   io.reply = undefined
   await release('publish', io)
   assert.equal(writes.length, 2)
@@ -151,7 +151,7 @@ test('冲突版本延迟可见时，先确认来源和摘要再发布依赖包',
     assert.equal(io.now(), 30_000)
   }
   await release('publish', io)
-  assert.equal(writes.length, 7)
+  assert.equal(writes.length, 8)
 })
 
 test('多包发布冲突共享回读期限，永久缺失阻止后续写入', async () => {
@@ -165,7 +165,7 @@ test('多包发布冲突共享回读期限，永久缺失阻止后续写入', as
   assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
 })
 
-test('七包并行，文档和下载可分别延迟，等待过程不重复发布或下载成功项', async () => {
+test('八包并行，文档和下载可分别延迟，等待过程不重复发布或下载成功项', async () => {
   const { io, calls, logs, installs, writes } = fixture()
   io.reply = absent
   await release('publish', io)
@@ -175,14 +175,14 @@ test('七包并行，文档和下载可分别延迟，等待过程不重复发�
     if (name === '@nebis/skill' && stage === 'tarball' && io.now() < 525_000) return absent()
   }
   await release('verify', io)
-  assert.deepEqual(calls.slice(0, 7).map((call) => call.stage), Array(7).fill('doc'))
+  assert.deepEqual(calls.slice(0, 8).map((call) => call.stage), Array(8).fill('doc'))
   assert.ok(calls.every((call) => call.signal instanceof AbortSignal))
   assert.equal(calls.filter((call) => call.name === '@nebis/skill' && call.stage === 'doc').length, 1)
   assert.equal(calls.filter((call) => call.name === '@nebis/cli').length, 2)
-  assert.equal(logs.filter((line) => line.includes('版本文档可见')).length, 7)
-  assert.equal(logs.filter((line) => line.includes('下载及 SHA-512')).length, 7)
+  assert.equal(logs.filter((line) => line.includes('版本文档可见')).length, 8)
+  assert.equal(logs.filter((line) => line.includes('下载及 SHA-512')).length, 8)
   assert.equal(io.now(), 525_000)
-  assert.equal(writes.length, 7)
+  assert.equal(writes.length, 8)
   assert.equal(installs.length, 1)
   assert.ok(!existsSync(installs[0]))
 })

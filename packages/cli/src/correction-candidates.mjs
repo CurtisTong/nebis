@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
-import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
-import { loadConfig } from './cli-core.mjs'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters, observationSource } from './adapters.mjs'
+import { KERNEL_ROOT, loadConfig } from './cli-core.mjs'
 import { isTemporaryCorrection } from './hook.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { fingerprintsFor, origin, projectOf, withinProject } from './observations.mjs'
@@ -24,6 +24,7 @@ function correctionHashes(row, source) {
 
 function collect(rows, scope, cwd, now, days, warnings) {
   const project = scope === 'project' ? discoverProjectRoot(cwd) : null
+  const mechanisms = new Map(allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => [a.id, a.mechanism]))
   const groups = new Map()
   const events = new Map()
   for (const row of rows) {
@@ -59,7 +60,7 @@ function collect(rows, scope, cwd, now, days, warnings) {
     const report = buildTasks(scope, cwd, { now, days, rows: [...events.keys()], evidenceRows: { exposures: [], reads: [] },
       onTask(task, group) {
         for (const row of group.rows) {
-          if (!group.prompts.length && !(row.tool === 'deepseek-harness' && (row.taskHash || row.turn))) continue
+          if (!group.prompts.length && !(observationSource(row, mechanisms) === 'plugin' && (row.taskHash || row.turn))) continue
           for (const event of events.get(row) ?? []) event.taskId = task.id
         }
       },

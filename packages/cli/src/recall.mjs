@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { allAdapters } from './adapters.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking.mjs'
@@ -9,7 +10,7 @@ import { DEFAULTS, recallSources, recallTaskTypes, semanticGroups } from './risk
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { chineseText } from './locale.mjs'
 import { findProjectRoot } from './scope.mjs'
-import { exposureKey, sessionHistory, appendExposure, versionedId } from './exposure.mjs'
+import { exposureKey, sessionHistory, appendExposure, versionedId } from './exposure-key.mjs'
 import { layout, listSkills, memoryHash, readMemory, readSkill, withStoreLock } from './store.mjs'
 import { loadTeam } from './team.mjs'
 import { oneLine } from './text.mjs'
@@ -339,9 +340,10 @@ export function cmdRecall(flags, args, cwd) {
   }
   if (flags.preview) {
     const scope = resolvedScope(flags, cwd)
-    const tools = ['zcode', 'claude-code', 'codex', 'opencode', 'deepseek-harness']
+    const tools = allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((adapter) => adapter.id)
     if (flags.tool && !tools.includes(flags.tool)) die(`recall --preview needs one of ${tools.join(', ')}`, 2)
-    const key = exposureKey(flags.tool ?? 'zcode', flags.session, cwd)
+    // 没指定 --tool 就没有可信的宿主身份：不借用其他宿主的会话历史，也不伪造曝光。
+    const key = flags.tool ? exposureKey(flags.tool, flags.session, cwd) : null
     const warnings = new Set()
     const output = selectContext(text, scope, cwd, loadConfig(cwd), key, Date.now(), warnings, flags)
     const { policy: p, bytes, estimatedTokens, headerBytes } = output

@@ -9,8 +9,9 @@
  *
  * Three rules shape everything below:
  *
- *   1. The wrapper is the only writer. There is no direct HTTP or MCP call here,
- *      and no `gbrain put` that would route around the team-routing layer.
+ *   1. The configured remote provider is the only writer. There is no direct
+ *      HTTP or MCP call here; the kernel only speaks `remote-provider/v1` over
+ *      stdin/stdout to the provider executable the team configured.
  *   2. A process exit code is evidence about the process, not about the team
  *      brain. `verified` requires a query hit carrying this proposal's marker.
  *   3. The local queue is *state*, not a copy. The body is regenerated from the
@@ -26,8 +27,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import * as gbrain from './gbrain.mjs'
-import { EXTERNAL_PROVIDER_ID, configuredRemoteProvider, createExternalProvider, resolveRemoteProvider } from './remote-provider.mjs'
+import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mjs'
 import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
@@ -35,7 +35,6 @@ import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJ
 import { findProjectRoot } from './scope.mjs'
 
 export const SCHEMA = 1
-export const DEFAULT_PROVIDER = gbrain.PROVIDER_ID
 /** One page of team knowledge is still a page; a claim that big is not a claim. */
 const MAX_BODY_BYTES = 64 * 1024
 /** Two consecutive query misses is a pattern, not indexing lag. */
@@ -370,7 +369,7 @@ export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }) {
   }
 }
 
-export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.homedir(), config = {} }) {
+export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.homedir(), config = {}, providerId = null }) {
   const remembered =
     typeof proposal.project === 'string' && looksLikeProject(proposal.project) ? proposal.project : null
   const userScope = storeScope === 'user'
@@ -404,7 +403,10 @@ export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.
     reasons,
     slug: `${policy.prefix}/${proposal.id}`,
     bodyHash,
-    idempotencyKey: `${proposal.id}:${bodyHash}:${DEFAULT_PROVIDER}`,
+    // The target is part of the key: the same knowledge published to a different
+    // remote provider is a different write. With no provider configured the plan
+    // is still local and the key says so rather than naming a backend.
+    idempotencyKey: `${proposal.id}:${bodyHash}:${providerId ?? 'unconfigured'}`,
     title: titleOf(proposal, text),
     project: { name: project.name, id: project.id },
     risk: proposal.risk ?? null,
@@ -551,50 +553,25 @@ function recordAttempt(job, attempt) {
  * Kept separate from `provider doctor` on purpose: doctor is a report, this is a
  * gate. Both read the same files; only this one refuses to run the wrapper.
  */
-export function preflight({ home = os.homedir(), env = process.env, provider = gbrain } = {}) {
-  if (provider?.external === true) {
-    const check = provider.doctor({ probe: false, env })
-    if (check.ok) return { ok: true, wrappers: null, routing: null, credentials: null }
-    const firstFail = (check.checks ?? []).find((c) => c.status === 'fail')
-    return { ok: false, reason: 'provider-not-ready', detail: firstFail?.detail ?? 'external remote provider is not ready' }
+export function preflight({ home = os.homedir(), env = process.env, provider } = {}) {
+  // Every provider is asked the same question, read-only: would a write be
+  // attempted? No branch here knows a backend's files or wording.
+  if (!provider) {
+    return { ok: false, reason: 'provider-not-configured', detail: NO_PROVIDER_MESSAGE }
   }
-  const wrappers = gbrain.resolveWrappers({ home, env })
-  if (!wrappers.put) return { ok: false, reason: 'wrapper-missing', detail: 'the put wrapper is not installed or not executable' }
-  if (!wrappers.query) {
-    // Verification is the only evidence this kernel accepts, and it runs through
-    // the query wrapper. Writing first and discovering that at verify time would
-    // leave a page nobody can confirm — and every retry would write it again.
-    return { ok: false, reason: 'query-wrapper-missing', detail: 'the query wrapper is not installed, so the write could not be verified' }
+  const check = provider.doctor({ probe: false, env })
+  // `preflight` is the provider's answer to "would a write be attempted";
+  // `ok` may also cover a probe that a pre-flight deliberately skips. A
+  // provider that does not distinguish the two gets `ok` from doctor().
+  const ready = typeof check?.preflight === 'boolean' ? check.preflight : Boolean(check?.ok)
+  if (ready) return { ok: true }
+  const firstFail = (Array.isArray(check?.checks) ? check.checks : []).find((entry) => entry.status === 'fail')
+  return {
+    ok: false,
+    reason: 'provider-not-ready',
+    detail: firstFail?.detail ?? 'the remote provider is not ready',
   }
-  const routing = gbrain.readRouting({ home })
-  if (!routing.present) return { ok: false, reason: 'routing-missing', detail: `no ${routing.file}` }
-  if (!routing.enabled) return { ok: false, reason: 'routing-disabled', detail: 'team routing is off (enabled: false)' }
-  if (routing.credentials !== 'configured') {
-    return { ok: false, reason: 'credentials-missing', detail: 'team_brain credentials are placeholders (TBD_) or incomplete' }
-  }
-  const credentials = gbrain.readCredentials({ home, routing })
-  if (!credentials.present) return { ok: false, reason: 'oauth-token-missing', detail: `no ${credentials.file} (${credentials.error})` }
-  if (credentials.broken) return { ok: false, reason: 'oauth-token-broken', detail: 'the token cache is marked _broken' }
-  if (!credentials.userBound) {
-    return { ok: false, reason: 'oauth-token-unbound', detail: 'the token has no user binding, so the team server refuses the write' }
-  }
-  return { ok: true }
 }
-
-/**
- * Refusals that will not change by being retried.
- *
- * Each entry is a string the wrapper prints and the reason it is terminal. The
- * list is deliberately short and measured: a refusal that *might* clear on its
- * own belongs in `retryable-failure`, and putting one here would hide a real
- * transient from `retry`.
- */
-const DETERMINISTIC_REFUSALS = [
-  {
-    needle: 'revision_required',
-    why: 'the personal brain already holds this page and `capture` cannot overwrite it without an expected revision; delete that page (`gbrain delete <slug>`) or publish under a new slug',
-  },
-]
 
 /**
  * Decide the state after a write and a query-back.
@@ -633,12 +610,12 @@ function settle({ result, verified, job, slug }) {
   // Checked before the `unchecked` branch on purpose: a refused write also fails
   // to reach the team, so it would otherwise be filed as "the team was asked and
   // did not surface this page" and retried five times.
-  if (result && (result.rc ?? 0) !== 0) {
-    const stderr = String(result.stderr ?? result.stderrTail ?? '')
-    const refusal = DETERMINISTIC_REFUSALS.find((entry) => stderr.includes(entry.needle))
-    if (refusal) {
-      return { state: 'needs-review', reason: `wrapper-refused(${refusal.needle}): ${refusal.why}`, remote: null }
-    }
+  if (result && typeof result.terminalRefusal === 'string' && result.terminalRefusal !== '') {
+    // A provider that knows a refusal is deterministic says so on its own
+    // result (`terminalRefusal` + human `reason`); the kernel never parses
+    // provider stderr or hardcodes one backend's wording.
+    const why = result.reason ? `: ${oneLine(result.reason)}` : ''
+    return { state: 'needs-review', reason: `wrapper-refused(${result.terminalRefusal})${why}`, remote: null }
   }
   if (verified?.state === 'conflict') {
     return { state: 'needs-review', reason: `conflict: ${verified.detail}`, remote: verified.remote ?? null }
@@ -658,9 +635,12 @@ function settle({ result, verified, job, slug }) {
     // Neither case justifies writing again, so both stay a miss; the reason says
     // which one happened.
     const misses = (job.verify?.misses ?? 0) + 1
-    const notRouted = /no \[team\] section|routing off/i.test(String(verified.detail ?? ''))
+    // `consulted: false` is the protocol's explicit answer; the detail wording is
+    // a compatibility fallback for providers written before that field existed.
+    const notRouted =
+      verified.consulted === false || /no \[team\] section|routing off/i.test(String(verified.detail ?? ''))
     const reason = notRouted
-      ? `team-not-consulted: the wrapper printed no [team] section, so the team was never asked (${verified.detail ?? 'routing off or the team call failed'})`
+      ? `team-not-consulted: the provider did not consult the team, so it was never asked (${verified.detail ?? 'the remote was not asked'})`
       : `team-not-confirmed: the team was asked and did not surface this page (${verified.detail ?? 'the search returned nothing about it'})`
     if (misses >= VERIFY_MISSES_BEFORE_REVIEW) return { state: 'needs-review', reason, misses }
     return { state: 'retryable-failure', reason, misses }
@@ -732,14 +712,14 @@ export function publishItem(options) {
   return locked.value
 }
 
-function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbrain, home = os.homedir(), env = process.env, auto = false, force = false }) {
+function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home = os.homedir(), env = process.env, auto = false, force = false }) {
   const existing = readJob(scope, item.proposalId, { cwd })
   // `readJson` can return an array or a string; only a plain object is a job.
   const usable = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null
   let job = usable ?? {
     schema: SCHEMA,
     proposalId: item.proposalId,
-    provider: DEFAULT_PROVIDER,
+    provider: provider.PROVIDER_ID,
     storeScope: scope,
     kind: item.kind,
     slug: item.slug,
@@ -770,7 +750,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider = gbra
       {
         schema: SCHEMA,
         proposalId: item.proposalId,
-        provider: DEFAULT_PROVIDER,
+        provider: provider.PROVIDER_ID,
         storeScope: scope,
         kind: item.kind,
         slug: item.slug,
@@ -1032,85 +1012,65 @@ function jobLines(job) {
 export function cmdProvider(flags, args, cwd) {
   const action = args[0] ?? 'list'
   const config = loadConfig(cwd)
-  const extCmd = configuredRemoteProvider({ config, env: process.env })
+  const active = resolveRemoteProvider({ config, env: process.env })
+
   if (action === 'list') {
-    const detected = gbrain.detect({})
-    const providers = [
-      {
-        id: detected.id,
-        label: detected.label,
-        available: detected.available,
-        capabilities: gbrain.CAPABILITIES,
-        wrappers: {
-          put: detected.wrappers.put,
-          query: detected.wrappers.query,
-          // Where the platform would install them, so "missing" names a path
-          // even when PATH cannot supply one.
-          expectedPut: detected.wrappers.configured.put,
-          expectedQuery: detected.wrappers.configured.query,
-        },
-        routing: {
-          file: detected.routing.file,
-          present: detected.routing.present,
-          enabled: detected.routing.enabled,
-          credentials: detected.routing.credentials,
-        },
-        credentials: {
-          file: detected.credentials.file,
-          present: detected.credentials.present,
-          userBound: detected.credentials.userBound,
-          expired: detected.credentials.expired,
-        },
-      },
-    ]
-    if (extCmd) {
-      const ext = createExternalProvider(extCmd)
-      const extDet = ext.detect({ env: process.env })
-      providers.push({
-        id: extDet.id,
-        label: extDet.label,
-        available: extDet.available,
-        capabilities: ext.CAPABILITIES,
-        wrappers: extDet.wrappers,
-        routing: extDet.routing,
-        credentials: extDet.credentials,
-      })
+    if (!active) {
+      // Nothing configured is a state, not a crash: say how to configure one.
+      warn(NO_PROVIDER_MESSAGE)
+      out({ providers: [] }, flags.json, NO_PROVIDER_MESSAGE)
+      return
     }
-    const payload = { providers }
+    // Only the configured provider is listed. There is no built-in backend to
+    // put first, and no backend-specific status fields in this generic view.
+    const detected = active.detect({ env: process.env })
+    const provider = {
+      id: detected.id ?? active.PROVIDER_ID,
+      label: detected.label ?? active.LABEL,
+      available: Boolean(detected.available),
+      capabilities: active.CAPABILITIES,
+      wrappers: detected.wrappers ?? null,
+      routing: detected.routing ?? null,
+      credentials: detected.credentials ?? null,
+    }
+    const command = provider.wrappers?.publish ?? provider.wrappers?.query ?? active.command ?? null
+    const capabilities = Object.entries(provider.capabilities ?? {})
+      .filter(([, value]) => value === true)
+      .map(([key]) => key)
+      .join(', ')
     const textLines = [
-      `${detected.id}  ${detected.label}`,
-      `  available:      ${detected.available ? 'yes' : 'no'}`,
-      `  put wrapper:    ${detected.wrappers.put ?? `missing (${detected.wrappers.configured.put})`}`,
-      `  query wrapper:  ${detected.wrappers.query ?? `missing (${detected.wrappers.configured.query})`}`,
-      `  team routing:   ${detected.routing.present ? (detected.routing.enabled ? 'enabled' : 'disabled') : 'no routing file'}`,
-      `  credentials:    ${detected.routing.credentials ?? 'not configured'}`,
-      `  token cache:    ${detected.credentials.present ? (detected.credentials.userBound ? 'user-bound' : 'present, no user binding') : 'missing'}`,
+      `${provider.id}  ${provider.label}`,
+      `  available:      ${provider.available ? 'yes' : 'no'}`,
+      ...(command ? [`  command:        ${command}`] : []),
+      ...(capabilities ? [`  capabilities:   ${capabilities}`] : []),
+      '',
+      `run \`nebis provider doctor ${provider.id}\` for the checks and their fixes`,
     ]
-    if (extCmd) {
-      textLines.push('', `${EXTERNAL_PROVIDER_ID}  external remote provider (${extCmd})`, `  available:      ${providers[1].available ? 'yes' : 'no'}`)
-    }
-    textLines.push('', `run \`nebis provider doctor ${extCmd ? EXTERNAL_PROVIDER_ID : DEFAULT_PROVIDER}\` for the checks and their fixes`)
-    out(payload, flags.json, textLines.join('\n'))
+    out({ providers: [provider] }, flags.json, textLines.join('\n'))
     return
   }
 
   if (action === 'doctor') {
-    const id = args[1] ?? (extCmd ? EXTERNAL_PROVIDER_ID : DEFAULT_PROVIDER)
-    const active = resolveRemoteProvider({ config, env: process.env, id })
-    const known = extCmd ? `${DEFAULT_PROVIDER}, ${EXTERNAL_PROVIDER_ID}` : DEFAULT_PROVIDER
-    if (!active) die(`unknown provider: ${oneLine(id)} (known: ${known})`, 2)
+    if (!active) die(NO_PROVIDER_MESSAGE, 2)
+    const requested = args[1]
+    const id = requested ?? active.PROVIDER_ID
+    if (id !== active.PROVIDER_ID) {
+      die(`unknown provider: ${oneLine(id)} (configured: ${active.PROVIDER_ID})`, 2)
+    }
     const report = active.doctor({ probe: flags['no-probe'] !== true, env: process.env })
-    const width = report.checks.reduce((max, check) => Math.max(max, check.id.length), 0)
+    const checks = Array.isArray(report.checks) ? report.checks : []
+    const preflight = typeof report.preflight === 'boolean' ? report.preflight : Boolean(report.ok)
+    const width = checks.reduce((max, check) => Math.max(max, String(check.id ?? '').length), 0)
     const text = [
       `provider: ${report.provider}  ${report.ok ? 'ok' : 'not ready'}`,
       `contract: ${report.contract}`,
       '',
-      ...report.checks.map((check) => {
+      ...checks.map((check) => {
         const marker = check.status === 'ok' ? 'ok  ' : check.status === 'fail' ? 'FAIL' : check.status === 'warn' ? 'warn' : 'skip'
-        return `${marker}  ${check.id.padEnd(width)}  ${oneLine(check.detail)}${check.fix ? `\n        fix: ${oneLine(check.fix)}` : ''}`
+        return `${marker}  ${String(check.id ?? '').padEnd(width)}  ${oneLine(check.detail)}${check.fix ? `\n        fix: ${oneLine(check.fix)}` : ''}`
       }),
       '',
-      report.preflight
+      preflight
         ? report.ok
           ? 'publishing is possible; `nebis publish` still verifies each page by reading it back (search, or the team recent-page listing when the search cannot see a fresh page)'
           : 'pre-flight would pass, so a publish would be attempted — but the team probe failed, so it could not be verified as published'
@@ -1129,12 +1089,18 @@ export function cmdPublish(flags, args, cwd) {
   const config = loadConfig(cwd)
   const policy = readPolicy(config)
   const activeProvider = resolveRemoteProvider({ config, env: process.env })
+  // The resolved provider is the only source of provider identity in payloads
+  // and job records; with none configured it is `null` (and the actions that
+  // need a remote provider refuse with NO_PROVIDER_MESSAGE before touching it).
+  const providerId = activeProvider?.PROVIDER_ID ?? null
   const action = args[0] ?? 'status'
 
   if (action === 'status') {
     const { jobs, unreadable } = listJobs(scope, { cwd })
     const counts = {}
     for (const job of jobs) counts[job.state] = (counts[job.state] ?? 0) + 1
+    // `status` is local; only `--verify` needs a remote provider to ask.
+    if (flags.verify && !activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
     // `--verify` answers "is it still there", which the recorded state cannot:
     // a page can be deleted by a team admin, or a restore from backup can bring
@@ -1176,7 +1142,7 @@ export function cmdPublish(flags, args, cwd) {
       (entry) => (entry.recorded === 'verified' || entry.recorded === 'withdrawal-pending') && (entry.now === 'missing' || entry.now === 'conflict'),
     )
 
-    const payload = { provider: DEFAULT_PROVIDER, storeScope: scope, jobs, counts, unreadable, ...(flags.verify ? { remoteNow } : {}) }
+    const payload = { provider: providerId, storeScope: scope, jobs, counts, unreadable, ...(flags.verify ? { remoteNow } : {}) }
     const text =
       jobs.length === 0
         ? 'no publish jobs yet — `nebis publish plan` shows what is eligible'
@@ -1223,12 +1189,12 @@ export function cmdPublish(flags, args, cwd) {
       ...brokenJobs.map((entry) => ({ kind: 'job', file: entry.file, message: entry.message })),
     ]
     const byId = new Map(jobs.map((job) => [job.proposalId, job]))
-    const items = sources.merged.map((proposal) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config }))
+    const items = sources.merged.map((proposal) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }))
     const pending = sources.pending
       .filter((proposal) => !byId.has(proposal.id))
-      .map((proposal) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope, config }))
+      .map((proposal) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope, config, providerId }))
     const payload = {
-      provider: DEFAULT_PROVIDER,
+      provider: providerId,
       storeScope: scope,
       policy,
       items,
@@ -1259,6 +1225,8 @@ export function cmdPublish(flags, args, cwd) {
     // A flag that applied it to everything would turn "I reviewed this one" into
     // "override whatever the loop finds", so the batch has no `--force` at all.
     if (flags.force) die('publish all never overrides anything; run `nebis publish <id> --write --force` for the item that needs a person', 2)
+    // Planning is local; `--write` is the part that needs a remote provider.
+    if (flags.write && !activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
     const broken = []
     const merged = listProposals(scope, 'merged', {
@@ -1275,7 +1243,7 @@ export function cmdPublish(flags, args, cwd) {
     const ready = []
     const skipped = []
     const planned = merged
-      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config }) }))
+      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }) }))
       .sort((a, b) => a.item.proposalId.localeCompare(b.item.proposalId))
     for (const { proposal, item } of planned) {
       const id = item.proposalId
@@ -1327,7 +1295,7 @@ export function cmdPublish(flags, args, cwd) {
 
     if (!flags.write) {
       const payload = {
-        provider: DEFAULT_PROVIDER,
+        provider: providerId,
         storeScope: scope,
         policy,
         write: false,
@@ -1380,7 +1348,7 @@ export function cmdPublish(flags, args, cwd) {
       warn(`publish all: ${index + 1}/${ready.length} ${item.proposalId} ${entry.state}`)
     }
 
-    const payload = { provider: DEFAULT_PROVIDER, storeScope: scope, policy, write: true, results, skipped, unreadable }
+    const payload = { provider: providerId, storeScope: scope, policy, write: true, results, skipped, unreadable }
     const lines = []
     if (results.length === 0) lines.push('nothing was published')
     else {
@@ -1427,6 +1395,7 @@ export function cmdPublish(flags, args, cwd) {
     if (!targetId && !flags.all) die('publish retry requires a proposal id or --all', 2)
     // `retry <id> --all` used to retry everything and silently ignore the id.
     if (targetId && flags.all) die('publish retry takes a proposal id or --all, not both', 2)
+    if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
     if (targetId) {
       assertIdOrDie(targetId)
       const job = jobs.find((entry) => entry.proposalId === targetId)
@@ -1436,7 +1405,7 @@ export function cmdPublish(flags, args, cwd) {
     const candidates = flags.all ? jobs.filter((job) => RETRYABLE.has(job.state)) : jobs.filter((job) => job.proposalId === targetId)
     if (candidates.length === 0) {
       const payload = {
-        provider: DEFAULT_PROVIDER,
+        provider: providerId,
         storeScope: scope,
         retried: [],
         skipped: [
@@ -1459,7 +1428,7 @@ export function cmdPublish(flags, args, cwd) {
         skipped.push({ proposalId: job.proposalId, reason: 'proposal-is-no-longer-merged' })
         continue
       }
-      const item = planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config })
+      const item = planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId })
       if (item.reasons.length > 0) {
         skipped.push({ proposalId: job.proposalId, reason: item.reasons.join(' ') })
         continue
@@ -1471,7 +1440,7 @@ export function cmdPublish(flags, args, cwd) {
       }
       retried.push({ proposalId: job.proposalId, state: outcome.job.state, reason: outcome.job.reason ?? null })
     }
-    const payload = { provider: DEFAULT_PROVIDER, storeScope: scope, retried, skipped }
+    const payload = { provider: providerId, storeScope: scope, retried, skipped }
     const text = [
       ...retried.map((entry) => `  ${entry.proposalId}  ${entry.state}${entry.reason ? `  ${oneLine(entry.reason)}` : ''}`),
       ...skipped.map((entry) => `  ${entry.proposalId}  skipped: ${oneLine(entry.reason)}`),
@@ -1489,6 +1458,7 @@ export function cmdPublish(flags, args, cwd) {
     const id = args[1]
     if (!id) die('publish withdraw requires a proposal id', 2)
     assertIdOrDie(id)
+    if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
     const job = readJob(scope, id, { cwd })
     if (!job) die(`no publish job for ${id}; nothing has been published`, 2)
     if (!['verified', 'withdrawal-pending'].includes(job.state)) {
@@ -1514,7 +1484,7 @@ export function cmdPublish(flags, args, cwd) {
     if (locked.busy) die(`${id} is being published right now; wait for that run to finish before withdrawing it`, 3)
     const next = locked.value
     const payload = {
-      provider: DEFAULT_PROVIDER,
+      provider: providerId,
       storeScope: scope,
       proposalId: id,
       state: next.state,
@@ -1546,11 +1516,11 @@ export function cmdPublish(flags, args, cwd) {
     .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ proposal, bucket })))
     .find((entry) => entry.proposal.id === id)
   if (!found) die(`no proposal ${id} in ${scope} scope; run \`nebis proposal list\``, 2)
-  const item = planItem({ proposal: found.proposal, bucket: found.bucket, policy, cwd, storeScope: scope, config })
+  const item = planItem({ proposal: found.proposal, bucket: found.bucket, policy, cwd, storeScope: scope, config, providerId })
   const job = readJob(scope, id, { cwd })
 
   if (!flags.write) {
-    const payload = { provider: DEFAULT_PROVIDER, storeScope: scope, policy, item, job, write: false }
+    const payload = { provider: providerId, storeScope: scope, policy, item, job, write: false }
     const text = [
       `${item.proposalId}  ${item.state}  ${item.kind}  ${item.slug}`,
       `  hash:        ${item.bodyHash}`,
@@ -1569,13 +1539,14 @@ export function cmdPublish(flags, args, cwd) {
 
   if (found.bucket !== 'merged') die(`${id} is ${found.bucket}; only a merged (approved) proposal can be published`, 3)
   if (item.reasons.length > 0) die(`${id} refused by the publish policy: ${item.reasons.join(' ')}`, 3)
+  if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
   const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy, provider: activeProvider, force: flags.force === true })
   if (outcome.busy) {
     die(`${id} is already being published by another Nebis process; wait for it to finish and re-run \`publish ${id}\``, 1)
   }
   const payload = {
-    provider: DEFAULT_PROVIDER,
+    provider: providerId,
     storeScope: scope,
     policy,
     item,

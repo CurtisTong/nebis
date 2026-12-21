@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { initScope, listProposals, writeProposal } from '../src/store.mjs'
 import { exampleAssetView } from '../src/assets-ui.mjs'
 import { apply } from '../../dsh/index.js'
-import { createPanel, createRootResolver, runKernelJson, safeCaptureInput, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
+import { createPanel, createRootResolver, kernelEnv, runKernelJson, safeCaptureInput, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DSH = path.resolve(HERE, '..', '..', 'dsh')
@@ -135,6 +135,24 @@ await checkAsync('a kernel that is not installed says which problem it is', asyn
   const result = await runKernelJson({ command: 'nebis-not-installed-anywhere', commandArgs: [] })(['report'])
   assert(result.ok === false, 'a missing binary was reported as success')
   assert(/not on PATH/.test(result.error), result.error)
+})
+
+check('the DSH plugin hands its profile root to the kernel as a generic adapter path', () => {
+  const profile = path.join(sandbox, 'profile-env')
+  const root = path.join(profile, 'node_modules')
+  const derived = kernelEnv({ DSH_PROFILE_DIR: profile })
+  assert(derived.NEBIS_ADAPTER_PATHS === root, `NEBIS_ADAPTER_PATHS=${derived.NEBIS_ADAPTER_PATHS}`)
+  // Existing entries are preserved and keep their priority; the profile root is appended.
+  const withExisting = kernelEnv({ DSH_PROFILE_DIR: profile, NEBIS_ADAPTER_PATHS: '/opt/one:/opt/two' })
+  assert(
+    withExisting.NEBIS_ADAPTER_PATHS === ['/opt/one', '/opt/two', root].join(':'),
+    `existing paths lost: ${withExisting.NEBIS_ADAPTER_PATHS}`,
+  )
+  // Already present: not duplicated.
+  assert(kernelEnv(derived).NEBIS_ADAPTER_PATHS === derived.NEBIS_ADAPTER_PATHS, 'profile root was duplicated')
+  // Without a profile the environment is passed through untouched.
+  const plain = { HOME: '/tmp/plain' }
+  assert(kernelEnv(plain) === plain, 'environment was changed without a DSH profile')
 })
 
 /* ---------------------------------------------------------------- the revision cache */

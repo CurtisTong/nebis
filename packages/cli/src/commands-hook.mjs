@@ -1,0 +1,415 @@
+/**
+ * `hook` and `record` command implementations.
+ *
+ * The host-facing entry points: `cmdHook` swallows every failure so a host
+ * turn is never blocked, and `cmdRecord`/`ingestRecord` advance the counter
+ * and reflection batch shared with the hook path.
+ *
+ * Extracted from cli.mjs (batch 7b) without behaviour changes.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { allAdapters, getAdapter } from './adapters.mjs'
+import { translateHook } from './hook.mjs'
+import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
+import { RecordError, decideTrigger, isLearnable, normalize, summarize } from './record.mjs'
+import { defaultWriteScope, discoverProjectRoot, findProjectRoot } from './scope.mjs'
+import { SKILL_NAME } from './validate.mjs'
+import { appendUsage, appendQueue, bumpCounter, layout, recordDroppedTurn, readBatch, readCounter, readQueueSince, resetCounter, writeBatch, withStoreLock } from './store.mjs'
+import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
+import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { exposureKey, projectDigest } from './exposure-key.mjs'
+import { recordDecision } from './decisions.mjs'
+import { observeTask, turnDigest, explicitTaskKey } from './boundaries.mjs'
+import { assignExperiment } from './experiment.mjs'
+import { promptContext } from './recall.mjs'
+import { configErrors } from './views.mjs'
+import { readStdin } from './cli-stdin.mjs'
+import { newBatchId } from './commands-reflect.mjs'
+
+/** A hook whose command is not on PATH fails silently — the exact failure
+ *  mode this tool exists to make visible. */
+/**
+ * The scope a hook should write to, or a reason not to write at all.
+ *
+ * `resolvedScope` and `assertProjectDirectory` call `die`, which for a `hook`
+ * means a non-zero exit — and Claude Code reads exit 2 on a `Stop` hook as
+ * "block the conversation". So a wired `--scope project` fired from the home
+ * directory would interrupt the user because of a configuration detail. The
+ * hook asks for a reason instead and skips quietly.
+ */
+function hookScope(flags, cwd) {
+  if (flags.scope) {
+    if (flags.scope === 'team') return { error: 'team-scope-is-read-only' }
+    if (!['project', 'user'].includes(flags.scope)) return { error: 'invalid-scope' }
+    if (flags.scope === 'project') {
+      const home = os.homedir()
+      if (discoverProjectRoot(cwd, { home }) === discoverProjectRoot(home, { home })) {
+        return { error: 'project-scope-in-home' }
+      }
+    }
+    return { scope: flags.scope }
+  }
+  return { scope: defaultWriteScope({ cwd }) }
+}
+
+/**
+ * Shared by `record` (normalized input) and `hook` (native input). It is the
+ * only place the counter and the durable reflection batch are advanced, so the
+ * two entry points cannot drift.
+ */
+/**
+ * Which project a record belongs to.
+ *
+ * A project store holds one project, so the label is that store — not wherever
+ * the payload says the turn ran. Filing a record into `repo`'s store while
+ * labelling it `other` makes the queue file contradict itself, and any later
+ * grouping by `project` would follow the wrong one. The user store is different:
+ * it aggregates every repository, so there the payload's project is the useful
+ * provenance and is kept.
+ */
+function projectLabel(scope, record, cwd) {
+  // A label names the repository a record came from. A command run outside any
+  // repository — `/tmp`, a scratch directory — has none, and inventing one from
+  // the directory name attached `[tmp]` to a machine-wide claim. `null` is the
+  // honest answer and every reader already treats it as "no origin".
+  const rootOf = (where) => {
+    const root = findProjectRoot(where, { home: os.homedir() })
+    return root ? path.basename(root) : null
+  }
+  if (scope !== 'project') return record.project ?? rootOf(record.cwd)
+  return rootOf(cwd)
+}
+
+function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {
+  return withStoreLock(scope, () => {
+  // A torn counter is derived state, not history: the queue already holds the
+  // record. `bumpCounter` rewrites the file whole, so reading it tolerantly here
+  // both keeps the front door open and heals it.
+  const counterProblems = []
+  const before = readCounter(scope, { cwd, onError: (err) => counterProblems.push(err) })
+
+  // The window is a time range across day files, not today's filename, so a
+  // failure at 23:50 is not lost when the date rolls over.
+  const sinceMs = new Date(before.since ?? 0).getTime()
+  const since = Number.isFinite(sinceMs) ? sinceMs : 0
+  // A torn queue file is skipped rather than fatal: `record` is the loop's front
+  // door, and one bad line in an old day must not stop new turns being recorded.
+  const queueProblems = []
+  const priorWindow = readQueueSince(scope, since, {
+    cwd,
+    onError: (err) => queueProblems.push(err),
+  })
+  // One task is one session, whatever granularity the adapter reports at. A
+  // session-end hook writes one record per session while a turn hook writes one
+  // per turn, and opencode's `session.idle` can fire several times for the same
+  // session: counting records made N_TASKS five sessions on Claude and five
+  // turns on ZCode, so the same threshold meant different amounts of work.
+  const isNewSession = !priorWindow.some(
+    (row) => typeof row?.session === 'string' && row.session === record.session,
+  )
+
+  appendQueue(scope, record, { cwd })
+  const counter = isNewSession ? bumpCounter(scope, { cwd }) : before
+  const windowRecords = isNewSession ? [...priorWindow, record] : priorWindow
+  const hasLearnableInWindow = windowRecords.some(isLearnable)
+  const config = loadConfig(cwd)
+  const configuredN = Number(config.N_TASKS)
+  const n = Number.isInteger(configuredN) && configuredN > 0 ? configuredN : 5
+  const batchProblems = []
+  const openBatch = readBatch(scope, { cwd, onError: (err) => batchProblems.push(err) })
+
+  let decision
+  let batchId = openBatch?.id ?? null
+  if (openBatch) {
+    // Do not open a second batch while one is waiting for a fresh session.
+    decision = { reflect: false, reason: `batch-open(${openBatch.id})`, counter: counter.n }
+  } else {
+    decision = isNewSession
+      ? decideTrigger(record, before, { n, hasLearnableInWindow })
+      : {
+          // A second record for a session already counted is not a second task.
+          // It is still queued (the window needs every row) and still updates
+          // nothing else.
+          reflect: false,
+          reason: `same-session(${oneLine(record.session)})`,
+          counter: before.n ?? 0,
+        }
+    if (decision.reflect) {
+      // Write the batch before resetting the counter: a crash leaves either
+      // "batch + old counter" (retryable) or the batch; never a lost window.
+      const batch = writeBatch(
+        scope,
+        {
+          id: newBatchId(),
+          created: nowIso(),
+          reason: decision.reason,
+          since: before.since ?? null,
+          records: windowRecords,
+          attempts: 0,
+        },
+        { cwd },
+      )
+      resetCounter(scope, { cwd })
+      batchId = batch.id
+      // The counter is gone, so reporting the pre-reset value described a file
+      // state that no longer existed.
+      decision.counter = 0
+    } else if (decision.reset) {
+      resetCounter(scope, { cwd })
+      decision.counter = 0
+    }
+  }
+
+  return {
+    queued: true,
+    scope,
+    summary: summarize(record),
+    reflect: decision.reflect,
+    reason: decision.reason,
+    counter: decision.counter,
+    batch: batchId,
+    reflectionDue: Boolean(openBatch) || decision.reflect,
+    // The record is already queued at this point, so a torn batch file must not
+    // turn into a failed ingest the caller might retry (duplicating the row).
+    warnings: [
+      // The thresholds that decide `reflect` come from config. A file that does
+      // not parse falls back to the defaults, so the decision below may not be
+      // the one the operator configured — say so where the decision is reported.
+      ...configErrors(cwd).map(
+        (item) => `${oneLine(item.file)} does not parse; thresholds are at their defaults for this decision`,
+      ),
+      ...counterProblems.map(
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); the reflection counter restarted at 0`,
+      ),
+      ...queueProblems.map(
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted here`,
+      ),
+      ...batchProblems.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); treated as no open batch`),
+    ],
+  }
+  }, { cwd, timeoutMs: lockTimeoutMs })
+}
+
+export async function cmdRecord(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const adapter = flags.tool ? getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT }) : null
+  if (flags.tool && !adapter)
+    die(
+      `unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`,
+      2,
+    )
+
+  // `native-hook` is the one label the kernel can stand behind, because the hook
+  // path parsed the payload itself. `record` is an outside caller; letting it
+  // claim that level would make the distinction meaningless.
+  if (flags.source === 'native-hook') {
+    die('--source native-hook is written by `nebis hook`; `record` takes plugin or agent', 2)
+  }
+  if (flags.source === 'human') {
+    die('--source human is written by `nebis add` or `nebis import`; `record` takes plugin or agent', 2)
+  }
+
+  const text = await readStdin()
+  if (!text) die('record expects a JSON object on stdin', 2)
+
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    die('stdin is not valid JSON', 2)
+  }
+
+  let record
+  try {
+    record = normalize(raw, { tool: adapter?.id ?? 'unknown', cwd, source: flags.source })
+  } catch (err) {
+    if (err instanceof RecordError) die(err.message, 2)
+    throw err
+  }
+  record.project = projectLabel(scope, record, cwd)
+
+  const result = ingestRecord(scope, record, cwd)
+  const suffix = result.batch ? `  batch=${result.batch}` : ''
+  out(result, flags.json, `queued  ${result.summary}  ->  reflect=${result.reflect} (${result.reason})${suffix}`)
+}
+
+export function reportHookSkip(json, reason, detail = '') {
+  if (process.env.NEBIS_DEBUG === '1') {
+    process.stderr.write(`nebis: hook skipped: ${oneLine(reason)}${detail ? ` ${oneLine(detail)}` : ''}\n`)
+  }
+  if (json) out({ queued: false, reason }, true)
+}
+
+export async function cmdHook(flags, cwd) {
+  // A hook runs inside another tool's lifecycle. Claude Code treats exit code 2
+  // on a Stop hook as "block the conversation, continue it", so any failure here
+  // — an old wired command, a malformed payload, a read-only store — must never
+  // leave a non-zero status. Everything is reported on stderr only when
+  // NEBIS_DEBUG=1; the host's turn is never affected.
+  //
+  // The scope is resolved here, not inside `hookInner`, so a skipped turn can
+  // name the store it failed to write to.
+  const scopeChoice = hookScope(flags, cwd)
+  const dropScope = (() => {
+    if (scopeChoice.scope) return scopeChoice.scope
+    try {
+      // `--scope project` from the home directory is the common refusal; the
+      // store that would have been used is the user one.
+      return defaultWriteScope({ cwd })
+    } catch {
+      return null
+    }
+  })()
+
+  const skip = (reason, detail = '') => {
+    // A skipped turn is a turn the kernel did not record. Staying quiet on the
+    // host's streams is right; staying quiet in the store was not — three
+    // dropped turns used to leave nothing behind for `doctor` to find.
+    // `empty-payload` is the exception: there was no turn to record.
+    if (reason !== 'empty-payload') {
+      recordDroppedTurn(dropScope, { tool: flags.tool ?? null, reason, detail }, { cwd })
+    }
+    reportHookSkip(flags.json, reason, detail)
+  }
+
+  try {
+    return await hookInner(flags, cwd, skip, scopeChoice)
+  } catch (err) {
+    // Nothing may escape: an unexpected throw would leave a non-zero status and
+    // the host would treat this as a blocked turn.
+    return skip('hook-failed', err?.code ?? err?.message)
+  }
+}
+
+// PostToolUse 只记录已成功打开、且真实路径属于当前存储的技能正文。命中列表不算读取。
+function observedSkillRead(raw, scope, tool, cwd) {
+  const input = raw.tool_input ?? raw.toolInput
+  const response = raw.tool_response ?? raw.toolResponse
+  const sessionId = raw.session_id ?? raw.sessionId
+  const file = input?.file_path ?? input?.filePath
+  if ((raw.tool_name ?? raw.toolName) !== 'Read' || raw.error || response?.is_error || response?.isError ||
+      typeof sessionId !== 'string' || !sessionId.trim() || typeof file !== 'string' || path.basename(file) !== 'SKILL.md') return false
+  const name = path.basename(path.dirname(file))
+  if (!SKILL_NAME.test(name) || name === INDEX_SKILL || name === MEMORY_SKILL) return false
+  const expected = path.join(layout(scope, { cwd }).skills, name, 'SKILL.md')
+  try {
+    if (!fs.statSync(expected).isFile() || fs.realpathSync(expected) !== fs.realpathSync(path.resolve(cwd, file))) return false
+  } catch {
+    return false
+  }
+  // 版本绑定到实际打开过的正文，供曝光和读取归因核对。
+  const version = sha256(fs.readFileSync(expected, 'utf8')).slice(0, 12)
+  const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
+  const key = exposureKey(tool, sessionId, cwd)
+  const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
+  const turn = turnDigest(raw.turn_id ?? raw.turnId)
+  if (id) row.taskId = id
+  if (turn) row.turn = turn
+  withStoreLock(scope, () => appendUsage(scope, row, { cwd }), { cwd, timeoutMs: 0 })
+  return true
+}
+
+async function hookInner(flags, cwd, skip, scopeChoice) {
+  if (scopeChoice.error) return skip(scopeChoice.error)
+  const scope = scopeChoice.scope
+
+  if (!flags.tool) return skip('missing-tool')
+  const adapter = getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT })
+  if (!adapter) return skip('unknown-tool', flags.tool)
+  const tool = adapter.id
+
+  let text
+  try {
+    text = await readStdin()
+  } catch (err) {
+    return skip('stdin-unreadable', err.message)
+  }
+  if (!text) return skip('empty-payload')
+
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return skip('payload-not-json')
+  }
+
+  const event = raw?.hook_event_name ?? raw?.hookEventName
+  const capabilities = adapter.capabilities ?? {}
+  if (capabilities.skillRead && event === 'PostToolUse') {
+    const read = observedSkillRead(raw, scope, tool, cwd)
+    if (flags.json) out({ queued: false, reason: read ? 'skill-read' : 'not-managed-skill' }, true)
+    return
+  }
+  const submitted = event === 'UserPromptSubmit' && capabilities.promptSubmit === true
+  if (submitted) {
+    // stdout 属于宿主协议；--json 仅用于离线诊断，不能把查询内容也写进去。
+    if (!flags.json) {
+      const session = raw.session_id ?? raw.sessionId
+      const now = Date.now()
+      const task = observeTask(scope, cwd, { tool, session, now, prompt: raw.prompt,
+        taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
+      const assignment = task && assignExperiment(scope, cwd, task, now)
+      let decision = assignment?.arm === 'baseline' ? { reason: 'baseline' } : null
+      const key = exposureKey(tool, session, cwd)
+      const rendered = decision ? null : promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
+        key && { ...key, taskId: task?.id ?? null }, now, (result) => { decision = result.decision })
+      recordDecision(scope, cwd, task, now, decision)
+      if (rendered) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: rendered.text } }) + '\n')
+    }
+    // 只有声明 promptIngest 的宿主才把提示提交继续采集为记录；其余宿主只注入上下文。
+    if (!capabilities.promptIngest) return flags.json ? out({ queued: false, reason: 'prompt-only' }, true) : undefined
+  }
+
+  let translated
+  try {
+    translated = translateHook(raw, { tool, cwd, kernelRoot: KERNEL_ROOT })
+  } catch (err) {
+    return skip('translation-failed', err.message)
+  }
+
+  if (submitted && (!translated || !readQueueSince(scope, 0, { cwd, onError: () => {} }).some((row) =>
+    row.tool === tool && row.source === 'native-hook' && row.session === translated.session &&
+    (scope === 'project' || row.cwd === translated.cwd)))) {
+    if (flags.json) out({ queued: false, reason: 'prompt-only' }, true)
+    return
+  }
+  if (!translated) return skip('unsupported-event')
+  let record
+  try {
+    record = normalize(translated, { tool, cwd, source: 'native-hook' })
+  } catch (err) {
+    if (err instanceof RecordError) return skip('invalid-record', err.message)
+    return skip('normalize-failed', err.message)
+  }
+  record.project = projectLabel(scope, record, cwd)
+  if (capabilities.taskIds) {
+    if (['Stop', 'SessionEnd', 'PostToolUseFailure'].includes(event)) record.event = event
+    const key = exposureKey(tool, raw.session_id ?? raw.sessionId, cwd)
+    const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
+    const turn = turnDigest(raw.turn_id ?? raw.turnId)
+    if (id) record.taskId = id
+    if (turn) record.turn = turn
+  }
+
+  let result
+  try {
+    // A hook cannot wait: if another writer holds the store, this turn is
+    // dropped rather than stalling the host. `record` (the plugins' entry
+    // point) keeps the normal window.
+    // No wait at all: a hook runs inside the host's turn, and the lock's retry
+    // backoff is `Atomics.wait` — which on a throttled process has been measured
+    // returning after 47 seconds instead of 10ms. A hook that waits on a timer can
+    // therefore stall the turn it is supposed to be invisible to. One attempt, then
+    // skip; a dropped turn is recorded (`hook:dropped`) and reported by `doctor`, so
+    // the trade is visible rather than silent.
+    result = ingestRecord(scope, record, cwd, { lockTimeoutMs: 0 })
+  } catch (err) {
+    // A locked or read-only store is the classic case: the tool keeps working,
+    // this turn is simply not recorded.
+    return skip('ingest-failed', err.code ?? err.message)
+  }
+  if (flags.json) out(result, true)
+}

@@ -611,18 +611,23 @@ export const JSON_CONTRACT = {
   },
   // The provider surface is read-only. `checks` is the whole point: every row
   // names one thing that must be true and, when it is not, how to fix it.
+  // `providers` lists only the configured provider: it is `[]` when neither
+  // NEBIS_REMOTE_PROVIDER nor REMOTE_PROVIDER is set (there is no built-in one).
   'provider list': { required: ['providers'], allowed: ['providers'] },
   // `preflight` answers a different question from `ok`: whether a write would be
   // attempted. A failing network probe leaves pre-flight true and `ok` false.
   'provider doctor': {
     required: ['provider', 'ok', 'preflight', 'checks', 'contract'],
     allowed: ['provider', 'ok', 'preflight', 'checks', 'contract'],
+    probes: [['ok', 'boolean'], ['preflight', 'boolean'], ['checks', 'array'], ['contract', 'string']],
   },
-  // `policy` is echoed so a plan is self-describing: the same item under a
-  // different config is a different decision.
+  // Provider identity in a publish payload is the resolved provider's id, or
+  // `null` when none is configured: `plan` / `status` are local and still work
+  // without one, while the actions that need the remote refuse before writing.
   'publish plan': {
     required: ['provider', 'storeScope', 'policy', 'items', 'notApproved', 'jobs', 'unreadable'],
     allowed: ['provider', 'storeScope', 'policy', 'items', 'notApproved', 'jobs', 'unreadable'],
+    probes: [['provider', 'string|null']],
   },
   // `state` and `remote` are separate on purpose: "the wrapper ran" and "the
   // team can read it" are different facts, and `remote` is null until verified.
@@ -631,14 +636,17 @@ export const JSON_CONTRACT = {
   'publish status': {
     required: ['provider', 'storeScope', 'jobs', 'counts', 'unreadable'],
     allowed: ['provider', 'storeScope', 'jobs', 'counts', 'unreadable', 'remoteNow'],
+    probes: [['provider', 'string|null']],
   },
   'publish <id>': {
     required: ['provider', 'storeScope', 'policy', 'item', 'job', 'write'],
     allowed: ['provider', 'storeScope', 'policy', 'item', 'job', 'write'],
+    probes: [['provider', 'string|null']],
   },
   'publish <id> --write': {
     required: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'job'],
     allowed: ['provider', 'storeScope', 'policy', 'item', 'write', 'state', 'reason', 'remote', 'wrapper', 'alreadyVerified', 'job'],
+    probes: [['provider', 'string|null']],
   },
   // The batch is the same decision applied to every merged proposal: `ready` is
   // what a dry run would publish, `results` is what `--write` attempted, and
@@ -647,14 +655,17 @@ export const JSON_CONTRACT = {
   'publish all': {
     required: ['provider', 'storeScope', 'policy', 'write', 'ready', 'skipped', 'unreadable'],
     allowed: ['provider', 'storeScope', 'policy', 'write', 'ready', 'skipped', 'unreadable'],
+    probes: [['provider', 'string|null']],
   },
   'publish all --write': {
     required: ['provider', 'storeScope', 'policy', 'write', 'results', 'skipped', 'unreadable'],
     allowed: ['provider', 'storeScope', 'policy', 'write', 'results', 'skipped', 'unreadable'],
+    probes: [['provider', 'string|null']],
   },
   'publish retry': {
     required: ['provider', 'storeScope', 'retried', 'skipped'],
     allowed: ['provider', 'storeScope', 'retried', 'skipped'],
+    probes: [['provider', 'string|null']],
   },
   // `state` answers "did the team brain answer", and `ok` is only true for
   // `answered`: not-consulted, unreachable and unreadable are different
@@ -663,6 +674,7 @@ export const JSON_CONTRACT = {
   pull: {
     required: ['provider', 'mode', 'limit', 'state', 'teamSeen', 'ok', 'detail', 'durationMs', 'hits', 'pages', 'unreadableJobs', 'note'],
     allowed: ['provider', 'mode', 'text', 'limit', 'state', 'teamSeen', 'ok', 'detail', 'durationMs', 'full', 'hits', 'pages', 'unreadableJobs', 'note'],
+    probes: [['provider', 'string'], ['state', 'enum:answered|not-consulted|unreachable|unreadable']],
   },
   'failure with --json': { required: ['error', 'code'], allowed: ['error', 'code'] },
 }

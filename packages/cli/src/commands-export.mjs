@@ -1,0 +1,264 @@
+/**
+ * `export` command implementation.
+ *
+ * Renders the memory/index skills and links them into host directories.
+ *
+ * Extracted from cli.mjs (batch 7b) without behaviour changes.
+ */
+
+import os from 'node:os'
+import { INDEX_SKILL, MEMORY_SKILL, applyExport, generateIndexSkill, tierOf, formatExportPlan, MAX_CLAIM_CHARS, generateMemorySkill, planExport, selectTargets, targetRoot } from './export.mjs'
+import { activeMemory, lifecycleOf } from './lifecycle.mjs'
+import { discoverProjectRoot } from './scope.mjs'
+import { loadTeam } from './team.mjs'
+import { ValidationError } from './validate.mjs'
+import { layout, listSkills, readMemory, readSkill, withStoreLock } from './store.mjs'
+import { exists } from './util.mjs'
+import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+
+/**
+ * Say what the renderer left out. A skill that claims to be project memory but
+ * silently omits the oldest claims is worse than one that says so.
+ */
+function memoryNoteSuffix(memory) {
+  if (!memory || typeof memory.dropped !== 'number') return ''
+  const parts = []
+  if (memory.dropped > 0) {
+    parts.push(
+      `${memory.rendered} of ${memory.entries} entries; ${memory.dropped} older entr${memory.dropped === 1 ? 'y' : 'ies'} not rendered`,
+    )
+  }
+  if (memory.truncated > 0) parts.push(`${memory.truncated} claim(s) cut at ${MAX_CLAIM_CHARS} chars`)
+  return parts.length > 0 ? ` (${parts.join('; ')})` : ''
+}
+
+export function cmdExport(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  // Export into the project root, not the subdirectory the command ran from.
+  const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
+  if (!exists(layout(scope, { cwd: base, home }).root)) {
+    die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
+  }
+
+  let targets
+  try {
+    targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
+  } catch (err) {
+    // A contradictory flag pair is a bad invocation, not a crash.
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
+  if (!targets) die(`unknown --tool: ${flags.tool}`, 2)
+  if (targets.length === 0) die('no export targets detected; pass --tool or --all', 2)
+
+  // Tolerant here: the counts are for display. `generateMemorySkill` is the
+  // place that refuses to write from an unreadable file, so `--write` still
+  // fails loudly instead of shipping a skill with holes.
+  const storeRows = readMemory(scope, { cwd: base, home, onError: () => {} })
+  const merged = activeMemory(storeRows).filter(
+    (entry) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
+  )
+  // What the generated skill deliberately leaves out. A count that only names
+  // the included entries says nothing about a claim that expired yesterday.
+  const memoryLifecycle = (() => {
+    const counts = { active: 0, scheduled: 0, expired: 0 }
+    for (const row of storeRows) {
+      const state = lifecycleOf(row)
+      if (state in counts) counts[state] += 1
+    }
+    return counts
+  })()
+
+  // Team knowledge is consumed where the project is: the project store wins a
+  // name clash, so the team copy of a name the repo already defines is skipped
+  // rather than linked and never loaded. A user-scope export is the developer's
+  // own view and leaves the team source alone. Loaded before the tiers so a team
+  // skill's own `tier` can decide whether it is linked or listed.
+  const team =
+    scope === 'project'
+      ? loadTeam({ cwd: base, home, config: loadConfig(base) })
+      : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
+
+  // Which skills load every turn and which wait for a matching task. The tier
+  // lives in the body's frontmatter, so it travels with the skill — including a
+  // team skill, whose provider decides how much context it may cost.
+  const tiers = {}
+  for (const name of listSkills(scope, { cwd: base, home })) {
+    const skill = readSkill(scope, name, { cwd: base, home })
+    if (skill) tiers[name] = tierOf(skill.text)
+  }
+  for (const skill of team.skills ?? []) {
+    if (tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
+  }
+
+  let index
+  if (flags.uninstall) {
+    index = { name: INDEX_SKILL, entries: 0, retained: true }
+  } else {
+    // A team skill the project does not shadow can be on demand too.
+    const ownNames = new Set(listSkills(scope, { cwd: base, home }))
+    index = generateIndexSkill(scope, {
+      cwd: base,
+      home,
+      tiers,
+      teamSkills: (team.skills ?? []).filter((skill) => !ownNames.has(skill.name)),
+      dryRun: !flags.write,
+    })
+    if (index.error) die(index.error, 3)
+  }
+
+  let memory
+  if (flags.uninstall) {
+    memory = { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
+  } else {
+    // The generated skill is a read of memory.jsonl plus a write into skills/
+    // and versions/. An accept running at the same moment would otherwise be
+    // baked in half-applied. The dry run goes through the same path with
+    // `dryRun` set, so the plan and the write agree — a plan that decided
+    // "would generate" from a row count could never report "unchanged", even
+    // right after the write it had already made.
+    memory = withStoreLock(
+      scope,
+      () => generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write }),
+      { cwd: base, home },
+    )
+    if (memory.error) die(memory.error, 3)
+  }
+
+  const results = planExport(scope, targets, {
+    cwd: base,
+    home,
+    uninstall: flags.uninstall,
+    teamSkills: team.skills,
+    teamRoot: team.root ?? null,
+    tiers,
+    revokedSkills: (team.revoked ?? []).map((item) => item.name),
+  }).map((plan) => applyExport(plan, { write: flags.write }))
+  const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
+  const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
+  // Store artefacts are changes too, and counting only the links made the
+  // summary lie in the case that matters most: an accepted memory that has no
+  // new skill to link regenerates `nebis-memory` and nothing else, so the run
+  // said "nothing to change" while its own header said "would generate". A
+  // reader takes the bottom line, concludes the memory never landed, and does
+  // not reach for `--write` — which is the whole point of a low-risk accept.
+  //
+  // Direction is tracked separately because a store file that is going away is
+  // not one that was written, and "1 store file(s) written" for a removal is
+  // the same class of wrong as the link count reporting "written" for a prune.
+  const storeWritten = (memory.written ? 1 : 0) + (index.written ? 1 : 0)
+  const storeRemoved = (memory.removed ? 1 : 0) + (index.removed ? 1 : 0)
+  const storeWouldWrite =
+    (memory.wouldWrite === true && memory.wouldRemove !== true ? 1 : 0) +
+    (index.wouldWrite === true && index.wouldRemove !== true ? 1 : 0)
+  const storeWouldRemove = (memory.wouldRemove === true ? 1 : 0) + (index.wouldRemove === true ? 1 : 0)
+  const storeChanged = storeWritten + storeRemoved + storeWouldWrite + storeWouldRemove
+  const linkCreated = changed.filter((r) => r.action === 'create').length
+  const linkRemoved = changed.filter((r) => r.action === 'remove').length
+  const noun = merged.length === 1 ? 'entry' : 'entries'
+  const lifecycleNote =
+    memoryLifecycle.scheduled + memoryLifecycle.expired > 0
+      ? `, ${memoryLifecycle.scheduled} not yet valid, ${memoryLifecycle.expired} expired (not rendered)`
+      : ''
+  const memoryNote = flags.uninstall
+    ? `${merged.length} active ${noun} in the store (store retained)`
+    : memory.error
+      ? 'error'
+      : memory.removed
+        ? 'removed: no merged entries'
+        : memory.written
+          ? `generated${memoryNoteSuffix(memory)}${lifecycleNote}`
+          : memory.unchanged
+            ? `unchanged${memoryNoteSuffix(memory)}${lifecycleNote}`
+            : memory.wouldWrite
+              ? `${memory.wouldRemove ? 'would remove' : 'would generate'}${lifecycleNote}`
+              : `no active ${noun}${lifecycleNote}`
+
+  const verb = flags.uninstall ? 'unexport' : 'export'
+  const lines = [
+    // The header must not claim a write that did not happen: with every path
+    // refused the run changes nothing, and saying "files written" reads as
+    // success for a command that is about to exit 5.
+    flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
+      ? `${verb} (nothing written — ${refused.length} path(s) refused)`
+      : flags.write
+        ? `${verb} (files written)`
+        : `${verb} plan (dry run — add --write to apply)`,
+    `scope: ${scope}`,
+    `memory: ${MEMORY_SKILL} — ${memoryNote}`,
+    ...(index.entries > 0 || index.removed
+      ? [
+          `index: ${INDEX_SKILL} — ${
+            index.removed
+              ? 'removed: nothing on demand'
+              : index.written
+                ? `generated, ${index.entries} on-demand skill(s)`
+                : index.unchanged
+                  ? `unchanged, ${index.entries} on-demand skill(s)`
+                  : `would generate, ${index.entries} on-demand skill(s)`
+          }`,
+        ]
+      : []),
+    ...targets.map((target) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
+    '',
+    ...results.map(formatExportPlan),
+    '',
+    changed.length === 0 && storeChanged === 0 && refused.length === 0
+      ? 'nothing to change.'
+      : `${
+          [
+            linkCreated > 0
+              ? `${linkCreated} link(s) ${flags.write ? 'written' : 'would be created'}`
+              : null,
+            linkRemoved > 0
+              ? `${linkRemoved} link(s) ${flags.write ? 'removed' : 'would be removed'}`
+              : null,
+            storeWritten > 0 ? `${storeWritten} store file(s) written` : null,
+            storeRemoved > 0 ? `${storeRemoved} store file(s) removed` : null,
+            storeWouldWrite > 0 ? `${storeWouldWrite} store file(s) would change` : null,
+            storeWouldRemove > 0 ? `${storeWouldRemove} store file(s) would be removed` : null,
+          ]
+            .filter(Boolean)
+            .join(', ')
+        }${flags.write ? '.' : '. Re-run with --write to apply.'}`,
+  ]
+  if (refused.length > 0) {
+    lines.push('', `${refused.length} path(s) refused — existing files were not overwritten.`)
+  }
+
+  out(
+    {
+      scope,
+      dryRun: !flags.write,
+      uninstall: Boolean(flags.uninstall),
+      memory,
+      index,
+      targets: targets.map((target) => ({
+        id: target.id,
+        label: target.label,
+        root: targetRoot(target, { scope, cwd: base, home }),
+      })),
+      plans: results.map((r) => ({
+        target: r.target,
+        skill: r.skill,
+        // Which level the linked copy came from: the project store or the
+        // external team source. A script exporting a team skill needs to know.
+        level: r.level ?? scope,
+        source: r.source,
+        dest: r.dest,
+        action: r.action,
+        reason: r.reason,
+        // Same lesson as the `adapters` plan: a field the text view prints and
+        // the JSON projection forgets is a field that only half exists.
+        note: r.note ?? null,
+        applied: r.applied ?? false,
+      })),
+    },
+    flags.json,
+    lines.join('\n'),
+  )
+  // A refused path is a failed export. Exiting 0 let `export --write && ...`
+  // continue after a target had been skipped.
+  if (refused.length > 0) process.exit(5)
+}

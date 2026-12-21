@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig } from './cli-core.mjs'
-import { exposureKey, projectDigest } from './exposure.mjs'
+import { exposureKey, projectDigest } from './exposure-key.mjs'
 import { correctionCategory } from './hook.mjs'
 import { classifyTask } from './recall.mjs'
 import { hostIdDigest as turnDigest } from './record.mjs'

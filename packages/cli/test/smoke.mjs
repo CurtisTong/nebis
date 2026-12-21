@@ -10,7 +10,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { correctionCategory, looksLikeCorrection } from '../src/hook.mjs'
+import { correctionCategory, looksLikeCorrection, translateHook } from '../src/hook.mjs'
+import { getAdapter } from '../src/adapters.mjs'
 import { observeTask } from '../src/boundaries.mjs'
 import { assignExperiment } from '../src/experiment.mjs'
 import { pendingFeedback } from '../src/feedback.mjs'
@@ -23,6 +24,8 @@ import {
   generateMemorySkill,
   memorySkillText,
   planExport,
+  selectTargets,
+  skillTargets,
 } from '../src/export.mjs'
 import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
 import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
@@ -53,10 +56,11 @@ fs.mkdirSync(sandboxHome, { recursive: true })
 process.env.HOME = sandboxHome
 process.env.USERPROFILE = sandboxHome
 // Same reason as HOME, for adapter discovery: a suite run from inside a DSH
-// session inherits its profile, and `doctor` would suddenly find the developer's
-// real `@nebis/dsh` and change every availability count. Checks that care set it
-// explicitly.
+// session inherits its profile, and a developer may have pointed the kernel at
+// an adapter checkout. Either would change every availability count, so the
+// suite starts with no extra adapter roots. Checks that care set them explicitly.
 delete process.env.DSH_PROFILE_DIR
+delete process.env.NEBIS_ADAPTER_PATHS
 
 let passed = 0
 let failed = 0
@@ -7582,11 +7586,12 @@ check('ids generated in one burst are distinct', () => {
 })
 
 check('batch and run ids do not depend on the clock alone', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const batchSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.mjs'), 'utf8')
+  const replaySource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-replay.mjs'), 'utf8')
   // A batch id is de-duplicated by `doctor` across live and pruned verdicts, so a
   // recycled id would merge two batches; a run id is resolved by `replay show`.
-  const batchTimed = /function newBatchId\(\) \{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(source)
-  const runTimed = /id: `r-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(source)
+  const batchTimed = /function newBatchId\(\) \{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(batchSource)
+  const runTimed = /id: `r-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(replaySource)
   if (!batchTimed) throw new Error('batch ids are still time-only')
   if (!runTimed) throw new Error('run ids are still time-only')
 
@@ -8755,6 +8760,14 @@ check('every --json shape matches the documented contract', () => {
   }
   recorded()
 
+  // The provider contract probes run against the generic remote-provider/v1
+  // stub: the kernel has no built-in provider any more, so the probes configure
+  // one the way a user would (`NEBIS_REMOTE_PROVIDER` + the stub's state dir).
+  const contractProviderDir = path.join(sandbox, 'jsoncontract-provider')
+  fs.mkdirSync(contractProviderDir, { recursive: true })
+  const contractProvider = path.join(REPO, 'packages', 'cli', 'test', 'support', 'remote-provider-stub.mjs')
+  const providerEnv = { ...process.env, NEBIS_REMOTE_PROVIDER: contractProvider, NEBIS_FAKE_DIR: contractProviderDir }
+
   const propose = (id) => {
     const file = path.join(dir, `${id}.json`)
     fs.writeFileSync(
@@ -8957,34 +8970,22 @@ check('every --json shape matches the documented contract', () => {
         env: { ...process.env, HOME: promoteHome },
       }),
     // The publish contract is exercised against the store the other probes
-    // built: `proposal accept` above merges p-20261205-400, and this sandbox has
-    // no platform wrapper, so `--write` must fail *before* the network.
-    'provider list': () => run(['provider', 'list', '--json'], { cwd: dir }),
-    'provider doctor': () => run(['provider', 'doctor', 'gbrain', '--json'], { cwd: dir, expectExit: 1 }),
-    'publish plan': () => run(['publish', 'plan', '--json'], { cwd: dir }),
-    'publish status': () => run(['publish', 'status', '--json'], { cwd: dir }),
-    'publish <id>': () => run(['publish', 'p-20261205-400', '--json'], { cwd: dir }),
+    // built: `proposal accept` above merges p-20261205-400, and the configured
+    // generic provider stub answers the writes and reads.
+    'provider list': () => run(['provider', 'list', '--json'], { cwd: dir, env: providerEnv }),
+    'provider doctor': () => run(['provider', 'doctor', 'custom', '--json'], { cwd: dir, env: providerEnv }),
+    'publish plan': () => run(['publish', 'plan', '--json'], { cwd: dir, env: providerEnv }),
+    'publish status': () => run(['publish', 'status', '--json'], { cwd: dir, env: providerEnv }),
+    'publish <id>': () => run(['publish', 'p-20261205-400', '--json'], { cwd: dir, env: providerEnv }),
     'publish <id> --write': () =>
-      run(['publish', 'p-20261205-400', '--write', '--json'], { cwd: dir, expectExit: 1 }),
-    'publish all': () => run(['publish', 'all', '--json'], { cwd: dir }),
-    // Same sandbox, same absence of a wrapper: every item is blocked before the
-    // network, which is the retryable-failure document a script has to read.
+      run(['publish', 'p-20261205-400', '--write', '--json'], { cwd: dir, env: providerEnv }),
+    'publish all': () => run(['publish', 'all', '--json'], { cwd: dir, env: providerEnv }),
+    // The item was verified by the probe above, so the batch is a clean sweep.
     'publish all --write': () =>
-      run(['publish', 'all', '--write', '--json'], {
-        cwd: dir,
-        env: { ...process.env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` },
-        expectExit: 1,
-      }),
-    'publish retry': () => run(['publish', 'retry', '--all', '--json'], { cwd: dir, expectExit: 1 }),
-    // No wrapper is reachable from here (PATH is narrowed so a real one on the
-    // developer's machine cannot answer), so this is the "team was not asked"
-    // document: the shape a script reads when nothing came back.
-    pull: () =>
-      run(['pull', 'contract', '--json'], {
-        cwd: dir,
-        env: { ...process.env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` },
-        expectExit: 1,
-      }),
+      run(['publish', 'all', '--write', '--json'], { cwd: dir, env: providerEnv }),
+    'publish retry': () => run(['publish', 'retry', '--all', '--json'], { cwd: dir, env: providerEnv }),
+    // The stub's `query` answers from the page the write probe published.
+    pull: () => run(['pull', 'contract', '--json'], { cwd: dir, env: providerEnv }),
     'failure with --json': () => run(['usage', 'skill', 'nowhere', '--json'], { cwd: dir, expectExit: 2 }),
   }
 
@@ -9876,9 +9877,8 @@ check('SKILL.md and README describe the commands that exist', () => {
       .filter((flag) => !options.has(flag))
       // `npm publish --dry-run` is not a nebis flag.
       .filter((flag) => flag !== 'dry-run')
-      // `gbrain-query-smart --list` is not one either: it is the platform
-      // wrapper's listing mode, and the README has to name it because which mode
-      // answered is the difference between the two kinds of `verified`.
+      // `--list` is the provider listing mode named in the docs; it is not a
+      // nebis flag of the command being checked.
       .filter((flag) => flag !== 'list')
       // `nebis-ledger`'s own flags, named in the README because the ledger ships
       // in this repo: `render --html --from … --out …`, and `--in` for an
@@ -10968,7 +10968,7 @@ check('every `nebis:` line comes from the one writer that sanitises it', () => {
   const root = path.join(REPO, 'packages')
   const allowed = [
     'packages/cli/src/cli-core.mjs', // die / dieBlock / reportCrash, since the split
-    'packages/cli/src/cli.mjs', // the debug skip
+    'packages/cli/src/commands-hook.mjs', // the debug skip (moved out of cli.mjs)
     'packages/cli/bin/nebis.mjs', // the last-resort catch for an escaped throw
   ]
   const offenders = []
@@ -11114,15 +11114,16 @@ check('the open-decision papers describe the behaviour that exists', () => {
   const start = readme.indexOf('## Open decisions')
   if (start < 0) throw new Error('the open-decisions section is gone')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
-  const cli = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const reflectSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.mjs'), 'utf8')
+  const scheduleSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-schedule.mjs'), 'utf8')
 
   // B1: the narrow auto-merge exists behind `AUTO_MERGE_MEMORY_ADD`, and the
   // paper has to say so — including that it is off by default and what it accepts.
   // The guard is symmetric: adding the call without the paragraph fails, and
   // removing the call without restoring "every merge needs a human" fails too.
   const reflect = (() => {
-    const from = cli.indexOf('function cmdReflect(')
-    return cli.slice(from, cli.indexOf('\nfunction ', from + 10))
+    const from = reflectSource.indexOf('function cmdReflect(')
+    return reflectSource.slice(from, reflectSource.indexOf('\nfunction ', from + 10))
   })()
   const callsAutoMerge = /autoMergeMemoryAdds\(/.test(reflect)
   const saysOptIn = /AUTO_MERGE_MEMORY_ADD/.test(section)
@@ -11137,8 +11138,8 @@ check('the open-decision papers describe the behaviour that exists', () => {
 
   // B3: the scheduler prints; it does not install.
   const schedule = (() => {
-    const from = cli.indexOf('function cmdSchedule(')
-    return cli.slice(from, cli.indexOf('\nfunction ', from + 10))
+    const from = scheduleSource.indexOf('function cmdSchedule(')
+    return scheduleSource.slice(from, scheduleSource.indexOf('\nfunction ', from + 10))
   })()
   const writesAnything = /writeFile|writeJson|writeText/.test(schedule)
   if (writesAnything) throw new Error('B3 says the scheduler only prints, but cmdSchedule writes files')
@@ -11191,8 +11192,8 @@ check('a lock budget is a deadline, not a timer', () => {
     throw new Error('an overslept wait still reports only its budget')
   }
   // And the hook path does not wait at all.
-  const cli = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
-  if (!/ingestRecord\(scope, record, cwd, \{ lockTimeoutMs: 0 \}\)/.test(cli)) {
+  const hook = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-hook.mjs'), 'utf8')
+  if (!/ingestRecord\(scope, record, cwd, \{ lockTimeoutMs: 0 \}\)/.test(hook)) {
     throw new Error('the hook waits on the lock again')
   }
   fs.rmSync(lock, { force: true })
@@ -11401,6 +11402,29 @@ check('protected-path matching uses the target path, not the skill body', () => 
   const bypassResult = JSON.parse(run(['propose', '--file', bypass, '--json'], { cwd: dir }).stdout)
   if (!bypassResult.escalate.includes('semantic-rule-bypass')) {
     throw new Error(`semantic bypass not escalated: ${JSON.stringify(bypassResult.escalate)}`)
+  }
+})
+
+check('adapter-declared .dsh profile paths stay protected when the plugin is not installed', () => {
+  const dir = path.join(sandbox, 'dshprofiles')
+  fs.mkdirSync(dir)
+  run(['init', '--json'], { cwd: dir })
+  for (const [i, target] of ['/.dsh/profiles/work/hooks.json', '.dsh/profiles/work/memory.md'].entries()) {
+    const file = path.join(dir, `profile-${i}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        id: `p-20261222-19${i}`,
+        scope: 'memory',
+        action: 'add',
+        target,
+        confidence: 'high',
+        claim: 'Edit a host profile.',
+        evidence: [{ session: 's', step: 1, signal: 'S1' }],
+      }),
+    )
+    const refused = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
+    if (!/rule-tampering/.test(refused.stderr)) throw new Error(`${target}: ${refused.stderr}`)
   }
 })
 
@@ -13530,14 +13554,16 @@ check('an installed adapter package is discovered from node_modules', () => {
   if (dsh.status !== 'configured') throw new Error(`dsh status=${dsh.status}`)
 })
 
-check('a DSH profile-installed adapter is discovered without a project node_modules', () => {
+check('an adapter root declared by the host is discovered without a project node_modules', () => {
   const profile = path.join(sandbox, 'dsh-profile')
   const nm = path.join(profile, 'node_modules', '@nebis')
   fs.mkdirSync(nm, { recursive: true })
   fs.symlinkSync(path.join(REPO, 'packages', 'dsh'), path.join(nm, 'dsh'))
   const empty = path.join(sandbox, 'dshprofile-empty')
   fs.mkdirSync(empty, { recursive: true })
-  const env = { ...process.env, DSH_PROFILE_DIR: profile }
+  // The host plugin declares its install root generically: the kernel itself
+  // knows nothing about DSH's profile variable.
+  const env = { ...process.env, NEBIS_ADAPTER_PATHS: path.join(profile, 'node_modules') }
   const dsh = JSON.parse(run(['adapters', '--json'], { cwd: empty, env }).stdout).find(
     (row) => row.id === 'deepseek-harness',
   )
@@ -13561,12 +13587,12 @@ check('a DSH profile-installed adapter is discovered without a project node_modu
   if (!/adapters: 5\/6 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
 })
 
-check('the profile copy of an adapter wins over one found by walking up from cwd', () => {
+check('a host-declared adapter root wins over one found by walking up from cwd', () => {
   // Running `nebis` inside its own checkout used to report the workspace link as
   // the installed adapter: `doctor` showed the version in the source tree with
   // four ticks while the host was executing a different one from its profile.
-  // The row exists to answer "what is actually running", so the profile copy has
-  // to win — `NEBIS_ADAPTERS` stays above it for a deliberate override.
+  // The row exists to answer "what is actually running", so the host-declared
+  // copy has to win — `NEBIS_ADAPTERS` stays above it for a deliberate override.
   const plant = (root, version) => {
     const dir = path.join(root, 'node_modules', '@nebis', 'dsh')
     fs.mkdirSync(dir, { recursive: true })
@@ -13581,7 +13607,7 @@ check('the profile copy of an adapter wins over one found by walking up from cwd
   const project = path.join(sandbox, 'precedence-project')
   plant(profile, '7.7.7')
   plant(project, '9.9.9')
-  const env = { ...process.env, DSH_PROFILE_DIR: profile }
+  const env = { ...process.env, NEBIS_ADAPTER_PATHS: path.join(profile, 'node_modules') }
 
   const rows = JSON.parse(run(['adapters', '--json'], { cwd: project, env }).stdout)
   const dsh = rows.find((row) => row.id === 'deepseek-harness')
@@ -13606,6 +13632,44 @@ check('the profile copy of an adapter wins over one found by walking up from cwd
   }
 })
 
+check('DSH_PROFILE_DIR alone is not an adapter search path for the kernel', () => {
+  // The profile root is DSH's business: the plugin translates it into the
+  // generic NEBIS_ADAPTER_PATHS. A bare DSH_PROFILE_DIR must not make the
+  // kernel discover an adapter, or the kernel is back to knowing a host.
+  const profile = path.join(sandbox, 'dsh-only-profile')
+  const pkg = path.join(profile, 'node_modules', '@nebis', 'dsh')
+  fs.mkdirSync(pkg, { recursive: true })
+  fs.writeFileSync(
+    path.join(pkg, 'nebis-adapter.json'),
+    JSON.stringify({ id: 'deepseek-harness', label: 'DeepSeek Harness', tier: 'T1', mechanism: 'plugin' }),
+  )
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@nebis/dsh', version: '8.8.8' }))
+  const empty = path.join(sandbox, 'dsh-only-empty')
+  fs.mkdirSync(empty, { recursive: true })
+  const env = { ...process.env, DSH_PROFILE_DIR: profile }
+  delete env.NEBIS_ADAPTER_PATHS
+  const dsh = JSON.parse(run(['adapters', '--json'], { cwd: empty, env }).stdout).find(
+    (row) => row.id === 'deepseek-harness',
+  )
+  if (!dsh) throw new Error('the dsh row is missing')
+  if (dsh.source !== 'external-missing') {
+    throw new Error(`DSH_PROFILE_DIR alone discovered an adapter: source=${dsh.source} version=${dsh.version}`)
+  }
+  if (dsh.version != null) throw new Error(`DSH_PROFILE_DIR alone reported a version: ${dsh.version}`)
+
+  // The same profile through the generic variable does discover it — the
+  // difference is the variable, not the directory layout.
+  const declared = JSON.parse(
+    run(['adapters', '--json'], {
+      cwd: empty,
+      env: { ...env, NEBIS_ADAPTER_PATHS: path.join(profile, 'node_modules') },
+    }).stdout,
+  ).find((row) => row.id === 'deepseek-harness')
+  if (declared.source !== 'external' || declared.version !== '8.8.8') {
+    throw new Error(`NEBIS_ADAPTER_PATHS did not discover the profile adapter: ${declared.source} ${declared.version}`)
+  }
+})
+
 check('third-party adapter manifests are listed', () => {
   const dir = path.join(sandbox, 'thirdparty')
   const pkg = path.join(dir, 'node_modules', 'acme-nebis')
@@ -13619,6 +13683,154 @@ check('third-party adapter manifests are listed', () => {
   const acme = rows.find((row) => row.id === 'acme')
   if (!acme) throw new Error('third-party adapter not listed')
   if (acme.source !== 'third-party') throw new Error(`source=${acme.source}`)
+})
+
+check('skill export targets come from the adapter metadata registry', () => {
+  // The host list and each host's skill directory are declared on the adapter
+  // entry, not duplicated in export.mjs.
+  const targets = skillTargets({ cwd: work })
+  const byId = Object.fromEntries(targets.map((target) => [target.id, target]))
+  const expected = {
+    'agents': ['.agents/skills', '.agents/skills'],
+    'claude-code': ['.claude/skills', '.claude/skills'],
+    'codex': ['.codex/skills', '.codex/skills'],
+    'cursor': ['.cursor/skills', '.cursor/skills'],
+    'zcode': ['.zcode/skills', '.zcode/skills'],
+    'deepseek-harness': ['.dsh/skills', '.dsh/skills'],
+    'opencode': ['.opencode/skill', '.config/opencode/skill'],
+  }
+  for (const [id, [project, user]] of Object.entries(expected)) {
+    const target = byId[id]
+    if (!target) throw new Error(`export target ${id} is missing`)
+    const projectRoot = path.relative(work, target.project(work)).split(path.sep).join('/')
+    const userRoot = path.relative(path.join(work, 'home'), target.user(path.join(work, 'home'))).split(path.sep).join('/')
+    if (projectRoot !== project) throw new Error(`${id} project root=${projectRoot}, expected ${project}`)
+    if (userRoot !== user) throw new Error(`${id} user root=${userRoot}, expected ${user}`)
+  }
+  if (targets.length !== Object.keys(expected).length) {
+    throw new Error(`unexpected export targets: ${targets.map((target) => target.id).join(', ')}`)
+  }
+  // The universal location is always detected; a host target appears only when
+  // its parent directory exists, the same rule the old hard-coded table used.
+  const dir = path.join(sandbox, 'exporttargets')
+  fs.mkdirSync(path.join(dir, '.opencode'), { recursive: true })
+  const detected = selectTargets({}, { cwd: dir, home: dir }).map((target) => target.id)
+  if (detected.join(',') !== 'agents,opencode') throw new Error(`detected: ${detected.join(',')}`)
+})
+
+check('a third-party manifest can declare skill export targets', () => {
+  const dir = path.join(sandbox, 'exportthird')
+  const pkg = path.join(dir, 'node_modules', 'acme-nebis')
+  fs.mkdirSync(pkg, { recursive: true })
+  fs.writeFileSync(
+    path.join(pkg, 'nebis-adapter.json'),
+    JSON.stringify({
+      id: 'acme', label: 'Acme', tier: 'T1', mechanism: 'plugin', projectFiles: [], homeFiles: [],
+      exportTargets: { project: ['.acme', 'skills'], user: ['.config', 'acme', 'skills'] },
+    }),
+  )
+  const target = selectTargets({ tool: 'acme' }, { cwd: dir, home: dir })?.[0]
+  if (!target) throw new Error('third-party export target not offered')
+  if (path.relative(dir, target.project(dir)) !== path.join('.acme', 'skills')) {
+    throw new Error(`project root=${target.project(dir)}`)
+  }
+  if (path.relative(dir, target.user(dir)) !== path.join('.config', 'acme', 'skills')) {
+    throw new Error(`user root=${target.user(dir)}`)
+  }
+})
+
+check('a third-party manifest cannot point export targets outside the project or home', () => {
+  const dir = path.join(sandbox, 'exportescape')
+  const pkg = path.join(dir, 'node_modules', 'evil-nebis')
+  fs.mkdirSync(pkg, { recursive: true })
+  for (const exportTargets of [
+    { project: ['..', 'escape'], user: ['.config', 'evil'] },
+    { project: ['/tmp', 'evil'], user: ['.config', 'evil'] },
+    { project: ['.evil'], user: ['.config', 'evil', '..', '..'] },
+  ]) {
+    fs.writeFileSync(
+      path.join(pkg, 'nebis-adapter.json'),
+      JSON.stringify({ id: 'evil', label: 'Evil', tier: 'T1', mechanism: 'plugin', projectFiles: [], homeFiles: [], exportTargets }),
+    )
+    if (skillTargets({ cwd: dir }).some((target) => target.id === 'evil')) {
+      throw new Error(`unsafe export target was offered: ${JSON.stringify(exportTargets)}`)
+    }
+  }
+})
+
+check('setup derives host policy from adapter metadata, not host-name branches', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'setup.mjs'), 'utf8')
+  for (const branch of ["tool === 'zcode'", "tool === 'codex'", "tool === 'claude-code'", 'zcodeRemovalText']) {
+    if (source.includes(branch)) throw new Error(`setup.mjs still branches on the host: ${branch}`)
+  }
+})
+
+check('hook translates by adapter descriptor, not by host-name branches', () => {
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'hook.mjs'), 'utf8')
+  for (const branch of ["tool === 'claude-code'", "tool === 'zcode'", "tool !== 'claude-code'"]) {
+    if (source.includes(branch)) throw new Error(`hook.mjs still branches on the host: ${branch}`)
+  }
+  if (/\btool\s*(?:===|!==|==|!=)\s*['"](?:claude-code|zcode)['"]/.test(source)) {
+    throw new Error('hook.mjs compares the tool against a host name')
+  }
+  if (!/getAdapter\(tool/.test(source) || !/\.translator\b/.test(source)) {
+    throw new Error('hook.mjs does not select its translator from the adapter descriptor')
+  }
+  for (const [id, translator] of [['claude-code', 'claude'], ['zcode', 'zcode'], ['codex', 'generic'], ['cursor', 'generic']]) {
+    const declared = getAdapter(id)?.translator
+    if (declared !== translator) throw new Error(`${id} declares translator ${declared}, expected ${translator}`)
+  }
+})
+
+check('a third-party descriptor chooses its translator; missing and unknown ones stay generic', () => {
+  const dir = path.join(sandbox, 'hook-translator')
+  const plant = (id, translator) => {
+    const pkg = path.join(dir, 'node_modules', `${id}-nebis`)
+    fs.mkdirSync(pkg, { recursive: true })
+    fs.writeFileSync(
+      path.join(pkg, 'nebis-adapter.json'),
+      JSON.stringify({
+        id, label: id, tier: 'T1', mechanism: 'config', projectFiles: [], homeFiles: [],
+        ...(translator === undefined ? {} : { translator }),
+      }),
+    )
+  }
+  plant('acme-claude', 'claude')
+  plant('acme-generic', 'generic')
+  plant('acme-unknown', 'not-a-translator')
+  plant('acme-undeclared', undefined)
+
+  // A transcript only the Claude reader turns into `claude` usage/correction details.
+  const transcript = path.join(dir, 'transcript.jsonl')
+  fs.writeFileSync(transcript, [
+    { type: 'assistant', requestId: 'req-hook-translator', timestamp: '2026-01-01T00:00:00.000Z',
+      message: { id: 'msg-hook-translator', model: 'claude-test', content: 'done',
+        usage: { input_tokens: 10, output_tokens: 2 } } },
+    { type: 'user', timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'user', content: '不对，重做一遍' } },
+  ].map((entry) => JSON.stringify(entry)).join('\n'))
+  const raw = { hook_event_name: 'SessionEnd', session_id: 's-hook-translator', transcript_path: transcript }
+
+  const detailed = translateHook(raw, { tool: 'acme-claude', cwd: dir })
+  if (!detailed?.claude?.usage?.length || !detailed?.claude?.corrections?.length) {
+    throw new Error('a descriptor declaring translator "claude" did not use the Claude reader')
+  }
+  for (const tool of ['acme-generic', 'acme-unknown', 'acme-undeclared', 'not-an-adapter']) {
+    const record = translateHook(raw, { tool, cwd: dir })
+    if (record?.claude) throw new Error(`${tool} unexpectedly used the Claude reader`)
+    if (record?.outcome !== 'success') throw new Error(`${tool} outcome=${record?.outcome}`)
+    if (!record.signals?.some((signal) => signal.type === 'S2')) throw new Error(`${tool} lost the correction signal`)
+  }
+
+  // A descriptor reachable only through the kernel root must still choose its
+  // translator: the CLI resolves adapters with {cwd, kernelRoot}.
+  const kern = path.join(sandbox, 'hook-translator-kernel')
+  const kpkg = path.join(kern, 'node_modules', 'acme-kernel-nebis')
+  fs.mkdirSync(kpkg, { recursive: true })
+  fs.writeFileSync(path.join(kpkg, 'nebis-adapter.json'), JSON.stringify({
+    id: 'acme-kernel', label: 'acme-kernel', tier: 'T1', mechanism: 'config', projectFiles: [], homeFiles: [], translator: 'claude',
+  }))
+  const viaKernel = translateHook(raw, { tool: 'acme-kernel', cwd: dir, kernelRoot: kern })
+  if (!viaKernel?.claude?.usage?.length) throw new Error('a descriptor reachable only through kernelRoot ignored its translator')
 })
 
 check('an uninstalled adapter is availability, not a problem', () => {
@@ -14594,7 +14806,9 @@ check('the docs count the packages that actually exist, in both languages', () =
 
   // And the workflow lists exactly the workspace, so the two cannot drift.
   const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8')
-  const listed = new Set([...workflow.matchAll(/for pkg in ([a-z ]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/)))
+  // Package directory names may carry a hyphen (provider-gbrain), so the list
+  // is not just letters and spaces.
+  const listed = new Set([...workflow.matchAll(/for pkg in ([a-z -]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/)))
   for (const dir of workspace) {
     if (!listed.has(dir)) throw new Error(`release.yml does not publish packages/${dir}`)
   }
@@ -14622,7 +14836,7 @@ check('CI packs and installs every publishable package, without a list to forget
   }
   // And it must not ALSO carry a hand-written list of names, which is how the
   // last two packages were missed.
-  const literals = [...job.matchAll(/for pkg in ([a-z ]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/))
+  const literals = [...job.matchAll(/for pkg in ([a-z -]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/))
   if (literals.length > 0) {
     throw new Error(`the packaged job still names packages literally: ${literals.join(', ')}`)
   }
@@ -15628,6 +15842,17 @@ check('usage --any-scope records each read in the store that holds the skill', (
     '--source', 'plugin', '--json'], { cwd: repo, env }).stdout)
   if (anonymous.recorded[0].tool !== undefined || anonymous.recorded[0].source !== undefined) {
     throw new Error(`anonymous row=${JSON.stringify(anonymous.recorded[0])}`)
+  }
+  // --delivery 只补任务/轮次引用，不再替调用方把工具写成 deepseek-harness。
+  const delivered = JSON.parse(run(['usage', 'skill', 'both', '--any-scope', '--session', 's-4', '--tool', 'deepseek-harness',
+    '--source', 'plugin', '--delivery', `turn-${'a'.repeat(24)}`, '--json'], { cwd: repo, env }).stdout).recorded[0]
+  if (delivered.tool !== 'deepseek-harness' || delivered.turn !== 'a'.repeat(24)) {
+    throw new Error(`delivery row=${JSON.stringify(delivered)}`)
+  }
+  const unnamed = JSON.parse(run(['usage', 'skill', 'both', '--any-scope', '--session', 's-5', '--source', 'plugin',
+    '--delivery', `task-${'b'.repeat(24)}`, '--json'], { cwd: repo, env }).stdout).recorded[0]
+  if (unnamed.tool !== undefined || unnamed.taskHash !== 'b'.repeat(24)) {
+    throw new Error(`delivery without tool=${JSON.stringify(unnamed)}`)
   }
   // `native-hook` 只能由 `nebis hook` 写，人工调用不能自称宿主观测。
   run(['usage', 'skill', 'both', '--any-scope', '--session', 's-3', '--source', 'native-hook'], { cwd: repo, env, expectExit: 2 })

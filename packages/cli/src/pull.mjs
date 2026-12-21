@@ -1,37 +1,35 @@
 /**
- * `nebis pull`: read what the team brain has, as far as the platform can be read.
+ * `nebis pull`: read what the remote team brain has, as far as the configured
+ * provider can be read.
  *
  * Publishing is one-way on purpose: the kernel sends an approved page out and
  * verifies it landed. This module is the other direction, and it is deliberately
- * small, because the platform's read surface is small. Measured on a live team
- * brain (2026-12-10):
+ * small, because a `remote-provider/v1` provider's read surface is small. It
+ * asks the configured provider (`NEBIS_REMOTE_PROVIDER` / `REMOTE_PROVIDER`)
+ * through two actions:
  *
- *   - `gbrain-query-smart "<words>"` answers with *chunks*: one passage of a
- *     page, ranked by vector similarity, with no frontmatter and no promise
- *     that the other chunks of that page are in the result.
- *   - `gbrain-query-smart --list` answers with the most recently updated pages
- *     and no body at all.
- *   - Asking for one known page does not work: an exact slug returned 192
- *     ranked lines without the page, and a proposal id ranked 9th of 10.
- *   - `get_page` exists only on the MCP endpoint. Neither wrapper exposes it,
- *     and the kernel does not open a socket of its own.
+ *   - `query` answers with *excerpts*: one passage of a page, ranked by the
+ *     provider, with no frontmatter and no promise that the other chunks of
+ *     that page are in the result. A hit is printed as the excerpt it is, with
+ *     the chunk index and the score where the provider supplies them.
+ *   - `listPages` answers with the most recently updated pages and no body at
+ *     all; the listing is ordered by time and is not a search.
  *
  * So there is no faithful way to bring a *whole page* back, and nothing here
- * pretends otherwise: a hit is printed as the excerpt it is, with the chunk
- * index and the score it was ranked by. `pull` writes nothing — not memory, not
- * a skill, not a proposal. A proposal needs local session evidence
- * (`assertProposalShape`), and a team page has none; inventing a session id
- * would be caught by `evidence-not-observed` anyway, which is the gate working.
+ * pretends otherwise. `pull` writes nothing — not memory, not a skill, not
+ * a proposal. A proposal needs local session evidence (`assertProposalShape`),
+ * and a team page has none; inventing a session id would be caught by
+ * `evidence-not-observed` anyway, which is the gate working.
  *
- * What `pull` does add over calling the wrapper by hand: the four states of
- * "was the team actually asked" kept apart, a stable JSON shape, and the one
+ * What `pull` does add over calling the provider by hand: the four states of
+ * "was the remote actually asked" kept apart, a stable JSON shape, and the one
  * thing the local machine knows that the team brain does not — whether a hit
  * is a page this store published, and what the local publish job recorded.
  */
 
 import os from 'node:os'
 
-import { resolveRemoteProvider } from './remote-provider.mjs'
+import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mjs'
 import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
 import { listJobs, readPolicy } from './publish.mjs'
 import { oneLine } from './text.mjs'
@@ -90,10 +88,13 @@ function hitOf(hit) {
     slug: typeof hit.slug === 'string' ? hit.slug : null,
     title: typeof hit.title === 'string' ? hit.title : null,
     type: typeof hit.type === 'string' ? hit.type : null,
-    chunkIndex: Number.isInteger(hit.chunk_index) ? hit.chunk_index : null,
+    chunkIndex: Number.isInteger(hit.chunk_index) ? hit.chunk_index
+      : Number.isInteger(hit.chunk) ? hit.chunk : null,
     chunkId: hit.chunk_id ?? null,
     score: typeof hit.score === 'number' ? hit.score : null,
-    text: typeof hit.chunk_text === 'string' ? hit.chunk_text : typeof hit.content === 'string' ? hit.content : '',
+    text: typeof hit.chunk_text === 'string' ? hit.chunk_text
+      : typeof hit.content === 'string' ? hit.content
+        : typeof hit.text === 'string' ? hit.text : '',
   }
 }
 
@@ -164,6 +165,9 @@ export function cmdPull(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   const config = loadConfig(cwd)
   const provider = resolveRemoteProvider({ config, env: process.env })
+  // `pull` needs a remote provider; with none configured, say how to set one
+  // instead of crashing.
+  if (!provider) die(NO_PROVIDER_MESSAGE, 2)
   const prefix = readPolicy(config).prefix
   const { jobs, unreadable } = listJobs(scope, { cwd })
   const options = { home: os.homedir(), env: process.env, limit }

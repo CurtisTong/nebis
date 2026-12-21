@@ -1,7 +1,9 @@
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { allAdapters, observationSource } from './adapters.mjs'
 import { adoption } from './daily-evidence.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
-import { buildEffects, exposureWindow, versionedId } from './exposure.mjs'
+import { exposureWindow, versionedId } from './exposure-key.mjs'
+import { buildEffects } from './exposure.mjs'
 import { governanceReview } from './governance.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildImprove } from './improve.mjs'
@@ -33,6 +35,7 @@ const countBy = (items, test) => items.filter(test).length
 // 缺少注入日志不能推断未召回。保留实际注入、可信读取和首次信号的先后顺序。
 function observations(scope, cwd, rows, groups, start, now, warnings) {
   const project = scope === 'project' ? discoverProjectRoot(cwd) : null
+  const mechanisms = new Map(allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => [a.id, a.mechanism]))
   const sessions = new Map()
   function session(id) {
     if (!sessions.has(id)) sessions.set(id, { exposures: [], reads: [] })
@@ -40,7 +43,7 @@ function observations(scope, cwd, rows, groups, start, now, warnings) {
   }
   for (const e of exposureWindow(scope, cwd, start, now, warnings)) {
     if (isFixture(e) || (e.scope && e.scope !== scope)) continue
-    const source = ['opencode', 'deepseek-harness'].includes(e.tool) ? 'plugin' : 'native-hook'
+    const source = observationSource(e, mechanisms)
     const s = session(key(e.project, e.tool, source, e.session))
     for (const item of e.items) s.exposures.push({ at: time(e.ts), id: item.scope ? null : item.knowledgeId })
   }

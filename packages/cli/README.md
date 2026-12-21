@@ -43,6 +43,8 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`. Run `nebis --help` for all flags.
 
+> The `eval` group is frozen in 0.7.x. Its legacy top-level command names still work and stay 100% compatible, but a non-`--json` call prints a one-line deprecation notice to stderr and points to `nebis eval <cmd>`; prefer the group form. `reflection-usage` is frozen and planned for `@nebis/dsh`.
+
 ```
 init                    create the store for a scope
 hook --tool <id>        translate a native tool hook payload and queue it
@@ -138,11 +140,11 @@ skills audit|overlap|optimize [--dir <path>]  inspect skills and suggest changes
 versions <skill>        list stored versions
 versions <skill> --restore <hash>  restore a stored version
 versions <skill> --show <hash>     print a stored version's body without applying it
-provider list           knowledge providers and whether this machine can write
-provider doctor [gbrain]  publish prerequisites; read-only, never installs
+provider list           the configured remote provider and whether this machine can write
+provider doctor [custom]  provider prerequisites; read-only, never installs
 publish plan            eligible work: kind, hash, slug, policy, risk
 publish <id>            plan one approved proposal; nothing is written
-publish <id> --write    publish through the team wrapper, then verify by query
+publish <id> --write    publish through the configured provider, then verify by query
 publish all [--write]   every eligible item that is not published yet (never overrides)
 publish status [--verify]  local publish jobs; --verify re-reads the team brain
 publish retry [--all]   retry jobs whose failure was believed temporary
@@ -151,6 +153,10 @@ pull [text…]            read the team brain: excerpts for a query, or --list f
 ```
 
 Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal, `4` duplicate or settled proposal, `5` partial failure.
+
+Remote provider: there is no built-in backend. Set `NEBIS_REMOTE_PROVIDER` (environment) or `REMOTE_PROVIDER` (config) to an executable that speaks the `remote-provider/v1` stdin/stdout JSON protocol (`packages/skill/skills/nebis/references/team-provider.md`). Without one, `pull`, `publish all --write`, `publish <id> --write`, `remote provider doctor` and `remote provider list` explain that no remote provider is configured; `publish plan` and `publish status` stay local and report `provider: null`. The former built-in gbrain adapter is the separate package [@nebis/provider-gbrain](../../packages/provider-gbrain/README.md), configured like any other provider.
+
+Adapter discovery: `adapters.mjs` and discovered `nebis-adapter.json` manifests are the single registry for host capabilities, protected paths, `exportTargets` (relative segments under the project root / home; `..` and absolute targets are ignored) and `translator` (`claude`, `zcode` or `generic`; missing/unknown uses `generic`). `NEBIS_ADAPTER_PATHS` adds path-delimiter-separated `node_modules` roots declared by the host (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` is the higher-priority deliberate override.
 
 ## Seeing the loop, `--force`, and team publishing
 

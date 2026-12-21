@@ -2,9 +2,9 @@
 /**
  * `nebis pull` tests.
  *
- * The team brain is stood in by one fake query wrapper on disk, reached by
- * absolute path with PATH narrowed so a real `gbrain-query-smart` on the
- * developer's machine can never answer. No network, no credential.
+ * The team brain is stood in by the generic `remote-provider/v1` stub in
+ * `support/remote-provider-stub.mjs`, reached by absolute path with PATH
+ * narrowed. No network, no credential, no backend-specific wrapper.
  *
  * What is asserted here is the part the kernel owns: that the four answers to
  * "did the team brain answer" stay apart, that a hit is printed as the excerpt
@@ -47,39 +47,14 @@ function check(name, fn) {
   }
 }
 
-/**
- * The fake query wrapper: always a personal section, a team section on demand.
- *
- * `NEBIS_FAKE_NO_TEAM=1` prints no `[team]` section (routing off, or the team
- * call failed — the two look the same from here, and the kernel says so);
- * `NEBIS_FAKE_GARBAGE=1` prints a team section that is not a hit list.
- */
-const FAKE_QUERY = `#!/usr/bin/env node
-const fs = require('fs')
-const path = require('path')
-const dir = process.env.NEBIS_FAKE_DIR
-process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
-if (process.env.NEBIS_FAKE_NO_TEAM === '1') process.exit(0)
-const argv = process.argv.slice(2)
-fs.appendFileSync(path.join(dir, 'argv.log'), JSON.stringify(argv) + '\\n')
-if (process.env.NEBIS_FAKE_GARBAGE === '1') {
-  process.stdout.write('----- [team] (rc=0, 1 lines) -----\\nnot a hit list\\n')
-  process.exit(0)
-}
-const file = argv.includes('--list') ? 'team-index.json' : 'team.json'
-let rows = []
-try { rows = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) } catch {}
-process.stdout.write('----- [team] (rc=0, ' + rows.length + ' lines) -----\\n' + JSON.stringify(rows) + '\\n')
-`
-
-const wrapper = path.join(sandbox, 'gbrain-query-smart.sh')
-fs.writeFileSync(wrapper, FAKE_QUERY, { mode: 0o755 })
+/** The generic `remote-provider/v1` stub: query/listPages answer from the fake team files. */
+const STUB = path.join(path.dirname(fileURLToPath(import.meta.url)), 'support', 'remote-provider-stub.mjs')
 
 function run(args, { env = {}, expectExit = 0, cwd = work } = {}) {
   const result = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, NEBIS_GBRAIN_QUERY: wrapper, NEBIS_FAKE_DIR: fake, ...env },
+    env: { ...process.env, HOME: home, NEBIS_REMOTE_PROVIDER: STUB, NEBIS_FAKE_DIR: fake, ...env },
   })
   const code = result.status ?? 1
   if (code !== expectExit) {
@@ -164,22 +139,22 @@ check('a query prints the chunks the team brain ranked, and says they are excerp
   if (doc.full !== false) throw new Error(`full=${doc.full}`)
   if (!/not whole pages/.test(doc.note) || !/not proven absent/.test(doc.note)) throw new Error(`note=${doc.note}`)
 
-  // The words are one argv element each; the wrapper sees them joined by its own
-  // shell, and the limit is passed through rather than left at the default.
-  const argv = fs.readFileSync(path.join(fake, 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-  const last = argv[argv.length - 1]
-  if (!last.includes('remittance match') || !last.includes('--limit') || !last.includes('10')) {
-    throw new Error(`wrapper argv=${JSON.stringify(last)}`)
+  // The words reach the provider as one `text` and the limit is passed through
+  // rather than left at the default.
+  const requests = fs.readFileSync(path.join(fake, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const last = requests.filter((entry) => entry.action === 'query').at(-1)
+  if (last?.text !== 'remittance match' || last.limit !== 10) {
+    throw new Error(`provider request=${JSON.stringify(last)}`)
   }
 })
 
 check('a full page of hits is reported as full, and --limit reaches the wrapper', () => {
   fs.writeFileSync(path.join(fake, 'team.json'), JSON.stringify(Array.from({ length: 3 }, (_, i) => hit({ slug: `x/${i}`, chunk_index: i }))))
-  fs.rmSync(path.join(fake, 'argv.log'), { force: true })
+  fs.rmSync(path.join(fake, 'requests.jsonl'), { force: true })
   const doc = json(['pull', 'anything', '--limit', '3'])
   if (doc.limit !== 3 || doc.full !== true || doc.hits.length !== 3) throw new Error(`limit=${doc.limit} full=${doc.full} hits=${doc.hits.length}`)
-  const argv = JSON.parse(fs.readFileSync(path.join(fake, 'argv.log'), 'utf8').trim())
-  if (!argv.includes('--limit') || !argv.includes('3')) throw new Error(`wrapper argv=${JSON.stringify(argv)}`)
+  const last = JSON.parse(fs.readFileSync(path.join(fake, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1))
+  if (last.action !== 'query' || last.limit !== 3) throw new Error(`provider request=${JSON.stringify(last)}`)
 })
 
 check('no words is the recent-page listing, which carries no body', () => {
@@ -210,7 +185,7 @@ check('a hit is tied to the local publish job that names it', () => {
     JSON.stringify({
       schema: 1,
       proposalId: 'p-20261210-101',
-      provider: 'gbrain',
+      provider: 'custom',
       storeScope: 'project',
       kind: 'memory',
       slug: 'nebis/p-20261210-101',
@@ -271,27 +246,39 @@ check('the four answers to "did the team brain answer" stay apart', () => {
   const garbageDoc = JSON.parse(garbage.stdout)
   if (garbageDoc.state !== 'unreadable' || !garbageDoc.teamSeen) throw new Error(`unreadable=${JSON.stringify(garbageDoc)}`)
 
-  // No wrapper at all: the machine cannot ask. PATH is narrowed, so this is the
-  // real "not installed" case rather than a fallback to another one.
+  // No provider executable at all: the machine cannot ask. This is the real
+  // "not runnable" case rather than a fallback to another provider.
   const missing = run(['pull', 'x', '--json'], {
-    env: { NEBIS_GBRAIN_QUERY: path.join(sandbox, 'no-such-wrapper') },
+    env: { NEBIS_REMOTE_PROVIDER: path.join(sandbox, 'no-such-provider') },
     expectExit: 1,
   })
   const missingDoc = JSON.parse(missing.stdout)
-  if (missingDoc.state !== 'unreachable' || !/not installed/.test(missingDoc.detail ?? '')) {
-    throw new Error(`missing wrapper=${JSON.stringify(missingDoc)}`)
+  if (missingDoc.state !== 'unreachable' || !/remote provider failed to run/.test(missingDoc.detail ?? '')) {
+    throw new Error(`missing provider=${JSON.stringify(missingDoc)}`)
   }
 })
 
 check('a bad invocation is exit 2, and never reaches the team', () => {
-  fs.rmSync(path.join(fake, 'argv.log'), { force: true })
+  fs.rmSync(path.join(fake, 'requests.jsonl'), { force: true })
   const withWords = run(['pull', '--list', 'words'], { expectExit: 2 })
   if (!/--list takes no words/.test(withWords.stderr)) throw new Error(`stderr=${withWords.stderr}`)
   for (const bad of ['0', '51', 'many']) {
     const refused = run(['pull', 'x', '--limit', bad], { expectExit: 2 })
     if (!/--limit must be an integer from 1 to 50/.test(refused.stderr)) throw new Error(`stderr=${refused.stderr}`)
   }
-  if (fs.existsSync(path.join(fake, 'argv.log'))) throw new Error('a refused invocation still called the wrapper')
+  if (fs.existsSync(path.join(fake, 'requests.jsonl'))) throw new Error('a refused invocation still called the provider')
+})
+
+check('without a configured provider pull says how to configure one', () => {
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  delete env.NEBIS_REMOTE_PROVIDER
+  delete env.REMOTE_PROVIDER
+  const result = spawnSync(process.execPath, [BIN, 'pull', 'anything', '--json'], { cwd: work, encoding: 'utf8', env })
+  if (result.status !== 2) throw new Error(`exit=${result.status}`)
+  if (!/no remote provider configured/.test(result.stderr)) throw new Error(`stderr=${result.stderr}`)
+  if (!/NEBIS_REMOTE_PROVIDER/.test(result.stdout) || !/REMOTE_PROVIDER/.test(result.stdout)) throw new Error(`stdout=${result.stdout}`)
+  const doc = JSON.parse(result.stdout)
+  if (doc.code !== 2 || !doc.error) throw new Error(JSON.stringify(doc))
 })
 
 check('untrusted team text cannot forge a line in the terminal view', () => {

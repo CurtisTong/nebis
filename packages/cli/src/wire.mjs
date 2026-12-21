@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
+import { BUILTIN_ADAPTERS } from './adapters.mjs'
 import { oneLine } from './text.mjs'
 import { resolveOnPath, sha256 } from './util.mjs'
 
@@ -33,10 +34,30 @@ import { resolveOnPath, sha256 } from './util.mjs'
 const MARK_RE = /(?:^|[\s"'=/\\])nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+(?:record|hook)\b/
 const MARK = 'nebis record | nebis hook'
 
-export const setupEvents = {
-  codex: ['SessionEnd', 'UserPromptSubmit'],
-  zcode: ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
-  'claude-code': ['SessionEnd', 'UserPromptSubmit', 'PostToolUse'],
+// 宿主策略来自 adapters.mjs 的 `wire` 元数据：钩子事件、分组位置、全局开关与
+// 授信要求。setup 与 wire 共用这一份声明，不再各自按 adapter id 分支。
+const adapterWire = (id) => BUILTIN_ADAPTERS.find((adapter) => adapter.id === id)?.wire ?? {}
+
+// 只列出可一键接入（声明了 setup 事件）的宿主。事件顺序即安装顺序：第一个是
+// 轮次结束事件，其余是任务钩子。
+export const setupEvents = Object.fromEntries(
+  BUILTIN_ADAPTERS
+    .filter((adapter) => Array.isArray(adapter.wire?.events) && adapter.wire.events.length > 0)
+    .map((adapter) => [adapter.id, adapter.wire.events]),
+)
+
+function valueAt(object, keys) {
+  return keys.reduce((node, key) => node?.[key], object)
+}
+
+// 钩子分组在宿主配置里的位置：zcode 是 hooks.events，其余是 hooks。
+function hooksOf(config, id) {
+  return valueAt(config, adapterWire(id).hooksPath ?? ['hooks'])
+}
+
+/** 该宿主在这个作用域是否需要用户在宿主界面里手动授信（声明式，不按 id 判断）。 */
+export function requiresTrust(adapter, scope) {
+  return adapter?.wire?.trust?.[scope] === true
 }
 
 // 仅识别直接调用。包装脚本、管道、跨宿主命令和用户追加的参数均不归 setup 管理。
@@ -52,9 +73,8 @@ export function directCommand(command, tool, scope) {
 
 // setup 和 adapters 自动固定内核路径时，只允许升级同一宿主、作用域的直接调用。
 function reviewUpgrade(before, after, tool, scope, command) {
-  const groups = (config) => tool === 'zcode' ? config.hooks?.events : config.hooks
-  const current = groups(before)
-  const proposed = groups(after)
+  const current = hooksOf(before, tool)
+  const proposed = hooksOf(after, tool)
   const staleEvents = []
   const missingEvents = []
   for (const name of setupEvents[tool]) {
@@ -229,7 +249,7 @@ function taskEvents(events, names, command = null, tool = null, accepts = null) 
         if (matcher && group.matcher !== matcher) return true
         if (accepts && !matcher && group.matcher) return true
         if (accepts ? !accepts(handler.command) : !MARK_RE.test(handler.command)) return true
-        if (tool === 'codex' && (group.matcher || !directCommand(handler.command, tool))) return true
+        if (adapterWire(tool).strictTaskHooks && (group.matcher || !directCommand(handler.command, tool))) return true
         if (!command) return false
         if (!matcher && group.matcher) return true
         found = true
@@ -452,9 +472,34 @@ const STRATEGIES = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
   // Codex parses the file but refuses to run an untrusted non-managed hook, so
   // the plan has to say so instead of leaving the user with a silent no-op.
-  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true, needsTrust: true },
+  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true },
   cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false, documented: true },
-  zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true, documented: true },
+  zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true, documented: true, removalText: zcodeRemovalText },
+}
+
+// 从元数据补齐策略上的通用字段，避免两份授信/提示文案。
+for (const [id, strategy] of Object.entries(STRATEGIES)) {
+  const wire = adapterWire(id)
+  // An unwire plan has no scope, so it can only say "trust is required
+  // everywhere"; a scope-limited requirement is reported by planWiring.
+  strategy.needsTrust = Boolean(wire.trust?.user && wire.trust?.project)
+  strategy.trustNote = wire.trust?.plan ?? null
+}
+
+function strategyOf(adapter) {
+  return STRATEGIES[adapter.id]
+}
+
+/**
+ * The text to write after removing hook entries. Most hosts are a plain JSON
+ * re-serialise; a strategy may supply its own restoration (zcode restores the
+ * pre-install file from its receipt rather than leaving its enabled switch on).
+ */
+export function removalText(adapter, file, config, removedEvents) {
+  const strategy = strategyOf(adapter)
+  return typeof strategy?.removalText === 'function'
+    ? strategy.removalText(file, config, removedEvents)
+    : JSON.stringify(config, null, 2) + '\n'
 }
 
 /* ------------------------------------------------------------- planning */
@@ -551,7 +596,7 @@ export function planWiring(
     kernelRoot = null,
   } = {},
 ) {
-  const strategy = STRATEGIES[adapter.id]
+  const strategy = strategyOf(adapter)
   const plugin = PLUGIN_INSTALL[adapter.id]
   if (autoRecall && !Object.hasOwn(setupEvents, adapter.id)) {
     return { id: adapter.id, label: adapter.label, action: 'error', reason: 'No automatic recall wiring for this host. Check nebis adapters for plugin options.' }
@@ -607,24 +652,28 @@ export function planWiring(
     : null
   const resolved = command || pinned ? null : resolveOnPath('nebis', env)
   let cmd = hookCommand(adapter.id, command || pinned, resolved)
+  const policy = adapterWire(adapter.id)
   if (autoRecall && (!MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`) ||
-      (adapter.id === 'codex' && !directCommand(cmd, adapter.id)))) {
+      (policy.strictTaskHooks && !directCommand(cmd, adapter.id)))) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
   }
   if (autoRecall && scope === 'project') cmd += ' --scope project'
   let accepts
-  if (adapter.id === 'zcode' && !pinned) {
+  if (policy.legacyCommandAccept && !pinned) {
     const custom = exists && zcodeOrigin(file, fs.lstatSync(file)).custom
     accepts = (value) => value === cmd || zcodeCommand(value, scope, custom)
   }
   const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command || pinned), accepts })
-  const taskHooks = autoRecall && taskEvents(adapter.id === 'zcode' ? cfg.hooks.events : cfg.hooks,
+  const taskHooks = autoRecall && taskEvents(hooksOf(cfg, adapter.id),
     setupEvents[adapter.id].slice(1), cmd, adapter.id, accepts)
   const review = autoRecall && !command ? reviewUpgrade(parsed, cfg, adapter.id, scope, cmd) : null
   if (review?.reason) return { id: adapter.id, label: adapter.label, file, action: 'error', ...review }
-  const changed = wired || taskHooks || (autoRecall && adapter.id === 'zcode' && parsed.hooks?.enabled !== true)
+  const hookSwitch = policy.enableSwitch
+  const switchValue = hookSwitch ? valueAt(parsed, hookSwitch.path) : undefined
+  const changed = wired || taskHooks ||
+    Boolean(autoRecall && hookSwitch?.on !== undefined && switchValue !== hookSwitch.on)
 
-  if (adapter.id === 'zcode' && parsed?.hooks?.enabled === false) {
+  if (hookSwitch && switchValue === hookSwitch.off) {
     return {
       id: adapter.id,
       label: adapter.label,
@@ -632,8 +681,7 @@ export function planWiring(
       action: 'error',
       verified: strategy.verified,
       documented: strategy.documented,
-      reason:
-        'ZCode hooks.enabled is false; enable hooks in ZCode Settings before wiring (nebis will not override a global opt-out)',
+      reason: hookSwitch.planReason ?? hookSwitch.reason,
     }
   }
 
@@ -665,15 +713,15 @@ export function planWiring(
     ...review,
     verified: strategy.verified,
     documented: strategy.documented,
-    needsTrust: Boolean(strategy.needsTrust) || (adapter.id === 'zcode' && scope === 'project'),
+    needsTrust: requiresTrust(adapter, scope),
+    trustNote: strategy.trustNote,
     // `note` is one field, and two different things can be wrong with the same
     // override — a bare path *and* a path that does not exist are both common. They
     // were computed independently and the second overwrote the first, so only one
     // of the two problems was ever visible.
     note: (() => {
       const problems = []
-      if (autoRecall && adapter.id === 'codex') problems.push('Return local matches on UserPromptSubmit. Review both prompt and session hooks in /hooks.')
-      else if (autoRecall) problems.push(`Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit${adapter.id === 'zcode' ? ' and collect correction and failure fingerprints' : ''}.`)
+      if (autoRecall && policy.recallNote) problems.push(policy.recallNote)
       if (commandLooksInert(command)) {
         problems.push(
           `--command does not mention \`hook\` or \`record\`: it runs the kernel with no subcommand, ` +
@@ -718,6 +766,7 @@ function provenance(strategy) {
     verified: strategy?.verified ?? null,
     documented: strategy?.documented ?? null,
     needsTrust: Boolean(strategy?.needsTrust),
+    trustNote: strategy?.trustNote ?? null,
   }
 }
 
@@ -725,7 +774,7 @@ export function planUnwiring(
   adapter,
   { cwd = process.cwd(), home = process.env.HOME, scope = 'user' } = {},
 ) {
-  const strategy = STRATEGIES[adapter.id]
+  const strategy = strategyOf(adapter)
   const plugin = PLUGIN_INSTALL[adapter.id]
   const scopeRoot = scope === 'user' ? home : cwd
   const file = plugin ? plugin[scope](scopeRoot) : adapter.wire?.[scope]?.(scopeRoot) ?? null
@@ -784,9 +833,10 @@ export function planUnwiring(
   } catch (err) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `not valid JSON (${err.message})` }
   }
-  const { cfg, changed } = strategy.unwire(parsed, adapter.id === 'zcode' ? { scope, file } : undefined)
-  const after = changed && adapter.id === 'zcode'
-    ? zcodeRemovalText(file, cfg, setupEvents.zcode.filter((name) => parsed.hooks.events[name]?.length))
+  const { cfg, changed } = strategy.unwire(parsed, adapterWire(adapter.id).unwireArgs ? { scope, file } : undefined)
+  const after = changed
+    ? removalText(adapter, file, cfg,
+        (setupEvents[adapter.id] ?? []).filter((name) => hooksOf(parsed, adapter.id)?.[name]?.length))
     : JSON.stringify(cfg, null, 2) + '\n'
   return {
     id: adapter.id,
@@ -861,7 +911,7 @@ function pruneNebisBackups({ file, id, scope }) {
     let text
     try {
       text = fs.readFileSync(backup, 'utf8')
-      if (!(id === 'zcode' ? onlyZcodeHooks(text, scope) : MARK_RE.test(text))) continue
+      if (!(adapterWire(id).pruneOwnHooksOnly ? onlyZcodeHooks(text, scope) : MARK_RE.test(text))) continue
     } catch {
       continue
     }
@@ -946,7 +996,7 @@ export function applyPlan(plan, { write = false, now = Date.now(), pruneBackups 
   const permissions = 'Cannot safely preserve host configuration ACL or special permissions.'
   if (stat && hasExtendedPermissions(plan.file, stat)) return refuse(permissions)
   if (stat) fs.accessSync(plan.file, fs.constants.W_OK)
-  const zcode = plan.id === 'zcode'
+  const zcode = adapterWire(plan.id).originReceipt === true
   const previous = zcode && stat ? zcodeOrigin(plan.file, stat) : null
   const installing = zcode && plan.command
   const created = !stat || previous?.created
@@ -1026,9 +1076,9 @@ export function formatPlan(plan) {
         ? '  (schema documented, not run here)'
         : '  (unverified schema)'
   const trust = plan.needsTrust
-    ? plan.id === 'zcode'
-      ? '\n                   review workspace hook trust in ZCode Settings before use'
-      : '\n                   run /hooks in Codex to trust it; trust follows the command, so re-trust after a --command change'
+    ? plan.trustNote
+      ? `\n                   ${plan.trustNote}`
+      : ''
     : ''
   // A note is a warning about the command itself, so it has to be visible in the
   // text view too — not only in --json.

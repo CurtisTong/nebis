@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig } from './cli-core.mjs'
-import { projectDigest, versionedId } from './exposure.mjs'
+import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, lifecycleOf } from './lifecycle.mjs'
 import { applyMemoryHistory, applyRejectionHistory, claimWords, inheritedSkill } from './proposal.mjs'
 import { classify, DEFAULTS, RiskError } from './risk.mjs'

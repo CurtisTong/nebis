@@ -1,0 +1,385 @@
+/**
+ * `skills`, `versions` and `promote` command implementations.
+ *
+ * Skill listing, stored version history and cross-project promotion.
+ *
+ * Extracted from cli.mjs (batch 7b) without behaviour changes.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { INDEX_SKILL, tierOf } from './export.mjs'
+import { dayOf, lifecycleOf } from './lifecycle.mjs'
+import { discoverProjectRoot, shouldPromote } from './scope.mjs'
+import { loadTeam } from './team.mjs'
+import { ValidationError, assertSkillName, assertVersionHash } from './validate.mjs'
+import { acquireStoreLock, appendMemory, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
+import { appendJsonl, nowIso, oneLine, readJsonl } from './util.mjs'
+import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+
+export function cmdSkills(flags, cwd) {
+  // Knowledge precedence: project > team > personal (the user store) > builtin.
+  // The team level exists only when a source is configured, so a machine that
+  // has none lists exactly what it did before.
+  const team = loadTeam({ cwd, config: loadConfig(cwd) })
+  const order = ['project', 'team', 'user', 'builtin'].filter(
+    (scope) => scope !== 'team' || team.configured,
+  )
+  const rows = order.map((scope) => ({
+    scope,
+    skills: scope === 'team' ? team.skills.map((skill) => skill.name) : listSkills(scope, { cwd }),
+  }))
+  // How each skill is loaded: `core` is linked into the tool directory, `domain`
+  // and `case` wait behind the generated `nebis-index`. A human editing a skill
+  // needs to know which of the two it is.
+  for (const row of rows) {
+    row.tiers = {}
+    for (const name of row.skills) {
+      if (row.scope === 'team') {
+        // A team skill's tier is its own file's; read it from the source.
+        const skill = team.skills.find((item) => item.name === name)
+        row.tiers[name] = skill ? tierOf(skill.text) : 'core'
+        continue
+      }
+      const skill = readSkill(row.scope, name, { cwd })
+      row.tiers[name] = skill ? tierOf(skill.text) : 'core'
+    }
+  }
+  // A name can exist in several scopes, and only the most specific copy is
+  // loaded. Listing it twice without saying so invites editing a file that never
+  // runs, which is the mistake this list exists to prevent.
+  const specificity = (scope) => order.indexOf(scope)
+  const lines = []
+  for (const row of rows) {
+    if (row.skills.length === 0) {
+      lines.push(`${row.scope.padEnd(8)} (none)`)
+      continue
+    }
+    for (const name of row.skills) {
+      const owners = rows.filter((other) => other.skills.includes(name)).map((other) => other.scope)
+      const winner = owners.slice().sort((a, b) => specificity(a) - specificity(b))[0]
+      const note =
+        owners.length < 2
+          ? ''
+          : winner === row.scope
+            ? `  (shadows ${owners.filter((scope) => scope !== row.scope).join(', ')})`
+            : `  (shadowed by ${winner} — this copy is not loaded)`
+      // The tier is what decides whether the skill costs context on every turn,
+      // so it belongs in the listing rather than only in the file.
+      const tier = row.tiers[name]
+      const tierNote = tier === 'core' ? '' : `  [${tier}: not linked, see ${INDEX_SKILL}]`
+      lines.push(`${row.scope.padEnd(8)} ${name}${note}${tierNote}`)
+      // Keep the JSON close to the text: same facts, same words.
+      row.notes = row.notes ?? {}
+      row.notes[name] = winner === row.scope ? { shadows: owners.filter((scope) => scope !== row.scope) } : { shadowedBy: winner }
+    }
+  }
+  out(rows, flags.json, lines.join('\n'))
+}
+
+export function cmdVersions(flags, args, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const name = args[0]
+  if (!name) die('versions requires a skill name', 2)
+
+  if (flags.show) {
+    // Read-only: the escape hatch for a version `--restore` refuses.
+    let shown
+    try {
+      shown = showVersion(scope, name, flags.show, { cwd })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!shown) die(`no version ${flags.show} for ${name}`, 2)
+    out(
+      { hash: shown.hash, file: shown.file, bytes: shown.bytes, restorable: shown.restorable, problems: shown.problems, text: shown.text },
+      flags.json,
+      [
+        ...(shown.restorable ? [] : [`note — --restore would refuse this version:`, ...shown.problems.map((p) => `  ${p}`), '']),
+        shown.text.replace(/\n$/, ''),
+      ].join('\n'),
+    )
+    return
+  }
+
+  if (flags.restore) {
+    // A malformed hash is a bad invocation, not a rule refusal — the same value
+    // gives 2 on `--show`, and `--restore zzzz` used to give 3 because every
+    // `ValidationError` from `restoreSkill` was mapped to a refusal. Validate the
+    // *format* here so the catch below only sees unusable content.
+    try {
+      assertVersionHash(flags.restore)
+      assertSkillName(name)
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    const release = acquireStoreLock(scope, { cwd })
+    try {
+    let restored
+    try {
+      restored = restoreSkill(scope, name, flags.restore, { reason: 'manual' }, { cwd })
+    } catch (err) {
+      // The *file* is unusable, not the invocation: a version that is too large,
+      // not UTF-8, or whose frontmatter names another skill is a rule refusal
+      // (3), not a usage error (2). `no version …` below stays 2 — there the id
+      // asked for does not exist.
+      if (err instanceof ValidationError) die(err.message, 3)
+      throw err
+    }
+    if (!restored) die(`no version ${flags.restore} for ${name}`, 2)
+    out(restored, flags.json, `${name} restored from ${flags.restore}`)
+    return
+    } finally {
+      release()
+    }
+  }
+
+  let rows
+  try {
+    rows = skillVersions(scope, name, { cwd })
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
+  if (rows.length === 0) {
+    // A skill can live in another scope. Saying "no versions" while `nebis
+    // skills` lists it sends the reader looking for a file that was never
+    // there instead of the scope flag that would find it.
+    const elsewhere = ['project', 'user', 'builtin']
+      .filter((other) => other !== scope)
+      .map((other) => ({ scope: other, versions: skillVersions(other, name, { cwd }) }))
+      .filter((entry) => entry.versions.length > 0 || readSkill(entry.scope, name, { cwd }))
+    if (elsewhere.length > 0) {
+      const where = elsewhere.map((entry) => entry.scope).join(', ')
+      die(`${name} has no versions in ${scope} scope; it lives in ${where} — re-run with --scope ${elsewhere[0].scope}`, 2)
+    }
+  }
+  // A file in this directory that this kernel did not write is not a version, but
+  // hiding it makes the directory look empty when it is not.
+  const foreign = foreignVersionFiles(scope, name, { cwd })
+  const text = [
+    ...(rows.length > 0 ? rows.map((r) => `${r.hash}  ${oneLine(r.file)}`) : [`no stored versions for ${name}`]),
+    ...(foreign.length > 0
+      ? ['', `note — ${foreign.length} file(s) here are not versions nebis wrote (not restorable):`, ...foreign.map((file) => `  ${oneLine(file)}`)]
+      : []),
+  ].join('\n')
+  out(
+    { versions: rows, foreign },
+    flags.json,
+    text,
+  )
+}
+
+export function cmdPromote(flags, cwd) {
+  const home = os.homedir()
+  const currentRoot = (() => {
+    const root = discoverProjectRoot(cwd, { home })
+    return fs.existsSync(path.join(root, '.nebis', 'memory.jsonl')) ? root : null
+  })()
+
+  const roots = []
+  if (flags.projects) {
+    for (const value of flags.projects.split(',')) {
+      if (value.trim()) roots.push(path.resolve(cwd, value.trim()))
+    }
+  }
+  if (currentRoot) roots.push(currentRoot)
+  // Canonicalise before de-duplicating. `/tmp/x` and `/private/tmp/x` are one
+  // project on macOS, and counting them as two satisfied the "seen in two
+  // projects" rule with a single store.
+  const uniqueRoots = [
+    ...new Set(
+      roots.map((root) => {
+        try {
+          return fs.realpathSync(root)
+        } catch {
+          return root
+        }
+      }),
+    ),
+  ]
+  // `--projects /nope/a,/nope/b` satisfied "at least two roots" with two paths
+  // that are not stores: both were skipped below, the implicit cwd store was the
+  // only real input, and the command planned an empty promotion and exited 0. A
+  // named root that is not a nebis project is a typo worth refusing.
+  const named = flags.projects
+    ? flags.projects
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => path.resolve(cwd, value))
+    : []
+  const notStores = named.filter((root) => !fs.existsSync(path.join(root, '.nebis')))
+  if (notStores.length > 0) {
+    die(
+      `not a nebis project (no .nebis directory): ${notStores.join(', ')} — ` +
+        'pass roots that have been initialised, or run inside one of them',
+      2,
+    )
+  }
+  if (uniqueRoots.length < 2) {
+    die('promote needs at least two project roots (--projects a,b, or run inside one of them)', 2)
+  }
+
+  const groups = new Map()
+  for (const root of uniqueRoots) {
+    const file = path.join(root, '.nebis', 'memory.jsonl')
+    if (!fs.existsSync(file)) continue
+    let rows
+    try {
+      rows = readJsonl(file)
+    } catch (err) {
+      // Promotion writes a conclusion derived from these stores, so a store it
+      // cannot read is a refusal, not an input to skip: promoting on partial
+      // evidence is exactly the "seen in two projects" claim being faked.
+      die(
+        `cannot promote: ${file} has unreadable rows (${err.message}). ` +
+          'Fix or restore that store first — promoting from what parses would decide on partial evidence',
+        3,
+      )
+    }
+    for (const entry of rows) {
+      // Only what still applies is evidence for a wider rule. An expired claim
+      // seen in two repositories is still an expired claim; promoting it would
+      // carry the rule into every repository and leave its expiry behind.
+      if (!entry || entry.status !== 'merged' || lifecycleOf(entry) !== 'active') continue
+      if (typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
+      const claim = entry.claim.trim()
+      if (!groups.has(claim)) groups.set(claim, { claim, kind: entry.kind ?? 'fact', entries: [] })
+      groups.get(claim).entries.push({ ...entry, project: root })
+    }
+  }
+
+  const userMemory = readMemory('user', { cwd, home }).filter((entry) => entry)
+  const userClaims = new Set(
+    userMemory.filter((entry) => entry.status === 'merged').map((entry) => String(entry.claim ?? '').trim()),
+  )
+  // A claim a human rolled back must stay rolled back. Treating only `merged`
+  // as "already handled" meant the next promote run resurrected exactly what
+  // `audit --rollback` had just removed, which makes the rollback pointless.
+  const decided = new Map()
+  for (const entry of userMemory) {
+    const claim = String(entry.claim ?? '').trim()
+    if (!claim || entry.status === 'merged') continue
+    if (!decided.has(claim)) decided.set(claim, entry.status)
+  }
+  const promotions = []
+  const skipped = []
+  for (const group of groups.values()) {
+    // A claim held by one project is not promoted, and it used to vanish from the
+    // output entirely: `nothing to promote.` for a store that does hold claims
+    // reads as "there is nothing to look at" rather than "one project is not
+    // enough". Reported as a skip with the counts that decided it.
+    const projects = [...new Set(group.entries.map((entry) => entry.project))]
+    if (!shouldPromote(group.entries, 2)) {
+      skipped.push({
+        claim: group.claim,
+        reason: `seen-in-${projects.length}-project(s), needs 2`,
+      })
+      continue
+    }
+    if (userClaims.has(group.claim)) continue
+    const previous = decided.get(group.claim)
+    if (previous && !flags.force) {
+      // The hint belongs to the record, not just to the sentence: a reader of
+      // `--json` gets the same advice the text gives.
+      skipped.push({
+        claim: group.claim,
+        reason: `already-${previous}-in-user-scope`,
+        hint: 'use --force to promote again',
+      })
+      continue
+    }
+    // A promoted rule inherits the strictest bounds of its sources: the latest
+    // start and the earliest end. Losing an expiry on the way up would make a
+    // time-boxed project rule permanent everywhere at once.
+    const bounds = (field, pick) => {
+      const values = group.entries.map((entry) => dayOf(entry[field])).filter(Boolean)
+      return values.length === 0 ? undefined : pick(values)
+    }
+    const earliest = (values) => values.slice().sort()[0]
+    const latest = (values) => values.slice().sort().slice(-1)[0]
+    const tags = [...new Set(group.entries.flatMap((entry) => (Array.isArray(entry.tags) ? entry.tags : [])))]
+    promotions.push({
+      claim: group.claim,
+      kind: group.kind,
+      projects: [...new Set(group.entries.map((entry) => entry.project))],
+      evidence: group.entries.flatMap((entry) => entry.evidence ?? []).slice(0, 10),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(bounds('validFrom', latest) === undefined ? {} : { validFrom: bounds('validFrom', latest) }),
+      ...(bounds('validUntil', earliest) === undefined ? {} : { validUntil: bounds('validUntil', earliest) }),
+    })
+  }
+
+  // Two sessions may promote at once. Re-check the user store inside the lock:
+  // the `userClaims` snapshot above was taken before the write.
+  if (flags.write && promotions.length > 0) {
+    initScope('user', { cwd, home })
+    withStoreLock(
+      'user',
+      () => {
+        const written = new Set(
+          readMemory('user', { cwd, home })
+            .filter((entry) => entry && entry.status === 'merged')
+            .map((entry) => String(entry.claim ?? '').trim()),
+        )
+        for (const promotion of promotions) {
+          if (written.has(promotion.claim)) continue
+          written.add(promotion.claim)
+          const entry = appendMemory(
+            'user',
+            {
+              claim: promotion.claim,
+              kind: promotion.kind,
+              evidence: promotion.evidence,
+              status: 'merged',
+              project: null,
+              promotedFrom: promotion.projects,
+              ...(promotion.tags === undefined ? {} : { tags: promotion.tags }),
+              ...(promotion.validFrom === undefined ? {} : { validFrom: promotion.validFrom }),
+              ...(promotion.validUntil === undefined ? {} : { validUntil: promotion.validUntil }),
+            },
+            { cwd, home },
+          )
+          // The memory row records what was learned; the ledger records that a
+          // human action happened. `promote` was the only write path that left
+          // nothing in the audit trail, so "when was this promoted, and from
+          // where" was only recoverable from a file mtime.
+          appendJsonl(layout('user', { cwd, home }).ledger, {
+            ts: nowIso(),
+            scope: 'user',
+            event: 'memory:promote',
+            id: entry?.id ?? null,
+            claim: promotion.claim,
+            projects: promotion.projects,
+          })
+        }
+      },
+      { cwd, home },
+    )
+  }
+
+  const text = [
+    flags.write ? 'promotion (files written)' : 'promotion plan (dry run — add --write to apply)',
+    `roots: ${uniqueRoots.join(', ')}`,
+    '',
+    ...promotions.map((p) => `  ${oneLine(p.claim)}\n    from ${p.projects.join(', ')}`),
+    '',
+    promotions.length === 0 ? 'nothing to promote.' : `${promotions.length} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
+  ].join('\n')
+  out(
+    { dryRun: !flags.write, roots: uniqueRoots, promotions, skipped },
+    flags.json,
+    [...text.split('\n'), ...(skipped.length > 0
+      ? [
+          '',
+          ...skipped.map(
+            (item) => `  skipped ${oneLine(item.claim)}: ${item.reason}${item.hint ? ` (${item.hint})` : ''}`,
+          ),
+        ]
+      : [])].join('\n'),
+  )
+}

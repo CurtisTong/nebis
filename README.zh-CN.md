@@ -148,6 +148,7 @@ nebis experiment report --prices prices.json --json
 
 - **配对评测**：派发前先运行 `nebis preflight --examples` 与 `nebis preflight --file manifest.json --json` 校验隔离目录与哈希，完成后用 `nebis impact`、`nebis lessons`、`nebis ranking`、`nebis pilot` 评估收益。
 - **实验抽样**：实验期间 DSH 每组按 20% 抽样主动提示验收；存在展示通道（`reviewSampling.displayChannel` 非 `none`）且零应答时应先停止效果判定并排查展示与应答缺失，`displayChannel` 为 `none` 时改用明确验收与纠正证据判断。
+- **冻结的 eval 旧别名**：`eval` 分组的 20 个命令在 0.7.x 冻结。顶层旧命令仍 100% 兼容可用，但非 `--json` 调用会向 stderr 输出一行弃用提示并指向 `nebis eval <cmd>`；新用法请走分组形式。`reflection-usage` 同样冻结，计划迁入 `@nebis/dsh`。
 
 ### 费用、分析与知识治理
 
@@ -205,11 +206,21 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 
 ### 发布到托管团队知识库
 
-`nebis publish` 通过平台包装脚本（`gbrain-put-smart` / `gbrain-query-smart`）发布已合入条目，并通过回查嵌入的提案 ID 与摘要确认写入成功，而不轻信包装脚本的退出码：
+`nebis publish` 通过已配置的**远端 provider** 发布已合入条目，并通过回查嵌入的提案 ID 与摘要确认写入成功，而不轻信 provider 的退出码：
 
 - 仅 `merged/` 状态条目可发布；发布技能还需开启 `PUBLISH_ALLOW_SKILLS=true` 且通过回放闸门。
 - 个人作用域的记忆主张必须有来源项目，且不能包含本机路径。
 - 先用 `nebis publish plan` 或 `nebis publish <id>` 预览，加 `--write` 执行；用 `nebis pull` 回读团队库内容。
+
+内核**没有内置远端后端**：把 `NEBIS_REMOTE_PROVIDER`（环境变量）或 `REMOTE_PROVIDER`（配置）指向任意实现 `remote-provider/v1` stdin/stdout JSON 协议的可执行文件即可（[协议](packages/skill/skills/nebis/references/team-provider.md)）。两者都未设置时，`nebis remote provider list` 为空，`nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` 会提示“未配置远端 provider”。
+
+原内置的 gbrain 包装脚本（`gbrain-put-smart` / `gbrain-query-smart`）已迁出为独立包 [@nebis/provider-gbrain](packages/provider-gbrain/README.zh-CN.md)，配置方式与其他 provider 相同：
+
+```bash
+npm install -g @nebis/provider-gbrain
+export NEBIS_REMOTE_PROVIDER="$(command -v nebis-provider-gbrain)"
+nebis remote provider doctor
+```
 
 ### 配置
 
@@ -228,7 +239,10 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
 | `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
-| `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；默认回退内置 `gbrain` |
+| `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
+| `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（冒号分隔的 `node_modules` 路径；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
+
+适配器元数据来自 `adapters.mjs` 与发现的 `nebis-adapter.json` 清单。清单可声明 `capabilities`、`protectedPaths`、`exportTargets: { project, user }`（只能是项目根目录 / home 之下的相对路径段；含 `..`、绝对路径或段内分隔符的目标会被忽略）与 `translator`（`claude`、`zcode` 或 `generic`；缺失或未知值按 `generic`）。
 
 ## 内核保证什么
 
@@ -283,7 +297,7 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 
 ## 命令概览
 
-完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)。运行 `nebis --help` 查看精简的 10 个核心命令与 4 个分组（`asset`、`eval`[已冻结]、`remote`、`ops`），运行 `nebis --help --all` 查看全部兼容命令与参数。
+完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)。运行 `nebis --help` 查看精简的 12 个核心命令与 4 个分组（`asset`、`eval`[已冻结]、`remote`、`ops`），运行 `nebis --help --all` 查看全部兼容命令与参数。
 
 | 分类 | 核心命令 |
 |---|---|
@@ -345,7 +359,7 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 - **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）。
 - **ZCode**：桌面回归测试（`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2 与卸载流程。
 
-### npm：作用域与七个受信任发布者
+### npm：作用域与八个受信任发布者
 
 发布由 `.github/workflows/release.yml` 通过 npm **受信任发布者**（OIDC `id-token: write`，Node 24 / npm ≥ 11.5.1）完成，无需在仓库存放发布密钥。
 
@@ -369,7 +383,7 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 
 ## 包列表
 
-工作区共包含七个包，七个包在 1.0 前共享同一版本号：
+工作区共包含八个包，八个包在 1.0 前共享同一版本号：
 
 | 包名 | 职责 |
 |---|---|
@@ -380,12 +394,13 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 | `@nebis/opencode` | opencode 插件 |
 | `@nebis/registry` | 离线团队知识分发与聚合工具 |
 | `@nebis/ledger` | 多机分析汇总与静态 HTML 报告工具 |
+| `@nebis/provider-gbrain` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
 
 ## 发布
 
-七个包（`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/ledger`）通过 CI 协同发布（启用 provenance 与 OIDC 受信任发布者）：
+八个包（`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/ledger`、`@nebis/provider-gbrain`）通过 CI 协同发布（启用 provenance 与 OIDC 受信任发布者）：
 
-1. 同步更新七个包版本与 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
+1. 同步更新八个包版本与 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
 2. 确认每个包已在 npmjs.com 配置对应的受信任发布者。
 3. 推送 `vX.Y.Z` 标签触发 `.github/workflows/release.yml`。
 

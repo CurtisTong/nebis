@@ -4,6 +4,11 @@ These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
 `config.json`, `builtin/defaults.json` or a `cordis.patch.yml` is rejected with
 `rule-tampering` before anything else is considered.
 
+Protected host paths (for example `.dsh/profiles/`) are declared in adapter
+metadata (`adapters.mjs` and each `nebis-adapter.json` `protectedPaths`) and
+merged into the default risk list; a host that is not installed keeps its
+declared paths protected.
+
 ## Classification
 
 | Change | Risk | Handling |

@@ -8,6 +8,7 @@
 
 import { oneLine } from './text.mjs'
 import { hasValidBeforeAfter } from './validate.mjs'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters } from './adapters.mjs'
 
 export const DEFAULTS = {
   N_TASKS: 5,
@@ -128,7 +129,13 @@ const PROTECTED_BASENAMES = new Set([
   'risk.mjs',
   'cordis.patch.yml',
 ])
-const PROTECTED_PARTS = ['/.dsh/profiles/', '.dsh/profiles/']
+// 受保护路径由 adapter 元数据声明（内置项、已知外置项和发现到的清单）。随包
+// 声明与发现结果合并，外置宿主未安装时其声明也不失效；字符串形状不对的路径
+// 不进入风控列表。
+const PROTECTED_PARTS = [...new Set(
+  [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL, ...allAdapters()].flatMap((adapter) =>
+    Array.isArray(adapter.protectedPaths) ? adapter.protectedPaths.filter((part) => typeof part === 'string' && part !== '') : []),
+)]
 
 // A heuristic, not a proof: obvious instructions to disable the gate are
 // escalated to high risk so a human has to look. It cannot catch paraphrase.

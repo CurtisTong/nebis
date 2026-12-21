@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
+import { observationSource } from '../src/adapters.mjs'
 import { recordDecision } from '../src/decisions.mjs'
 import { appendExposure, exposureKey } from '../src/exposure.mjs'
 import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
@@ -242,4 +243,25 @@ test('草稿、回放、提案和合并后的复发通过证据和正文哈希�
   assert.equal(flow.proposals[0].overridden, true)
   assert.equal(flow.proposals[0].recurrence.status, 'observed')
   assert.equal(flow.proposals[0].recurrence.after.matchedSessions, 1)
+})
+
+test('观测来源由记录自带 source 或 adapter mechanism 决定，未知工具保持旧默认', () => {
+  const mechanisms = new Map([['opencode', 'plugin'], ['zcode', 'config']])
+  assert.equal(observationSource({ tool: 'opencode' }, mechanisms), 'plugin')
+  assert.equal(observationSource({ tool: 'zcode' }, mechanisms), 'native-hook')
+  assert.equal(observationSource({ tool: 'zcode', source: 'plugin' }, mechanisms), 'plugin')
+  assert.equal(observationSource({ tool: 'unregistered' }, mechanisms), 'native-hook')
+})
+
+test('插件宿主的曝光与读取按 adapter mechanism 配到同一来源', (t) => {
+  const { cwd, put, event, read, report } = sandbox(t)
+  put('skills/demo/SKILL.md', body)
+  for (const session of ['plugin-session-a', 'plugin-session-b']) {
+    event(session, { tool: 'deepseek-harness', source: 'plugin' })
+    event(session, { tool: 'deepseek-harness', source: 'plugin' })
+    appendExposure('project', cwd, exposureKey('deepseek-harness', session, cwd),
+      [{ knowledgeId: id, bytes: 20, estimatedTokens: 5 }], Date.parse(at(3)))
+    read(session, { tool: 'deepseek-harness', source: 'plugin' })
+  }
+  assert.equal(report().issues[0].diagnosis, 'post-read-failure')
 })

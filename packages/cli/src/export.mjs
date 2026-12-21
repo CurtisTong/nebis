@@ -7,6 +7,7 @@ import { sha256, today } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { conflictMarker, oneLine } from './text.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
+import { allAdapters } from './adapters.mjs'
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -130,58 +131,55 @@ const lstat = (p) => {
   }
 }
 
-export const SKILL_TARGETS = [
-  {
-    id: 'agents',
-    label: 'Agent Skills (universal)',
-    project: (cwd) => path.join(cwd, '.agents', 'skills'),
-    user: (home) => path.join(home, '.agents', 'skills'),
-    detect: () => true,
-  },
-  {
-    id: 'claude-code',
-    label: 'Claude Code',
-    project: (cwd) => path.join(cwd, '.claude', 'skills'),
-    user: (home) => path.join(home, '.claude', 'skills'),
-    detect: ({ cwd, home }) => isDir(path.join(home, '.claude')) || isDir(path.join(cwd, '.claude')),
-  },
-  {
-    id: 'codex',
-    label: 'Codex CLI',
-    project: (cwd) => path.join(cwd, '.codex', 'skills'),
-    user: (home) => path.join(home, '.codex', 'skills'),
-    detect: ({ cwd, home }) => isDir(path.join(home, '.codex')) || isDir(path.join(cwd, '.codex')),
-  },
-  {
-    id: 'cursor',
-    label: 'Cursor',
-    project: (cwd) => path.join(cwd, '.cursor', 'skills'),
-    user: (home) => path.join(home, '.cursor', 'skills'),
-    detect: ({ cwd, home }) => isDir(path.join(home, '.cursor')) || isDir(path.join(cwd, '.cursor')),
-  },
-  {
-    id: 'zcode',
-    label: 'ZCode',
-    project: (cwd) => path.join(cwd, '.zcode', 'skills'),
-    user: (home) => path.join(home, '.zcode', 'skills'),
-    detect: ({ cwd, home }) => isDir(path.join(home, '.zcode')) || isDir(path.join(cwd, '.zcode')),
-  },
-  {
-    id: 'deepseek-harness',
-    label: 'DeepSeek Harness',
-    project: (cwd) => path.join(cwd, '.dsh', 'skills'),
-    user: (home) => path.join(home, '.dsh', 'skills'),
-    detect: ({ cwd, home }) => isDir(path.join(home, '.dsh')) || isDir(path.join(cwd, '.dsh')),
-  },
-  {
-    id: 'opencode',
-    label: 'opencode',
-    project: (cwd) => path.join(cwd, '.opencode', 'skill'),
-    user: (home) => path.join(home, '.config', 'opencode', 'skill'),
+// The universal Agent Skills location is not a host adapter, so it keeps its
+// own target. Every host target comes from `adapters.mjs` (builtin, known and
+// third-party manifests alike): the same registry `doctor` and `adapters` read.
+const UNIVERSAL_TARGET = {
+  id: 'agents',
+  label: 'Agent Skills (universal)',
+  project: (cwd) => path.join(cwd, '.agents', 'skills'),
+  user: (home) => path.join(home, '.agents', 'skills'),
+  detect: () => true,
+}
+
+/**
+ * Turn an adapter's declarative `exportTargets` into an export target.
+ *
+ * `project` is relative to the repository root, `user` to the home directory.
+ * A host counts as installed when the parent of one of those skill directories
+ * exists — the same rule each hard-coded target used before. Manifests may
+ * declare the field too, so third-party adapters opt in through the one
+ * metadata registry.
+ */
+function exportTargetOf(adapter) {
+  const declared = adapter?.exportTargets
+  if (!declared || typeof declared !== 'object') return null
+  // Manifests are external input: a target must stay a relative path beneath
+  // the project root / home. Absolute paths, `..`, separators inside a segment
+  // or NUL would let a third-party manifest point export writes elsewhere.
+  const relativeParts = (parts) => Array.isArray(parts) && parts.length > 0 &&
+    parts.every((part) => typeof part === 'string' && part !== '' && part !== '.' && part !== '..' &&
+      !part.includes('/') && !part.includes('\\') && !part.includes('\0'))
+  const project = relativeParts(declared.project) ? declared.project : null
+  const user = relativeParts(declared.user) ? declared.user : null
+  // `targetRoot` resolves either scope unconditionally; a half-declared target
+  // would be a crash in `export --all` or `doctor`, so it is not offered.
+  if (!project || !user) return null
+  return {
+    id: adapter.id,
+    label: adapter.label,
+    project: (cwd) => path.join(cwd, ...project),
+    user: (home) => path.join(home, ...user),
     detect: ({ cwd, home }) =>
-      isDir(path.join(home, '.config', 'opencode')) || isDir(path.join(cwd, '.opencode')),
-  },
-]
+      (home && isDir(path.join(home, ...user.slice(0, -1)))) ||
+      (cwd && isDir(path.join(cwd, ...project.slice(0, -1)))),
+  }
+}
+
+/** Every export target this installation knows: universal, then each adapter. */
+export function skillTargets({ cwd = process.cwd() } = {}) {
+  return [UNIVERSAL_TARGET, ...allAdapters({ cwd }).map(exportTargetOf).filter(Boolean)]
+}
 
 export function targetRoot(target, { scope, cwd = process.cwd(), home = os.homedir() }) {
   return scope === 'user' ? target.user(home) : target.project(cwd)
@@ -198,12 +196,13 @@ export function selectTargets({ tool = null, all = false } = {}, { cwd = process
   if (tool && all) {
     throw new ValidationError('--tool and --all are mutually exclusive: name one target or ask for all')
   }
+  const targets = skillTargets({ cwd })
   if (tool) {
-    const target = SKILL_TARGETS.find((item) => item.id === tool || item.label === tool)
+    const target = targets.find((item) => item.id === tool || item.label === tool)
     return target ? [target] : null
   }
-  if (all) return SKILL_TARGETS.slice()
-  return SKILL_TARGETS.filter((target) => target.detect({ cwd, home }))
+  if (all) return targets
+  return targets.filter((target) => target.detect({ cwd, home }))
 }
 
 function planOne({ target, root, skill, source, dest, uninstall }) {

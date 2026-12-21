@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { exposureWindow } from '../src/exposure-key.mjs'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 function lab(t) {
@@ -63,7 +64,7 @@ test('曝光日志损坏时保留前后完整行，无法确认会话额度时�
   const dir = file('stats/recalls')
   const log = path.join(dir, fs.readdirSync(dir)[0])
   const row = fs.readFileSync(log, 'utf8')
-  const preview = () => query('recall', '--preview', '--session', 'private-session', '财务结账')
+  const preview = () => query('recall', '--preview', '--tool', 'zcode', '--session', 'private-session', '财务结账')
   const invalid = JSON.parse(row)
   invalid.items[0].knowledgeId = { toString: null }
   for (const [broken, count] of [
@@ -88,6 +89,24 @@ test('曝光日志损坏时保留前后完整行，无法确认会话额度时�
   fs.writeFileSync(path.join(dir, '2000-01-01.jsonl'), '{')
   assert.equal(hook('订单导出'), '')
   assert.match(hook('财务结账'), /复核/)
+})
+
+test('曝光历史不设宿主白名单，按标识形状接纳任意宿主并跳过畸形 tool', (t) => {
+  const { cwd, file } = lab(t)
+  const dir = file('stats/recalls')
+  fs.mkdirSync(dir, { recursive: true })
+  const row = (tool) => ({ ts: '2026-12-19T12:00:00.000Z', tool, headerBytes: 0,
+    session: 'a'.repeat(24), project: 'b'.repeat(24),
+    items: [{ knowledgeId: 'memory:m-0@0123456789ab', bytes: 10, estimatedTokens: 3 }] })
+  const valid = row('my-custom-host')
+  const dotted = row('acme.host')
+  const malformed = ['', '   ', 'x'.repeat(65), 42, null].map(row)
+  fs.writeFileSync(path.join(dir, '2026-12-19.jsonl'),
+    [valid, dotted, ...malformed].map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+  const now = Date.parse('2026-12-20T00:00:00.000Z')
+  const warnings = new Set()
+  assert.deepEqual(exposureWindow('project', cwd, now - 86400000, now, warnings), [valid, dotted])
+  assert.deepEqual([...warnings], ['Skipped invalid recall entries.'])
 })
 
 test('硬字节与估算 Token 两种上限均覆盖提示头，多轮共享预算且不截断规则', (t) => {
@@ -128,7 +147,7 @@ test('固定提示头和同分顺序不受存储顺序、会话或分类影响�
   assert.equal(hook('订单导出'), '')
   memory('订单导出按页查询', '订单导出需复核。', '订单导出需复核', '订单导出需复核！')
   assert.equal(hook('订单导出'), '')
-  const session = query('recall', '--preview', '--session', 'private-session', '订单导出')
+  const session = query('recall', '--preview', '--tool', 'zcode', '--session', 'private-session', '订单导出')
   assert.equal(session.policy.usedSessionBytes, first.bytes)
   assert.equal(session.policy.remainingSessionBytes, 2048 - first.bytes)
   assert.equal(session.bytes, 0)
@@ -669,7 +688,7 @@ test('持续负收益的单一候选可仅保留手动检索，预览、撤销�
 test('预览解释预算、复述、低分、已见和无匹配，不把原因写进注入或曝光', (t) => {
   const { memory, file, query, hook, config } = lab(t)
   memory('订单导出需复核')
-  const preview = (text) => query('recall', '--preview', '--session', 'private-session', text)
+  const preview = (text) => query('recall', '--preview', '--tool', 'zcode', '--session', 'private-session', text)
   assert.equal(preview('天气').decision.reason, 'no-match')
   assert.equal(preview('订单').decision.skipped['low-score'], 1)
   assert.equal(preview('订单导出需复核').decision.skipped.stated, 1)
@@ -685,6 +704,24 @@ test('预览解释预算、复述、低分、已见和无匹配，不把原因�
   assert.doesNotMatch(planned.text, /decision|skipped|score|private/)
   const dir = file('stats/recalls')
   assert.doesNotMatch(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8'), /decision|skipped|订单导出|private/)
+})
+
+test('预览不带 --tool 时不以 zcode 身份读取会话曝光，也不写假宿主', (t) => {
+  const { memory, query, hook, file } = lab(t)
+  memory('订单导出要分页')
+  const injected = hook('订单导出')
+  assert.match(injected, /分页/)
+  const dir = file('stats/recalls')
+  const log = () => fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')
+  const before = log()
+  const withoutTool = query('recall', '--preview', '--session', 'private-session', '订单导出')
+  assert.equal(withoutTool.policy.usedSessionBytes, 0)
+  assert.equal(withoutTool.selected.length, 1)
+  assert.equal(log(), before)
+  const asZcode = query('recall', '--preview', '--tool', 'zcode', '--session', 'private-session', '订单导出')
+  assert.equal(asZcode.policy.usedSessionBytes, Buffer.byteLength(injected))
+  assert.equal(asZcode.decision.skipped.seen, 1)
+  assert.equal(log(), before)
 })
 
 

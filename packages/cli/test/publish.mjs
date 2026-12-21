@@ -2,11 +2,12 @@
 /**
  * Publish-to-team tests.
  *
- * The platform is stood in by two fake wrappers on disk: one that records the
- * markdown it was handed and can fail on demand, and one that answers team
- * queries from a small JSON "team brain". That is enough to test the promise
- * that matters — a publish is only `verified` when the page is readable back —
- * without a network or a credential.
+ * The remote backend is stood in by the generic `remote-provider/v1` stub in
+ * `support/remote-provider-stub.mjs`: it records the markdown it was handed,
+ * can fail on demand, and answers queries from a small JSON "team brain". That
+ * is enough to test the promise that matters — a publish is only `verified`
+ * when the page is readable back — without a network or a credential, and
+ * without depending on one provider's wrapper scripts.
  *
  * What is deliberately *not* tested here: the platform's own semantics (dedup,
  * frontmatter retention, withdraw). Those are Phase A of
@@ -19,7 +20,6 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { parseQuerySections, parseTeamHits } from '../src/gbrain.mjs'
 import { bodyHashOf, eligibilityOf, planItem, readPolicy, renderBody, replayEvidenceOf, titleOf } from '../src/publish.mjs'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
@@ -31,9 +31,8 @@ fs.mkdirSync(home, { recursive: true })
 fs.mkdirSync(work, { recursive: true })
 process.env.HOME = home
 process.env.USERPROFILE = home
-// The fake wrappers are reached by absolute path; PATH is narrowed so a real
-// `gbrain-put-smart` installed on the developer's machine can never be executed
-// by this suite through the resolve-on-PATH fallback.
+// The stub provider is reached by absolute path; PATH is narrowed so nothing a
+// developer has installed can answer through a name lookup.
 process.env.PATH = `${path.dirname(process.execPath)}:/usr/bin:/bin`
 
 let passed = 0
@@ -109,107 +108,8 @@ function json(args, opts) {
   return jsonAt(args, opts, 0)
 }
 
-/**
- * The fake put wrapper: records the body, then either reports success and
- * "writes" to the fake team brain, or fails with a chosen code.
- *
- * `NEBIS_FAKE_TEAM=0` makes it succeed without writing anywhere — the
- * both_optional failure shape the whole verification rule exists for.
- * `NEBIS_FAKE_TEAM=keep` leaves a pre-seeded team brain untouched.
- */
-const FAKE_PUT = `#!/usr/bin/env node
-const fs = require('fs')
-const path = require('path')
-const dir = process.env.NEBIS_FAKE_DIR
-if (!dir) { process.stderr.write('NEBIS_FAKE_DIR unset'); process.exit(9) }
-const argv = process.argv.slice(2)
-const at = argv.indexOf('--slug')
-const slug = at >= 0 ? argv[at + 1] : 'unknown'
-let body = ''
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (chunk) => { body += chunk })
-process.stdin.on('end', () => {
-  const delay = Number(process.env.NEBIS_FAKE_SLEEP || '0')
-  if (delay > 0) { const until = Date.now() + delay; while (Date.now() < until) {} }
-  fs.mkdirSync(path.join(dir, 'puts'), { recursive: true })
-  const n = fs.readdirSync(path.join(dir, 'puts')).length + 1
-  fs.writeFileSync(path.join(dir, 'puts', n + '.json'), JSON.stringify({ slug, argv, body }))
-  const rc = Number(process.env.NEBIS_FAKE_RC || '0')
-  // One slug can be made to fail on its own, so a batch can be observed going
-  // on with the rest instead of stopping at the first failure.
-  if (process.env.NEBIS_FAKE_FAIL_SLUG && slug === process.env.NEBIS_FAKE_FAIL_SLUG) {
-    process.stderr.write(process.env.NEBIS_FAKE_STDERR || 'fake failure for one slug')
-    process.exit(Number(process.env.NEBIS_FAKE_FAIL_RC || '1'))
-  }
-  if (rc !== 0) { process.stderr.write(process.env.NEBIS_FAKE_STDERR || 'team put_page HTTP FAIL http=000'); process.exit(rc) }
-  const mode = process.env.NEBIS_FAKE_TEAM || 'write'
-  if (mode === 'write') {
-    fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify([{ slug, chunk_text: body, frontmatter: {} }]))
-    // The real platform also answers --list with the most recently updated
-    // pages. Keeping that index here is what lets the suite exercise the
-    // verification path that a live team brain actually supports.
-    const title = (/^title:\s*"?(.*?)"?\s*$/m.exec(body) || [])[1] || slug
-    const stamp = process.env.NEBIS_FAKE_PAGE_TIME || new Date().toISOString()
-    let index = []
-    try { index = JSON.parse(fs.readFileSync(path.join(dir, 'team-index.json'), 'utf8')) } catch {}
-    index = index.filter((row) => row.slug !== slug)
-    index.unshift({ slug, type: process.env.NEBIS_FAKE_PAGE_TYPE || 'convention', title, updated_at: stamp })
-    fs.writeFileSync(path.join(dir, 'team-index.json'), JSON.stringify(index))
-  }
-  process.exit(0)
-})
-`
-
-/** The fake query wrapper: always a personal section, a team section on demand. */
-const FAKE_QUERY = `#!/usr/bin/env node
-const fs = require('fs')
-const path = require('path')
-const dir = process.env.NEBIS_FAKE_DIR
-process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
-if (process.env.NEBIS_FAKE_NO_TEAM === '1') process.exit(0)
-if (process.argv.slice(2).includes('--list')) {
-  let index = []
-  try { index = JSON.parse(fs.readFileSync(path.join(dir, 'team-index.json'), 'utf8')) } catch {}
-  process.stdout.write('----- [team] (rc=0, ' + index.length + ' lines) -----\\n' + JSON.stringify(index) + '\\n')
-  process.exit(process.env.NEBIS_FAKE_RC || 0)
-}
-let hits = []
-try { hits = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')) } catch {}
-if (process.env.NEBIS_FAKE_EMPTY_TEAM === '1') hits = []
-process.stdout.write('----- [team] (rc=0, ' + hits.length + ' lines) -----\\n' + JSON.stringify(hits) + '\\n')
-`
-
-function installWrappers(targetHome = home) {
-  const bin = path.join(targetHome, '.local', 'bin')
-  fs.mkdirSync(bin, { recursive: true })
-  fs.writeFileSync(path.join(bin, 'gbrain-put-smart.sh'), FAKE_PUT, { mode: 0o755 })
-  fs.writeFileSync(path.join(bin, 'gbrain-query-smart.sh'), FAKE_QUERY, { mode: 0o755 })
-}
-
-/** The credential/routing files `preflight` reads, without any real secret. */
-function installPlatform(targetHome = home) {
-  fs.mkdirSync(path.join(targetHome, '.gbrain'), { recursive: true })
-  fs.writeFileSync(
-    path.join(targetHome, '.gbrain', 'team-routing.yaml'),
-    [
-      'install_state: complete',
-      'team_brain:',
-      '  url: "https://team.invalid"',
-      '  client_id: "test-client"',
-      '  client_secret: "test-secret"',
-      'whoami: "tester"',
-      'enabled: true',
-      '',
-    ].join('\n'),
-  )
-  fs.writeFileSync(
-    path.join(targetHome, '.gbrain', 'oauth-token-cache.json'),
-    JSON.stringify({ access_token: 'test-token', expires_at: Math.floor(Date.now() / 1000) + 3600, user_id: 'u-1' }),
-  )
-}
-
-installWrappers()
-installPlatform()
+/** The generic `remote-provider/v1` stub the kernel talks to. */
+const STUB = path.join(path.dirname(fileURLToPath(import.meta.url)), 'support', 'remote-provider-stub.mjs')
 
 let fixtureCount = 0
 /** A project store plus its own fake team brain, so tests cannot see each other. */
@@ -229,7 +129,12 @@ function fixture({ config = null } = {}) {
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
   if (config) fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify(config))
-  return { dir, fake, env: { ...process.env, HOME: home, NEBIS_FAKE_DIR: fake }, file: (name) => path.join(dir, name) }
+  return {
+    dir,
+    fake,
+    env: { ...process.env, HOME: home, NEBIS_FAKE_DIR: fake, NEBIS_REMOTE_PROVIDER: STUB },
+    file: (name) => path.join(dir, name),
+  }
 }
 
 let proposalCount = 100
@@ -456,102 +361,66 @@ check('a plan item carries the run lookup with it, so nothing can skip the check
   }
 })
 
-check('query output is split on the wrapper labels the platform prints', () => {
-  const sections = parseQuerySections(
-    ['----- [personal] (rc=0, 2 lines) -----', 'some text', '', '----- [team] (rc=0, 1 lines) -----', '[{"slug":"a"}]', ''].join('\n'),
-  )
-  if (sections.length !== 2 || sections[0].source !== 'personal' || sections[1].source !== 'team') {
-    throw new Error(JSON.stringify(sections))
-  }
-  const hits = parseTeamHits(sections[1].text)
-  if (hits.error || hits.hits.length !== 1 || hits.hits[0].slug !== 'a') throw new Error(JSON.stringify(hits))
-  // No team section is the shape a failed team read leaves behind: it must not
-  // be read as "zero hits".
-  const missing = parseQuerySections('----- [personal] (rc=0, 1 lines) -----\nnothing\n')
-  if (missing.some((section) => section.source === 'team')) throw new Error('a missing team section was invented')
-  if (!parseTeamHits('not json').error) throw new Error('unparseable team output was accepted')
-})
-
 /* --------------------------------------------------------------- provider */
 
-check('provider list names what is missing instead of guessing', () => {
-  const bare = path.join(sandbox, 'bare-home')
-  fs.mkdirSync(bare, { recursive: true })
-  const payload = json(['provider', 'list'], { env: { ...process.env, HOME: bare } })
-  const gbrain = payload.providers.find((provider) => provider.id === 'gbrain')
-  if (!gbrain) throw new Error('gbrain is not listed')
-  if (gbrain.available) throw new Error('a machine with no wrapper was reported available')
-  if (!gbrain.wrappers.expectedPut || !gbrain.wrappers.expectedPut.includes('.local')) throw new Error('the expected wrapper path is not named')
+check('provider list shows only the configured provider, and nothing when none is configured', () => {
+  const fx = fixture()
+  const listed = json(['provider', 'list'], { cwd: fx.dir, env: fx.env })
+  if (listed.providers.length !== 1) throw new Error(JSON.stringify(listed.providers))
+  const provider = listed.providers[0]
+  if (provider.id !== 'custom' || !provider.available) throw new Error(JSON.stringify(provider))
+  if (!provider.capabilities.publish || !provider.capabilities.verify) throw new Error(JSON.stringify(provider.capabilities))
+  // Generic fields only: the old built-in provider's `put wrapper` / `token
+  // cache` labels are not part of the kernel's provider list any more.
+  const text = run(['provider', 'list'], { cwd: fx.dir, env: fx.env }).stdout
+  if (!/custom/.test(text) || /put wrapper|token cache/i.test(text)) throw new Error(text)
+  // A machine with no provider configured is not an error: the list is empty and
+  // the text says how to configure one.
+  const bare = { ...fx.env }
+  delete bare.NEBIS_REMOTE_PROVIDER
+  delete bare.REMOTE_PROVIDER
+  const none = json(['provider', 'list'], { cwd: fx.dir, env: bare })
+  if (none.providers.length !== 0) throw new Error(JSON.stringify(none))
+  const noneText = run(['provider', 'list'], { cwd: fx.dir, env: bare }).stdout
+  if (!/NEBIS_REMOTE_PROVIDER/.test(noneText) || !/REMOTE_PROVIDER/.test(noneText)) throw new Error(noneText)
 })
 
-check('provider doctor refuses without a wrapper, a route or a token, and says how to fix each', () => {
-  const bare = path.join(sandbox, 'bare-doctor')
-  fs.mkdirSync(bare, { recursive: true })
-  const env = { ...process.env, HOME: bare }
-  const result = run(['provider', 'doctor', 'gbrain', '--json'], { env, expectExit: 1 })
-  const report = JSON.parse(result.stdout)
-  if (report.ok) throw new Error('an empty machine was reported ready')
-  const ids = report.checks.filter((entry) => entry.status === 'fail').map((entry) => entry.id)
-  for (const expected of ['put-wrapper', 'query-wrapper', 'routing-file', 'oauth-token']) {
-    if (!ids.includes(expected)) throw new Error(`${expected} is not reported: ${JSON.stringify(ids)}`)
-  }
-  for (const entry of report.checks) if (!entry.detail) throw new Error(`${entry.id} has no detail`)
-  if (!report.checks.some((entry) => entry.fix)) throw new Error('no check offers a fix')
-  const textView = run(['provider', 'doctor', 'gbrain'], { env, expectExit: 1 })
-  if (!/not ready/.test(textView.stdout)) throw new Error('the text view does not say it is not ready')
-  // It reports; it never installs. The wrapper must still be absent afterwards.
-  if (fs.existsSync(path.join(bare, '.local', 'bin', 'gbrain-put-smart.sh'))) {
-    throw new Error('provider doctor installed a wrapper, which is the platform installer’s job')
-  }
+check('provider doctor and publish refuse clearly when no provider is configured', () => {
+  const fx = fixture()
+  const id = mergedMemory(fx, 'A claim that cannot travel without a configured provider.')
+  const bare = { ...fx.env }
+  delete bare.NEBIS_REMOTE_PROVIDER
+  delete bare.REMOTE_PROVIDER
+  const doctor = run(['provider', 'doctor', '--json'], { cwd: fx.dir, env: bare, expectExit: 2 })
+  if (!/no remote provider configured/.test(doctor.stderr)) throw new Error(doctor.stderr)
+  if (!/NEBIS_REMOTE_PROVIDER/.test(doctor.stdout)) throw new Error(doctor.stdout)
+  const write = run(['publish', id, '--write', '--json'], { cwd: fx.dir, env: bare, expectExit: 2 })
+  if (!/no remote provider configured/.test(write.stderr)) throw new Error(write.stderr)
+  const pull = run(['pull', 'anything', '--json'], { cwd: fx.dir, env: bare, expectExit: 2 })
+  if (!/no remote provider configured/.test(pull.stderr)) throw new Error(pull.stderr)
+  // Planning and status are local and still work without a provider; their
+  // `provider` field is null, not a hardcoded backend id.
+  const plan = json(['publish', 'plan'], { cwd: fx.dir, env: bare })
+  if (plan.provider !== null) throw new Error(`provider=${plan.provider}`)
+  if (puts(fx).length !== 0) throw new Error('a provider-less invocation wrote')
 })
 
-check('provider doctor is green when the platform pieces are present and the team answers', () => {
-  const fixtureHome = path.join(sandbox, 'ready-home')
-  fs.mkdirSync(fixtureHome, { recursive: true })
-  installWrappers(fixtureHome)
-  installPlatform(fixtureHome)
-  const fake = path.join(sandbox, 'ready-fake')
-  fs.mkdirSync(fake, { recursive: true })
-  const report = json(['provider', 'doctor', 'gbrain'], { env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake } })
-  if (!report.ok) throw new Error(JSON.stringify(report.checks))
-  const probe = report.checks.find((entry) => entry.id === 'team-query')
-  if (!probe || probe.status !== 'ok') throw new Error(`the team probe did not run: ${JSON.stringify(probe)}`)
-})
-
-check('provider doctor names the missing personal-brain CLI, which makes every publish rc=1', () => {
-  const fixtureHome = path.join(sandbox, 'nopersonal-home')
-  fs.mkdirSync(fixtureHome, { recursive: true })
-  installWrappers(fixtureHome)
-  installPlatform(fixtureHome)
-  const fake = path.join(sandbox, 'nopersonal-fake')
-  fs.mkdirSync(fake, { recursive: true })
-  // The suite narrows PATH so a real `gbrain` on the developer's machine can
-  // never be found — the same reason the fake wrappers are absolute paths.
-  const report = json(['provider', 'doctor', 'gbrain', '--no-probe'], {
-    env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake },
-  })
-  const check = report.checks.find((entry) => entry.id === 'personal-cli')
-  if (!check) throw new Error(`no personal-cli check: ${JSON.stringify(report.checks.map((c) => c.id))}`)
-  if (check.status !== 'warn') throw new Error(`status=${check.status}`)
-  // The consequence has to be in the message: rc=1 on every put, a queued copy
-  // per attempt, and the team side may still be fine. Without the last part the
-  // reader concludes publishing is broken when it is only half-reporting.
-  if (!/rc=1/.test(check.detail)) throw new Error(`detail=${check.detail}`)
-  if (!/team side may still be written/i.test(check.detail)) throw new Error(`detail=${check.detail}`)
-  if (!check.fix) throw new Error('no fix suggested')
-})
-
-check('provider doctor --no-probe reads files and never calls the team', () => {
-  const fixtureHome = path.join(sandbox, 'noprobe-home')
-  fs.mkdirSync(fixtureHome, { recursive: true })
-  installWrappers(fixtureHome)
-  installPlatform(fixtureHome)
-  const fake = path.join(sandbox, 'noprobe-fake')
-  fs.mkdirSync(fake, { recursive: true })
-  const report = json(['provider', 'doctor', 'gbrain', '--no-probe'], { env: { ...process.env, HOME: fixtureHome, NEBIS_FAKE_DIR: fake } })
-  const probe = report.checks.find((entry) => entry.id === 'team-query')
-  if (probe.status !== 'skip') throw new Error(`probe=${JSON.stringify(probe)}`)
-  if (!report.ok) throw new Error('skipping the network probe made the file checks fail')
+check('provider doctor is generic: preflight and checks come from the provider', () => {
+  const fx = fixture()
+  const report = json(['provider', 'doctor', 'custom'], { cwd: fx.dir, env: fx.env })
+  if (report.provider !== 'custom' || report.ok !== true || report.preflight !== true) throw new Error(JSON.stringify(report))
+  if (report.contract !== 'remote-provider/v1') throw new Error(`contract=${report.contract}`)
+  if (!Array.isArray(report.checks) || report.checks.length === 0) throw new Error(JSON.stringify(report.checks))
+  const notReady = jsonAt(['provider', 'doctor', 'custom'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_DOCTOR_OK: '0' } }, 1)
+  if (notReady.ok !== false || notReady.preflight !== false) throw new Error(JSON.stringify(notReady))
+  // Publish pre-flight asks the same doctor without probing: a provider that
+  // reports itself not ready stops the write before anything is sent, and the
+  // `probe=false` in the detail proves the gate did not query the team.
+  const id = mergedMemory(fx, 'A claim blocked by a provider that reports not ready.')
+  const blocked = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_DOCTOR_OK: '0' } }, 1)
+  if (blocked.state !== 'retryable-failure' || !/provider-not-ready/.test(String(blocked.reason ?? ''))) throw new Error(JSON.stringify(blocked))
+  if (puts(fx).length !== 0) throw new Error('a write was attempted while the provider said it was not ready')
+  if (!/probe=false/.test(String(blocked.job?.detail ?? ''))) throw new Error(JSON.stringify(blocked.job?.detail))
 })
 
 /* ---------------------------------------------------------------- publish */
@@ -671,13 +540,17 @@ check('a deterministic wrapper refusal is parked for a person, not retried', () 
   // retry wrote again, failed identically and queued another copy in the
   // platform's pending captures. A body that meets the same refusal every time is
   // not a transient, and the attempt budget must not be spent on it.
-  const refused = { ...fx.env, NEBIS_FAKE_RC: '1', NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' }
+  const refused = {
+    ...fx.env,
+    NEBIS_FAKE_TERMINAL_REFUSAL: 'revision_required',
+    NEBIS_FAKE_TERMINAL_REASON: 'the remote page already exists at an older revision; publish under a new slug or resolve it remotely',
+  }
   const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: refused }, 3)
   if (payload.state !== 'needs-review') throw new Error(`state=${payload.state}`)
   if (!/wrapper-refused\(revision_required\)/.test(String(payload.reason ?? ''))) throw new Error(`reason=${payload.reason}`)
-  // And the reason carries the way out, because "needs review" without a next
-  // step is the half-failure this repo keeps finding.
-  if (!/gbrain delete|new slug/.test(String(payload.reason ?? ''))) throw new Error(`no fix in: ${payload.reason}`)
+  // The kernel carries the provider's own human reason through; it does not
+  // hardcode one backend's wording.
+  if (!/publish under a new slug/.test(String(payload.reason ?? ''))) throw new Error(`no fix in: ${payload.reason}`)
   // Nothing was retried: one attempt, one record.
   if (jobOf(fx, id).attempts.length !== 1) throw new Error(`attempts=${jobOf(fx, id).attempts.length}`)
 })
@@ -1067,7 +940,7 @@ check('publish all leaves parked jobs and unreadable job files to a person', () 
   // A deterministic wrapper refusal parks the job; the batch must not walk past it.
   run(['publish', parked, '--write'], {
     cwd: fx.dir,
-    env: { ...fx.env, NEBIS_FAKE_RC: '1', NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' },
+    env: { ...fx.env, NEBIS_FAKE_TERMINAL_REFUSAL: 'revision_required', NEBIS_FAKE_TERMINAL_REASON: 'the remote page already exists' },
     expectExit: 3,
   })
   if (jobOf(fx, parked).state !== 'needs-review') throw new Error(`fixture state=${jobOf(fx, parked).state}`)
@@ -1099,7 +972,7 @@ check('publish all leaves parked jobs and unreadable job files to a person', () 
   fs.mkdirSync(jobsDir, { recursive: true })
   fs.writeFileSync(
     path.join(jobsDir, `${forged}.json`),
-    JSON.stringify({ schema: 1, proposalId: forged, provider: 'gbrain', state: 'verified', bodyHash: 'abcdef123456', remote: null }),
+    JSON.stringify({ schema: 1, proposalId: forged, provider: 'custom', state: 'verified', bodyHash: 'abcdef123456', remote: null }),
   )
   const inconsistent = jsonAt(['publish', 'all', '--write'], { cwd: fx2.dir, env: fx2.env }, 3)
   if (inconsistent.results.length !== 0) throw new Error(`results=${JSON.stringify(inconsistent.results)}`)
@@ -1112,7 +985,12 @@ check('publish all goes on after a failure and exits with the worst outcome', ()
   const fx = fixture()
   const good = mergedMemory(fx, 'A claim that will land.')
   const bad = mergedMemory(fx, 'A claim whose wrapper will refuse it.')
-  const failing = { ...fx.env, NEBIS_FAKE_FAIL_SLUG: `nebis/${bad}`, NEBIS_FAKE_STDERR: 'Error [revision_required]: The page already exists' }
+  const failing = {
+    ...fx.env,
+    NEBIS_FAKE_FAIL_SLUG: `nebis/${bad}`,
+    NEBIS_FAKE_TERMINAL_REFUSAL: 'revision_required',
+    NEBIS_FAKE_TERMINAL_REASON: 'the remote page already exists',
+  }
   // The failing item ends needs-review (3), the other verified, and the run
   // still tried both: one bad item must not hide the rest of the queue.
   const payload = jsonAt(['publish', 'all', '--write'], { cwd: fx.dir, env: failing }, 3)

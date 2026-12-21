@@ -3,11 +3,15 @@
  *
  * Keeps the core CLI independent of any single hosted backend. When
  * `NEBIS_REMOTE_PROVIDER` (env) or `REMOTE_PROVIDER` (config) points to an
- * executable wrapper, `nebis` invokes it via stdin/stdout JSON instead of the
- * built-in `gbrain` adapter:
+ * executable wrapper, `nebis` invokes it via stdin/stdout JSON:
  *
- *   stdin:  { "schema": 1, "action": "detect"|"doctor"|"query"|"listPages"|"verify"|"put"|"withdraw", "payload": { ... } }
+ *   stdin:  { "schema": 1, "action": "detect"|"doctor"|"query"|"listPages"|"verify"|"publish"|"withdraw", "payload": { ... } }
  *   stdout: JSON object matching the action's return shape
+ *
+ * With neither setting there is no remote provider: `resolveRemoteProvider()`
+ * returns `null` and the commands that need one say so. There is no built-in
+ * fallback — the former built-in adapter now lives in its own external package
+ * and speaks this same protocol, configured like any other provider.
  *
  * Zero network calls live in this module.
  */
@@ -16,10 +20,12 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import * as gbrain from './gbrain.mjs'
-
 export const EXTERNAL_PROVIDER_ID = 'custom'
 export const REMOTE_PROVIDER_SCHEMA = 1
+
+/** What to tell a reader when a command needs a provider and none is set. */
+export const NO_PROVIDER_MESSAGE =
+  'no remote provider configured: set NEBIS_REMOTE_PROVIDER (environment) or REMOTE_PROVIDER (config) to a remote-provider/v1 executable; the former built-in team provider is now an external package — see the README for migration'
 
 export function configuredRemoteProvider({ config = {}, env = process.env } = {}) {
   const fromEnv = typeof env?.NEBIS_REMOTE_PROVIDER === 'string' ? env.NEBIS_REMOTE_PROVIDER.trim() : ''
@@ -77,7 +83,7 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
   return {
     PROVIDER_ID: id,
     LABEL: label,
-    CAPABILITIES: { put: true, publish: true, query: true, verify: true, list: true, withdraw: false },
+    CAPABILITIES: { publish: true, query: true, verify: true, list: true, withdraw: false },
     command,
     external: true,
     detect({ env } = {}) {
@@ -86,14 +92,23 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
         label,
         available: existsOnDisk,
         command,
-        wrappers: { put: command, query: command, configured: { put: command, query: command } },
+        wrappers: { publish: command, query: command, configured: { publish: command, query: command } },
         routing: { file: null, present: false, enabled: existsOnDisk, credentials: 'external' },
         credentials: { file: null, present: false, userBound: false, expired: false },
       }
-      if (!existsOnDisk && !path.isAbsolute(command)) {
+      // `available` is the provider's own readiness answer, not merely that the
+      // executable file exists: ask it whenever it could run. A provider that
+      // only implements the write path still gets the file-existence fallback.
+      if (existsOnDisk || !path.isAbsolute(command)) {
         const probed = invokeExternal(command, 'detect', {}, { env, timeoutMs: 3000 })
-        if (probed.ok === true || probed.available === true) {
-          return { ...base, ...probed, id, label: probed.label ?? label, available: true }
+        if (typeof probed.available === 'boolean' || typeof probed.ok === 'boolean') {
+          return {
+            ...base,
+            ...probed,
+            id,
+            label: probed.label ?? label,
+            available: typeof probed.available === 'boolean' ? probed.available : Boolean(probed.ok),
+          }
         }
       }
       return base
@@ -101,12 +116,26 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
     doctor({ probe = true, env } = {}) {
       const res = invokeExternal(command, 'doctor', { probe }, { env })
       if (Array.isArray(res.checks)) {
-        return { provider: id, contract: `remote-provider/v${REMOTE_PROVIDER_SCHEMA}`, ok: Boolean(res.ok), checks: res.checks }
+        return {
+          provider: id,
+          // A provider may report the contract it implements; `remote-provider/v1`
+          // is the default for one that only returns checks.
+          contract:
+            typeof res.contract === 'string' && res.contract !== ''
+              ? res.contract
+              : `remote-provider/v${REMOTE_PROVIDER_SCHEMA}`,
+          ok: Boolean(res.ok),
+          // `preflight` is whether a write would be attempted; `ok` also covers
+          // the probe. A provider that does not distinguish them gets `ok`.
+          preflight: typeof res.preflight === 'boolean' ? res.preflight : Boolean(res.ok),
+          checks: res.checks,
+        }
       }
       return {
         provider: id,
         contract: `remote-provider/v${REMOTE_PROVIDER_SCHEMA}`,
         ok: Boolean(res.ok),
+        preflight: Boolean(res.ok),
         checks: [
           {
             id: 'provider-wrapper',
@@ -135,9 +164,6 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
         ...res,
       }
     },
-    put(payload) {
-      return invokeExternal(command, 'put', payload, { env: payload?.env })
-    },
     withdraw(payload = {}) {
       const res = invokeExternal(command, 'withdraw', payload, { env: payload?.env })
       return { supported: Boolean(res.supported), ...res }
@@ -145,11 +171,15 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
   }
 }
 
-/** Resolve the active remote knowledge provider (external if configured, else built-in gbrain). */
+/**
+ * Resolve the active remote knowledge provider.
+ *
+ * `id` is only for an explicit `provider doctor <id>`: the one configured
+ * provider is always `EXTERNAL_PROVIDER_ID` (`custom`). With nothing configured
+ * the answer is `null` — there is no built-in backend to fall back to.
+ */
 export function resolveRemoteProvider({ config = {}, env = process.env, id = null } = {}) {
   const extCmd = configuredRemoteProvider({ config, env })
-  if (id === gbrain.PROVIDER_ID) return gbrain
-  if (id === EXTERNAL_PROVIDER_ID) return extCmd ? createExternalProvider(extCmd) : null
-  if (id !== null && id !== undefined) return null
-  return extCmd ? createExternalProvider(extCmd) : gbrain
+  if (id !== null && id !== undefined && id !== EXTERNAL_PROVIDER_ID) return null
+  return extCmd ? createExternalProvider(extCmd) : null
 }

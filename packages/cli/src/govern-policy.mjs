@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
-import { projectDigest, versionedId } from './exposure.mjs'
+import { projectDigest, versionedId } from './exposure-key.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { layout, memoryHash, protectStats, readMemory, readSkill, withStoreLock } from './store.mjs'

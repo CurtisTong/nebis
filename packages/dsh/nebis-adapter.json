@@ -3,6 +3,13 @@
   "label": "DeepSeek Harness",
   "tier": "T1",
   "mechanism": "plugin",
+  "capabilities": {
+    "promptSubmit": true
+  },
+  "protectedPaths": [
+    "/.dsh/profiles/",
+    ".dsh/profiles/"
+  ],
   "resume": "Cordis plugin on session/event (turn/end), or schedule_create for a timed batch",
   "projectDirs": [
     ".dsh/skills"

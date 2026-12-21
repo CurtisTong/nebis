@@ -782,7 +782,7 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
           category: 'review',
           reason: '来自待审提案，关联 2 次真实对话证据',
           tier: 'T1',
-          tool: 'deepseek-harness',
+          tool: 'ai-assistant',
           signalType: 'S2',
           createdAt: iso(1),
           evidence: [{ session: 'demo-bi-01', signal: 'S2', step: 1 }],
