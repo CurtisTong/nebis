@@ -69,7 +69,10 @@ proposal opens the existing summary panel, and rejecting a proposal asks for a
 reason there. **Team & sharing** lists share-ready local assets, the configured
 team catalog and the manager audit fields from the same document. The page uses
 the host's theme tokens and language; it is a React view in the slot, not a
-framed HTML page.
+framed HTML page. The nebis mark in the sidebar follows the same rule: its
+geometry matches `icon.svg`, `nebis ui` and the written report, while its paint
+comes from host theme tokens with the brand colours as fallbacks. The standalone
+page and report keep their fixed brand palette.
 
 The summary strip shows saved assets, reuse in the last 30 days, leads to
 capture and verification; selecting **To capture** opens that tab. **Reuse
