@@ -3580,6 +3580,18 @@ check('the browser half keeps to the client-plugin rules', () => {
   // comments, and a rule that cannot be checked is not a rule.
 })
 
+check('the panel wears the same brand mark as the standalone asset library', () => {
+  const client = fs.readFileSync(CLIENT, 'utf8')
+  const icon = fs.readFileSync(path.join(DSH, 'icon.svg'), 'utf8')
+  const standalone = fs.readFileSync(path.join(HERE, '..', 'src', 'assets-ui.mjs'), 'utf8')
+  for (const mark of ['M274 282 L332 340 L432 240', 'M282 290 L332 340 L424 248']) {
+    assert(client.includes(mark), `the panel icon is missing ${mark}`)
+    assert(icon.includes(mark), `icon.svg is missing ${mark}`)
+    assert(standalone.includes(mark.replaceAll(' ', '%20')), `the standalone asset page is missing ${mark}`)
+  }
+  assert(!client.includes('M2 2.5h12'), 'the panel still draws the old funnel glyph')
+})
+
 check('the adapter JSON names what the plugin does now', () => {
   const adapter = JSON.parse(fs.readFileSync(path.join(DSH, 'nebis-adapter.json'), 'utf8'))
   const notes = (adapter.notes ?? []).join('\n')

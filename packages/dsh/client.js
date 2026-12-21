@@ -6432,14 +6432,21 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The sidebar seat: a glyph, sized and coloured by the host. */
+    /**
+     * The nebis brand mark, the same artwork as `nebis ui`, the written report
+     * and the plugin icon. It is drawn here rather than imported so the client
+     * module keeps its no-build, no-asset-URL form.
+     */
     function Icon(props) {
       const size = typeof props.size === 'number' ? props.size : 16
       return h(
         'svg',
-        { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block' } },
-        h('path', { d: 'M2 2.5h12L9.4 7.3v5.6L6.6 11.4V7.3L2 2.5z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
-        h('path', { d: 'M2 13.8h6', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+        { width: size, height: size, viewBox: '0 0 512 512', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
+        h('rect', { width: 512, height: 512, rx: 112, fill: '#0F172A' }),
+        h('circle', { cx: 246, cy: 256, r: 146, fill: 'none', stroke: '#F8FAFC', strokeWidth: 28 }),
+        h('circle', { cx: 246, cy: 256, r: 94, fill: 'none', stroke: '#38BDF8', strokeWidth: 26 }),
+        h('path', { d: 'M274 282 L332 340 L432 240', fill: 'none', stroke: '#0F172A', strokeWidth: 58, strokeLinecap: 'square', strokeLinejoin: 'miter', strokeMiterlimit: 6 }),
+        h('path', { d: 'M282 290 L332 340 L424 248', fill: 'none', stroke: '#FBBF24', strokeWidth: 30, strokeLinecap: 'butt', strokeLinejoin: 'miter', strokeMiterlimit: 6 }),
       )
     }
 
