@@ -71,6 +71,22 @@ team catalog and the manager audit fields from the same document. The page uses
 the host's theme tokens and language; it is a React view in the slot, not a
 framed HTML page.
 
+The summary strip shows saved assets, reuse in the last 30 days, leads to
+capture and verification; selecting **To capture** opens that tab. **Reuse
+counts single-asset use only.** Reads of the generated `nebis-memory` bundle
+cover every entry at once and cannot be attributed to one asset, so they are
+reported beside the reuse total as aggregate memory reads and never counted as
+reuse: the headline equals the sum of the per-asset counts. The filter row
+always states how many assets are shown, announces a change of count, offers
+**Clear filters** while a filter is active and returns focus to the search
+field; a filtered-out list says so instead of suggesting the library is empty.
+While a long list is scrolled, copy and save feedback sticks to the bottom of
+the viewport, and the primary navigation stays at the top. Titles are clipped
+on a word boundary and a summary that only repeats the title is not shown a
+second time; the full text of a title is available on hover and in **Details**.
+Scope labels, tier badges and small captions use label colour tokens rather
+than the bright status colour as text.
+
 The asset route and the capture route are both same-origin POSTs. Capture
 accepts only a closed document (scope, kind, title, claim/body, tool and an
 optional distinct before/after pair) and has a fixed argv: `import --draft

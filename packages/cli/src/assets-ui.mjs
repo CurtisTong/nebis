@@ -56,14 +56,49 @@ function parseFrontmatter(text) {
   return { meta, body: match[2].trim() }
 }
 
+/**
+ * Cut a one-line label without breaking the Latin word / identifier it ends in.
+ * A token that only slightly overflows is kept whole; a longer one is dropped
+ * from its start, so a title never reads `WEB_PROVIDER_ERR…` or `descripti…`.
+ */
+function clipLabel(text, max = 56) {
+  const clean = oneLine(String(text ?? ''))
+  if (clean.length <= max) return clean
+  const isWord = (ch) => /[A-Za-z0-9_\-./]/.test(ch ?? '')
+  let end = max
+  if (isWord(clean[end - 1]) && isWord(clean[end])) {
+    let right = end
+    while (right < clean.length && isWord(clean[right])) right += 1
+    if (right - max <= 12) end = right
+    else {
+      let left = end
+      while (left > 0 && isWord(clean[left - 1])) left -= 1
+      if (left > 0) end = left
+    }
+  }
+  const cut = clean.slice(0, end).replace(/[\s,.;:!?，。；：、/\\-]+$/u, '').trimEnd()
+  return `${cut || clean.slice(0, max - 1)}…`
+}
+
 function firstSentence(text, max = 56) {
   const clean = oneLine(String(text ?? ''))
   if (!clean) return ''
   const colon = clean.split('：')[0].trim()
   if (colon.length >= 8 && colon.length <= max && clean.includes('：')) return colon
-  const split = clean.split(/[。！？；.!?\n]/)[0].trim()
+  const split = clean.split(/[。！？；.!?;\n]/)[0].trim()
   const base = split.length >= 6 ? split : clean
-  return base.length > max ? `${base.slice(0, max - 1)}…` : base
+  return clipLabel(base, max)
+}
+
+/**
+ * A summary that only repeats the title (bar trailing punctuation) adds a line
+ * of noise to every card: callers render it only when it says something more.
+ */
+function distinctSummary(title, summary) {
+  const clean = String(summary ?? '').trim()
+  if (!clean) return ''
+  const strip = (value) => String(value ?? '').replace(/[\s。．.!！?？…]+$/u, '').trim()
+  return strip(clean) === strip(title) ? '' : clean
 }
 
 function inferCategory(text, meta = {}) {
@@ -102,8 +137,13 @@ function countUsage(rows, sinceMs) {
     const tsMs = Date.parse(row.ts ?? '')
     const inWindow = Number.isFinite(tsMs) && tsMs >= sinceMs
     if (row.kind === 'skill' && typeof row.name === 'string') {
-      if (row.name === MEMORY_SKILL) {
-        if (inWindow) memorySkillReads += 1
+      // Generated bundles (nebis-memory / nebis-index) are read as a whole: one
+      // read covers every entry and cannot be attributed to a single asset.
+      // They are reported as bundle reads, never as asset reuse, so the headline
+      // reuse total is the sum of the per-asset counts.
+      if (GENERATED_SKILLS.has(row.name)) {
+        if (inWindow && row.name === MEMORY_SKILL) memorySkillReads += 1
+        continue
       }
       const cur = skills.get(row.name) ?? { total: 0, recent: 0, lastUsedAt: null }
       cur.total += 1
@@ -256,6 +296,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     const stat = usage.memories.get(entry.id) ?? { total: 0, recent: 0, lastUsedAt: null }
     const claim = String(entry.claim ?? '').trim()
     const title = firstSentence(claim, 52) || entry.id
+    const summary = claim.length > 140 ? clipLabel(claim, 140) : claim
     const category = inferCategory(`${entry.kind ?? ''} ${claim}`)
     const ev = safeEvidence(entry.evidence)
     const shareReady = ev.length >= 1 && !/[/\\](Users|home)[/\\]|[A-Z]:\\/i.test(claim)
@@ -264,7 +305,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       kind: 'rule',
       subkind: entry.kind ?? 'memory',
       title,
-      summary: claim.length > 140 ? `${claim.slice(0, 139)}…` : claim,
+      summary: distinctSummary(title, summary),
       body: claim,
       category,
       tier,
@@ -306,7 +347,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     const { tier, tierDetail } = tierForSkill(proposal, locale)
     const stat = usage.skills.get(name) ?? { total: 0, recent: 0, lastUsedAt: null }
     const title = meta.title || (meta.description ? `${name} · ${firstSentence(meta.description, 40)}` : name)
-    const summary = meta.description || firstSentence(body, 140) || name
+    const summary = distinctSummary(title, meta.description || firstSentence(body, 140) || name)
     const category = inferCategory(`${name} ${summary} ${body}`, meta)
     const ev = safeEvidence(proposal?.evidence)
     const shareReady = tier === 'T2' || tier === 'T3' || stat.total >= 2
@@ -456,7 +497,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
           id: `team:${skill.name}`,
           kind: 'playbook',
           title,
-          summary: meta.description || firstSentence(body, 140) || skill.name,
+          summary: distinctSummary(title, meta.description || firstSentence(body, 140) || skill.name),
           body: body || skill.text || '',
           category: inferCategory(`${skill.name} ${body}`, meta),
           tier: 'T2',
@@ -1209,7 +1250,7 @@ const CLIENT_JS = `
     statTotal: '已沉淀资产',
     statTotalSub: function (r, p) { return r + ' 条经验 · ' + p + ' 个模板'; },
     statReuse: function (d) { return '近 ' + d + ' 天复用'; },
-    statReuseSub: function (t, memReads) { return '累计 ' + t + ' 次' + (memReads > 0 ? '（含汇总记忆读取 ' + memReads + ' 次）' : ''); },
+    statReuseSub: function (t, memReads) { return '累计 ' + t + ' 次' + (memReads > 0 ? ' · 汇总记忆读取 ' + memReads + ' 次（不计入复用）' : ''); },
     statPending: '待沉淀线索',
     statPendingSub: '来自对话纠偏与提案',
     statVerified: '已有核验依据',
@@ -1300,7 +1341,7 @@ const CLIENT_JS = `
     statTotal: 'Saved assets',
     statTotalSub: function (r, p) { return r + ' rules · ' + p + ' playbooks'; },
     statReuse: function (d) { return 'Reuses (' + d + 'd)'; },
-    statReuseSub: function (t, memReads) { return t + ' total' + (memReads > 0 ? ' (incl. ' + memReads + ' bundle reads)' : ''); },
+    statReuseSub: function (t, memReads) { return t + ' total' + (memReads > 0 ? ' · ' + memReads + ' aggregate memory reads, not counted as reuse' : ''); },
     statPending: 'To capture',
     statPendingSub: 'From corrections & proposals',
     statVerified: 'Verified',

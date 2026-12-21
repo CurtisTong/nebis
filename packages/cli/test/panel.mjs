@@ -3785,6 +3785,76 @@ await checkAsync('manual capture creates a pending proposal and never merges', a
   assert(page.render().text.includes('已生成待审提案'), 'no captured feedback')
 })
 
+check('the asset summary keeps reuse apart from aggregate bundle reads and the pending stat opens its tab', () => {
+  const page = mountPage({ locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META })
+  page.store.set({ assets: assetFixture })
+  const view = page.render()
+  assert(view.text.includes('累计 55 次') && view.text.includes('汇总记忆读取 12 次（不计入复用）'), view.text.slice(0, 500))
+  // The pending tile is the one summary control that opens something.
+  const tile = view.nodes.find((node) => node.type === 'button' && String(node.props?.className ?? '').includes('nb-astat--link'))
+  assert(tile, 'the pending stat is not a button')
+  tile.props.onClick()
+  assert(page.store.get().assetTab === 'pending', `tab=${page.store.get().assetTab}`)
+})
+
+check('asset filters announce the result count, clear back to the full list and keep their own names', () => {
+  const focused = []
+  const document = {
+    visibilityState: 'visible', addEventListener() {}, removeEventListener() {},
+    getElementById: (id) => (id === 'nb-asset-search' ? { focus: () => focused.push(id) } : null),
+  }
+  const page = mountPage({ locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META, document })
+  page.store.set({ assets: assetFixture })
+  let view = page.render()
+  const resultText = () => view.withClass('nb-aresult')[0].children.join('')
+  assert(view.withClass('nb-aresult')[0].props.role === 'status' && view.withClass('nb-aresult')[0].props['aria-live'] === 'polite', 'the result count is not announced')
+  assert(resultText().includes('显示 6 / 6 条'), resultText())
+  const select = view.nodes.find((node) => node.type === 'select' && node.props.className === 'nb-select')
+  const search = view.nodes.find((node) => node.type === 'input' && node.props.type === 'search')
+  assert(select.props['aria-label'] === '资产类型', select.props['aria-label'])
+  assert(search.props['aria-label'] === '搜索资产', search.props['aria-label'])
+  assert(view.withClass('nb-apills')[0].props['aria-label'] === '资产分类', 'the category group has no own name')
+  search.props.onChange({ target: { value: '合同' } })
+  view = page.render()
+  assert(resultText().includes('显示 1 / 6 条'), resultText())
+  const clear = view.button('清除筛选')
+  assert(clear, 'no clear-filters control')
+  clear.props.onClick()
+  view = page.render()
+  assert(page.store.get().assetQuery === '' && page.store.get().assetCat === 'all' && page.store.get().assetKind === 'all', 'filters were not cleared')
+  assert(resultText().includes('显示 6 / 6 条'), resultText())
+  assert(focused[0] === 'nb-asset-search', 'focus did not return to the search field')
+  page.store.set({ assetQuery: 'zzzz-no-match' })
+  view = page.render()
+  assert(view.text.includes('没有符合当前筛选的资产') && !view.text.includes('还没有匹配的资产'), 'wrong empty state for a filtered-out list')
+  assert(view.text.includes('全部 6 条资产'), 'the empty state should name the way back')
+})
+
+check('copy feedback sticks to the viewport and a truncated title keeps its full text beside it', () => {
+  const page = mountPage({ locale: 'zh', page: 'assets', report: FIXTURE_REPORT, meta: ASSET_META })
+  page.store.set({ assets: assetFixture })
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  assert(/\.nb-atoast\{[^}]*position:sticky[^}]*bottom:12px/.test(source), 'the toast is not sticky at the bottom')
+  assert(/\.nb-hub \.nb-nav\{[^}]*position:sticky/.test(source), 'the primary navigation is not sticky')
+  page.store.set({ assetToast: '已复制' })
+  const view = page.render()
+  const toast = view.withClass('nb-atoast')[0]
+  assert(toast && toast.props.role === 'status', 'no status toast')
+  const panelIndex = view.nodes.findIndex((node) => node.props?.id === 'nb-asset-panel')
+  assert(view.nodes.indexOf(toast) > panelIndex, 'the toast is above the list and scrolls away with it')
+  const title = view.withClass('nb-acard__title')[0]
+  assert(title.props.title === assetFixture.assets[0].body, 'the full claim is not available beside the title')
+})
+
+check('asset scope, tier badges and captions use label tokens rather than the bright status colours as text', () => {
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  assert(/\.nb-assets__scope\{[^}]*color:color-mix\(in srgb,var\(--dsw-alias-state-success-primary/.test(source), 'scope still uses the bright green on its own')
+  assert(/\.nb-abadge--t1\{[^}]*color:var\(--dsw-alias-label-primary/.test(source), 'T1 badge still uses the amber label as its text colour')
+  assert(/\.nb-abadge--t3\{[^}]*color:var\(--dsw-alias-label-primary/.test(source), 'T3 badge still uses the bright green as its text colour')
+  assert(/\.nb-astat__sub\{[^}]*color:var\(--nb-muted/.test(source), 'stat captions still use the tertiary label')
+  assert(/\.nb-areason\{[^}]*color:var\(--nb-ink/.test(source), 'capture reasons still use amber as text')
+})
+
 fs.rmSync(sandbox, { recursive: true, force: true })
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
 

@@ -653,9 +653,10 @@ window.__ModuleLoader__.load({
         'assets.statTotalSub': '{rules} rules · {playbooks} playbooks',
         'assets.statReuse': 'Reused in {days}d',
         'assets.statReuseSub': '{total} total{mem}',
-        'assets.statReuseMem': ' (incl. {n} bundle reads)',
+        'assets.statReuseMem': ' · {n} aggregate memory reads (not counted as reuse)',
         'assets.statPending': 'To capture',
         'assets.statPendingSub': 'From corrections and proposals',
+        'assets.statPendingAction': 'Show items to capture',
         'assets.statVerified': 'With verification',
         'assets.statVerifiedSub': 'of {total} assets',
         'assets.tab.assets': 'My assets',
@@ -670,7 +671,14 @@ window.__ModuleLoader__.load({
         'assets.kind.all': 'All types',
         'assets.kind.rule': 'Rule / guidance',
         'assets.kind.playbook': 'Playbook / SOP',
+        'assets.kindLabel': 'Asset type',
+        'assets.catLabel': 'Asset category',
+        'assets.searchLabel': 'Search assets',
         'assets.searchPh': 'Search title or body…',
+        'assets.resultCount': 'Showing {shown} of {total}',
+        'assets.clearFilters': 'Clear filters',
+        'assets.noMatchesTitle': 'No assets match these filters',
+        'assets.noMatchesDesc': 'Try another keyword or clear the filters to see all {total} assets.',
         'assets.kindRule': 'Rule',
         'assets.kindPlaybook': 'Playbook',
         'assets.tier.T3': 'Verified',
@@ -1363,9 +1371,10 @@ window.__ModuleLoader__.load({
         'assets.statTotalSub': '{rules} 条经验 · {playbooks} 个模板',
         'assets.statReuse': '近 {days} 天复用',
         'assets.statReuseSub': '累计 {total} 次{mem}',
-        'assets.statReuseMem': '（含汇总记忆读取 {n} 次）',
+        'assets.statReuseMem': ' · 汇总记忆读取 {n} 次（不计入复用）',
         'assets.statPending': '待沉淀线索',
         'assets.statPendingSub': '来自对话纠偏与提案',
+        'assets.statPendingAction': '查看待沉淀',
         'assets.statVerified': '已有核验依据',
         'assets.statVerifiedSub': '共 {total} 条资产',
         'assets.tab.assets': '我的资产',
@@ -1380,7 +1389,14 @@ window.__ModuleLoader__.load({
         'assets.kind.all': '全部类型',
         'assets.kind.rule': '经验 / 口径',
         'assets.kind.playbook': '模板 / 流程',
+        'assets.kindLabel': '资产类型',
+        'assets.catLabel': '资产分类',
+        'assets.searchLabel': '搜索资产',
         'assets.searchPh': '搜索标题或正文…',
+        'assets.resultCount': '显示 {shown} / {total} 条',
+        'assets.clearFilters': '清除筛选',
+        'assets.noMatchesTitle': '没有符合当前筛选的资产',
+        'assets.noMatchesDesc': '换个关键词，或清除筛选后查看全部 {total} 条资产。',
         'assets.kindRule': '经验',
         'assets.kindPlaybook': '模板',
         'assets.tier.T3': '实测通过',
@@ -1737,6 +1753,7 @@ window.__ModuleLoader__.load({
       '.nb-hub .nb-diagnose{border-color:var(--nb-line);}',
       '.nb-hub .nb-diagnose[aria-expanded=true],.nb-hub .nb-mode[aria-expanded=true]{color:var(--nb-accent);background:var(--nb-wash);}',
       '.nb-nav{display:flex;align-items:stretch;gap:24px;box-shadow:inset 0 -1px var(--nb-line);}',
+      '.nb-hub .nb-nav{position:sticky;top:var(--dsh-frame-top-clearance,0px);z-index:6;background:var(--dsw-alias-bg-base,#fff);}',
       '.nb-nav .nb-btn{gap:9px;min-height:44px;padding:8px 5px 12px;font-size:14px;border-width:0 0 2px;border-radius:0;}',
       '.nb-nav .nb-btn[aria-current=page]{border-color:var(--nb-accent);color:var(--nb-accent);font-weight:600;}',
       '.nb-nav .nb-btn:hover{color:var(--nb-accent);background:transparent;}',
@@ -1816,16 +1833,22 @@ window.__ModuleLoader__.load({
       '@container (max-width:340px){.nb-nav svg{display:none;}.nb-hub .nb-title{font-size:16px;}.nb-hub .nb-title svg{display:none;}}',
       // The asset library view. Layout and hierarchy follow the standalone
       // `nebis ui` page; every colour still comes from a host theme token.
-      '.nb-assets{margin-top:16px;display:grid;gap:16px;}',
-      '.nb-assets__bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;}',
-      '.nb-assets__scope{font-size:12px;font-weight:600;color:var(--dsw-alias-state-success-primary,#0f7b6c);}',
-      '.nb-atoast{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 35%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 8%,transparent);font-size:var(--dsh-content-font-size-secondary,13px);}',
-      '.nb-astats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}',
-      '.nb-astat{padding:12px 14px;border:1px solid var(--nb-line);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);min-width:0;}',
+      '.nb-assets{margin-top:12px;display:grid;gap:12px;}',
+      '.nb-atabrow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 14px;border-bottom:1px solid var(--nb-line);}',
+      '.nb-assets__bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;}',
+      '.nb-assets__scope{font-size:12px;font-weight:600;color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0f7b6c) 55%,var(--dsw-alias-label-primary,#0f1115));}',
+      '.nb-atoast{position:sticky;bottom:12px;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--nb-accent) 35%,transparent);background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 6px 24px color-mix(in srgb,var(--dsw-alias-label-primary,#000) 18%,transparent);font-size:var(--dsh-content-font-size-secondary,13px);}',
+      '.nb-astats{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);gap:8px;}',
+      '.nb-astat{display:block;padding:9px 12px;border:1px solid var(--nb-line);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);min-width:0;text-align:left;font:inherit;color:inherit;}',
+      '.nb-astat--link{cursor:pointer;}',
+      '.nb-astat--link:hover{border-color:color-mix(in srgb,var(--nb-accent) 40%,var(--nb-line));background:var(--nb-wash);}',
+      '.nb-astat:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:2px;}',
+      '.nb-astat__top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 8px;}',
       '.nb-astat__label{font-size:12px;color:var(--nb-muted);}',
-      '.nb-astat__value{font-size:26px;font-weight:650;line-height:1.25;font-variant-numeric:tabular-nums;}',
-      '.nb-astat__sub{font-size:12px;color:var(--dsw-alias-label-tertiary,#6b7280);overflow-wrap:anywhere;}',
-      '.nb-atabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--nb-line);}',
+      '.nb-astat__value{font-size:21px;font-weight:650;line-height:1.25;font-variant-numeric:tabular-nums;}',
+      '.nb-astat__go{font-size:12px;font-weight:500;color:var(--nb-accent);}',
+      '.nb-astat__sub{font-size:12px;color:var(--nb-muted);overflow-wrap:anywhere;}',
+      '.nb-atabs{display:flex;flex-wrap:wrap;gap:2px;}',
       '.nb-atab{font:inherit;font-size:var(--dsh-content-font-size,14px);color:var(--nb-muted);background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;}',
       '.nb-atab:hover{color:var(--nb-ink);}',
       '.nb-atab--on{color:var(--nb-ink);border-color:var(--nb-ink);font-weight:600;}',
@@ -1838,8 +1861,11 @@ window.__ModuleLoader__.load({
       '.nb-apill--on{background:var(--dsw-alias-label-primary,#19212e);color:var(--dsw-alias-bg-base,#fff);}',
       '.nb-asearch{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 260px;justify-content:flex-end;}',
       '.nb-asearch .nb-lookup__input{flex:1 1 160px;max-width:320px;min-width:0;}',
+      '.nb-aresult{flex:0 0 auto;font-size:12px;color:var(--nb-muted);font-variant-numeric:tabular-nums;white-space:nowrap;}',
+      '.nb-aresult--stale{color:var(--nb-ink);font-weight:600;}',
+      '.nb-btn--link{min-height:24px;padding:2px 4px;color:var(--nb-accent);text-decoration:underline;text-underline-offset:2px;}',
       '.nb-select{font:inherit;font-size:12px;color:var(--nb-ink);background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--nb-line);border-radius:8px;padding:5px 8px;min-height:32px;max-width:100%;}',
-      '.nb-alist{display:grid;gap:10px;}',
+      '.nb-alist{display:grid;gap:10px;margin-top:8px;}',
       '.nb-acard{border:1px solid var(--nb-line);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);padding:14px 16px;min-width:0;}',
       '.nb-acard--deferred{opacity:.7;}',
       '.nb-acard__head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 14px;flex-wrap:wrap;}',
@@ -1851,9 +1877,9 @@ window.__ModuleLoader__.load({
       '.nb-abadge{display:inline-flex;align-items:center;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:20px;border:1px solid transparent;white-space:nowrap;}',
       '.nb-abadge--rule{color:var(--nb-accent);background:var(--nb-wash);}',
       '.nb-abadge--playbook{color:var(--dsw-alias-brand-primary,#2563eb);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,transparent);}',
-      '.nb-abadge--t3{color:var(--dsw-alias-state-success-primary,#0f7b6c);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
+      '.nb-abadge--t3{color:var(--dsw-alias-label-primary,#19212e);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent);}',
       '.nb-abadge--t2{color:var(--nb-accent);background:var(--nb-wash);}',
-      '.nb-abadge--t1{color:var(--dsw-alias-state-warn-label,#b45309);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
+      '.nb-abadge--t1{color:var(--dsw-alias-label-primary,#19212e);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 12%,transparent);}',
       '.nb-abadge--t0{color:var(--nb-muted);background:var(--dsw-alias-bg-layer-2,#f6f8fa);}',
       '.nb-acard__actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;}',
       '.nb-acard__actions--split{justify-content:space-between;gap:8px 14px;margin-top:10px;}',
@@ -1867,10 +1893,10 @@ window.__ModuleLoader__.load({
       '.nb-aaudit{font-size:12px;color:var(--nb-muted);}',
       '.nb-aaudit summary{cursor:pointer;padding:2px 0;}',
       '.nb-aaudit__grid{display:grid;gap:2px;margin-top:4px;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;overflow-wrap:anywhere;}',
-      '.nb-aempty{border:1px dashed var(--nb-line);border-radius:12px;padding:24px 16px;text-align:center;}',
+      '.nb-aempty{margin-top:8px;border:1px dashed var(--nb-line);border-radius:12px;padding:24px 16px;text-align:center;}',
       '.nb-aempty h3{font-size:14px;margin:0 0 4px;}',
       '.nb-asub{font-size:14px;font-weight:600;margin:6px 0 0;display:flex;align-items:center;gap:8px;}',
-      '.nb-areason{font-size:12px;color:var(--dsw-alias-state-warn-label,#b45309);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 9%,transparent);border-radius:8px;padding:6px 10px;margin-bottom:8px;overflow-wrap:anywhere;}',
+      '.nb-areason{font-size:12px;color:var(--nb-ink);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 9%,transparent);border-radius:8px;padding:6px 10px;margin-bottom:8px;overflow-wrap:anywhere;}',
       '.nb-afield{display:grid;gap:4px;margin-top:8px;}',
       '.nb-afield label{font-size:12px;font-weight:600;color:var(--nb-muted);}',
       '.nb-afield .nb-lookup__input,.nb-afield .nb-select{width:100%;max-width:none;font-size:var(--dsh-content-font-size-secondary,13px);}',
@@ -4301,7 +4327,7 @@ window.__ModuleLoader__.load({
       return h('article', { className: 'nb-acard' + (open ? ' nb-acard--open' : '') },
         h('div', { className: 'nb-acard__head' },
           h('div', { className: 'nb-acard__main' },
-            h('h3', { className: 'nb-acard__title' }, asset.title),
+            h('h3', { className: 'nb-acard__title', title: asset.body || asset.title }, asset.title),
             asset.summary && asset.summary !== asset.title ? h('p', { className: 'nb-acard__summary' }, asset.summary) : null,
             h('div', { className: 'nb-ameta' },
               h('span', { className: `nb-abadge nb-abadge--${asset.kind}` }, assetKindLabel(asset.kind, t)),
@@ -4563,7 +4589,7 @@ window.__ModuleLoader__.load({
             mem: memReads > 0 ? fill(t('assets.statReuseMem'), { n: formatters.count(memReads) }) : '',
           }),
         },
-        { label: t('assets.statPending'), value: num(summary.pendingCount), valueCount: pending.length, sub: t('assets.statPendingSub') },
+        { label: t('assets.statPending'), value: num(summary.pendingCount), valueCount: pending.length, sub: t('assets.statPendingSub'), link: true },
         { label: t('assets.statVerified'), value: num(summary.verifiedCount), sub: fill(t('assets.statVerifiedSub'), { total: num(summary.totalAssets) }) },
       ]
 
@@ -4577,6 +4603,12 @@ window.__ModuleLoader__.load({
           if (query && !(`${asset.title ?? ''} ${asset.body ?? ''} ${asset.summary ?? ''}`.toLowerCase().includes(query))) return false
           return true
         })
+        const filtering = cat !== 'all' || kind !== 'all' || query !== ''
+        const clearFilters = () => {
+          set({ assetCat: 'all', assetKind: 'all', assetQuery: '' })
+          const node = ownElement('nb-asset-search')
+          if (node && typeof node.focus === 'function') node.focus()
+        }
         const downloadAsset = (asset) => {
           const name = `${String(asset.id || 'asset').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
           const payload = {
@@ -4595,7 +4627,7 @@ window.__ModuleLoader__.load({
         }
         return h(React.Fragment, null,
           h('div', { className: 'nb-atoolbar' },
-            h('div', { className: 'nb-apills', role: 'group', 'aria-label': t('assets.tab.assets') },
+            h('div', { className: 'nb-apills', role: 'group', 'aria-label': t('assets.catLabel') },
               ASSET_CATS.map((key) => h('button', {
                 key, type: 'button',
                 className: 'nb-apill' + (cat === key ? ' nb-apill--on' : ''),
@@ -4604,20 +4636,31 @@ window.__ModuleLoader__.load({
               }, t('assets.cat.' + key)))),
             h('div', { className: 'nb-asearch' },
               h('select', {
-                className: 'nb-select', value: kind, 'aria-label': t('assets.kind.all'),
+                className: 'nb-select', value: kind, 'aria-label': t('assets.kindLabel'),
                 onChange: (event) => set({ assetKind: event.target.value }),
               }, ['all', 'rule', 'playbook'].map((key) => h('option', { key, value: key }, t('assets.kind.' + key)))),
               h('input', {
-                type: 'search', className: 'nb-lookup__input', placeholder: t('assets.searchPh'),
-                value: state.assetQuery ?? '', 'aria-label': t('assets.searchPh'),
+                id: 'nb-asset-search', type: 'search', className: 'nb-lookup__input', placeholder: t('assets.searchPh'),
+                value: state.assetQuery ?? '', 'aria-label': t('assets.searchLabel'),
                 onChange: (event) => set({ assetQuery: event.target.value }),
               }),
+              // Always present while the assets tab is: a reader knows how many
+              // rows are shown, and the live region announces a filter change.
+              h('span', {
+                className: 'nb-aresult' + (filtered.length !== assets.length ? ' nb-aresult--stale' : ''),
+                role: 'status', 'aria-live': 'polite',
+              }, fill(t('assets.resultCount'), { shown: formatters.count(filtered.length), total: formatters.count(assets.length) })),
+              filtering
+                ? h('button', { type: 'button', className: 'nb-btn nb-btn--link', onClick: clearFilters }, t('assets.clearFilters'))
+                : null,
             ),
           ),
           filtered.length === 0
             ? h('div', { className: 'nb-aempty' },
-                h('h3', null, t('assets.emptyAssetsTitle')),
-                h('p', { className: 'nb-note' }, t('assets.emptyAssetsDesc')))
+                h('h3', null, assets.length === 0 ? t('assets.emptyAssetsTitle') : t('assets.noMatchesTitle')),
+                h('p', { className: 'nb-note' }, assets.length === 0
+                  ? t('assets.emptyAssetsDesc')
+                  : fill(t('assets.noMatchesDesc'), { total: formatters.count(assets.length) })))
             : h('div', { className: 'nb-alist' }, filtered.map((asset) => h(AssetCard, {
                 key: asset.id,
                 asset,
@@ -4959,51 +5002,67 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'nb-assets' },
-        state.assetToast
-          ? h('div', { className: 'nb-atoast', role: 'status', 'aria-live': 'polite' },
-              h('span', null, state.assetToast),
-              h('button', { type: 'button', className: 'nb-btn', 'aria-label': t('assets.close'), onClick: () => set({ assetToast: null }) }, '×'))
-          : null,
-        h('div', { className: 'nb-assets__bar' },
-          h('span', { className: 'nb-assets__scope' }, `${t('assets.realBadge')} · ${d.projectName || ''}`),
-          h('div', { className: 'nb-acard__actions' },
-            h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openDigest(event?.currentTarget ?? null) }, t('assets.monthlyCard')),
-            h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual')))),
+        h('div', { className: 'nb-atabrow' },
+          h('div', {
+            className: 'nb-atabs', role: 'tablist',
+            onKeyDown: (event) => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+              event.preventDefault?.()
+              const at = ASSET_TABS.indexOf(tab)
+              const next = event.key === 'Home' ? 0
+                : event.key === 'End' ? ASSET_TABS.length - 1
+                  : (at + (event.key === 'ArrowRight' ? 1 : -1) + ASSET_TABS.length) % ASSET_TABS.length
+              set({ assetTab: ASSET_TABS[next] })
+              const node = ownElement(`nb-asset-tab-${ASSET_TABS[next]}`)
+              if (node && typeof node.focus === 'function') node.focus()
+            },
+          }, ASSET_TABS.map((key) => {
+            const count = key === 'assets' ? assets.length : key === 'pending' ? pending.length : null
+            return h('button', {
+              key, id: `nb-asset-tab-${key}`, type: 'button', role: 'tab',
+              'aria-selected': tab === key ? 'true' : 'false',
+              'aria-controls': 'nb-asset-panel',
+              tabIndex: tab === key ? 0 : -1,
+              className: 'nb-atab' + (tab === key ? ' nb-atab--on' : ''), onClick: () => set({ assetTab: key }),
+            }, t('assets.tab.' + key), count === null ? null : h('span', { className: 'nb-atab__count' }, formatters.count(count)))
+          })),
+          h('div', { className: 'nb-assets__bar' },
+            h('span', { className: 'nb-assets__scope' }, `${t('assets.realBadge')} · ${d.projectName || ''}`),
+            h('div', { className: 'nb-acard__actions' },
+              h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openDigest(event?.currentTarget ?? null) }, t('assets.monthlyCard')),
+              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))))),
         Array.isArray(d.warnings) && d.warnings.length > 0
           ? h('div', { className: 'nb-note nb-note--quiet' }, d.warnings.join(' · '))
           : null,
-        h('div', { className: 'nb-astats' }, stats.map((stat, index) => h('div', { key: index, className: 'nb-astat' },
-          h('div', { className: 'nb-astat__label' }, stat.label),
-          h('div', { className: 'nb-astat__value' }, formatters.count(stat.valueCount ?? stat.value)),
-          h('div', { className: 'nb-astat__sub' }, stat.sub)))),
-        h('div', {
-          className: 'nb-atabs', role: 'tablist',
-          onKeyDown: (event) => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-            event.preventDefault?.()
-            const at = ASSET_TABS.indexOf(tab)
-            const next = event.key === 'Home' ? 0
-              : event.key === 'End' ? ASSET_TABS.length - 1
-                : (at + (event.key === 'ArrowRight' ? 1 : -1) + ASSET_TABS.length) % ASSET_TABS.length
-            set({ assetTab: ASSET_TABS[next] })
-            const node = ownElement(`nb-asset-tab-${ASSET_TABS[next]}`)
-            if (node && typeof node.focus === 'function') node.focus()
-          },
-        }, ASSET_TABS.map((key) => {
-          const count = key === 'assets' ? assets.length : key === 'pending' ? pending.length : null
-          return h('button', {
-            key, id: `nb-asset-tab-${key}`, type: 'button', role: 'tab',
-            'aria-selected': tab === key ? 'true' : 'false',
-            'aria-controls': 'nb-asset-panel',
-            tabIndex: tab === key ? 0 : -1,
-            className: 'nb-atab' + (tab === key ? ' nb-atab--on' : ''), onClick: () => set({ assetTab: key }),
-          }, t('assets.tab.' + key), count === null ? null : h('span', { className: 'nb-atab__count' }, formatters.count(count)))
+        h('div', { className: 'nb-astats' }, stats.map((stat, index) => {
+          const parts = [
+            h('div', { key: 'top', className: 'nb-astat__top' },
+              h('div', { className: 'nb-astat__label' }, stat.label),
+              h('div', { className: 'nb-astat__value' },
+                formatters.count(stat.valueCount ?? stat.value),
+                stat.link ? h('span', { className: 'nb-astat__go', 'aria-hidden': 'true' }, ' →') : null)),
+            h('div', { key: 'sub', className: 'nb-astat__sub' }, stat.sub),
+          ]
+          return stat.link
+            ? h('button', {
+                key: index, type: 'button', className: 'nb-astat nb-astat--link',
+                title: t('assets.statPendingAction'), onClick: () => set({ assetTab: 'pending' }),
+              }, ...parts)
+            : h('div', { key: index, className: 'nb-astat' }, ...parts)
         })),
         outcomes && outcomes.length > 0 ? h(Outcomes, { outcomes, t, onDismiss: dismissOutcome }) : null,
         h('div', { id: 'nb-asset-panel', role: 'tabpanel', 'aria-labelledby': `nb-asset-tab-${tab}` },
           tab === 'assets' ? renderAssetsTab() : tab === 'pending' ? renderPendingTab() : renderTeamTab()),
         state.assetDigest ? renderDigest() : null,
         modal ? renderCapture() : null,
+        // The toast is the last child so it can stick to the bottom of the
+        // scrollport while a long list is being read; at the end it stops
+        // covering the last card and settles into its natural place.
+        state.assetToast
+          ? h('div', { className: 'nb-atoast', role: 'status', 'aria-live': 'polite' },
+              h('span', null, state.assetToast),
+              h('button', { type: 'button', className: 'nb-btn', 'aria-label': t('assets.close'), onClick: () => set({ assetToast: null }) }, '×'))
+          : null,
       )
     }
 

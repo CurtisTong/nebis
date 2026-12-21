@@ -152,9 +152,51 @@ test('buildAssetView reads memory, skills, usage, replay tier, pending proposal 
     const mem2 = view.assets.find((a) => a.id === 'm-2')
     assert.equal(mem2.tier, 'T0')
     assert.equal(mem2.shareReady, false)
+    // The generated nebis-memory skill is read as one bundle and cannot be
+    // attributed to any single asset: it must not inflate the reuse totals.
+    // The headline numbers are exactly the sum of the per-asset counts.
+    assert.equal(view.summary.reusesInWindow, 3)
+    assert.equal(view.summary.reusesTotal, 3)
+    assert.equal(view.summary.reusesTotal, view.assets.reduce((n, a) => n + a.reusesTotal, 0))
+    assert.equal(view.audit.memorySkillReads, 1)
+    // A summary that only repeats the title adds no second line on the card.
+    assert.equal(mem2.title, '会议纪要末尾必须列出负责人和截止日期')
+    assert.equal(mem2.summary, '')
+    assert.equal(mem2.body, '会议纪要末尾必须列出负责人和截止日期。')
 
     assert.equal(view.pending.some((p) => p.sourceType === 'proposal' && p.id === 'p-pend-1'), true)
     assert.equal(view.pending.some((p) => p.sourceType === 'signal' && p.body.includes('不要使用内部缩写')), true)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('asset labels are clipped on a word boundary and summaries never repeat the title', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    runCli(['init', '--scope', 'project'], { cwd: project, env })
+    const store = path.join(project, '.nebis')
+    const nowIso = new Date().toISOString()
+    fs.writeFileSync(path.join(store, 'memory.jsonl'), [
+      JSON.stringify({ id: 'm-short', ts: nowIso, scope: 'project', kind: 'rule', claim: '会议纪要末尾必须列出负责人和截止日期。', evidence: [], status: 'merged' }),
+      JSON.stringify({ id: 'm-long', ts: nowIso, scope: 'project', kind: 'rule', claim: 'DSH 的 web_search/web_fetch 在本机经常返回 WEB_PROVIDER_ERROR（同一窗口内 3 个会话共 7 次）。web 工具报错时先按网络可达性排查。', evidence: [], status: 'merged' }),
+      JSON.stringify({ id: 'm-en', ts: nowIso, scope: 'project', kind: 'rule', claim: 'A tool call failed during a DSH session; check the tool result before assuming the edit landed.', evidence: [], status: 'merged' }),
+    ].join('\n') + '\n')
+
+    const view = buildAssetView('project', project, { home, env, locale: 'zh' })
+    const short = view.assets.find((a) => a.id === 'm-short')
+    assert.equal(short.title, '会议纪要末尾必须列出负责人和截止日期')
+    assert.equal(short.summary, '', 'a summary equal to the title must not be rendered twice')
+    assert.equal(short.body, '会议纪要末尾必须列出负责人和截止日期。', 'the stored body keeps its punctuation')
+
+    const long = view.assets.find((a) => a.id === 'm-long')
+    assert.ok(long.title.endsWith('WEB_PROVIDER_ERROR…'), `the identifier was cut in half: ${long.title}`)
+    assert.ok(!long.title.endsWith('ERR…'), long.title)
+    assert.ok(long.body.includes('WEB_PROVIDER_ERROR'), 'the body must stay intact')
+
+    const en = view.assets.find((a) => a.id === 'm-en')
+    assert.equal(en.title, 'A tool call failed during a DSH session')
+    assert.ok(en.summary.startsWith('A tool call failed during a DSH session;'), en.summary)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
