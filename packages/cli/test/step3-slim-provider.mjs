@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { RiskError, checkConfigValues, classify, touchesProtected } from '../src/risk.mjs'
 import { EXTERNAL_TIMEOUTS, createExternalProvider } from '../src/remote-provider.mjs'
 import { skillTargets } from '../src/export.mjs'
+import { withFileLock } from '../src/util.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -222,6 +223,44 @@ test('risk and export discover third-party protectedPaths and exportTargets dyna
 
     const targets = skillTargets({ cwd: emptyCwd, kernelRoot })
     assert.ok(targets.some((t) => t.id === 'kernel-host'), 'skillTargets must discover exportTargets under kernelRoot')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('withFileLock: holds across async work, releases on reject, and fails fast on same-process re-entry', async () => {
+  const { root } = makeTempEnv()
+  try {
+    const lock = path.join(root, '.lock')
+    // Async callback keeps the lock until the promise resolves and fails fast on same-process contention.
+    let releaseGate
+    const gate = new Promise((resolve) => { releaseGate = resolve })
+    const inFlight = withFileLock(lock, async () => {
+      assert.equal(fs.existsSync(lock), true, 'lock exists while async callback is running')
+      await gate
+      return 'done'
+    })
+    assert.equal(fs.existsSync(lock), true, 'lock stays held before promise settles')
+    const started = Date.now()
+    assert.throws(
+      () => withFileLock(lock, () => 'nested', { timeoutMs: 2000 }),
+      /lock already held by this process/,
+    )
+    assert.ok(Date.now() - started < 500, 'same-process contention must fail fast instead of blocking the event loop')
+    releaseGate()
+    assert.equal(await inFlight, 'done')
+    assert.equal(fs.existsSync(lock), false, 'lock is removed after async callback resolves')
+
+    // Async rejection must also release the lock cleanly.
+    await assert.rejects(
+      () => withFileLock(lock, async () => {
+        await Promise.resolve()
+        throw new Error('boom')
+      }),
+      /boom/,
+    )
+    assert.equal(fs.existsSync(lock), false, 'lock is removed after async callback rejects')
+    assert.equal(withFileLock(lock, () => 'after-reject'), 'after-reject')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

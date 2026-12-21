@@ -34,6 +34,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { assertDays } from './days.mjs'
 import { confidenceWordOf, isFixture, lifecycleSummary } from './lifecycle.mjs'
 import { judgeProposal } from './proposal.mjs'
 import { discoverProjectRoot } from './scope.mjs'
@@ -55,6 +56,8 @@ import {
 import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.mjs'
 import { writeReport } from './report-html.mjs'
 import { observedSessions, skillDescriptionSources, summarizeQueue } from './views.mjs'
+
+export { assertDays } from './days.mjs'
 
 export const REPORT_FORMAT = 'nebis.report'
 export const REPORT_FORMAT_VERSION = 1
@@ -894,22 +897,6 @@ export function formatReport(report) {
     lines.push('', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((line) => `  ${oneLine(line, 200)}`))
   }
   return lines.join('\n')
-}
-
-/**
- * `--days` is a window, or it is a mistake.
- *
- * The first version passed anything through `Number()` and fell back to the
- * default on `NaN`, so `--days 7d` printed a 90-day report with nothing on screen
- * saying the window had been ignored — the reader believed a number that was not
- * the one they asked for.
- */
-export function assertDays(value, command) {
-  if (value === undefined) return
-  const number = Number(value)
-  if (!Number.isInteger(number) || number < 1 || number > 3650) {
-    die(`${command} --days must be a whole number of days from 1 to 3650 (got ${JSON.stringify(String(value))})`, 2)
-  }
 }
 
 export function cmdReport(flags, cwd) {

@@ -155,10 +155,17 @@ function sleepMs(ms) {
  * concurrent write into a stalled agent turn.
  */
 export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } = {}) {
+  const key = path.resolve(lockPath)
   ensureDir(path.dirname(lockPath))
   if (!exitHookInstalled) {
     process.once('exit', releaseAllLocks)
     exitHookInstalled = true
+  }
+  // `sleepMs` blocks the event loop via `Atomics.wait`: waiting on a lock this
+  // same process already holds (e.g. an in-flight async `withFileLock`) would
+  // starve its own `.finally(release)` until timeout. Fail fast instead.
+  if (heldLocks.has(key)) {
+    throw new Error(`lock already held by this process: ${lockPath}`)
   }
   const started = Date.now()
   for (;;) {
@@ -167,12 +174,12 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
       const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}`
       fs.writeSync(fd, `${token}\n`)
       fs.closeSync(fd)
-      heldLocks.set(lockPath, token)
+      heldLocks.set(key, token)
       let released = false
       return () => {
         if (released) return
         released = true
-        heldLocks.delete(lockPath)
+        heldLocks.delete(key)
         try {
           if (fs.readFileSync(lockPath, 'utf8').trim() === token) fs.unlinkSync(lockPath)
         } catch {
@@ -242,11 +249,18 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
 
 export function withFileLock(lockPath, fn, opts = {}) {
   const release = acquireFileLock(lockPath, opts)
+  let result
   try {
-    return fn()
-  } finally {
+    result = fn()
+  } catch (err) {
     release()
+    throw err
   }
+  // An async callback keeps the lock until its promise settles; sync callers
+  // keep the original return value and release path.
+  if (result && typeof result.then === 'function') return Promise.resolve(result).finally(release)
+  release()
+  return result
 }
 
 export function appendJsonl(p, value) {

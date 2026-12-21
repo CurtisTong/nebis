@@ -9,7 +9,7 @@
 
 | 方向 | 主要位置 |
 | --- | --- |
-| CLI 与命令输出 | `packages/cli/src/cli.mjs`（入口/分发与 help）、`cli-core.mjs`、`api.mjs`、`cli-stdin.mjs`、`commands-*.mjs`（按命令族拆出的实现） |
+| CLI 与命令输出 | `packages/cli/src/cli.mjs`（入口/分发与 help）、`cli-core.mjs`、`api.mjs`、`cli-stdin.mjs`、`commands-*.mjs`（按命令族拆出的实现）、`days.mjs` / `task-log.mjs` / `task-summary.mjs` / `ranking-policy.mjs`（从冻结模块拆出的 L1 共享原语） |
 | 信号、批次与存储 | `packages/cli/src/hook.mjs`、`record.mjs`、`scope.mjs`、`store.mjs` |
 | 提案、风险与回放 | `packages/cli/src/proposal.mjs`、`risk.mjs`、`replay.mjs` |
 | 宿主接入 | `packages/cli/src/adapters.mjs`、`wire.mjs`、`export.mjs`，`packages/dsh/index.js`，`packages/opencode/nebis.js` |

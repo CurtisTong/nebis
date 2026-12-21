@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { explicitTaskKey, readBoundaries, readTaskLog, taskDirectory, taskFile, taskKeyFromDigest, turnDigest } from './boundaries.mjs'
+import { explicitTaskKey, taskKeyFromDigest, turnDigest } from './boundaries.mjs'
 import { attachDecisions } from './decisions.mjs'
 import { readSynced } from './sync.mjs'
 import { readTestResult } from './test-results.mjs'
@@ -12,16 +12,18 @@ import { isExplicitCorrection, origin, projectOf } from './observations.mjs'
 import { billingOf } from './record.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { readQueueSince, readUsage } from './store.mjs'
+import { readBoundaries, readTaskLog, taskDirectory, taskFile, validTool } from './task-log.mjs'
+import { outcomes, summarize } from './task-summary.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 
+export { summarize } from './task-summary.mjs'
+
 const knownTools = new Set([...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].map(({ id }) => id))
-const validTool = (tool) => typeof tool === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(tool)
 const digest = (value) => sha256(value).slice(0, 24)
 const key = (project, tool, session) => JSON.stringify([project, tool, session])
 const displayTool = (tool) => knownTools.has(tool) ? tool : `custom-${digest(tool)}`
 const hostSource = (tool) => ['opencode', 'deepseek-harness'].includes(tool) ? 'plugin' : 'native-hook'
 const time = (row) => typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
-const outcomes = ['success', 'partial', 'failed', 'aborted', 'unknown']
 const minutes = (value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
 
 // 同一时间收到相互矛盾的终态或验收时，不能靠文件顺序决定结果。
@@ -70,35 +72,6 @@ function reportedTokens(rows, warnings) {
   if (snapshot !== null && requests.size) return ambiguous()
   const total = requests.size ? [...requests.values()].reduce((sum, item) => sum + item.count, 0) : snapshot
   return total === null || Number.isSafeInteger(total) ? total : ambiguous()
-}
-
-export function summarize(tasks) {
-  const count = (test) => tasks.filter(test).length
-  const total = (field) => {
-    const values = tasks.map((task) => task[field]).filter((value) => value !== null)
-    const sum = values.reduce((a, b) => a + b, 0)
-    return values.length && sum <= Number.MAX_SAFE_INTEGER ? Number(sum.toFixed(9)) : null
-  }
-  const rate = (n, d) => d ? Number((n / d).toFixed(4)) : null
-  const accepted = count((task) => task.accepted === true)
-  const rejected = count((task) => task.accepted === false)
-  const known = accepted + rejected
-  const passed = count((task) => task.firstPass === true)
-  const failed = count((task) => task.firstPass === false)
-  const measured = passed + failed
-  const turnTasks = count((task) => task.turns != null)
-  const feedbackTasks = count((task) => task.feedback?.length)
-  return {
-    turnTasks, averageTurns: rate(total('turns'), turnTasks), turnCoverage: rate(turnTasks, tasks.length),
-    feedbackTasks, feedbackCoverage: rate(feedbackTasks, tasks.length),
-    firstPass: { known: measured, passed, failed, unknown: tasks.length - measured, coverage: rate(measured, tasks.length), rate: rate(passed, measured) },
-    tasks: tasks.length, failedTasks: count((task) => task.failed), correctedTasks: count((task) => task.corrected),
-    tokenTasks: count((task) => task.tokens !== null), reportedTokens: total('tokens'),
-    humanMinutesTasks: count((task) => task.humanMinutes !== null), humanMinutes: total('humanMinutes'),
-    exposedTasks: count((task) => task.exposed), usedTasks: count((task) => task.used),
-    outcomes: Object.fromEntries(outcomes.map((name) => [name, count((task) => task.outcome === name)])),
-    acceptance: { known, accepted, rejected, unknown: tasks.length - known, coverage: rate(known, tasks.length), rate: rate(accepted, known) },
-  }
 }
 
 function linkedTask(host, row) {

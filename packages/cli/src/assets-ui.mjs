@@ -21,7 +21,7 @@ import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { activeMemory } from './lifecycle.mjs'
 import { resolveLocale } from './locale.mjs'
 import { isLearnable } from './record.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import {
   batchAge,
   layout,

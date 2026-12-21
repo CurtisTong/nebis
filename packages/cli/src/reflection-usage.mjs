@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { taskDirectory } from './boundaries.mjs'
+import { taskDirectory } from './task-log.mjs'
 import { billingOf } from './record.mjs'
 import { protectStats, withStoreLock } from './store.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'

@@ -1,4 +1,4 @@
-import { readTaskLog, taskDirectory, taskFile } from './boundaries.mjs'
+import { readTaskLog, taskDirectory, taskFile } from './task-log.mjs'
 import { taskQuality } from './tasks.mjs'
 import { sha256 } from './util.mjs'
 

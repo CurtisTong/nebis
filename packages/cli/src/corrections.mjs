@@ -34,32 +34,32 @@ function snapshot(scope, cwd) {
   return { project, paths, file, history }
 }
 
-function reviewed(scope, cwd, history, now) {
-  return history.filter((row) => row.action === 'accept').map((row) => {
+async function reviewed(scope, cwd, history, now) {
+  return Promise.all(history.filter((row) => row.action === 'accept').map(async (row) => {
     const binding = resolveCorrectionBinding(scope, cwd, row.proposalId)
     const checks = history.filter((item) => item.id === row.id && item.action === 'check')
     const latest = new Map(checks.map((check) => [check.taskId, check]))
     const rule = { ...row, knowledgeId: binding?.knowledgeId ?? null, checks: [...latest.values()] }
-    const followup = correctionFollowup(scope, cwd, { ...rule, appliedAt: binding?.appliedAt }, { now })
+    const followup = await correctionFollowup(scope, cwd, { ...rule, appliedAt: binding?.appliedAt }, { now })
     return { ...rule, followup }
-  })
+  }))
 }
 
-function discover(scope, cwd, now) {
+async function discover(scope, cwd, now) {
   const { project, history } = snapshot(scope, cwd)
-  const discovery = correctionCandidates(scope, cwd, { now })
+  const discovery = await correctionCandidates(scope, cwd, { now })
   const settled = new Set(history.map((row) => row.id))
   const candidates = discovery.candidates.filter((row) => row.project === project && !settled.has(row.id))
   return { project, history, candidates, warnings: discovery.warnings }
 }
 
-export function correctionCount(scope, cwd, now) {
-  return discover(scope, cwd, now).candidates.length
+export async function correctionCount(scope, cwd, now) {
+  return (await discover(scope, cwd, now)).candidates.length
 }
 
-export function buildCorrections(scope, cwd, { now = Date.now() } = {}) {
-  const { project, history, candidates, warnings } = discover(scope, cwd, now)
-  const rules = reviewed(scope, cwd, history, now)
+export async function buildCorrections(scope, cwd, { now = Date.now() } = {}) {
+  const { project, history, candidates, warnings } = await discover(scope, cwd, now)
+  const rules = await reviewed(scope, cwd, history, now)
   const ignored = history.filter((row) => row.action === 'ignore').length
   return { scope, project, candidates, rules, ignored, warnings: [...new Set([...warnings, ...rules.flatMap((r) => r.followup.warnings)])] }
 }
@@ -83,12 +83,12 @@ function decision(input) {
   return { action, id: key, object: object.trim(), constraint: constraint.trim(), solution, text: text.trim() }
 }
 
-export function reviewCorrection(scope, cwd, input, { write = false, now = Date.now() } = {}) {
+export async function reviewCorrection(scope, cwd, input, { write = false, now = Date.now() } = {}) {
   const choice = decision(input)
   requireReview(write ? /^[0-9a-f]{64}$/.test(input.reviewToken) : input.reviewToken === undefined)
-  const apply = () => {
+  const apply = async () => {
     const { paths, project, file, history } = snapshot(scope, cwd)
-    const report = buildCorrections(scope, cwd, { now })
+    const report = await buildCorrections(scope, cwd, { now })
     const check = choice.action === 'check'
     const candidate = (check ? report.rules : report.candidates).find((row) => row.id === choice.id)
     requireReview(candidate)
@@ -99,7 +99,7 @@ export function reviewCorrection(scope, cwd, input, { write = false, now = Date.
     if (check) entry.activity = task.activity
     let proposal = null
     if (choice.action === 'accept') {
-      const sessions = correctionSessions(scope, cwd, candidate, { now })
+      const sessions = await correctionSessions(scope, cwd, candidate, { now })
       requireReview(new Set(sessions).size >= 2)
       const { tool, source, fingerprints, evidence, kind } = candidate
       Object.assign(entry, { tool, source, fingerprints, evidence, kind })
@@ -141,7 +141,7 @@ export async function cmdCorrections(flags, args, cwd, readStdin) {
   const scope = resolvedScope(flags, cwd)
   let report
   try {
-    report = review ? reviewCorrection(scope, cwd, JSON.parse(await readStdin({ maxBytes: 8192 })), { write: flags.write }) : buildCorrections(scope, cwd)
+    report = review ? await reviewCorrection(scope, cwd, JSON.parse(await readStdin({ maxBytes: 8192 })), { write: flags.write }) : await buildCorrections(scope, cwd)
   } catch { die('Cannot verify correction evidence, scope or review. Refresh corrections and check local storage.', 3) }
   const lines = review ? [report.written ? 'Saved' : 'Preview', report.next, report.proposalId, report.reviewToken] : [
     `Corrections (${scope}) · ${report.candidates.length} to verify · ${report.rules.length} reviewed`,

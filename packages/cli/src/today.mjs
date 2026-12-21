@@ -10,10 +10,10 @@ import { oneLine } from './text.mjs'
 import { PROPOSAL_ID } from './validate.mjs'
 
 // 日报采用滚动 24 小时。待验收与待审提案跨日保留，知识复查沿用 30 日窗口。
-export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
+export async function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
   const daily = buildReview(scope, cwd, { period: 'daily', days: 1, now, pricesFile })
   const pending = pendingFeedback(scope, cwd, { now })
-  const knowledge = buildKnowledgeReview(scope, cwd, { now, days: 30, pricesFile })
+  const knowledge = await buildKnowledgeReview(scope, cwd, { now, days: 30, pricesFile })
   const warnings = new Set([...daily.warnings, ...pending.warnings, ...knowledge.warnings])
   const proposals = listProposals(scope, 'pending', { cwd, onError: () => warnings.add('Unreadable pending proposals.') })
     .map((p) => p.id).filter((id) => typeof id === 'string' && PROPOSAL_ID.test(id)).sort()
@@ -25,7 +25,7 @@ export function buildToday(scope, cwd, { now = Date.now(), pricesFile } = {}) {
   if (pending.review) actions.push({ action: 'review-deliveries', count: pending.total, command: `nebis feedback --pending --scope ${scope}` })
   if (proposals.length) actions.push({ action: 'review-proposals', count: proposals.length, command: `nebis proposal list --scope ${scope}` })
   try {
-    const count = correctionCount(scope, cwd, now)
+    const count = await correctionCount(scope, cwd, now)
     if (count) actions.push({ action: 'review-corrections', count, command: `nebis corrections --scope ${scope}` })
   } catch { warnings.add('Unable to verify corrections.') }
   for (const item of knowledge.priority) {
@@ -48,7 +48,7 @@ export async function cmdToday(flags, args, cwd) {
     await reviewPendingInteractively(scope, cwd, { zh: chineseText(flags) })
     return
   }
-  const result = buildToday(scope, cwd, { pricesFile: flags.prices })
+  const result = await buildToday(scope, cwd, { pricesFile: flags.prices })
   const { tasks, pending, recall, accounting, proposals, experiment, actions, warnings } = result
   const t = (zh, en) => chineseText(flags) ? zh : en
   const unknown = t('未知', 'unknown')

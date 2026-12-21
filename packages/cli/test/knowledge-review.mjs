@@ -43,7 +43,7 @@ function sandbox(t) {
   const event = (session, extra = {}) => appendJsonl(file('queue/day.jsonl'), { ...host, ts: at(1), session, project: cwd, signals: [failure], ...extra })
   const expose = (session, ids, days = 3) => appendExposure('project', cwd, exposureKey('zcode', session, cwd),
     ids.map((knowledgeId) => ({ knowledgeId, bytes: 20, estimatedTokens: 5 })), Date.parse(at(days)))
-  const report = (options) => buildKnowledgeReview('project', cwd, { now, ...options })
+  const report = async (options) => buildKnowledgeReview('project', cwd, { now, ...options })
   function run(opts = {}, args = [], status = 0) {
     const script = `import { main } from '${new URL('../src/cli.mjs', import.meta.url)}'
       Date.now = () => ${now}
@@ -59,20 +59,20 @@ function sandbox(t) {
   return { cwd, put, file, read, event, expose, report, snapshot, run }
 }
 
-test('空库、日志缺失、同版本注入和读取后的重复失败依次给出不同建议，命令只读', (t) => {
+test('空库、日志缺失、同版本注入和读取后的重复失败依次给出不同建议，命令只读', async (t) => {
   const { event, read, expose, report, run, put, snapshot } = sandbox(t)
   const sessions = ['private-a', 'private-b']
   for (const session of sessions) { event(session); event(session) }
-  const diagnosis = () => report().issues[0].diagnosis
-  assert.equal(diagnosis(), 'no-knowledge')
+  const diagnosis = async () => (await report()).issues[0].diagnosis
+  assert.equal(await diagnosis(), 'no-knowledge')
   put('skills/demo/SKILL.md', body)
-  assert.equal(diagnosis(), 'insufficient-data')
+  assert.equal(await diagnosis(), 'insufficient-data')
   for (const session of sessions) expose(session, [id])
-  assert.equal(diagnosis(), 'injected-unread')
+  assert.equal(await diagnosis(), 'injected-unread')
   for (const session of sessions) read(session)
   const before = snapshot()
   const review = run()
-  assert.deepEqual(review, report())
+  assert.deepEqual(review, await report())
   assert.equal(review.issues[0].diagnosis, 'post-read-failure')
   assert.equal(review.issues[0].sessions, 2)
   assert.equal(review.workflows[0].draft.validation.status, 'not-run')
@@ -87,40 +87,40 @@ test('空库、日志缺失、同版本注入和读取后的重复失败依次�
   assert.deepEqual(snapshot(), before)
 })
 
-test('读取出处不全时排除并说明条数，宿主观测的读取仍计入采纳证据', (t) => {
+test('读取出处不全时排除并说明条数，宿主观测的读取仍计入采纳证据', async (t) => {
   const { put, event, read, report } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   // 宿主观测：tool、source、version 齐全，就能计入读取。
   read('host-seen')
   event('host-seen')
-  assert.equal(report().versions[0].readSessions, 1)
+  assert.equal((await report()).versions[0].readSessions, 1)
   // 人工补记的读取没有 source，就不能冒充宿主观测；提示要说出被排除的条数。
   read('agent-claim', { source: undefined })
   read('agent-claim-2', { source: 'agent' })
-  const mixed = report()
+  const mixed = await report()
   assert.equal(mixed.versions[0].readSessions, 1)
   assert.ok(mixed.warnings.some((w) => /Excluded 2 read\(s\)/.test(w) && /without host evidence/.test(w)))
 })
 
-test('未召回需要同指纹关联和后续会话的召回观测，记忆注入不要求打开，失效按有效期核对', (t) => {
+test('未召回需要同指纹关联和后续会话的召回观测，记忆注入不要求打开，失效按有效期核对', async (t) => {
   const { put, event, expose, report } = sandbox(t)
   const memory = { id: 'm-1', ts: at(6), status: 'merged', claim: 'private-claim', evidence: [{ session: 'prior', signal: 'S1' }] }
   put('memory.jsonl', memory)
   event('prior', { ts: at(7) })
   for (const s of ['one', 'two']) event(s)
-  assert.equal(report().issues[0].diagnosis, 'insufficient-data')
+  assert.equal((await report()).issues[0].diagnosis, 'insufficient-data')
   for (const s of ['one', 'two']) expose(s, [other])
-  assert.equal(report().issues[0].diagnosis, 'not-recalled')
+  assert.equal((await report()).issues[0].diagnosis, 'not-recalled')
   const version = `memory:m-1@${memoryHash(memory)}`
   for (const s of ['one', 'two']) expose(s, [version], 2)
-  assert.equal(report().issues[0].diagnosis, 'insufficient-data')
+  assert.equal((await report()).issues[0].diagnosis, 'insufficient-data')
   put('memory.jsonl', { ...memory, validUntil: at(4).slice(0, 10) })
-  assert.equal(report().issues[0].diagnosis, 'expired')
+  assert.equal((await report()).issues[0].diagnosis, 'expired')
   event('prior', { ts: at(7), signals: [{ type: 'S1', refs: ['EACCES'] }] })
-  assert.equal(report().issues[0].diagnosis, 'insufficient-data')
+  assert.equal((await report()).issues[0].diagnosis, 'insufficient-data')
 })
 
-test('只有可核对的未命中或过滤记录才参与未召回判断，实验对照组和未记录不能补足证据', (t) => {
+test('只有可核对的未命中或过滤记录才参与未召回判断，实验对照组和未记录不能补足证据', async (t) => {
   const { cwd, put, event, report } = sandbox(t)
   put('memory.jsonl', { id: 'm-1', ts: at(6), status: 'merged', claim: 'private-claim', evidence: [{ session: 'prior', signal: 'S1' }] })
   event('prior', { ts: at(7) })
@@ -129,12 +129,12 @@ test('只有可核对的未命中或过滤记录才参与未召回判断，实�
     const task = observeTask('project', cwd, { session, tool: 'zcode', prompt: 'private-input', now: timestamp })
     if (session !== 'missing') recordDecision('project', cwd, task, timestamp, { reason: session })
     event(session)
-    assert.equal(report().issues[0].diagnosis, session === 'filtered' ? 'not-recalled' : 'insufficient-data')
+    assert.equal((await report()).issues[0].diagnosis, session === 'filtered' ? 'not-recalled' : 'insufficient-data')
   }
-  assert.equal(report().issues[0].matchedSessions, 2)
+  assert.equal((await report()).issues[0].matchedSessions, 2)
 })
 
-test('同刻、读取前的重试、跨项目、跨版本、匿名或通用错误不能生成改进草稿', (t) => {
+test('同刻、读取前的重试、跨项目、跨版本、匿名或通用错误不能生成改进草稿', async (t) => {
   const { put, event, read, report } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   for (const session of ['one', 'two']) {
@@ -147,14 +147,14 @@ test('同刻、读取前的重试、跨项目、跨版本、匿名或通用错�
     event('anon-' + session)
     event(session, { source: 'agent' })
   }
-  const r = report()
+  const r = await report()
   assert.equal(r.issues.length, 1)
   assert.equal(r.issues[0].diagnosis, 'insufficient-data')
   assert.deepEqual(r.workflows, [])
-  assert.deepEqual(report({ days: 1 }).workflows, [])
+  assert.deepEqual((await report({ days: 1 })).workflows, [])
 })
 
-test('按单版本聚合任务，混合任务不分摊费用，验收采用需凭证，排序只作复核依据', (t) => {
+test('按单版本聚合任务，混合任务不分摊费用，验收采用需凭证，排序只作复核依据', async (t) => {
   const { cwd, put, event, expose, read, report } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   put('stats/recall-ranking.json', { format: 'nebis.ranking.v2', created: at(1), items: [{ knowledgeId: id, factor: 0.9, tasks: 3,
@@ -169,7 +169,7 @@ test('按单版本聚合任务，混合任务不分摊费用，验收采用需�
     appendJsonl(taskFile(dir, task.id), { ts: at(0.5), source: 'manual', status: 'accepted', knowledgeId: id,
       evidence: 'test', proofHash: '1'.repeat(64), minutes: 3, maintenanceMinutes: 1 })
   }
-  const review = report()
+  const review = await report()
   const item = review.versions.find((v) => v.knowledgeId === id)
   assert.equal(item.adoption.accepted, 1)
   assert.equal(item.adoption.recurrenceRate, null)
@@ -183,12 +183,12 @@ test('按单版本聚合任务，混合任务不分摊费用，验收采用需�
   assert.doesNotMatch(JSON.stringify(review), /private-/)
   put('rates.json', { basis: 'scenario', prices: [{ provider: 'demo', model: 'm1', effectiveFrom: '2026-01-01',
     currency: 'USD', input: 2, output: 8, cacheRead: 0, cacheWrite: 0 }] })
-  const priced = report({ pricesFile: '.nebis/rates.json' }).versions.find((v) => v.knowledgeId === id)
+  const priced = (await report({ pricesFile: '.nebis/rates.json' })).versions.find((v) => v.knowledgeId === id)
   assert.equal(priced.tasks.amount, 0.00028)
   assert.equal(priced.tasks.basis, 'scenario')
 })
 
-test('同名同哈希的跨库注入及采用凭证不能计入本库，证据损坏时不推断未读取', (t) => {
+test('同名同哈希的跨库注入及采用凭证不能计入本库，证据损坏时不推断未读取', async (t) => {
   const { cwd, put, event, report, expose } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   for (const session of ['first', 'second']) {
@@ -200,30 +200,30 @@ test('同名同哈希的跨库注入及采用凭证不能计入本库，证据�
     appendJsonl(taskFile(dir, task.id), { ts: at(0.5), source: 'manual', status: 'accepted', knowledgeId: id,
       evidence: 'ci', proofHash: 'a'.repeat(64), minutes: 2 })
   }
-  const review = report()
+  const review = await report()
   assert.equal(review.issues[0].diagnosis, 'insufficient-data')
   assert.equal(review.versions[0].effects, null)
   assert.equal(review.versions[0].tasks.count, 0)
   assert.equal(review.versions[0].adoption, null)
   put('usage.jsonl', 'invalid\n')
   for (const session of ['third', 'fourth']) { expose(session, [id]); event(session) }
-  const broken = report()
+  const broken = await report()
   assert.equal(broken.issues[0].diagnosis, 'insufficient-data')
   assert.ok(broken.warnings.length)
   assert.notEqual(broken.versions[0].action, 'review-description')
 })
 
-test('草稿、回放、提案和合并后的复发通过证据和正文哈希关联，错误的候选不冒充已验证', (t) => {
+test('草稿、回放、提案和合并后的复发通过证据和正文哈希关联，错误的候选不冒充已验证', async (t) => {
   const { put, file, read, event, report, run } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   for (const session of ['private-one', 'private-two']) { read(session, { ts: at(5) }); event(session, { ts: at(4) }) }
-  const original = report().workflows[0].id
+  const original = (await report()).workflows[0].id
   const proposal = { id: 'p-20261116-001', scope: 'skill', action: 'amend', target: 'demo', ts: at(2.5), baseHash: hash(body),
     patch: { after }, evidence: [{ session: 'private-one', signal: 'S1' }], replay: { runId: 'r-1', verdict: 'improved' } }
   const pending = `proposals/pending/${proposal.id}.json`
   const replay = { id: 'r-1', task: 'rt-example', target: 'demo', targetHash: hash(body), candidateHash: hash(after), verdict: 'regressed', finished: at(3) }
   put('replay/runs/r-1.json', replay)
-  assert.equal(report().workflows[0].runs[0].id, 'r-1')
+  assert.equal((await report()).workflows[0].runs[0].id, 'r-1')
   put(pending, proposal)
   put('replay/runs/r-1.json', { ...replay, candidateHash: 'f'.repeat(12) })
   const blocked = run().workflows[0].proposals[0]
@@ -232,7 +232,7 @@ test('草稿、回放、提案和合并后的复发通过证据和正文哈希�
   assert.equal(blocked.gate.allowed, false)
   assert.ok(fs.existsSync(file(pending)))
   put('replay/runs/r-1.json', replay)
-  assert.equal(report().workflows[0].proposals[0].replay.verdict, 'regressed')
+  assert.equal((await report()).workflows[0].proposals[0].replay.verdict, 'regressed')
   fs.unlinkSync(file(pending))
   put(`proposals/merged/${proposal.id}.json`, { ...proposal, beforeHash: hash(body), afterHash: hash(after), appliedAt: at(2), overrode: ['gate'] })
   put('skills/demo/SKILL.md', after)
@@ -253,7 +253,7 @@ test('观测来源由记录自带 source 或 adapter mechanism 决定，未知�
   assert.equal(observationSource({ tool: 'unregistered' }, mechanisms), 'native-hook')
 })
 
-test('插件宿主的曝光与读取按 adapter mechanism 配到同一来源', (t) => {
+test('插件宿主的曝光与读取按 adapter mechanism 配到同一来源', async (t) => {
   const { cwd, put, event, read, report } = sandbox(t)
   put('skills/demo/SKILL.md', body)
   for (const session of ['plugin-session-a', 'plugin-session-b']) {
@@ -263,5 +263,5 @@ test('插件宿主的曝光与读取按 adapter mechanism 配到同一来源', (
       [{ knowledgeId: id, bytes: 20, estimatedTokens: 5 }], Date.parse(at(3)))
     read(session, { tool: 'deepseek-harness', source: 'plugin' })
   }
-  assert.equal(report().issues[0].diagnosis, 'post-read-failure')
+  assert.equal((await report()).issues[0].diagnosis, 'post-read-failure')
 })

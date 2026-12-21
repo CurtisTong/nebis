@@ -2,7 +2,8 @@ import { buildCost, loadPrices, quoteUnits, syncWarning } from './cost.mjs'
 import { billingOf } from './record.mjs'
 import { readQueueSince } from './store.mjs'
 import { readSynced } from './sync.mjs'
-import { buildTasks, summarize } from './tasks.mjs'
+import { buildTasks } from './tasks.mjs'
+import { summarize } from './task-summary.mjs'
 
 function sum(rows, key) {
   if (!rows.length || rows.some((row) => !Number.isSafeInteger(row[key]))) return null

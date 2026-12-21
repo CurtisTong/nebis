@@ -4,7 +4,7 @@ import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs
 import { allAdapters } from './adapters.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
-import { rankingFor } from './ranking.mjs'
+import { rankingFor } from './ranking-policy.mjs'
 import { manualPolicies } from './govern-policy.mjs'
 import { DEFAULTS, recallSources, recallTaskTypes, semanticGroups } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'

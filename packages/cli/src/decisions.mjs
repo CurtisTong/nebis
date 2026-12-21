@@ -1,4 +1,4 @@
-import { readTaskLog, taskDirectory, taskFile } from './boundaries.mjs'
+import { readTaskLog, taskDirectory, taskFile } from './task-log.mjs'
 import { withStoreLock } from './store.mjs'
 import { appendJsonl } from './util.mjs'
 

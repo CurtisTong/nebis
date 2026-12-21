@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import { buildEffects } from './exposure.mjs'
 import { evaluatePilot, pilotExample } from './pilot.mjs'
 

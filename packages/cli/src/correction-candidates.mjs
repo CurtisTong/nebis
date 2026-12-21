@@ -6,7 +6,6 @@ import { isFixture } from './lifecycle.mjs'
 import { fingerprintsFor, origin, projectOf, withinProject } from './observations.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { readQueueSince } from './store.mjs'
-import { buildTasks } from './tasks.mjs'
 import { sha256 } from './util.mjs'
 
 const digest = (value) => sha256(value).slice(0, 24)
@@ -22,7 +21,7 @@ function correctionHashes(row, source) {
   return fingerprintsFor({ signals }, source).map(({ hash }) => hash)
 }
 
-function collect(rows, scope, cwd, now, days, warnings) {
+async function collect(rows, scope, cwd, now, days, warnings) {
   const project = scope === 'project' ? discoverProjectRoot(cwd) : null
   const mechanisms = new Map(allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => [a.id, a.mechanism]))
   const groups = new Map()
@@ -57,6 +56,7 @@ function collect(rows, scope, cwd, now, days, warnings) {
   }
   if (events.size) {
     // 沿用任务报告对晚到、歧义和跨任务快照的处理。旧会话汇总 ID 不能当作任务 ID。
+    const { buildTasks } = await import('./tasks.mjs')
     const report = buildTasks(scope, cwd, { now, days, rows: [...events.keys()], evidenceRows: { exposures: [], reads: [] },
       onTask(task, group) {
         for (const row of group.rows) {
@@ -70,13 +70,13 @@ function collect(rows, scope, cwd, now, days, warnings) {
   return groups
 }
 
-function discover(scope, cwd, now, days) {
+async function discover(scope, cwd, now, days) {
   const warnings = new Set()
   if (loadConfig(cwd).QUEUE_RETENTION_DAYS < days) warnings.add('Window exceeds queue retention.')
   const onError = () => warnings.add('Unreadable queue data. Correction evidence may be incomplete.')
   let rows = []
   try { rows = readQueueSince(scope, now - days * 86400000, { cwd, onError }) } catch { onError() }
-  const groups = collect(rows, scope, cwd, now, days, warnings)
+  const groups = await collect(rows, scope, cwd, now, days, warnings)
   const candidates = []
   const sessions = new Map()
   for (const [originKey, { project, tool, source, fingerprints }] of groups) {
@@ -103,14 +103,14 @@ function discover(scope, cwd, now, days) {
   return { candidates, warnings: [...warnings], sessions }
 }
 
-export function correctionCandidates(scope, cwd, { now = Date.now(), days = 30 } = {}) {
-  const { candidates, warnings } = discover(scope, cwd, now, days)
+export async function correctionCandidates(scope, cwd, { now = Date.now(), days = 30 } = {}) {
+  const { candidates, warnings } = await discover(scope, cwd, now, days)
   return { candidates, warnings }
 }
 
 // 仅审核写入提案时使用。重读队列并核对整个快照，不采信调用方提供的会话标识。
-export function correctionSessions(scope, cwd, candidate, { now = Date.now(), days = 30 } = {}) {
-  const { candidates, sessions } = discover(scope, cwd, now, days)
+export async function correctionSessions(scope, cwd, candidate, { now = Date.now(), days = 30 } = {}) {
+  const { candidates, sessions } = await discover(scope, cwd, now, days)
   const current = candidates.find((item) => item.id === candidate?.id)
   return current && isDeepStrictEqual(current, candidate) ? sessions.get(current.id) : []
 }

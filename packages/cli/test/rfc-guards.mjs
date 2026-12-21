@@ -394,17 +394,74 @@ function staticImportedSpecifiers(source) {
   return specifiers
 }
 
-test('l1-l3 boundary: cli.mjs, commands-hook.mjs and commands-reflect.mjs have no static imports of frozen eval modules', () => {
-  const frozenSet = new Set([...FROZEN_SOURCES, 'commands-eval.mjs'])
+/** Resolve a static relative specifier from one src module to its src graph node. */
+function staticTarget(from, specifier) {
+  if (!specifier.startsWith('.')) return null
+  const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
+  return target.endsWith('.mjs') ? target : null
+}
+
+/**
+ * Transitive static import/export closure of one src module.
+ *
+ * Only `import ... from`, side-effect `import '...'` and `export ... from` are
+ * edges; a dynamic `import(...)` is deliberately not one, because that lazy
+ * boundary is exactly what keeps L1 off the L3 eval modules at load time.
+ * `read` is injectable so the guard itself can be exercised on a synthetic graph.
+ */
+export function staticImportClosure(entry, read = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')) {
+  const seen = new Set()
+  const pending = [entry]
+  while (pending.length > 0) {
+    const name = pending.pop()
+    if (seen.has(name)) continue
+    let source
+    try { source = read(name) } catch { continue }
+    if (typeof source !== 'string') continue
+    seen.add(name)
+    for (const specifier of staticImportedSpecifiers(source)) {
+      const target = staticTarget(name, specifier)
+      if (target !== null && !seen.has(target)) pending.push(target)
+    }
+  }
+  return seen
+}
+
+test('l1-l3 boundary: cli.mjs, commands-hook.mjs and commands-reflect.mjs have no frozen eval module in their static import closure', () => {
+  const forbidden = new Set([...FROZEN_SOURCES, 'commands-eval.mjs'])
   for (const entry of ['cli.mjs', 'commands-hook.mjs', 'commands-reflect.mjs']) {
-    const imports = staticImportedSpecifiers(fs.readFileSync(path.join(srcDir, entry), 'utf8'))
-    const violations = imports
-      .map((spec) => spec.replace(/^\.\//, ''))
-      .filter((name) => frozenSet.has(name))
+    const closure = staticImportClosure(entry)
+    assert.ok(closure.has(entry), `${entry} must be in its own static closure`)
+    const violations = [...closure].filter((name) => forbidden.has(name)).sort()
     assert.deepEqual(
       violations,
       [],
-      `${entry} must lazy-import frozen L3 eval modules instead of statically importing them`,
+      `${entry} must reach frozen L3 eval modules only through dynamic import(): ${violations.join(', ')}`,
     )
   }
+})
+
+test('l1-l3 boundary: no non-frozen src module except commands-eval.mjs statically reaches a frozen module', () => {
+  const frozen = new Set(FROZEN_SOURCES)
+  const entries = srcFiles().filter((name) => !frozen.has(name) && name !== 'commands-eval.mjs')
+  assert.ok(entries.length > 20, 'the scan must not be vacuous')
+  const violations = []
+  for (const entry of entries) {
+    const reached = [...staticImportClosure(entry)].filter((name) => frozen.has(name)).sort()
+    if (reached.length > 0) violations.push(`${entry} -> ${reached.join(', ')}`)
+  }
+  assert.deepEqual(violations, [], 'active modules must reach frozen L3 modules only through dynamic import()')
+})
+
+test('l1-l3 boundary guard follows static chains and ignores dynamic import()', () => {
+  const synthetic = new Map([
+    ['cli.mjs', "import { recall } from './recall.mjs'\nconst tasks = await import('./tasks.mjs')\n"],
+    ['recall.mjs', "import { rankingFor } from './ranking.mjs'\n"],
+    ['ranking.mjs', 'export const rankingFor = () => {}\n'],
+    ['tasks.mjs', 'export const buildTasks = () => {}\n'],
+  ])
+  const closure = staticImportClosure('cli.mjs', (name) => synthetic.get(name))
+  assert.deepEqual([...closure].sort(), ['cli.mjs', 'ranking.mjs', 'recall.mjs'])
+  assert.ok(FROZEN_SOURCES.includes('ranking.mjs'), 'the synthetic chain ends in a frozen module')
+  assert.ok(!closure.has('tasks.mjs'), 'a dynamic import() is not a static edge')
 })

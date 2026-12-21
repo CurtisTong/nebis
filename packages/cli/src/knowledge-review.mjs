@@ -1,9 +1,7 @@
 import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { allAdapters, observationSource } from './adapters.mjs'
-import { adoption } from './daily-evidence.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { exposureWindow, versionedId } from './exposure-key.mjs'
-import { buildEffects } from './exposure.mjs'
 import { governanceReview } from './governance.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildImprove } from './improve.mjs'
@@ -12,15 +10,14 @@ import { resolveLocale } from './locale.mjs'
 import { fingerprintsFor, origin, projectOf } from './observations.mjs'
 import { buildPatterns, genericFailure } from './patterns.mjs'
 import { judgeProposal } from './proposal.mjs'
-import { rankingFor } from './ranking.mjs'
+import { rankingFor } from './ranking-policy.mjs'
 import { buildRecurrence, readRecurrenceSnapshot } from './recurrence.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import { recallTaskTypes } from './risk.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { buildStale } from './stale.mjs'
 import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, readReplayRun, readSkill, readUsage } from './store.mjs'
-import { summarize } from './tasks.mjs'
-import { buildMeasuredTasks } from './usage-tasks.mjs'
+import { summarize } from './task-summary.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 import { PROPOSAL_ID, REPLAY_RUN_ID, REPLAY_TASK_ID, SKILL_NAME } from './validate.mjs'
 import { isHostInjectedRef } from './views.mjs'
@@ -200,7 +197,7 @@ function diagnose(group, samples, current, drafts, complete) {
 }
 
 // 仅同一任务恰好关联一个版本时，才汇总该任务的成本、验收和采用凭证。
-function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
+async function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
   const singles = new Map()
   const mixed = new Map()
   for (const task of measured.tasks) {
@@ -215,6 +212,7 @@ function versionMetrics(scope, cwd, now, current, observed, measured, groups, ef
       }
     }
   }
+  const { adoption } = await import('./daily-evidence.mjs')
   const usage = new Map(adoption([...singles.values()].flat(), groups, scope).map((r) => [r.knowledgeId, r]))
   const impacts = new Map(effects.items.filter((e) => !e.scope).map((e) => [e.knowledgeId, e]))
   const reasons = new Map(stale.items.map((i) => [i.knowledgeId, i.reasons]))
@@ -373,14 +371,16 @@ function priorityItems(scope, days, issues, versions, workflows) {
   return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action)).slice(0, 3)
 }
 
-export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), pricesFile } = {}) {
+export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), pricesFile } = {}) {
   const snapshot = readRecurrenceSnapshot(scope, cwd)
   const { rows } = snapshot
   const groups = new Map()
+  const { buildMeasuredTasks } = await import('./usage-tasks.mjs')
   const measured = buildMeasuredTasks(scope, cwd, { days, now, rows, pricesFile, onTask: (task, group) => groups.set(task.id, group) })
   const gaps = buildGaps(scope, cwd, { days, now, limit: Infinity })
   const patterns = buildPatterns(scope, cwd, { days, now })
   const improve = buildImprove(scope, cwd, { days, now, draft: true })
+  const { buildEffects } = await import('./exposure.mjs')
   const effects = buildEffects(scope, cwd, { days, now, rows })
   const stale = buildStale(scope, cwd, { days, now })
   const warnings = new Set([...measured.warnings, ...gaps.warnings, ...patterns.warnings, ...effects.warnings, ...stale.warnings])
@@ -399,7 +399,7 @@ export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), 
   }
   const drafts = improve.suggestions.filter((s) => issues.some((i) => i.fingerprint === s.fingerprint &&
     i.candidates.some((m) => m.diagnosis === 'post-read-failure' && m.knowledgeId === skillId(s.skill, s.version))))
-  const versions = versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
+  const versions = await versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const priority = priorityItems(scope, days, issues, versions, flows)
   const governance = governanceReview(scope, cwd, { current, versions, tasks: measured.tasks, groups, warnings, now, days })
@@ -413,7 +413,7 @@ export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-
   'draft-knowledge': '核实问题并起草知识', 'inspect-blocker': '核实阻塞原因', 'review-proposal': '人工审阅提案', 'review-decision': '复核处理结果',
   'prepare-replay': '查看回放示例，人工检查任务卡和脚本', 'inspect-replay': '核对候选正文和回放结果再准备提案' }
 
-export function cmdKnowledgeReview(flags, args, cwd) {
+export async function cmdKnowledgeReview(flags, args, cwd) {
   if (args.length || Object.entries(flags).some(([k, v]) => v !== false && v !== undefined && !['json', 'scope', 'locale', 'prices', 'days'].includes(k)) ||
       (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) || (flags.prices !== undefined && !flags.prices.trim())) {
     die('knowledge is read-only and accepts --scope project|user, --days, --prices, --locale and --json', 2)
@@ -423,7 +423,7 @@ export function cmdKnowledgeReview(flags, args, cwd) {
   assertDays(days, 'knowledge')
   const zh = resolveLocale(flags.locale) === 'zh'
   let result
-  try { result = buildKnowledgeReview(scope, cwd, { days, pricesFile: flags.prices }) }
+  try { result = await buildKnowledgeReview(scope, cwd, { days, pricesFile: flags.prices }) }
   catch { die(zh ? '无法读取知识复核数据，请检查存储和价格文件。' : 'Cannot read knowledge review data. Check local history and prices.', 2) }
   if (flags.json) return out(result, true)
   const label = (action) => zh ? knowledgeActionsZh[action] ?? action : action

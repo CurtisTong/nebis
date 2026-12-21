@@ -4,7 +4,7 @@ import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { isExplicitCorrection, projectOf } from './observations.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import { layout, listSkills, readSkill, readUsage, skillDir } from './store.mjs'
 import { readJsonl } from './util.mjs'
 

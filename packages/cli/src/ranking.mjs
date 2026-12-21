@@ -1,44 +1,16 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import { discoverProjectRoot } from './scope.mjs'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { versionedId } from './exposure-key.mjs'
 import { compareImpact, loadImpactInput } from './impact.mjs'
 import { loadPrices, quoteUnits } from './cost.mjs'
 import { pricePairs } from './savings.mjs'
 import { versionLookup } from './govern-policy.mjs'
-import { recallTaskTypes } from './risk.mjs'
 import { layout, withStoreLock } from './store.mjs'
-import { exists, readJson, sha256, writeJsonAtomic } from './util.mjs'
+import { exists, writeJsonAtomic } from './util.mjs'
+import { costs, dependencyFingerprint, factor, fileFor, format, minRegressedTasks, minTasks, readPolicy, snapshotItems, strongEvidence, taskTypes } from './ranking-policy.mjs'
 
-const dependencyFiles = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock',
-  'bun.lock', 'bun.lockb', 'pyproject.toml', 'requirements.txt', 'poetry.lock', 'uv.lock', 'go.mod', 'go.sum',
-  'Cargo.toml', 'Cargo.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile', 'Gemfile.lock', 'composer.lock']
+export { dependencyFingerprint, rankingFor } from './ranking-policy.mjs'
 
-// 仅核对项目根目录的依赖清单，不跟随链接，也不把清单正文写进快照。
-export function dependencyFingerprint(cwd) {
-  const root = discoverProjectRoot(cwd)
-  const entries = []
-  for (const name of dependencyFiles) {
-    const file = path.join(root, name)
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
-    if (!stat) continue
-    if (!stat.isFile()) throw new Error('Cannot verify project dependencies.')
-    entries.push([name, sha256(fs.readFileSync(file))])
-  }
-  return sha256(JSON.stringify(entries))
-}
-
-const lifetime = 30 * 86400000
-const format = 'nebis.ranking.v3'
-const minTasks = 3
-const minRegressedTasks = 2
-const strongEvidence = 5
-const costs = ['tokens', 'humanMinutes', 'corrections']
-const taskTypes = recallTaskTypes.filter((type) => type !== 'auto')
 const rankingFlags = new Set(['scope', 'locale', 'json', 'task-type', 'file', 'prices', 'uninstall', 'write'])
-const fileFor = (scope, cwd, taskType) => path.join(layout(scope, { cwd }).stats,
-  taskType ? `recall-ranking.${taskType}.json` : 'recall-ranking.json')
 
 // 只用单版本的独立任务判断趋势。总额按实计费，中位数由 impact 先在任务内归并。
 function evidenceFor(group) {
@@ -88,13 +60,6 @@ function evaluate(group, impact, evidence) {
   return saved ? 'lower-cost' : 'inconclusive'
 }
 
-function factor(reason, evidence) {
-  if (['improved', 'lower-cost'].includes(reason)) return 1.25
-  if (reason === 'regressed') return evidence.regressedTasks >= strongEvidence ? 0.75 : 0.9
-  if (reason === 'higher-cost') return evidence.bothPassedTasks >= strongEvidence ? 0.75 : 0.9
-  return 1
-}
-
 // 只有同一版本的所有独立任务、所有轮次均呈现相同负向证据时才暂停自动注入。
 function shouldPause(reason, group, pairs, prices) {
   if (group.tasks < strongEvidence) return false
@@ -105,83 +70,6 @@ function shouldPause(reason, group, pairs, prices) {
   return pairs.every(({ baseline, candidate }) =>
     candidate.corrections >= baseline.corrections && candidate.humanMinutes >= baseline.humanMinutes &&
     (prices ? amount(candidate) > amount(baseline) : candidate.tokens > baseline.tokens))
-}
-
-function validItem(row, legacy) {
-  if (typeof row?.knowledgeId !== 'string' || !versionedId.test(row.knowledgeId) || row.taskType !== undefined ||
-      !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
-  const { reason, evidence, tasks } = row
-  if (row.manualOnly !== undefined) {
-    if (row.manualOnly !== true || legacy || row.factor !== 0.75 || !evidence) return false
-    const allRegressed = reason === 'regressed' && evidence.regressedTasks === tasks && evidence.bothPassedTasks === 0
-    const allCostlier = reason === 'higher-cost' && evidence.bothPassedTasks === tasks && ['tokens', 'money'].includes(evidence.metric)
-    if (!allRegressed && !allCostlier) return false
-  }
-  if (legacy) return (['regressed', 'higher-cost'].includes(reason) && row.factor === 0.75) ||
-    (['improved', 'lower-cost'].includes(reason) && row.factor === 1.25)
-  if (!evidence || row.factor === 1 || row.factor !== factor(reason, evidence)) return false
-  const { regressedTasks, improvedPairs, bothPassedTasks, metric, grossSaved, medianSaved, basis, currency } = evidence
-  if (basis !== undefined || currency !== undefined || metric === 'money') {
-    if (basis !== 'estimate' || (currency !== null && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))) return false
-    if (metric === 'tokens' || (metric === 'money' && currency === null)) return false
-  }
-  if (metric === undefined && (grossSaved !== undefined || medianSaved !== undefined)) return false
-  if (![regressedTasks, improvedPairs, bothPassedTasks].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-      regressedTasks > tasks || bothPassedTasks > tasks) return false
-  if (metric !== undefined && (![...costs, 'money'].includes(metric) || !Number.isFinite(grossSaved) || grossSaved >= 0 ||
-      !Number.isFinite(medianSaved) || medianSaved >= 0)) return false
-  if (reason === 'regressed') return regressedTasks >= minRegressedTasks && !improvedPairs
-  if (regressedTasks) return false
-  if (reason === 'improved') return improvedPairs > 0
-  if (improvedPairs || bothPassedTasks < minTasks) return false
-  return reason === (metric ? 'higher-cost' : 'lower-cost')
-}
-
-function readPolicy(scope, cwd, taskType) {
-  const missing = Symbol()
-  const data = readJson(fileFor(scope, cwd, taskType), missing)
-  if (data === missing) return null
-  const legacy = !taskType && data?.format === 'nebis.ranking.v1'
-  const recognized = legacy || data?.format === 'nebis.ranking.v2' ||
-    (data?.format === format && (data.items?.length === 0 ||
-      (typeof data.dependencies === 'string' && /^[a-f0-9]{64}$/.test(data.dependencies))))
-  if (!recognized || data.taskType !== taskType || typeof data.created !== 'string' ||
-      !Number.isFinite(Date.parse(data.created)) || !Array.isArray(data.items) ||
-      !data.items.every((row) => validItem(row, legacy)) || new Set(data.items.map((row) => row.knowledgeId)).size !== data.items.length) {
-    throw new Error('Unrecognized ranking file.')
-  }
-  return data
-}
-
-function snapshotItems(scope, cwd, taskType, warnings, now) {
-  const label = taskType ? `${scope}/${taskType}` : scope
-  try {
-    const data = readPolicy(scope, cwd, taskType)
-    if (!data) return []
-    const age = now - Date.parse(data.created)
-    if (age < 0 || age >= lifetime) {
-      warnings.push(`${label}: ranking is stale. Reassess with fresh task pairs.`)
-      return []
-    }
-    if (data.format === format && data.items.length && data.dependencies !== dependencyFingerprint(cwd)) {
-      warnings.push(`${label}: project dependencies changed. Reassess with fresh task pairs.`)
-      return []
-    }
-    return data.items
-  } catch {
-    warnings.push(`${label}: unreadable ranking, ignoring this snapshot.`)
-    return []
-  }
-}
-
-export function rankingFor(scope, cwd, warnings, now = Date.now(), taskType) {
-  if (!['project', 'user'].includes(scope)) return new Map()
-  const weights = new Map(snapshotItems(scope, cwd, undefined, warnings, now).map((row) => [row.knowledgeId, row]))
-  // 场景只覆盖同版本的整条决策，不能继承全局的暂停标记或叠乘系数。
-  if (taskTypes.includes(taskType)) {
-    for (const row of snapshotItems(scope, cwd, taskType, warnings, now)) weights.set(row.knowledgeId, { ...row, taskType })
-  }
-  return weights
 }
 
 export function cmdRanking(flags, args, cwd) {

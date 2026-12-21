@@ -17,13 +17,12 @@
 import os from 'node:os'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { buildReport, vetoOfProposal } from './report.mjs'
 import { listProposals } from './store.mjs'
 import { buildTrace } from './trace.mjs'
 import { adviceFor, categoryLabel, categoryOf, REFUSAL_CATEGORIES } from './refusal.mjs'
 import { DEFAULT_LOCALE, resolveLocale } from './locale.mjs'
 import { exists, nowIso } from './util.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import { layout } from './store.mjs'
 
 export const EXPLAIN_FORMAT = 'nebis.explain'
@@ -50,7 +49,7 @@ export function knownCode(value) {
  * and `vetoOfProposal` asks `judgeProposal` — the function `proposal accept` itself
  * calls — so this answer cannot be a third opinion.
  */
-export function explainProposal(scope, id, { cwd, home, config, trace, locale = DEFAULT_LOCALE }) {
+export async function explainProposal(scope, id, { cwd, home, config, trace, locale = DEFAULT_LOCALE }) {
   const isPending = trace?.found === true && trace.bucket === 'pending'
   // The *stored* proposal, not the trace's summary of it: hydration needs
   // `replay.runId`, the fences need `baseHash`, and the budget needs `patch`. A
@@ -72,6 +71,7 @@ export function explainProposal(scope, id, { cwd, home, config, trace, locale = 
   }
   let veto
   try {
+    const { vetoOfProposal } = await import('./report.mjs')
     veto = vetoOfProposal(scope, pending, { cwd, config })
   } catch (err) {
     // The report catches the same throw and records `not-evaluated`; `explain` is
@@ -100,7 +100,7 @@ export function explainProposal(scope, id, { cwd, home, config, trace, locale = 
   }
 }
 
-export function cmdExplain(flags, args, cwd) {
+export async function cmdExplain(flags, args, cwd) {
   const ref = args[0]
   if (typeof ref !== 'string' || ref === '') {
     die('explain needs a refusal code (e.g. below-noise-floor) or a proposal id', 2)
@@ -120,6 +120,7 @@ export function cmdExplain(flags, args, cwd) {
     // A code: what it means, and every time it happened in the window. The count
     // comes from the report rather than from a second scan, so "22 refusals" here
     // is the same 22 the funnel printed.
+    const { buildReport } = await import('./report.mjs')
     const report = buildReport(scope, { cwd, home, days: flags.days, config, locale })
     const row = (report.gate.rejected.byCode ?? []).find((entry) => entry.code === code) ?? null
     // The category is the table's answer, not the report row's: a code that has
@@ -156,7 +157,7 @@ export function cmdExplain(flags, args, cwd) {
         2,
       )
     }
-    const explained = explainProposal(scope, ref, { cwd, home, config, trace, locale })
+    const explained = await explainProposal(scope, ref, { cwd, home, config, trace, locale })
     if (explained.error) {
       trace.gaps = [explained.error, ...(trace.gaps ?? [])]
     }

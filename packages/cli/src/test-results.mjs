@@ -1,4 +1,4 @@
-import { readTaskLog, taskFile } from './boundaries.mjs'
+import { readTaskLog, taskFile } from './task-log.mjs'
 import { sha256Bytes } from './util.mjs'
 
 const validStatus = (value) => value === 'passed' || value === 'failed'

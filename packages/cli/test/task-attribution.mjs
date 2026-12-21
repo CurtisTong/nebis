@@ -302,3 +302,17 @@ test('插件的晚到纠正按摘要归原任务，缺少用量时也能重新�
   assert.equal(report.find((r) => r.id === a.id).accepted, null)
   assert.equal(report.find((r) => r.id === b.id).corrected, false)
 })
+
+test('任务边界不设宿主白名单：形状合法的第三方工具 id（含点）也能建立任务并关联队列事件', (t) => {
+  const tool = 'acme.host'
+  const { cwd, session, prompt, event, tasks } = sandbox(t, tool)
+  const a = prompt(-100, '实现订单导出', 'private-export')
+  assert.ok(a && typeof a.id === 'string', 'a well-formed third-party tool id must create a boundary')
+  assert.equal(a.tool, tool)
+  const row = normalize({ session, ts: iso(-80), signals: [correction], task_id: 'private-export' }, { cwd, tool, source: 'native-hook' })
+  event(-80, { ...row, project: 'project' })
+  const report = tasks()
+  const found = report.find((entry) => entry.id === a.id)
+  assert.ok(found, 'the boundary row is readable again')
+  assert.equal(found.corrected, true, 'queue events for dotted third-party tool ids attach to the task')
+})

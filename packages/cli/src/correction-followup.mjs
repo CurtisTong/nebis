@@ -1,9 +1,7 @@
 import { loadConfig } from './cli-core.mjs'
-import { activeReviewExperiment } from './experiment.mjs'
 import { exposureWindow } from './exposure-key.mjs'
 import { fingerprintsFor, origin, withinProject } from './observations.mjs'
 import { discoverProjectRoot } from './scope.mjs'
-import { buildTasks } from './tasks.mjs'
 import { sha256 } from './util.mjs'
 
 const boolean = (value) => typeof value === 'boolean' ? value : null
@@ -46,7 +44,7 @@ function recallEvidence(task, group, scope, knowledgeId) {
   return { matched: reason === 'no-match' ? false : null, provided: false, reason }
 }
 
-export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 30 } = {}) {
+export async function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 30 } = {}) {
   const start = now - days * 86400000
   const at = Date.parse(rule.at)
   const appliedAt = typeof rule.appliedAt === 'string' ? Date.parse(rule.appliedAt) : NaN
@@ -59,10 +57,14 @@ export function correctionFollowup(scope, cwd, rule, { now = Date.now(), days = 
   const warnings = new Set()
   const tasks = []
   let experiment
-  try { experiment = activeReviewExperiment(scope, cwd, now) } catch { warnings.add('Unable to verify experiment assignments.') }
+  try {
+    const { activeReviewExperiment } = await import('./experiment.mjs')
+    experiment = activeReviewExperiment(scope, cwd, now)
+  } catch { warnings.add('Unable to verify experiment assignments.') }
   const retention = loadConfig(cwd).QUEUE_RETENTION_DAYS
   if (days > retention) warnings.add('Window exceeds queue retention.')
   // 先按保留期还原任务起点，避免把窗口内的旧任务重试当作新样本。
+  const { buildTasks } = await import('./tasks.mjs')
   const report = buildTasks(scope, cwd, {
     now, days: Math.max(days, retention),
     evidenceRows: { exposures: exposureWindow(scope, cwd, start, now, warnings) },

@@ -49,7 +49,7 @@ function sandbox(t, scope = 'project') {
   return { root, cwd, prompt, event, follow, expose, decide, snapshot }
 }
 
-test('排除原证据会话、采纳前及同刻、窗口外、未来和其他来源，任务切换和重试按任务摘要去重', (t) => {
+test('排除原证据会话、采纳前及同刻、窗口外、未来和其他来源，任务切换和重试按任务摘要去重', async (t) => {
   const { prompt, event, follow } = sandbox(t)
   prompt('private-original', -50)
   prompt('old', -2000)
@@ -64,38 +64,38 @@ test('排除原证据会话、采纳前及同刻、窗口外、未来和其他�
   const a = prompt('private-session', -40, { turnId: 'one' })
   const b = prompt('private-session', -30)
   prompt('private-session', -10, { turnId: 'one' })
-  const result = follow()
+  const result = await follow()
   assert.deepEqual(result.tasks.map((task) => task.taskId), [b.id, a.id])
   assert.equal(result.summary.independent, 2)
   assert.equal(result.summary.rate, null)
   assert.equal(result.summary.coverage, null)
   assert.equal(result.summary.comparison, null)
-  assert.equal(follow({ at: iso(-3 * 86400000) }, { days: 1 }).tasks.some((task) => task.startedAt === iso(-60)), false)
-  assert.deepEqual(follow({ project: '0'.repeat(24) }).tasks, [])
+  assert.equal((await follow({ at: iso(-3 * 86400000) }, { days: 1 })).tasks.some((task) => task.startedAt === iso(-60)), false)
+  assert.deepEqual((await follow({ project: '0'.repeat(24) })).tasks, [])
 })
 
-test('按候选的脱敏工具名选择，排除冲突项目路径，同任务新活动使复核摘要变化', (t) => {
+test('按候选的脱敏工具名选择，排除冲突项目路径，同任务新活动使复核摘要变化', async (t) => {
   const { event, follow, root, cwd } = sandbox(t)
   const tool = 'private-host'
   const fields = { tool: `custom-${sha256(tool).slice(0, 24)}` }
   event('local', -90, [], { tool })
   event('foreign', -80, [], { tool, cwd: path.join(root, 'other', path.basename(cwd)) })
-  const result = follow(fields)
+  const result = await follow(fields)
   assert.equal(result.tasks.length, 1)
   assert.equal(result.tasks[0].startedAt, iso(-90))
   assert.ok(result.warnings.length)
   event('local', -70, [], { tool })
-  assert.notEqual(follow(fields).tasks[0].activity, result.tasks[0].activity)
+  assert.notEqual((await follow(fields)).tasks[0].activity, result.tasks[0].activity)
   assert.doesNotMatch(JSON.stringify(result), /private-/)
 })
 
-test('同名项目按摘要隔离，旧会话可人工复核，精确指纹与成功执行不单独证明任何阶段', (t) => {
+test('同名项目按摘要隔离，旧会话可人工复核，精确指纹与成功执行不单独证明任何阶段', async (t) => {
   const { root, cwd, event, follow, snapshot } = sandbox(t, 'user')
   event('private-legacy', -500, [signal], { outcome: 'success' })
   event('private-legacy', -450, [signal], { outcome: 'success' })
   event('foreign', -400, [signal], { cwd: path.join(root, 'other', path.basename(cwd)) })
   const before = snapshot()
-  const result = follow()
+  const result = await follow()
   const [task] = result.tasks
   assert.equal(result.tasks.length, 1)
   assert.equal(task.fingerprintHit, true)
@@ -105,7 +105,7 @@ test('同名项目按摘要隔离，旧会话可人工复核，精确指纹与�
   assert.deepEqual(snapshot(), before)
 })
 
-test('只有精确来源和版本可确认曝光，读取、采纳证明、验收和人工标注分别判断', (t) => {
+test('只有精确来源和版本可确认曝光，读取、采纳证明、验收和人工标注分别判断', async (t) => {
   const { cwd, prompt, event, follow, expose, decide } = sandbox(t)
   const a = prompt('one', -900)
   decide(a, 'selected')
@@ -117,36 +117,36 @@ test('只有精确来源和版本可确认曝光，读取、采纳证明、验�
   expose(b, other)
   expose(b, knowledgeId, 'team')
   event('one', -790, [], { accepted: false })
-  const stages = (fields) => follow(fields).tasks.map(({ matched, provided, adopted, accepted }) => [matched, provided, adopted, accepted])
-  assert.deepEqual(stages(), [[null, null, null, false], [true, true, null, true]])
-  assert.deepEqual(stages({ knowledgeId: null, checks: [check(b, true, null, false), check(a, true, null, true)] }),
+  const stages = async (fields) => (await follow(fields)).tasks.map(({ matched, provided, adopted, accepted }) => [matched, provided, adopted, accepted])
+  assert.deepEqual(await stages(), [[null, null, null, false], [true, true, null, true]])
+  assert.deepEqual(await stages({ knowledgeId: null, checks: [check(b, true, null, false), check(a, true, null, true)] }),
     [[null, null, false, false], [null, null, true, true]])
   appendJsonl(taskFile(taskDirectory('project', cwd, 'feedback'), a.id), {
     ts: iso(-700), status: 'accepted', source: 'manual', evidence: 'ci', minutes: null, knowledgeId, proofHash: 'b'.repeat(64),
   })
-  assert.equal(stages()[1][2], true)
-  const conflict = follow({ checks: [check(a, true, null, false)] })
+  assert.equal((await stages())[1][2], true)
+  const conflict = await follow({ checks: [check(a, true, null, false)] })
   assert.equal(conflict.tasks[1].adopted, null)
   assert.ok(conflict.warnings.length)
   prompt('one', -100, { prompt: '不对，再检查一下', taskId: 'new' })
-  assert.equal(follow().summary.known, 0)
+  assert.equal((await follow()).summary.known, 0)
 })
 
-test('只有已知生效时间且任务在其后开始，才能判定漏召回', (t) => {
+test('只有已知生效时间且任务在其后开始，才能判定漏召回', async (t) => {
   const { prompt, decide, follow } = sandbox(t)
   const task = prompt('during-review', -500)
   decide(task, 'no-match')
   const checks = [check(task, true, true, true)]
   for (const appliedAt of [undefined, null, 'invalid', '2026-12-16', iso(-1100), iso(-500), iso(-400)]) {
-    const { tasks: [row], summary } = follow({ appliedAt, checks })
+    const { tasks: [row], summary } = await follow({ appliedAt, checks })
     assert.deepEqual([row.matched, row.provided, row.suspectedMiss], [null, null, false])
     assert.deepEqual([row.applicable, row.repeated, row.adopted, summary.rate], [true, true, true, 1])
   }
-  const [after] = follow({ appliedAt: iso(-501), checks: [check(task, true, false)] }).tasks
+  const [after] = (await follow({ appliedAt: iso(-501), checks: [check(task, true, false)] })).tasks
   assert.deepEqual([after.matched, after.provided, after.suspectedMiss], [false, false, true])
 })
 
-test('完整无命中与被过滤、基线跳过、缺轮次和损坏决策分开', (t) => {
+test('完整无命中与被过滤、基线跳过、缺轮次和损坏决策分开', async (t) => {
   const { cwd, prompt, follow, decide } = sandbox(t)
   const cases = [['no-match', false, false], ['filtered', null, false], ['baseline', null, false], ['selected', null, null]]
   const ids = cases.map(([reason], i) => {
@@ -159,19 +159,19 @@ test('完整无命中与被过滤、基线跳过、缺轮次和损坏决策分�
   prompt('partial', -450, { prompt: '继续' })
   const damaged = prompt('broken', -400)
   fs.writeFileSync(taskFile(taskDirectory('project', cwd, 'decisions'), damaged.id), 'private-invalid')
-  const result = follow()
+  const result = await follow()
   const stages = (id) => {
     const { matched, provided } = result.tasks.find((task) => task.taskId === id)
     return [matched, provided]
   }
   assert.deepEqual(ids.map(stages), cases.map(([, ...values]) => values))
-  assert.deepEqual(stages(partial.id), [null, null])
-  assert.deepEqual(stages(damaged.id), [null, null])
+  assert.deepEqual(await stages(partial.id), [null, null])
+  assert.deepEqual(await stages(damaged.id), [null, null])
   assert.ok(result.warnings.length)
   assert.doesNotMatch(JSON.stringify(result), /private-/)
 })
 
-test('相同措辞不同约束与改述同类纠正分别抽查，分母只含明确复核的适用任务', (t) => {
+test('相同措辞不同约束与改述同类纠正分别抽查，分母只含明确复核的适用任务', async (t) => {
   const { prompt, event, follow } = sandbox(t)
   const a = prompt('a', -900)
   event('a', -890, [signal])
@@ -183,7 +183,7 @@ test('相同措辞不同约束与改述同类纠正分别抽查，分母只含�
   event('d', -590, [], { accepted: true })
   prompt('e', -500)
   const checks = [check(a, false, null), check(b, true, true), check(c, true, false), check(d, true, null)]
-  const { tasks, summary } = follow({ checks: [...checks, check(b, true, true), check({ id: 'f'.repeat(24) }, true, true)] })
+  const { tasks, summary } = await follow({ checks: [...checks, check(b, true, true), check({ id: 'f'.repeat(24) }, true, true)] })
   assert.deepEqual(tasks.filter((row) => row.suspectedMerge).map((row) => row.taskId), [a.id])
   assert.deepEqual(tasks.filter((row) => row.suspectedMiss).map((row) => row.taskId), [b.id])
   assert.equal(tasks.find((row) => row.taskId === d.id).repeated, null)
@@ -191,7 +191,7 @@ test('相同措辞不同约束与改述同类纠正分别抽查，分母只含�
     unchecked: 1, unverified: 2, suspectedMisses: 1, suspectedMerges: 1, comparison: null })
 })
 
-test('进行中的实验沿用原分组，零基线仅报绝对差，缺失组不补零', (t) => {
+test('进行中的实验沿用原分组，零基线仅报绝对差，缺失组不补零', async (t) => {
   const { cwd, prompt, follow, snapshot } = sandbox(t)
   const script = `import { cmdExperiment } from '${new URL('../src/experiment.mjs', import.meta.url)}'
     Date.now = () => ${now - 2000}
@@ -205,9 +205,9 @@ test('进行中的实验沿用原分组，零基线仅报绝对差，缺失组�
   }
   const checks = [check(arms.baseline, true, false)]
   const before = snapshot()
-  assert.equal(follow({ checks }).summary.comparison.absoluteDifference, null)
+  assert.equal((await follow({ checks })).summary.comparison.absoluteDifference, null)
   checks.push(check(arms.candidate, true, true))
-  const { baseline, candidate, absoluteDifference, relativeReduction } = follow({ checks }).summary.comparison
+  const { baseline, candidate, absoluteDifference, relativeReduction } = (await follow({ checks })).summary.comparison
   assert.equal(baseline.rate, 0)
   assert.equal(candidate.rate, 1)
   assert.equal(absoluteDifference, 1)

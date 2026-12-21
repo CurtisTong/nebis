@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { BUILTIN_ADAPTERS } from './adapters.mjs'
-import { readBoundaries } from './boundaries.mjs'
+import { readBoundaries } from './task-log.mjs'
 import { assertProjectDirectory, die, KERNEL_ROOT, out, VERSION } from './cli-core.mjs'
 import { chineseText } from './locale.mjs'
 import { readJsonl, resolveOnPath } from './util.mjs'

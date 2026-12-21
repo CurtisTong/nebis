@@ -1,7 +1,7 @@
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { fingerprintsFor, origin } from './observations.mjs'
-import { assertDays } from './report.mjs'
+import { assertDays } from './days.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { listProposals, readQueueSince } from './store.mjs'
 import { oneLine } from './text.mjs'
