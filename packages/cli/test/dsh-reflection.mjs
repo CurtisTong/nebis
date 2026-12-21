@@ -259,6 +259,11 @@ const invalid = [
 ]
 assert.deepEqual(await respond([...invalid, candidate, { ...candidate, claim: claim.toLowerCase() }])(batch), [draft])
 await assert.rejects(respond(invalid)(batch), /没有可验证/)
+// 模型会自然引用带下划线的错误码，也会用分号连接分句；这些是普通散文标点，不能把整条草稿拒掉。
+for (const prose of ['遇到 WEB_PROVIDER_ERROR 时先核对错误输出。', '先核对错误输出；再决定是否重试。']) {
+  const [accepted] = await respond([{ ...candidate, claim: prose }])(batch)
+  assert.equal(accepted.claim, prose)
+}
 const repeated = { ...batch, records: batch.records.map((record) => ({ ...record, session: 'one' })) }
 await assert.rejects(respond([candidate])(repeated), /没有可验证/)
 const longBatch = { ...batch, records: Array.from({ length: 129 }, (_, i) => row(`r-${i}`, failure)) }

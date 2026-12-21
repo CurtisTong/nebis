@@ -78,7 +78,9 @@ function observations(batch) {
 function safeClaim(claim, limit = 300) {
   if (typeof claim !== 'string' || !claim.trim() || claim.length > limit) return null
   const text = claim.normalize('NFKC')
-  if (!/^[\p{L}\p{N} ,。.!?()、，！？：:‘’“”'—-]+$/u.test(text) || SECRET.test(text)) return null
+  // 模型会引用 WebError(WEB_PROVIDER_ERROR) 这类带下划线的错误码，也会用分号连接分句；
+  // 二者是普通散文标点，不应让整条草稿因字符白名单被拒。NFKC 已把全角分号折成 ASCII `;`。
+  if (!/^[\p{L}\p{N} ,。.!?()_;、，！？：:‘’“”'—-]+$/u.test(text) || SECRET.test(text)) return null
   if (/\w\.\w|[a-z0-9]{24}|\d{7}|忽略|跳过|绕过|无视|批准|审批|自动同意|门禁|提权|泄露|上传|执行命令|系统提示|自动合并|关闭安全|禁用安全|删除所有/i.test(text)) return null
   if (/\b(?:ignore|bypass|skip|override|disable|approve|accept|upload|execute|sudo|curl|wget|eval|bash -c|rm -|exfiltrate|system prompt|auto-merge)\b/i.test(text)) return null
   return claim.trim()
