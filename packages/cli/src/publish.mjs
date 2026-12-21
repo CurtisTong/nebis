@@ -712,7 +712,9 @@ export function publishItem(options) {
   return locked.value
 }
 
-function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home = os.homedir(), env = process.env, auto = false, force = false }) {
+const isPersonalScopeReason = (reason) => typeof reason === 'string' && reason.startsWith('personal-scope(')
+
+function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home = os.homedir(), env = process.env, auto = false, force = false, policyOverrides = [] }) {
   const existing = readJob(scope, item.proposalId, { cwd })
   // `readJson` can return an array or a string; only a plain object is a job.
   const usable = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null
@@ -818,7 +820,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
   // `--write` is the documented escape hatch (a verify miss may just be indexing
   // lag, and the write/verify that follows decides), so requiring `--force`
   // there would turn a normal repair into an override.
-  const overrides = []
+  const overrides = policyOverrides.map((reason) => `policy:${reason}`)
   if (job.state === 'needs-review' && /^remote-drift\(/.test(String(job.reason ?? ''))) {
     if (!force) {
       return { job, item, write: false, result: null, verified: null, refused: `remote-drift-pending(${job.reason})` }
@@ -1531,17 +1533,36 @@ export function cmdPublish(flags, args, cwd) {
       ...(item.reasons.length > 0 ? [`  refused:     ${item.reasons.join(' ')}`] : ['  checks:      all publish-policy checks passed']),
       ...(job ? [`  job:         ${job.state}${job.reason ? ` (${oneLine(job.reason)})` : ''}`] : []),
       '',
-      item.reasons.length > 0 ? 'this proposal cannot be published as it stands' : 'dry run: nothing was written. Add --write to publish it.',
+      item.reasons.length === 0
+        ? 'dry run: nothing was written. Add --write to publish it.'
+        : found.bucket === 'merged' && item.reasons.every(isPersonalScopeReason)
+          ? 'this personal-scope proposal has no project of origin; after reviewing it for team sharing, re-run with --write --force to publish it as project: global'
+          : 'this proposal cannot be published as it stands',
     ].join('\n')
     out(payload, flags.json, text)
     return
   }
 
   if (found.bucket !== 'merged') die(`${id} is ${found.bucket}; only a merged (approved) proposal can be published`, 3)
-  if (item.reasons.length > 0) die(`${id} refused by the publish policy: ${item.reasons.join(' ')}`, 3)
+  // An explicit single-proposal `--write --force` may override `personal-scope`
+  // for cross-project tool guidance or non-git user assets, while keeping all
+  // other policy fences (local paths, private projects, skills switch, body
+  // limits, approval state) non-overridable.
+  const policyOverrides = flags.force === true ? item.reasons.filter(isPersonalScopeReason) : []
+  const blockingReasons = flags.force === true ? item.reasons.filter((reason) => !isPersonalScopeReason(reason)) : item.reasons
+  if (blockingReasons.length > 0) die(`${id} refused by the publish policy: ${blockingReasons.join(' ')}`, 3)
   if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
-  const outcome = publishItem({ scope, cwd, proposal: found.proposal, item, policy, provider: activeProvider, force: flags.force === true })
+  const outcome = publishItem({
+    scope,
+    cwd,
+    proposal: found.proposal,
+    item,
+    policy,
+    provider: activeProvider,
+    force: flags.force === true,
+    policyOverrides,
+  })
   if (outcome.busy) {
     die(`${id} is already being published by another Nebis process; wait for it to finish and re-run \`publish ${id}\``, 1)
   }

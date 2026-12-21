@@ -602,7 +602,8 @@ check('the deny list and the skill switch refuse locally, before any write', () 
 })
 
 check('a user-scope claim publishes only when its origin is a real project', () => {
-  const env = { ...process.env, HOME: home }
+  const fx = fixture()
+  const env = { ...fx.env, HOME: home }
   run(['init', '--json', '--scope', 'user'], { cwd: work, env })
   // These proposals are accepted from directories that hold no project store, so
   // the observation they cite has to live in the user queue — the one place the
@@ -623,13 +624,29 @@ check('a user-scope claim publishes only when its origin is a real project', () 
   }
 
   // Accepted from a directory that is not a repository: the merged row records
-  // no origin, so the page would have to borrow the publisher's cwd. Refuse.
+  // no origin, so the page would have to borrow the publisher's cwd. Refuse by
+  // default (and never allow in `publish all`).
   const bare = path.join(sandbox, 'user-scope-bare')
   fs.mkdirSync(bare, { recursive: true })
   fileIt(bare, 'p-20261209-950', 'A claim that belongs to no repository.')
   const barePlan = json(['publish', 'plan', '--scope', 'user'], { cwd: bare, env })
   const bareItem = barePlan.items.find((entry) => entry.proposalId === 'p-20261209-950')
   if (!bareItem.reasons.some((reason) => reason.startsWith('personal-scope'))) throw new Error(JSON.stringify(bareItem.reasons))
+  run(['publish', 'p-20261209-950', '--scope', 'user', '--write'], { cwd: bare, env, expectExit: 3 })
+
+  // An explicit single-proposal `--write --force` lets a human publish a
+  // reviewed cross-project / non-git user claim as `project: global`, recording
+  // the policy override on the job.
+  const forced = json(['publish', 'p-20261209-950', '--scope', 'user', '--write', '--force'], { cwd: bare, env })
+  if (forced.state !== 'verified') throw new Error(`expected verified, got ${JSON.stringify(forced)}`)
+  if (!Array.isArray(forced.job?.overrode) || !forced.job.overrode.some((r) => r.startsWith('policy:personal-scope'))) {
+    throw new Error(`missing policy override on job: ${JSON.stringify(forced.job?.overrode)}`)
+  }
+
+  // `--force` still cannot bypass other fences such as a local path leak.
+  fileIt(bare, 'p-20261209-952', 'Do not leak /Users/example/secret.txt into team assets.')
+  const leaked = run(['publish', 'p-20261209-952', '--scope', 'user', '--write', '--force'], { cwd: bare, env, expectExit: 3 })
+  if (!/contains-local-path/.test(leaked.stderr)) throw new Error(`expected contains-local-path, got ${leaked.stderr}`)
 
   // Accepted inside a repository: the merged row names it, so the page carries
   // the real origin even when published from somewhere else.
