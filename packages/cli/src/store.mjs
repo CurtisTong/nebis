@@ -69,6 +69,7 @@ export function layout(scope, opts) {
     // there. `adapters/` used to exist and was read by nothing at all.
     reports: path.join(root, 'reports'),
     versions: path.join(root, 'versions'),
+    exports: path.join(root, 'exports'),
     // Daily counts that outlive the files they describe. `gc` is the only writer
     // (it is the only thing that knows what is about to be deleted), and the
     // report is the only reader: a funnel that covers the whole history of the
@@ -93,6 +94,7 @@ replay/runs/
 replay/candidates/
 stats/
 versions/
+exports/
 publish/
 usage.jsonl
 .lock

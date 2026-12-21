@@ -56,7 +56,7 @@ nebis export --write                将记忆与技能导出到宿主目录
 - **采集**：钩子（`nebis hook --tool <id>`）或插件（`nebis record`）记录工具、会话、信号（`S1` 机械失败、`S2` 用户纠正）及来源（`native-hook`、`plugin` 或 `agent`）。
 - **复盘**：出现 S1/S2 信号且不同会话数达到 `N_TASKS`（默认 `5`）时开启 `batch.json`。应在**新会话**中按 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)审阅。
 - **闸门**：提案必须引用真实会话的 `evidence[]`。技能改动还需 `nebis replay run` 实测，且 `candidateHash` 等于 `sha256(patch.after)`（`exit` 要求候选全过且基线至少失败一次；`number` 要求提升 `> 2 SE`）。
-- **存储**：项目状态保存在 `.nebis/`，个人状态保存在 `~/.nebis/`，均为普通文件。
+- **存储**：项目状态保存在 `.nebis/`，个人状态保存在 `~/.nebis/`，均为普通文件。宿主上传包生成到 `<store>/exports/<host>/`（已在 `.gitignore` 中忽略 `exports/`）。
 
 ## 安装
 
@@ -69,8 +69,9 @@ nebis export --write                将记忆与技能导出到宿主目录
 | ZCode、Claude Code | `nebis setup --tool zcode --write`（或 `claude-code`） | 项目（Project） |
 | Codex CLI、Cursor | 先 `nebis init`，再 `nebis adapters --apply --tool codex --scope project --write` | `init` 为项目 / `adapters` 默认用户 |
 | DeepSeek Harness、opencode | `nebis init`，然后按 [@nebis/dsh](packages/dsh/README.zh-CN.md) 或 [@nebis/opencode](packages/opencode/README.zh-CN.md) 配置插件 | 取决于插件配置 |
+| WorkBuddy 桌面端 | 先 `nebis mcp --examples --host workbuddy`，再 `nebis adapters --apply --tool workbuddy [--write]`；用 `nebis export --pack workbuddy --write` 生成技能上传包 | 用户（`~/.nebis`） |
 
-写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。
+写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`T1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
 - **Codex CLI**：写入后在 Codex 中运行 `/hooks` 信任该钩子（修改 `--command` 后需重新信任）。
 - **ZCode**：写入后请在 ZCode 设置中核对工作区钩子信任状态。
@@ -108,6 +109,8 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 |---|---|
 | `live` | 已有宿主记录；核对 `lastSeen` 是否对应刚结束的会话。 |
 | `configured-never-triggered` | 已配置但队列无记录；检查宿主钩子信任与 `PATH`，再跑一次会话。 |
+| `configured-mcp-awaiting-use` | MCP 配置有效但尚无 `source: "agent"` 记录；在 WorkBuddy 完成一次带 `capture(write: true)` 的任务（只读 `recall` 不会写入队列）。 |
+| `mcp-config-invalid` | MCP 配置 JSON、`mcpServers.nebis` 结构或绝对命令路径无效；修复或重新运行 `nebis adapters --apply --tool workbuddy --write`。 |
 | `present-but-unconfigured` | 存在宿主配置但无 nebis 标记；重新运行 `setup` 或 `adapters --apply` 预览。 |
 | `absent` | 未发现配置；核对项目目录、`--tool` 与 `--scope`。 |
 | `plugin-not-installed` | 未检测到插件包；仅在需要该宿主时安装。 |
@@ -169,6 +172,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | ZCode | **T0\*** | 仅按轮次触发钩子；无 `SessionEnd` |
 | opencode | **T1** | 无轮次结束阻塞钩子；通过插件订阅执行事件 / `session.idle` |
 | DeepSeek Harness | **T1** | 无 hooks 文件；通过 Cordis 插件监听 `session/event`（`turn/end`） |
+| WorkBuddy 桌面端 | **T1** | MCP-only（`recall` / `capture` / `list_assets`）；无公开 hooks，模型主动 `capture` 记为 `source: "agent"` |
 
 ### 实际验证状态
 
@@ -182,6 +186,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | ZCode | ✓ | ✓ | · | · | Stop 钩子接入；已通过 4.2.0 桌面端回归测试 |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 —— `event.subscribe` + `session.context`，实测写入 S1/S2 |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 —— Cordis 插件实测写入 `turn/end` 记录 |
+| WorkBuddy 桌面端 | ✓ | ✓ | ✓ | ✓ | 5.13.2 —— 配置被识别、3/3 工具启用、真实 capture 记录、接受后导出上架技能并在下一任务召回命中 |
 
 ## 知识层级
 
@@ -226,6 +231,8 @@ nebis remote provider doctor
 | `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
 | `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
+| `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |
+| `NEBIS_SCOPE` | 未传 `--scope` 时的默认 MCP 存储作用域（`project` 或 `user`）；显式参数优先，WorkBuddy 兜底为 `user` |
 
 适配器元数据来自 `adapters.mjs` 与发现的 `nebis-adapter.json` 清单。清单可声明 `capabilities`、`protectedPaths`、`exportTargets: { project, user }`（只能是项目根目录 / home 之下的相对路径段；含 `..`、绝对路径或段内分隔符的目标会被忽略）与 `translator`（`claude`、`zcode` 或 `generic`；缺失或未知值按 `generic`）。
 
@@ -286,8 +293,8 @@ nebis remote provider doctor
 
 | 分类 | 核心命令 |
 |---|---|
-| 资产库与通用捕获 | `add`、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`）、`recall` |
-| 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export` |
+| 资产库与通用捕获 | `add`、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`、`--scope`、`--host`）、`recall` |
+| 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export`（`--write`、`--pack workbuddy`） |
 | 采集与复盘 | `hook`、`record`、`reflect`、`reflect-submit`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
 | 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |
 | 运维与远端 | `usage`、`promote`、`gc`、`audit`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull` |
@@ -338,6 +345,7 @@ nebis remote provider doctor
 - **Cursor**：配置结构仅依据厂商文档编写，本地无实机安装包对照。
 - **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）。
 - **ZCode**：桌面回归测试（`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2 与卸载流程。
+- **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
 ### npm：作用域与七个受信任发布者
 

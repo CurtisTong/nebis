@@ -35,6 +35,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 ## Core workflows
 
 - **Host setup & removal**: Preview with `nebis setup --tool zcode` (or `claude-code` / `codex`), apply with `--write`, and verify after one session with `nebis doctor --json` and `nebis status`. Preview removal with `nebis setup --tool zcode --uninstall`.
+- **WorkBuddy (MCP-only)**: Run `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy --write` to merge only `mcpServers.nebis` into `~/.workbuddy/mcp.json` (default user scope; `--scope project` uses `<workspace>/.workbuddy/mcp.json`). Use `nebis export --pack workbuddy --write` to generate uploadable zips (`nebis-workbuddy`, `nebis-memory`, core skills). `capture` defaults to `tool: "workbuddy"`, `source: "agent"`, and `doctor` reports `configured-mcp-awaiting-use` until a real capture writes a record.
 - **Daily review**: Run `nebis today` to inspect pending proposals, repeated corrections, and knowledge review priorities.
 - **Recall, gaps & conflicts**: Search with `nebis recall "keywords"`, preview auto-recall with `nebis recall --preview --task-type bugfix -- "query"`, find repeated signals via `nebis gaps --days 30`, check `nebis conflicts` / `nebis improve`, and govern versions with `nebis knowledge inspect` / `nebis knowledge govern`.
 - **Local UI bridge (`nebis-ui`)**: Run `nebis-ui` (exposed from `packages/cli/ui/server.mjs`, strictly bound to `127.0.0.1`) for browser-based capture and proposal review without editing JSON by hand.
@@ -70,7 +71,7 @@ health                  prioritize skills for review (default 30 days)
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
 add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
-mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture, list_assets)
 asset <cmd>             command group: skills, knowledge, proposals, replay, quality checks
 remote <cmd>            command group: provider, publish, pull, promote
 ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, report, hooks
@@ -87,11 +88,12 @@ replay --examples       print starter task cards (never writes them)
 status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
 adapters                capability tiers and package versions
-adapters --apply        plan hook/plugin wiring (dry run); --write to apply
-adapters --uninstall    remove the hook entries again
+adapters --apply        plan host wiring (hooks, plugins or MCP config; dry run); --write to apply
+adapters --uninstall    remove the managed hook entries or mcpServers.nebis
 export                  plan skill/memory export (dry run)
 export --write          symlink store skills + generate nebis-memory
 export --uninstall      remove the exported symlinks again
+export --pack <host>    package uploadable skill zips (currently workbuddy; --skill, --out, --write)
 promote --projects <a,b>  promote claims seen in >=2 project stores
 gc                      plan history retention (dry run)
 gc --write              remove old queue/versions/replay/batches/reports
@@ -129,7 +131,7 @@ Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal
 
 Remote provider: there is no built-in backend. Set `NEBIS_REMOTE_PROVIDER` (environment) or `REMOTE_PROVIDER` (config) to an executable that speaks the `remote-provider/v1` stdin/stdout JSON protocol (`packages/skill/skills/nebis/references/team-provider.md`). Without one, `pull`, `publish all --write`, `publish <id> --write`, `remote provider doctor` and `remote provider list` explain that no remote provider is configured; `publish plan` and `publish status` stay local and report `provider: null`. The former built-in gbrain adapter is the separate package [@nebis/provider-gbrain](../../packages/provider-gbrain/README.md), configured like any other provider.
 
-Adapter discovery: `adapters.mjs` and discovered `nebis-adapter.json` manifests are the single registry for host capabilities, protected paths, `exportTargets` (relative segments under the project root / home; `..` and absolute targets are ignored) and `translator` (`claude`, `zcode` or `generic`; missing/unknown uses `generic`). `NEBIS_ADAPTER_PATHS` adds path-delimiter-separated `node_modules` roots declared by the host (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` is the higher-priority deliberate override.
+Adapter discovery: `adapters.mjs` and discovered `nebis-adapter.json` manifests are the single registry for host capabilities, protected paths, `exportTargets` (relative segments under the project root / home; `..` and absolute targets are ignored) and `translator` (`claude`, `zcode` or `generic`; missing/unknown uses `generic`). `NEBIS_ADAPTER_PATHS` adds path-delimiter-separated `node_modules` roots declared by the host (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` is the higher-priority deliberate override. For the stdio MCP server, `NEBIS_HOST` and `NEBIS_SCOPE` provide the fallback when `--host` / `--scope` are omitted; generated host packs land under `<store>/exports/<host>/` (covered by the store `.gitignore` `exports/` rule).
 
 ## Seeing the loop, `--force`, and team publishing
 

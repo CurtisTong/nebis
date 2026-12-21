@@ -17,7 +17,7 @@ import { applyGc } from './gc.mjs'
 import { chineseText } from './locale.mjs'
 import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
 import { isLearnable } from './record.mjs'
-import { activeMemory, confidenceOf, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
+import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
@@ -59,6 +59,7 @@ function statusTextZh(data, activeRow) {
 const doctorAdvice = {
   kernelNotOnPath: 'PATH 中找不到 nebis，请运行 npm i -g @nebis/cli 或为钩子指定绝对路径',
   configuredNeverTriggered: '保留期内未发现宿主记录，请检查钩子权限并完成一次真实会话',
+  mcpConfigInvalid: 'MCP 配置无效，请修复 JSON 或 mcpServers.nebis 条目；命令路径不存在时重新运行 nebis adapters --apply --tool <id> --write 刷新路径',
   unusableSkills: '技能不可用，请检查 SKILL.md 文件、编码和文件头',
   duplicateMemoryIds: '记忆 ID 重复，请核对对应记录',
   unreadableMemory: '记忆读取失败，请修复文件，当前统计不完整',
@@ -81,7 +82,7 @@ const doctorAdvice = {
 }
 
 function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch }) {
-  const states = { live: '已收到记录', configured: '已配置', 'configured-never-triggered': '已配置，保留期内无记录', 'present-but-unconfigured': '未配置', 'plugin-not-installed': '插件未安装', 'plugin-installed-unconfigured': '插件已安装，未配置', absent: '未检测到' }
+  const states = { live: '已收到记录', configured: '已配置', 'configured-never-triggered': '已配置，保留期内无记录', 'configured-mcp-awaiting-use': '已配置，等待首次写入', 'mcp-config-invalid': '配置无效', 'present-but-unconfigured': '未配置', 'plugin-not-installed': '插件未安装', 'plugin-installed-unconfigured': '插件已安装，未配置', absent: '未检测到' }
   return [
     `nebis ${VERSION} · 本地诊断`,
     `适配器  ${rows.length - defects.pluginNotInstalled.length}/${rows.length} 可用`,
@@ -95,7 +96,7 @@ function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, tea
     !defects.unreadableBatch.length && reflectionText(summarizeBatch(batch)),
     ...problemSummary.groups.flatMap(({ key, count }) => [
       `警告  ${doctorAdvice[key] ?? key}（${count}）`,
-      ...defects[key].map((item) => typeof item === 'string' ? item : [item.scope, item.file, item.line, item.key, item.id, item.name, item.skill, item.dest, item.target, item.reason, item.runId, item.message, item.detail, item.count].filter(Boolean).join('  ')),
+      ...defects[key].map((item) => typeof item === 'string' ? item : [item.scope, item.file, item.line, item.key, item.id, item.name, item.skill, item.dest, item.target, item.reason, item.runId, item.message, item.detail, item.count, item.advice].filter(Boolean).join('  ')),
     ]),
     ...defects.ignoreDrift.map((item) => `请运行 nebis init 补齐 ${item.file} 中的忽略规则。`),
     ...defects.scheduledClaims.map((item) => `记忆 ${item.id} 将于 ${item.validFrom} 生效。`),
@@ -134,6 +135,8 @@ export function cmdDoctor(flags, cwd) {
   const queueByTool = Object.create(null)
   const observedByTool = new Map()
   const lastSeenByTool = Object.create(null)
+  const agentObservedByTool = new Map()
+  const agentLastSeenByTool = Object.create(null)
   // `gc` prunes the queue by `QUEUE_RETENTION_DAYS`, so "no records for this
   // adapter" means "none in the retained window" — not "never fired". Without
   // this, pruning turned every live adapter that had gone quiet into a reported
@@ -164,6 +167,12 @@ export function cmdDoctor(flags, cwd) {
       for (const rec of dayRecords) {
         if (!rec || typeof rec.tool !== 'string') continue
         queueByTool[rec.tool] = (queueByTool[rec.tool] ?? 0) + 1
+        if (rec.source === 'agent' && !isFixture(rec)) {
+          agentObservedByTool.set(rec.tool, (agentObservedByTool.get(rec.tool) ?? 0) + 1)
+          if (rec.ts && (!agentLastSeenByTool[rec.tool] || rec.ts > agentLastSeenByTool[rec.tool])) {
+            agentLastSeenByTool[rec.tool] = rec.ts
+          }
+        }
         // 保留全部入队量，只有宿主路径的记录能证明接入生效。
         if (rec.source !== 'native-hook' && rec.source !== 'plugin') continue
         observedByTool.set(rec.tool, (observedByTool.get(rec.tool) ?? 0) + 1)
@@ -177,31 +186,49 @@ export function cmdDoctor(flags, cwd) {
     }
   }
 
-  const rows = reports.map((r) => ({
-    ...r,
-    recorded: observedByTool.get(r.id) ?? 0,
-    lastSeen: lastSeenByTool[r.id] ?? null,
-    // A record is direct evidence that the adapter ran; the file check is an
-    // inference about configuration. Evidence wins: a tool whose hook file was
-    // moved (or installed somewhere this process cannot see) is still live if
-    // it produced records, and a missing file is worth reporting next to that
-    // fact rather than instead of it.
-    verdict: observedByTool.get(r.id)
-      ? 'live'
-      : r.status === 'configured'
-        ? 'configured-never-triggered'
-        : r.status,
-    // `recorded: 0` only means the queue no longer holds a record, which `gc`
-    // can cause. Say so, so the verdict reads as "none in the window".
-    ...(observedByTool.get(r.id) || r.status !== 'configured'
-      ? {}
-      : {
-          note:
-            `no records in the retained queue window (${queueDays}d` +
-            `${oldestQueuedAt ? `, oldest kept ${String(oldestQueuedAt).slice(0, 10)}` : ''}); ` +
-            'it may have fired before the window',
-        }),
-  }))
+  const rows = reports.map((r) => {
+    const isMcp = r.mechanism === 'mcp'
+    const recorded = isMcp ? agentObservedByTool.get(r.id) ?? 0 : observedByTool.get(r.id) ?? 0
+    const lastSeen = isMcp ? agentLastSeenByTool[r.id] ?? null : lastSeenByTool[r.id] ?? null
+    let verdict
+    let note
+    if (isMcp) {
+      if (r.status === 'mcp-config-invalid') verdict = 'mcp-config-invalid'
+      else if (recorded > 0) verdict = 'live'
+      else if (r.status === 'configured') {
+        verdict = 'configured-mcp-awaiting-use'
+        note = `MCP has no automatic hook; complete one ${r.label} task with capture(write: true) to verify`
+      } else {
+        verdict = r.status
+      }
+    } else {
+      // A record is direct evidence that the adapter ran; the file check is an
+      // inference about configuration. Evidence wins: a tool whose hook file was
+      // moved (or installed somewhere this process cannot see) is still live if
+      // it produced records, and a missing file is worth reporting next to that
+      // fact rather than instead of it.
+      verdict = recorded
+        ? 'live'
+        : r.status === 'configured'
+          ? 'configured-never-triggered'
+          : r.status
+      // `recorded: 0` only means the queue no longer holds a record, which `gc`
+      // can cause. Say so, so the verdict reads as "none in the window".
+      if (!recorded && r.status === 'configured') {
+        note =
+          `no records in the retained queue window (${queueDays}d` +
+          `${oldestQueuedAt ? `, oldest kept ${String(oldestQueuedAt).slice(0, 10)}` : ''}); ` +
+          'it may have fired before the window'
+      }
+    }
+    return {
+      ...r,
+      recorded,
+      lastSeen,
+      verdict,
+      ...(note ? { note } : {}),
+    }
+  })
 
   const activeScope = defaultWriteScope({ cwd })
   const budgetUsage = skillDescriptionUsage(activeScope, cwd, config, {
@@ -459,7 +486,29 @@ export function cmdDoctor(flags, cwd) {
   // An adapter that is wired but not fully verified is the one worth saying out
   // loud: the loop depends on it, and the gap says what has not been proven.
   const inUseUnverified = rows.filter(
-    (r) => r.verified < 4 && (r.verdict === 'live' || r.verdict === 'configured-never-triggered'),
+    (r) =>
+      r.verified < 4 &&
+      (r.verdict === 'live' || r.verdict === 'configured-never-triggered' || r.verdict === 'configured-mcp-awaiting-use'),
+  )
+  const mcpConfigInvalid = rows.flatMap((r) =>
+    (r.mcp?.entries ?? [])
+      .filter((entry) => entry.problem !== null)
+      .map((entry) => {
+        const commandMissing = String(entry.problem ?? '').startsWith('command does not exist')
+        return {
+          id: r.id,
+          scope: entry.scope,
+          file: entry.path,
+          reason: entry.problem,
+          ...(commandMissing
+            ? {
+                advice:
+                  `Node/CLI path changed; re-run \`nebis adapters --apply --tool ${r.id} --write\` ` +
+                  'to refresh the pinned path',
+              }
+            : {}),
+        }
+      }),
   )
 
   const defects = {
@@ -471,6 +520,7 @@ export function cmdDoctor(flags, cwd) {
       : [{ path: null, warning: KERNEL_PATH_WARNING, advice: KERNEL_PATH_ADVICE }],
     pluginNotInstalled: pluginMissing.map((r) => r.id),
     configuredNeverTriggered: neverTriggered.map((r) => r.id),
+    mcpConfigInvalid,
     pendingInOtherScopes: pendingElsewhere,
     pendingMissingReplay: danglingReplay,
     unreadableProposals,
@@ -531,6 +581,9 @@ export function cmdDoctor(flags, cwd) {
       (r) =>
         `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${verificationBadge(r.verification)}   ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
     ),
+    ...rows
+      .filter((r) => r.verdict === 'configured-mcp-awaiting-use')
+      .map((r) => `note — ${r.label}: ${r.note}`),
     '',
     `skills: ${budget.skills} visible (${Object.entries(budget.skillsByScope)
       .map(([scope, count]) => `${scope} ${count}`)
@@ -654,6 +707,17 @@ export function cmdDoctor(flags, cwd) {
           // pruned by age, so an adapter that fired months ago looks the same.
           'WARNING — configured, but the queue holds no record of it firing:',
           ...neverTriggered.map((r) => `  ${r.label}${r.note ? `  (${r.note})` : ''}`),
+          '',
+        ]
+      : []),
+    ...(mcpConfigInvalid.length > 0
+      ? [
+          'WARNING — invalid MCP server configuration:',
+          ...mcpConfigInvalid.map(
+            (item) =>
+              `  ${item.id}  ${item.scope}  ${oneLine(item.file)}  ${oneLine(item.reason)}` +
+              (item.advice ? `  (${oneLine(item.advice)})` : ''),
+          ),
           '',
         ]
       : []),
@@ -1535,6 +1599,7 @@ export const PROBLEM_GROUPS = [
   // teaches the reader to ignore the number. It is reported as availability in the
   // header instead, and stays in `defects` for anything that wants the list.
   ['configuredNeverTriggered', 'adapter with no records in the window'],
+  ['mcpConfigInvalid', 'invalid MCP config'],
   ['unusableSkills', 'unusable skill'],
   // The entries carry `count`, which `summarizeProblems` sums — so the label
   // names the unit: two rows sharing one id shows as 2, not as one duplicate.

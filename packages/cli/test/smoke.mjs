@@ -8623,6 +8623,7 @@ check('every --json shape matches the documented contract', () => {
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    'export --pack': () => run(['export', '--pack', 'workbuddy', '--scope', 'project', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
     'skills audit': () => run(['skills', 'audit', '--json'], { cwd: dir }),
     'skills overlap': () => run(['skills', 'overlap', '--json'], { cwd: dir }),
@@ -9567,7 +9568,7 @@ check('SKILL.md and README describe the commands that exist', () => {
       // Prose that happens to follow the word: "nebis could", "nebis entries".
       .filter((word) => word.length > 3)
       .filter((word) => !commands.has(word))
-      .filter((word) => !['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into', 'records'].includes(word))
+      .filter((word) => !['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into', 'records', 'icon'].includes(word))
     if (missingCommands.length > 0) {
       throw new Error(`${label} names commands that do not exist: ${missingCommands.join(', ')}`)
     }
@@ -13166,7 +13167,7 @@ check('a proposal cannot target the generated memory skill', () => {
 check('doctor reports adapters with tiers', () => {
   const report = JSON.parse(run(['doctor', '--json']).stdout)
   const rows = report.adapters
-  if (rows.length !== 6) throw new Error(`expected 6 adapters, got ${rows.length}`)
+  if (rows.length !== 7) throw new Error(`expected 7 adapters, got ${rows.length}`)
   if (typeof report.budget?.descPct !== 'number') throw new Error('description budget missing')
   if (report.budget.contextTokens !== 200000) throw new Error(`contextTokens=${report.budget.contextTokens}`)
   // A budget that always measures zero is worse than none: it looks measured.
@@ -13286,7 +13287,7 @@ check('an adapter root declared by the host is discovered without a project node
   if (!new RegExp(`DeepSeek Harness\\s+T1\\s+external\\s+${escaped}`).test(text)) {
     throw new Error(`the profile install is not shown in the row:\n${text}`)
   }
-  if (!/adapters: 5\/6 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
+  if (!/adapters: 6\/7 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)
 })
 
 check('a host-declared adapter root wins over one found by walking up from cwd', () => {
@@ -13735,7 +13736,7 @@ check('adapters --apply is a dry run by default', () => {
   if (out.dryRun !== true) throw new Error('not a dry run')
   if (out.scope !== 'project') throw new Error(`scope ${out.scope}`)
   const create = out.plans.filter((p) => p.action === 'create' || p.action === 'unsupported')
-  if (create.length !== 6) throw new Error(`expected 6 adapters planned, got ${create.length}`)
+  if (create.length !== 7) throw new Error(`expected 7 adapters planned, got ${create.length}`)
   for (const plan of create) if (fs.existsSync(plan.file)) throw new Error(`dry run wrote ${plan.file}`)
 })
 

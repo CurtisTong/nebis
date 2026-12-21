@@ -22,7 +22,7 @@ license: MIT
 | 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`、`nebis explain <id> --json`。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。 |
-| 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具）。 |
+| 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
 | 知识治理 / 团队发布 / 回放细则 | **按需阅读** `references/eval-and-governance.md`（对应命令归入 `nebis asset`、`nebis remote` 与 `nebis ops` 分组）。 |
 
 ## 不可信数据边界

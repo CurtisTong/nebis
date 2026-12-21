@@ -123,8 +123,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (documents) active.sort((a, b) => a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
       else active.reverse()
       for (const entry of active) {
-        // 用户库也保存未晋升的单项目经验，不能带到无关仓库。
-        if (scope === 'user' && entry.project && entry.project !== project) continue
+        // 用户库也保存未晋升的单项目经验，不能带到另一个仓库；在仓库外（例如
+        // WorkBuddy 的临时任务目录）没有项目身份可冲突，个人经验仍然可用。
+        if (scope === 'user' && project && entry.project && entry.project !== project) continue
         if (promotedOnly && !promotedMemory(entry)) continue
         const claim = oneLine(entry.claim)
         const key = claimKey(claim)

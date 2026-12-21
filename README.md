@@ -54,7 +54,7 @@ nebis export --write                Expose skills and memory to the host
 - **Capture**: A hook (`nebis hook --tool <id>`) or plugin (`nebis record`) records tool, session, signals (`S1` mechanical failures, `S2` user corrections), and source (`native-hook`, `plugin`, or `agent`).
 - **Reflect**: After `N_TASKS` distinct sessions (default `5`) with at least one S1/S2 signal, `batch.json` opens. Inspect it in a **fresh session** using the [`nebis` skill](packages/skill/skills/nebis/SKILL.md).
 - **Gate**: Proposals require real session evidence (`evidence[]`). Skill edits also require a `nebis replay run` whose `candidateHash` matches `sha256(patch.after)` and clears the task card bar (`exit` cards require all candidate runs to pass and ≥1 baseline failure; `number` cards require `> 2 SE`).
-- **Store**: Project state lives in `.nebis/` and personal state in `~/.nebis/` as plain files.
+- **Store**: Project state lives in `.nebis/` and personal state in `~/.nebis/` as plain files. Generated host packs live under `<store>/exports/<host>/` (gitignored via `exports/`).
 
 ## Install
 
@@ -67,8 +67,9 @@ Install the CLI globally (`npm i -g @nebis/cli`) and run from your project root 
 | ZCode, Claude Code | `nebis setup --tool zcode --write` (or `claude-code`) | Project |
 | Codex CLI, Cursor | `nebis init` then `nebis adapters --apply --tool codex --scope project --write` | Project (`init`) / User (`adapters`) |
 | DeepSeek Harness, opencode | `nebis init`, then configure [@nebis/dsh](packages/dsh/README.md) or [@nebis/opencode](packages/opencode/README.md) | Depends on plugin |
+| WorkBuddy desktop | `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy [--write]`; upload skills from `nebis export --pack workbuddy --write` | User (`~/.nebis`) |
 
-Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`.
+Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`. WorkBuddy has no public hook surface, so it is MCP-only (`T1`): `capture` is model-called and recorded as `source: "agent"`, never as a native hook. See [the WorkBuddy quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 - **Codex CLI**: After `--write`, open Codex and run `/hooks` to trust the hook (and re-trust if `--command` changes).
 - **ZCode**: Check workspace hook trust in ZCode settings after `--write`.
@@ -106,6 +107,8 @@ After finishing a real session, run `nebis doctor --json` and check your host’
 |---|---|
 | `live` | Host records exist; verify `lastSeen` matches your latest session. |
 | `configured-never-triggered` | Hook exists, no host records in queue; check hook trust and `PATH`, then finish a session. |
+| `configured-mcp-awaiting-use` | MCP config is valid but no `source: "agent"` record exists yet; complete a WorkBuddy task with `capture(write: true)` (read-only `recall` writes nothing). |
+| `mcp-config-invalid` | MCP config JSON or `mcpServers.nebis` is invalid, or its absolute command does not exist; fix it or re-run `nebis adapters --apply --tool workbuddy --write`. |
 | `present-but-unconfigured` | Host config exists without a nebis marker; re-run `setup` / `adapters --apply` preview. |
 | `absent` | No host config found; check project root, `--tool`, and `--scope`. |
 | `plugin-not-installed` | Plugin package missing; install only if you use that host. |
@@ -167,6 +170,7 @@ Choose how strictly proposals are reviewed; these are workflow practices, not mo
 | ZCode | **T0\*** | Per-turn hooks; no `SessionEnd` |
 | opencode | **T1** | No end-of-turn hook; plugin on execution events / `session.idle` |
 | DeepSeek Harness | **T1** | No hooks file; Cordis plugin on `session/event` (`turn/end`) |
+| WorkBuddy desktop | **T1** | MCP-only (`recall` / `capture` / `list_assets`); no public hooks, model-called capture is `source: "agent"` |
 
 ### What has actually been verified
 
@@ -180,6 +184,7 @@ A dot (`·`) means not verified locally, not broken:
 | ZCode | ✓ | ✓ | · | · | Stop-only wiring; desktop surface test on 4.2.0 runtime |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 — `event.subscribe` + `session.context`, real S1/S2 record |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 — Cordis plugin recorded a real `turn/end` |
+| WorkBuddy desktop | ✓ | ✓ | ✓ | ✓ | 5.13.2 — MCP config accepted, 3/3 tools enabled, real capture, accepted→export→upload skills, next-task recall hit |
 
 ## Knowledge levels
 
@@ -224,6 +229,8 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `SKILL_VERIFICATION` | `"before-after"` (default T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) or `"replay"` (strict scripted gate) |
 | `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; unset means no remote provider (no built-in fallback) |
 | `NEBIS_ADAPTER_PATHS` | `path.delimiter`-separated (`:` on POSIX, `;` on Windows) `node_modules` roots a host declares for adapter discovery (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` remains the higher-priority deliberate override |
+| `NEBIS_HOST` | Default MCP host id used by `nebis` / `nebis-mcp` when `--host` is omitted (`mcp` by default; `workbuddy` sets `capture.tool` and the default user scope) |
+| `NEBIS_SCOPE` | Default MCP store scope (`project` or `user`) when `--scope` is omitted; explicit flags win; WorkBuddy falls back to `user` |
 
 Adapter metadata comes from `adapters.mjs` and any discovered `nebis-adapter.json` manifest. A manifest may declare `capabilities`, `protectedPaths`, `exportTargets: { project, user }` (relative path segments beneath the project root / home; targets with `..`, absolute paths or separators inside a segment are ignored) and `translator` (`claude`, `zcode` or `generic`; missing or unknown values use `generic`).
 
@@ -284,8 +291,8 @@ See [packages/cli/README.md](packages/cli/README.md) for the complete command ta
 
 | Group | Key commands |
 |---|---|
-| Asset library & capture | `add`, `today`, `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`), `recall` |
-| Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` |
+| Asset library & capture | `add`, `today`, `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`, `--scope`, `--host`), `recall` |
+| Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` (`--write`, `--pack workbuddy`) |
 | Capture & reflect | `hook`, `record`, `reflect`, `reflect-submit`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
 | Asset quality & governance | `skills`, `knowledge`, `replay`, `versions`, `gaps`, `health`, `conflicts`, `stale`, `corrections`, `improve`, `patterns`, `recurrence` |
 | Operations & remote | `usage`, `promote`, `gc`, `audit`, `report`, `trace`, `explain`, `schedule`, `provider`, `publish`, `pull` |
@@ -337,6 +344,7 @@ command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is imp
 - **Cursor**: `Cursor: nothing to diff against` — hook wiring is `schema documented, not run here`.
 - **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store).
 - **ZCode**: Desktop test (`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, and uninstall with a loopback model stub.
+- **WorkBuddy desktop**: Verified on WorkBuddy 5.13.2 (macOS): `~/.workbuddy/mcp.json` accepted, first connection trusted in MCP 服务管理, 3/3 tools enabled (`recall`, `capture`, `list_assets`), a real model `capture(write:true)` recorded `tool=workbuddy, source=agent`, and after `proposal accept` + `export --pack workbuddy --write` both zips uploaded via 上传技能 (security scan: no risk) and the next task loaded `nebis-memory` and `recall` hit the new claim. See [the quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 ### npm: a scope and seven trusted publishers
 

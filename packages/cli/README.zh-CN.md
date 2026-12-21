@@ -53,7 +53,8 @@ recall / gaps / health / conflicts / improve                召回、健康度�
 ui                                                          汇总或导出离线 AI 资产库页面（nebis-ui 启动本机写回桥接）
 add <text…>                                                 一步记录、采纳并导出规则或技能（--skill、--draft、--no-export）
 import [--file <path>]                                      导入 JSON/文本或对话片段（--draft、--write）
-mcp [--list|--examples]                                     启动 stdio MCP 服务（recall、capture、list_assets）
+mcp [--scope project|user] [--host <id>] [--list|--examples]  启动 stdio MCP 服务（recall、capture、list_assets）
+export --pack workbuddy [--skill <name>] [--out <dir>] [--write]  生成 WorkBuddy 技能上传 zip
 asset / remote / ops                                        分组命名空间（资产、远端、运维）
 replay / skills / versions / usage / promote / gc / audit   回放、技能版本、清理与审计
 report / trace / explain / schedule                         本地漏斗、追踪、拒绝解释与计划模板
@@ -67,10 +68,11 @@ provider / publish / pull                                   托管团队库检�
 ## 漏斗报告、`--force` 与团队发布
 
 - **漏斗与追踪**：`nebis report` 展示四段本地漏斗（`--write` 生成独立 HTML 到 `reports/`），`nebis explain <code|proposal>` 解释拒绝码或提案卡点，`nebis trace <ref>` 端到端追踪提案、技能或会话；`--locale en|zh` 可切换提示语言而不改变拒绝码。
+- **WorkBuddy（MCP-only）**：先 `nebis mcp --examples --host workbuddy`，再用 `nebis adapters --apply --tool workbuddy --write` 只把 `mcpServers.nebis` 合并进 `~/.workbuddy/mcp.json`（默认用户作用域；`--scope project` 写 `<工作区>/.workbuddy/mcp.json`）。`nebis export --pack workbuddy --write` 生成可上传 zip（`nebis-workbuddy`、`nebis-memory` 与 core 技能）。`capture` 默认 `tool: "workbuddy"`、`source: "agent"`；`doctor` 在首次真实 capture 前显示 `configured-mcp-awaiting-use`。
 - **`--force` 边界**：越过风险分级与回放闸门（记为 `forced: true`），在单条 `publish <id> --write --force` 下可显式覆盖 `remote-drift` 或 `personal-scope`（以 `project: global` 发布并记入 `overrode`），但**绝不**越过 `baseHash` 栅栏、受保护路径的 `rule-tampering`、超 256 KiB / 坏 frontmatter 拒绝、`second-control-layer` 检查或其他发布策略护栏（`publish all` 不接受 `--force`）。
 - **团队库（`pull` 与 `publish all`）**：`nebis pull` 只读检索团队库片段，不写入本地 `.nebis/`；`nebis publish all --write` 加锁发布未验证条目且不覆盖冲突（`0` 已验证、`1` 可重试、`3` 需人工处理）。
 - **远端 provider**：内核没有内置后端。设置 `NEBIS_REMOTE_PROVIDER`（环境变量）或 `REMOTE_PROVIDER`（配置）指向实现 `remote-provider/v1` stdin/stdout JSON 协议的可执行文件（[协议](../../packages/skill/skills/nebis/references/team-provider.md)）。未配置时，`pull`、`publish all --write`、`publish <id> --write`、`remote provider doctor` 与 `remote provider list` 会提示“未配置远端 provider”；`publish plan` / `publish status` 仍是本地命令，`provider` 为 `null`。原内置 gbrain 适配器已迁出为独立包 [@nebis/provider-gbrain](../../packages/provider-gbrain/README.zh-CN.md)，配置方式与其他 provider 相同。
-- **适配器发现**：`adapters.mjs` 与发现的 `nebis-adapter.json` 清单是宿主能力、受保护路径、`exportTargets` 与 `translator` 的唯一注册表（`exportTargets` 只接受项目根目录 / home 之下的相对路径段，`..` 与绝对路径目标会被忽略；`translator` 取 `claude`、`zcode` 或 `generic`，缺失/未知按 `generic`）。`NEBIS_ADAPTER_PATHS` 接收宿主声明的路径分隔符分隔的 `node_modules` 根目录（DSH 插件传入 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 是优先级更高的显式覆盖。
+- **适配器发现**：`adapters.mjs` 与发现的 `nebis-adapter.json` 清单是宿主能力、受保护路径、`exportTargets` 与 `translator` 的唯一注册表（`exportTargets` 只接受项目根目录 / home 之下的相对路径段，`..` 与绝对路径目标会被忽略；`translator` 取 `claude`、`zcode` 或 `generic`，缺失/未知按 `generic`）。`NEBIS_ADAPTER_PATHS` 接收宿主声明的路径分隔符分隔的 `node_modules` 根目录（DSH 插件传入 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 是优先级更高的显式覆盖。stdio MCP 未传 `--host` / `--scope` 时使用 `NEBIS_HOST` / `NEBIS_SCOPE` 兜底；宿主打包产物位于 `<store>/exports/<host>/`（已由 store `.gitignore` 的 `exports/` 规则忽略）。
 - **记录读取（`usage`）**：`nebis usage skill <names…> --any-scope` 按实际所在作用域记录读取；适配器传 `--tool` 与 `--source plugin`（`native-hook` 仅限 `nebis hook` 使用）。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

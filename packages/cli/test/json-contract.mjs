@@ -389,6 +389,14 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
   },
+  // Uploadable skill packages are a separate shape from directory export: the
+  // file list is derived archives, and skipped/unusable skills are reported
+  // without failing the whole run.
+  'export --pack': {
+    required: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
+    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
+    probes: [['pack', 'string'], ['memory', 'object'], ['files', 'array'], ['skipped', 'array'], ['warnings', 'array']],
+  },
   gaps: {
     required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
     allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],

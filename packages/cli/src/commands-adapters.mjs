@@ -39,10 +39,11 @@ export function cmdAdapters(flags, cwd) {
     // happened to start in.
     const planCwd = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
 
+    const explicitTool = Boolean(flags.tool)
     const plans = selected.map((a) =>
       flags.uninstall
-        ? planUnwiring(a, { cwd: planCwd, home, scope })
-        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, autoRecall: flags['auto-recall'], kernelRoot: KERNEL_ROOT }),
+        ? planUnwiring(a, { cwd: planCwd, home, scope, explicit: explicitTool })
+        : planWiring(a, { cwd: planCwd, home, scope, command: flags.command, autoRecall: flags['auto-recall'], kernelRoot: KERNEL_ROOT, explicit: explicitTool }),
     )
     const results = plans.map((plan) =>
       // `--uninstall` takes its own backups back out: it says "remove what nebis put
@@ -60,7 +61,7 @@ export function cmdAdapters(flags, cwd) {
 
     const verb = flags.uninstall ? 'unwiring' : 'wiring'
     const lines = [
-      flags.write ? `${verb} hooks (files written)` : `${verb} plan (dry run — add --write to apply)`,
+      flags.write ? `${verb} adapters (files written)` : `${verb} plan (dry run — add --write to apply)`,
       `scope: ${scope}`,
       '',
       ...results.map(formatPlan),
@@ -90,6 +91,9 @@ export function cmdAdapters(flags, cwd) {
           action: r.action,
           file: r.file ?? null,
           command: r.command ?? null,
+          mechanism: r.mechanism ?? null,
+          server: r.server ?? null,
+          args: Array.isArray(r.args) ? r.args : null,
           reason: r.reason ?? null,
           // How many hook entries an unwiring removed: the text view says it, and
           // a script reading the JSON should not have to infer it from the action.

@@ -48,7 +48,7 @@ Core commands:
   proposal list|show|accept  review and adopt pending proposals
   export [--write]        export active rules and skills into host directories
   setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
-  mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+  mcp [--scope|--host|--list|--examples] run the stdio MCP server (recall, capture, list_assets)
   demo                    try the full loop in an isolated temp directory
 
 Command groups:
@@ -113,9 +113,10 @@ Usage: nebis <command> [options]
   export                  show what skill export would change (dry run)
   export --write          symlink store skills into tool dirs + generate nebis-memory
   export --uninstall      remove the exported symlinks again
+  export --pack <host>    package uploadable skills (currently workbuddy; --skill, --out, --write)
   ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
   import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
-  mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+  mcp [--scope project|user] [--host <id>] run the stdio MCP server (recall, capture, list_assets; --examples for WorkBuddy setup)
   gc                      plan history retention (dry run)
   gc --write              remove old queue/versions/replay/batches/reports
   schedule                print the external daily/weekly/audit scheduler plan
@@ -170,7 +171,10 @@ Options:
   --uninstall             remove the nebis hook entries instead of adding them
   --command <cmd>         override the hook command (default: nebis hook --tool ...);
                           taken verbatim, so a path with spaces must be quoted
-  --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness)
+  --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness, workbuddy)
+  --host <id>             with mcp: default source host for capture (default mcp; workbuddy recommended for WorkBuddy)
+  --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
+  --out <dir>             with export --pack: output directory (default <store>/exports/<host>)
   --source <id>           with record: native-hook, plugin or agent (default: agent);
                           with usage: plugin or agent, and only beside --session
   --all                   with export: every known skill target, not just detected ones
@@ -189,7 +193,7 @@ Options:
   --list                  with pull or mcp: list recent remote pages or MCP tools
   --review-token <hash>   require an unchanged proposal accept <id> snapshot
   --dir <path>            additional skills directory for a read-only skill audit
-  --skill <name>          select a skill for improve or add
+  --skill <name>          select a skill for improve, add or export --pack
   --draft                 request a change draft (improve, import, add)
   --task-type <type>      with recall --preview: simple-qa, bugfix, complex-dev, default or auto
   --preview               with recall: explain selection and skips without recording exposure
@@ -249,6 +253,9 @@ export async function main(argv = process.argv.slice(2)) {
       options: {
         scope: { type: 'string' },
         tool: { type: 'string' },
+        host: { type: 'string' },
+        pack: { type: 'string' },
+        out: { type: 'string' },
         source: { type: 'string' },
         days: { type: 'string' },
         locale: { type: 'string' },
@@ -345,8 +352,13 @@ function commandFlagError(command, flags, args) {
   for (const [flag, owner] of Object.entries(owners)) {
     if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
   }
-  if (flags.skill !== undefined && command !== 'improve' && command !== 'add') {
-    return '--skill is only for improve or add'
+  if (flags.host !== undefined && command !== 'mcp') return '--host is only for mcp'
+  if (flags.pack !== undefined && command !== 'export') return '--pack is only for export'
+  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined)) {
+    return '--out requires export --pack'
+  }
+  if (flags.skill !== undefined && command !== 'improve' && command !== 'add' && !(command === 'export' && flags.pack !== undefined)) {
+    return '--skill is only for improve, add or export --pack'
   }
   if (flags.draft !== undefined && command !== 'improve' && command !== 'import' && command !== 'add') {
     return '--draft is only for improve, import or add'

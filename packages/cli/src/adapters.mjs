@@ -67,6 +67,9 @@ const recallCapabilities = {
     event: 'agent/pre-step', optIn: 'autoRecall: true in @nebis/dsh config',
     gap: 'Requires the DSH enter decision with user messages. Tested with local middleware fixtures.',
   },
+  workbuddy: {
+    gap: 'MCP-only desktop host: no pre-request context injection or hooks; the model must call recall/capture through the nebis-workbuddy skill or project instruction.',
+  },
 }
 
 // `translator` 是 hook.mjs 里 translator 注册表的键（claude / zcode / generic）。
@@ -199,6 +202,70 @@ export const BUILTIN_ADAPTERS = [
       'no SessionEnd hook — session-level reflection is unavailable, only per-turn',
       'Stop alone only sees the final reply. Use --apply --tool zcode --auto-recall for prompt context, explicit corrections and tool failures.',
       'ZCode 4.2.0 desktop surface verified with a local model stub. Review project hooks in Settings before use.',
+    ],
+  },
+  {
+    id: 'workbuddy',
+    label: 'WorkBuddy',
+    tier: 'T1',
+    mechanism: 'mcp',
+    capabilities: {},
+    resume: 'MCP tools only — recall/capture are model-called; no automatic hook capture',
+    projectFiles: (cwd) => [path.join(cwd, '.workbuddy', 'mcp.json')],
+    homeFiles: (home) => [path.join(home, '.workbuddy', 'mcp.json')],
+    mcpConfig: {
+      project: (cwd) => path.join(cwd, '.workbuddy', 'mcp.json'),
+      user: (home) => path.join(home, '.workbuddy', 'mcp.json'),
+      serversPath: ['mcpServers'],
+      server: 'nebis',
+      host: 'workbuddy',
+      defaultScope: 'user',
+      reloadNote:
+        'Reload or restart WorkBuddy; on first connect click 信任 in MCP 服务管理 and confirm the connection turns green (project-level first use may require workspace trust/approval).',
+      setup: {
+        en: {
+          title: 'WorkBuddy desktop setup:',
+          lines: [
+            '- User-level config: ~/.workbuddy/mcp.json (default; one personal store across tasks)',
+            '- Project-level config: <workspace>/.workbuddy/mcp.json (this workspace only; the first connection may need confirmation/approval in WorkBuddy)',
+            '- In WorkBuddy open Sidebar → Plugins → MCP Servers → Configure MCP, paste the JSON above, save, then click Trust on the first connection in My MCP and confirm the status turns green; reload or restart WorkBuddy if needed.',
+            '- Custom MCP can be disabled in Security Center; if the tools do not appear, check Security Center / tool controls.',
+          ],
+        },
+        zh: {
+          title: 'WorkBuddy 桌面端接入：',
+          lines: [
+            '- 用户级配置：~/.workbuddy/mcp.json（默认；所有任务复用同一份个人资产）',
+            '- 项目级配置：<工作区>/.workbuddy/mcp.json（仅当前工作区；首次连接可能需要在 WorkBuddy 中确认/审批）',
+            '- 在 WorkBuddy 侧边栏「插件 → MCP 服务器 → 配置 MCP」粘贴上面的 JSON，保存后在「我的 MCP」首次连接需点击「信任」，确认状态变绿；必要时重新加载或重启 WorkBuddy。',
+            '- 自定义 MCP 可能被安全中心的开关禁用；如果工具未出现，先检查安全中心/工具管控。',
+          ],
+        },
+      },
+    },
+    pack: {
+      id: 'workbuddy',
+      builtinSkill: { name: 'nebis-workbuddy', dir: ['hosts', 'workbuddy', 'nebis-workbuddy'] },
+      instruction: {
+        source: ['hosts', 'workbuddy', 'workbuddy-project-instruction.md'],
+        name: 'workbuddy-project-instruction.md',
+      },
+      frontmatter: [
+        ['display_name', 'name'],
+        ['display_name_en', 'name'],
+        ['description_zh', 'description'],
+        ['description_en', 'description'],
+        ['version', 'packageVersion'],
+        ['author', 'nebis'],
+      ],
+    },
+    // 暂不声明 exportTargets：实机确认 WorkBuddy 办公任务是否读取本地 Skill 目录后再加。
+    notes: [
+      'MCP-only host: no automatic hooks; recall/capture require a call by the model',
+      'User-level config: ~/.workbuddy/mcp.json; project-level: <workspace>/.workbuddy/mcp.json',
+      'Verified on WorkBuddy 5.13.2 desktop: first connect needs clicking 信任 in MCP 服务管理, then 3/3 tools show green',
+      'Each task runs in ~/WorkBuddy/<timestamp> without a repo marker; user-scope memory stays recallable there',
+      'Skill upload accepts a zip whose root is SKILL.md (+ references/); installed under ~/.workbuddy/skills/<name> after security scan',
     ],
   },
 ]
@@ -423,6 +490,12 @@ export const VERIFICATION = {
     verifiedOn: 'opencode 2.5.0 ({ id, setup } + event.subscribe + session.context); the 1.x server() path is kept but not re-measured',
     gaps: [],
   },
+  workbuddy: {
+    levels: { schema: true, runtime: true, events: true, e2e: true },
+    verifiedOn:
+      'WorkBuddy 5.13.2 desktop (real mcp.json accepted and nebis shown green with 3/3 tools; real capture recorded; accepted proposal exported and skills uploaded, then recalled in the next task)',
+    gaps: [],
+  },
 }
 
 /** All adapters this installation can see: builtin, then known-external, then third-party. */
@@ -477,13 +550,145 @@ export function getAdapter(id, opts = {}) {
  * 未知 id 保持历史上的 native-hook 默认值。
  */
 export function observationSource(row, mechanisms) {
-  if (row?.source === 'plugin' || row?.source === 'native-hook') return row.source
+  if (row?.source === 'plugin' || row?.source === 'native-hook' || row?.source === 'agent' || row?.source === 'human') {
+    return row.source
+  }
   return mechanisms?.get?.(row?.tool) === 'plugin' ? 'plugin' : 'native-hook'
 }
 
 /* ------------------------------------------------------------- inspect */
 
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function inspectMcpConfig(adapter, { cwd, home }) {
+  const config = adapter.mcpConfig ?? {}
+  const serversPath = Array.isArray(config.serversPath) && config.serversPath.length > 0
+    ? config.serversPath
+    : ['mcpServers']
+  const serverName = typeof config.server === 'string' && config.server ? config.server : HOOK_MARKER
+  const locations = [
+    { scope: 'project', path: config.project?.(cwd) ?? null },
+    { scope: 'user', path: config.user?.(home) ?? null },
+  ].filter((location) => typeof location.path === 'string' && location.path)
+  const entries = []
+  for (const { scope, path: file } of locations) {
+    if (!fs.existsSync(file)) continue
+    const entry = {
+      scope,
+      path: file,
+      configured: false,
+      command: null,
+      args: null,
+      commandExists: null,
+      problem: null,
+    }
+    let text
+    try {
+      text = fs.readFileSync(file, 'utf8')
+    } catch (err) {
+      entry.problem = `cannot read config: ${err.message}`
+      entries.push(entry)
+      continue
+    }
+    let parsed = {}
+    if (text.trim() !== '') {
+      try {
+        parsed = JSON.parse(text)
+      } catch (err) {
+        entry.problem = `invalid JSON: ${err.message}`
+        entries.push(entry)
+        continue
+      }
+    }
+    if (!plainObject(parsed)) {
+      entry.problem = 'config root is not a JSON object'
+      entries.push(entry)
+      continue
+    }
+    let container = parsed
+    let badContainer = null
+    let missingContainer = false
+    for (const segment of serversPath) {
+      if (!plainObject(container) || !(segment in container)) {
+        missingContainer = true
+        break
+      }
+      container = container[segment]
+      if (!plainObject(container)) {
+        badContainer = segment
+        break
+      }
+    }
+    if (badContainer !== null) {
+      entry.problem = `${serversPath.join('.')} is not an object`
+      entries.push(entry)
+      continue
+    }
+    if (missingContainer || !container || !(serverName in container)) {
+      entries.push(entry)
+      continue
+    }
+    const raw = container[serverName]
+    if (!plainObject(raw)) {
+      entry.problem = `${serversPath.join('.')}.${serverName} must be an object`
+      entries.push(entry)
+      continue
+    }
+    if (typeof raw.command !== 'string' || raw.command.trim() === '') {
+      entry.problem = `${serversPath.join('.')}.${serverName}.command must be a non-empty string`
+      entries.push(entry)
+      continue
+    }
+    if (raw.args !== undefined && (!Array.isArray(raw.args) || !raw.args.every((arg) => typeof arg === 'string'))) {
+      entry.problem = `${serversPath.join('.')}.${serverName}.args must be an array of strings`
+      entries.push(entry)
+      continue
+    }
+    entry.command = raw.command
+    entry.args = Array.isArray(raw.args) ? raw.args : []
+    if (path.isAbsolute(raw.command)) {
+      entry.commandExists = fs.existsSync(raw.command)
+      if (!entry.commandExists) {
+        entry.problem = `command does not exist: ${raw.command}`
+        entries.push(entry)
+        continue
+      }
+    } else {
+      entry.commandExists = null
+    }
+    entry.configured = true
+    entries.push(entry)
+  }
+  const primary = entries.find((entry) => entry.configured && entry.problem === null) ?? null
+  const firstProblem = entries.find((entry) => entry.problem !== null)?.problem ?? null
+  return {
+    summary: {
+      configured: primary !== null,
+      server: serverName,
+      path: primary?.path ?? null,
+      command: primary?.command ?? null,
+      args: primary?.args ? primary.args.slice() : null,
+      commandExists: primary ? primary.commandExists : null,
+      problem: primary ? null : firstProblem,
+      entries: entries.map(({ scope, path: file, configured, commandExists, problem }) => ({
+        scope,
+        path: file,
+        configured,
+        commandExists,
+        problem,
+      })),
+    },
+    entries,
+  }
+}
+
 export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = {}) {
+  const mcpConfig = adapter.mechanism === 'mcp' || adapter.mcpConfig
+    ? inspectMcpConfig(adapter, { cwd, home })
+    : null
+  const mcpEntries = new Map((mcpConfig?.entries ?? []).map((entry) => [entry.path, entry]))
   const files = [
     ...(adapter.projectFiles?.(cwd) ?? []),
     ...(adapter.homeFiles?.(home) ?? []),
@@ -495,6 +700,10 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   const seen = [
     ...files.map((p) => {
       const text = readIf(p)
+      if (mcpConfig) {
+        const entry = mcpEntries.get(p)
+        return { path: p, kind: 'file', exists: text !== null, configured: entry?.configured === true }
+      }
       return { path: p, kind: 'file', exists: text !== null, configured: text !== null && text.includes(HOOK_MARKER) }
     }),
     ...dirs.map((p) => {
@@ -504,7 +713,15 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   ]
 
   let status
-  if (seen.some((s) => s.configured)) status = 'configured'
+  if (mcpConfig) {
+    if (mcpConfig.summary.configured) status = 'configured'
+    else if (mcpConfig.summary.entries.length > 0) {
+      status = mcpConfig.summary.entries.some((entry) => entry.problem !== null)
+        ? 'mcp-config-invalid'
+        : 'present-but-unconfigured'
+    } else if (adapter.source === 'external-missing') status = 'plugin-not-installed'
+    else status = 'absent'
+  } else if (seen.some((s) => s.configured)) status = 'configured'
   else if (seen.some((s) => s.exists)) status = 'present-but-unconfigured'
   else if (adapter.source === 'external-missing') status = 'plugin-not-installed'
   else if (adapter.mechanism === 'plugin') status = 'plugin-installed-unconfigured'
@@ -571,6 +788,7 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     // How many of the four levels hold. `4/4` and `1/4` are the numbers a reader
     // compares; the booleans are what a script branches on.
     verified: ['schema', 'runtime', 'events', 'e2e'].filter((level) => verification[level]).length,
+    ...(mcpConfig ? { mcp: mcpConfig.summary } : {}),
   }
 }
 
