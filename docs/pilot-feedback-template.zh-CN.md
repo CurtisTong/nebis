@@ -9,7 +9,8 @@
    - 页面默认显示真实项目数据；点右上角 **「体验完整示例」** 可查看研发 + 职能混合样例（周报模板、合同初审清单、对外口径、代码门禁等）。
 2. **本机写回体验（无需碰命令行操作 JSON）**
    ```bash
-   node packages/cli/ui/server.mjs --port 4173 --locale zh
+   nebis-ui --port 4173 --locale zh
+   # 若直接从本仓库源码运行：node packages/cli/ui/server.mjs --port 4173 --locale zh
    ```
    浏览器打开本机地址后，点「+ 手动记一条」或「收进资产库」会直接写入 `.nebis/proposals/pending/`（不会自动改写已生效的记忆/技能）。
 3. **接入任意支持 MCP 的宿主（Claude Code / Cursor / WorkBuddy 等）**
@@ -46,4 +47,4 @@
 
 ## 阶段验收门槛（面向团队负责人）
 - 收集 **2–3 位研发 + 2–3 位职能** 的真实反馈。
-- 在 1–2 个活跃场景中沉淀出 **15–20 条真实高频复用资产**（其中职能侧至少 3 条通过 `SKILL_VERIFICATION: "before-after"` 前后对比核验）。
+- 在 1–2 个活跃场景中沉淀出 **15–20 条真实高频复用资产**（其中职能侧至少 3 条通过默认 T2 `before-after` 前后对比核验）。

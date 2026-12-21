@@ -26,10 +26,10 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 ## What it refuses to do
 
-- Accept a proposal without `evidence[]`, or accept a skill change without a matching `replay.runId` and `candidateHash === sha256(patch.after)`.
+- Accept a proposal without `evidence[]`, or accept a skill change without valid T2 `beforeAfter` examples (default) or a matching T3 `replay.runId` and `candidateHash === sha256(patch.after)` when `SKILL_VERIFICATION: "replay"`.
 - Score a `number` replay card whose command exited non-zero (`command-failed`) or trust agent-typed σ over measured replay variance.
 - Modify risk rules (`rule-tampering`), write to `--scope team`, or overwrite a skill/memory whose `baseHash` changed (even with `--force`).
-- Publish unmerged proposals, private projects, path-leaking bodies, or user-scope claims without a project of origin.
+- Publish unmerged proposals, private projects, path-leaking bodies, or (by default / in `publish all`) user-scope claims without an originating repository (an explicit single-item `publish <id> --scope user --write --force` may publish a reviewed cross-project/non-git item as `project: global`, while local-path and other fences stay non-overridable).
 - Install hooks whose binary is missing on `PATH`, overwrite real skill directories on export, or treat corrupt files as empty state.
 
 ## Core workflows
@@ -117,7 +117,7 @@ provider list           the configured remote provider and whether this machine 
 provider doctor [custom]  provider prerequisites; read-only, never installs
 publish plan            eligible work: kind, hash, slug, policy, risk
 publish <id>            plan one approved proposal; nothing is written
-publish <id> --write    publish through the configured provider, then verify by query
+publish <id> --write [--force]  publish through the configured provider, then verify by query (`--force` may override `personal-scope` on one reviewed user-scope item)
 publish all [--write]   every eligible item that is not published yet (never overrides)
 publish status [--verify]  local publish jobs; --verify re-reads the team brain
 publish retry [--all]   retry jobs whose failure was believed temporary

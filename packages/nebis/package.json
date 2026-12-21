@@ -1,7 +1,7 @@
 {
   "name": "@nebis/nebis",
   "version": "0.6.1",
-  "description": "npx entry point for nebis — a self-iterating loop for AI coding agents. Delegates to @nebis/cli.",
+  "description": "npx entry point for nebis — a local, auditable asset layer for AI collaboration. Delegates to @nebis/cli.",
   "type": "module",
   "bin": {
     "nebis": "./bin/nebis.mjs"

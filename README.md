@@ -18,7 +18,7 @@ To start using nebis in a project:
 
 1. **Install & connect a host**: `npm i -g @nebis/cli`, then see [Install](#install).
 2. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
-3. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--skill <name>` for a playbook, `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes, `nebis ui --write` for the offline AI asset library page, or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
+3. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--skill <name>` for a playbook, `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes, `nebis ui --write` for the offline AI asset library page (`nebis-ui` for the local `127.0.0.1` write-back bridge), or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
 4. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, Cursor, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture`, `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
 
 ## Contents
@@ -27,7 +27,7 @@ To start using nebis in a project:
 - **Daily use** — [Daily workflows](#daily-workflows) · [Adoption paths](#adoption-paths) · [Commands](#commands)
 - **Architecture & trust** — [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels) · [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted)
 - **Safety & gating** — [What the gate proves, and what it does not](#what-the-gate-proves-and-what-it-does-not) · [Risk and the gate](#risk-and-the-gate)
-- **Operations** — [What it measures](#what-it-measures) · [Promotion](#promotion) · [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability and funnel reports](#observability-and-funnel-reports) · [Concurrency and corrupt files](#concurrency-and-corrupt-files)
+- **Operations** — [Promotion](#promotion) · [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability and funnel reports](#observability-and-funnel-reports) · [Concurrency and corrupt files](#concurrency-and-corrupt-files)
 - **Boundaries** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
 - **Project** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
 
@@ -266,7 +266,7 @@ Minimal replay card example (`.nebis/replay/tasks/rt-check.json`):
 | Change | Risk | Gate handling |
 |---|---|---|
 | Memory `add` | `low` | Accepted without `--force` (if evidence is observed) |
-| Skill `add` | `low` | Requires passing `replay run` matching `patch.after` |
+| Skill `add` | `low` | Default T2 (`before-after` distinct examples), or T3 `replay run` matching `patch.after` when `SKILL_VERIFICATION: "replay"` |
 | Memory/skill `amend` or `retire` | `high` | Requires `--force` after human review and matching `baseHash` |
 | Stale `baseHash`, rule-tampering, `>256 KiB` body, `second-control-layer` | `forbidden` | Rejected; `--force` cannot bypass hash fences or structural rules |
 

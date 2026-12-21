@@ -18,7 +18,7 @@ npx @nebis/nebis demo --locale zh
 
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
 2. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-3. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动，`nebis ui --write` 生成离线 AI 资产库页面，或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+3. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动，`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
 4. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`、`list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
@@ -29,7 +29,7 @@ npx @nebis/nebis demo --locale zh
 - **日常使用** —— [日常工作流](#日常工作流) · [采用路径](#采用路径) · [命令概览](#命令概览)
 - **架构与信任** —— [能力层级](#能力层级) · [知识层级](#知识层级) · [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信)
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
-- **长期运行** —— [它度量什么](#它度量什么) · [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
+- **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
@@ -268,7 +268,7 @@ nebis remote provider doctor
 | 变更类型 | 风险 | 闸门处理 |
 |---|---|---|
 | 新增记忆 | `low` | 证据已观测即可直接 `accept`，无需 `--force` |
-| 新增技能 | `low` | 需通过对应 `patch.after` 的回放测量 |
+| 新增技能 | `low` | 默认需通过 T2（非空且不同的 `beforeAfter` 前后对比），配置 `SKILL_VERIFICATION: "replay"` 时需通过匹配 `patch.after` 的 T3 回放实测 |
 | 修改或退役记忆/技能 | `high` | 需人工审阅后带 `--force` 且 `baseHash` 匹配 |
 | `baseHash` 过期、篡改规则、超 256 KiB、双层控制 | `forbidden` | 直接拒绝；`--force` 无法越过哈希栅栏与结构规则 |
 
