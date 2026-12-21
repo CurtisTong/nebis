@@ -23,7 +23,15 @@ function makeTempEnv() {
   const project = path.join(root, 'project')
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(project, { recursive: true })
-  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  // 完整 apply 会借 PATH 上的 `nebis` 安装 opencode 插件；CI 没装全局 CLI，
+  // 用临时桩保证测试不依赖宿主环境。
+  const bin = path.join(root, 'bin')
+  fs.mkdirSync(bin, { recursive: true })
+  const stub = path.join(bin, 'nebis')
+  fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n')
+  fs.chmodSync(stub, 0o755)
+  const env = { ...process.env, HOME: home, USERPROFILE: home,
+    PATH: [bin, process.env.PATH ?? ''].filter(Boolean).join(path.delimiter) }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
   delete env.NEBIS_HOST
