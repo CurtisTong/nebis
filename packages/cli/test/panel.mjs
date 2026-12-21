@@ -3580,16 +3580,95 @@ check('the browser half keeps to the client-plugin rules', () => {
   // comments, and a rule that cannot be checked is not a rule.
 })
 
-check('the panel wears the same brand mark as the standalone asset library', () => {
-  const client = fs.readFileSync(CLIENT, 'utf8')
-  const icon = fs.readFileSync(path.join(DSH, 'icon.svg'), 'utf8')
-  const standalone = fs.readFileSync(path.join(HERE, '..', 'src', 'assets-ui.mjs'), 'utf8')
-  for (const mark of ['M274 282 L332 340 L432 240', 'M282 290 L332 340 L424 248']) {
-    assert(client.includes(mark), `the panel icon is missing ${mark}`)
-    assert(icon.includes(mark), `icon.svg is missing ${mark}`)
-    assert(standalone.includes(mark.replaceAll(' ', '%20')), `the standalone asset page is missing ${mark}`)
+check('the panel wears the brand mark and paints it with host theme tokens', () => {
+  // The mark has three homes: the plugin icon, the standalone asset page and
+  // the written report. The panel must share every shape and stroke parameter
+  // with them, not merely the two check paths, and its paint must follow the
+  // host's theme tokens instead of fixing the brand colours.
+  const svgShapes = (markup) => [...markup.matchAll(/<(rect|circle|path)\b([^>]*?)\/?\s*>/g)].map(([, tag, raw]) => {
+    const attrs = {}
+    for (const match of raw.matchAll(/([\w-]+)="([^"]*)"/g)) {
+      const name = match[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
+      attrs[name] = match[2]
+    }
+    return { tag, attrs }
+  })
+  const geometry = (shapes) => shapes.map(({ tag, attrs }) => [
+    tag,
+    ...['width', 'height', 'rx', 'cx', 'cy', 'r', 'd', 'strokeWidth', 'strokeLinecap', 'strokeLinejoin', 'strokeMiterlimit']
+      .map((name) => attrs[name] ?? ''),
+  ])
+
+  const icon = svgShapes(fs.readFileSync(path.join(DSH, 'icon.svg'), 'utf8'))
+  const standaloneSource = fs.readFileSync(path.join(HERE, '..', 'src', 'assets-ui.mjs'), 'utf8')
+  const encoded = /const ICON_DATA_URI =\s*'([^']+)'/.exec(standaloneSource)?.[1] ?? ''
+  assert(encoded.startsWith('data:image/svg+xml,'), 'the standalone asset page has no embedded mark')
+  const standalone = svgShapes(decodeURIComponent(encoded).replace(/'/g, '"'))
+  const reportSource = fs.readFileSync(path.join(HERE, '..', 'src', 'report-html.mjs'), 'utf8')
+  const inline = /const INLINE_ICON_SVG =\s*'([^']+)'/.exec(reportSource)?.[1] ?? ''
+  const report = svgShapes(inline)
+
+  // Render the real sidebar entry from client.js through a minimal React stub.
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }),
+    Fragment: 'fragment',
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+    useRef: (value) => ({ current: value }),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   }
-  assert(!client.includes('M2 2.5h12'), 'the panel still draws the old funnel glyph')
+  const plugin = loadClient().factory((name) => (name === 'react' ? react : {}))
+  const { ctx, registrations } = fakeContext()
+  plugin.apply(ctx)
+  const sidebar = registrations.find((row) => row.options?.name === 'sidebar.panellist')
+  assert(sidebar !== undefined, 'no sidebar entry was registered')
+  const entry = sidebar.component({ size: 16 })
+  const rendered = typeof entry.type === 'function' ? entry.type(entry.props) : entry
+  assert(rendered.type === 'svg' && rendered.props.viewBox === '0 0 512 512', 'the sidebar entry is not the brand mark')
+  assert(rendered.props.width === 16 && rendered.props.height === 16, 'the icon does not follow the host size')
+  assert(rendered.props['aria-hidden'] === 'true', 'the decorative icon is announced')
+  const shapes = rendered.children.map((child) => ({
+    tag: child.type,
+    attrs: Object.fromEntries(Object.entries(child.props)
+      .filter(([name]) => name !== 'style' && name !== 'children')
+      .map(([name, value]) => [name, String(value)])),
+  }))
+
+  assert(icon.length === 5 && shapes.length === icon.length, `the panel draws ${shapes.length} shapes, icon.svg ${icon.length}`)
+  assert(JSON.stringify(geometry(shapes)) === JSON.stringify(geometry(icon)), 'the panel shapes do not follow icon.svg')
+  assert(JSON.stringify(geometry(standalone)) === JSON.stringify(geometry(icon)), 'the standalone page shapes do not follow icon.svg')
+  assert(JSON.stringify(geometry(report)) === JSON.stringify(geometry(icon)), 'the report shapes do not follow icon.svg')
+
+  // Each shape's paint comes from a host token; a hex value may only be its
+  // fallback. The present-day light theme maps these tokens onto the brand
+  // roles: ink tile and check outline, paper ring, blue accent, amber check.
+  const expected = [
+    { fill: 'var(--dsw-alias-brand-primary, #0F172A)' },
+    { stroke: 'var(--dsw-alias-bg-base, #F8FAFC)' },
+    { stroke: 'var(--dsw-alias-state-business-primary, #38BDF8)' },
+    { stroke: 'var(--dsw-alias-brand-primary, #0F172A)' },
+    { stroke: 'var(--dsw-alias-state-warn-primary, #FBBF24)' },
+  ]
+  for (const [index, want] of expected.entries()) {
+    const paint = rendered.children[index].props.style ?? {}
+    for (const [property, value] of Object.entries(want)) {
+      assert(paint[property] === value, `shape ${index} ${property} is ${paint[property]}, want ${value}`)
+    }
+  }
+  for (const child of rendered.children) {
+    for (const property of ['fill', 'stroke']) {
+      assert(!/^#/.test(String(child.props[property] ?? '')), `shape ${child.type} paints ${property} with a literal colour`)
+    }
+  }
+
+  // The standalone page and the report keep the fixed brand colours; they are
+  // documents with their own palette, not slots inside the host theme.
+  for (const hex of ['#0F172A', '#F8FAFC', '#38BDF8', '#FBBF24']) {
+    assert(icon.some(({ attrs }) => [attrs.fill, attrs.stroke].some((paint) => paint === hex)), `icon.svg is missing ${hex}`)
+    assert(standalone.some(({ attrs }) => [attrs.fill, attrs.stroke].some((paint) => paint === hex)), `the standalone page is missing ${hex}`)
+    assert(inline.includes(hex), `the report is missing ${hex}`)
+  }
+  assert(!fs.readFileSync(CLIENT, 'utf8').includes('M2 2.5h12'), 'the panel still draws the old funnel glyph')
 })
 
 check('the adapter JSON names what the plugin does now', () => {

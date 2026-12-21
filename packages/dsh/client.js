@@ -6433,20 +6433,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The nebis brand mark, the same artwork as `nebis ui`, the written report
-     * and the plugin icon. It is drawn here rather than imported so the client
-     * module keeps its no-build, no-asset-URL form.
+     * The nebis brand mark: the geometry of `icon.svg` and `nebis ui`, with its
+     * paint taken from the host's theme tokens. A light, dark or overridden
+     * theme therefore recolours it; the brand hex values are only fallbacks for
+     * a host that does not supply a token. It is drawn here rather than
+     * imported so the client module keeps its no-build, no-asset-URL form.
      */
     function Icon(props) {
       const size = typeof props.size === 'number' ? props.size : 16
       return h(
         'svg',
         { width: size, height: size, viewBox: '0 0 512 512', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
-        h('rect', { width: 512, height: 512, rx: 112, fill: '#0F172A' }),
-        h('circle', { cx: 246, cy: 256, r: 146, fill: 'none', stroke: '#F8FAFC', strokeWidth: 28 }),
-        h('circle', { cx: 246, cy: 256, r: 94, fill: 'none', stroke: '#38BDF8', strokeWidth: 26 }),
-        h('path', { d: 'M274 282 L332 340 L432 240', fill: 'none', stroke: '#0F172A', strokeWidth: 58, strokeLinecap: 'square', strokeLinejoin: 'miter', strokeMiterlimit: 6 }),
-        h('path', { d: 'M282 290 L332 340 L424 248', fill: 'none', stroke: '#FBBF24', strokeWidth: 30, strokeLinecap: 'butt', strokeLinejoin: 'miter', strokeMiterlimit: 6 }),
+        h('rect', { width: 512, height: 512, rx: 112, style: { fill: 'var(--dsw-alias-brand-primary, #0F172A)' } }),
+        h('circle', { cx: 246, cy: 256, r: 146, fill: 'none', strokeWidth: 28, style: { stroke: 'var(--dsw-alias-bg-base, #F8FAFC)' } }),
+        h('circle', { cx: 246, cy: 256, r: 94, fill: 'none', strokeWidth: 26, style: { stroke: 'var(--dsw-alias-state-business-primary, #38BDF8)' } }),
+        h('path', { d: 'M274 282 L332 340 L432 240', fill: 'none', strokeWidth: 58, strokeLinecap: 'square', strokeLinejoin: 'miter', strokeMiterlimit: 6, style: { stroke: 'var(--dsw-alias-brand-primary, #0F172A)' } }),
+        h('path', { d: 'M282 290 L332 340 L424 248', fill: 'none', strokeWidth: 30, strokeLinecap: 'butt', strokeLinejoin: 'miter', strokeMiterlimit: 6, style: { stroke: 'var(--dsw-alias-state-warn-primary, #FBBF24)' } }),
       )
     }
 
