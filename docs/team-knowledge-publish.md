@@ -95,7 +95,7 @@ source: nebis
 
 每个任务记录 `policy.hash`（上述四项的规范化哈希）与当时的取值，所以「当时的哪套规则允许了这条发布」在配置改动之后仍可回答。非布尔值、非法数组、非法前缀会被 `checkConfigValues` 警告并按默认值处理，而不是被猜测。
 
-**本地拒绝的原因**（`publish plan` 全部列出，不只列第一条）：`publishing-disabled`、`personal-scope`（从用户存储库发布时，已合并记忆行没有记录一个真正的项目根；这类主张属于个人内容）、`skills-not-enabled`、`skill-without-replay-gate`、`skill-replay-missing`（提案引用的那次回放已经不在存储库里）、`skill-replay-expired(<n>d > REPLAY_RETENTION_DAYS <m>d)`（回放早于保留窗口）、`skill-replay-unchecked`（调用方根本没查——只会在代码写错时出现）、`unsupported-kind`、`empty-body`、`body-too-large`、`private-project(<名>)`、`contains-local-path(<路径>)`、`not-approved(<桶>)`。
+**本地拒绝的原因**（`publish plan` 全部列出，不只列第一条）：`publishing-disabled`、`personal-scope`（从用户存储库发布时，已合并记忆行没有记录一个真正的项目根；这类主张属于个人内容——单条 `publish <id> --write --force` 经人工复核后可显式覆盖并以 `project: global` 发布，记为 `overrode: ["policy:personal-scope(...)"]`，其余策略拒绝均不可覆盖且 `publish all` 无 `--force`）、`skills-not-enabled`、`skill-without-replay-gate`、`skill-replay-missing`（提案引用的那次回放已经不在存储库里）、`skill-replay-expired(<n>d > REPLAY_RETENTION_DAYS <m>d)`（回放早于保留窗口）、`skill-replay-unchecked`（调用方根本没查——只会在代码写错时出现）、`unsupported-kind`、`empty-body`、`body-too-large`、`private-project(<名>)`、`contains-local-path(<路径>)`、`not-approved(<桶>)`。
 
 ---
 

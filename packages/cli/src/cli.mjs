@@ -210,7 +210,7 @@ Options:
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
   --file <path>           read local input for propose, import, add or stale
-  --force                 override risk and the replay gate (never a hash fence or rule-tampering)
+  --force                 override risk and the replay gate, or single-item publish drift/personal-scope (never hash fences or rule-tampering)
   --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
   --no-export             with add or proposal accept: skip refreshing exported nebis-memory/links
   --title <text>          with add: optional human-readable title for a skill

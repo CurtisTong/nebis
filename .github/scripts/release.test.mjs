@@ -125,6 +125,44 @@ test('过滤 cli 或 nebis 任一时自动联动整个核心绑定组', async ()
   }
 })
 
+test('未指定过滤时跳过历史已发布独立版本外围包，同时发布异版本未发布外围包', async () => {
+  const oldSha = 'b'.repeat(40)
+  const { io, writes, installs, logs } = fixture({ versions: { dsh: '0.7.0', skill: '1.3.0' } })
+  io.reply = (name, stage, doc) => {
+    if (name === '@nebis/dsh') {
+      doc.gitHead = oldSha
+      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
+      return Response.json(doc)
+    }
+    return absent()
+  }
+  await release('publish', io)
+  assert.ok(!writes.includes('packages/dsh'), '历史已发布独立版本包不覆盖')
+  assert.ok(writes.includes('packages/skill'), '异版本未发布外围包正常发布')
+  assert.equal(writes.length, 6)
+  assert.ok(logs.some((line) => line.includes('@nebis/dsh@0.7.0 为历史已发布独立版本')))
+
+  const verified = fixture({ versions: { dsh: '0.7.0', skill: '1.3.0' } })
+  verified.io.reply = (name, stage, doc) => {
+    if (name === '@nebis/dsh' && stage === 'doc') {
+      doc.gitHead = oldSha
+      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
+      return Response.json(doc)
+    }
+  }
+  await release('verify', verified.io)
+  assert.equal(verified.installs.length, 1)
+  assert.ok(verified.logs.some((line) => line.includes('@nebis/dsh@0.7.0 为历史已发布独立版本')))
+
+  // 显式指定目标包时，不允许跳过不同 gitHead 的已有版本
+  const explicit = fixture({ versions: { dsh: '0.7.0' }, filter: 'dsh' })
+  explicit.io.reply = (name, stage, doc) => {
+    doc.gitHead = oldSha
+    return Response.json(doc)
+  }
+  await assert.rejects(release('publish', explicit.io), /@nebis\/dsh@0\.7\.0 gitHead 不匹配/)
+})
+
 test('核心绑定组版本不一致或入口未精确依赖当前 CLI 时，在访问注册表前失败', async () => {
   const mismatch = fixture({ versions: { nebis: '1.2.4' } })
   mismatch.io.reply = absent

@@ -64,9 +64,18 @@ async function localPackages({ run, readManifest = readJson, filter = null }) {
   if (entryManifest.dependencies?.[cli.name] !== cli.version) {
     throw new Error(`${entry.name} 必须精确依赖 ${cli.id}`)
   }
+  const cliVersion = cli.version
   const selected = parseFilter(filter)
-  if (!selected) return all
-  return all.filter((pkg) => selected.has(pkg.dir))
+  const list = selected ? all.filter((pkg) => selected.has(pkg.dir)) : all
+  return list.map((pkg) => ({ ...pkg, cliVersion, explicit: Boolean(selected) }))
+}
+
+function isHistoricalIndependent(pkg, doc, { cliVersion, explicit }) {
+  if (explicit || CORE_LOCKSTEP.includes(pkg.dir) || pkg.version === cliVersion) return false
+  if (doc.name !== pkg.name || doc.version !== pkg.version) return false
+  if (!doc.dist?.tarball?.startsWith(`${registry}/`)) return false
+  if (!doc.dist?.integrity?.startsWith('sha512-')) return false
+  return typeof doc.gitHead === 'string' && /^[0-9a-f]{40}$/i.test(doc.gitHead) && doc.gitHead !== pkg.sha
 }
 
 function checkDocument(pkg, doc) {
@@ -91,7 +100,12 @@ async function publish(packages, io) {
       const response = await get(pkg.url, { signal: AbortSignal.timeout(20_000), redirect: 'error' })
       if (response.status === 404) return pkg
       if (!response.ok) throw new Error(`${pkg.id} 发布前查询失败 HTTP ${response.status}`)
-      checkDocument(pkg, await response.json())
+      const doc = await response.json()
+      if (isHistoricalIndependent(pkg, doc, pkg)) {
+        log(`${pkg.id} 为历史已发布独立版本（gitHead ${doc.gitHead}），跳过不覆盖`)
+        return
+      }
+      checkDocument(pkg, doc)
       log(`${pkg.id} 已发布，保留现有版本`)
     }))
     return results.filter(Boolean)
@@ -213,6 +227,11 @@ async function verify(packages, io) {
       if (!urls.has(pkg)) {
         const doc = await read(pkg, pkg.url, '版本文档')
         if (!doc) return
+        if (isHistoricalIndependent(pkg, doc, pkg)) {
+          log(`${pkg.id} 为历史已发布独立版本（gitHead ${doc.gitHead}），跳过核验`)
+          pending.delete(pkg)
+          return
+        }
         urls.set(pkg, checkDocument(pkg, doc))
         log(`${pkg.id} 版本文档可见，gitHead ${pkg.sha}`)
       }

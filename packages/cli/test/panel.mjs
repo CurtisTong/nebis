@@ -3118,24 +3118,13 @@ check('待办回执随本轮事件更新，未收到或超时不能沿用成功�
   }
 })
 
-await checkAsync('回执按钮只传宿主回执号，打开单项卡，预览绑定原回执，失效后可手动核对', async () => {
+await checkAsync('已记录回执不再展示已移除的任务验收入口，失败回执保留诊断入口', async () => {
   const receipt = { id: 'current', status: 'recorded', canReview: true }
-  const task = { ...reviewTask, tool: 'deepseek-harness', reviewKind: 'routine', featured: true }
   const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT,
-    meta: { assistant: createPanel().assistant.snapshot(), receipt },
-    routes: { shortcut: ({ op, receiptId }) => op === 'receiptReview'
-      ? { ok: true, value: { receiptId, taskProject: 'demo', tasks: [task] } }
-      : { ok: false, errorKey: 'task.stale' } } })
-  await page.render().button('验收本次交付').props.onClick()
-  const opened = page.requests.at(-1).body
-  assert(opened.receiptId === receipt.id && Object.keys(opened).sort().join(',') === 'locale,op,receiptId', '导航不得指定目录或任务')
-  assert(page.render().text.includes(task.taskId) && !page.render().button('确认记录'), '回执只打开卡片')
-  await page.render().button('通过').props.onClick()
-  const preview = page.requests.at(-1).body
-  assert(preview.op === 'feedbackPreview' && preview.receiptId === receipt.id && preview.reviewToken === task.reviewToken, '预览丢失绑定')
-  assert(page.render().button('返回任务列表') && !page.render().button('确认记录'), '失效预览必须回到手选')
-  page.store.set({ meta: { ...page.store.get().meta, receipt: { ...receipt, canReview: false } } })
-  assert(!page.render().button('验收本次交付') && page.render().button('审阅任务'), '失效回执不得保留直达入口')
+    meta: { assistant: createPanel().assistant.snapshot(), receipt } })
+  assert(!page.render().button('验收本次交付') && !page.render().button('审阅任务'), '已移除的任务验收入口不得再出现')
+  page.store.set({ meta: { ...page.store.get().meta, receipt: { id: 'err-1', status: 'failed', reason: 'timeout' } } })
+  assert(page.render().button('检查记录'), '失败回执应保留诊断入口')
 })
 
 await checkAsync('快捷路由拒绝已移除的验收操作、额外参数与跨源访问', async () => {
@@ -3270,12 +3259,10 @@ await checkAsync('复盘详情区分触发原因、耗时、结果与未知用�
     { kind: 'reflection', trigger: 'background', mode: 'auto', outcome: 'failed', durationMs: 321, tokens: null, count: 0 },
     { kind: 'reflection', trigger: 'manual', mode: 'manual', outcome: 'success', durationMs: 90, tokens: 123, count: 1 },
   ] })
-  page.store.set({ today: { value: { reflectionUsage: { basis: 'scenario', attempts: 2, unknownTokens: 1, unpriced: 1, tokens: null,
-    costs: [{ currency: 'USD', amount: 0.004 }] } } } })
   await click('人工审阅')
   await click('操作历史')
   const { text } = page.render()
-  for (const label of ['后台触发', '手动发起', '失败', '已完成', '耗时 321 毫秒', 'Token —', 'Token 123', '情景费用', 'USD 0.004', '未计价 1 次']) {
+  for (const label of ['后台触发', '手动发起', '失败', '已完成', '耗时 321 毫秒', 'Token —', 'Token 123']) {
     assert(text.includes(label), `复盘详情缺少 ${label}`)
   }
   assert(!page.requests.length, '查看复盘详情不得开启自动化')
@@ -3284,13 +3271,10 @@ await checkAsync('复盘详情区分触发原因、耗时、结果与未知用�
 await checkAsync('待办根据当前工作选择主行动，并与知识和活动分区', async () => {
   const { page, click } = reviewPage({ run: async () => { throw new Error('切页不应写入') } })
   const main = () => page.render().withClass('nb-main-action')[0]?.children[0]
-  const title = () => page.render().withClass('nb-summary__title')[0]?.children[0]
   assert(page.render().button('待办').props['aria-current'] === 'page', '应从待办开始')
   assert(!page.render().withClass('nb-flow').length && !page.render().button('知识效果'), '首页堆叠了统计和知识筛选')
   const report = { ...FIXTURE_REPORT, gate: { pending: { rows: [], total: 0 } } }
-  page.store.set({ report, today: { value: { pending: 2, learnable: 4 } } })
-  assert(title() === '2 项任务待验收' && main() === '任务验收', '有验收任务时不应宣告清空')
-  page.store.set({ today: { value: { pending: 0, learnable: 4 } } })
+  page.store.set({ report, today: { value: { learnable: 4 } } })
   assert(main() === '立即复盘', '有可复盘记录时缺少复盘入口')
   const { meta } = page.store.get()
   page.store.set({ meta: { ...meta, assistant: { ...meta.assistant, needsExport: true } } })
@@ -3384,24 +3368,24 @@ await checkAsync('撤销成功后立即使搜索失效，不等待下次轮询',
   assert(page.render().text.includes('重新搜索') && page.store.get().shortcut.query === '路径', '应保留关键词并提示重搜')
 })
 
-check('只有确认任务数为零才显示清空，未知和加载中单独呈现', () => {
+check('只有确认今日状态正常且无待办时才显示清空，降级和加载中单独呈现', () => {
   const { page } = reviewPage({ run: async () => ({ ok: false }) })
   page.store.set({ report: { ...FIXTURE_REPORT, gate: { pending: { total: 0, rows: [] } } } })
   for (const [today, title] of [[null, '正在检查待办…'], [{ loading: true }, '正在检查待办…'],
-    [{ value: { pending: null } }, '有待办信息暂时无法读取'], [{ value: {} }, '有待办信息暂时无法读取'],
-    [{ value: { pending: 0 } }, '待办已处理完']]) {
+    [{ value: { degraded: true } }, '有待办信息暂时无法读取'], [{ error: 'timeout' }, '有待办信息暂时无法读取'],
+    [{ value: { degraded: false } }, '待办已处理完']]) {
     page.store.set({ today })
     assert(page.render().withClass('nb-summary__title')[0].children[0] === title, `预期 ${title}`)
   }
 })
 
-await checkAsync('首份报告失败不阻断任务验收、知识和活动，恢复后保留上下文', async () => {
+await checkAsync('首份报告失败不阻断更多操作、知识和活动，恢复后保留上下文', async () => {
   const timers = []
   let failed = true
   const page = mountPage({ locale: 'zh', timers, routes: {
     revision: () => ({ ok: true, value: { revision: 1, watching: true, assistant: { mode: 'manual', scope: 'user', history: [] } } }),
     report: () => failed ? { ok: false, error: 'report timeout' } : { ok: true, value: FIXTURE_REPORT },
-    shortcut: ({ op }) => ({ ok: true, value: { pending: { tasks: [] }, knowledge: { versions: [] }, search: { hits: [] } }[op] ?? {} }),
+    shortcut: ({ op }) => ({ ok: true, value: { knowledge: { versions: [] }, search: { hits: [] } }[op] ?? {} }),
   } })
   page.render()
   const stop = page.effects[0]()
@@ -3413,7 +3397,6 @@ await checkAsync('首份报告失败不阻断任务验收、知识和活动，�
   try {
     await settle()
     assert(page.render().text.includes('report timeout') && !page.render().text.includes('待办已处理完'), '报告错误应可见')
-    await click('任务验收')
     await click('更多')
     await click('活动')
     assert(page.render().text.includes('操作历史') && !page.render().withClass('nb-flow').length, '不可伪造空统计')

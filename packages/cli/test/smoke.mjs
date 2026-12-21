@@ -14502,15 +14502,15 @@ check('the docs count the packages that actually exist, in both languages', () =
     }
   }
 
-  // And the workflow lists exactly the workspace, so the two cannot drift.
-  const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8')
-  const match = workflow.match(/const dirs = \[([^\]]+)\]/)
-  const listed = new Set(match ? [...match[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]) : [])
+  // And the release script lists exactly the workspace, so the two cannot drift.
+  const releaseScript = fs.readFileSync(path.join(REPO, '.github', 'scripts', 'release.mjs'), 'utf8')
+  const match = releaseScript.match(/export const WORKSPACE_PACKAGES = \[([^\]]+)\]/)
+  const listed = new Set(match ? [...match[1].matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]) : [])
   for (const dir of workspace) {
-    if (!listed.has(dir)) throw new Error(`release.yml does not list packages/${dir}`)
+    if (!listed.has(dir)) throw new Error(`release.mjs does not list packages/${dir}`)
   }
   for (const dir of listed) {
-    if (!workspace.includes(dir)) throw new Error(`release.yml names packages/${dir}, which does not exist`)
+    if (!workspace.includes(dir)) throw new Error(`release.mjs names packages/${dir}, which does not exist`)
   }
 })
 

@@ -9,7 +9,7 @@ name: release
 # npm 将工作流的 OIDC 身份换为短期凭据。ENEEDAUTH 或发布时的 404 请先检查上述配置。
 #
 # Tag 约定（RFC-0002 V1 独立 SemVer）：
-#   v<ver>              核心绑定组（@nebis/cli + @nebis/nebis）及同版本外围包发布
+#   v<ver>              全量检查/核心里程碑发布（校验 cli/nebis 等于 tag，跳过历史已发布独立版本外围包）
 #   @nebis/<dir>@<ver>  指定单包独立发布（cli 或 nebis 会自动联动核心绑定组）
 
 on:
@@ -92,14 +92,7 @@ jobs:
                 exit 1
               fi
             done
-            selected=$(node -e '
-              const fs = require("fs");
-              const tag = process.argv[1];
-              const dirs = ["cli", "nebis", "skill", "dsh", "opencode", "registry", "provider-gbrain"];
-              const matched = dirs.filter((d) => JSON.parse(fs.readFileSync(`packages/${d}/package.json`, "utf8")).version === tag);
-              process.stdout.write(matched.join(","));
-            ' "$tag")
-            echo "packages=$selected" >> "$GITHUB_OUTPUT"
+            echo "packages=" >> "$GITHUB_OUTPUT"
           else
             echo "packages=${{ inputs.packages }}" >> "$GITHUB_OUTPUT"
           fi

@@ -4074,7 +4074,7 @@ window.__ModuleLoader__.load({
       const initial = (key) => key === 'activity' ? { view: 'history' } : key === 'inbox' ? null : { view: key }
       const saved = (state) => {
         const panel = state.shortcut
-        if (!panel || !['search', 'knowledge', 'pending', 'feedbackPreview', 'undo'].includes(panel.view)) return state.savedPanels
+        if (!panel || !['search', 'knowledge', 'undo'].includes(panel.view)) return state.savedPanels
         return { ...state.savedPanels, [slot(state)]: panel }
       }
       const navigate = (page, knowledgeView) => {
@@ -4088,7 +4088,6 @@ window.__ModuleLoader__.load({
         delete savedPanels[key]
         if (page !== state.page) ownElement(`nb-nav-${page}`)?.focus?.()
         store.set({ ...next, savedPanels, shortcut })
-        if (key === 'inbox' && shortcut?.view === 'pending' && !shortcut.busy && shortcut.revision !== state.meta.revision) return run('pending')
         if (key === 'corrections') return run('corrections')
         if (key === 'knowledge' && !shortcut.busy && (!shortcut.value || shortcut.revision !== state.meta.revision)) {
           return run('knowledge')
@@ -4120,11 +4119,10 @@ window.__ModuleLoader__.load({
         if (current && !current.busy) store.set({ shortcut: { ...current, error: null, errorKey: null, ...patch } })
       }
       const run = async (op, params) => {
-        const { shortcut: active, meta, today } = store.get()
-        const shortcut = active ?? (op === 'feedbackPreview' && today?.value?.reminder?.taskId === params?.taskId
-          ? { view: 'feedbackPreview' } : null)
+        const { shortcut: active, meta } = store.get()
+        const shortcut = active
         if (!meta?.assistant || !shortcut || shortcut.busy) return
-        const writing = ['settings', 'reflect', 'apply', 'rollback', 'feedbackConfirm', 'correctionConfirm', 'correctionSuggest', 'governConfirm'].includes(op)
+        const writing = ['settings', 'reflect', 'apply', 'rollback', 'correctionConfirm', 'correctionSuggest', 'governConfirm'].includes(op)
         const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
@@ -4166,8 +4164,7 @@ window.__ModuleLoader__.load({
         const savedPanels = { ...(overlay ? saved(state) : state.savedPanels) }
         if (!overlay) delete savedPanels[slot(state)]
         store.set({ savedPanels, shortcut: { view, ...patch } })
-        if (view === 'receiptReview') return run(view, { receiptId: patch.receiptId })
-        if (['doctor', 'preview', 'pending', 'knowledge', 'corrections'].includes(view)) return run(view)
+        if (['doctor', 'preview', 'knowledge', 'corrections'].includes(view)) return run(view)
         if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
       }
       const toggle = (view) => (event) => {
@@ -5025,9 +5022,6 @@ window.__ModuleLoader__.load({
             h('strong', null, word(t, `receipt.${status}`, t('receipt.unknown'))),
             receipt?.at ? h('time', { dateTime: receipt.at, title: receipt.at }, formatters.time(receipt.at)) : null,
             receipt?.reason ? word(t, `receipt.${receipt.reason}`, '') : null),
-          status === 'recorded' ? receipt.canReview === true
-            ? shortcutButton(t('quick.receiptReview'), () => controls.show('receiptReview', { receiptId: receipt.id }), { disabled: !!writing })
-            : shortcutButton(t('task.review'), controls.toggle('pending'), { disabled: !!writing }) : null,
           check ? shortcutButton(t('receipt.check'), controls.toggle('doctor'), { disabled: !!writing }) : null),
         mismatch)
     }
@@ -5113,66 +5107,6 @@ window.__ModuleLoader__.load({
           task.recheck ? t('task.recheck') : corrected && task.accepted == null ? t('task.again') : null,
           task.reviewKind === 'diagnostic' && t('task.diagnostic'),
           task.reviewKind === 'sample' && [t('task.sample'), task.sampleProbability != null && `${task.sampleProbability * 100}%`].filter(Boolean).join(' ')))
-    }
-
-    // 仅在前台可见的卡片进入视口后上报。折叠列表、后台请求和未知环境均不推断展示。
-    const displayedReviews = new WeakSet()
-    function observeReview(task) {
-      if (task.reviewKind !== 'sample' || !task.reviewToken || displayedReviews.has(task) || typeof IntersectionObserver !== 'function') return null
-      let stop
-      return (node) => {
-        stop?.()
-        if (!node) return
-        const doc = node.ownerDocument
-        const observer = new IntersectionObserver((entries) => {
-          const entry = entries.at(-1)
-          if (!node.isConnected || doc.visibilityState !== 'visible' || !entry?.isIntersecting || entry.intersectionRatio < 0.5 ||
-              entry.isVisible === false || node.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) return
-          stop()
-          displayedReviews.add(task)
-          void shortcutRequest('reviewDisplayed', null, { taskId: task.taskId, reviewToken: task.reviewToken })
-        }, { threshold: 0.5, trackVisibility: true, delay: 100 })
-        const watch = () => {
-          observer.disconnect()
-          if (doc.visibilityState === 'visible') observer.observe(node)
-        }
-        stop = () => {
-          doc.removeEventListener('visibilitychange', watch)
-          observer.disconnect()
-        }
-        doc.addEventListener('visibilitychange', watch)
-        watch()
-      }
-    }
-
-    function TaskReview({ t, panel, controls, scopeLabel }) {
-      const { view, value } = panel
-      const { show, run } = controls
-      const back = shortcutButton(t('task.back'), () => show('pending'))
-      const project = value.taskProject ? fill(t('task.location'), { project: value.taskProject }) : t('task.home')
-      const heading = h('div', { className: 'nb-quick__line' }, h('span', null, scopeLabel), h('span', null, project))
-      if (view === 'feedbackConfirm') return h(React.Fragment, null, heading,
-        h('div', { role: 'status' }, t(`task.${value.status}`), ' · ', value.taskId), h('div', null, back))
-      if (view === 'feedbackPreview') return h(React.Fragment, null, heading,
-        h(TaskInfo, { t, task: value.task }), h('strong', null, t(`task.${value.status}`)),
-        h('div', { className: 'nb-note' }, t(value.status === 'skip' ? 'task.defer' : 'task.notice')),
-        h('div', { className: 'nb-quick__row' }, shortcutButton(t('task.confirm'),
-          () => run('feedbackConfirm', { token: value.token }), { className: 'nb-btn nb-btn--solid nb-btn--primary' }), back))
-      const first = value.tasks.find((task) => task.featured) ?? (value.tasks[0]?.reviewKind == null ? value.tasks[0] : null)
-      const list = (tasks) => h('ul', { className: 'nb-quick__list' }, tasks.map((task) =>
-        h('li', { key: task.taskId, ref: observeReview(task) }, h(TaskInfo, { t, task }), task.reviewToken ?
-          h('div', { className: 'nb-quick__row' }, ['accepted', 'corrected', 'rejected', 'skip'].map((status) =>
-            shortcutButton(t(`task.${status}`), () => run('feedbackPreview', { taskId: task.taskId, reviewToken: task.reviewToken, status, receiptId: value.receiptId }),
-              { key: status, 'aria-label': `${t(`task.${status}`)} · ${task.taskId}` }))) : null)))
-      const group = (key, tasks) => tasks.length ? h('details', null,
-        h('summary', null, t(key), ` (${tasks.length})`), list(tasks)) : null
-      const rest = value.tasks.filter((task) => task !== first)
-      return h(React.Fragment, null, heading,
-        value.incomplete ? h('div', { className: 'nb-approve__warnings' }, t('quick.incomplete')) : null,
-        value.tasks.some((task) => !task.reviewToken) ? h('div', { className: 'nb-note' }, t('task.legacy')) : null,
-        first ? list([first]) : !value.tasks.length ? t('task.empty') : null,
-        group('task.diagnostic', rest.filter((task) => task.reviewKind === 'diagnostic')),
-        group('task.other', rest.filter((task) => task.reviewKind !== 'diagnostic')))
     }
 
     function CorrectionReview({ t, panel, controls, assistant }) {
@@ -5340,17 +5274,6 @@ window.__ModuleLoader__.load({
       return [formatters.time(entry.at), word(t, `event.${entry.kind}`, entry.kind), result].filter((v) => v != null).join(' · ')
     }
 
-    function ReflectionUsage({ t, usage }) {
-      if (!usage) return null
-      const cost = usage.costs.map(({ currency, amount }) => `${currency} ${amount}`).join(' · ') || '—'
-      return h('div', { className: 'nb-note' }, fill(t('reflection.today'), {
-        basis: usage.basis ? t(`impact.${usage.basis}`) : '—',
-        attempts: formatters.count(usage.attempts), tokens: formatters.count(usage.tokens), cost,
-      }), usage.unknownTokens || usage.unpriced ? h('div', null, fill(t('reflection.unknown'), {
-        unknown: formatters.count(usage.unknownTokens), unpriced: formatters.count(usage.unpriced),
-      })) : null, usage.incomplete ? h('div', null, t('quick.incomplete')) : null)
-    }
-
     function ShortcutPanel({ state, controls, t, scopeLabel, history }) {
       const { shortcut: panel, meta, today, report } = state
       if (!panel) return null
@@ -5373,10 +5296,7 @@ window.__ModuleLoader__.load({
       let content = null
       if (modePanel) {
         content = h(React.Fragment, null, h(ModeSettings, { assistant, panel, controls, t, scopeLabel, handoff }),
-          h(ReflectionUsage, { t, usage: today?.value?.reflectionUsage }),
           !assistant.error ? h('div', null, link('history')) : null)
-      } else if (['pending', 'receiptReview', 'feedbackPreview', 'feedbackConfirm'].includes(view) && value) {
-        content = h(TaskReview, { t, panel, controls, scopeLabel })
       } else if (view === 'knowledge' && value) {
         content = h(KnowledgeImpact, { t, panel, controls })
       } else if (view === 'more') {
@@ -5420,8 +5340,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'nb-quick__row' }, shortcutButton(t('mode.title'), () => show('mode')), link('history'),
               assistant.needsExport ? link('preview') : null)) : null)
       } else if (view === 'history') {
-        content = h(React.Fragment, null, h(ReflectionUsage, { t, usage: today?.value?.reflectionUsage }),
-          history.length ? h('ol', { className: 'nb-quick__list' }, history.map((entry, index) =>
+        content = history.length ? h('ol', { className: 'nb-quick__list' }, history.map((entry, index) =>
           h('li', { key: index },
             h('div', { className: 'nb-quick__line' }, eventText(t, entry), entry.id ? h('code', null, entry.id) : null,
               entry.kind === 'merged' && entry.id && entry.canRollback === true
@@ -5431,7 +5350,7 @@ window.__ModuleLoader__.load({
               word(t, `reflection.${entry.trigger}`, '—'), h('div', { className: 'nb-note' }, fill(t('reflection.detail'), {
                 tokens: formatters.count(entry.tokens), duration: formatters.count(entry.durationMs), count: formatters.count(entry.count),
               }))) : null,
-            entry.claim ? h('div', null, entry.claim) : null, entry.reason ? h('div', { className: 'nb-note' }, entry.reason) : null))) : t('quick.empty'))
+            entry.claim ? h('div', null, entry.claim) : null, entry.reason ? h('div', { className: 'nb-note' }, entry.reason) : null))) : t('quick.empty')
       } else if (view === 'undo') {
         const match = history.find((entry) => entry.id === panel.id && entry.kind === 'merged' && entry.canRollback === true)
         const reason = (panel.reason ?? '').trim()
@@ -5469,10 +5388,9 @@ window.__ModuleLoader__.load({
         content,
         busy ? h('div', { role: 'status' }, t('act.busy')) : null,
         error ? h('div', { className: 'nb-approve__error', role: 'alert' }, error,
-          ['doctor', 'preview', 'knowledge', 'pending'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
+          ['doctor', 'preview', 'knowledge'].includes(view) ? shortcutButton(t('act.retry'), () => show(view)) : null,
           view.startsWith('govern') ? shortcutButton(t('gov.back'), () => show('knowledge')) : null,
           ['correctionPreview', 'correctionConfirm'].includes(view) ? shortcutButton(t('corr.back'), () => show('corrections')) : null,
-          ['receiptReview', 'feedbackPreview', 'feedbackConfirm'].includes(view) ? shortcutButton(t('task.back'), () => show('pending')) : null,
           view === 'reflect' ? link('doctor') : null) : null,
       )
     }
@@ -5547,14 +5465,12 @@ window.__ModuleLoader__.load({
       const total = num(pending.total)
       const rows = Array.isArray(pending.rows) ? pending.rows.filter((row) => rowShown(row, state.filter)) : []
       const first = rows.find((row) => !row.veto) ?? rows[0]
-      const taskCount = Number.isInteger(day?.pending) && day.pending >= 0 ? day.pending : null
-      const prompt = day?.reminder !== null && !(day?.scope === 'user' && state.meta.receipt?.id)
       const busy = Boolean(shortcut?.writing || state.action?.busy)
       const running = phase && phase !== 'idle'
       const issue = assistant.handoff || assistant.error || (mode !== 'manual' && !assistant.available)
       const empty = report?.coverage?.queue?.complete === null && !report?.history?.days && !report?.capture?.records && !report?.gate?.filed
       const next = running ? 'progress' : issue ? 'issue' : mode === 'paused' ? 'resume'
-        : assistant.needsExport ? 'preview' : total > 0 && pending.rows?.length ? 'review' : taskCount && prompt ? 'pending'
+        : assistant.needsExport ? 'preview' : total > 0 && pending.rows?.length ? 'review'
           : !capped && (hasBatch || day?.learnable > 0) ? 'reflect' : 'idle'
       const trigger = (view, label, main = false) => shortcutButton(label, controls.toggle(view), {
         className: main ? 'nb-btn nb-main-action' : 'nb-btn', disabled: busy,
@@ -5562,7 +5478,6 @@ window.__ModuleLoader__.load({
         'aria-describedby': view === 'reflect' ? 'nb-reflect-note' : undefined,
       })
       const count = formatters.count
-      const taskLabel = fill(t('home.tasks'), { n: count(taskCount) })
       const proposalLabel = total === 1 ? t('summary.single') : fill(t('summary.pending'), { n: count(total) })
       const batchLabel = batch?.records != null ? fill(t('quick.batch'), { n: count(batch.records) }) : t('home.reflect')
       const facts = [
@@ -5599,11 +5514,6 @@ window.__ModuleLoader__.load({
             { className: 'nb-btn nb-main-action', disabled: busy })
             : shortcutButton(t('home.reset'), onReset, { className: 'nb-btn nb-main-action', disabled: busy })
           break
-        case 'pending':
-          title = taskLabel
-          description = t('home.reviewTasks')
-          button = trigger('pending', t('quick.pending'), true)
-          break
         case 'reflect':
           title = batchLabel
           description = assistant.available ? t('quick.model') : t('home.unavailable')
@@ -5612,18 +5522,16 @@ window.__ModuleLoader__.load({
         default:
           if (today?.error || today?.errorKey || total > 0 || day?.degraded) title = t('home.unknown')
           else if (!today || today.loading) title = t('home.loading')
-          else if (taskCount === null) title = t('home.unknown')
           else if (capped && (hasBatch || day?.learnable > 0)) title = t('home.limit')
-          else title = taskCount ? t('quick.today') : t(empty ? 'home.empty' : 'home.clear')
+          else title = t(empty ? 'home.empty' : 'home.clear')
           description = empty ? t('home.emptyNote') : history.length ? eventText(t, history[0]) : t('home.noAction')
           button = empty ? trigger('doctor', t('quick.doctor'), true)
             : shortcutButton(t('home.openActivity'), () => controls.navigate('activity'), { className: 'nb-btn nb-main-action', disabled: busy })
       }
       if (!report) return h('div', { className: 'nb-quick' },
-        h('div', { className: 'nb-tools' }, trigger('pending', t('quick.pending')), trigger('more', t('quick.more'))),
+        h('div', { className: 'nb-tools' }, trigger('more', t('quick.more'))),
         h(ShortcutPanel, { state, controls, t, scopeLabel, history }))
       const details = [
-        day?.tasks != null && fill(t('quick.tasks'), { n: day.tasks }),
         hasBatch && next !== 'reflect' && next !== 'progress' && batchLabel,
         !hasBatch && day?.counter != null && day.threshold != null && fill(t('quick.progress'), { n: day.counter, limit: day.threshold }),
         !hasBatch && day?.learnable > 0 && fill(t('quick.learnable'), { n: day.learnable }),
@@ -5636,12 +5544,9 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'nb-summary__title', role: running ? 'status' : undefined }, title),
             h('div', { className: 'nb-spot__note', id: next === 'reflect' ? 'nb-reflect-note' : undefined, role: issue ? 'alert' : undefined }, description)),
           button),
-        !shortcut && prompt && day?.reminder && !busy ? h(TaskReview, { t, controls, scopeLabel,
-          panel: { view: 'pending', value: { taskProject: day.taskProject, tasks: [day.reminder] } } }) : null,
         h('div', { className: 'nb-tools' },
           day?.corrections > 0 ? shortcutButton(`${t('quick.corrections')} · ${day.corrections}`,
             () => controls.navigate('knowledge', 'corrections'), { disabled: busy }) : null,
-          next !== 'pending' ? trigger('pending', taskCount ? taskLabel : t('quick.pending')) : null,
           trigger('more', t('quick.more')),
           details.length ? h('span', { className: 'nb-context' }, details.join(' · ')) : null),
         mode !== 'manual' || capped ? h('div', { className: 'nb-quick__line' },

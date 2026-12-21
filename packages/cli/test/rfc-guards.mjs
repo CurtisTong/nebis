@@ -357,6 +357,20 @@ test('D3 machine aliases: hidden from default help but callable at top level and
   const check = runCli(['reflect-submit', '--check', '--json'], root)
   assert.equal(check.status, 0, check.stderr)
   assert.equal(JSON.parse(check.stdout).supported, true)
+
+  const hookRes = runCli(['hook', '--json'], root)
+  assert.doesNotMatch(hookRes.stderr, /unknown command/i, 'hook top-level alias resolves')
+  for (const alias of ['record', 'usage', 'propose']) {
+    const res = runCli([alias, '--json'], root)
+    assert.doesNotMatch(res.stderr, /unknown command/i, `${alias} top-level alias resolves`)
+    assert.doesNotMatch(res.stdout, /unknown command/i, `${alias} top-level alias resolves`)
+  }
+  const opsGroup = JSON.parse(runCli(['ops', '--json'], root).stdout)
+  const assetGroup = JSON.parse(runCli(['asset', '--json'], root).stdout)
+  for (const alias of ['hook', 'record', 'usage', 'reflect-submit']) {
+    assert.ok(opsGroup.commands.includes(alias), `${alias} is exposed under ops group`)
+  }
+  assert.ok(assetGroup.commands.includes('propose'), 'propose is exposed under asset group')
 })
 
 function importedSpecifiers(source) {
@@ -381,10 +395,24 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
 })
 
-test('cli split: 3 active command groups live in modules and cli.mjs stays a thin dispatcher', async () => {
+test('cli split: 3 active command groups live in modules and cli.mjs stays a thin dispatcher', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-groups-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const cliSource = fs.readFileSync(path.join(srcDir, 'cli.mjs'), 'utf8')
   const lines = cliSource.split('\n').length - 1
   assert.ok(lines <= 600, `cli.mjs is ${lines} lines; keep the dispatcher thin`)
+  const groupBlock = cliSource.match(/const COMMAND_GROUPS = \{([\s\S]*?)\n\}/)
+  assert.ok(groupBlock, 'cli.mjs declares COMMAND_GROUPS')
+  const declaredGroups = [...groupBlock[1].matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1])
+  assert.deepEqual(declaredGroups, ['asset', 'remote', 'ops'], 'COMMAND_GROUPS has exactly the 3 active groups')
+  for (const [group, expectedCount] of [['asset', 14], ['remote', 4], ['ops', 13]]) {
+    const res = runCli([group, '--json'], root)
+    assert.equal(res.status, 0, res.stderr)
+    const payload = JSON.parse(res.stdout)
+    assert.equal(payload.group, group)
+    assert.equal(payload.status, 'active')
+    assert.equal(payload.commands.length, expectedCount, `${group} group has ${expectedCount} commands`)
+  }
   const groups = {
     'cli-stdin.mjs': ['readStdin'],
     'commands-hook.mjs': ['cmdHook', 'cmdRecord', 'reportHookSkip'],
