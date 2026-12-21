@@ -4204,7 +4204,13 @@ window.__ModuleLoader__.load({
         show('mode')
         return run('settings', { mode: 'paused' })
       }
-      return { show, toggle, edit, close, run, navigate, pause }
+      const manual = (event) => {
+        if (store.get().shortcut?.writing) return
+        store.rememberOpener('shortcut', event?.currentTarget)
+        show('mode')
+        return run('settings', { mode: 'manual' })
+      }
+      return { show, toggle, edit, close, run, navigate, pause, manual }
     }
 
     function shortcutButton(label, onClick, props = {}) {
@@ -5551,11 +5557,18 @@ window.__ModuleLoader__.load({
           description = batch?.records ? batchLabel : scopeLabel
           button = mode === 'auto' && shortcut?.view !== 'mode' ? shortcutButton(t('mode.pause'), controls.pause, { className: 'nb-btn nb-main-action', disabled: busy }) : null
           break
-        case 'issue':
+        case 'issue': {
           title = t('home.problem')
           description = assistant.handoff ? t(assistant.handoff === 'environment' ? 'mode.environment' : 'mode.handoff') : assistant.error || t('home.unavailable')
-          button = trigger('mode', t('mode.issue'), true)
+          // 失败后主卡片直接给出可执行的恢复动作，不必先在模式抽屉里找入口。
+          const recover = []
+          if (mode !== 'manual') recover.push(shortcutButton(t('mode.switch'), () => controls.manual(), { disabled: busy }))
+          if (mode === 'manual' && assistant.available && !capped) recover.push(trigger('reflect', t('quick.reflect'), false))
+          button = recover.length
+            ? h('div', { className: 'nb-quick__row' }, ...recover, trigger('mode', t('mode.issue'), true))
+            : trigger('mode', t('mode.issue'), true)
           break
+        }
         case 'resume':
           title = t('home.pause')
           description = t('home.pauseNote')

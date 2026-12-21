@@ -424,7 +424,9 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     }
     if (!batch.due || !batch.batch?.id) throw new Error('No records to review')
     const { id, attempts } = batch.batch
-    const retry = automatic ? { id, attempt: attempts } : null
+    // 手动复盘也记下本次读取回执：失败后用户明确切回全自动时，只有这次
+    // 本窗口刚读过的尝试可以续接，外部或更早的批次仍按 stale 暂停。
+    const retry = { id, attempt: attempts }
     try {
       guard()
     } catch (error) {
@@ -531,8 +533,11 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     if (!active || configuring) return
     refresh()
     try {
-      if (loadError || !checkEnvironment() || job || writing || now() < nextCheck || now() < state.retryAfter) return
+      if (loadError || job || writing || now() < nextCheck || now() < state.retryAfter) return
+      // 模型尚未就绪时不能核对环境指纹：否则宿主刚启动、会话选型还没恢复，
+      // 已授权的全自动会被误判成环境变化而停用。
       if (state.mode !== 'auto' || !model) return
+      if (!checkEnvironment()) return
       if (!state.submitting && !state.pendingExport && (due() !== true || usedToday() >= state.dailyLimit)) return
       startJob(true)
     } catch (error) { recordError(error, state.mode === 'auto') }

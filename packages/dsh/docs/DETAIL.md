@@ -39,6 +39,13 @@ recording. Older hosts keep their existing controls.
   a separate daemon. It takes over only unprocessed open batches and never opens
   one automatically below `N_TASKS`. The default daily limit is 3 runs (1–20).
   Automation pauses after 2 consecutive failures by default (1–5).
+- A failed reflection stays recoverable: the problem card offers **Switch to
+  manual** and, in manual review, **Reflect now**. The host records a retry
+  receipt for its own just-read attempt even for manual runs, so explicitly
+  switching to **Fully automatic** after a manual failure continues that same
+  batch; batches read externally or receipts cleared by returning to manual
+  stay `stale`. Mode checks wait for the model before comparing the environment
+  fingerprint, so startup ordering cannot falsely pause an authorized batch.
 - Successful submission closes the batch. Manual submissions await review.
   Automation considers only the new memory additions from that submission.
   They need distinct observed sessions from trusted sources, declared and

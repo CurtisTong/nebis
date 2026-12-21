@@ -193,6 +193,29 @@ test('已由外部读取的批次不被自动接管；旧 CLI 不得启动模型
   assert.equal(g.assistant.snapshot().used, 0)
 })
 
+test('手动复盘失败后切回全自动会续接这次读取并执行', async (t) => {
+  let attempts = 0
+  const f = fixture(t, { reflector: async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('offline')
+    return [proposal]
+  } })
+  assert.equal(f.assistant.reflect().ok, true)
+  await f.assistant.settled()
+  assert.equal(f.assistant.snapshot().mode, 'manual')
+  assert.match(f.assistant.snapshot().error, /offline/)
+  assert.equal(f.calls.filter(([op]) => op === 'reflect').length, 1)
+  assert.equal((await f.assistant.configure(auto)).ok, true)
+  await f.assistant.settled()
+  assert.equal(f.calls.filter(([op]) => op === 'reflect').length, 2)
+  assert.deepEqual(f.submissions.map((row) => [row.auto, row.attempt]), [[true, 2]])
+  const snapshot = f.assistant.snapshot()
+  assert.equal(snapshot.mode, 'auto')
+  assert.equal(snapshot.error, null)
+  assert.equal(snapshot.used, 2)
+  assert.equal(snapshot.history.some((row) => row.kind === 'merged'), true)
+})
+
 test('两个宿主共享授权时只执行一次，在另一端暂停也能阻止采纳', async (t) => {
   const stateFile = path.join(temp(t), 'shared.json')
   const started = deferred()

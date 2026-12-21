@@ -42,7 +42,7 @@ npm i -D @nebis/dsh
 - **资产库（默认）**：与独立 AI 资产库页共用同一份 `nebis ui --json` 数据模型，在宿主插槽内以 React 视图呈现。包含摘要卡（已沉淀资产、近 30 天复用、待沉淀线索、核验依据）、**我的资产**（场景/类型筛选与搜索）、**待沉淀**（收进线索、编辑草稿、收进资产库或拒绝）和**团队与流转**（可推荐资产、团队目录、管理者审计）。收进走 `nebis import --draft --write`，只生成待审提案；采纳提案仍先打开完整摘要，再走原有的确认动作。摘要卡里的「近 30 天复用」只计单条资产的复用；生成的 `nebis-memory` 整包读取单列并标明不计入复用。点「待沉淀线索」直接进入待沉淀页签；筛选条会显示当前结果数、提供「清除筛选」，没有匹配时说明是筛选所致。
 - **Inbox（收件箱）**：显示连接状态、本轮回执及待审提案；底层调用 `nebis proposal accept` / `reject`（不提供 `--force` 或批量合入）。
 - **Knowledge（知识）**：包含经验检索、**Knowledge impact**（30 天曝光/读取/采纳/复发与治理建议）、**Repeated corrections**（重复纠正归类与跟进）及 **Source lookup**（`nebis trace` 链路追踪）。
-- **Activity（活动）**：展示 **Reflect now**（以及默认关闭的 **Fully automatic** 全自动模式，默认每日最多 3 次、连续失败 2 次自动暂停）、可撤销记忆的 **Undo**、近期决策、漏斗概览及可选 **Team ledger**（当 `panel.ledger` 指向 `nebis.ledger` 文件时）。
+- **Activity（活动）**：展示 **Reflect now**（以及默认关闭的 **Fully automatic** 全自动模式，默认每日最多 3 次、连续失败 2 次自动暂停）、可撤销记忆的 **Undo**、近期决策、漏斗概览及可选 **Team ledger**（当 `panel.ledger` 指向 `nebis.ledger` 文件时）。复盘失败时问题卡直接提供**切回人工审阅**与**立即复盘**；手动尝试会保留本窗口的本次读取回执，显式开启全自动后可续接该批次，不再直接按 stale 暂停。
 
 说明：
 - **版本策略**：`@nebis/dsh` 按 RFC-0002 V1 采用独立 SemVer；与 `@nebis/cli` 版本存在差异时，收件箱与状态栏会展示版本提示。

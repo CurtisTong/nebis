@@ -3516,6 +3516,32 @@ await checkAsync('切换模式需单独确认，暂停和切回人工不授权�
   assert(page.render().button('人工审阅'), '没有返回人工模式')
 })
 
+await checkAsync('复盘失败后在卡片上可直接切回人工审阅或重试', async () => {
+  const base = { version: 1, mode: 'auto', available: true, scope: 'user', phase: 'idle', dailyLimit: 3, failureLimit: 2, used: 1, failures: 1, error: 'DSH 复盘响应没有可验证的草稿', history: [] }
+  const page = mountPage({ locale: 'zh', report: FIXTURE_REPORT, meta: { assistant: base }, routes: {
+    shortcut: (body) => ({ ok: true, value: { ...base, version: page.requests.length + 1,
+      mode: body.mode ?? base.mode, phase: body.op === 'reflect' ? 'reading' : 'idle', error: body.mode === 'manual' ? null : base.error } }),
+  } })
+  const click = async (label) => {
+    const button = page.render().button(label)
+    assert(button && !button.props.disabled, `缺少可用操作 ${label}`)
+    await button.props.onClick()
+    await settle()
+  }
+  await click('切回人工审阅')
+  assert(page.requests[0].body.op === 'settings' && page.requests[0].body.mode === 'manual', '失败卡片应直接发出切回人工审阅')
+  assert(page.store.get().meta.assistant.mode === 'manual' && page.store.get().meta.assistant.error === null, '切回后应立即回到人工模式')
+  // 人工复盘失败的状态下，错误卡片还要给出直接重试入口。
+  const failed = { ...page.store.get().meta.assistant, error: 'DSH 复盘响应没有可验证的草稿' }
+  page.store.set({
+    meta: { ...page.store.get().meta, assistant: failed },
+    report: { ...FIXTURE_REPORT, gate: { ...FIXTURE_REPORT.gate, pending: { total: 0, rows: [] } },
+      reflection: { ...FIXTURE_REPORT.reflection, batch: { id: 'b-test', records: 1, attempts: 1 } } },
+  })
+  await click('立即复盘')
+  assert(page.requests[1].body.op === 'reflect', '人工模式下失败卡片应可直接重试复盘')
+})
+
 await checkAsync('导出需预览并确认，不能从浏览器传入命令、目录或工具', async () => {
   const assistant = { version: 1, scope: 'user', mode: 'manual', needsExport: true, available: true, phase: 'idle', history: [] }
   const page = mountPage({
