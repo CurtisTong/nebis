@@ -89,7 +89,7 @@ export function prepareCorrectionProposal(scope, cwd, rule, sessions, { now = Da
       applyMemoryHistory(proposal, memory)
     }
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))
-    Object.assign(proposal, classify(proposal, config, usage))
+    Object.assign(proposal, classify(proposal, config, usage, opts))
     const note = proposal.scope === 'skill' ? '技能尚无回放证据。' : ''
     return { proposal, next: `${note}提交后请用 nebis proposal show ${id} --scope ${scope} 审阅。` }
   } catch (error) {

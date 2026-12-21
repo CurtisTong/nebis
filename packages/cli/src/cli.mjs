@@ -10,35 +10,18 @@ import { cmdProvider, cmdPublish } from './publish.mjs'
 import { cmdPull } from './pull.mjs'
 import { cmdGaps } from './gaps.mjs'
 import { cmdHealth } from './health.mjs'
-import { cmdInsights } from './insights.mjs'
 import { cmdImprove } from './improve.mjs'
-import { cmdLessons } from './lessons.mjs'
-import { cmdCompare } from './compare.mjs'
 import { cmdDemo } from './demo.mjs'
 import { cmdCorrections } from './corrections.mjs'
 import { cmdPatterns } from './patterns.mjs'
 import { cmdStale } from './stale.mjs'
-import { cmdReview } from './roi.mjs'
-import { cmdCost } from './cost.mjs'
-import { cmdTasks } from './tasks.mjs'
-import { buildMeasuredTasks } from './usage-tasks.mjs'
-import { cmdFeedback } from './feedback.mjs'
-import { cmdToday } from './today.mjs'
 import { cmdKnowledgeReview } from './knowledge-review.mjs'
-import { cmdSync } from './sync.mjs'
-import { cmdExperiment } from './experiment.mjs'
 import { cmdSkillAudit } from './skill-audit.mjs'
-import { cmdImpact } from './impact.mjs'
-import { cmdOutcomes } from './outcomes.mjs'
 import { cmdSetup } from './setup.mjs'
-import { cmdPreflight } from './preflight.mjs'
-import { cmdRanking } from './ranking.mjs'
 import { cmdConflicts } from './conflicts.mjs'
 import { cmdRecall } from './recall.mjs'
 import { cmdRecurrence } from './recurrence.mjs'
 import { cmdDoctor, cmdStatus, cmdAudit } from './inspect.mjs'
-import { cmdAnalytics } from './analytics.mjs'
-import { cmdReport } from './report.mjs'
 import { cmdExplain } from './explain.mjs'
 import { cmdTrace } from './trace.mjs'
 import { readStdin } from './cli-stdin.mjs'
@@ -48,7 +31,6 @@ import { cmdExport } from './commands-export.mjs'
 import { cmdRecord, cmdHook, reportHookSkip } from './commands-hook.mjs'
 import { cmdGc, cmdInit } from './commands-maintenance.mjs'
 import { cmdReplay } from './commands-replay.mjs'
-import { cmdPilot, cmdEffects } from './commands-eval.mjs'
 import { cmdSchedule } from './commands-schedule.mjs'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.mjs'
 import { cmdUsage } from './commands-usage.mjs'
@@ -576,18 +558,24 @@ async function dispatch(command, flags, args, cwd) {
     case 'remote':
     case 'ops':
       return dispatch(command, flags, args, cwd)
-    case 'today':
+    case 'today': {
+      const { cmdToday } = await import('./today.mjs')
       return cmdToday(flags, args, cwd)
-    case 'pilot':
+    }
+    case 'pilot': {
+      const { cmdPilot } = await import('./commands-eval.mjs')
       return cmdPilot(flags, args, cwd)
+    }
     case 'knowledge':
       if (['govern', 'inspect'].includes(args[0])) {
         const { cmdGovern } = await import('./governance.mjs')
         return cmdGovern(flags, args, cwd, readStdin)
       }
       return cmdKnowledgeReview(flags, args, cwd)
-    case 'compare':
+    case 'compare': {
+      const { cmdCompare } = await import('./compare.mjs')
       return cmdCompare(flags, args, cwd)
+    }
     case 'demo':
       return cmdDemo(flags, args, cwd)
     case 'corrections':
@@ -598,29 +586,53 @@ async function dispatch(command, flags, args, cwd) {
       return cmdStale(flags, args, cwd)
     case 'roi':
     case 'daily':
-    case 'weekly':
+    case 'weekly': {
+      const { cmdReview } = await import('./roi.mjs')
       return cmdReview(command, flags, args, cwd)
-    case 'cost':
+    }
+    case 'cost': {
+      const { cmdCost } = await import('./cost.mjs')
       return cmdCost(flags, args, cwd)
-    case 'sync':
+    }
+    case 'sync': {
+      const { cmdSync } = await import('./sync.mjs')
       return cmdSync(flags, args, cwd)
-    case 'feedback':
+    }
+    case 'feedback': {
+      const { cmdFeedback } = await import('./feedback.mjs')
       return cmdFeedback(flags, args, cwd)
-    case 'experiment':
+    }
+    case 'experiment': {
+      const [{ cmdExperiment }, { buildMeasuredTasks }] = await Promise.all([
+        import('./experiment.mjs'),
+        import('./usage-tasks.mjs'),
+      ])
       return cmdExperiment(flags, args, cwd, ({ scope, days, now, onTask }) =>
         buildMeasuredTasks(scope, cwd, { days, now, onTask, pricesFile: flags.prices }).tasks)
-    case 'tasks':
+    }
+    case 'tasks': {
+      const [{ cmdTasks }, { buildMeasuredTasks }] = await Promise.all([
+        import('./tasks.mjs'),
+        import('./usage-tasks.mjs'),
+      ])
       return cmdTasks(flags, args, cwd, buildMeasuredTasks)
+    }
     case 'setup':
       return cmdSetup(flags, args, cwd)
-    case 'preflight':
+    case 'preflight': {
+      const { cmdPreflight } = await import('./preflight.mjs')
       return cmdPreflight(flags, args, cwd)
-    case 'ranking':
+    }
+    case 'ranking': {
+      const { cmdRanking } = await import('./ranking.mjs')
       return cmdRanking(flags, args, cwd)
+    }
     case 'conflicts':
       return cmdConflicts(flags, args, cwd)
-    case 'insights':
+    case 'insights': {
+      const { cmdInsights } = await import('./insights.mjs')
       return cmdInsights(flags, args, cwd)
+    }
     case 'ui': {
       const { cmdUi } = await import('./assets-ui.mjs')
       return cmdUi(flags, args, cwd)
@@ -637,22 +649,30 @@ async function dispatch(command, flags, args, cwd) {
       const { cmdMcp } = await import('./mcp.mjs')
       return cmdMcp(flags, args, cwd)
     }
-    case 'effects':
+    case 'effects': {
+      const { cmdEffects } = await import('./commands-eval.mjs')
       return cmdEffects(flags, args, cwd)
+    }
     case 'gaps':
       return cmdGaps(flags, args, cwd)
     case 'health':
       return cmdHealth(flags, args, cwd)
     case 'improve':
       return cmdImprove(flags, args, cwd)
-    case 'lessons':
+    case 'lessons': {
+      const { cmdLessons } = await import('./lessons.mjs')
       return cmdLessons(flags, args, cwd)
-    case 'impact':
+    }
+    case 'impact': {
+      const { cmdImpact } = await import('./impact.mjs')
       return cmdImpact(flags, args, cwd)
+    }
     case 'recurrence':
       return cmdRecurrence(flags, args, cwd)
-    case 'outcomes':
+    case 'outcomes': {
+      const { cmdOutcomes } = await import('./outcomes.mjs')
       return cmdOutcomes(flags, cwd)
+    }
     case 'recall':
       return cmdRecall(flags, args, cwd)
     case 'init':
@@ -685,10 +705,14 @@ async function dispatch(command, flags, args, cwd) {
       return cmdUsage(flags, args, cwd)
     case 'audit':
       return cmdAudit(flags, cwd)
-    case 'analytics':
+    case 'analytics': {
+      const { cmdAnalytics } = await import('./analytics.mjs')
       return cmdAnalytics(flags, cwd)
-    case 'report':
+    }
+    case 'report': {
+      const { cmdReport } = await import('./report.mjs')
       return cmdReport(flags, cwd)
+    }
     case 'trace':
       return cmdTrace(flags, args, cwd)
     case 'explain':

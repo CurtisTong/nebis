@@ -240,7 +240,7 @@ nebis remote provider doctor
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
 | `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
-| `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（冒号分隔的 `node_modules` 路径；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
+| `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
 
 适配器元数据来自 `adapters.mjs` 与发现的 `nebis-adapter.json` 清单。清单可声明 `capabilities`、`protectedPaths`、`exportTargets: { project, user }`（只能是项目根目录 / home 之下的相对路径段；含 `..`、绝对路径或段内分隔符的目标会被忽略）与 `translator`（`claude`、`zcode` 或 `generic`；缺失或未知值按 `generic`）。
 

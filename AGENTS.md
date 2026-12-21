@@ -14,7 +14,7 @@
 | 提案、风险与回放 | `packages/cli/src/proposal.mjs`、`risk.mjs`、`replay.mjs` |
 | 宿主接入 | `packages/cli/src/adapters.mjs`、`wire.mjs`、`export.mjs`，`packages/dsh/index.js`，`packages/opencode/nebis.js` |
 | 技能正文 | `packages/skill/skills/nebis/`（根目录 `skills/nebis` 是它的符号链接，只改这一份） |
-| 分发与汇总 | `packages/nebis/`、`packages/registry/`、`packages/ledger/` |
+| 分发与汇总 | `packages/nebis/`、`packages/provider-gbrain/`、`packages/registry/`、`packages/ledger/` |
 
 ## 基本边界
 

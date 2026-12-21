@@ -233,7 +233,8 @@ function readJsonIf(p) {
 
 /**
  * The two environment variables that add adapter search roots, both
- * colon-separated lists of node_modules directories (the same shape as a
+ * `path.delimiter`-separated (`:` on POSIX, `;` on Windows) lists of
+ * node_modules directories (the same shape as a
  * `node_modules` folder: `@nebis/<adapter>` or a third-party package directly
  * beneath it). Empty entries are ignored and relative entries resolve against
  * the kernel's working directory.

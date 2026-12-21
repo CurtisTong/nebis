@@ -766,7 +766,7 @@ export function cmdPropose(flags, args, cwd) {
     )
   }
 
-  if (touchesProtected(proposal)) {
+  if (touchesProtected(proposal, { cwd })) {
     die('rule-tampering: proposals may not modify risk rules, thresholds or budgets', 3)
   }
 
@@ -833,7 +833,7 @@ export function cmdPropose(flags, args, cwd) {
   const usage = proposalUsage(scope, proposal, cwd, config)
   let risk
   try {
-    risk = classify(proposal, config, usage)
+    risk = classify(proposal, config, usage, { cwd })
   } catch (err) {
     if (err instanceof RiskError) die(err.message, 3)
     throw err
@@ -999,7 +999,7 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
   // 3. Structural risk, before the store is consulted: a body that governs its
   //    own review is unusable whatever the store says about its target.
   try {
-    classify(proposal, config)
+    classify(proposal, config, {}, { cwd })
   } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
@@ -1043,7 +1043,7 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
   const counted = proposalUsage(scope, proposal, cwd, config, usage)
   let risk
   try {
-    risk = classify(proposal, config, counted)
+    risk = classify(proposal, config, counted, { cwd })
   } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)

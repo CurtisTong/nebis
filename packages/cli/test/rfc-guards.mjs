@@ -383,3 +383,28 @@ test('cli split: command groups live in modules and cli.mjs stays a thin dispatc
   assert.equal(typeof cli.main, 'function')
   assert.equal(typeof cli.deprecationHint, 'function')
 })
+
+/** Static import/export specifiers only (excludes dynamic `import(...)`). */
+function staticImportedSpecifiers(source) {
+  const views = sourceViews(source)
+  const specifiers = []
+  for (const { start, value } of views.strings) {
+    if (/(?:\bfrom\s*|\bimport\s+)$/.test(views.api.slice(0, start))) specifiers.push(value)
+  }
+  return specifiers
+}
+
+test('l1-l3 boundary: cli.mjs, commands-hook.mjs and commands-reflect.mjs have no static imports of frozen eval modules', () => {
+  const frozenSet = new Set([...FROZEN_SOURCES, 'commands-eval.mjs'])
+  for (const entry of ['cli.mjs', 'commands-hook.mjs', 'commands-reflect.mjs']) {
+    const imports = staticImportedSpecifiers(fs.readFileSync(path.join(srcDir, entry), 'utf8'))
+    const violations = imports
+      .map((spec) => spec.replace(/^\.\//, ''))
+      .filter((name) => frozenSet.has(name))
+    assert.deepEqual(
+      violations,
+      [],
+      `${entry} must lazy-import frozen L3 eval modules instead of statically importing them`,
+    )
+  }
+})

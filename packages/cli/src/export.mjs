@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.mjs'
 import { sha256, today } from './util.mjs'
@@ -8,6 +9,8 @@ import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { conflictMarker, oneLine } from './text.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 import { allAdapters } from './adapters.mjs'
+
+const DEFAULT_KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 /**
  * Export the neutral store to the places tools actually read.
@@ -177,8 +180,8 @@ function exportTargetOf(adapter) {
 }
 
 /** Every export target this installation knows: universal, then each adapter. */
-export function skillTargets({ cwd = process.cwd() } = {}) {
-  return [UNIVERSAL_TARGET, ...allAdapters({ cwd }).map(exportTargetOf).filter(Boolean)]
+export function skillTargets({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNEL_ROOT } = {}) {
+  return [UNIVERSAL_TARGET, ...allAdapters({ cwd, kernelRoot }).map(exportTargetOf).filter(Boolean)]
 }
 
 export function targetRoot(target, { scope, cwd = process.cwd(), home = os.homedir() }) {
@@ -189,14 +192,14 @@ export function targetRoot(target, { scope, cwd = process.cwd(), home = os.homed
  * Default is "the universal target plus tools that look installed". `--all`
  * includes every known target; `--tool` selects exactly one.
  */
-export function selectTargets({ tool = null, all = false } = {}, { cwd = process.cwd(), home = os.homedir() } = {}) {
+export function selectTargets({ tool = null, all = false } = {}, { cwd = process.cwd(), home = os.homedir(), kernelRoot = DEFAULT_KERNEL_ROOT } = {}) {
   // `--tool` and `--all` ask for different things. Silently honouring `--tool`
   // means a script that passes both gets one target and no hint that half its
   // request was ignored.
   if (tool && all) {
     throw new ValidationError('--tool and --all are mutually exclusive: name one target or ask for all')
   }
-  const targets = skillTargets({ cwd })
+  const targets = skillTargets({ cwd, kernelRoot })
   if (tool) {
     const target = targets.find((item) => item.id === tool || item.label === tool)
     return target ? [target] : null

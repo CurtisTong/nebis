@@ -23,6 +23,24 @@ import path from 'node:path'
 export const EXTERNAL_PROVIDER_ID = 'custom'
 export const REMOTE_PROVIDER_SCHEMA = 1
 
+/**
+ * Outer timeouts per action.
+ *
+ * `publish` exceeds a typical dual-write wrapper's 180s internal budget so the
+ * provider can report its own timeout cleanly while the kernel still enforces
+ * an upper bound; `verify` covers providers that run up to three sequential
+ * 20s read attempts (proposal id, slug, recent-page listing).
+ */
+export const EXTERNAL_TIMEOUTS = Object.freeze({
+  detect: 3000,
+  doctor: 30000,
+  query: 30000,
+  listPages: 30000,
+  verify: 65000,
+  publish: 190000,
+  withdraw: 15000,
+})
+
 /** What to tell a reader when a command needs a provider and none is set. */
 export const NO_PROVIDER_MESSAGE =
   'no remote provider configured: set NEBIS_REMOTE_PROVIDER (environment) or REMOTE_PROVIDER (config) to a remote-provider/v1 executable; the former built-in team provider is now an external package — see the README for migration'
@@ -41,14 +59,20 @@ function invokeExternal(command, action, payload, { env = process.env, timeoutMs
     encoding: 'utf8',
     env,
     timeout: timeoutMs,
+    killSignal: 'SIGKILL',
     maxBuffer: 4 * 1024 * 1024,
   })
   const durationMs = Date.now() - started
+  const timedOut = res.error?.code === 'ETIMEDOUT' || res.signal === 'SIGKILL'
   if (res.error) {
     return {
       ok: false,
       teamSeen: false,
-      detail: `remote provider failed to run: ${res.error.code ?? res.error.message}`,
+      rc: null,
+      timedOut,
+      detail: timedOut
+        ? `remote provider timed out after ${Math.round(timeoutMs / 1000)}s`
+        : `remote provider failed to run: ${res.error.code ?? res.error.message}`,
       durationMs,
     }
   }
@@ -57,7 +81,7 @@ function invokeExternal(command, action, payload, { env = process.env, timeoutMs
     try {
       const parsed = JSON.parse(stdout)
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { durationMs, ...parsed }
+        return { durationMs, timedOut, ...parsed }
       }
     } catch {
       /* fall through */
@@ -66,7 +90,11 @@ function invokeExternal(command, action, payload, { env = process.env, timeoutMs
   return {
     ok: false,
     teamSeen: false,
-    detail: String(res.stderr ?? '').trim() || `remote provider exited with code ${res.status}`,
+    rc: typeof res.status === 'number' ? res.status : null,
+    timedOut,
+    detail: timedOut
+      ? `remote provider timed out after ${Math.round(timeoutMs / 1000)}s`
+      : String(res.stderr ?? '').trim() || `remote provider exited with code ${res.status}`,
     durationMs,
   }
 }
@@ -86,7 +114,7 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
     CAPABILITIES: { publish: true, query: true, verify: true, list: true, withdraw: false },
     command,
     external: true,
-    detect({ env } = {}) {
+    detect({ env, timeoutMs } = {}) {
       const base = {
         id,
         label,
@@ -100,7 +128,7 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
       // executable file exists: ask it whenever it could run. A provider that
       // only implements the write path still gets the file-existence fallback.
       if (existsOnDisk || !path.isAbsolute(command)) {
-        const probed = invokeExternal(command, 'detect', {}, { env, timeoutMs: 3000 })
+        const probed = invokeExternal(command, 'detect', {}, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.detect })
         if (typeof probed.available === 'boolean' || typeof probed.ok === 'boolean') {
           return {
             ...base,
@@ -113,8 +141,8 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
       }
       return base
     },
-    doctor({ probe = true, env } = {}) {
-      const res = invokeExternal(command, 'doctor', { probe }, { env })
+    doctor({ probe = true, env, timeoutMs } = {}) {
+      const res = invokeExternal(command, 'doctor', { probe }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.doctor })
       if (Array.isArray(res.checks)) {
         return {
           provider: id,
@@ -146,26 +174,35 @@ export function createExternalProvider(command, { id = EXTERNAL_PROVIDER_ID } = 
         ],
       }
     },
-    query({ text, limit, env } = {}) {
-      return invokeExternal(command, 'query', { text, limit }, { env })
+    query({ text, limit, env, timeoutMs } = {}) {
+      return invokeExternal(command, 'query', { text, limit }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.query })
     },
-    listPages({ term = 'recent', limit, env } = {}) {
-      return invokeExternal(command, 'listPages', { term, limit }, { env })
+    listPages({ term = 'recent', limit, env, timeoutMs } = {}) {
+      return invokeExternal(command, 'listPages', { term, limit }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.listPages })
     },
     verify(payload) {
-      return invokeExternal(command, 'verify', payload, { env: payload?.env })
+      const { env, timeoutMs, ...rest } = payload ?? {}
+      return invokeExternal(command, 'verify', rest, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.verify })
     },
     publish(payload) {
-      const res = invokeExternal(command, 'publish', { body: payload?.body, slug: payload?.slug, type: payload?.type }, { env: payload?.env })
+      const res = invokeExternal(
+        command,
+        'publish',
+        { body: payload?.body, slug: payload?.slug, type: payload?.type },
+        { env: payload?.env, timeoutMs: payload?.timeoutMs ?? EXTERNAL_TIMEOUTS.publish },
+      )
+      const timedOut = Boolean(res.timedOut)
+      const rc = typeof res.rc === 'number' ? res.rc : (timedOut ? null : (res.ok ? 0 : 1))
       return {
-        rc: typeof res.rc === 'number' ? res.rc : (res.ok ? 0 : 1),
-        timedOut: Boolean(res.timedOut),
-        durationMs: res.durationMs ?? 0,
         ...res,
+        rc,
+        timedOut,
+        durationMs: res.durationMs ?? 0,
       }
     },
     withdraw(payload = {}) {
-      const res = invokeExternal(command, 'withdraw', payload, { env: payload?.env })
+      const { env, timeoutMs, ...rest } = payload ?? {}
+      const res = invokeExternal(command, 'withdraw', rest, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.withdraw })
       return { supported: Boolean(res.supported), ...res }
     },
   }

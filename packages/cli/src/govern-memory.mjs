@@ -259,7 +259,7 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
       claim: restoring ? sources.map((row) => row.claim).join('\n') : text ?? selected[0].claim,
       evidence: evidenceOf(sources) }
     proposal.confidence = confidenceWordOf(proposal)
-    Object.assign(proposal, classify(proposal, config, observedSessions(scope, cwd)))
+    Object.assign(proposal, classify(proposal, config, observedSessions(scope, cwd), { cwd }))
     // 记忆修订和退役均属高风险。回放门只说明需人工审阅，写入仍须核对这次预览的完整风险和版本。
     const gate = passesGate(proposal, config)
     check(gate.pass && gate.reason === 'memory-review-is-human', '记忆未通过审阅检查。')

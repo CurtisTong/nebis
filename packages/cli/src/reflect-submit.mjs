@@ -83,7 +83,7 @@ function prepare(scope, cwd, paths, config, drafts, records, usage) {
     if (claims.has(key) || proposal.duplicates.length) die('duplicate memory claim', 3)
     claims.add(key)
     applyRejectionHistory(proposal, config, rejected)
-    return { ...proposal, ...classify(proposal, config, usage) }
+    return { ...proposal, ...classify(proposal, config, usage, { cwd }) }
   })
 }
 

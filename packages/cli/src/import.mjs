@@ -336,7 +336,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
         if (err instanceof ValidationError) die(`item ${idx + 1}: ${err.message}`, 3)
         throw err
       }
-      if (touchesProtected(proposal)) {
+      if (touchesProtected(proposal, { cwd })) {
         die(`item ${idx + 1}: rule-tampering is not allowed`, 3)
       }
     }
@@ -375,7 +375,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
           entry.proposal.id = finalIds[i]
           let risk
           try {
-            risk = classify(entry.proposal, config)
+            risk = classify(entry.proposal, config, {}, { cwd })
           } catch (err) {
             if (err instanceof RiskError) die(err.message, 3)
             throw err

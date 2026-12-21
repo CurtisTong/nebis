@@ -22,7 +22,6 @@ import { submissionSkipReason, submitReflection } from './reflect-submit.mjs'
 import { repeatedInBatch } from './gaps.mjs'
 import { observedSessions } from './views.mjs'
 import { readStdin } from './cli-stdin.mjs'
-import { recordReflectionUsage } from './reflection-usage.mjs'
 
 /**
  * A new batch id.
@@ -129,7 +128,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
         continue
       }
       if (!submission) applyMemoryHistory(proposal, entries)
-      risk = classify(proposal, config, usage)
+      risk = classify(proposal, config, usage, { cwd })
     } catch (err) {
       if (err instanceof RiskError) {
         skip(`risk-refused(${oneLine(err.message)})`)
@@ -305,6 +304,7 @@ export async function cmdReflectionUsage(flags, args, cwd) {
   const scope = resolvedScope(flags, cwd)
   try {
     const receipt = JSON.parse(await readStdin({ maxBytes: 4096 }))
+    const { recordReflectionUsage } = await import('./reflection-usage.mjs')
     return out(recordReflectionUsage(scope, cwd, receipt), true)
   } catch { die('Invalid reflection usage, conflicting receipt or unavailable store.', 2) }
 }

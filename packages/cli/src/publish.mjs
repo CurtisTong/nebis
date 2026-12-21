@@ -615,7 +615,7 @@ function settle({ result, verified, job, slug }) {
     // result (`terminalRefusal` + human `reason`); the kernel never parses
     // provider stderr or hardcodes one backend's wording.
     const why = result.reason ? `: ${oneLine(result.reason)}` : ''
-    return { state: 'needs-review', reason: `wrapper-refused(${result.terminalRefusal})${why}`, remote: null }
+    return { state: 'needs-review', reason: `wrapper-refused(${oneLine(result.terminalRefusal)})${why}`, remote: null }
   }
   if (verified?.state === 'conflict') {
     return { state: 'needs-review', reason: `conflict: ${verified.detail}`, remote: verified.remote ?? null }
@@ -1039,12 +1039,12 @@ export function cmdProvider(flags, args, cwd) {
       .map(([key]) => key)
       .join(', ')
     const textLines = [
-      `${provider.id}  ${provider.label}`,
+      `${oneLine(provider.id)}  ${oneLine(provider.label)}`,
       `  available:      ${provider.available ? 'yes' : 'no'}`,
-      ...(command ? [`  command:        ${command}`] : []),
-      ...(capabilities ? [`  capabilities:   ${capabilities}`] : []),
+      ...(command ? [`  command:        ${oneLine(command)}`] : []),
+      ...(capabilities ? [`  capabilities:   ${oneLine(capabilities)}`] : []),
       '',
-      `run \`nebis provider doctor ${provider.id}\` for the checks and their fixes`,
+      `run \`nebis provider doctor ${oneLine(provider.id)}\` for the checks and their fixes`,
     ]
     out({ providers: [provider] }, flags.json, textLines.join('\n'))
     return
@@ -1060,14 +1060,14 @@ export function cmdProvider(flags, args, cwd) {
     const report = active.doctor({ probe: flags['no-probe'] !== true, env: process.env })
     const checks = Array.isArray(report.checks) ? report.checks : []
     const preflight = typeof report.preflight === 'boolean' ? report.preflight : Boolean(report.ok)
-    const width = checks.reduce((max, check) => Math.max(max, String(check.id ?? '').length), 0)
+    const width = checks.reduce((max, check) => Math.max(max, oneLine(String(check.id ?? '')).length), 0)
     const text = [
-      `provider: ${report.provider}  ${report.ok ? 'ok' : 'not ready'}`,
-      `contract: ${report.contract}`,
+      `provider: ${oneLine(report.provider)}  ${report.ok ? 'ok' : 'not ready'}`,
+      `contract: ${oneLine(report.contract)}`,
       '',
       ...checks.map((check) => {
         const marker = check.status === 'ok' ? 'ok  ' : check.status === 'fail' ? 'FAIL' : check.status === 'warn' ? 'warn' : 'skip'
-        return `${marker}  ${String(check.id ?? '').padEnd(width)}  ${oneLine(check.detail)}${check.fix ? `\n        fix: ${oneLine(check.fix)}` : ''}`
+        return `${marker}  ${oneLine(String(check.id ?? '')).padEnd(width)}  ${oneLine(check.detail)}${check.fix ? `\n        fix: ${oneLine(check.fix)}` : ''}`
       }),
       '',
       preflight

@@ -22,8 +22,6 @@ import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
 import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { exposureKey, projectDigest } from './exposure-key.mjs'
 import { recordDecision } from './decisions.mjs'
-import { observeTask, turnDigest, explicitTaskKey } from './boundaries.mjs'
-import { assignExperiment } from './experiment.mjs'
 import { promptContext } from './recall.mjs'
 import { configErrors } from './views.mjs'
 import { readStdin } from './cli-stdin.mjs'
@@ -285,7 +283,7 @@ export async function cmdHook(flags, cwd) {
 }
 
 // PostToolUse 只记录已成功打开、且真实路径属于当前存储的技能正文。命中列表不算读取。
-function observedSkillRead(raw, scope, tool, cwd) {
+async function observedSkillRead(raw, scope, tool, cwd) {
   const input = raw.tool_input ?? raw.toolInput
   const response = raw.tool_response ?? raw.toolResponse
   const sessionId = raw.session_id ?? raw.sessionId
@@ -304,10 +302,15 @@ function observedSkillRead(raw, scope, tool, cwd) {
   const version = sha256(fs.readFileSync(expected, 'utf8')).slice(0, 12)
   const row = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
   const key = exposureKey(tool, sessionId, cwd)
-  const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
-  const turn = turnDigest(raw.turn_id ?? raw.turnId)
-  if (id) row.taskId = id
-  if (turn) row.turn = turn
+  const rawTaskId = raw.task_id ?? raw.taskId
+  const rawTurnId = raw.turn_id ?? raw.turnId
+  if ((key && rawTaskId) || rawTurnId) {
+    const { explicitTaskKey, turnDigest } = await import('./boundaries.mjs')
+    const id = key && explicitTaskKey(key, rawTaskId)
+    const turn = turnDigest(rawTurnId)
+    if (id) row.taskId = id
+    if (turn) row.turn = turn
+  }
   withStoreLock(scope, () => appendUsage(scope, row, { cwd }), { cwd, timeoutMs: 0 })
   return true
 }
@@ -339,7 +342,7 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
   const event = raw?.hook_event_name ?? raw?.hookEventName
   const capabilities = adapter.capabilities ?? {}
   if (capabilities.skillRead && event === 'PostToolUse') {
-    const read = observedSkillRead(raw, scope, tool, cwd)
+    const read = await observedSkillRead(raw, scope, tool, cwd)
     if (flags.json) out({ queued: false, reason: read ? 'skill-read' : 'not-managed-skill' }, true)
     return
   }
@@ -349,6 +352,10 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     if (!flags.json) {
       const session = raw.session_id ?? raw.sessionId
       const now = Date.now()
+      const [{ observeTask }, { assignExperiment }] = await Promise.all([
+        import('./boundaries.mjs'),
+        import('./experiment.mjs'),
+      ])
       const task = observeTask(scope, cwd, { tool, session, now, prompt: raw.prompt,
         taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
       const assignment = task && assignExperiment(scope, cwd, task, now)
@@ -388,10 +395,15 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
   if (capabilities.taskIds) {
     if (['Stop', 'SessionEnd', 'PostToolUseFailure'].includes(event)) record.event = event
     const key = exposureKey(tool, raw.session_id ?? raw.sessionId, cwd)
-    const id = key && explicitTaskKey(key, raw.task_id ?? raw.taskId)
-    const turn = turnDigest(raw.turn_id ?? raw.turnId)
-    if (id) record.taskId = id
-    if (turn) record.turn = turn
+    const rawTaskId = raw.task_id ?? raw.taskId
+    const rawTurnId = raw.turn_id ?? raw.turnId
+    if ((key && rawTaskId) || rawTurnId) {
+      const { explicitTaskKey, turnDigest } = await import('./boundaries.mjs')
+      const id = key && explicitTaskKey(key, rawTaskId)
+      const turn = turnDigest(rawTurnId)
+      if (id) record.taskId = id
+      if (turn) record.turn = turn
+    }
   }
 
   let result

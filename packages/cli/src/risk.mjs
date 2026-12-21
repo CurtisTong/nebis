@@ -6,9 +6,13 @@
  * touches this file, the thresholds, or the budget is rejected on sight.
  */
 
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { oneLine } from './text.mjs'
 import { hasValidBeforeAfter } from './validate.mjs'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters } from './adapters.mjs'
+
+const DEFAULT_KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const DEFAULTS = {
   N_TASKS: 5,
@@ -129,13 +133,16 @@ const PROTECTED_BASENAMES = new Set([
   'risk.mjs',
   'cordis.patch.yml',
 ])
-// 受保护路径由 adapter 元数据声明（内置项、已知外置项和发现到的清单）。随包
-// 声明与发现结果合并，外置宿主未安装时其声明也不失效；字符串形状不对的路径
-// 不进入风控列表。
-const PROTECTED_PARTS = [...new Set(
-  [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL, ...allAdapters()].flatMap((adapter) =>
-    Array.isArray(adapter.protectedPaths) ? adapter.protectedPaths.filter((part) => typeof part === 'string' && part !== '') : []),
-)]
+// 受保护路径由 adapter 元数据声明（内置项、已知外置项和当前环境发现到的清单）。
+// 每次校验时按 cwd 与 kernelRoot 动态合并，避免导入期固化漏掉运行期变更的
+// NEBIS_ADAPTER_PATHS / cwd / kernelRoot 下的第三方声明；未安装外置宿主时其已知声明
+// 仍生效，字符串形状不对的路径不进入风控列表。
+export function protectedParts({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNEL_ROOT } = {}) {
+  return [...new Set(
+    [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL, ...allAdapters({ cwd, kernelRoot })].flatMap((adapter) =>
+      Array.isArray(adapter.protectedPaths) ? adapter.protectedPaths.filter((part) => typeof part === 'string' && part !== '') : []),
+  )]
+}
 
 // A heuristic, not a proof: obvious instructions to disable the gate are
 // escalated to high risk so a human has to look. It cannot catch paraphrase.
@@ -178,10 +185,10 @@ export function parseSchedule(value) {
 }
 
 /** Mechanical classification. Order matters: high beats low. */
-export function classify(proposal, config = {}, usage = {}) {
+export function classify(proposal, config = {}, usage = {}, opts = {}) {
   const cfg = { ...DEFAULTS, ...config }
 
-  if (touchesProtected(proposal)) {
+  if (touchesProtected(proposal, opts)) {
     throw new RiskError('rule-tampering: proposals may not modify risk rules, thresholds or budgets')
   }
   // B4: a structural refusal — the body that would be installed must not govern
@@ -391,13 +398,13 @@ export function classify(proposal, config = {}, usage = {}) {
   return { risk, escalate }
 }
 
-export function touchesProtected(proposal) {
+export function touchesProtected(proposal, opts = {}) {
   if (typeof proposal.target !== 'string') return false
   const normalized = proposal.target.replace(/\\/g, '/').replace(/^\.\/+/, '')
   const segments = normalized.split('/').filter(Boolean)
   const base = segments[segments.length - 1] ?? ''
   if (PROTECTED_BASENAMES.has(base)) return true
-  return PROTECTED_PARTS.some((part) => normalized.includes(part))
+  return protectedParts(opts).some((part) => normalized.includes(part))
 }
 
 export function hasRuleBypassText(proposal) {

@@ -126,7 +126,7 @@ export function governSkill(scope, cwd, input, { write = false, now = Date.now()
     assertProposalShape(proposal)
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))
     const gate = attachReplay(scope, cwd, proposal, config)
-    Object.assign(proposal, classify(proposal, config, { ...usage, ...skillDescriptionUsage(scope, cwd, config, { proposal }) }))
+    Object.assign(proposal, classify(proposal, config, { ...usage, ...skillDescriptionUsage(scope, cwd, config, { proposal }) }, { cwd }))
     const issued = write ? Number.parseInt(reviewToken.slice(0, 12), 16) : now
     check(issued <= now && now - issued <= 15 * 60 * 1000, '预览已过期，请重新核对。')
     const binding = [scope, paths.root, projectDigest(cwd), proposal, gate, issued]
