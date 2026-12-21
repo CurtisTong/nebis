@@ -38,34 +38,35 @@ test('default --help is compact and --help --all prints the full reference', () 
     assert.equal(shortRes.status, 0)
     assert.ok(Buffer.byteLength(shortRes.stdout) < 3072)
     assert.ok(shortRes.stdout.includes('--help --all'))
-    assert.ok(shortRes.stdout.includes('eval <cmd>'))
+    assert.ok(shortRes.stdout.includes('ops <cmd>'))
+    assert.ok(!shortRes.stdout.includes('eval <cmd>'))
 
     const fullRes = runCli(['--help', '--all'], { cwd: project, env })
     assert.equal(fullRes.status, 0)
-    assert.ok(Buffer.byteLength(fullRes.stdout) > 10000)
+    assert.ok(Buffer.byteLength(fullRes.stdout) > 5000)
     assert.ok(fullRes.stdout.includes('Options:'))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('command groups (asset, eval, remote, ops) list subcommands and forward execution', () => {
+test('command groups (asset, remote, ops) list subcommands and forward execution', () => {
   const { root, project, env } = makeTempEnv()
   try {
     runCli(['init', '--scope', 'project'], { cwd: project, env })
 
-    const evalList = runCli(['eval', '--json'], { cwd: project, env })
-    assert.equal(evalList.status, 0, evalList.stderr)
-    const evalData = JSON.parse(evalList.stdout)
-    assert.equal(evalData.group, 'eval')
-    assert.equal(evalData.status, 'frozen')
-    assert.ok(evalData.commands.includes('cost'))
+    const opsList = runCli(['ops', '--json'], { cwd: project, env })
+    assert.equal(opsList.status, 0, opsList.stderr)
+    const opsData = JSON.parse(opsList.stdout)
+    assert.equal(opsData.group, 'ops')
+    assert.equal(opsData.status, 'active')
+    assert.ok(opsData.commands.includes('report'))
 
     const fwd = runCli(['ops', 'doctor', '--json'], { cwd: project, env })
     assert.equal(fwd.status, 0, fwd.stderr)
     assert.ok(JSON.parse(fwd.stdout).adapters)
 
-    const bad = runCli(['eval', 'nope'], { cwd: project, env })
+    const bad = runCli(['ops', 'nope'], { cwd: project, env })
     assert.equal(bad.status, 2)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

@@ -111,16 +111,11 @@ Note: manual `nebis record` defaults to `source: "agent"` and does not verify ho
 
 ## Daily workflows
 
-### Daily review and task feedback
+### Daily review
 
 ```bash
-nebis today                        # 24h summary, pending reviews, and next actions (add --review in a terminal)
-nebis feedback --pending           # List tasks awaiting acceptance review
+nebis today                        # Pending proposals, repeated corrections, and knowledge review actions
 ```
-
-1. Copy the preview command shown by `today` or `feedback --pending` (for example `nebis feedback --scope project --task <id> --review-token <hash> --accepted`), optionally adding `--minutes`, `--maintenance`, `--purpose`, `--test-result`, or `--proof`.
-2. Verify the preview output and run the confirmation command with `--write`.
-3. Missing ZCode token usage? Preview `nebis sync --tool zcode --db <file>` (read-only) and add `--write` to import metadata for this project.
 
 ### Investigate failures, recall, and guidance health
 
@@ -128,7 +123,6 @@ nebis feedback --pending           # List tasks awaiting acceptance review
 nebis recall "task keywords"       # Search local memory & skill descriptions (top 3)
 nebis gaps --days 30               # Find repeated S1/S2 signals across sessions
 nebis health                       # Prioritize skills with post-read failures/corrections
-nebis effects                      # Compare exposures, matched reads, and later signals
 nebis conflicts                    # Detect conflicting rules across active skills
 nebis improve --days 30            # Draft skill fixes for repeated post-read signals
 ```
@@ -136,29 +130,16 @@ nebis improve --days 30            # Draft skill fixes for repeated post-read si
 - **Automatic recall**: Preview budget and matches before wiring with `nebis recall --preview --task-type bugfix -- "query"`. Enable optional sources (`RECALL_SOURCES`) or local synonyms (`RECALL_SEMANTIC_GROUPS`) in `.nebis/config.json`.
 - **Repeated corrections**: Inspect cross-session correction patterns with `nebis corrections --json`, review decisions via `nebis corrections review --json`, and check follow-up recurrence with `nebis recurrence <id>`.
 
-### Experiments and paired comparisons
+### Knowledge governance and audit
 
 ```bash
-nebis experiment plan --days 14    # Check eligibility for A/B recall study (14–30 days)
-nebis experiment start --days 14 --write
-nebis experiment report --prices prices.json --json
-```
-
-- **Paired evaluation**: Use `nebis preflight --examples` and `nebis preflight --file manifest.json --json` to verify isolated baseline/candidate task folders before dispatch, then evaluate with `nebis impact`, `nebis lessons`, `nebis ranking`, and `nebis pilot`.
-- **Experiment sampling**: During an experiment, DSH samples 20% of tasks per arm for proactive prompts. Stop assessing effects if an arm with a display channel (`reviewSampling.displayChannel` != `none`) has zero responses; when `none`, rely on explicit acceptance and correction evidence.
-- **Frozen eval aliases**: the 20 `eval` commands are frozen in 0.7.x. Their legacy top-level names still work and remain 100% compatible, but a non-`--json` call prints a one-line deprecation notice to stderr and points to `nebis eval <cmd>`; prefer the group form. `reflection-usage` is frozen too and is planned to move to `@nebis/dsh`.
-
-### Costs, analytics, and governance
-
-```bash
-nebis cost --days 7 --prices prices.json
-nebis daily --prices prices.json   # Also: nebis weekly
 nebis knowledge --days 30 --json   # Versions, recurring issues, governance suggestions
-nebis insights --days 90 --html    # Combined read-only dashboard
+nebis audit                        # Inspect T+7 stale merges and forced merges
 ```
 
 - Use `nebis knowledge inspect` and `nebis knowledge govern` (preview first, confirm with `reviewToken` + `--write`) to revise, merge, demote, pause, resume, or archive knowledge versions.
-- Run `nebis audit` to inspect T+7 stale merges and forced merges; `nebis audit --rollback` rolls back stale items.
+- Run `nebis audit --rollback` to explicitly roll back stale items.
+- Legacy evaluation/BI commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md).
 
 ## Adoption paths
 
@@ -207,7 +188,7 @@ A team directory holds `nebis-team.json` and `skills/<name>/SKILL.md` (see [refe
 `nebis publish` pushes approved items through the configured **remote provider** and verifies publication by querying the embedded proposal ID and hash rather than trusting the provider's exit codes:
 
 - Only `merged/` items can publish; skills require `PUBLISH_ALLOW_SKILLS=true` plus a passing replay gate.
-- User-scope memory claims require an originating repository and cannot reference local paths.
+- User-scope memory claims require an originating repository for `publish all` (and cannot reference local paths); an explicit single-item `nebis publish <id> --scope user --write --force` may publish a reviewed cross-project or non-git item as `project: global` (local-path and other policy fences remain non-overridable).
 - Preview with `nebis publish plan` or `nebis publish <id>`; pass `--write` to execute. Read back with `nebis pull`.
 
 The kernel has **no built-in remote backend**: point `NEBIS_REMOTE_PROVIDER` (environment) or `REMOTE_PROVIDER` (config) at any executable that speaks the `remote-provider/v1` stdin/stdout JSON protocol ([contract](packages/skill/skills/nebis/references/team-provider.md)). With neither set, `nebis remote provider list` is empty and `nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` say “no remote provider configured”.
@@ -245,7 +226,7 @@ Adapter metadata comes from `adapters.mjs` and any discovered `nebis-adapter.jso
 ## What the kernel guarantees
 
 - **Offline & inert**: No network calls, no model calls, no daemon, no credentials (the only URL in source is Apple's plist DTD in `schedule --emit launchd`).
-- **Read-only by default**: `setup`, `adapters --apply`, `export`, `promote`, `gc`, `publish`, `feedback`, and `knowledge govern` are dry runs until `--write`.
+- **Read-only by default**: `setup`, `adapters --apply`, `export`, `promote`, `gc`, `publish`, and `knowledge govern` are dry runs until `--write`.
 - **Safe writes & backups**: No `postinstall` script; host configs are backed up (`.bak`) before atomic replacement; stores use plain JSON/JSONL files and per-store locks.
 
 ## What is untrusted
@@ -295,22 +276,17 @@ With `--json`, errors emit `{"error": "...", "code": <exit>}` on stdout while ke
 
 ## Commands
 
-See [packages/cli/README.md](packages/cli/README.md) for the complete command table. Run `nebis --help` for the 12 core commands and 4 groups (`asset`, `eval` [frozen], `remote`, `ops`), or `nebis --help --all` for every legacy command and flag.
+See [packages/cli/README.md](packages/cli/README.md) for the complete command table. Run `nebis --help` for the 12 core commands and 3 groups (`asset`, `remote`, `ops`), or `nebis --help --all` for every top-level command (including stable low-level machine aliases `hook`, `record`, `usage`, `reflect-submit`, `propose`) and flag. Run `nebis-ui` to launch the optional local-only write-back UI bridge (`127.0.0.1`).
 
 | Group | Key commands |
 |---|---|
-| Asset library & capture | `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`), `recall` |
+| Asset library & capture | `add`, `today`, `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`), `recall` |
 | Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` |
-| Capture & reflect | `hook`, `record`, `reflect`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
-| Daily review & feedback | `today`, `feedback`, `tasks`, `sync`, `experiment` |
-| Insights & evaluation | `recall`, `gaps`, `health`, `effects`, `conflicts`, `improve`, `lessons`, `preflight`, `ranking`, `impact`, `pilot`, `cost`, `roi`, `daily`, `weekly`, `insights`, `knowledge`, `corrections`, `recurrence`, `outcomes`, `patterns`, `stale`, `compare` |
-| Operations & team | `replay`, `skills`, `versions`, `usage`, `promote`, `gc`, `audit`, `analytics`, `report`, `trace`, `explain`, `schedule`, `provider`, `publish`, `pull` |
+| Capture & reflect | `hook`, `record`, `reflect`, `reflect-submit`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
+| Asset quality & governance | `skills`, `knowledge`, `replay`, `versions`, `gaps`, `health`, `conflicts`, `stale`, `corrections`, `improve`, `patterns`, `recurrence` |
+| Operations & remote | `usage`, `promote`, `gc`, `audit`, `report`, `trace`, `explain`, `schedule`, `provider`, `publish`, `pull` |
 
 Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal, `4` duplicate/settled proposal, `5` partial failure.
-
-## What it measures
-
-`nebis analytics` reports per-tool records, batch outcomes, proposal acceptance, skill effectiveness/cohorts/decay, and agent reliability over a bounded window. Its JSON carries `x-nebis-aggregate` merge rules for multi-machine aggregation via [@nebis/ledger](packages/ledger/README.md) (`nebis-ledger merge` / `render --html`), avoiding rate-averaging and cross-window mixing traps.
 
 ## Promotion
 
@@ -358,7 +334,7 @@ command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is imp
 - **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store).
 - **ZCode**: Desktop test (`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, and uninstall with a loopback model stub.
 
-### npm: a scope and eight trusted publishers
+### npm: a scope and seven trusted publishers
 
 Releases publish via `.github/workflows/release.yml` using npm **Trusted Publisher** (OIDC `id-token: write`, Node 24 / npm ≥ 11.5.1), without stored tokens.
 
@@ -382,26 +358,25 @@ Releases publish via `.github/workflows/release.yml` using npm **Trusted Publish
 
 ## Packages
 
-Eight packages live in this workspace. All eight share one version until 1.0:
+Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lockstep-versioned; peripheral packages use independent SemVer (RFC-0002):
 
 | Package | Role |
 |---|---|
-| `@nebis/nebis` | Metapackage for `npx @nebis/nebis` |
-| `@nebis/cli` | Zero-dependency local CLI kernel |
+| `@nebis/nebis` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
+| `@nebis/cli` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
 | `@nebis/skill` | `nebis` skill for Agent Skills |
 | `@nebis/dsh` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | opencode plugin |
 | `@nebis/registry` | Offline team knowledge registry |
-| `@nebis/ledger` | Multi-machine analytics merger & HTML renderer |
 | `@nebis/provider-gbrain` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
 
 ## Releasing
 
-All eight packages (`@nebis/cli`, `@nebis/nebis`, `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/ledger`, `@nebis/provider-gbrain`) publish together via CI (`Trusted Publisher` OIDC, provenance enabled):
+The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled) with core lockstep (`@nebis/cli` + `@nebis/nebis`) and independent SemVer for peripheral packages (`@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/provider-gbrain`):
 
-1. Bump all eight versions and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
+1. Bump the target package version(s) (keeping `@nebis/nebis` and its `@nebis/cli` dependency exact-matched when releasing the kernel) and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
 2. Ensure each package has a Trusted Publisher configured on npmjs.com.
-3. Push tag `vX.Y.Z` to trigger `.github/workflows/release.yml`.
+3. Push `vX.Y.Z` (core + matching-version packages) or `@nebis/<dir>@X.Y.Z` (single peripheral package) to trigger `.github/workflows/release.yml`.
 
 ## Development
 

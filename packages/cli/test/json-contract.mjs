@@ -37,72 +37,22 @@
 const CATEGORY = 'enum:quality|manual|evidence|stale|malformed|repeat|policy|budget|unrecorded|unknown'
 const TONE = 'enum:expected|defect|policy|unknown'
 
-const reviewKeys = ['period', 'scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'periodFeedback', 'sessionUsage', 'cost', 'efficiency', 'priority', 'accounting', 'adoption', 'paired', 'gaps', 'health', 'effects', 'outcomes', 'suggestions', 'warnings', 'note']
-const review = { required: reviewKeys, allowed: reviewKeys, probes: [['tasks.tasks', 'number'], ['cost.coverage', 'object'], ['efficiency.score', 'number|null'], ['priority', 'array'], ['adoption', 'array'], ['paired', 'object|null']] }
-
 const skillAuditKeys = ['scope', 'mode', 'window', 'summary', 'skills', 'overlaps', 'recommendations', 'warnings', 'note']
 const skillAudit = { required: skillAuditKeys, allowed: skillAuditKeys, probes: [['summary.total', 'number'], ['overlaps', 'array']] }
-// `costBasis` is the price basis of the amounts in the report: `estimate`,
-// `scenario`, `unknown` or `mixed`. It is a first-class field because an
-// amount without its basis can be a hypothetical one read as a measured one.
-const experimentKeys = ['action', 'scope', 'status', 'write', 'experiment', 'arms', 'delta', 'strata', 'daily', 'progress', 'linkage', 'uncertainty', 'costBasis', 'warnings', 'note']
-const syncKeys = ['scope', 'tool', 'days', 'write', 'sessions', 'requests', 'inserted', 'updated', 'unchanged', 'warnings']
-const feedbackKeys = ['scope', 'taskId', 'status', 'source', 'evidence', 'minutes', 'knowledgeId', 'written', 'duplicate']
-
-const reviewProbes = (key) => [
-  [key, 'object|null'], [`${key}.taskId`, 'string'], [`${key}.reviewToken`, 'string'], [`${key}.project`, 'string'],
-  [`${key}.tokens`, 'number|null'], [`${key}.humanMinutes`, 'number|null'], [`${key}.syncPreview`, 'string|null'],
-  ...['knowledgeIds', 'readIds', 'adoptedIds'].map((name) => [`${key}.${name}`, 'array']),
-  ...['accepted', 'corrected', 'rejected', 'skip'].map((name) => [`${key}.previewCommands.${name}`, 'string']),
-]
-const displayKeys = ['scope', 'taskId', 'status', 'written', 'duplicate']
-const samplingProbes = ['baseline', 'candidate'].flatMap((arm) =>
-  ['eligible', 'unobserved', 'sampled', 'displayed', 'displayUnknown', 'responded', 'skipped', 'unknown', 'missing',
-    'other.responded', 'diagnostic.responded', 'displayRate', 'responseRate'].map((name) =>
-    [`arms.${arm}.reviewSampling.${name}`, name.endsWith('Rate') ? 'number|null' : 'number']))
 
 export const JSON_CONTRACT = {
-  sync: { required: syncKeys, allowed: [...syncKeys, 'snapshotOnly'], probes: [['requests', 'number'], ['write', 'boolean']] },
-  feedback: { required: feedbackKeys, allowed: [...feedbackKeys, 'maintenanceMinutes', 'purpose', 'proofHash', 'writeCommand'],
-    probes: [['written', 'boolean'], ['taskId', 'string'], ['status', 'enum:accepted|rejected|corrected|skip']] },
-  'feedback --displayed': { required: displayKeys, allowed: displayKeys,
-    probes: [['taskId', 'string'], ['status', 'enum:displayed'], ['written', 'boolean'], ['duplicate', 'boolean']] },
-  experiment: { required: experimentKeys, allowed: [...experimentKeys, 'plan'], probes: [['status', 'string'], ['plan.days', 'number'], ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
-  'experiment report': { required: experimentKeys, allowed: experimentKeys, probes: [['daily', 'array'], ['arms', 'object|null'], ...samplingProbes, ['costBasis', 'enum:estimate|scenario|unknown|mixed']] },
   'skills audit': skillAudit,
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
-  roi: review,
   today: {
-    required: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
-    allowed: ['scope', 'window', 'tasks', 'adoptedTasks', 'recall', 'accounting', 'reflectionUsage', 'periodFeedback', 'pending', 'proposals', 'experiment', 'actions', 'warnings'],
-    probes: [['recall.exposed.known', 'number'], ['pending.recent', 'array'], ...reviewProbes('pending.review'), ['actions', 'array']],
+    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'priority', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'priority', 'actions', 'warnings'],
+    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['priority', 'array'], ['actions', 'array'], ['warnings', 'string[]']],
   },
   knowledge: {
     required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
     allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
     probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array']],
-  },
-  'feedback --pending': {
-    required: ['scope', 'total', 'sample', 'tasks', 'review', 'warnings'], allowed: ['scope', 'total', 'sample', 'tasks', 'review', 'warnings'],
-    probes: [['total', 'number|null'], ['tasks', 'array'], ['tasks[].deliveryKey', 'string|null'], ...reviewProbes('review')],
-  },
-  daily: review,
-  weekly: review,
-  cost: {
-    required: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'usage', 'groups', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'basis', 'status', 'coverage', 'unpriced', 'subtotals', 'usage', 'groups', 'warnings', 'note'],
-    probes: [['coverage.priced', 'number']],
-  },
-  'cost --examples': {
-    required: ['basis', 'prices'],
-    allowed: ['basis', 'prices'],
-    probes: [['prices', 'array']],
-  },
-  tasks: {
-    required: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'summary', 'tools', 'tasks', 'excluded', 'warnings', 'note', 'periodFeedback', 'sessionUsage'],
-    probes: [['summary.acceptance.known', 'number']],
   },
   stale: {
     required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
@@ -118,11 +68,6 @@ export const JSON_CONTRACT = {
     required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
     allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
     probes: [['groups', 'array']],
-  },
-  compare: {
-    required: ['format', 'formatVersion', 'scope', 'locale', 'card', 'taskHash', 'baselineHash', 'candidateHash', 'targetHash', 'written', 'executed', 'measurement', 'quality', 'regressed', 'reason'],
-    allowed: ['format', 'formatVersion', 'scope', 'locale', 'card', 'taskHash', 'baselineHash', 'candidateHash', 'targetHash', 'written', 'executed', 'measurement', 'quality', 'regressed', 'reason'],
-    probes: [['executed', 'boolean']],
   },
   demo: {
     required: ['format', 'formatVersion', 'example', 'locale', 'steps', 'report', 'cleaned'],
@@ -242,21 +187,6 @@ export const JSON_CONTRACT = {
     allowed: [
       'dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings',
       'usage', 'unmanagedReports', 'stats',
-    ],
-  },
-  // The envelope is part of the contract, not decoration: a collector decides
-  // whether two reports may be merged from `format`/`formatVersion`/`scope`/
-  // `days`, and `builtin/analytics.schema.json` describes the whole document.
-  analytics: {
-    required: [
-      'format', 'formatVersion', 'generatedAt', 'kernel', 'machine', 'project',
-      'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
-      'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
-    ],
-    allowed: [
-      'format', 'formatVersion', 'generatedAt', 'kernel', 'machine', 'project',
-      'scope', 'days', 'since', 'records', 'batches', 'proposals', 'skills',
-      'cohorts', 'decay', 'agents', 'trend', 'promotion', 'replay', 'memory', 'warnings',
     ],
   },
   // The funnel: four stages, the gate's refusals, and the honesty blocks
@@ -469,66 +399,24 @@ export const JSON_CONTRACT = {
     allowed: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
     probes: [['skills', 'array'], ['excluded', 'number'], ['window.days', 'number']],
   },
-  pilot: {
-    required: ['source', 'status', 'recommendation', 'reasons', 'coverage', 'quality', 'humanMinutes', 'money', 'tokens'],
-    allowed: ['source', 'status', 'recommendation', 'reasons', 'thresholds', 'coverage', 'quality', 'firstPass', 'acceptance',
-      'recurrence', 'humanMinutes', 'money', 'tokens', 'audit', 'note'],
-    probes: [['coverage.tasks', 'number'], ['humanMinutes.withoutBestNet', 'number|null'], ['recommendation', 'enum:keep_current|consider_candidate']],
-  },
-  'pilot --examples': {
-    required: ['source', 'pairs', 'overhead'], allowed: ['source', 'pairs', 'overhead', 'audit'],
-    probes: [['source', 'enum:example'], ['pairs', 'array']],
-  },
-  impact: {
-    required: ['source', 'status', 'pairs', 'quality', 'corrections', 'humanMinutes', 'tokens', 'warnings', 'note'],
-    allowed: ['source', 'status', 'pairs', 'quality', 'corrections', 'humanMinutes', 'tokens', 'warnings', 'note'],
-    probes: [['quality.bothPassed', 'number'], ['tokens.netSaved', 'number|null'], ['humanMinutes.netSaved', 'number|null']],
-  },
-  'impact --examples': {
-    required: ['source', 'overhead', 'pairs'], allowed: ['source', 'overhead', 'pairs'],
-    probes: [['source', 'enum:example'], ['pairs', 'array']],
-  },
   recurrence: {
     required: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
     allowed: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
     probes: [['status', 'enum:observed|not-observed|insufficient-data'], ['fingerprints', 'array'],
       ['before.sessions', 'number'], ['after.rate', 'number|null']],
   },
-  outcomes: {
-    required: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'tools', 'excluded', 'warnings', 'note'],
-    probes: [['window.days', 'number'], ['tools', 'array'], ['excluded', 'number']],
-  },
   improve: {
     required: ['scope', 'window', 'suggestions', 'warnings', 'note'], allowed: ['scope', 'window', 'suggestions', 'warnings', 'note'],
     probes: [['suggestions', 'array']],
-  },
-  lessons: {
-    required: ['cases', 'interfaceOnly', 'lessons', 'note'], allowed: ['cases', 'interfaceOnly', 'lessons', 'note'],
-    probes: [['cases', 'number'], ['lessons', 'array']],
   },
   setup: {
     required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
     allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
     probes: [['wiring.status', 'string'], ['wiring.verified', 'boolean'], ['suggestions', 'array']],
   },
-  preflight: {
-    required: ['ok', 'errors', 'dispatch'], allowed: ['ok', 'errors', 'dispatch'],
-    probes: [['ok', 'boolean'], ['errors', 'array'], ['dispatch', 'array']],
-  },
-  'preflight --examples': { required: ['acceptance', 'tasks'], allowed: ['acceptance', 'tasks'] },
-  ranking: {
-    required: ['scope', 'mode', 'items', 'warnings'], allowed: ['scope', 'mode', 'items', 'warnings', 'taskType'],
-    probes: [['items', 'array'], ['mode', 'enum:active|saved|preview']],
-  },
   conflicts: {
     required: ['scope', 'total', 'items', 'warnings', 'note'], allowed: ['scope', 'total', 'items', 'warnings', 'note'],
     probes: [['items', 'array'], ['total', 'number']],
-  },
-  insights: {
-    required: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'dashboard', 'coverage', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'counts', 'suggestions', 'improvements', 'gaps', 'health', 'effects', 'outcomes', 'recurrence', 'impact', 'dashboard', 'coverage', 'warnings', 'note'],
-    probes: [['counts.suggestions', 'number'], ['suggestions', 'array'], ['impact', 'object|null']],
   },
   ui: {
     required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note'],
@@ -555,11 +443,6 @@ export const JSON_CONTRACT = {
     allowed: ['group', 'status', 'description', 'commands'],
     probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
   },
-  eval: {
-    required: ['group', 'status', 'description', 'commands'],
-    allowed: ['group', 'status', 'description', 'commands'],
-    probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
-  },
   remote: {
     required: ['group', 'status', 'description', 'commands'],
     allowed: ['group', 'status', 'description', 'commands'],
@@ -569,11 +452,6 @@ export const JSON_CONTRACT = {
     required: ['group', 'status', 'description', 'commands'],
     allowed: ['group', 'status', 'description', 'commands'],
     probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
-  },
-  effects: {
-    required: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'items', 'fixedBytes', 'warnings', 'note'],
-    probes: [['items', 'array'], ['fixedBytes', 'number'], ['window.days', 'number']],
   },
   'recall --preview': {
     required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'warnings'],
@@ -585,9 +463,6 @@ export const JSON_CONTRACT = {
     required: ['hits', 'limit', 'warnings'],
     allowed: ['hits', 'limit', 'warnings'],
     probes: [['hits', 'array'], ['limit', 'number'], ['warnings', 'array']],
-  },
-  'reflection-usage': {
-    required: ['recorded', 'duplicate'], allowed: ['recorded', 'duplicate'], probes: [['recorded', 'boolean'], ['duplicate', 'boolean']],
   },
   'reflect-submit --check': {
     required: ['supported'], allowed: ['supported'], probes: [['supported', 'boolean']],

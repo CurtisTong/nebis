@@ -5,7 +5,6 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { observeTask, taskDirectory, taskFile, turnDigest } from '../src/boundaries.mjs'
 import { appendExposure, buildEffects, exposureKey } from '../src/exposure.mjs'
-import { pendingFeedback } from '../src/feedback.mjs'
 import { normalize } from '../src/record.mjs'
 import { appendQueue, appendUsage } from '../src/store.mjs'
 import { buildTasks } from '../src/tasks.mjs'
@@ -176,7 +175,6 @@ test('已有纠正和复验后再发生独立明确纠正，保留原验收并�
   event(-70, { signals: [correction], outcome: 'partial', event: 'UserPromptSubmit' })
   const [task] = tasks()
   assert.deepEqual([task.accepted, task.corrected, task.lastCorrectionAt, task.feedback.length], [null, true, iso(-70), 1])
-  assert.deepEqual(pendingFeedback('project', cwd, { now }).tasks.map((r) => r.taskId), [a.id])
   review(-60, a.id)
   event(-50, { event: 'Stop', signals: [correction] })
   assert.equal(tasks()[0].accepted, true)
@@ -207,7 +205,6 @@ test('DSH 关闭自动召回时优先按任务核对，只有轮次的交付独�
   assert.equal(after.length, 4)
   assert.equal(after.find((row) => row.id === a.id).accepted, null)
   assert.deepEqual(after.filter((row) => row.corrected).map((row) => row.id), [a.id])
-  assert.ok(pendingFeedback('project', cwd, { now }).tasks.some((row) => row.taskId === a.id && row.corrected))
 })
 
 test('DSH 中途开启召回后保留首个边界前按任务和轮次验收的交付', (t) => {
@@ -225,7 +222,7 @@ test('DSH 中途开启召回后保留首个边界前按任务和轮次验收的�
   assert.deepEqual(after.warnings, [])
   assert.deepEqual(after.tasks.filter((task) => task.accepted).map((task) => task.id), earlier)
   assert.equal(after.periodFeedback.summary.accepted, 2)
-  assert.deepEqual(pendingFeedback('project', cwd, { now }).tasks.map((r) => r.taskId), [b.id])
+  assert.equal(after.tasks.find((task) => task.id === b.id).accepted, null)
   const a = observeTask('project', cwd, { tool, session, taskId: 'A', turnId: 4, prompt: '继续', now: now - 50 })
   assert.equal(tasks().find((task) => task.id === a.id).accepted, true)
   assert.equal(buildTasks('project', cwd, { now }).periodFeedback.summary.accepted, 2)
@@ -267,12 +264,10 @@ test('ZCode 同轮纠正重送沿用原边界时间，独立新轮仍需复验',
   correct(-60, 2)
   const [retry] = tasks()
   assert.deepEqual([retry.turns, retry.corrections, retry.accepted, retry.lastCorrectionAt], [2, 1, true, iso(-90)])
-  assert.equal(pendingFeedback('project', cwd, { now }).total, 0)
   assert.equal(effects()[0].correctedTasks, 0)
   correct(-50, 3)
   const [next] = tasks()
   assert.deepEqual([next.turns, next.corrections, next.accepted, next.lastCorrectionAt], [3, 2, null, iso(-50)])
-  assert.equal(pendingFeedback('project', cwd, { now }).tasks[0].recheck, true)
   assert.equal(effects()[0].correctedTasks, 1)
 })
 

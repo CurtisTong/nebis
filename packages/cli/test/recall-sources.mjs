@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { exposureKey } from '../src/exposure.mjs'
+import { buildEffects, exposureKey } from '../src/exposure.mjs'
 import { promptContext } from '../src/recall.mjs'
 import { checkConfigValues } from '../src/risk.mjs'
 
@@ -118,7 +118,7 @@ test('同名同版本技能切换来源后单独计量，预览按宿主和会�
   skill(project, 'verify', '数据校验规范')
   const second = hook(prompt)
   assert.match(second, /"scope":"project"/)
-  const effects = query('effects').items
+  const effects = buildEffects('project', path.dirname(project)).items
   assert.equal(effects.length, 2)
   assert.equal(effects[0].knowledgeId, effects[1].knowledgeId)
   assert.deepEqual(effects.map((row) => row.scope ?? 'project').sort(), ['project', 'team'])

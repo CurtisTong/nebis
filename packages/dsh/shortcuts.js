@@ -175,14 +175,6 @@ function taskSummary(row) {
   }
 }
 
-function usageSummary(usage) {
-  if (!usage) return null
-  const costs = Array.isArray(usage.costs) ? usage.costs.filter((row) => currency(row?.currency) && number(row.amount) !== null)
-    .map(({ currency, amount }) => ({ currency, amount })) : []
-  return { basis: ['estimate', 'scenario'].includes(usage.basis) ? usage.basis : null, attempts: number(usage.attempts), tokens: number(usage.tokens), incomplete: usage.incomplete === true, knownTokens: number(usage.knownTokens),
-    unknownTokens: number(usage.unknownTokens), priced: number(usage.priced), unpriced: number(usage.unpriced), costs }
-}
-
 function versionSummary(row) {
   const { knowledgeId, state, action, tasks, effects, adoption } = row
   if (!matches(/^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/, knowledgeId)) refuse('Invalid knowledge id')
@@ -202,77 +194,11 @@ function versionSummary(row) {
   }
 }
 
-function reviewSummary(row) {
-  return {
-    ...taskSummary(row),
-    reviewToken: matches(reviewPattern, row.reviewToken) ? row.reviewToken : null,
-    reviewKind: ['routine', 'sample', 'diagnostic', 'other'].includes(row.reviewKind) ? row.reviewKind : null,
-    sampleProbability: number(row.sampleProbability) <= 1 ? number(row.sampleProbability) : null,
-    featured: row.featured === true, recheck: row.recheck === true,
-  }
-}
-
-// 同一宿主用户的所有项目和窗口共用一个本地日历日。无法独占登记时保留手动入口。
-function dailyReview(dir, now, task) {
-  if (!dir || !task?.reviewToken || !['routine', 'sample'].includes(task.reviewKind)) return null
-  const date = new Date(now)
-  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].join('-')
-  try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-    fs.writeFileSync(path.join(dir, `review-${day}.json`), JSON.stringify({ at: date.toISOString(), kind: task.reviewKind }),
-      { flag: 'wx', mode: 0o600 })
-    return task
-  } catch { return null }
-}
-
-export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, readReceipt = () => null, now = Date.now, reminderDir = null }) {
+export function createShortcuts({ run, scope, runFeedback = run, taskProject = null, readReceipt = () => null, now = Date.now }) {
   const confirmations = new Map()
-  const reviews = new Map()
   const decisions = new Map()
   const governance = new Map()
   const call = async (args) => checked(await run(args))
-
-  async function pendingData() {
-    const data = checked(await runFeedback(['feedback', '--pending']))
-    if (data.scope !== scope || !Array.isArray(data.tasks) || data.total !== data.tasks.length ||
-        new Set(data.tasks.map((row) => row.taskId)).size !== data.total) refuse('Cannot verify pending tasks')
-    return data
-  }
-
-  async function pending() {
-    const data = await pendingData()
-    const tasks = data.tasks.map(reviewSummary)
-    return { scope, taskProject, tasks, incomplete: !!data.warnings?.length }
-  }
-
-  // 绑定只在当前宿主进程内有效，浏览器只能交回回执编号。
-  let binding = null
-  function current(id) {
-    const receipt = readReceipt()
-    const age = now() - Date.parse(receipt?.receivedAt)
-    return !!id && receipt?.id === id && receipt.status === 'recorded' && age >= 0 && age < 5 * 60_000
-  }
-  function verifyReceipt(id, task) {
-    if (!current(id) || binding?.id !== id || binding.taskId !== task?.taskId || binding.reviewToken !== task.reviewToken) {
-      refuse('Refresh the receipt', 3)
-    }
-  }
-  async function boundTask(key) {
-    const data = await pendingData()
-    const matches = data.tasks.filter((row) => row.deliveryKey === key)
-    if (data.warnings?.length || matches.length !== 1) return null
-    const task = reviewSummary(matches[0])
-    if (task.tool !== tool || !task.reviewToken || !['routine', 'sample'].includes(task.reviewKind)) return null
-    return { ...task, featured: true }
-  }
-
-  async function feedback({ taskId, status, reviewToken }, write) {
-    const args = ['feedback', '--task', taskId, `--${status}`, '--review-token', reviewToken]
-    if (write) args.push('--write')
-    const result = checked(await runFeedback(args))
-    if (result.scope !== scope || result.taskId !== taskId || result.status !== status || result.source !== 'manual' ||
-        result.evidence !== 'user' || result.written !== write || result.duplicate !== false) refuse('Cannot verify task review')
-  }
 
   async function plan() {
     const result = await run([...exportArgs])
@@ -286,32 +212,9 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
   }
 
   return {
-    pending: shortcut(pending),
     receipt() {
-      const receipt = readReceipt()
-      return receipt && current(binding?.id) ? { ...receipt, canReview: true } : receipt
+      return readReceipt()
     },
-    async bindReceipt(id, record, ts) {
-      if (scope !== 'user' || !taskProject || !current(id)) return
-      const hash = (v) => createHash('sha256').update(String(v)).digest('hex')
-      const digest = (v) => v == null ? null : hash(v).slice(0, 24)
-      const key = hash(JSON.stringify([record.cwd, record.session, digest(record.task_id), digest(record.turn_id), ts]))
-      const task = await boundTask(key)
-      if (current(id) && task) binding = { id, key, taskId: task.taskId, reviewToken: task.reviewToken }
-    },
-    receiptReview: shortcut(async (receiptId) => {
-      if (!current(receiptId) || binding?.id !== receiptId) refuse('Unknown receipt')
-      const task = await boundTask(binding.key)
-      if (binding?.id === receiptId && binding.reviewToken !== task?.reviewToken) binding = null
-      verifyReceipt(receiptId, task)
-      return { scope, taskProject, receiptId, tasks: [task] }
-    }),
-    reviewDisplayed: shortcut(async (taskId, reviewToken) => {
-      if (!matches(taskIdPattern, taskId) || !matches(reviewPattern, reviewToken)) refuse('Invalid task')
-      const result = checked(await runFeedback(['feedback', '--task', taskId, '--review-token', reviewToken, '--displayed', '--write']))
-      if (result.scope !== scope || result.taskId !== taskId || result.status !== 'displayed') refuse('Invalid display')
-      return { taskId }
-    }),
 
     corrections: shortcut(async () => {
       const data = checked(await runFeedback(['corrections']))
@@ -338,32 +241,6 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
       const saved = checked(await runFeedback(['corrections', 'review', '--write'], pending.decision))
       if (saved.scope !== scope || saved.written !== true || saved.reviewToken !== pending.decision.reviewToken) refuse('Cannot verify decision')
       return { scope, taskProject, proposalId: saved.proposalId, next: saved.next }
-    }),
-
-    feedbackPreview: shortcut(async (taskId, status, reviewToken, receiptId) => {
-      if (!matches(taskIdPattern, taskId) || !matches(reviewPattern, reviewToken) ||
-          !['accepted', 'rejected', 'corrected', 'skip'].includes(status)) refuse('Invalid task review', 2)
-      const task = (await pending()).tasks.find((row) => row.taskId === taskId)
-      if (!task || task.reviewToken !== reviewToken) refuse('Refresh pending tasks', 3)
-      if (receiptId !== undefined) verifyReceipt(receiptId, task)
-      const review = { taskId, status, reviewToken, receiptId }
-      await feedback(review, false)
-      if (receiptId !== undefined) verifyReceipt(receiptId, task)
-      const token = randomUUID()
-      if (reviews.size >= 32) reviews.delete(reviews.keys().next().value)
-      reviews.set(token, { ...review, expires: now() + 5 * 60_000 })
-      return { scope, taskProject, task, status, token }
-    }),
-
-    feedbackConfirm: shortcut(async (token) => {
-      const review = reviews.get(token)
-      reviews.delete(token)
-      if (!review || review.expires <= now()) refuse('Preview the task again', 2)
-      // 取出即作废。内核持锁复核同一项目、任务和预览时的验收状态。
-      if (review.receiptId !== undefined) verifyReceipt(review.receiptId, review)
-      await feedback(review, true)
-      if (binding?.taskId === review.taskId) binding = null
-      return { scope, taskProject, taskId: review.taskId, status: review.status }
     }),
 
     governInspect: shortcut(async (ids) => {
@@ -416,24 +293,23 @@ export function createShortcuts({ run, scope, runFeedback = run, taskProject = n
 
     today: shortcut(async (locale) => {
       const flags = language(locale)
-      // 仅在验收目录与报告目录不同时单独查询，读取失败不能借用另一目录的计数。
+      // 仅在目录与报告目录不同时单独查询重复纠正，读取失败不能借用另一目录的计数。
       const separate = scope === 'user' && runFeedback !== run
-      const [status, result, directoryTasks, directoryReview] = await Promise.all([call(['status', ...flags]), run(['today', ...flags]),
-        separate ? pending().catch(() => null) : null,
-        separate ? runFeedback(['corrections']).catch(() => null) : null])
+      const [status, result, directoryReview] = await Promise.all([
+        call(['status', ...flags]),
+        run(['today', ...flags]),
+        separate ? runFeedback(['corrections']).catch(() => null) : null,
+      ])
       const day = result.ok && result.value?.scope === scope ? result.value : null
-      const featured = (separate ? directoryTasks?.tasks : day?.pending?.recent)?.find((task) => task.featured)
       const warnings = day ? strings(day.warnings) : [result.error || 'nebis today unavailable']
       return {
         scope, counter: status.counters?.[scope]?.n ?? status.counter?.n ?? null,
         threshold: status.config?.N_TASKS ?? null, due: status.reflectionDue ?? null,
         batch: status.batch?.id ?? null, learnable: status.learnableInWindow ?? null,
-        tasks: day?.tasks?.tasks ?? null, pending: separate ? directoryTasks?.tasks.length ?? null : day?.pending?.total ?? null,
-        reminder: scope === 'user' && readReceipt()?.id ? null : dailyReview(reminderDir, now(), featured && reviewSummary(featured)),
-        corrections: separate ? number(directoryReview?.ok && directoryReview.value?.candidates?.length)
-          : number(day?.actions?.find((item) => item.action === 'review-corrections')?.count),
+        corrections: separate
+          ? number(directoryReview?.ok && directoryReview.value?.candidates?.length)
+          : number(day?.corrections ?? day?.actions?.find((item) => item.action === 'review-corrections')?.count),
         taskProject, proposals: day?.proposals ?? null,
-        reflectionUsage: usageSummary(day?.reflectionUsage),
         actions: strings(day?.actions?.map((item) => item.command)), warnings, degraded: !day,
         ...compatibility(status.version),
       }

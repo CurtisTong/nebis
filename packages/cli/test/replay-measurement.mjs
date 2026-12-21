@@ -91,9 +91,7 @@ try {
   assert.equal(measured.targetHash, null)
   assert.deepEqual(invoke(['replay', 'show', measured.id]), measured)
   assert.equal(passesGate(proposal, {}, measured).pass, true)
-  const { replay } = invoke(['analytics'])
-  assert.equal(replay.verdicts.improved, [historical, broken, measured].filter((item) => item.verdict === 'improved').length)
-  assert.deepEqual(replay.window, { improved: 1, tie: 0, regressed: 0, baselineUnscored: 1, excluded: 1 })
+  assert.equal([historical, broken, measured].filter((item) => passesGate(proposal, {}, item).pass).length, 1)
   const amend = { ...proposal, action: 'amend' }
   assert.equal(passesGate(amend, {}, measured).pass, false)
   assert.equal(passesGate(amend, {}, { ...measured, targetHash: hash(before) }).pass, true)

@@ -15,7 +15,7 @@ nebis demo --locale en
 | Goal | Start here |
 |---|---|
 | Connect or remove a host | [Core workflows](#core-workflows) · [Install by host](../../README.md#install) |
-| Review daily tasks & feedback | `nebis today`, `nebis feedback --pending` |
+| Review daily action items | `nebis today`, `nebis proposal list` |
 | Investigate failures & recall | `nebis gaps`, `nebis recall`, `nebis health` |
 | Check flags & full command list | [Commands](#commands) · `nebis --help` |
 | Architecture, trust, & config keys | [Main README](../../README.md) |
@@ -35,15 +35,15 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 ## Core workflows
 
 - **Host setup & removal**: Preview with `nebis setup --tool zcode` (or `claude-code` / `codex`), apply with `--write`, and verify after one session with `nebis doctor --json` and `nebis status`. Preview removal with `nebis setup --tool zcode --uninstall`.
-- **Daily reviews & usage sync**: Run `nebis today` or `nebis feedback --pending`, copy the preview command (`nebis feedback --scope project --task <id> --review-token <hash> --accepted`), and add `--write` after checking. Use `nebis sync --tool zcode --db <file>` (preview first) to import missing ZCode usage metadata.
+- **Daily review**: Run `nebis today` to inspect pending proposals, repeated corrections, and knowledge review priorities.
 - **Recall, gaps & conflicts**: Search with `nebis recall "keywords"`, preview auto-recall with `nebis recall --preview --task-type bugfix -- "query"`, find repeated signals via `nebis gaps --days 30`, check `nebis conflicts` / `nebis improve`, and govern versions with `nebis knowledge inspect` / `nebis knowledge govern`.
-- **Experiments, costs & evaluations**: Run 14–30 day recall studies via `nebis experiment plan|start|report`, estimate costs with `nebis cost` / `nebis roi` / `nebis daily` / `nebis weekly`, and validate paired evaluation folders with `nebis preflight`, `nebis impact`, `nebis lessons`, `nebis ranking`, and `nebis pilot`.
+- **Local UI bridge (`nebis-ui`)**: Run `nebis-ui` (exposed from `packages/cli/ui/server.mjs`, strictly bound to `127.0.0.1`) for browser-based capture and proposal review without editing JSON by hand.
 
 ## Commands
 
 Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`. Run `nebis --help` for all flags.
 
-> The `eval` group is frozen in 0.7.x. Its legacy top-level command names still work and stay 100% compatible, but a non-`--json` call prints a one-line deprecation notice to stderr and points to `nebis eval <cmd>`; prefer the group form. `reflection-usage` is frozen and planned for `@nebis/dsh`.
+> Legacy BI/evaluation commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md). Low-level machine aliases (`hook`, `record`, `usage`, `reflect-submit`, `propose`) remain permanently supported at the top level while staying hidden from default `--help`.
 
 ```
 init                    create the store for a scope
@@ -52,56 +52,30 @@ record                  read a normalized record on stdin, queue, decide trigger
 setup [--tool <id>]      preview host wiring and local versions, add --write to apply
 setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
 demo                     try the full workflow in a temporary store
-sync --tool zcode --db <file> [--session <id>] [--days 7] [--write]  preview or merge project usage
-tasks [--days 7] [--prices prices.json]  inspect task boundaries, usage and acceptance
-today                     review daily work, pending reviews and experiment progress
-today --review            interactively review the featured pending task (terminal only)
+today                     show pending proposals, repeated corrections and knowledge review actions
 knowledge [--days <n>]    review guidance versions, recurring issues and skill changes
-feedback --pending [--sample <percent>]  list tasks awaiting review
-feedback [--task <id>] --accepted|--rejected|--corrected [--write]  preview or record one verdict or correction
-feedback --task <id> --review-token <hash> --skip [--write]  skip this snapshot
-feedback --task <id> --review-token <hash> --displayed --write  host confirms a sampled card was visible
-experiment plan|start|stop|report [--days 14..30]  study project recall, add --write to start or stop
-cost [--days 7] [--prices prices.json]  estimate observed costs by currency
-cost --examples          print a local price table template
-roi [--days 30] [--file pairs.json] [--prices prices.json]  review coverage, net savings and sensitivity
-daily [--prices prices.json] [--impact pairs.json]  report the last 24 hours
-weekly [--prices prices.json] [--impact pairs.json]  report the last seven days
 stale [--file baseline.json] [--days 30]  flag guidance for review
-pilot --file <path>      compare weekly strategy pairs, --examples prints a manifest
 knowledge inspect        inspect local version IDs supplied on stdin
 knowledge govern         preview a governance decision, confirm with reviewToken and --write
 corrections             review repeated corrections and follow-up tasks
 corrections review      preview a decision from stdin, add reviewToken and --write to save
 patterns [--days 30]     find possible causes across sessions
-compare --file compare.json [--write]  prepare a replay card without running it
 recall --preview --task-type <type> -- <text…>  preview automatic context and limits
-preflight --file <path>  check dispatch folders and acceptance hashes, --examples shows input
-ranking [--task-type <type>] [--file <path> [--prices prices.json]]  preview weights, add --write to save
 conflicts                find incompatible rules and source locations
 improve [skill]          draft improvements for repeated post-read signals
 improve --skill <name> --draft  show evidence and regression checks
-lessons --file <path>    extract review drafts from controlled behavior checks
-insights --html [--projects dir1,dir2] [--prices prices.json]  render the dashboard, add --write to save
 recall <text…>          search local memory and skill descriptions (default 3 hits)
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
-impact --examples       print editable paired task data as JSON
-effects                 exposure, matched reads and later S1/S2 per knowledge version
-insights                gaps, skill health, knowledge effects and paired costs in one view
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
 add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
 mcp [--list|--examples] run the stdio MCP server (recall, capture, list_assets)
 asset <cmd>             command group: skills, knowledge, proposals, replay, quality checks
-eval <cmd>              command group: experiments, ROI, cost, feedback, reports (frozen)
 remote <cmd>            command group: provider, publish, pull, promote
-ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, hooks
-impact --file <path>    compare quality and costs after review overhead
+ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, report, hooks
 recurrence <id>         compare matching failures and corrections around a merge
-outcomes                compare observed sessions in two windows (default 7 days each)
 reflect --compact       show learnable records once and summarize the batch
-reflection-usage        record DSH reflection usage from stdin for the selected store
 reflect-submit          file memory additions from stdin and close the matching batch
 reflect                 show the durable reflection batch (creates one if due)
 reflect --done          close the open batch as consumed
@@ -125,7 +99,6 @@ usage [kind] <name>     record that a skill/memory/proposal was read
 usage skill <name…> --any-scope  record skill reads in whichever store holds each skill
 audit                   report merged items past the T+7 window without usage
 audit --rollback        roll back stale merged items explicitly
-analytics               what the loop produced: records, batches, proposals, skill reads, replay
 report                  the loop as one funnel, and refusals grouped by the kind of no
 trace <id|skill|session>  one chain: observation -> proposal -> merge -> reads
 explain <code|proposal>  what one refusal means, or why one proposal is not moving
@@ -160,7 +133,7 @@ Adapter discovery: `adapters.mjs` and discovered `nebis-adapter.json` manifests 
 
 ## Seeing the loop, `--force`, and team publishing
 
-- **Funnel & tracing**: `nebis analytics` measures volume (`--days 1..3650`), `nebis report` renders the four-stage funnel (`--write` saves standalone HTML under `reports/`), and `nebis trace <ref>` follows one proposal, skill, or session end to end. Use `--locale en|zh` to override output language while keeping refusal codes stable.
+- **Funnel & tracing**: `nebis report` renders the four-stage local funnel (`--write` saves standalone HTML under `reports/`), `nebis explain <code|proposal>` explains refusals or pending blockers, and `nebis trace <ref>` follows one proposal, skill, or session end to end. Use `--locale en|zh` to override output language while keeping refusal codes stable.
 - **What `--force` bypasses**: Overrides risk classification and the replay gate (recorded as `forced: true`), but **never** bypasses `baseHash` fences, `rule-tampering` on protected paths, `>256 KiB` / invalid-frontmatter refusals, or `second-control-layer` checks.
 - **Team brain (`pull` & `publish all`)**: `nebis pull` reads team brain chunks read-only without importing them into `.nebis/`. `nebis publish all --write` publishes eligible unverified items under per-job locks without overwriting conflicts (`0` verified, `1` retryable, `3` needs review).
 - **Recording reads (`usage`)**: Use `nebis usage skill <names…> --any-scope` to record reads in whichever scope holds each skill; adapters pass `--tool` and `--source plugin` (`--source native-hook` is reserved for `nebis hook`).

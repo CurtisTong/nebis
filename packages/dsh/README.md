@@ -40,7 +40,7 @@ Register in `cordis.patch.yml` (reload the profile after editing; restart DSH if
 Open from the Web UI sidebar (`client.js` + `panel.js`, polling `/api/nebis/revision` while visible):
 
 - **Assets** (default): The same `nebis ui --json` document the standalone AI asset library renders, shown as a React view in the host slot. Summary cards (saved assets, 30-day reuse, pending leads, verification), **My assets** with category/type filters and search, **To capture** (capture a lead, edit a draft, accept into the library, or reject), and **Team & sharing** (share-ready assets, team catalog, manager audit). Captures go through `nebis import --draft --write` and only ever create a pending proposal; accepting a proposal still opens the full summary before the existing confirm action.
-- **Inbox**: Shows connection status, turn receipts, pending task reviews (**Review this delivery** shortcut within 5 min of a unique match, or manual list), and pending proposals. Actions use `nebis feedback` / `nebis proposal accept` under the hood (no `--force` or bulk approval).
+- **Inbox**: Shows connection status, turn receipts, and pending proposals. Actions use `nebis proposal accept` / `reject` under the hood (no `--force` or bulk approval).
 - **Knowledge**: Search local experience, inspect **Knowledge impact** (30-day exposures, reads, adoption, recurrence, and governance), review **Repeated corrections**, and run **Source lookup** (`nebis trace`).
 - **Activity**: Shows reflection usage, **Reflect now** (or opt-in **Fully automatic** mode, off by default, max 3 runs/day, pauses after 2 consecutive failures), reversible memory **Undo**, recent decisions, run overview, and optional **Team ledger**.
 

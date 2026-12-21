@@ -56,11 +56,6 @@ export async function correctionFollowup(scope, cwd, rule, { now = Date.now(), d
   const fingerprints = new Set(rule.fingerprints)
   const warnings = new Set()
   const tasks = []
-  let experiment
-  try {
-    const { activeReviewExperiment } = await import('./experiment.mjs')
-    experiment = activeReviewExperiment(scope, cwd, now)
-  } catch { warnings.add('Unable to verify experiment assignments.') }
   const retention = loadConfig(cwd).QUEUE_RETENTION_DAYS
   if (days > retention) warnings.add('Window exceeds queue retention.')
   // 先按保留期还原任务起点，避免把窗口内的旧任务重试当作新样本。
@@ -92,11 +87,9 @@ export async function correctionFollowup(scope, cwd, rule, { now = Date.now(), d
       const manual = boolean(check?.adopted)
       const adopted = proof ? (manual === false ? null : true) : manual
       if (proof && manual === false) warnings.add('Conflicting adoption evidence.')
-      const arm = experiment?.assignment(task.id, group)?.arm ?? null
-      if (arm === 'baseline' && (task.exposed || task.used)) warnings.add('Baseline exposure or use detected. Assignments retained.')
       tasks.push({
         taskId: task.id, startedAt: task.startedAt, type: task.type, ...recall, adopted, accepted: task.accepted,
-        applicable, repeated, fingerprintHit, arm,
+        applicable, repeated, fingerprintHit, arm: null,
         activity, needsReview: !!prior && !check,
         suspectedMiss: Boolean(knowledgeId) && ((applicable === true && recall.matched === false) || (repeated === true && !fingerprintHit)),
         suspectedMerge: (applicable === false && recall.matched === true) || (fingerprintHit && (applicable === false || repeated === false)),
@@ -105,7 +98,5 @@ export async function correctionFollowup(scope, cwd, rule, { now = Date.now(), d
   })
   for (const warning of report.warnings) warnings.add(warning)
   tasks.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || a.taskId.localeCompare(b.taskId))
-  const arm = (name) => summarize(tasks.filter((task) => task.arm === name))
-  const comparison = experiment ? compareCorrectionRates(arm('baseline'), arm('candidate')) : null
-  return { tasks, summary: { ...summarize(tasks), comparison }, warnings: [...warnings].sort() }
+  return { tasks, summary: { ...summarize(tasks), comparison: null }, warnings: [...warnings].sort() }
 }

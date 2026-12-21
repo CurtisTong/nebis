@@ -1,8 +1,8 @@
-# nebis · 评测、治理、发布与回放细则（按需查阅）
+# nebis · 治理、发布与回放细则（按需查阅）
 
-> 本文档承接自原 `SKILL.md` 的高密度扩展口径，仅在执行自动召回调优、任务验收、A/B 实验、ROI 计价、团队发布或脚本回放时按需阅读。主闭环见 `../SKILL.md`。
+> 本文档承接自原 `SKILL.md` 的扩展口径，仅在执行自动召回预览、知识治理、重复纠正审阅、团队发布或脚本回放时按需阅读。主闭环见 `../SKILL.md`。
 >
-> **0.7.x 冻结期**：本文中的 `nebis <eval 命令>` 顶层写法仍 100% 兼容，但非 `--json` 调用会向 stderr 输出弃用提示；新写法是 `nebis eval <命令>`（分组内命令清单见 `nebis eval --json`）。`reflection-usage` 同样冻结，计划迁入 `@nebis/dsh`。
+> **RFC-0002 清理说明**：原 `eval` 分组（18 个评测/BI/实验/费用/反馈命令）、`reflection-usage` 与 `@nebis/ledger` 已归档移除；`today` 已瘦身为纯 L1 待办入口，`report` 归入 `ops` 分组。下文仅保留活跃的 `knowledge`、`corrections`、`recall`、`recurrence`、`replay`、`remote` 等口径作为参考，若引用到已移除的 `eval` 命令请忽略。
 ## 任务前召回与采纳后复查
 
 用户要求接入自动召回时，先用 `nebis adapters --apply --tool zcode --auto-recall` 预览，确认目标和授权后才加 `--write`。也可指定 `claude-code` 或 `codex`。用 `nebis adapters --json` 查看各宿主的 `autoRecall` 能力。项目默认只查本库，`RECALL_SOURCES` 显式增加团队、已晋升的用户记忆或内置技能，`RECALL_SEMANTIC_GROUPS` 可定义本地同义词。先核对来源和发送授权。默认每次最多 3 条、单次 1024 字节和约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含每次提示头）；弱匹配、任务里已写出的要求、同会话已注入或已读取的版本以及只差标点的近似主张会被跳过。用 `nebis recall --preview --tool zcode --session <id> -- "任务关键词"` 查看指定会话的候选内容，不写曝光。省略会话 ID 可预览新会话。工作区钩子留给用户审核信任，不自动授权。ZCode 只配置 `Stop` 时没有完整事件覆盖。

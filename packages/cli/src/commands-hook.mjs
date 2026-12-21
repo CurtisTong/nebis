@@ -352,16 +352,12 @@ async function hookInner(flags, cwd, skip, scopeChoice) {
     if (!flags.json) {
       const session = raw.session_id ?? raw.sessionId
       const now = Date.now()
-      const [{ observeTask }, { assignExperiment }] = await Promise.all([
-        import('./boundaries.mjs'),
-        import('./experiment.mjs'),
-      ])
+      const { observeTask } = await import('./boundaries.mjs')
       const task = observeTask(scope, cwd, { tool, session, now, prompt: raw.prompt,
         taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
-      const assignment = task && assignExperiment(scope, cwd, task, now)
-      let decision = assignment?.arm === 'baseline' ? { reason: 'baseline' } : null
+      let decision = null
       const key = exposureKey(tool, session, cwd)
-      const rendered = decision ? null : promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
+      const rendered = promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
         key && { ...key, taskId: task?.id ?? null }, now, (result) => { decision = result.decision })
       recordDecision(scope, cwd, task, now, decision)
       if (rendered) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: rendered.text } }) + '\n')

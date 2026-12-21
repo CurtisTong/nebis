@@ -7,7 +7,6 @@ import { test } from 'node:test'
 import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
 import { compareCorrectionRates, correctionFollowup } from '../src/correction-followup.mjs'
 import { recordDecision } from '../src/decisions.mjs'
-import { assignExperiment } from '../src/experiment.mjs'
 import { appendExposure, exposureKey } from '../src/exposure.mjs'
 import { fingerprintsFor, origin } from '../src/observations.mjs'
 import { appendQueue, appendUsage } from '../src/store.mjs'
@@ -191,27 +190,13 @@ test('相同措辞不同约束与改述同类纠正分别抽查，分母只含�
     unchecked: 1, unverified: 2, suspectedMisses: 1, suspectedMerges: 1, comparison: null })
 })
 
-test('进行中的实验沿用原分组，零基线仅报绝对差，缺失组不补零', async (t) => {
-  const { cwd, prompt, follow, snapshot } = sandbox(t)
-  const script = `import { cmdExperiment } from '${new URL('../src/experiment.mjs', import.meta.url)}'
-    Date.now = () => ${now - 2000}
-    cmdExperiment({ write: true, json: true }, ['start'], process.cwd())`
-  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd })
-  const arms = {}
-  for (let i = 0; i < 80 && !(arms.baseline && arms.candidate); i++) {
-    const task = prompt(`experiment-${i}`, -900 + i)
-    const { arm } = assignExperiment('project', cwd, task, Date.parse(task.startedAt))
-    arms[arm] = task
-  }
-  const checks = [check(arms.baseline, true, false)]
-  const before = snapshot()
-  assert.equal((await follow({ checks })).summary.comparison.absoluteDifference, null)
-  checks.push(check(arms.candidate, true, true))
-  const { baseline, candidate, absoluteDifference, relativeReduction } = (await follow({ checks })).summary.comparison
-  assert.equal(baseline.rate, 0)
-  assert.equal(candidate.rate, 1)
-  assert.equal(absoluteDifference, 1)
-  assert.equal(relativeReduction, null)
-  assert.equal(compareCorrectionRates(candidate, baseline).relativeReduction, 1)
-  assert.deepEqual(snapshot(), before)
+test('compareCorrectionRates 对零基线仅报绝对差，缺失率不补零', () => {
+  const zero = { rate: 0 }
+  const full = { rate: 1 }
+  const missing = { rate: null }
+  assert.equal(compareCorrectionRates(zero, missing).absoluteDifference, null)
+  const diff = compareCorrectionRates(zero, full)
+  assert.equal(diff.absoluteDifference, 1)
+  assert.equal(diff.relativeReduction, null)
+  assert.equal(compareCorrectionRates(full, zero).relativeReduction, 1)
 })

@@ -1,12 +1,9 @@
 import fs from 'node:fs'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.mjs'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { loadConfig } from './cli-core.mjs'
 import { explicitTaskKey, taskKeyFromDigest, turnDigest } from './boundaries.mjs'
 import { attachDecisions } from './decisions.mjs'
-import { readSynced } from './sync.mjs'
-import { readTestResult } from './test-results.mjs'
 import { exposureWindow, versionedId } from './exposure-key.mjs'
-import { chineseText } from './locale.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { isExplicitCorrection, origin, projectOf } from './observations.mjs'
 import { billingOf } from './record.mjs'
@@ -403,13 +400,6 @@ function feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model, proj
         remember(row, digest(projectOf(row, project)), digest(shortSessionId(row.session)), row.source)
       }
     } catch { onError() }
-    const previous = readSynced(scope, cwd, { now, days: retention })
-    for (const warning of previous.warnings) warnings.add(warning)
-    for (const row of [...synced, ...previous.rows]) {
-      if (project && row.project === digest(project) && row.tool === 'zcode' && !isFixture(row) && time(row) >= since && time(row) < start) {
-        remember(row, row.project, row.session, 'sync')
-      }
-    }
   }
   for (const [taskId, feedback] of pending) {
     const previous = history.get(taskId)
@@ -525,9 +515,8 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     if (usage && (!feedbackModel || host.snapshots.every((row) => billingOf(row.billing)?.model === feedbackModel))) sessionUsage.push(usage)
   }
   sessionUsage.sort((a, b) => a.id.localeCompare(b.id))
-  let dir, tests
+  let dir
   try { dir = taskDirectory(scope, cwd, 'feedback') } catch { warnings.add('Incomplete manual feedback.') }
-  try { tests = taskDirectory(scope, cwd, 'test-results') } catch { warnings.add('Incomplete technical test results.') }
   const periodFeedback = feedbackWindow(scope, cwd, dir, groups, { start, now, tool, model: feedbackModel, project,
     records: records ?? [], synced, hostFor, warnings })
   for (const [id, group] of groups) {
@@ -560,10 +549,8 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
     const tokens = group.unassignedTokens ? null : reportedTokens(measurements, warnings)
     if (group.exposures) group.correctionEvents = []
     const verdict = quality(group, feedback, group.correctionEvents)
-    let testResult = null
-    try { testResult = readTestResult(tests, id, now) } catch { warnings.add('Incomplete technical test results.') }
     tasks.push({
-      id, tool: displayTool(group.tool), testResult,
+      id, tool: displayTool(group.tool), testResult: null,
       type: prompt?.type ?? 'default', startedAt, turns: group.prompts.length || null,
       failed: events.some((row) => row.signals.some((signal) => signal?.type === 'S1')) || (group.unassignedFailure ? null : false),
       ...verdict, tokens,
@@ -585,46 +572,4 @@ export function buildTasks(scope, cwd, { days = 7, now = Date.now(), rows, synce
   }))
   const note = 'Prompts separate tasks within a host session. Legacy sessions have unknown turns. First pass uses the first explicit verdict and excludes corrected work. Exposure, reading and manual claims do not establish adoption. Execution success does not imply acceptance. Latest explicit acceptance and human minutes are independent. Tokens include cache when reported. Requests count once. Unidentified snapshots use the maximum. Explicit per-turn usage and legacy OpenCode bills accumulate. Missing measurements are unknown.'
   return { scope, window, summary: summarize(tasks), tools, tasks, periodFeedback, sessionUsage, excluded, warnings: [...warnings].sort(), note }
-}
-
-export function cmdTasks(flags, args, cwd, build = buildTasks) {
-  if (args.length || Object.entries(flags).some(([name, value]) =>
-    !['scope', 'days', 'tool', 'model', 'prices', 'locale', 'json'].includes(name) && value !== false && value !== undefined)) {
-    die('tasks is read-only and accepts --scope, --days, --tool, --model, --prices and --json', 2)
-  }
-  if (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) die('tasks --scope must be project or user', 2)
-  const days = Number(flags.days ?? 7)
-  if (!Number.isInteger(days) || days < 1 || days > 3650) die('tasks --days must be an integer from 1 to 3650', 2)
-  if (flags.tool !== undefined && !validTool(flags.tool)) die('tasks requires an exact --tool identifier', 2)
-  if (flags.model !== undefined && (typeof flags.model !== 'string' || !/^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(flags.model) ||
-      /\/\/|\.\./.test(flags.model))) die('tasks requires an exact --model identifier', 2)
-  const report = build(resolvedScope(flags, cwd), cwd, { days, tool: flags.tool, model: flags.model, pricesFile: flags.prices })
-  if (flags.json) return out(report, true)
-  const { scope, summary: s, excluded, warnings, note, sessionUsage } = report
-  const feedback = report.periodFeedback.summary
-  const a = s.acceptance
-  const ids = report.tasks.map((task) => `  ${task.id}  ${task.startedAt}  ${task.tool}  ${task.type}`)
-  if (chineseText(flags)) return out(report, false, [
-    `近 ${days} 天共 ${s.tasks} 个任务，排除 ${excluded} 条记录`,
-    `失败 ${s.failedTasks}，明确纠正 ${s.correctedTasks}，曝光 ${s.exposedTasks}，匹配读取 ${s.usedTasks}`,
-    `已上报 Token ${s.reportedTokens ?? '未知'}（${s.tokenTasks} 项），人工分钟 ${s.humanMinutes ?? '未知'}（${s.humanMinutesTasks} 项）`,
-    `执行成功 ${s.outcomes.success}，部分完成 ${s.outcomes.partial}，失败 ${s.outcomes.failed}，中断 ${s.outcomes.aborted}，未知 ${s.outcomes.unknown}`,
-    `明确验收通过 ${a.accepted}，拒绝 ${a.rejected}，未知 ${a.unknown}。执行成功不代表验收通过。`,
-    `首次通过 ${s.firstPass.passed}/${s.firstPass.known}，平均轮次 ${s.averageTurns ?? '未知'}（${s.turnTasks} 项），人工反馈 ${s.feedbackTasks} 项`,
-    `本期人工反馈 ${feedback.events} 条，涉及 ${feedback.tasks} 项任务，其中历史任务 ${feedback.historicalTasks} 项`,
-    ...sessionUsage.map((r) => `仅可归属会话 ${r.id}  ${[r.tokens != null && `Token ${r.tokens}`, r.corrections != null && `纠正 ${r.corrections} 次`, r.failed && '发生失败'].filter(Boolean).join('，')}`),
-    ...ids, ...warnings.map((w) => w.startsWith('ZCode usage is missing') ? 'ZCode 同步明细未覆盖全部用量，请按报告窗口重新同步。' : w),
-  ].join('\n'))
-  const lines = [
-    `Tasks (${scope}, last ${days}d)  ${s.tasks} observed, ${excluded} records excluded`,
-    `S1 ${s.failedTasks}, explicit S2 ${s.correctedTasks}, exposed ${s.exposedTasks}, used ${s.usedTasks}`,
-    `Reported tokens ${s.reportedTokens ?? 'n/a'} (${s.tokenTasks} tasks), human minutes ${s.humanMinutes ?? 'n/a'} (${s.humanMinutesTasks} tasks)`,
-    `Execution  ${Object.entries(s.outcomes).map(([name, n]) => `${name} ${n}`).join(', ')}`,
-    `Acceptance  ${a.accepted} accepted, ${a.rejected} rejected, ${a.unknown} unknown, coverage ${a.coverage ?? 'n/a'}, rate ${a.rate ?? 'n/a'}`,
-    `First pass ${s.firstPass.passed}/${s.firstPass.known}, average turns ${s.averageTurns ?? 'n/a'} (${s.turnTasks} tasks), manual feedback ${s.feedbackTasks} tasks`,
-    `Manual feedback in this period  ${feedback.events} events for ${feedback.tasks} tasks, including ${feedback.historicalTasks} earlier tasks`,
-    ...sessionUsage.map((r) => `Session only ${r.id}  ${[r.tokens != null && `${r.tokens} tokens`, r.corrections != null && `${r.corrections} corrections`, r.failed && 'failure observed'].filter(Boolean).join(', ')}`),
-    ...ids, ...warnings, note,
-  ]
-  out(report, false, lines.join('\n'))
 }

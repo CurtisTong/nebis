@@ -7,14 +7,12 @@ const fail = (error, code = 400) => ({ ok: false, error, code })
 const limited = (n, max) => Number.isInteger(n) && n >= 1 && n <= max
 const dayOf = (time) => new Date(time).toLocaleDateString('sv-SE')
 const describe = (error) => String(error?.message ?? error).slice(0, 350)
-const usageError = 'Unable to record reflection-usage. Check the nebis version and store.'
 const reasons = {
   environment: 'Review the model and project environment before resuming automation.',
   source: 'Review the reflection sources and sessions.',
   observations: 'The batch had nothing this host could send to the model. Reflect it manually or cancel it before resuming automation.',
   ambiguous: 'Check the batch and proposal receipts before resuming automation.',
   stale: 'The open batch was already read by automation. Reflect or cancel it before resuming automation.',
-  usage: usageError,
   export: 'Review DSH export changes',
   storage: 'Check the DSH automation settings and store before resuming.',
   review: 'Review the proposals that were not automatically merged.',
@@ -242,7 +240,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
         return fail(reasons.environment, 409)
       }
       if (mode !== 'auto' || state.mode !== 'auto') controller?.abort()
-      update({ mode, dailyLimit, failureLimit, error: state.pendingUsage ? usageError : null, failures: 0, retryAfter: 0,
+      update({ mode, dailyLimit, failureLimit, error: null, failures: 0, retryAfter: 0,
         handoff: null, environment: baseline, authorization: mode === state.mode ? state.authorization : randomUUID(),
         ...(mode === 'manual' ? { pendingExport: false, retry: null } : {}) }, { kind: mode })
       nextCheck = 0
@@ -262,7 +260,6 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     nextCheck = now() + 60_000
     if (loadError) return
     try {
-      if (automatic && reason === usageError) return handoff('usage', { failures, retryAfter: nextCheck })
       if (automatic && phase === 'filing') return handoff('ambiguous', { retry: null, submitting: null, needsExport: true })
       if (automatic && (phase === 'reading' || reason === 'Invalid reflection response') && reason !== 'busy') {
         return handoff('ambiguous', { retry: null })
@@ -327,23 +324,6 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     changed()
   }
 
-  async function reportUsage(payload) {
-    try {
-      const result = await run(['reflection-usage'], payload)
-      if (succeeded(result) && result.value?.recorded === true) return
-    } catch {
-      // 不将外部命令的错误正文保存到历史。
-    }
-    throw new Error(usageError)
-  }
-
-  async function flushUsage() {
-    await reportUsage(state.pendingUsage)
-    refresh()
-    update({ pendingUsage: null, ...(state.error === usageError ? { error: null } : {}) })
-    changed()
-  }
-
   async function analyze({ batch, summaries, automatic = false, background = false, signal, guard }) {
     const mode = automatic ? 'auto' : 'manual'
     const trigger = background ? 'background' : 'manual'
@@ -352,8 +332,6 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     let invoked = false
     const invoke = async (call) => {
       invoked = true
-      const entry = reflector.reportsUsage ? { id: randomUUID(), mode } : null
-      if (entry) await reportUsage({ ...entry, outcome: 'started' })
       let start, result
       let outcome = 'skipped'
       try {
@@ -377,16 +355,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
         refresh()
         const events = start === undefined ? [] : [{ kind: 'reflection', mode, trigger, outcome, tokens: usage.tokens ?? null,
           durationMs: Math.max(0, now() - start), count: Array.isArray(result) ? result.length : 0 }]
-        // 先保存结算结果，进程退出或命令失败时可用原 UUID 补报，无需再次请求模型。
-        const pendingUsage = entry && { ...entry, outcome, ...usage }
-        update({ pendingUsage }, ...events)
-        if (pendingUsage) {
-          try { await flushUsage() } catch (error) {
-            refresh()
-            update({ error: usageError })
-            if (automatic || outcome !== 'success') throw error
-          }
-        }
+        if (events.length) update({}, ...events)
       }
     }
     const options = { signal, invoke, onUsage: (value) => { usage = value } }
@@ -411,18 +380,12 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       }
     }
     guard()
-    if (state.pendingUsage) {
-      await flushUsage()
-      guard()
-      if (background || !model) return
-    }
     // 单次授权只覆盖这两条摘要，不读取复盘批次、不提交或导出提案。
     if (summaries) {
       if (usedToday() >= state.dailyLimit) return
       setPhase('analyzing')
       const suggestion = await analyze({ summaries, signal, guard })
       guard()
-      if (state.pendingUsage) throw new Error(usageError)
       return ok(suggestion)
     }
     if (automatic && state.pendingExport) {
@@ -476,7 +439,6 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const drafts = await analyze({ batch, automatic, background, signal, guard })
     guard()
     if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
-    if (automatic && state.pendingUsage) throw new Error(usageError)
     setPhase('filing')
     // 提交可能先改变内核，再丢失回执。下次取得租约时不得重放未确认的提交。
     if (automatic) update({ submitting: retry, retry: null })
@@ -491,17 +453,16 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     if (authorized && reviewed.some((row) => !reversible(row))) {
       handoff('review', patch, ...events)
     } else {
-      update({ ...patch, ...(state.pendingUsage || state.handoff ? {} : { error: null, failures: 0, retryAfter: 0 }),
+      update({ ...patch, ...(state.handoff ? {} : { error: null, failures: 0, retryAfter: 0 }),
         pendingExport: merged && authorized && !state.needsExport }, ...events)
     }
     changed()
     guard()
-    if (state.pendingUsage) throw new Error(usageError)
     if (automatic && state.pendingExport) await exportChanges(guard)
   }
 
   function startJob(background, summaries) {
-    if (!active || (!model && !state.pendingUsage) || loadError) return fail(loadError ?? 'DSH model unavailable', 409)
+    if (!active || !model || loadError) return fail(loadError ?? 'DSH model unavailable', 409)
     if (job || writing || configuring) return fail('Another operation is running', 409)
     let release
     try {
@@ -523,8 +484,8 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       return fail(reasons.storage, 409)
     }
     const automatic = !summaries && state.mode === 'auto'
-    if (loadError || (background && now() < state.retryAfter) || (!state.pendingUsage &&
-        (!model || (background && !automatic) || (usedToday() >= state.dailyLimit && !(automatic && state.pendingExport))))) {
+    if (loadError || (background && now() < state.retryAfter) ||
+        !model || (background && !automatic) || (usedToday() >= state.dailyLimit && !(automatic && state.pendingExport))) {
       release()
       return fail('Daily reflection limit reached or automation paused', 409)
     }
@@ -537,7 +498,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       refresh()
       const reason = signal.aborted ? signal.reason : error
       if (active && reason?.name !== 'AbortError' && (!automatic || state.mode === 'auto')) {
-        recordError(state.pendingUsage ? new Error(usageError) : reason, automatic)
+        recordError(reason, automatic)
       } else if (automatic && state.mode === 'auto') {
         nextCheck = now() + 60_000
       }
@@ -571,10 +532,8 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     refresh()
     try {
       if (loadError || !checkEnvironment() || job || writing || now() < nextCheck || now() < state.retryAfter) return
-      if (!state.pendingUsage) {
-        if (state.mode !== 'auto' || !model) return
-        if (!state.submitting && !state.pendingExport && (due() !== true || usedToday() >= state.dailyLimit)) return
-      }
+      if (state.mode !== 'auto' || !model) return
+      if (!state.submitting && !state.pendingExport && (due() !== true || usedToday() >= state.dailyLimit)) return
       startJob(true)
     } catch (error) { recordError(error, state.mode === 'auto') }
   }

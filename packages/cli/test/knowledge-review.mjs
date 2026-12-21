@@ -80,7 +80,7 @@ test('空库、日志缺失、同版本注入和读取后的重复失败依次�
   assert.ok(review.priority.length && review.priority.length <= 3)
   assert.match(run({ json: false, locale: 'zh' }), /知识复核/)
   assert.match(run({ json: false, locale: 'en' }), /Knowledge review/)
-  for (const flags of [{ write: true }, { apply: true }, { force: true }, { rollback: true }, { file: 'x' }, { scope: 'team' }, { days: '0' }, { prices: 'missing' }]) {
+  for (const flags of [{ write: true }, { apply: true }, { force: true }, { rollback: true }, { file: 'x' }, { scope: 'team' }, { days: '0' }]) {
     assert.equal(run(flags, [], 2).code, 2)
   }
   assert.equal(run({}, ['accept'], 2).code, 2)
@@ -181,11 +181,6 @@ test('按单版本聚合任务，混合任务不分摊费用，验收采用需�
   assert.equal(item.ranking[0].reason, 'regressed')
   assert.equal(item.action, 'review-quality')
   assert.doesNotMatch(JSON.stringify(review), /private-/)
-  put('rates.json', { basis: 'scenario', prices: [{ provider: 'demo', model: 'm1', effectiveFrom: '2026-01-01',
-    currency: 'USD', input: 2, output: 8, cacheRead: 0, cacheWrite: 0 }] })
-  const priced = (await report({ pricesFile: '.nebis/rates.json' })).versions.find((v) => v.knowledgeId === id)
-  assert.equal(priced.tasks.amount, 0.00028)
-  assert.equal(priced.tasks.basis, 'scenario')
 })
 
 test('同名同哈希的跨库注入及采用凭证不能计入本库，证据损坏时不推断未读取', async (t) => {

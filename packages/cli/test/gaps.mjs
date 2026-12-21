@@ -7,7 +7,6 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { summarizeTurn } from '../../dsh/index.js'
 import { buildGaps } from '../src/gaps.mjs'
-import { buildOutcomes } from '../src/outcomes.mjs'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const failure = (ref = 'ExampleError(ENOENT)') => ({ type: 'S1', name: 'tool_error', refs: [ref] })
@@ -48,10 +47,7 @@ test('DSH 参数错误按不同会话计数，宿主注入和用户明确纠正�
   assert.equal(gaps.total, 1)
   assert.equal(gaps.groups[0].signal, 'S1')
   assert.equal(gaps.groups[0].sessions, 2)
-  const outcomes = run(['outcomes'])
-  assert.equal(outcomes.tools[0].current.correctedSessions, 1)
   assert.deepEqual(buildGaps('project', cwd, { now: Date.parse(gaps.window.end) }), gaps)
-  assert.deepEqual(buildOutcomes('project', cwd, { now: Date.parse(outcomes.window.end) }), outcomes)
 })
 
 test('跨会话重复信号自动出现在精简批次，历史查询只读并能找到已有提案', (t) => {
@@ -99,9 +95,7 @@ test('明确纠正与宿主注入分开，按项目、宿主及来源分组，�
   fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: demo\ndescription: project build\n---\ntest\n')
   for (const name of ['a', 'b']) record(name, [injected, failure('line:7')], { artifacts: { skills_used: ['demo'] } })
   assert.equal(run(['gaps']).total, 0)
-  assert.equal(run(['outcomes']).tools[0].current.correctedSessions, 0)
   assert.equal(run(['health']).skills[0].correctedSessions, 0)
-  assert.equal(run(['analytics']).records.corrections.explicit, 0)
   const both = [correction('错了，应该使用 pnpm 而非 npm'), failure()]
   for (const name of ['a','b']) record(name, both)
   record('single', both, { tool: 'other' })

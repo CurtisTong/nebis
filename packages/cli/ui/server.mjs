@@ -16,6 +16,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -220,7 +221,14 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isMain = (() => {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  }
+})()
 if (isMain) {
   const parsed = parseArgs({
     options: {
@@ -228,8 +236,16 @@ if (isMain) {
       scope: { type: 'string' },
       locale: { type: 'string', default: 'zh' },
       days: { type: 'string', default: '30' },
+      help: { type: 'boolean', short: 'h', default: false },
     },
   })
+  if (parsed.values.help) {
+    process.stdout.write(
+      'nebis-ui: local-only write-back bridge for `nebis ui` (binds 127.0.0.1 only)\n\n' +
+      'Usage: nebis-ui [--port 4173] [--scope project|user] [--locale zh|en] [--days 30]\n',
+    )
+    process.exit(0)
+  }
   const port = Number(parsed.values.port)
   const ui = createUiServer({
     cwd: process.cwd(),

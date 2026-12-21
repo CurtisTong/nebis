@@ -318,27 +318,6 @@ check('the funnel counts what the store holds, stage by stage', () => {
   assert(report.gate.rolledBack.total === 0, 'a rolled-back count appeared from nowhere')
 })
 
-check('report and analytics cannot disagree about what happened', () => {
-  // Two commands, two shapes, one store. They are allowed to answer different
-  // questions ("where did it stop" vs "what did it produce") but not to count the
-  // same thing differently: a discrepancy here is whichever one a reader trusts
-  // being wrong, and there is no way to tell which from the output.
-  const report = json(['report', '--json'], { cwd: proj })
-  const analytics = json(['analytics', '--days', '90', '--json'], { cwd: proj })
-  assert(report.capture.records === analytics.records.total, `records ${report.capture.records} vs ${analytics.records.total}`)
-  assert(report.capture.learnable === analytics.records.learnable, `learnable ${report.capture.learnable} vs ${analytics.records.learnable}`)
-  assert(report.capture.signals.S1 === analytics.records.signals.S1, 'S1 disagrees')
-  assert(report.capture.signals.S2 === analytics.records.signals.S2, 'S2 disagrees')
-  // The fixture's batches and proposals are all inside the window, so the two
-  // windows agree on them; a difference would mean one side filtered wrongly.
-  assert(report.reflection.batches.closed === analytics.batches.closed, `batches ${report.reflection.batches.closed} vs ${analytics.batches.closed}`)
-  assert(report.reflection.batches.productive === analytics.batches.productive, 'productive batches disagree')
-  assert(report.gate.merged.total === analytics.proposals.merged, `merged ${report.gate.merged.total} vs ${analytics.proposals.merged}`)
-  assert(report.gate.rejected.total === analytics.proposals.rejected, `rejected ${report.gate.rejected.total} vs ${analytics.proposals.rejected}`)
-  assert(report.consumption.skills.total === analytics.skills.total, 'skill count disagrees')
-  assert(report.consumption.skills.read === analytics.skills.read, `skills read ${report.consumption.skills.read} vs ${analytics.skills.read}`)
-})
-
 check('refusals are grouped by kind of no, and old ones need no migration', () => {
   const report = json(['report', '--json'], { cwd: proj })
   const rejected = report.gate.rejected

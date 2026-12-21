@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { memoryHash } from '../src/store.mjs'
 import { governPolicy, policyHistory } from '../src/govern-policy.mjs'
-import { dependencyFingerprint } from '../src/ranking.mjs'
+import { dependencyFingerprint, format as rankingFormat } from '../src/ranking-policy.mjs'
+import { buildEffects } from '../src/exposure.mjs'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const prompt = '订单导出'
@@ -42,11 +43,18 @@ function lab(t) {
   const memory = () => fs.writeFileSync(file('memory.jsonl'), rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
   memory()
   const ids = rows.map((row) => `memory:${row.id}@${memoryHash(row)}`)
-  const pairs = (savings, overhead = {}, id = ids[0]) => {
-    const baseline = { model: 'local', passed: true, acceptance: 'same', corrections: 0, humanMinutes: 0, tokens: 100 }
-    const pairs = savings.map((delta, i) => ({ taskId: `task-${i}`, knowledgeIds: [id], baseline, candidate: { ...baseline, tokens: 100 - delta } }))
-    fs.writeFileSync(file('pairs.json'), JSON.stringify({ source: 'real', overhead: { tokens: 0, humanMinutes: 0, ...overhead }, pairs }))
-    return ['ranking', '--file', file('pairs.json')]
+  const writeSnapshot = (fileName, id, { taskType = null, dependencies = dependencyFingerprint(cwd) } = {}) => {
+    const target = file(`stats/${fileName}`)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, JSON.stringify({
+      format: rankingFormat,
+      created: new Date().toISOString(),
+      ...(taskType ? { taskType } : {}),
+      dependencies,
+      items: [{ knowledgeId: id, factor: 1.25, tasks: 3, reason: 'lower-cost',
+        evidence: { regressedTasks: 0, bothPassedTasks: 3, improvedPairs: 0, lowerCostTasks: 3 } }],
+    }))
+    return target
   }
   const history = () => policyHistory('project', cwd)
   const apply = (action, ids, scope = 'project') => {
@@ -59,13 +67,12 @@ function lab(t) {
     assert.deepEqual(result.ids, ids)
     return result
   }
-  return { cwd, home, file, run, query, preview, hook, rows, memory, ids, pairs, history, apply }
+  return { cwd, home, file, run, query, preview, hook, rows, memory, ids, writeSnapshot, history, apply }
 }
 
 test('手工降权和暂停覆盖场景，恢复后使用原有快照，钩子不泄露审阅理由', (t) => {
-  const { file, pairs, query, preview, hook, ids, apply, history } = lab(t)
-  query(...pairs([40, 40, 40]), '--task-type', 'bugfix', '--write')
-  const snapshot = file('stats/recall-ranking.bugfix.json')
+  const { file, writeSnapshot, query, preview, hook, ids, apply, history } = lab(t)
+  const snapshot = writeSnapshot('recall-ranking.bugfix.json', ids[0], { taskType: 'bugfix' })
   const before = fs.readFileSync(snapshot, 'utf8')
   const bug = () => preview('--task-type', 'bugfix')
   assert.equal(bug().selected[0].knowledgeId, ids[0])
@@ -162,18 +169,17 @@ test('无法核对手工策略时停止该来源自动召回，保留手动核�
 })
 
 test('多次读取和单次曝光后纠正只供复核，必须显式审阅写入才能改变策略', (t) => {
-  const { file, hook, ids, query, run, preview, history, rows, memory } = lab(t)
+  const { cwd, file, hook, ids, query, run, preview, history, rows, memory } = lab(t)
   rows.pop()
   memory()
   hook('one')
   for (const session of ['one', 'two', 'three']) query('usage', 'memory', 'm-0', '--session', session)
   run(['hook', '--tool', 'zcode'], { hook_event_name: 'UserPromptSubmit', prompt: '不对，应该按新的要求处理', session_id: 'one' })
-  const observed = query('effects').items.find((row) => row.knowledgeId === ids[0])
+  const observed = buildEffects('project', cwd).items.find((row) => row.knowledgeId === ids[0])
   assert.equal(observed.exposures, 1)
   assert.equal(observed.correctedTasks, 1)
   assert.equal(observed.postReadFlaggedTasks, 1)
   query('knowledge')
-  assert.deepEqual(query('ranking').items, [])
   assert.deepEqual(history(), [])
   assert(!fs.existsSync(file('stats/recall-ranking.json')))
   const action = { action: 'pause', ids: [ids[0]], reason }
@@ -185,54 +191,18 @@ test('多次读取和单次曝光后纠正只供复核，必须显式审阅写�
   assert.equal(preview().decision.manualOnly[0].knowledgeId, ids[0])
 })
 
-test('单条版本升权须经移除最佳独立任务、整批维护开销和净收益检查', (t) => {
-  const { file, query, run, pairs } = lab(t)
-  assert.equal(query(...pairs([50, 50, 50]), '--write').items[0].factor, 1.25)
-  const snapshot = file('stats/recall-ranking.json')
-  const original = fs.readFileSync(snapshot, 'utf8')
-  for (const [deltas, overhead] of [[[95, 5, -20]], [[90, 10, 10], { tokens: 21 }], [[40, 40, 40], { humanMinutes: 2 }]]) {
-    const args = pairs(deltas, overhead)
-    assert.equal(query(...args).items[0].factor, 1)
-    run([...args, '--write', '--json'], undefined, 3)
-    assert.equal(fs.readFileSync(snapshot, 'utf8'), original)
-  }
-})
-
-test('分项计价时移除最佳任务仍须覆盖整批维护费，缺价不能回退到 Token 升权', (t) => {
-  const { file, pairs, query } = lab(t)
-  const args = [...pairs([60, 40, 30]), '--prices', file('prices.json')]
-  const data = JSON.parse(fs.readFileSync(file('pairs.json')))
-  const billing = (input) => ({ provider: 'demo', model: 'local', ts: '2026-01-01', input, output: 0, cacheRead: 0, cacheWrite: 0 })
-  for (const { baseline, candidate } of data.pairs) {
-    baseline.billing = billing(baseline.tokens)
-    candidate.billing = billing(candidate.tokens)
-  }
-  const price = { provider: 'demo', model: 'local', effectiveFrom: '2026-01-01', currency: 'USD', input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }
-  fs.writeFileSync(file('prices.json'), JSON.stringify({ prices: [price] }))
-  const rank = (tokens) => {
-    data.overhead = { tokens, billing: billing(tokens), humanMinutes: 0 }
-    fs.writeFileSync(file('pairs.json'), JSON.stringify(data))
-    return query(...args).items[0].factor
-  }
-  assert.equal(rank(71), 1)
-  assert.equal(rank(69), 1.25)
-  delete data.pairs[1].candidate.billing
-  assert.equal(rank(0), 1)
-})
-
 test('新权重在项目依赖变化后停用，旧快照原样保留以供复核', (t) => {
-  const { cwd, file, pairs, query, preview, ids } = lab(t)
+  const { cwd, file, writeSnapshot, preview, ids } = lab(t)
   const lock = path.join(cwd, 'package-lock.json')
   fs.writeFileSync(lock, '{"private-dependency":1}')
   const fingerprint = dependencyFingerprint(cwd)
   assert.equal(dependencyFingerprint(file('skills')), fingerprint)
-  query(...pairs([50, 50, 50]), '--write')
+  const snapshot = writeSnapshot('recall-ranking.json', ids[0], { dependencies: fingerprint })
   assert.equal(preview().selected[0].knowledgeId, ids[0])
-  const original = fs.readFileSync(file('stats/recall-ranking.json'), 'utf8')
+  const original = fs.readFileSync(snapshot, 'utf8')
   assert.doesNotMatch(original, /private-dependency/)
   fs.writeFileSync(lock, '{"private-dependency":2}')
-  assert.deepEqual(query('ranking').items, [])
   assert.match(preview().warnings.join(' '), /dependenc/i)
   assert.equal(preview().selected[0].knowledgeId, ids[1])
-  assert.equal(fs.readFileSync(file('stats/recall-ranking.json'), 'utf8'), original)
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), original)
 })

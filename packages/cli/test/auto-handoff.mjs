@@ -223,21 +223,6 @@ test('重复或矛盾的采纳回执不触发导出，混合审核结果仍保�
   assert.doesNotMatch(fs.readFileSync(f.stateFile, 'utf8'), /private-session/)
 })
 
-test('计费登记或结算失败立即暂停，补报原回执成功后仍需确认', async (t) => {
-  for (const failUsage of ['started', 'success']) {
-    const f = fixture(t, { failUsage })
-    await f.enable()
-    paused(f, 'usage')
-    assert.equal(f.assistant.snapshot().used, failUsage === 'started' ? 0 : 1)
-    assert.ok(!f.calls.includes('reflect-submit'))
-    const g = fixture(t, { stateFile: f.stateFile })
-    await g.tick()
-    paused(g, 'usage')
-    assert.deepEqual(g.reports, failUsage === 'started' ? [] : [f.reports[1]])
-    assert.ok(!g.calls.includes('model'))
-  }
-})
-
 test('自动采纳独立保留来源，历史截断和重启后仍可撤回一次', async (t) => {
   const f = fixture(t)
   await f.enable()

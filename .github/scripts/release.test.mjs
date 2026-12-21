@@ -3,37 +3,45 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { release } from './release.mjs'
+import { release, WORKSPACE_PACKAGES } from './release.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const version = '1.2.3'
 const sha = 'a'.repeat(40)
-const names = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger', 'provider-gbrain']
-const packages = names.map((dir) => {
-  const name = `@nebis/${dir}`
-  const integrity = `sha512-${createHash('sha512').update(name).digest('base64')}`
-  return { name, version, integrity }
-})
+const names = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain']
+
+function makePackages(overrides = {}) {
+  return names.map((dir) => {
+    const name = `@nebis/${dir}`
+    const ver = overrides[dir] ?? version
+    const integrity = `sha512-${createHash('sha512').update(`${name}@${ver}`).digest('base64')}`
+    return { dir, name, version: ver, integrity }
+  })
+}
+
 const error = (code) => Object.assign(new Error(code), { stderr: `npm error code ${code}` })
 const absent = () => new Response(null, { status: 404 })
 
 // 所有外部调用均由替身提供。时钟只在显式等待时向前推进。
-function fixture() {
+function fixture({ versions = {}, filter = null } = {}) {
+  const packages = makePackages(versions)
+  const cliVersion = packages.find((p) => p.dir === 'cli').version
   let time = 0
   const calls = [], logs = [], installs = [], writes = []
   const io = {
-    readManifest: () => ({ dependencies: { '@nebis/cli': version } }),
+    filter,
+    readManifest: () => ({ dependencies: { '@nebis/cli': cliVersion } }),
     now: () => time,
     wait: async (ms) => { time += ms },
     log: (message) => logs.push(message),
     async get(url, opts) {
-      const pkg = packages.find(({ name }) => url === `${registry}/${encodeURIComponent(name)}/${version}` || url === `${registry}/${name}.tgz`)
+      const pkg = packages.find(({ name, version: v }) => url === `${registry}/${encodeURIComponent(name)}/${v}` || url === `${registry}/${name}.tgz`)
       if (!pkg) throw new Error(`意料外的查询 ${url}`)
       const tar = url.endsWith('.tgz')
       const stage = tar ? 'tarball' : 'doc'
       calls.push({ stage, name: pkg.name, time, signal: opts.signal })
-      const doc = { name: pkg.name, version, gitHead: sha, dist: { integrity: pkg.integrity, tarball: `${registry}/${pkg.name}.tgz` } }
-      return io.reply?.(pkg.name, stage, doc) ?? (tar ? new Response(pkg.name) : Response.json(doc))
+      const doc = { name: pkg.name, version: pkg.version, gitHead: sha, dist: { integrity: pkg.integrity, tarball: `${registry}/${pkg.name}.tgz` } }
+      return io.reply?.(pkg.name, stage, doc) ?? (tar ? new Response(`${pkg.name}@${pkg.version}`) : Response.json(doc))
     },
     async run(file, args, opts = {}) {
       if (file === 'git') return sha
@@ -54,7 +62,7 @@ function fixture() {
       assert.equal(env.NEBIS_TEAM_DIR, undefined)
       assert.ok(timeout > 0 && timeout <= 720_000 - time)
       if (file === 'npm' && args[0] === 'install') {
-        assert.deepEqual(args.filter((arg) => arg.startsWith('@')), [`@nebis/nebis@${version}`])
+        assert.deepEqual(args.filter((arg) => arg.startsWith('@')), [`@nebis/nebis@${cliVersion}`])
         assert.equal(args[args.indexOf('--registry') + 1], registry)
         assert.equal(args[args.indexOf('--cache') + 1], join(cwd, 'cache'))
         assert.ok(!existsSync(join(cwd, 'cache')) && !existsSync(join(cwd, 'node_modules')))
@@ -72,7 +80,7 @@ function fixture() {
       }
       if (file === join(cwd, 'node_modules/.bin/nebis')) {
         assert.deepEqual(args, ['--version'])
-        return io.version ?? version
+        return io.version ?? cliVersion
       }
       assert.equal(file, process.execPath)
       assert.deepEqual(args, [join(cwd, 'node_modules/@nebis/nebis/bin/nebis.mjs'), 'init', '--json'])
@@ -83,21 +91,52 @@ function fixture() {
   return { io, calls, logs, writes, installs }
 }
 
+test('工作区收敛为 7 包（移除 ledger），支持核心绑定与外围独立 SemVer', () => {
+  assert.deepEqual(WORKSPACE_PACKAGES, ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain'])
+})
+
 test('工作流将核验放在发布成功之后，手工试运行只打包', async () => {
   const yaml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8')
-  assert.match(yaml, /release\.mjs dry-run\s+exit 0[\s\S]*release\.mjs publish\s+- name: verify[\s\S]*!inputs.dry_run\s+run: node .github\/scripts\/release\.mjs verify/)
+  assert.match(yaml, /release\.mjs dry-run\s+exit 0[\s\S]*release\.mjs publish[\s\S]*- name: verify[\s\S]*!inputs.dry_run[\s\S]*run: node .github\/scripts\/release\.mjs verify/)
   const { io, calls, writes, installs } = fixture()
   await release('dry-run', io)
   assert.deepEqual([calls, writes, installs], [[], [], []])
 })
 
-test('入口包和账本未精确依赖当前 CLI 时，试运行和正式发布均在访问注册表前失败', async () => {
-  for (const mode of ['publish', 'dry-run']) for (const dir of ['nebis', 'ledger']) {
+test('外围包独立版本允许与内核不同，仅发布指定外围包时跳过入口安装核验', async () => {
+  const { io, writes, installs } = fixture({ versions: { dsh: '2.0.1', skill: '0.9.0' }, filter: 'dsh' })
+  io.reply = absent
+  await release('publish', io)
+  assert.deepEqual(writes, ['packages/dsh'])
+  io.reply = undefined
+  await release('verify', io)
+  assert.equal(installs.length, 0)
+})
+
+test('过滤 cli 或 nebis 任一时自动联动整个核心绑定组', async () => {
+  for (const target of ['cli', 'nebis', '@nebis/cli']) {
+    const { io, writes, installs } = fixture({ versions: { dsh: '2.1.0' }, filter: target })
+    io.reply = absent
+    await release('publish', io)
+    assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
+    io.reply = undefined
+    await release('verify', io)
+    assert.equal(installs.length, 1)
+  }
+})
+
+test('核心绑定组版本不一致或入口未精确依赖当前 CLI 时，在访问注册表前失败', async () => {
+  const mismatch = fixture({ versions: { nebis: '1.2.4' } })
+  mismatch.io.reply = absent
+  await assert.rejects(release('dry-run', mismatch.io), /核心绑定组版本不一致/)
+  assert.deepEqual([mismatch.calls, mismatch.writes], [[], []])
+
+  for (const mode of ['publish', 'dry-run']) {
     for (const pin of [undefined, '0.5.1', `^${version}`]) {
       const { io, calls, writes } = fixture()
-      io.readManifest = (file) => ({ dependencies: { '@nebis/cli': file === join('packages', dir, 'package.json') ? pin : version } })
+      io.readManifest = () => ({ dependencies: { '@nebis/cli': pin } })
       io.reply = absent
-      await assert.rejects(release(mode, io), new RegExp(`@nebis/${dir} .*@nebis/cli`))
+      await assert.rejects(release(mode, io), /@nebis\/nebis .*@nebis\/cli/)
       assert.deepEqual([calls, writes], [[], []])
     }
   }
@@ -107,11 +146,11 @@ test('部分已发布时重新读取缺失项，只发布仍为 404 的包，完
   const { io, writes, calls } = fixture()
   io.reply = (name) => {
     if (name === '@nebis/nebis' && io.now() === 0) return absent()
-    if (['@nebis/ledger', '@nebis/cli'].includes(name)) return absent()
+    if (['@nebis/dsh', '@nebis/cli'].includes(name)) return absent()
   }
   await release('publish', io)
-  assert.deepEqual(writes, ['packages/cli', 'packages/ledger'])
-  assert.equal(calls.length, 11)
+  assert.deepEqual(writes, ['packages/cli', 'packages/dsh'])
+  assert.equal(calls.length, 10)
   io.reply = undefined
   await release('publish', io)
   assert.equal(writes.length, 2)
@@ -151,7 +190,7 @@ test('冲突版本延迟可见时，先确认来源和摘要再发布依赖包',
     assert.equal(io.now(), 30_000)
   }
   await release('publish', io)
-  assert.equal(writes.length, 8)
+  assert.equal(writes.length, 7)
 })
 
 test('多包发布冲突共享回读期限，永久缺失阻止后续写入', async () => {
@@ -165,7 +204,7 @@ test('多包发布冲突共享回读期限，永久缺失阻止后续写入', as
   assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
 })
 
-test('八包并行，文档和下载可分别延迟，等待过程不重复发布或下载成功项', async () => {
+test('七包并行，文档和下载可分别延迟，等待过程不重复发布或下载成功项', async () => {
   const { io, calls, logs, installs, writes } = fixture()
   io.reply = absent
   await release('publish', io)
@@ -175,14 +214,14 @@ test('八包并行，文档和下载可分别延迟，等待过程不重复发�
     if (name === '@nebis/skill' && stage === 'tarball' && io.now() < 525_000) return absent()
   }
   await release('verify', io)
-  assert.deepEqual(calls.slice(0, 8).map((call) => call.stage), Array(8).fill('doc'))
+  assert.deepEqual(calls.slice(0, 7).map((call) => call.stage), Array(7).fill('doc'))
   assert.ok(calls.every((call) => call.signal instanceof AbortSignal))
   assert.equal(calls.filter((call) => call.name === '@nebis/skill' && call.stage === 'doc').length, 1)
   assert.equal(calls.filter((call) => call.name === '@nebis/cli').length, 2)
-  assert.equal(logs.filter((line) => line.includes('版本文档可见')).length, 8)
-  assert.equal(logs.filter((line) => line.includes('下载及 SHA-512')).length, 8)
+  assert.equal(logs.filter((line) => line.includes('版本文档可见')).length, 7)
+  assert.equal(logs.filter((line) => line.includes('下载及 SHA-512')).length, 7)
   assert.equal(io.now(), 525_000)
-  assert.equal(writes.length, 8)
+  assert.equal(writes.length, 7)
   assert.equal(installs.length, 1)
   assert.ok(!existsSync(installs[0]))
 })
@@ -204,7 +243,7 @@ test('永久缺失共享 12 分钟期限，错误列出各包的最后阶段', a
   io.reply = (name, stage) => {
     if (name === '@nebis/cli' || stage === 'tarball') return absent()
   }
-  await assert.rejects(release('verify', io), /12 分钟.*cli@1.2.3 版本文档 HTTP 404.*ledger@1.2.3 tarball HTTP 404/)
+  await assert.rejects(release('verify', io), /12 分钟.*cli@1.2.3 版本文档 HTTP 404.*provider-gbrain@1.2.3 tarball HTTP 404/)
   assert.equal(io.now(), 720_000)
   assert.equal(installs.length, 0)
 })

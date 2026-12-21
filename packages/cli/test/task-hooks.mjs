@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { translateHook } from '../src/hook.mjs'
 import { normalize } from '../src/record.mjs'
+import { buildTasks } from '../src/tasks.mjs'
 import { sha256 } from '../src/util.mjs'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
@@ -40,7 +41,7 @@ for (const [command, args, id] of [
   ['record', ['--tool', 'opencode', '--source', 'plugin'], { requestId: 'private-request' }],
 ]) {
   test(`${command} 匿名重投保留两条观测，只按稳定标识计一次任务`, (t) => {
-    const { run, rows } = sandbox(t)
+    const { cwd, run, rows } = sandbox(t)
     const send = (input) => run([command, ...args], input)
     const count = () => JSON.parse(run(['status', '--json'])).counter.n
     send(id)
@@ -52,7 +53,7 @@ for (const [command, args, id] of [
     assert.match(records[0].session, /^anon-/)
     assert.equal(records[1].session, records[0].session)
     assert.doesNotMatch(JSON.stringify(records), /private-/)
-    assert.equal(JSON.parse(run(['tasks', '--json'])).summary.tasks, 0)
+    assert.equal(buildTasks('project', cwd).summary.tasks, 0)
     for (let i = 0; i < 2; i++) send({ hook_event_name: 'Stop', turn_id: 1, task_id: 'local', error: 'same' })
     assert.equal(count(), 3)
   })
@@ -114,7 +115,7 @@ test('插件上报占位请求摘要时匿名任务仍然独立', () => {
 })
 
 test('边界日志截断时保留完整前缀并可诊断，原始字节、宿主输出和其他会话不受影响', (t) => {
-  const { event, file, run } = sandbox(t)
+  const { cwd, event, file, run } = sandbox(t)
   const submit = (session_id) => event('UserPromptSubmit', { session_id, prompt: '实现 private-prompt' })
   submit('private-session')
   const dir = file('stats/boundaries')
@@ -126,7 +127,7 @@ test('边界日志截断时保留完整前缀并可诊断，原始字节、宿�
   assert.equal(submit('independent'), '')
   const drops = JSON.parse(run(['doctor', '--json'])).defects.droppedTurns
   assert.deepEqual(drops.map(({ tool, reason }) => [tool, reason]), [['zcode', 'task-boundary-incomplete']])
-  const report = JSON.parse(run(['tasks', '--json']))
+  const report = buildTasks('project', cwd)
   assert.equal(report.summary.tasks, 2)
   assert.match(report.warnings.join(' '), /boundaries.*incomplete/i)
   assert.doesNotMatch(JSON.stringify([drops, report]), /private-|nebis-native-/)
@@ -136,9 +137,9 @@ test('边界日志截断时保留完整前缀并可诊断，原始字节、宿�
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2)
 })
 
-test('截断前两项验收各自保留，未能划界的后续记录不覆盖最后一项，反馈拒写', (t) => {
-  const { run, event, file } = sandbox(t)
-  const tasks = () => JSON.parse(run(['tasks', '--json']))
+test('截断前两项任务各自保留，未能划界的后续记录不覆盖最后一项', (t) => {
+  const { cwd, event, file } = sandbox(t)
+  const tasks = () => buildTasks('project', cwd)
   for (const [task_id, accepted, humanMinutes] of [['a', false, 20], ['b', true, 10]]) {
     event('UserPromptSubmit', { task_id, prompt: `实现 ${task_id}` })
     event('Stop', { task_id, accepted, humanMinutes })
@@ -156,9 +157,6 @@ test('截断前两项验收各自保留，未能划界的后续记录不覆盖�
   assert.deepEqual(result.tasks, before)
   assert.equal(result.excluded, 1)
   assert.match(result.warnings.join(' '), /ambiguous task/)
-  const failure = run(['feedback', '--task', before[0].id, '--accepted', '--write', '--json'], undefined, 2)
-  assert.match(failure, /Incomplete task history/)
-  assert.ok(!fs.existsSync(file(`stats/feedback/${before[0].id}.jsonl`)))
   assert.deepEqual(fs.readFileSync(log), original)
 })
 

@@ -8,7 +8,6 @@ import { translateHook } from '../src/hook.mjs'
 import { normalize } from '../src/record.mjs'
 import { appendQueue } from '../src/store.mjs'
 import { buildTasks } from '../src/tasks.mjs'
-import { buildMeasuredTasks } from '../src/usage-tasks.mjs'
 import { appendJsonl } from '../src/util.mjs'
 
 const day = 86400000
@@ -63,7 +62,7 @@ test('Codex 多任务的会话失败、累计 Token 和未定位纠正不能算�
   const raw = { session_id: session, hook_event_name: 'SessionEnd', transcript_path: file }
   const row = { ...normalize(translateHook(raw, { tool, cwd }), { tool, cwd, source: 'native-hook' }),
     event: 'SessionEnd', ts: iso(-5), project: 'project' }
-  const measure = (rows) => buildMeasuredTasks('project', cwd, { rows, now })
+  const measure = (rows) => buildTasks('project', cwd, { rows, now })
   const [single] = measure([row]).tasks
   assert.deepEqual([single.tokens, single.failed, single.corrections], [120, true, 1])
   prompt('审查样式', -50, { tool, turnId: 'b' })
@@ -202,17 +201,12 @@ test('历史验收尊重工具、模型与反馈时间，损坏日志和无对�
   const query = (filter) => report([], { days: 1, ...filter }).periodFeedback.entries
   assert.equal(query({ model: 'claude-test' }).length, 1)
   for (const filter of [{ model: 'other' }, { tool: 'zcode' }]) assert.deepEqual(query(filter), [])
-  const tests = taskFile(taskDirectory('project', cwd, 'test-results'), a.id)
-  appendJsonl(tests, { taskId: a.id, ts: iso(-1), sha256: 'd'.repeat(64), status: 'passed' })
-  appendJsonl(tests, { taskId: a.id, ts: iso(1), sha256: 'f'.repeat(64), status: 'failed' })
-  assert.equal(report([row]).tasks[0].testResult.status, 'passed')
-  fs.appendFileSync(tests, '{private-error')
   fs.appendFileSync(taskFile(taskDirectory('project', cwd, 'feedback'), a.id), '{private-error')
   const result = report([row])
   assert.equal(result.tasks[0].testResult, null)
   assert.equal(result.tasks[0].accepted, null)
   assert.equal(result.periodFeedback.summary.tasks, 0)
-  assert.equal(result.warnings.length, 2)
+  assert.equal(result.warnings.length, 1)
   assert.doesNotMatch(JSON.stringify(result), /private-/)
 })
 
@@ -230,10 +224,9 @@ test('历史提示任务与旧队列任务按反馈日期入窗，复验不重�
   const pending = buildTasks('project', cwd, { days: 14, now: now - 95 }).tasks.find((r) => r.id === a.id)
   assert.deepEqual([pending.accepted, pending.firstPass], [null, false])
   for (const days of [1, 7]) {
-    const result = buildMeasuredTasks('project', cwd, { days, now })
+    const result = buildTasks('project', cwd, { days, now })
     assert.deepEqual(result.tasks, [])
     assert.equal(result.summary.reportedTokens, null)
-    assert.equal(result.summary.pricedTasks, 0)
     assert.deepEqual(result.periodFeedback.entries.map((r) => r.taskId), days === 1 ? [a.id, b.id, a.id] : [a.id, a.id, b.id, a.id])
     assert.deepEqual(result.periodFeedback.summary, { events: days === 1 ? 3 : 4, tasks: 2, historicalTasks: 2,
       accepted: days === 1 ? 1 : 2, corrected: 1, rejected: 1 })

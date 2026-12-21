@@ -15,7 +15,7 @@ nebis demo --locale zh
 | 目标 | 从这里开始 |
 |---|---|
 | 接入或卸载宿主 | [核心工作流](#核心工作流) · [按宿主安装](../../README.zh-CN.md#安装) |
-| 每日验收与反馈 | `nebis today`、`nebis feedback --pending` |
+| 查看今日待办 | `nebis today`、`nebis proposal list` |
 | 排查失败与召回 | `nebis gaps`、`nebis recall`、`nebis health` |
 | 查看完整命令与参数 | [命令列表](#命令列表) · `nebis --help` |
 | 架构、信任边界与配置项 | [主 README](../../README.zh-CN.md) |
@@ -35,31 +35,28 @@ nebis demo --locale zh
 ## 核心工作流
 
 - **宿主接入与卸载**：用 `nebis setup --tool zcode`（或 `claude-code` / `codex`）预览，加 `--write` 应用，完成一次会话后用 `nebis doctor --json` 与 `nebis status` 验证；卸载先预览 `nebis setup --tool zcode --uninstall`。
-- **每日验收与用量导入**：运行 `nebis today` 或 `nebis feedback --pending` 复制预览命令，核对后再加 `--write`；缺少 ZCode 用量时先用 `nebis sync --tool zcode --db <file>` 预览，再加 `--write` 导入。
+- **今日待办**：运行 `nebis today` 查看待审提案、重复纠正与知识复核优先动作。
 - **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索，用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。
-- **实验、费用与配对评测**：用 `nebis experiment plan|start|report` 做 14–30 天召回实验，用 `nebis cost` / `nebis roi` / `nebis daily` / `nebis weekly` 看成本，用 `nebis preflight`、`nebis impact`、`nebis lessons`、`nebis ranking` 与 `nebis pilot` 做对照评测。
+- **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。
 
 ## 命令列表
 
 配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`。完整参数见 `nebis --help`。
 
-> `eval` 分组在 0.7.x 已冻结。顶层旧命令名仍 100% 兼容可用，但非 `--json` 调用会向 stderr 输出一行弃用提示并指向 `nebis eval <cmd>`；新用法请走分组形式。`reflection-usage` 同样冻结，计划迁入 `@nebis/dsh`。
+> 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。
 
 ```text
 init / setup / demo / status / doctor / adapters / export   初始化、宿主接入、诊断与导出
-hook / record / reflect / propose / proposal                采集、复盘、提交与审阅提案
-today / feedback / tasks / sync / experiment                每日验收、任务边界与实验
-recall / gaps / health / effects / conflicts / improve      召回、健康度、冲突与草稿
-lessons / preflight / ranking / impact / pilot / compare    配对评测与权重预览
-cost / roi / daily / weekly / insights / knowledge          成本、报告与知识治理
-ui                                                          汇总或导出离线 AI 资产库页面
+hook / record / reflect / reflect-submit / propose / proposal  采集、复盘、提交与审阅提案
+today / knowledge / corrections / recurrence / patterns / stale  今日待办、知识治理与重复纠正
+recall / gaps / health / conflicts / improve                召回、健康度、冲突与草稿
+ui                                                          汇总或导出离线 AI 资产库页面（nebis-ui 启动本机写回桥接）
 add <text…>                                                 一步记录、采纳并导出规则或技能（--skill、--draft、--no-export）
 import [--file <path>]                                      导入 JSON/文本或对话片段（--draft、--write）
 mcp [--list|--examples]                                     启动 stdio MCP 服务（recall、capture、list_assets）
-asset / eval / remote / ops                                 分组命名空间（资产、评测[已冻结]、远端、运维）
-corrections / recurrence / outcomes / patterns / stale      重复纠正、趋势与过期检查
+asset / remote / ops                                        分组命名空间（资产、远端、运维）
 replay / skills / versions / usage / promote / gc / audit   回放、技能版本、清理与审计
-analytics / report / trace / explain / schedule             汇总、漏斗、追踪与计划模板
+report / trace / explain / schedule                         本地漏斗、追踪、拒绝解释与计划模板
 provider / publish / pull                                   托管团队库检查、发布与回读
 ```
 
@@ -69,7 +66,7 @@ provider / publish / pull                                   托管团队库检�
 
 ## 漏斗报告、`--force` 与团队发布
 
-- **漏斗与追踪**：`nebis analytics` 统计窗口产量（`--days 1..3650`），`nebis report` 展示四段漏斗（`--write` 生成独立 HTML 到 `reports/`），`nebis trace <ref>` 端到端追踪提案、技能或会话；`--locale en|zh` 可切换提示语言而不改变拒绝码。
+- **漏斗与追踪**：`nebis report` 展示四段本地漏斗（`--write` 生成独立 HTML 到 `reports/`），`nebis explain <code|proposal>` 解释拒绝码或提案卡点，`nebis trace <ref>` 端到端追踪提案、技能或会话；`--locale en|zh` 可切换提示语言而不改变拒绝码。
 - **`--force` 边界**：仅越过风险分级与回放闸门（记为 `forced: true`），**绝不**越过 `baseHash` 栅栏、受保护路径的 `rule-tampering`、超 256 KiB / 坏 frontmatter 拒绝或 `second-control-layer` 检查。
 - **团队库（`pull` 与 `publish all`）**：`nebis pull` 只读检索团队库片段，不写入本地 `.nebis/`；`nebis publish all --write` 加锁发布未验证条目且不覆盖冲突（`0` 已验证、`1` 可重试、`3` 需人工处理）。
 - **远端 provider**：内核没有内置后端。设置 `NEBIS_REMOTE_PROVIDER`（环境变量）或 `REMOTE_PROVIDER`（配置）指向实现 `remote-provider/v1` stdin/stdout JSON 协议的可执行文件（[协议](../../packages/skill/skills/nebis/references/team-provider.md)）。未配置时，`pull`、`publish all --write`、`publish <id> --write`、`remote provider doctor` 与 `remote provider list` 会提示“未配置远端 provider”；`publish plan` / `publish status` 仍是本地命令，`provider` 为 `null`。原内置 gbrain 适配器已迁出为独立包 [@nebis/provider-gbrain](../../packages/provider-gbrain/README.zh-CN.md)，配置方式与其他 provider 相同。

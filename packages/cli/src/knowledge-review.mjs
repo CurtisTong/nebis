@@ -196,7 +196,47 @@ function diagnose(group, samples, current, drafts, complete) {
   return { ...unique, action, why, candidates: matches }
 }
 
-// 仅同一任务恰好关联一个版本时，才汇总该任务的成本、验收和采用凭证。
+// 复发只比较同一项目、宿主、来源和版本的后续独立会话。缺少可比指纹时保留未知。
+function adoption(tasks, groups, storeScope) {
+  const versions = new Map()
+  for (const task of tasks) {
+    const group = groups.get(task.id)
+    const source = JSON.stringify([group.project, group.tool, group.source])
+    const events = group.rows.map((row) => ({ time: Date.parse(row.ts), refs: fingerprintsFor(row, source).map((f) => f.hash),
+      observed: row.outcome === 'success' || row.signals.length > 0 }))
+    for (const id of new Set([...task.knowledgeIds, ...task.readIds, ...task.adoptedIds])) {
+      const scope = task.knowledgeSources?.[id] ?? storeScope
+      const key = JSON.stringify([scope, id])
+      if (!versions.has(key)) versions.set(key, { scope, knowledgeId: id, rows: [] })
+      const proof = task.feedback.find((row) => row.knowledgeId === id && row.proofHash)
+      versions.get(key).rows.push({ task, source, session: group.session, events, at: proof ? Date.parse(proof.ts) : null })
+    }
+  }
+  return [...versions.values()].map(({ scope, knowledgeId, rows }) => {
+    const proofs = rows.filter((r) => r.at !== null && r.task.adoptedIds.includes(knowledgeId))
+    const accepted = proofs.filter((r) => r.task.accepted === true)
+    const observed = new Set()
+    const matched = new Set()
+    for (const prior of accepted) {
+      const refs = new Set(prior.events.filter((e) => e.time <= prior.at).flatMap((e) => e.refs))
+      if (!refs.size) continue
+      for (const next of rows) {
+        if (next.source !== prior.source || next.session === prior.session || Date.parse(next.task.startedAt) <= prior.at) continue
+        const key = JSON.stringify([next.source, next.session])
+        for (const event of next.events) {
+          if (!event.observed || event.time <= prior.at) continue
+          observed.add(key)
+          if (event.refs.some((ref) => refs.has(ref))) matched.add(key)
+        }
+      }
+    }
+    return { scope, knowledgeId, exposed: rows.filter((r) => r.task.knowledgeIds.includes(knowledgeId)).length,
+      read: rows.filter((r) => r.task.readIds.includes(knowledgeId)).length, adopted: proofs.length, accepted: accepted.length,
+      followUpSessions: observed.size, recurringSessions: matched.size, recurrenceRate: observed.size ? matched.size / observed.size : null }
+  }).sort((a, b) => b.recurringSessions - a.recurringSessions || b.adopted - a.adopted || a.knowledgeId.localeCompare(b.knowledgeId))
+}
+
+// 仅同一任务恰好关联一个版本时，才汇总该任务的验收和采用凭证。
 async function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
   const singles = new Map()
   const mixed = new Map()
@@ -212,7 +252,6 @@ async function versionMetrics(scope, cwd, now, current, observed, measured, grou
       }
     }
   }
-  const { adoption } = await import('./daily-evidence.mjs')
   const usage = new Map(adoption([...singles.values()].flat(), groups, scope).map((r) => [r.knowledgeId, r]))
   const impacts = new Map(effects.items.filter((e) => !e.scope).map((e) => [e.knowledgeId, e]))
   const reasons = new Map(stale.items.map((i) => [i.knowledgeId, i.reasons]))
@@ -259,8 +298,8 @@ async function versionMetrics(scope, cwd, now, current, observed, measured, grou
     return { knowledgeId, state, staleReasons, action, ranking, effects: effect, readSessions: observed.reads.get(knowledgeId)?.size ?? 0,
       adoption: adopted, tasks: { rows, count: tasks.length, mixed: mixed.get(knowledgeId) ?? 0, acceptance: summary.acceptance,
         firstPass: summary.firstPass, corrected: summary.correctedTasks, failed: summary.failedTasks, tokens: total('tokens'),
-        humanMinutes: total('humanMinutes'), maintenanceMinutes: total('maintenanceMinutes'), basis: measured.summary.basis,
-        currency, amount: currency ? total('amount') : null } }
+        humanMinutes: total('humanMinutes'), maintenanceMinutes: total('maintenanceMinutes'), basis: null,
+        currency: null, amount: null } }
   })
 }
 
@@ -355,10 +394,10 @@ function priorityItems(scope, days, issues, versions, workflows) {
     if (v.action === 'review-expiry') items.push({ kind: 'stale', id: v.knowledgeId, action: v.action, why: guidance.expired[1],
       command: `nebis stale --scope ${scope} --days ${days}`, evidence: { reasons: v.staleReasons } })
     else if (v.action === 'check-recurrence') items.push({ kind: 'adoption', id: v.knowledgeId, action: v.action,
-      why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis tasks --scope ${scope} --days ${days}` })
+      why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis knowledge --scope ${scope} --days ${days}` })
     else if (ranking && ['review-quality', 'review-cost'].includes(v.action)) items.push({ kind: 'ranking', id: v.knowledgeId, action: v.action, evidence: ranking,
       why: 'Review the paired task evidence before changing this version.',
-      command: `nebis ranking --scope ${scope}${ranking.taskType ? ` --task-type ${ranking.taskType}` : ''}` })
+      command: `nebis knowledge --scope ${scope} --days ${days}` })
   }
   for (const i of issues) {
     if (['expired', 'post-read-failure'].includes(i.diagnosis)) continue
@@ -371,12 +410,12 @@ function priorityItems(scope, days, issues, versions, workflows) {
   return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action)).slice(0, 3)
 }
 
-export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now(), pricesFile } = {}) {
+export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() } = {}) {
   const snapshot = readRecurrenceSnapshot(scope, cwd)
   const { rows } = snapshot
   const groups = new Map()
-  const { buildMeasuredTasks } = await import('./usage-tasks.mjs')
-  const measured = buildMeasuredTasks(scope, cwd, { days, now, rows, pricesFile, onTask: (task, group) => groups.set(task.id, group) })
+  const { buildTasks } = await import('./tasks.mjs')
+  const measured = buildTasks(scope, cwd, { days, now, rows, onTask: (task, group) => groups.set(task.id, group) })
   const gaps = buildGaps(scope, cwd, { days, now, limit: Infinity })
   const patterns = buildPatterns(scope, cwd, { days, now })
   const improve = buildImprove(scope, cwd, { days, now, draft: true })
@@ -414,17 +453,17 @@ export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-
   'prepare-replay': '查看回放示例，人工检查任务卡和脚本', 'inspect-replay': '核对候选正文和回放结果再准备提案' }
 
 export async function cmdKnowledgeReview(flags, args, cwd) {
-  if (args.length || Object.entries(flags).some(([k, v]) => v !== false && v !== undefined && !['json', 'scope', 'locale', 'prices', 'days'].includes(k)) ||
-      (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) || (flags.prices !== undefined && !flags.prices.trim())) {
-    die('knowledge is read-only and accepts --scope project|user, --days, --prices, --locale and --json', 2)
+  if (args.length || Object.entries(flags).some(([k, v]) => v !== false && v !== undefined && !['json', 'scope', 'locale', 'days'].includes(k)) ||
+      (flags.scope !== undefined && !['project', 'user'].includes(flags.scope))) {
+    die('knowledge is read-only and accepts --scope project|user, --days, --locale and --json', 2)
   }
   const scope = resolvedScope(flags, cwd)
   const days = Number(flags.days ?? 30)
   assertDays(days, 'knowledge')
   const zh = resolveLocale(flags.locale) === 'zh'
   let result
-  try { result = await buildKnowledgeReview(scope, cwd, { days, pricesFile: flags.prices }) }
-  catch { die(zh ? '无法读取知识复核数据，请检查存储和价格文件。' : 'Cannot read knowledge review data. Check local history and prices.', 2) }
+  try { result = await buildKnowledgeReview(scope, cwd, { days }) }
+  catch { die(zh ? '无法读取知识复核数据，请检查本地存储。' : 'Cannot read knowledge review data. Check local history.', 2) }
   if (flags.json) return out(result, true)
   const label = (action) => zh ? knowledgeActionsZh[action] ?? action : action
   const lines = [zh ? `知识复核（${scope === 'project' ? '项目库' : '个人库'}，近 ${days} 天）` : `Knowledge review (${scope}, last ${days}d)`]

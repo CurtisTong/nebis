@@ -106,39 +106,6 @@ test('手工模拟信号不能让未触发的宿主显示为运行中', (t) => {
   assert.equal(run(['doctor']).adapters.find((item) => item.id === input.tool).verdict, 'live')
 })
 
-test('两个时间窗口按宿主和会话去重，缺失观测不作为零失败或零成本', (t) => {
-  const { run } = sandbox(t)
-  const record = (session, days, signals, source = 'plugin', tokens = {}) => {
-    const ts = new Date(Date.now() - days * 86400000).toISOString()
-    run(['record', '--source', source], { input: { session, ts, tool: 'opencode', signals, tokens } })
-  }
-  const fail = { type: 'S1', name: 'build' }
-  const corrected = { type: 'S2', name: 'feedback', categories: { explicit: 1 } }
-  record('old', 10, [fail, corrected])
-  record('old', 9, [fail])
-  record('new', 4, [{ type: 'S2', name: 'feedback', categories: { preference: 1 } }])
-  record('other', 2, [fail], 'plugin', { in: 80, out: 20 })
-  record('self', 1, [corrected], 'agent')
-  record('outside', 20, [fail])
-  const data = run(['outcomes', '--days', '7'])
-  assert.equal(data.excluded, 1)
-  assert.equal(data.tools.length, 1)
-  const { previous, current } = data.tools[0]
-  assert.equal(previous.sessions, 1)
-  assert.equal(previous.failureRate, 1)
-  assert.equal(previous.correctionRate, 1)
-  assert.equal(previous.reportedTokens, null)
-  assert.equal(current.sessions, 2)
-  assert.equal(current.correctionRate, 0)
-  assert.equal(current.failureRate, 0.5)
-  assert.equal(current.reportedTokens, 100)
-  assert.equal(current.recordsWithTokens, 1)
-  assert.equal(run(['outcomes', '--days', '3']).tools[0].previous.failureRate, 0)
-  assert.equal(run(['outcomes', '--days', '30']).tools[0].previous.failureRate, null)
-  assert.deepEqual(run(['outcomes', '--tool', 'claude-code']).tools, [])
-  assert.equal(run(['outcomes', '--days', '0'], { status: 2 }).code, 2)
-})
-
 test('定时模板固定作用域和目录，回滚必须显式选择', (t) => {
   const { run, cwd, home } = sandbox(t)
   const cron = run(['schedule', '--scope', 'project', '--emit', 'cron']).unit

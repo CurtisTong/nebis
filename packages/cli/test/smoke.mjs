@@ -12,9 +12,6 @@ import { fileURLToPath } from 'node:url'
 
 import { correctionCategory, looksLikeCorrection, translateHook } from '../src/hook.mjs'
 import { getAdapter } from '../src/adapters.mjs'
-import { observeTask } from '../src/boundaries.mjs'
-import { assignExperiment } from '../src/experiment.mjs'
-import { pendingFeedback } from '../src/feedback.mjs'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
 import {
@@ -4288,146 +4285,6 @@ check('every adapter states how far it has actually been verified', () => {
   if (/Cursor\s+0\/4/.test(docText)) throw new Error('an adapter that is not configured was reported as a gap')
 })
 
-check('analytics reports what the loop actually produced', () => {
-  const dir = path.join(sandbox, 'analytics')
-  fs.mkdirSync(dir)
-  run(['init', '--json'], { cwd: dir })
-  // One failure from a hook-parsed transcript and one from a plugin: the report
-  // groups by tool, so it has to see both.
-  run(['record', '--json', '--source', 'plugin'], {
-    cwd: dir,
-    input: JSON.stringify({
-      tool: 'claude-code',
-      session: 'an-1',
-      outcome: 'partial',
-      signals: [{ type: 'S1', name: 'build-failed' }],
-    }),
-  })
-  run(['record', '--json', '--source', 'plugin'], {
-    cwd: dir,
-    input: JSON.stringify({
-      tool: 'zcode',
-      session: 'an-2',
-      outcome: 'partial',
-      signals: [{ type: 'S2', name: 'user_correction' }],
-    }),
-  })
-  run(['reflect', '--json'], { cwd: dir })
-  // A merged memory claim and a rejected proposal, so the rates are not trivial.
-  const claim = (id, extra = {}) => {
-    const file = path.join(dir, `${id}.json`)
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        id,
-        scope: 'memory',
-        action: 'add',
-        target: 'memory.jsonl',
-        confidence: 'high',
-        claim: `claim ${id}`,
-        evidence: [{ session: 'an-1', step: 1, signal: 'S1' }],
-        ...extra,
-      }),
-    )
-    return file
-  }
-  run(['propose', '--file', claim('p-20261203-870')], { cwd: dir })
-  run(['proposal', 'accept', 'p-20261203-870'], { cwd: dir })
-  run(['propose', '--file', claim('p-20261203-871', { confidence: 'low' })], { cwd: dir })
-  run(['proposal', 'reject', 'p-20261203-871', '--reason', 'not a pattern'], { cwd: dir })
-  run(['reflect', '--done'], { cwd: dir })
-  run(['usage', 'proposal', 'p-20261203-870'], { cwd: dir })
-
-  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  if (report.scope !== 'project' || !(report.days > 0)) throw new Error(`scope/days=${report.scope}/${report.days}`)
-  if (report.records.total !== 2) throw new Error(`records=${report.records.total}`)
-  if (report.records.learnable !== 2) throw new Error(`learnable=${report.records.learnable}`)
-  if (report.records.signals.S1 !== 1 || report.records.signals.S2 !== 1) {
-    throw new Error(`signals=${JSON.stringify(report.records.signals)}`)
-  }
-  const tools = Object.fromEntries(report.records.byTool.map((entry) => [entry.tool, entry]))
-  if (tools['claude-code']?.records !== 1 || tools.zcode?.corrections !== 1) {
-    throw new Error(`byTool=${JSON.stringify(report.records.byTool)}`)
-  }
-  if (report.proposals.merged !== 1 || report.proposals.rejected !== 1) {
-    throw new Error(`proposals=${JSON.stringify(report.proposals)}`)
-  }
-  if (report.proposals.acceptRate !== 0.5) throw new Error(`acceptRate=${report.proposals.acceptRate}`)
-  if (report.batches.closed !== 1 || report.batches.productive !== 1) {
-    throw new Error(`batches=${JSON.stringify(report.batches)}`)
-  }
-  if (report.memory.active !== 1) throw new Error(`memory=${JSON.stringify(report.memory)}`)
-
-  const text = run(['analytics'], { cwd: dir }).stdout
-  if (!/records: 2 \(2 learnable\)/.test(text)) throw new Error(`text: ${text}`)
-  if (!/batches: 1 closed — 1 productive/.test(text)) throw new Error('the batch line is missing')
-  if (!/accepted 50\.0%/.test(text)) throw new Error('the accept rate is not in the text view')
-  if (!/window: last \d+d/.test(text)) throw new Error('the window is not stated')
-
-  // Effectiveness: a merged skill that was read is `used`; one merged long ago
-  // and never read is `stale`; a rollback marks its target.
-  const skillDir = path.join(dir, '.nebis', 'skills', 'tip')
-  fs.mkdirSync(skillDir, { recursive: true })
-  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: tip\ndescription: x\n---\nbody\n')
-  const writeMerged = (id, target, appliedDaysAgo) =>
-    fs.writeFileSync(
-      path.join(dir, '.nebis', 'proposals', 'merged', `${id}.json`),
-      JSON.stringify({
-        id,
-        scope: 'skill',
-        action: 'add',
-        target,
-        risk: 'low',
-        appliedAt: new Date(Date.now() - appliedDaysAgo * 86400000).toISOString(),
-        afterHash: 'aaaaaaaaaaaa',
-      }),
-    )
-  writeMerged('p-20261203-872', 'tip', 10)
-  writeMerged('p-20261203-873', 'ignored', 10)
-  fs.appendFileSync(
-    path.join(dir, '.nebis', 'usage.jsonl'),
-    JSON.stringify({ ts: new Date().toISOString(), scope: 'project', kind: 'skill', name: 'tip' }) + '\n',
-  )
-  const effective = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  const bySkill = Object.fromEntries(effective.skills.effectiveness.map((entry) => [entry.name, entry]))
-  if (bySkill.tip?.status !== 'used' || bySkill.tip.reads !== 1) {
-    throw new Error(`tip=${JSON.stringify(bySkill.tip)}`)
-  }
-  if (bySkill.ignored?.status !== 'stale') throw new Error(`ignored=${JSON.stringify(bySkill.ignored)}`)
-  if (!effective.agents.some((entry) => entry.verified > 0)) throw new Error('no agent carries a verification level')
-  if (effective.trend.length === 0) throw new Error('no weekly trend')
-  // The buckets are weeks, so the records and the merges of one run can land in
-  // different ones (the merges here are dated ten days back on purpose).
-  if (!effective.trend.some((bucket) => bucket.records >= 2)) throw new Error(`trend=${JSON.stringify(effective.trend)}`)
-  if (effective.trend.reduce((sum, bucket) => sum + bucket.merges, 0) < 3) {
-    throw new Error(`trend merges=${JSON.stringify(effective.trend)}`)
-  }
-
-  // Promotion candidates need named roots, and only a claim in two of them counts.
-  const a = path.join(sandbox, 'analytics-promote-a')
-  const b = path.join(sandbox, 'analytics-promote-b')
-  for (const root of [a, b]) {
-    fs.mkdirSync(root, { recursive: true })
-    run(['init', '--json'], { cwd: root })
-    fs.writeFileSync(
-      path.join(root, '.nebis', 'memory.jsonl'),
-      `${JSON.stringify({ id: `m-${path.basename(root)}`, status: 'merged', claim: 'shared rule', kind: 'fact', evidence: [] })}\n`,
-    )
-  }
-  const promoted = JSON.parse(run(['analytics', '--projects', `${a},${b}`, '--json'], { cwd: a }).stdout)
-  if (!promoted.promotion.candidates.some((item) => item.claim === 'shared rule')) {
-    throw new Error(`promotion=${JSON.stringify(promoted.promotion)}`)
-  }
-  const promotionText = run(['analytics', '--projects', `${a},${b}`], { cwd: a }).stdout
-  if (!/promotion candidates \(seen in 2\+/.test(promotionText)) throw new Error('the promotion section is missing')
-
-  // A store with a torn file still reports; the warning is in both views.
-  fs.writeFileSync(path.join(dir, '.nebis', 'usage.jsonl'), '{broken\n')
-  const withBroken = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  if (withBroken.warnings.length === 0) throw new Error('an unreadable usage log was silent')
-  if (withBroken.skills.read !== 0) throw new Error('reads were counted from an unreadable log')
-})
-
 check('a team source can withdraw and deprecate its own skills', () => {
   const dir = path.join(sandbox, 'teamgov')
   const teamDir = path.join(sandbox, 'team-gov-src')
@@ -4493,87 +4350,6 @@ check('a team source can withdraw and deprecate its own skills', () => {
     throw new Error(`unknown status=${JSON.stringify(unknown.defects.teamKnowledge)}`)
   }
   if (unknown.team.usable) throw new Error('a manifest with an unknown status was called usable')
-})
-
-check('long-term: cohorts say whether what we adopted kept working', () => {
-  const dir = path.join(sandbox, 'cohort')
-  fs.mkdirSync(dir)
-  run(['init', '--json'], { cwd: dir })
-  const day = 86400000
-  const iso = (daysAgo) => new Date(Date.now() - daysAgo * day).toISOString()
-  const skill = (name, body) => {
-    const skillDir = path.join(dir, '.nebis', 'skills', name)
-    fs.mkdirSync(skillDir, { recursive: true })
-    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body)
-  }
-  const body = (name) => `---\nname: ${name}\ndescription: ${name}\n---\nbody of ${name}\n`
-  const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
-  const merged = (id, target, daysAgo, afterHash) =>
-    fs.writeFileSync(
-      path.join(dir, '.nebis', 'proposals', 'merged', `${id}.json`),
-      JSON.stringify({
-        id,
-        scope: 'skill',
-        action: 'add',
-        target,
-        risk: 'low',
-        appliedAt: iso(daysAgo),
-        ...(afterHash ? { afterHash } : {}),
-      }),
-    )
-
-  // Two months of merges, so a cohort boundary exists. `old` is still the live
-  // body and was read long ago; `fresh` is live and read yesterday; `replaced`
-  // was overwritten after the merge, so it never settled.
-  skill('old', body('old'))
-  skill('fresh', body('fresh'))
-  skill('replaced', body('replaced v2'))
-  merged('p-20260801-001', 'old', 95, hash12(body('old')))
-  merged('p-20261001-002', 'fresh', 40, hash12(body('fresh')))
-  merged('p-20261001-003', 'replaced', 40, hash12(body('replaced v1')))
-  fs.writeFileSync(
-    path.join(dir, '.nebis', 'usage.jsonl'),
-    [
-      { ts: iso(90), scope: 'project', kind: 'skill', name: 'old' },
-      { ts: iso(1), scope: 'project', kind: 'skill', name: 'fresh' },
-    ].map((row) => JSON.stringify(row)).join('\n') + '\n',
-  )
-
-  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  if (!Array.isArray(report.cohorts) || report.cohorts.length !== 2) {
-    throw new Error(`cohorts=${JSON.stringify(report.cohorts)}`)
-  }
-  const [first, second] = report.cohorts
-  if (!/^\d{4}-\d{2}$/.test(first.month) || first.month >= second.month) {
-    throw new Error(`months are not ordered: ${first.month}, ${second.month}`)
-  }
-  if (first.merged !== 1 || second.merged !== 2) throw new Error(`counts=${first.merged},${second.merged}`)
-  // The read has to be *after* the merge to count: `old` was read 90 days ago and
-  // merged 95 days ago, so it counts, with a 5-day gap.
-  if (first.readRate !== 1 || first.medianDaysToFirstRead !== 5) {
-    throw new Error(`first cohort=${JSON.stringify(first)}`)
-  }
-  // `replaced` was never read and its body moved on; only `fresh` is still live.
-  if (second.stillLive !== 1 || second.replaced !== 1) {
-    throw new Error(`second cohort=${JSON.stringify(second)}`)
-  }
-  if (second.readRate !== 0.5) throw new Error(`second readRate=${second.readRate}`)
-  if (second.stuckRate !== 0.5) throw new Error(`stuckRate=${second.stuckRate}`)
-
-  // Decay: how long since each skill was last read.
-  const byName = Object.fromEntries(
-    [...report.decay.fresh, ...report.decay.aging, ...report.decay.dormant, ...report.decay.never].map((entry) => [
-      entry.name,
-      entry,
-    ]),
-  )
-  if (!byName.fresh || byName.fresh.daysSinceRead > 1) throw new Error(`fresh=${JSON.stringify(byName.fresh)}`)
-  if (!byName.old || byName.old.daysSinceRead < 89) throw new Error(`old=${JSON.stringify(byName.old)}`)
-  if (!byName.replaced) throw new Error('a never-read skill is missing from decay')
-  const text = run(['analytics'], { cwd: dir }).stdout
-  if (!/cohorts \(by month of merge/.test(text)) throw new Error('the cohort section is missing')
-  if (!/decay \(time since a skill was last read\)/.test(text)) throw new Error('the decay section is missing')
-  if (!/still live 1  replaced 1/.test(text)) throw new Error(`the cohort line is not readable: ${text}`)
 })
 
 check('a team skill obeys its own tier, not the exporter\'s default', () => {
@@ -7627,7 +7403,7 @@ check('help lists every command the dispatcher accepts', () => {
   const shortHelp = run(['--help']).stdout
   if (Buffer.byteLength(shortHelp) > 3072) throw new Error(`default --help is too large: ${Buffer.byteLength(shortHelp)} bytes`)
   if (!shortHelp.includes('--help --all')) throw new Error('default --help must point to --help --all')
-  for (const name of ['setup', 'ui', 'import', 'mcp', 'asset', 'eval', 'remote', 'ops']) {
+  for (const name of ['setup', 'ui', 'import', 'mcp', 'asset', 'remote', 'ops']) {
     if (!new RegExp(`^\\s{2}${name}\\b`, 'm').test(shortHelp)) throw new Error(`${name} missing from short --help`)
   }
 
@@ -8810,16 +8586,6 @@ check('every --json shape matches the documented contract', () => {
     run(['proposal', 'accept', 'p-20261205-401', '--json'], { cwd: root, env: { ...process.env, HOME: promoteHome } })
   }
 
-  const reviewDir = path.join(sandbox, 'review-contract')
-  fs.mkdirSync(reviewDir)
-  run(['init'], { cwd: reviewDir })
-  run(['experiment', 'start', '--write'], { cwd: reviewDir })
-  for (let i = 0; i < 200; i++) {
-    const task = observeTask('project', reviewDir, { tool: 'zcode', session: `contract-${i}`, prompt: 'Check totals' })
-    if (assignExperiment('project', reviewDir, task)?.reviewSampled) break
-  }
-  const { review } = pendingFeedback('project', reviewDir)
-  if (!review) throw new Error('Missing sampled task for the review contract')
   const execute = {
     init: () => {
       // `init` needs a directory it has not initialised yet.
@@ -8844,74 +8610,32 @@ check('every --json shape matches the documented contract', () => {
     'proposal list': () => run(['proposal', 'list', '--json'], { cwd: dir }),
     'proposal show': () => run(['proposal', 'show', 'p-20261205-400', '--json'], { cwd: dir }),
     'proposal accept': () => run(['proposal', 'accept', 'p-20261205-400', '--force', '--json'], { cwd: dir }),
-    // The report and the trace read the store the probes above built, so the
-    // `--json` shape is checked against a real chain rather than an empty store.
     report: () => run(['report', '--json'], { cwd: dir }),
     'report --write': () => run(['report', '--write', '--json'], { cwd: dir }),
     trace: () => run(['trace', 'p-20261205-400', '--json'], { cwd: dir }),
-    // `manual` is a code the vocabulary always knows, so this probe does not
-    // depend on the fixture having produced any particular refusal.
     explain: () => run(['explain', 'manual', '--json'], { cwd: dir }),
     replay: () => run(['replay', '--json'], { cwd: dir }),
     'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
     'replay --examples': () => run(['replay', '--examples', '--json'], { cwd: dir }),
     gc: () => run(['gc', '--json'], { cwd: dir }),
     audit: () => run(['audit', '--json'], { cwd: dir }),
-    analytics: () => run(['analytics', '--json'], { cwd: dir }),
     usage: () => run(['usage', '--json'], { cwd: dir }),
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
-    effects: () => run(['effects', '--json'], { cwd: dir }),
-    sync: () => run(['sync', '--tool', 'zcode', '--json'], { cwd: dir }),
-    experiment: () => run(['experiment', 'plan', '--json'], { cwd: dir }),
-    'experiment report': () => run(['experiment', 'report', '--json'], { cwd: reviewDir }),
-    'feedback --displayed': () => run(['feedback', '--task', review.taskId, '--review-token', review.reviewToken,
-      '--displayed', '--write', '--json'], { cwd: reviewDir }),
-    feedback: () => {
-      const cwd = path.join(sandbox, 'feedback-contract')
-      fs.mkdirSync(cwd)
-      run(['init'], { cwd })
-      run(['hook', '--tool', 'zcode'], { cwd, input: JSON.stringify({ session_id: 'sample', hook_event_name: 'UserPromptSubmit', prompt: 'Check totals' }) })
-      return run(['feedback', '--accepted', '--minutes', '2', '--maintenance', '0', '--purpose', 'delivery', '--json'], { cwd })
-    },
     'skills audit': () => run(['skills', 'audit', '--json'], { cwd: dir }),
     'skills overlap': () => run(['skills', 'overlap', '--json'], { cwd: dir }),
     'skills optimize': () => run(['skills', 'optimize', '--json'], { cwd: dir }),
-    cost: () => run(['cost', '--json'], { cwd: dir }),
-    tasks: () => run(['tasks', '--json'], { cwd: dir }),
-    today: () => run(['today', '--json'], { cwd: reviewDir }),
+    today: () => run(['today', '--json'], { cwd: dir }),
     knowledge: () => run(['knowledge', '--json'], { cwd: dir }),
-    'feedback --pending': () => run(['feedback', '--pending', '--json'], { cwd: reviewDir }),
-    daily: () => run(['daily', '--json'], { cwd: dir }),
-    weekly: () => run(['weekly', '--json'], { cwd: dir }),
-    roi: () => run(['roi', '--json'], { cwd: dir }),
     stale: () => run(['stale', '--json'], { cwd: dir }),
     corrections: () => run(['corrections', '--json'], { cwd: dir }),
     patterns: () => run(['patterns', '--json'], { cwd: dir }),
     demo: () => run(['demo', '--json'], { cwd: dir }),
-    'cost --examples': () => run(['cost', '--examples', '--json'], { cwd: dir }),
-    compare: () => {
-      const manifest = { id: 'rt-compare', target: 'guide', baseline: 'before.md', candidate: 'after.md', checker: 'node check.mjs' }
-      fs.writeFileSync(path.join(dir, 'before.md'), 'before')
-      fs.writeFileSync(path.join(dir, 'after.md'), 'after')
-      fs.writeFileSync(path.join(dir, 'compare.json'), JSON.stringify(manifest))
-      return run(['compare', '--file', 'compare.json', '--json'], { cwd: dir })
-    },
     setup: () => run(['setup', '--tool', 'zcode', '--json'], { cwd: dir }),
-    preflight: () => run(['preflight', '--file', 'absent.json', '--json'], { cwd: dir, expectExit: 1 }),
-    'preflight --examples': () => run(['preflight', '--examples', '--json'], { cwd: dir }),
     improve: () => run(['improve', '--json'], { cwd: dir }),
-    lessons: () => {
-      const file = path.join(dir, 'checks.json')
-      const row = (ok) => ({ checks: { sample: { ok } } })
-      fs.writeFileSync(file, JSON.stringify({ measurements: { Xpre: row(false), Xgold: row(true), Xb1: row(false), Xc1: row(true) } }))
-      return run(['lessons', '--file', file, '--json'], { cwd: dir })
-    },
-    ranking: () => run(['ranking', '--json'], { cwd: dir }),
     conflicts: () => run(['conflicts', '--json'], { cwd: dir }),
-    insights: () => run(['insights', '--json'], { cwd: dir }),
     ui: () => run(['ui', '--json'], { cwd: dir }),
     add: () => {
       const scratch = fs.mkdtempSync(path.join(path.dirname(dir), 'add-probe-'))
@@ -8924,35 +8648,13 @@ check('every --json shape matches the documented contract', () => {
     import: () => run(['import', '--json'], { cwd: dir, input: 'Always note tax and expiry on quotes.' }),
     mcp: () => run(['mcp', '--json'], { cwd: dir }),
     asset: () => run(['asset', '--json'], { cwd: dir }),
-    eval: () => run(['eval', '--json'], { cwd: dir }),
     remote: () => run(['remote', '--json'], { cwd: dir }),
     ops: () => run(['ops', '--json'], { cwd: dir }),
     'recall --preview': () => run(['recall', '--preview', 'contract', '--json'], { cwd: dir }),
     health: () => run(['health', '--json'], { cwd: dir }),
-    pilot: () => {
-      const file = path.join(dir, 'pilot.json')
-      fs.writeFileSync(file, run(['pilot', '--examples'], { cwd: dir }).stdout)
-      return run(['pilot', '--file', file, '--json'], { cwd: dir })
-    },
-    'pilot --examples': () => run(['pilot', '--examples', '--json'], { cwd: dir }),
-    impact: () => {
-      const file = path.join(dir, 'impact.json')
-      fs.writeFileSync(file, run(['impact', '--examples'], { cwd: dir }).stdout)
-      return run(['impact', '--file', file, '--json'], { cwd: dir })
-    },
-    'impact --examples': () => run(['impact', '--examples', '--json'], { cwd: dir }),
     recurrence: () => run(['recurrence', 'p-20261205-400', '--json'], { cwd: dir }),
-    outcomes: () => run(['outcomes', '--json'], { cwd: dir }),
     recall: () => run(['recall', 'contract', '--json'], { cwd: dir }),
     reflect: () => run(['reflect', '--json'], { cwd: dir }),
-    'reflection-usage': () => {
-      const cwd = path.join(sandbox, 'reflection-usage-contract')
-      fs.mkdirSync(cwd)
-      run(['init'], { cwd })
-      return run(['reflection-usage', '--scope', 'project', '--json'], {
-        cwd, input: JSON.stringify({ id: '4096c50a-b078-4017-95b6-1a98ef73e40b', mode: 'manual', outcome: 'started' }),
-      })
-    },
     'reflect-submit --check': () => run(['reflect-submit', '--check', '--json'], { cwd: dir }),
     'reflect-submit': () => {
       const cwd = fs.mkdtempSync(path.join(sandbox, 'contract-reflect-'))
@@ -14351,14 +14053,9 @@ check('a correction is classified, and weak evidence needs a human', () => {
     throw new Error('an explicit correction was called weak')
   }
 
-  // `analytics` says what the loop has been fed, not only how much.
-  const report = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  if (report.records.corrections.preference !== 1 || report.records.corrections.explicit !== 1) {
-    throw new Error(`analytics corrections=${JSON.stringify(report.records.corrections)}`)
-  }
-  const text = run(['analytics'], { cwd: dir }).stdout
-  if (!/corrections: preference 1, explicit 1|corrections: explicit 1, preference 1/.test(text)) {
-    throw new Error(`the text view does not break corrections down: ${text}`)
+  const report = JSON.parse(run(['report', '--json'], { cwd: dir }).stdout)
+  if (report.capture.corrections.preference !== 1 || report.capture.corrections.explicit !== 1) {
+    throw new Error(`report corrections=${JSON.stringify(report.capture.corrections)}`)
   }
 })
 
@@ -14743,11 +14440,19 @@ function workspacePackages() {
     .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
 }
 
-check('every package in the workspace shares one version', () => {
+check('core packages stay lockstep-versioned and peripheral packages declare valid SemVer', () => {
   const root = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
+  const cli = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', 'cli', 'package.json'), 'utf8'))
+  const nebis = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', 'nebis', 'package.json'), 'utf8'))
+  if (cli.version !== root.version) throw new Error(`cli: version drift: ${cli.version} != ${root.version}`)
+  if (nebis.version !== cli.version) throw new Error(`nebis: version drift: ${nebis.version} != ${cli.version}`)
+  if (nebis.dependencies?.['@nebis/cli'] !== cli.version) {
+    throw new Error(`nebis: @nebis/cli dependency drift: ${nebis.dependencies?.['@nebis/cli']} != ${cli.version}`)
+  }
+  const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
   for (const name of workspacePackages()) {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8'))
-    if (pkg.version !== root.version) throw new Error(`${name}: version drift: ${pkg.version} != ${root.version}`)
+    if (!semverRe.test(String(pkg.version || ''))) throw new Error(`${name}: invalid semver: ${pkg.version}`)
   }
 })
 
@@ -14761,34 +14466,27 @@ check('no package declares a peer dependency on the kernel', () => {
 })
 
 check('the docs count the packages that actually exist, in both languages', () => {
-  // `@nebis/registry` was added to the workspace, the release workflow and the
-  // package table — and the Releasing section still said "Five packages", in
-  // both languages. A reader following it would tag a release and then find out
-  // from CI. The count is derived here, not written down twice.
   const workspace = workspacePackages()
   const names = workspace.map((name) => JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8')).name)
   if (workspace.length < 7) throw new Error(`parsed ${workspace.length} packages; the check would be weak`)
 
   const words = { 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight' }
   const zhWords = { 5: '五', 6: '六', 7: '七', 8: '八' }
-  for (const [label, file, expected, word] of [
-    // The word has to come from the same map as the count: this ternary used to
-    // spell out 5 and 6 and silently expected "All six share" for any larger
-    // workspace, which is the drift the check exists to catch — in the check.
-    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, `All ${String(words[workspace.length] ?? '').toLowerCase()} share`],
-    ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, `${zhWords[workspace.length]}个包在 1.0`],
+  for (const [label, file, expected, policyPhrase] of [
+    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, 'core lockstep'],
+    ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, '独立 SemVer'],
   ]) {
     const text = fs.readFileSync(file, 'utf8')
     // Every count claim in the file has to agree with the workspace.
-    const counts = [...text.matchAll(/(Five|Six|Seven|五|六|七)个?\s*packages?|(五|六|七)个包/g)].map((m) => m[0])
+    const counts = [...text.matchAll(/(Five|Six|Seven|Eight|五|六|七|八)个?\s*packages?|(五|六|七|八)个包/g)].map((m) => m[0])
     for (const claim of counts) {
-      const number = /Five|五/.test(claim) ? 5 : /Six|六/.test(claim) ? 6 : /Seven|七/.test(claim) ? 7 : null
+      const number = /Five|五/.test(claim) ? 5 : /Six|六/.test(claim) ? 6 : /Seven|七/.test(claim) ? 7 : /Eight|八/.test(claim) ? 8 : null
       if (number !== workspace.length) {
         throw new Error(`${label} says "${claim}" but the workspace has ${workspace.length} packages`)
       }
     }
     if (!text.includes(expected)) throw new Error(`${label} never states ${expected}`)
-    if (!text.includes(word)) throw new Error(`${label} does not say how many packages share a version`)
+    if (!text.includes(policyPhrase)) throw new Error(`${label} does not document the RFC-0002 versioning policy (${policyPhrase})`)
     // The Releasing section is where someone acts on the count: every package
     // has to be named there, or a release silently leaves one out.
     const start = text.search(/^## (Releasing|发布)/m)
@@ -14806,11 +14504,10 @@ check('the docs count the packages that actually exist, in both languages', () =
 
   // And the workflow lists exactly the workspace, so the two cannot drift.
   const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8')
-  // Package directory names may carry a hyphen (provider-gbrain), so the list
-  // is not just letters and spaces.
-  const listed = new Set([...workflow.matchAll(/for pkg in ([a-z -]+); do/g)].flatMap((m) => m[1].trim().split(/\s+/)))
+  const match = workflow.match(/const dirs = \[([^\]]+)\]/)
+  const listed = new Set(match ? [...match[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]) : [])
   for (const dir of workspace) {
-    if (!listed.has(dir)) throw new Error(`release.yml does not publish packages/${dir}`)
+    if (!listed.has(dir)) throw new Error(`release.yml does not list packages/${dir}`)
   }
   for (const dir of listed) {
     if (!workspace.includes(dir)) throw new Error(`release.yml names packages/${dir}, which does not exist`)
@@ -14858,10 +14555,12 @@ check('CI packs and installs every publishable package, without a list to forget
   if (!/packages\/\*\/\*\.tgz/.test(job)) {
     throw new Error('the packaged job does not install every tarball')
   }
-  // The ledger reads what the kernel writes; both halves ship, so the round trip
-  // has to be exercised from the tarballs rather than from the checkout.
-  if (!/nebis-ledger/.test(job)) {
-    throw new Error('the packaged job never runs the ledger')
+  // RFC-0002 D4: `nebis-ui` ships inside `@nebis/cli/ui/` and must be exercised from the tarball.
+  if (!/nebis-ui --help/.test(job)) {
+    throw new Error('the packaged job never exercises nebis-ui')
+  }
+  if (/nebis-ledger/.test(job)) {
+    throw new Error('the packaged job still references removed nebis-ledger')
   }
 })
 
@@ -15582,18 +15281,9 @@ check('a correction the host wrote is counted apart from one a person made', () 
     ].join('\n') + '\n',
   )
 
-  const a = JSON.parse(run(['analytics', '--json'], { cwd: dir }).stdout)
-  if (a.records.hostInjectedCorrections !== 4) {
-    throw new Error(`hostInjectedCorrections=${a.records.hostInjectedCorrections}`)
-  }
-  // Four of the five are the host's; the person's own correction is still counted
-  // as a correction, not swept away with them.
-  if (a.records.signals.S2 !== 5) throw new Error(`signals.S2=${a.records.signals.S2}`)
-  if (a.records.corrections.explicit !== 1) throw new Error(`explicit=${a.records.corrections.explicit}`)
-  const text = run(['analytics'], { cwd: dir }).stdout
-  if (!/4 host-injected, not counted above/.test(text)) {
-    throw new Error(`analytics text hides the host-injected count: ${text}`)
-  }
+  const report = JSON.parse(run(['report', '--json'], { cwd: dir }).stdout)
+  if (report.capture.signals.S2 !== 5) throw new Error(`signals.S2=${report.capture.signals.S2}`)
+  if (report.capture.corrections.explicit !== 1) throw new Error(`explicit=${report.capture.corrections.explicit}`)
 })
 
 check('a fixture proposal is counted apart from what the loop learned', () => {
@@ -15632,17 +15322,6 @@ check('a fixture proposal is counted apart from what the loop learned', () => {
   })
   run(['proposal', 'accept', 'p-20261201-701', '--force'], { cwd: dir })
   run(['proposal', 'rollback', 'p-20261201-701'], { cwd: dir })
-
-  const analytics = run(['analytics', '--json'], { cwd: dir }).stdout
-  const a = JSON.parse(analytics)
-  if (a.proposals.fixtures !== 1) throw new Error(`analytics.fixtures=${a.proposals.fixtures}`)
-  // The real proposal was accepted and then rolled back, so it is the one
-  // rollback the totals should carry; the fixture must be in neither count.
-  if (a.proposals.merged !== 0 || a.proposals.rolled_back !== 1) {
-    throw new Error(`the totals do not match the real proposal alone: ${JSON.stringify(a.proposals)}`)
-  }
-  const text = run(['analytics'], { cwd: dir }).stdout
-  if (!/1 fixture\(s\) not counted/.test(text)) throw new Error(`analytics text hides the fixture: ${text}`)
 
   // The funnel is the place a reader judges the gate, so it excludes them too —
   // and names the count so the totals still reconcile.
@@ -15819,9 +15498,9 @@ check('usage --any-scope records each read in the store that holds the skill', (
   // The rows are the ones a person writes, in the files the readers already read.
   if (rows(repo).map((row) => row.name).join(',') !== 'project-only,both') throw new Error(`project rows=${JSON.stringify(rows(repo))}`)
   if (rows(home).map((row) => row.name).join(',') !== 'user-only') throw new Error(`user rows=${JSON.stringify(rows(home))}`)
-  const analytics = JSON.parse(run(['analytics', '--json'], { cwd: repo, env }).stdout)
-  if (analytics.skills.readNames.join(',') !== 'both,project-only') {
-    throw new Error(`analytics readNames=${JSON.stringify(analytics.skills.readNames)}`)
+  const report = JSON.parse(run(['report', '--json'], { cwd: repo, env }).stdout)
+  if (report.consumption.skills.read !== 2) {
+    throw new Error(`report skills.read=${report.consumption.skills.read}`)
   }
 
   // With no project store, the user store is first and the project-only skill is

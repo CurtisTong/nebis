@@ -903,8 +903,7 @@ export function apply(ctx, config = {}) {
     state.turns = (state.turns ?? 0) + 1
     // 没有纠正或失败的轮次也可能携带真实用量或验收。
     const shouldWrite = record.signals.length || config.alwaysRecord || record.billing || record.accepted !== undefined || record.humanMinutes !== undefined
-    receipts.finish(state, shouldWrite ? (ts) => emit({ ...record, ts }, command, commandArgs, timeoutMs) : null,
-      panel && record.cwd && (record.task_id != null || record.turn_id != null) && ((id, ts) => panel.bindReceipt(id, record, ts)))
+    receipts.finish(state, shouldWrite ? (ts) => emit({ ...record, ts }, command, commandArgs, timeoutMs) : null)
     if (recordUsage && skillsUsed.length > 0) void emitUsage(skillsUsed, sessionId, origin, command, commandArgs, record)
   })
 

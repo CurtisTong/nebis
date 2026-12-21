@@ -1,15 +1,21 @@
 /**
- * RFC 0.7 freeze and offline-boundary guards (RFC §5.1, §6 Phase 1).
+ * RFC-0002 architectural, slimming, and offline-boundary guards.
  *
- * These tests fail loudly when the freeze or the kernel's zero-network
- * boundary is breached: the CLI may not import or call network APIs and has no
- * runtime dependencies, the `eval` group is frozen with exactly the 20 Group D
- * commands, its 29 frozen source modules still exist, and the only HTTP
- * listener stays in ui/server.mjs bound to loopback. The exposure split guard
- * pins the shared key/log module independent of exposure.mjs's statistics.
- *
- * Nothing is hashed: allowed fixes (security, regressions) may edit frozen
- * files, so the guard pins presence and shape, not contents.
+ * Enforces:
+ *   - Offline zero-network kernel: `packages/cli/src` and `packages/cli/bin`
+ *     never import/call network modules or APIs, and `@nebis/cli` has zero
+ *     runtime dependencies.
+ *   - Local UI bridge (D4): `ui/server.mjs` is the only HTTP listener in the
+ *     package, binds strictly to 127.0.0.1, and is exposed via `nebis-ui` bin.
+ *   - D1 removal: the `eval` command group, the 19 removed commands, the 25
+ *     removed eval modules, `analytics.schema.json`, and `packages/ledger` are
+ *     gone.
+ *   - D2 slim `today`: `today` is a core L1 command free of `roi`/`experiment`/
+ *     `feedback` dependencies.
+ *   - D3 machine aliases: `hook`, `record`, `usage`, `reflect-submit`, and
+ *     `propose` stay callable as top-level aliases and stay hidden from default
+ *     12-command `--help`.
+ *   - Thin `cli.mjs` dispatcher with 3 command groups (`asset`, `remote`, `ops`).
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -20,29 +26,32 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
+const repoRoot = path.resolve(cliRoot, '..', '..')
 const srcDir = path.join(cliRoot, 'src')
 const cli = path.join(cliRoot, 'bin', 'nebis.mjs')
 
-/** RFC §3.3 Group D, in order: the 20 commands of the frozen eval group. */
-export const FROZEN_EVAL_COMMANDS = [
+/** RFC-0002 D1: removed CLI commands (18 eval commands + reflection-usage). */
+export const REMOVED_COMMANDS = [
   'experiment', 'pilot', 'preflight', 'roi', 'impact', 'cost', 'tasks', 'feedback', 'sync', 'daily',
-  'weekly', 'insights', 'report', 'analytics', 'outcomes', 'effects', 'compare', 'lessons', 'ranking', 'today',
+  'weekly', 'insights', 'analytics', 'outcomes', 'effects', 'compare', 'lessons', 'ranking',
+  'reflection-usage',
 ]
 
-/** RFC §5.1: the 29 original frozen modules, plus exposure.mjs after the Batch 7a key split. */
-export const FROZEN_SOURCES = [
+/** RFC-0002 D1: removed source modules from packages/cli/src/. */
+export const REMOVED_SOURCES = [
   'experiment.mjs', 'pilot.mjs', 'preflight.mjs', 'roi.mjs', 'impact.mjs',
-  'cost.mjs', 'tasks.mjs', 'feedback.mjs', 'sync.mjs', 'sqlite-usage.mjs',
+  'cost.mjs', 'feedback.mjs', 'sync.mjs', 'sqlite-usage.mjs',
   'dashboard.mjs', 'daily-evidence.mjs', 'insights.mjs', 'insights-html.mjs',
-  'report.mjs', 'report-html.mjs', 'analytics.mjs', 'outcomes.mjs', 'compare.mjs',
-  'lessons.mjs', 'ranking.mjs', 'today.mjs', 'review-sampling.mjs', 'savings.mjs',
-  'score.mjs', 'test-results.mjs', 'usage-tasks.mjs', 'boundaries.mjs',
-  'reflection-usage.mjs', 'exposure.mjs',
+  'analytics.mjs', 'outcomes.mjs', 'compare.mjs', 'lessons.mjs', 'ranking.mjs',
+  'review-sampling.mjs', 'savings.mjs', 'score.mjs', 'test-results.mjs',
+  'usage-tasks.mjs', 'reflection-usage.mjs', 'commands-eval.mjs',
 ]
+
+/** RFC-0002 D3: low-level machine aliases permanently kept at top level. */
+export const MACHINE_ALIASES = ['hook', 'record', 'usage', 'reflect-submit', 'propose']
 
 const NETWORK_MODULES = new Set(['http', 'https', 'http2', 'net', 'tls', 'dgram', 'dns', 'undici', 'ws', 'node-fetch'])
 
-/** Whether a specifier names a network-capable built-in or module. */
 function isNetworkModule(spec) {
   const bare = spec.startsWith('node:') ? spec.slice(5) : spec
   return NETWORK_MODULES.has(bare) || NETWORK_MODULES.has(bare.split('/')[0])
@@ -52,18 +61,6 @@ const REGEX_KEYWORDS = new Set(['return', 'throw', 'case', 'delete', 'void', 'ty
 const REGEX_PUNCTUATION = new Set(['', '(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '+', '-', '*', '%', '<', '>', '~', '^', '}'])
 const regexAllowed = (prev) => REGEX_KEYWORDS.has(prev) || REGEX_PUNCTUATION.has(prev)
 
-/**
- * Two comment-free views of a JS module:
- *
- *   api — ordinary code only: comments, string/regex/template text are spaces
- *   imp — like `api` but ordinary string literals are kept verbatim
- *   strings — the code-context literal tokens, with positions
- *
- * A tiny lexer is enough here; the point is that prose in comments, template
- * doc blocks and quoted messages ("fetch a URL") never trips the guard, while
- * an import specifier (a string in `imp`) and a real `fetch(...)` call (code in
- * `api`) are still seen. Template `${...}` expressions are scanned as code.
- */
 export function sourceViews(source) {
   const api = []
   const imp = []
@@ -210,14 +207,11 @@ const NETWORK_API_PATTERNS = [
   ['EventSource', /\bEventSource\b/g],
 ]
 
-/** Report network imports/calls in one module, with 1-based lines. */
 export function networkViolations(source) {
   const views = sourceViews(source)
   const violations = []
   const lineOf = (index) => source.slice(0, index).split('\n').length
 
-  // Only a literal that follows import syntax in the code skeleton is an
-  // import specifier; the same word inside an ordinary string is prose.
   for (const { start, value } of views.strings) {
     if (IMPORT_PREFIX.test(views.api.slice(0, start)) && isNetworkModule(value)) {
       violations.push({ line: lineOf(start), kind: `imports network module '${value}'` })
@@ -236,7 +230,6 @@ function srcFiles() {
   return fs.readdirSync(srcDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs')).map((entry) => entry.name).sort()
 }
 
-/** The kernel entry points too: src alone would miss a network import in bin/. */
 function kernelFiles() {
   return [
     ...srcFiles().map((name) => `src/${name}`),
@@ -254,6 +247,14 @@ function moduleFiles(dir) {
   })
 }
 
+function runCli(args, cwd, home = cwd) {
+  return spawnSync(process.execPath, [cli, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, NEBIS_LANG: 'en' },
+  })
+}
+
 test('zero-network: no packages/cli/src or bin module imports or calls a network API', () => {
   const files = kernelFiles()
   assert.ok(files.length > 20, 'the kernel scan must not be vacuous')
@@ -264,12 +265,13 @@ test('zero-network: no packages/cli/src or bin module imports or calls a network
       violations.push(`packages/cli/${name}:${violation.line}: ${violation.kind}`)
     }
   }
-  assert.deepEqual(violations, [], 'the CLI kernel must stay offline (RFC §5.1): remove the network use or keep it outside src/')
+  assert.deepEqual(violations, [], 'the CLI kernel must stay offline: remove the network use or keep it outside src/')
 })
 
-test('zero-network: packages/cli has no runtime dependencies', () => {
+test('zero-network: packages/cli has no runtime dependencies and exposes nebis-ui bin (D4)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(cliRoot, 'package.json'), 'utf8'))
-  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), [], 'the kernel is zero-dependency: packages/cli must not declare runtime dependencies')
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), [], 'the kernel is zero-dependency')
+  assert.equal(pkg.bin['nebis-ui'], './ui/server.mjs', 'D4 exposes nebis-ui pointing to ui/server.mjs')
 })
 
 test('zero-network: the only HTTP listener is ui/server.mjs and binds 127.0.0.1', () => {
@@ -298,30 +300,65 @@ test('the network scanner ignores prose but catches real imports and calls', () 
   assert.match(networkViolations('const call = `${fetch(url)}`')[0].kind, /fetch\(/)
 })
 
-test('freeze: `eval` is a frozen group with exactly the 20 Group D commands', (t) => {
+test('D1 removal: eval group, removed commands, removed source modules, analytics schema and ledger package are gone', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-guards-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const result = spawnSync(process.execPath, [cli, 'eval', '--json'], {
-    cwd: root,
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, NEBIS_LANG: 'en' },
-  })
-  assert.equal(result.status, 0, result.stderr)
-  const payload = JSON.parse(result.stdout)
-  assert.equal(payload.group, 'eval')
-  assert.equal(payload.status, 'frozen', 'the eval group must stay frozen in 0.7.x')
-  assert.deepEqual(payload.commands, FROZEN_EVAL_COMMANDS, 'frozen eval group commands must match RFC §3.3 Group D exactly')
-  assert.equal(FROZEN_EVAL_COMMANDS.length, 20)
+
+  assert.equal(REMOVED_SOURCES.length, 25)
+  const stillPresent = REMOVED_SOURCES.filter((name) => fs.existsSync(path.join(srcDir, name)))
+  assert.deepEqual(stillPresent, [], 'all 25 removed eval modules must stay deleted')
+  assert.equal(fs.existsSync(path.join(cliRoot, 'builtin', 'analytics.schema.json')), false, 'analytics.schema.json removed with ledger/analytics')
+  assert.equal(fs.existsSync(path.join(repoRoot, 'packages', 'ledger')), false, '@nebis/ledger archived and removed')
+
+  const evalResult = runCli(['eval'], root)
+  assert.equal(evalResult.status, 2, 'eval group must no longer exist')
+  for (const cmd of REMOVED_COMMANDS) {
+    const res = runCli([cmd], root)
+    assert.equal(res.status, 2, `removed command '${cmd}' must fail as unknown`)
+    assert.match(res.stderr, /unknown command/i, `removed command '${cmd}' reports unknown command`)
+  }
 })
 
-test('freeze: all 30 frozen source modules from RFC §5.1 exist', () => {
-  assert.equal(FROZEN_SOURCES.length, 30)
-  assert.equal(new Set(FROZEN_SOURCES).size, 30, 'the frozen list has no duplicate')
-  const missing = FROZEN_SOURCES.filter((name) => !fs.statSync(path.join(srcDir, name), { throwIfNoEntry: false })?.isFile())
-  assert.deepEqual(missing, [], 'frozen source modules may be edited for allowed fixes, but must not be deleted or moved')
+test('D2 slim today: core L1 command returns actionable summary without BI/feedback dependencies', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-today-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home)
+  fs.mkdirSync(project)
+  assert.equal(runCli(['init', '--scope', 'project'], project, home).status, 0)
+
+  const res = runCli(['today', '--scope', 'project', '--json'], project, home)
+  assert.equal(res.status, 0, res.stderr)
+  const payload = JSON.parse(res.stdout)
+  assert.equal(payload.scope, 'project')
+  assert.equal(payload.proposals, 0)
+  assert.equal(payload.corrections, 0)
+  assert.deepEqual(payload.actions, [])
+  assert.equal('accounting' in payload, false)
+  assert.equal('experiment' in payload, false)
+  assert.equal('pending' in payload, false)
+
+  const reviewRes = runCli(['today', '--review'], project, home)
+  assert.equal(reviewRes.status, 2, 'today --review was removed with feedback')
 })
 
-/** Module specifiers of static/dynamic imports and re-exports, with comments and prose ignored. */
+test('D3 machine aliases: hidden from default help but callable at top level and in groups', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-aliases-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const shortHelp = runCli(['--help'], root).stdout
+  const allHelp = runCli(['--help', '--all'], root).stdout
+  assert.doesNotMatch(shortHelp, /^\s+eval\s+</m)
+  for (const alias of MACHINE_ALIASES) {
+    assert.doesNotMatch(shortHelp, new RegExp(`^\\s+${alias}\\b`, 'm'), `${alias} stays out of default 12-command help`)
+    assert.match(allHelp, new RegExp(`^\\s+${alias}\\b`, 'm'), `${alias} stays documented in --help --all`)
+  }
+  const check = runCli(['reflect-submit', '--check', '--json'], root)
+  assert.equal(check.status, 0, check.stderr)
+  assert.equal(JSON.parse(check.stdout).supported, true)
+})
+
 function importedSpecifiers(source) {
   const views = sourceViews(source)
   const specifiers = []
@@ -340,32 +377,18 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.ok(!recallSpecifiers.includes('./exposure.mjs'), 'recall.mjs must not import the statistics module')
   assert.ok(!keySpecifiers.includes('./exposure.mjs'), 'exposure-key.mjs must not depend on exposure.mjs')
   assert.ok(exposureSpecifiers.includes('./exposure-key.mjs'), 'exposure.mjs builds on the shared key module')
-  // Only the three statistics consumers may import exposure.mjs; every
-  // key/history caller goes through exposure-key.mjs, so recall's transitive
-  // import graph no longer loads the statistics module.
   const statsImporters = srcFiles().filter((name) => importedSpecifiers(read(name)).includes('./exposure.mjs')).sort()
-  assert.deepEqual(statsImporters, ['commands-eval.mjs', 'insights.mjs', 'knowledge-review.mjs'])
-
-  const exposure = await import(pathToFileURL(path.join(srcDir, 'exposure.mjs')).href)
-  const keys = await import(pathToFileURL(path.join(srcDir, 'exposure-key.mjs')).href)
-  assert.deepEqual(Object.keys(exposure).sort(),
-    ['appendExposure', 'buildEffects', 'exposureKey', 'exposureWindow', 'projectDigest', 'sessionHistory', 'versionedId'],
-    'exposure.mjs keeps its existing named exports')
-  for (const name of ['versionedId', 'projectDigest', 'exposureKey', 'appendExposure', 'exposureWindow', 'sessionHistory']) {
-    assert.notEqual(keys[name], undefined, `exposure-key.mjs exports ${name}`)
-    assert.equal(exposure[name], keys[name], `exposure.mjs re-exports ${name} from exposure-key.mjs`)
-  }
+  assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
 })
 
-test('cli split: command groups live in modules and cli.mjs stays a thin dispatcher', async () => {
+test('cli split: 3 active command groups live in modules and cli.mjs stays a thin dispatcher', async () => {
   const cliSource = fs.readFileSync(path.join(srcDir, 'cli.mjs'), 'utf8')
   const lines = cliSource.split('\n').length - 1
-  assert.ok(lines <= 1200, `cli.mjs is ${lines} lines; keep the monolith split by command group and move new commands into a commands-*.mjs module`)
+  assert.ok(lines <= 600, `cli.mjs is ${lines} lines; keep the dispatcher thin`)
   const groups = {
     'cli-stdin.mjs': ['readStdin'],
     'commands-hook.mjs': ['cmdHook', 'cmdRecord', 'reportHookSkip'],
-    'commands-reflect.mjs': ['cmdReflect', 'cmdReflectionUsage', 'cmdReflectSubmit', 'autoMergeMemoryAdds', 'newBatchId'],
-    'commands-eval.mjs': ['cmdPilot', 'cmdEffects'],
+    'commands-reflect.mjs': ['cmdReflect', 'cmdReflectSubmit', 'autoMergeMemoryAdds', 'newBatchId'],
     'commands-replay.mjs': ['cmdReplay'],
     'commands-usage.mjs': ['cmdUsage'],
     'commands-schedule.mjs': ['cmdSchedule'],
@@ -378,90 +401,6 @@ test('cli split: command groups live in modules and cli.mjs stays a thin dispatc
     const loaded = await import(pathToFileURL(path.join(srcDir, module)).href)
     for (const name of names) assert.equal(typeof loaded[name], 'function', `${module} exports ${name}`)
   }
-  // cli.mjs still owns the public entry points the bins and tests import.
-  const cli = await import(pathToFileURL(path.join(srcDir, 'cli.mjs')).href)
-  assert.equal(typeof cli.main, 'function')
-  assert.equal(typeof cli.deprecationHint, 'function')
-})
-
-/** Static import/export specifiers only (excludes dynamic `import(...)`). */
-function staticImportedSpecifiers(source) {
-  const views = sourceViews(source)
-  const specifiers = []
-  for (const { start, value } of views.strings) {
-    if (/(?:\bfrom\s*|\bimport\s+)$/.test(views.api.slice(0, start))) specifiers.push(value)
-  }
-  return specifiers
-}
-
-/** Resolve a static relative specifier from one src module to its src graph node. */
-function staticTarget(from, specifier) {
-  if (!specifier.startsWith('.')) return null
-  const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
-  return target.endsWith('.mjs') ? target : null
-}
-
-/**
- * Transitive static import/export closure of one src module.
- *
- * Only `import ... from`, side-effect `import '...'` and `export ... from` are
- * edges; a dynamic `import(...)` is deliberately not one, because that lazy
- * boundary is exactly what keeps L1 off the L3 eval modules at load time.
- * `read` is injectable so the guard itself can be exercised on a synthetic graph.
- */
-export function staticImportClosure(entry, read = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')) {
-  const seen = new Set()
-  const pending = [entry]
-  while (pending.length > 0) {
-    const name = pending.pop()
-    if (seen.has(name)) continue
-    let source
-    try { source = read(name) } catch { continue }
-    if (typeof source !== 'string') continue
-    seen.add(name)
-    for (const specifier of staticImportedSpecifiers(source)) {
-      const target = staticTarget(name, specifier)
-      if (target !== null && !seen.has(target)) pending.push(target)
-    }
-  }
-  return seen
-}
-
-test('l1-l3 boundary: cli.mjs, commands-hook.mjs and commands-reflect.mjs have no frozen eval module in their static import closure', () => {
-  const forbidden = new Set([...FROZEN_SOURCES, 'commands-eval.mjs'])
-  for (const entry of ['cli.mjs', 'commands-hook.mjs', 'commands-reflect.mjs']) {
-    const closure = staticImportClosure(entry)
-    assert.ok(closure.has(entry), `${entry} must be in its own static closure`)
-    const violations = [...closure].filter((name) => forbidden.has(name)).sort()
-    assert.deepEqual(
-      violations,
-      [],
-      `${entry} must reach frozen L3 eval modules only through dynamic import(): ${violations.join(', ')}`,
-    )
-  }
-})
-
-test('l1-l3 boundary: no non-frozen src module except commands-eval.mjs statically reaches a frozen module', () => {
-  const frozen = new Set(FROZEN_SOURCES)
-  const entries = srcFiles().filter((name) => !frozen.has(name) && name !== 'commands-eval.mjs')
-  assert.ok(entries.length > 20, 'the scan must not be vacuous')
-  const violations = []
-  for (const entry of entries) {
-    const reached = [...staticImportClosure(entry)].filter((name) => frozen.has(name)).sort()
-    if (reached.length > 0) violations.push(`${entry} -> ${reached.join(', ')}`)
-  }
-  assert.deepEqual(violations, [], 'active modules must reach frozen L3 modules only through dynamic import()')
-})
-
-test('l1-l3 boundary guard follows static chains and ignores dynamic import()', () => {
-  const synthetic = new Map([
-    ['cli.mjs', "import { recall } from './recall.mjs'\nconst tasks = await import('./tasks.mjs')\n"],
-    ['recall.mjs', "import { rankingFor } from './ranking.mjs'\n"],
-    ['ranking.mjs', 'export const rankingFor = () => {}\n'],
-    ['tasks.mjs', 'export const buildTasks = () => {}\n'],
-  ])
-  const closure = staticImportClosure('cli.mjs', (name) => synthetic.get(name))
-  assert.deepEqual([...closure].sort(), ['cli.mjs', 'ranking.mjs', 'recall.mjs'])
-  assert.ok(FROZEN_SOURCES.includes('ranking.mjs'), 'the synthetic chain ends in a frozen module')
-  assert.ok(!closure.has('tasks.mjs'), 'a dynamic import() is not a static edge')
+  const cliMod = await import(pathToFileURL(path.join(srcDir, 'cli.mjs')).href)
+  assert.equal(typeof cliMod.main, 'function')
 })

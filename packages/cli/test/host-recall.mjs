@@ -312,8 +312,8 @@ test('两个插件遇到内核缺失、异常输出或超时，均保留原请�
   }
 })
 
-test('DSH 未开启召回也能在原项目验收，用户库保留记录且没有注入', async (t) => {
-  const { cwd, run, seed } = sandbox(t)
+test('DSH 未开启召回时用户库保留记录且没有注入', async (t) => {
+  const { cwd, seed } = sandbox(t)
   const user = seed('user')
   const project = seed('project')
   const handlers = {}
@@ -323,9 +323,7 @@ test('DSH 未开启召回也能在原项目验收，用户库保留记录且没�
     handlers['session/event'](session, { type: 'turn/end', data: { turn: 1 } })
     for (let i = 0; i < 200 && !user('queue').length; i++) await wait(25)
     assert.equal(user('queue').length, 1)
-    const tasks = JSON.parse(run(['feedback', '--pending', '--scope', 'user', '--json'])).tasks
-    assert.equal(tasks.length, 1)
-    assert.equal(tasks[0].tool, 'deepseek-harness')
+    assert.equal(user('queue')[0].tool, 'deepseek-harness')
     assert.deepEqual(user('stats/recalls'), [])
     assert.deepEqual(project('queue'), [])
   } finally { stop() }

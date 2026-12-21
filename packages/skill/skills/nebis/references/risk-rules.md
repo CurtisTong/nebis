@@ -121,8 +121,7 @@ it was is recorded on the signal as `categories` (counts of `explicit`,
 `instruction`, `preference`, `negation`), classified by the adapter that read the
 message: `explicit` is a rejection of work that was done ("不对，重做", "that's
 not what I asked"); the others are weaker. A proposal whose `S2` evidence is only
-weak escalates `evidence-correction-weak` and needs a human. `analytics` sums the
-four kinds, so the loop's *input quality* is visible, not just its volume.
+weak escalates `evidence-correction-weak` and needs a human.
 
 Every merged memory claim has a lifecycle the kernel derives, never one an agent
 states: `active` (applies today), `scheduled` (`validFrom` in the future),
@@ -176,8 +175,6 @@ exist yet), and `replay.candidateHash` matches `sha256(patch.after)`. The
 candidate hash comes from `candidate.artifact` in the task card, read before the
 commands run; a card that names no artifact still produces a usable run, but that
 run cannot carry a skill proposal — there is nothing to compare the patch to.
-
-`nebis compare --file compare.json` 只预览回放卡并核对已有测量，清单可用 `runId` 指定记录。加 `--write` 只新建卡。两种方式都不执行 `checker`，未测量的卡不能作为通过证据。另行执行前须审查卡和脚本。
 
 可选的 `input: "artifact-stdin"` 只用于 `exit` 卡。两侧使用同一命令和工作目录，分别声明 `baseline.artifact` 与 `candidate.artifact`。两份正文须非空且不同。已有技能的基线须匹配目标哈希。内核把预读快照逐轮送入标准输入，检查器只在 stdout 返回输入原始字节的 SHA-256 十六进制摘要。退出 0 表示通过，1 表示未通过。回执不符、其他退出码或执行异常都不能作为有效测量。只有各轮回执有效，才允许此模式的全零通过基线参与采纳。摘要证明收到的字节，检查器的判断逻辑仍需审阅。
 
@@ -313,24 +310,6 @@ Either way the commands are user-written: review the card before running it.
 `doctor` checks machine-local ignores with `git check-ignore`, so a project store
 whose `.nebis/.gitignore` is overridden by a later rule (`gitignoreIneffective`)
 is a reported fault rather than a file nobody notices.
-
-`nebis analytics --json` is a versioned collection format: `format` and
-`formatVersion` identify it, `nebis analytics --schema` prints the schema, and
-every field in it carries a merge rule for whoever collects reports from several
-machines. The contract, including the four aggregation traps, is
-`analytics-format.md`.
-
-`nebis analytics` is the read-only view of what the loop produced: records per
-tool, batch productivity, proposal outcomes and how many were forced, replay
-verdicts and executors, and the memory lifecycle. It also derives per-skill
-effectiveness (merged, read after the merge, rolled back, stale under T+7), per
-agent quality (learnable rate, dropped turns, verification level), a weekly
-trend, and the two long-term views — **cohorts** (merged changes by month: how
-many were read after their merge, how many are still the live body, how many
-were replaced or rolled back) and **decay** (days since each skill was last
-read). `--projects a,b` adds the claims `nebis promote` would consider. It never
-writes and never decides anything, and every section states the retention that
-bounds it.
 
 `nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
 with no recorded `nebis usage`, plus items a human marked harmful. Review the

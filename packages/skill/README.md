@@ -14,7 +14,7 @@ npm i -g @nebis/cli && nebis init
 ## What the skill guides
 
 - **Setup & recall**: `setup` (host wiring preview), `recall` (pre-task local lookup), `conflicts` / `improve` / `lessons` / `preflight` (review & evaluation prep).
-- **Daily review & experiments**: `today` and `feedback --pending` (preview then confirm with `reviewToken`), `experiment report` (arm sampling & response checks), `outcomes` / `gaps` / `health` / `effects` / `insights` / `impact`.
+- **Daily review & asset checks**: `today` (pending proposals, repeated corrections, and knowledge review priorities), `gaps`, `health`, `conflicts`, `stale`, `improve`, `patterns`, `recurrence`.
 - **Reflection & gating**: `reflect --compact --json` (turn queued signals into ≤3 evidenced proposals), `proposal` review (`accept` / `reject` / `rollback`), and `doctor` / `audit` health checks.
 
 MIT. See [the main README](../../README.md).

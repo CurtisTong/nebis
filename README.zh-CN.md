@@ -113,16 +113,11 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 ## 日常工作流
 
-### 每日验收与任务反馈
+### 今日待办
 
 ```bash
-nebis today                        # 近 24 小时摘要、待验收项与建议动作（终端内可加 --review 交互验收）
-nebis feedback --pending           # 列出等待验收的交付任务
+nebis today                        # 查看待审提案、重复纠正与知识复核优先动作
 ```
-
-1. 复制 `today` 或 `feedback --pending` 给出的预览命令（如 `nebis feedback --scope project --task <id> --review-token <hash> --accepted`），按需附加 `--minutes`、`--maintenance`、`--purpose`、`--test-result` 或 `--proof`。
-2. 核对预览输出后，再执行带 `--write` 的确认命令。
-3. 缺少 ZCode 用量时，可先用 `nebis sync --tool zcode --db <file>`（只读）预览项目用量元数据，确认后再加 `--write` 导入。
 
 ### 排查重复失败、召回与规则健康度
 
@@ -130,7 +125,6 @@ nebis feedback --pending           # 列出等待验收的交付任务
 nebis recall "任务关键词"          # 检索本地有效记忆与技能描述（默认 3 条）
 nebis gaps --days 30               # 查找跨会话重复出现的 S1/S2 信号
 nebis health                       # 按读取后的失败与纠正排序需复核技能
-nebis effects                      # 对照各知识版本的曝光、真实读取与后续信号
 nebis conflicts                    # 检测当前生效技能中的冲突规则
 nebis improve --days 30            # 为读取后重复失败的技能生成修改草稿
 ```
@@ -138,29 +132,16 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 
-### 实验与配对评测
+### 知识治理与审计
 
 ```bash
-nebis experiment plan --days 14    # 评估是否满足 A/B 召回实验条件（14–30 天）
-nebis experiment start --days 14 --write
-nebis experiment report --prices prices.json --json
-```
-
-- **配对评测**：派发前先运行 `nebis preflight --examples` 与 `nebis preflight --file manifest.json --json` 校验隔离目录与哈希，完成后用 `nebis impact`、`nebis lessons`、`nebis ranking`、`nebis pilot` 评估收益。
-- **实验抽样**：实验期间 DSH 每组按 20% 抽样主动提示验收；存在展示通道（`reviewSampling.displayChannel` 非 `none`）且零应答时应先停止效果判定并排查展示与应答缺失，`displayChannel` 为 `none` 时改用明确验收与纠正证据判断。
-- **冻结的 eval 旧别名**：`eval` 分组的 20 个命令在 0.7.x 冻结。顶层旧命令仍 100% 兼容可用，但非 `--json` 调用会向 stderr 输出一行弃用提示并指向 `nebis eval <cmd>`；新用法请走分组形式。`reflection-usage` 同样冻结，计划迁入 `@nebis/dsh`。
-
-### 费用、分析与知识治理
-
-```bash
-nebis cost --days 7 --prices prices.json
-nebis daily --prices prices.json   # 以及：nebis weekly
 nebis knowledge --days 30 --json   # 知识版本、常见问题与治理建议
-nebis insights --days 90 --html    # 汇总只读看板报告
+nebis audit                        # 检查超过 T+7 窗口无读取记录或强制合入的条目
 ```
 
 - 使用 `nebis knowledge inspect` 与 `nebis knowledge govern`（先预览，再用 `reviewToken` + `--write` 确认）修订、合并、降权、暂停、恢复或归档知识版本。
-- 运行 `nebis audit` 检查超过 T+7 窗口无读取记录或强制合入的条目；`nebis audit --rollback` 可显式回滚过期条目。
+- 运行 `nebis audit --rollback` 可显式回滚过期条目。
+- 历史评测/BI 命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。
 
 ## 采用路径
 
@@ -209,7 +190,7 @@ nebis insights --days 90 --html    # 汇总只读看板报告
 `nebis publish` 通过已配置的**远端 provider** 发布已合入条目，并通过回查嵌入的提案 ID 与摘要确认写入成功，而不轻信 provider 的退出码：
 
 - 仅 `merged/` 状态条目可发布；发布技能还需开启 `PUBLISH_ALLOW_SKILLS=true` 且通过回放闸门。
-- 个人作用域的记忆主张必须有来源项目，且不能包含本机路径。
+- 个人作用域的记忆主张在 `publish all` 时要求有来源项目（且不能包含本机路径）；对人工审阅过的跨项目或非 Git 个人经验，可通过单条显式 `nebis publish <id> --scope user --write --force` 以 `project: global` 发布并记入覆盖审计（本机路径等其余策略栅栏仍不可越过）。
 - 先用 `nebis publish plan` 或 `nebis publish <id>` 预览，加 `--write` 执行；用 `nebis pull` 回读团队库内容。
 
 内核**没有内置远端后端**：把 `NEBIS_REMOTE_PROVIDER`（环境变量）或 `REMOTE_PROVIDER`（配置）指向任意实现 `remote-provider/v1` stdin/stdout JSON 协议的可执行文件即可（[协议](packages/skill/skills/nebis/references/team-provider.md)）。两者都未设置时，`nebis remote provider list` 为空，`nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` 会提示“未配置远端 provider”。
@@ -247,7 +228,7 @@ nebis remote provider doctor
 ## 内核保证什么
 
 - **离线且克制**：不联网、不调用模型、不启动常驻进程、不保存凭据（源码中唯一 URL 是 `schedule --emit launchd` 输出的 Apple plist DTD 头）。
-- **默认只读预览**：`setup`、`adapters --apply`、`export`、`promote`、`gc`、`publish`、`feedback`、`knowledge govern` 未加 `--write` 前均只预览不落盘。
+- **默认只读预览**：`setup`、`adapters --apply`、`export`、`promote`、`gc`、`publish`、`knowledge govern` 未加 `--write` 前均只预览不落盘。
 - **安全写入与备份**：无 `postinstall` 脚本；改写宿主配置前先保留 `.bak` 备份并原子替换；所有状态均存放在加锁的普通 JSON/JSONL 文件中。
 
 ## 哪些内容不可信
@@ -297,22 +278,17 @@ nebis remote provider doctor
 
 ## 命令概览
 
-完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)。运行 `nebis --help` 查看精简的 12 个核心命令与 4 个分组（`asset`、`eval`[已冻结]、`remote`、`ops`），运行 `nebis --help --all` 查看全部兼容命令与参数。
+完整命令列表见 [packages/cli/README.zh-CN.md](packages/cli/README.zh-CN.md)。运行 `nebis --help` 查看精简的 12 个核心命令与 3 个分组（`asset`、`remote`、`ops`），运行 `nebis --help --all` 查看全部顶层命令（含长期保留的底层机器别名 `hook`、`record`、`usage`、`reflect-submit`、`propose`）与参数。运行 `nebis-ui` 可启动可选的本机回环写回 UI 桥接服务（`127.0.0.1`）。
 
 | 分类 | 核心命令 |
 |---|---|
-| 资产库与通用捕获 | `ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`）、`recall` |
+| 资产库与通用捕获 | `add`、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`）、`recall` |
 | 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export` |
-| 采集与复盘 | `hook`、`record`、`reflect`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
-| 验收与实验 | `today`、`feedback`、`tasks`、`sync`、`experiment` |
-| 洞察与评测 | `recall`、`gaps`、`health`、`effects`、`conflicts`、`improve`、`lessons`、`preflight`、`ranking`、`impact`、`pilot`、`cost`、`roi`、`daily`、`weekly`、`insights`、`knowledge`、`corrections`、`recurrence`、`outcomes`、`patterns`、`stale`、`compare` |
-| 运维与团队 | `replay`、`skills`、`versions`、`usage`、`promote`、`gc`、`audit`、`analytics`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull` |
+| 采集与复盘 | `hook`、`record`、`reflect`、`reflect-submit`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
+| 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |
+| 运维与远端 | `usage`、`promote`、`gc`、`audit`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull` |
 
 退出码：`0` 成功、`1` 运行错误、`2` 参数或用法错误、`3` 规则拒绝、`4` 重复或已终结提案、`5` 部分目标失败。
-
-## 它度量什么
-
-`nebis analytics` 统计窗口内各工具记录数、批次产出、提案采纳率、技能有效性与衰减分布；其 JSON 内置 `x-nebis-aggregate` 聚合规则，可由 [@nebis/ledger](packages/ledger/README.zh-CN.md)（`nebis-ledger merge` / `render --html`）离线汇总多台机器报告，避免直接平均比率或混用窗口。
 
 ## 提升
 
@@ -359,7 +335,7 @@ nebis remote provider doctor
 - **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）。
 - **ZCode**：桌面回归测试（`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2 与卸载流程。
 
-### npm：作用域与八个受信任发布者
+### npm：作用域与七个受信任发布者
 
 发布由 `.github/workflows/release.yml` 通过 npm **受信任发布者**（OIDC `id-token: write`，Node 24 / npm ≥ 11.5.1）完成，无需在仓库存放发布密钥。
 
@@ -383,26 +359,25 @@ nebis remote provider doctor
 
 ## 包列表
 
-工作区共包含八个包，八个包在 1.0 前共享同一版本号：
+工作区共包含七个包；`@nebis/cli` 与 `@nebis/nebis` 强制同版本绑定，其余外围包采用独立 SemVer（见 RFC-0002）：
 
 | 包名 | 职责 |
 |---|---|
-| `@nebis/nebis` | 引导入口包，用于 `npx @nebis/nebis` |
-| `@nebis/cli` | 零运行时依赖的本地 CLI 内核 |
+| `@nebis/nebis` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
+| `@nebis/cli` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
 | `@nebis/skill` | 面向 Agent Skills 生态的 `nebis` 技能 |
 | `@nebis/dsh` | DeepSeek Harness Cordis 插件 |
 | `@nebis/opencode` | opencode 插件 |
 | `@nebis/registry` | 离线团队知识分发与聚合工具 |
-| `@nebis/ledger` | 多机分析汇总与静态 HTML 报告工具 |
 | `@nebis/provider-gbrain` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
 
 ## 发布
 
-八个包（`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/ledger`、`@nebis/provider-gbrain`）通过 CI 协同发布（启用 provenance 与 OIDC 受信任发布者）：
+七个包通过 CI 发布（启用 provenance 与 OIDC 受信任发布者），核心绑定组（`@nebis/cli` + `@nebis/nebis`）强制同版本，其余外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）支持独立 SemVer：
 
-1. 同步更新八个包版本与 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
+1. 更新目标包版本（发布内核时保持 `@nebis/nebis` 与其对 `@nebis/cli` 的精确依赖同版本）及 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
 2. 确认每个包已在 npmjs.com 配置对应的受信任发布者。
-3. 推送 `vX.Y.Z` 标签触发 `.github/workflows/release.yml`。
+3. 推送 `vX.Y.Z`（核心与同版本包）或 `@nebis/<dir>@X.Y.Z`（单个外围包独立发布）触发 `.github/workflows/release.yml`。
 
 ## 开发
 

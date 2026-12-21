@@ -12,31 +12,61 @@ const interval = 15_000
 const budget = 12 * 60_000
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 
-async function localPackages({ run, readManifest = readJson }) {
+// RFC-0002 V1: 7 workspace packages. Core pair (cli + nebis) stays lockstep;
+// peripheral packages version independently via SemVer.
+export const WORKSPACE_PACKAGES = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain']
+export const CORE_LOCKSTEP = ['cli', 'nebis']
+
+function parseFilter(filter) {
+  if (!filter) return null
+  const raw = Array.isArray(filter)
+    ? filter
+    : String(filter).split(',').map((item) => item.trim()).filter(Boolean)
+  if (!raw.length) return null
+  const dirs = new Set()
+  for (const item of raw) {
+    const dir = item.startsWith('@nebis/') ? item.slice(7) : item
+    if (!WORKSPACE_PACKAGES.includes(dir)) throw new Error(`未知发布包: ${item}`)
+    dirs.add(dir)
+  }
+  // 核心绑定组：cli 与 nebis 必须联动发布。
+  if (dirs.has('cli') || dirs.has('nebis')) {
+    dirs.add('cli')
+    dirs.add('nebis')
+  }
+  return dirs
+}
+
+async function localPackages({ run, readManifest = readJson, filter = null }) {
   const sha = (await run('git', ['rev-parse', 'HEAD'])).trim()
   const packed = JSON.parse(await run('npm', ['pack', '--workspaces', '--offline', '--dry-run', '--ignore-scripts', '--json']))
-  // npm pack 的顺序不保证依赖在前，cli 必须先于入口和 ledger 发布。
-  const packages = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'ledger', 'provider-gbrain'].map((dir) => {
+  // npm pack 的顺序不保证依赖在前，cli 必须先于入口包发布。
+  const all = WORKSPACE_PACKAGES.map((dir) => {
     const name = `@nebis/${dir}`
     const pkg = packed.find((item) => item.name === name)
     if (!pkg?.integrity?.startsWith('sha512-') || !pkg.version) throw new Error(`无法打包 ${name}`)
     return {
-      name, version: pkg.version, integrity: pkg.integrity, sha,
+      dir, name, version: pkg.version, integrity: pkg.integrity, sha,
       cwd: `packages/${dir}`, id: `${name}@${pkg.version}`,
       url: `${registry}/${encodeURIComponent(name)}/${pkg.version}`,
     }
   })
-  if (packed.length !== packages.length || packages.some((p) => p.version !== packages[0].version)) {
-    throw new Error('发布包集合或版本不一致')
+  if (packed.length !== all.length) {
+    throw new Error('发布包集合不一致')
   }
-  const [cli, entry] = packages
-  for (const pkg of [entry, packages.find((p) => p.name === '@nebis/ledger')]) {
-    const manifest = readManifest(join(pkg.cwd, 'package.json'))
-    if (manifest.dependencies?.[cli.name] !== cli.version) {
-      throw new Error(`${pkg.name} 必须精确依赖 ${cli.id}`)
-    }
+  // 核心绑定组校验：@nebis/nebis 必须与 @nebis/cli 同版本且精确锁定依赖。
+  const cli = all.find((p) => p.dir === 'cli')
+  const entry = all.find((p) => p.dir === 'nebis')
+  if (entry.version !== cli.version) {
+    throw new Error(`核心绑定组版本不一致: ${cli.id} 与 ${entry.id}`)
   }
-  return packages
+  const entryManifest = readManifest(join(entry.cwd, 'package.json'))
+  if (entryManifest.dependencies?.[cli.name] !== cli.version) {
+    throw new Error(`${entry.name} 必须精确依赖 ${cli.id}`)
+  }
+  const selected = parseFilter(filter)
+  if (!selected) return all
+  return all.filter((pkg) => selected.has(pkg.dir))
 }
 
 function checkDocument(pkg, doc) {
@@ -101,13 +131,12 @@ async function publish(packages, io) {
   }
 }
 
-async function install(packages, run, remaining) {
+async function install(cli, entry, run, remaining) {
   const temp = mkdtempSync(join(tmpdir(), 'nebis-release-'))
   const root = join(temp, 'project')
   const home = join(temp, 'home')
   const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home }
   const command = (file, args) => run(file, args, { cwd: root, env, timeout: remaining(), killSignal: 'SIGKILL' })
-  const [cli, entry] = packages
   try {
     mkdirSync(root)
     mkdirSync(home)
@@ -197,14 +226,18 @@ async function verify(packages, io) {
     for (const [pkg, reason] of pending) log(`${pkg.id} 等待传播，${reason}`)
     if (pending.size) await waitForRetry()
   }
-  while (true) {
-    installError = await install(packages, run, remaining)
-    if (!installError) break
-    log(`入口安装等待传播，${installError}`)
-    await waitForRetry()
+  const cli = packages.find((pkg) => pkg.dir === 'cli')
+  const entry = packages.find((pkg) => pkg.dir === 'nebis')
+  if (cli && entry) {
+    while (true) {
+      installError = await install(cli, entry, run, remaining)
+      if (!installError) break
+      log(`入口安装等待传播，${installError}`)
+      await waitForRetry()
+    }
+    remaining()
+    log(`${entry.id} 空缓存单装、${cli.id} 版本及初始化核验成功`)
   }
-  remaining()
-  log(`${packages[1].id} 空缓存单装、${packages[0].id} 版本及初始化核验成功`)
 }
 
 export async function release(mode, io) {
@@ -222,8 +255,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const exec = promisify(execFile)
   const run = async (file, args, opts) => (await exec(file, args, { maxBuffer: 8 * 1024 * 1024, ...opts })).stdout
   const log = (message) => console.log(new Date().toISOString(), message)
+  const filter = process.env.RELEASE_PACKAGES || null
   try {
-    await release(mode, { get: fetch, run, now: Date.now, wait: sleep, log })
+    await release(mode, { get: fetch, run, now: Date.now, wait: sleep, log, filter })
   } catch (error) {
     console.error(`::error::${error.message.replaceAll('%', '%25').replaceAll('\n', '%0A').replaceAll('\r', '%0D')}`)
     process.exitCode = 1

@@ -5,7 +5,8 @@
   "type": "module",
   "bin": {
     "nebis": "./bin/nebis.mjs",
-    "nebis-mcp": "./bin/nebis-mcp.mjs"
+    "nebis-mcp": "./bin/nebis-mcp.mjs",
+    "nebis-ui": "./ui/server.mjs"
   },
   "engines": {
     "node": ">=20"

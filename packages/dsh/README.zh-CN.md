@@ -40,7 +40,7 @@ npm i -D @nebis/dsh
 从 Web UI 侧边栏打开（由 `client.js` 与 `panel.js` 驱动，可见时轮询 `/api/nebis/revision`）：
 
 - **资产库（默认）**：与独立 AI 资产库页共用同一份 `nebis ui --json` 数据模型，在宿主插槽内以 React 视图呈现。包含摘要卡（已沉淀资产、近 30 天复用、待沉淀线索、核验依据）、**我的资产**（场景/类型筛选与搜索）、**待沉淀**（收进线索、编辑草稿、收进资产库或拒绝）和**团队与流转**（可推荐资产、团队目录、管理者审计）。收进走 `nebis import --draft --write`，只生成待审提案；采纳提案仍先打开完整摘要，再走原有的确认动作。
-- **Inbox（收件箱）**：显示连接状态、本轮回执、待验收任务（5 分钟内唯一匹配可直接点 **Review this delivery**，否则走手动列表）及待审提案；底层调用 `nebis feedback` 与 `nebis proposal accept`（不提供 `--force` 或批量合入）。
+- **Inbox（收件箱）**：显示连接状态、本轮回执及待审提案；底层调用 `nebis proposal accept` / `reject`（不提供 `--force` 或批量合入）。
 - **Knowledge（知识）**：包含经验检索、**Knowledge impact**（30 天曝光/读取/采纳/复发与治理建议）、**Repeated corrections**（重复纠正归类与跟进）及 **Source lookup**（`nebis trace` 链路追踪）。
 - **Activity（活动）**：展示复盘用量、**Reflect now**（以及默认关闭的 **Fully automatic** 全自动模式，默认每日最多 3 次、连续失败 2 次自动暂停）、可撤销记忆的 **Undo**、近期决策、漏斗概览及可选 **Team ledger**。
 

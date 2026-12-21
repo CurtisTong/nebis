@@ -1,22 +1,32 @@
 name: release
 
-# 每个包各配置一次 npm Trusted Publisher（共七个）。
+# 每个包各配置一次 npm Trusted Publisher（共七个：cli、nebis、skill、dsh、opencode、registry、provider-gbrain）。
 # https://www.npmjs.com/package/<name>/access → Trusted Publisher → GitHub Actions
 #   Organization or user  CurtisTong
 #   Repository            nebis
 #   Workflow filename     release.yml
 #   Environment           留空
 # npm 将工作流的 OIDC 身份换为短期凭据。ENEEDAUTH 或发布时的 404 请先检查上述配置。
+#
+# Tag 约定（RFC-0002 V1 独立 SemVer）：
+#   v<ver>              核心绑定组（@nebis/cli + @nebis/nebis）及同版本外围包发布
+#   @nebis/<dir>@<ver>  指定单包独立发布（cli 或 nebis 会自动联动核心绑定组）
 
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
+      - '@nebis/*@*'
   workflow_dispatch:
     inputs:
       dry_run:
         description: 'Pack and verify without publishing'
         type: boolean
         default: true
+      packages:
+        description: 'Optional comma-separated package dirs (e.g. cli,nebis or dsh); empty = all'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -59,22 +69,45 @@ jobs:
       - name: test before publishing anything
         run: npm test
 
-      - name: the tag must match every package version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: resolve release target and check package versions
+        id: target
         run: |
           set -eu
-          tag="${GITHUB_REF_NAME#v}"
-          for pkg in cli nebis skill dsh opencode registry ledger provider-gbrain; do
-            version=$(node -p "require('./packages/$pkg/package.json').version")
-            if [ "$version" != "$tag" ]; then
-              echo "packages/$pkg is $version but the tag is $tag" >&2
+          if [[ "${GITHUB_REF}" == refs/tags/@nebis/*@* ]]; then
+            pkg_name="${GITHUB_REF_NAME%@*}"
+            dir="${pkg_name#@nebis/}"
+            ver="${GITHUB_REF_NAME##*@}"
+            actual=$(node -p "require('./packages/$dir/package.json').version")
+            if [ "$actual" != "$ver" ]; then
+              echo "packages/$dir is $actual but the tag is $ver" >&2
               exit 1
             fi
-          done
+            echo "packages=$dir" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            for core in cli nebis; do
+              actual=$(node -p "require('./packages/$core/package.json').version")
+              if [ "$actual" != "$tag" ]; then
+                echo "packages/$core is $actual but the tag is $tag" >&2
+                exit 1
+              fi
+            done
+            selected=$(node -e '
+              const fs = require("fs");
+              const tag = process.argv[1];
+              const dirs = ["cli", "nebis", "skill", "dsh", "opencode", "registry", "provider-gbrain"];
+              const matched = dirs.filter((d) => JSON.parse(fs.readFileSync(`packages/${d}/package.json`, "utf8")).version === tag);
+              process.stdout.write(matched.join(","));
+            ' "$tag")
+            echo "packages=$selected" >> "$GITHUB_OUTPUT"
+          else
+            echo "packages=${{ inputs.packages }}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: publish
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          RELEASE_PACKAGES: ${{ steps.target.outputs.packages }}
         run: |
           set -eu
           if [ "$DRY_RUN" = true ]; then
@@ -92,4 +125,6 @@ jobs:
 
       - name: verify registry contents and install the entry package
         if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        env:
+          RELEASE_PACKAGES: ${{ steps.target.outputs.packages }}
         run: node .github/scripts/release.mjs verify

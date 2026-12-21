@@ -619,7 +619,7 @@ export function createPanel({
     }
   }
 
-  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, readReceipt, now, reminderDir: stateFile && path.dirname(stateFile) })
+  const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, readReceipt, now })
   const assistant = createAssistant({
     run: kernel, scope, shortcuts, stateFile, reflector, now, environment,
     due,
@@ -907,7 +907,6 @@ export function createPanel({
       return storeRoot
     },
     revisionState,
-    bindReceipt: shortcuts.bindReceipt,
     assistant,
     report,
     trace,
@@ -1010,25 +1009,17 @@ export function createPanel({
               case 'corrections':
               case 'correctionPreview':
               case 'correctionConfirm':
-              case 'receiptReview':
-              case 'reviewDisplayed':
-              case 'pending':
-              case 'knowledge':
-              case 'feedbackPreview':
-              case 'feedbackConfirm': {
-                const fields = body.op === 'feedbackPreview' ? ['taskId', 'status', 'reviewToken', 'receiptId']
-                  : body.op === 'receiptReview' ? ['receiptId']
-                  : body.op === 'reviewDisplayed' ? ['taskId', 'reviewToken']
-                  : body.op === 'governInspect' ? ['ids']
+              case 'knowledge': {
+                const fields = body.op === 'governInspect' ? ['ids']
                   : ['governPreview', 'correctionPreview'].includes(body.op) ? ['decision']
-                    : ['feedbackConfirm', 'correctionConfirm', 'governConfirm'].includes(body.op) ? ['token'] : []
+                    : ['correctionConfirm', 'governConfirm'].includes(body.op) ? ['token'] : []
                 if (Object.keys(body).some((key) => !['op', 'locale', ...fields].includes(key)) ||
                     (body.locale != null && !safeLocale(body.locale))) {
                   return json({ ok: false, error: 'Invalid shortcut arguments', code: 400 }, 400)
                 }
                 const answer = body.op === 'governConfirm' ? await assistant.govern(body.token)
                   : await shortcuts[body.op](...fields.map((key) => body[key]))
-                if (answer.ok && ['feedbackConfirm', 'correctionConfirm', 'governConfirm'].includes(body.op)) revision += 1
+                if (answer.ok && ['correctionConfirm', 'governConfirm'].includes(body.op)) revision += 1
                 // 不把旧内核帮助、文件路径或错误输出传给任务与知识面板。
                 if (!answer.ok) return json({ ok: false, errorKey: body.op.startsWith('govern') ? 'gov.staleReview'
                   : body.op === 'correctionPreview' ? 'quick.failed' : fields.length ? 'task.stale' : 'quick.unavailable' })

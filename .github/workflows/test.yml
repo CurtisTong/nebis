@@ -182,18 +182,20 @@ jobs:
                 checked += 1
               }
             }
-            // Four today (nebis, @nebis/nebis, nebis-registry, nebis-ledger). The
-            // floor exists so a rename that silently drops a bin fails here.
-            if (checked < 4) {
-              console.error(`only ${checked} bin(s) found; expected at least 4`)
+            // Six today (nebis, nebis-mcp, nebis-ui, @nebis/nebis, nebis-registry,
+            // nebis-provider-gbrain). The floor exists so a rename that silently drops a bin fails here.
+            if (checked < 6) {
+              console.error(`only ${checked} bin(s) found; expected at least 6`)
               process.exit(1)
             }
             console.log(`checked ${checked} bin(s)`)
           '
-          for bin in nebis nebis-registry nebis-ledger; do
+          for bin in nebis nebis-registry; do
             PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" "$bin" --version >/dev/null
             echo "$bin --version ok"
           done
+          PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" nebis-ui --help >/dev/null
+          echo "nebis-ui --help ok"
       - name: run the installed CLI
         run: |
           set -eu
@@ -221,62 +223,17 @@ jobs:
           nebis gc --json > /dev/null
           nebis audit --json > /dev/null
           nebis schedule --json > /dev/null
-          # The collection format ships with the kernel: a collector asks the
-          # installed program for the schema, so it has to be in the tarball.
-          nebis analytics --json | node -e '
+          nebis today --json | node -e '
             let raw = ""
             process.stdin.on("data", (chunk) => (raw += chunk))
             process.stdin.on("end", () => {
-              const report = JSON.parse(raw)
-              if (report.format !== "nebis.analytics" || report.formatVersion !== 1) {
-                console.error("analytics is not a versioned report: " + raw.slice(0, 120)); process.exit(1)
+              const today = JSON.parse(raw)
+              if (!Array.isArray(today.actions)) {
+                console.error("today did not return actions array: " + raw.slice(0, 120)); process.exit(1)
               }
             })
           '
-          nebis analytics --schema | node -e '
-            let raw = ""
-            process.stdin.on("data", (chunk) => (raw += chunk))
-            process.stdin.on("end", () => {
-              const schema = JSON.parse(raw)
-              if (schema.properties?.format?.const !== "nebis.analytics") {
-                console.error("analytics.schema.json did not ship"); process.exit(1)
-              }
-              if (!schema.properties?.decay?.["x-nebis-aggregate"]) {
-                console.error("the shipped schema has no merge rules"); process.exit(1)
-              }
-            })
-          '
-      # The ledger reads what the kernel writes. Both halves ship, so the round
-      # trip has to be exercised from the tarballs: a schema that ships without
-      # its loader, or a loader that cannot find the kernel outside a checkout,
-      # is exactly the failure this job exists to catch.
-      - name: the ledger reads a real report from the packaged kernel
-        run: |
-          set -eu
-          export PATH="/tmp/nebis-pack/bin:$PATH"
-          cd /tmp/nebis-pack/proj
-          nebis analytics --json > report.json
-          node /tmp/nebis-pack/node_modules/@nebis/ledger/bin/nebis-ledger.mjs check --from report.json
-          node /tmp/nebis-pack/node_modules/@nebis/ledger/bin/nebis-ledger.mjs merge --from report.json --out ledger.json
-          node -e '
-            const fs = require("fs")
-            const ledger = JSON.parse(fs.readFileSync("ledger.json", "utf8"))
-            if (ledger.format !== "nebis.ledger") {
-              console.error("ledger did not write its documented format: " + JSON.stringify(ledger).slice(0, 200))
-              process.exit(1)
-            }
-            // The field is `sources` — one entry per report the merge read —
-            // and `refusals` is what it could not use. A report produced by the
-            // packaged kernel must be accepted, not refused.
-            if (!Array.isArray(ledger.sources) || ledger.sources.length !== 1) {
-              console.error("ledger did not read the one report it was given: " + JSON.stringify(ledger.sources))
-              process.exit(1)
-            }
-            if (!Array.isArray(ledger.refusals) || ledger.refusals.length !== 0) {
-              console.error("ledger refused a report the kernel produced: " + JSON.stringify(ledger.refusals))
-              process.exit(1)
-            }
-          '
+          nebis ops report --json > /dev/null
       - name: the plugin source ships as a sibling package
         run: |
           set -eu

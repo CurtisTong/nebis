@@ -864,16 +864,16 @@ await checkAsync('a project-scoped panel asks the kernel from inside that projec
   )
 })
 
-await checkAsync('用户库仅从配置的工作目录读取待验收任务，报告范围保持不变', async () => {
+await checkAsync('用户库仅从配置的工作目录读取知识复核，报告范围保持不变', async () => {
   const project = path.join(sandbox, 'review-project')
   fs.mkdirSync(project)
   const script = path.join(sandbox, 'task-cwd.mjs')
   fs.writeFileSync(script, `
-    const task = process.argv[2] === 'feedback'
+    const task = process.argv[2] === 'knowledge'
     const scope = process.argv[process.argv.indexOf('--scope') + 1]
     const expected = task ? ${JSON.stringify(fs.realpathSync(project))} : ${JSON.stringify(fs.realpathSync(os.homedir()))}
     if (scope !== 'user' || process.cwd() !== expected) process.exit(2)
-    process.stdout.write(JSON.stringify({ scope, tasks: [], total: 0 }))
+    process.stdout.write(JSON.stringify({ scope, versions: [] }))
   `)
   const routes = []
   const cleanups = []
@@ -885,7 +885,7 @@ await checkAsync('用户库仅从配置的工作目录读取待验收任务，�
     for (const name of ['report', 'shortcut']) {
       const route = routes.find((item) => item.path.endsWith(`/${name}`))
       const response = await route.fetch(new Request(`http://host${route.path}`, { method: 'POST',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify(name === 'report' ? {} : { op: 'pending' }) }))
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(name === 'report' ? {} : { op: 'knowledge' }) }))
       const payload = await response.json()
       assert(payload.ok, JSON.stringify(payload))
       if (name === 'shortcut') assert(payload.value.taskProject === 'review-project', '任务目录应只展示末级名称')
@@ -3138,38 +3138,18 @@ await checkAsync('回执按钮只传宿主回执号，打开单项卡，预览�
   assert(!page.render().button('验收本次交付') && page.render().button('审阅任务'), '失效回执不得保留直达入口')
 })
 
-await checkAsync('任务验收限制范围和参数，预览后仅能确认一次', async () => {
+await checkAsync('快捷路由拒绝已移除的验收操作、额外参数与跨源访问', async () => {
   const calls = []
-  const { page, click, panel, post } = reviewPage({
+  const { post } = reviewPage({
     run: async () => { throw new Error('未使用指定任务目录') },
-    runFeedback: async (args) => {
-      calls.push(args)
-      return { ok: true, value: args[1] === '--pending'
-        ? { scope: 'user', tasks: [reviewTask], total: 1 }
-        : { scope: 'user', taskId: reviewTask.taskId, status: 'rejected', source: 'manual', evidence: 'user',
-            written: args.includes('--write'), duplicate: false } }
-    },
+    runFeedback: async (args) => { calls.push(args); return { ok: true, value: { scope: 'user', versions: [] } } },
   })
-  for (const body of [{ op: 'pending', cwd: '/private' }, { op: 'feedbackPreview', command: 'reflect' },
-    { op: 'feedbackConfirm', token: 'x', status: 'accepted' }, { op: 'knowledge', path: '/private' }]) {
-    assert(!(await post(body)).ok, '不得允许附加参数')
+  for (const body of [{ op: 'pending' }, { op: 'feedbackPreview', command: 'reflect' },
+    { op: 'feedbackConfirm', token: 'x' }, { op: 'knowledge', path: '/private' }]) {
+    assert(!(await post(body)).ok, '不得允许已移除操作或附加参数')
   }
-  assert(!(await post({ op: 'pending' }, 'https://elsewhere')).ok, '跨域不能查看任务')
+  assert(!(await post({ op: 'knowledge' }, 'https://elsewhere')).ok, '跨域不能查看知识')
   assert(!calls.length, '无效请求不应进入内核')
-  const revision = panel.revision
-  await click('任务验收')
-  const list = page.render()
-  assert(list.text.includes('demo') && list.text.includes('修复问题') && list.text.includes('技术测试通过'), list.text)
-  assert(list.button('通过') && list.button('跳过') && list.button('需纠正') && !list.button('确认记录'), '未提供三个明确选项')
-  assert(!/secret|private/.test(JSON.stringify(page.store.get().shortcut)), '泄露原始任务数据')
-  await click('未通过')
-  assert(page.render().text.includes(reviewTask.taskId) && !calls.some((args) => args.includes('--write')), '预览不得写入')
-  const confirm = page.render().button('确认记录')
-  await Promise.all([confirm.props.onClick(), confirm.props.onClick()])
-  const { body } = page.requests.at(-1)
-  assert(body.op === 'feedbackConfirm' && Object.keys(body).sort().join(',') === 'locale,op,token', '确认只能传令牌')
-  assert(calls.filter((args) => args.includes('--write')).length === 1 && panel.revision === revision + 1, '写入或刷新次数错误')
-  assert(page.render().text.includes('验收已记录') && !(await post(body)).ok, '已确认的预览不得重放')
 })
 
 await checkAsync('知识治理从一个建议进入，检查高风险预览并核对一次性确认', async () => {
@@ -3248,30 +3228,8 @@ await checkAsync('纠正正文按方案限长，切换方案不截断，预览�
   assert(page.render().button('确认决定') && page.render().text.includes('保留已有配置文件'), '修改后应可重新预览')
 })
 
-await checkAsync('一张验收卡优先展示，其他任务和诊断分开，跳过需确认', async () => {
-  const tasks = [{ ...reviewTask, featured: true, reviewKind: 'sample', sampleProbability: 0.2 },
-    { ...reviewTask, taskId: 'c'.repeat(24), reviewKind: 'diagnostic' },
-    { ...reviewTask, taskId: 'd'.repeat(24), reviewKind: 'other' }]
-  const { page, click } = reviewPage({ runFeedback: async (args) => ({ ok: true, value: args[1] === '--pending'
-    ? { scope: 'user', total: tasks.length, tasks }
-    : { scope: 'user', taskId: reviewTask.taskId, status: 'skip', source: 'manual', evidence: 'user', written: args.includes('--write'), duplicate: false } }) })
-  page.store.set({ today: { value: { reminder: tasks[0], pending: 3 } } })
-  assert(page.render().text.includes('随机抽样') && !page.render().text.includes(tasks[1].taskId), '首屏只展示抽中的一项')
-  await click('跳过')
-  assert(page.render().text.includes('验收保持未知'), '首屏应直接进入确认')
-  await click('返回任务列表')
-  assert(page.render().text.includes('仅作诊断') && page.render().text.includes('其他任务'), '其他任务分组错误')
-  await click('跳过')
-  assert(page.render().text.includes('验收保持未知'), '跳过不应成为判定')
-  await click('确认记录')
-  assert(page.render().text.includes('跳过'), '确认后应显示跳过')
-})
-
-await checkAsync('旧内核的任务只读，跨范围的结果不展示', async () => {
-  const { click, page, post } = reviewPage({ locale: 'en', run: async ([name]) => ({ ok: true, value: name === 'knowledge'
-    ? { scope: 'project', versions: [] } : { scope: 'user', total: 1, tasks: [{ ...reviewTask, reviewToken: undefined }] } }) })
-  await click('Review tasks')
-  assert(page.render().text.includes('read-only') && !page.render().button('Pass'), '旧内核不应提供写入')
+await checkAsync('跨范围的知识结果不展示', async () => {
+  const { post } = reviewPage({ locale: 'en', run: async () => ({ ok: true, value: { scope: 'project', versions: [] } }) })
   assert(!(await post({ op: 'knowledge' })).ok, '拒绝跨存储范围读取')
 })
 

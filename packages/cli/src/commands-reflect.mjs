@@ -297,18 +297,6 @@ export function cmdReflect(flags, cwd) {
   }
 }
 
-/** `reflection-usage` — frozen in 0.7.x, kept as a low-level receipt writer. */
-export async function cmdReflectionUsage(flags, args, cwd) {
-  if (args.length || !flags.scope || !flags.json || Object.entries(flags).some(([key, v]) =>
-    v !== false && !['scope', 'json', 'locale'].includes(key))) die('reflection-usage requires --scope user|project --json', 2)
-  const scope = resolvedScope(flags, cwd)
-  try {
-    const receipt = JSON.parse(await readStdin({ maxBytes: 4096 }))
-    const { recordReflectionUsage } = await import('./reflection-usage.mjs')
-    return out(recordReflectionUsage(scope, cwd, receipt), true)
-  } catch { die('Invalid reflection usage, conflicting receipt or unavailable store.', 2) }
-}
-
 /** `reflect-submit` — submit memory drafts from stdin and close the matching batch. */
 export async function cmdReflectSubmit(flags, args, cwd) {
   const unsupported = Object.keys(flags).some((key) => flags[key] !== false && !['scope', 'json', 'check', 'locale'].includes(key))
