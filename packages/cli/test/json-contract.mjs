@@ -111,7 +111,7 @@ export const JSON_CONTRACT = {
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
     allowed: [
       'id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
-      'verification', 'verified', 'verifiedOn', 'gaps', 'autoRecall',
+      'verification', 'verified', 'verifiedOn', 'testedVersion', 'testedAt', 'gaps', 'autoRecall',
     ],
   },
   versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },
@@ -136,7 +136,7 @@ export const JSON_CONTRACT = {
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes', 'verificationRequired'],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
@@ -427,8 +427,8 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['total', 'number']],
   },
   ui: {
-    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note'],
-    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written'],
+    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts'],
+    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts'],
     probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array']],
   },
   add: {

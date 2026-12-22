@@ -147,6 +147,25 @@ export function buildConflicts(scope, cwd) {
   return { scope, total: items.length, items, warnings, note: 'Candidates for manual review only. No knowledge was changed or deleted.' }
 }
 
+/** Pure data summary reused by `nebis ui`; conflicts are already redacted. */
+export function conflictsSummary(scope, cwd) {
+  const report = buildConflicts(scope, cwd)
+  return {
+    scope: report.scope,
+    total: report.total,
+    count: report.total,
+    items: report.items.map(({ key, reason, sources }) => ({
+      key,
+      reason,
+      summary: `${key}: ${reason}`,
+      sources: sources.map(({ scope: sourceScope, kind, id, line }) => ({ scope: sourceScope, kind, id, line })),
+      command: 'nebis conflicts',
+    })),
+    warnings: report.warnings,
+    note: report.note,
+  }
+}
+
 export function cmdConflicts(flags, args, cwd) {
   if (args.length || Object.entries(flags).some(([key, value]) => value !== false && !['scope', 'json'].includes(key))) {
     die('conflicts is read-only and accepts only --scope and --json', 2)

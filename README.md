@@ -174,14 +174,14 @@ Choose how strictly proposals are reviewed; these are workflow practices, not mo
 
 ### What has actually been verified
 
-A dot (`·`) means not verified locally, not broken:
+A dot (`·`) means not verified locally, not broken. Verification status is maintained in `packages/cli/src/adapters.mjs` and checked by tests:
 
 | Tool | schema | runtime | events | end to end | Checked on |
 |---|:--:|:--:|:--:|:--:|---|
 | Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332 — real `claude -p` SessionEnd & transcript |
-| Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0 — `hooks/list` parses entry; trusted turn not run locally |
+| Codex CLI | ✓ | ✓ | ✓ | ✓ | 0.172.0 — `/hooks`-trusted run recorded a native-hook record end to end |
 | Cursor | · | · | · | · | No local install; follows vendor docs |
-| ZCode | ✓ | ✓ | · | · | Stop-only wiring; desktop surface test on 4.2.0 runtime |
+| ZCode | ✓ | ✓ | · | · | 0.18.0 — real `zcode -p` Stop payload recorded (4.2.0 desktop full-event surface detected separately) |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 — `event.subscribe` + `session.context`, real S1/S2 record |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 — Cordis plugin recorded a real `turn/end` |
 | WorkBuddy desktop | ✓ | ✓ | ✓ | ✓ | 5.13.2 — MCP config accepted, 3/3 tools enabled, real capture, accepted→export→upload skills, next-task recall hit |
@@ -226,7 +226,10 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
+| `RECALL_STACK_TAGS` | Optional project tech-stack slugs (max 16, e.g. `["react", "typescript"]`); candidates declaring a disjoint `stack:` / `stack:<tag>` filter out, untagged general knowledge still recalls |
 | `SKILL_VERIFICATION` | `"before-after"` (default T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) or `"replay"` (strict scripted gate) |
+| `SKILL_VERIFICATION_RULES` | Optional ordered rules (max 32) matching `namePrefix` / `category` / `tag` to require `"before-after"` or `"replay"` per skill; first match wins, otherwise falls back to `SKILL_VERIFICATION` |
+| `REPLAY_REQUIRE_ISOLATION`, `REPLAY_REQUIRE_IMAGE_DIGEST` | Team/CI isolation policy (`false`): forces Docker network `none`, defaults Docker `mount` to `"ro"`, refuses `"rw"`, and optionally requires an `@sha256` image digest |
 | `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; unset means no remote provider (no built-in fallback) |
 | `NEBIS_ADAPTER_PATHS` | `path.delimiter`-separated (`:` on POSIX, `;` on Windows) `node_modules` roots a host declares for adapter discovery (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` remains the higher-priority deliberate override |
 | `NEBIS_HOST` | Default MCP host id used by `nebis` / `nebis-mcp` when `--host` is omitted (`mcp` by default; `workbuddy` sets `capture.tool` and the default user scope) |
@@ -261,7 +264,7 @@ Only `nebis replay run <task>` executes commands (`baseline.cmd` / `candidate.cm
 
 ## What the gate proves, and what it does not
 
-- **Proven**: Cited sessions and signals exist in the retained queue (`evidence-not-observed` / `evidence-unverifiable`); skill edits have a matching `nebis replay run` (`candidateHash === sha256(patch.after)`) that clears the card bar; human edits are protected by `baseHash` (even against `--force`); protected config/rules cannot be modified (`rule-tampering`).
+- **Proven**: Cited sessions and signals exist in the retained queue (`evidence-not-observed` / `evidence-unverifiable`), and optional `observationId` cites one exact retained observation (`evidence-observation-*`); skill edits have a matching `nebis replay run` (`candidateHash === sha256(patch.after)`) that clears the card bar; human edits are protected by `baseHash` (even against `--force`); protected config/rules cannot be modified (`rule-tampering`).
 - **Not proven**: Whether a checker tests the right behavior, whether a memory claim is true, or whether an isolated replay guarantees real-world improvement.
 
 Minimal replay card example (`.nebis/replay/tasks/rt-check.json`):
@@ -333,7 +336,7 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 - **Auto-merge is off by default**: `AUTO_MERGE_MEMORY_ADD: false`; when enabled, only high-confidence, well-observed memory additions auto-merge (`skills`/`amend`/`retire` never do).
 - **The gate verifies provenance, not truth**: Replay checks `candidateHash`, non-zero exits, interleaved `SE`, and attempt counts, but cannot detect a vacuous checker script or semantic prompt leakage.
 - **Capture & attribution**: Without `transcript_path` or task hooks, `Stop`-only hosts report `unknown`; multi-task Codex sessions retain session-level totals when per-task timestamps are missing; DSH plugin only treats `source.kind === 'user'` as human corrections.
-- **Isolation & containers**: Replay defaults to an allowlisted host env; Docker isolation (`executor: { type: "docker" }`) is unit-tested with a command stub rather than run against a live daemon here.
+- **Isolation & containers**: Replay defaults to an allowlisted host env. Docker runs mount `"ro"` under `REPLAY_REQUIRE_ISOLATION` (or `"snapshot"` for writable temp copies), always apply a fixed security baseline (cap-drop ALL, no-new-privileges, pids-limit 256, memory 1g), and are verified by a real-daemon GitHub Actions job (`NEBIS_TEST_DOCKER=1`).
 - **Memory & export caps**: `nebis-memory` renders at most `MAX_MEMORY_ENTRIES` (`100`) active claims and truncates claims at `500` chars (`…`); `tier: domain`/`case` skills load via `nebis-index` instead of direct linking.
 
 ## Verifying on a real host

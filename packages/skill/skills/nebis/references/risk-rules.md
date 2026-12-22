@@ -23,7 +23,7 @@ declared paths protected.
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
 | A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
 | A memory claim with `validUntil` in the past | **stale, not refused** | `audit` reports it and `audit --rollback` retires it; it is never rendered into `nebis-memory` |
-| A lifecycle field (`tags`, `validFrom`, `validUntil`) on a non-memory proposal | **forbidden** | rejected at `propose`; a skill body is versioned by hash, so a date on it would be a second, weaker fence |
+| A lifecycle field (`tags`, `validFrom`, `validUntil`, `when`, `notWhen`) on a non-memory proposal | **forbidden** | rejected at `propose`; a skill body is versioned by hash, so a date on it would be a second, weaker fence |
 | An `add` whose target already exists | **high** | stored as an amend; human review |
 | An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
 | Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
@@ -48,6 +48,9 @@ escalation from a serious one without opening the file.
 - `confidence-below-threshold`: `confidence` below `MIN_CONFIDENCE` (default `medium`)
 - `replay-missing` / `replay-not_run` / `replay-tie` / `replay-regressed`: the
   verdict does not show a measured gain
+- `replay-required-by-policy`: a `SKILL_VERIFICATION_RULES` entry matched this
+  skill and requires a replay run; the first matching rule wins, and `--force`
+  can override only after a human reviews it
 - `replay-stale`: the body changed after the run, so the numbers describe a
   different artifact. A run records `targetHash` — the skill body it measured —
   and a proposal amending that skill is compared against the live body.
@@ -84,6 +87,15 @@ escalation from a serious one without opening the file.
   single run cannot opt out. The run pins the
   card by `taskHash`; the numbers describe the old commands, not the file on disk.
   Re-run the card, or re-propose against a run recorded after the edit.
+- `replay-image-digest-required`: `REPLAY_REQUIRE_IMAGE_DIGEST` is on and the
+  recorded Docker image is not pinned by an `@sha256:<64hex>` digest; re-run
+  with a digest-pinned image.
+- `evidence-observation-missing(<ids>)`: the cited `observationId` is not in the
+  retained queue; cite an id printed by `nebis reflect` or check retention.
+- `evidence-observation-session-mismatch(<ids>)`: the cited `observationId`
+  belongs to a different session than the evidence entry declares.
+- `evidence-observation-signal-mismatch(<id:signal>)`: the cited observation
+  did not contain the signal the evidence entry claims.
 - `replay-candidate-unbound`: the run named no candidate body at all (no
   `candidate.artifact` in the card, or a run written before the field), so
   nothing ties its numbers to the patch. `--force` still lets a human decide.
@@ -243,6 +255,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
   body than `patch.after`
 - `replay-task-changed(<task>)`: the card was edited after the run recorded it
 - `replay-not-isolated(executor=…)`: the store requires a sandboxed run
+- `replay-image-digest-required(<image>)`: the store requires the image to pin an `@sha256` digest
 - `replay-baseline-unmeasured(0/<runs> passes)`: a legacy baseline scored zero on
   every run, so the comparison had nothing on one side. The usual cause is a
   baseline command pointed at a file that did not exist yet (`cannot read …`
@@ -314,12 +327,20 @@ what moved it. Any candidate that fails a condition stays pending and is named i
 with the user's permissions; with `executor: {type: "docker", image: "…"}` it is
 inside a container: `docker run --rm --network none -v <cwd>:<cwd> -w <cwd>`,
 as the caller's uid, with the environment passed by name and the image last.
+The kernel always adds `--cap-drop ALL --security-opt no-new-privileges
+--pids-limit 256 --memory 1g` unless an allowlisted `extraArgs` overrides the
+resource caps. `executor.mount` controls the workspace mount: `"ro"` (read-only),
+`"snapshot"` (filtered temp copy, excluding `.git` and credential files, mounted
+read-write and cleaned up after the run) or `"rw"` (legacy direct mount).
+`REPLAY_REQUIRE_ISOLATION: true` defaults to `"ro"`, refuses `"rw"`, refuses a
+non-`none` network, and with `REPLAY_REQUIRE_IMAGE_DIGEST: true` requires the
+image to pin an `@sha256:<64hex>` digest.
 Either way the commands are user-written: review the card before running it.
 `executor.args` is a short allowlist of resource/toolchain flags only
-(`--cpus`, `--memory`, `--platform`, `--pull`, `--tmpfs`, `--read-only`, …);
-host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, capabilities
-and devices are refused before any command runs. `REPLAY_REQUIRE_ISOLATION: true`
-also refuses a recorded Docker run whose network is not `none`. 执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
+(`--cpus`, `--memory`, `--platform`, `--pull`, `--read-only`, `--cap-drop`, …);
+host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, `--add-host`,
+capability additions (`--cap-add`) and devices are refused before any command runs.
+执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
 
 ## Rollback audit (T+7 by default)
 
@@ -343,3 +364,24 @@ pair is missing or identical, the gate escalates/refuses with
 `before-after-missing`. Set `SKILL_VERIFICATION` to `replay` (or omit
 `verification: "before-after"`) to require a `nebis replay run` measurement
 bound to `patch.after`.
+
+To mix T2 SOPs and T3 engineering/security skills in one store, configure ordered
+`SKILL_VERIFICATION_RULES` in `config.json`:
+
+```json
+{
+  "SKILL_VERIFICATION": "before-after",
+  "SKILL_VERIFICATION_RULES": [
+    { "match": { "namePrefix": "sec-" }, "require": "replay" },
+    { "match": { "category": "dev", "tag": "payment" }, "require": "replay" }
+  ]
+}
+```
+
+Each `match` is non-empty and accepts only `namePrefix`, `category`
+(`dev | doc | review | comms | general`) and `tag`; multiple fields are ANDed.
+The first matching rule wins (at most 32 rules); unmatched skills fall back to
+`SKILL_VERIFICATION`. When a rule requires `replay` and no run is bound, the
+proposal escalates with `replay-required-by-policy`; `nebis proposal show`
+prints the active requirement and rule number, and a human may still override
+with `--force`.

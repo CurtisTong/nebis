@@ -14,9 +14,9 @@ Or wire automatically from your project root via `nebis adapters --apply --tool 
 
 ## How it works
 
-- **Turn lifecycle**: Subscribes to `session.execution.succeeded`, `.failed`, `.interrupted`, and `session.idle`, deduplicating per turn and emitting one record per turn (including clean turns).
+- **Turn lifecycle**: Subscribes to `session.execution.succeeded`, `.failed`, `.interrupted`, and `session.idle`, deduplicating per turn and emitting one record per turn (including clean turns). In 2.x a recorded turn is reopened when the message list grows past the recorded boundary (`recordedLength`/`recordedLastKey`), so consecutive idle-only turns still record once each.
 - **2.x vs 1.x API**: Supports both opencode 2.x (`{ id: "nebis", setup }`, `event.subscribe`, `session.context`, per-turn message deltas) and legacy 1.x (`server()`, `session.messages`).
-- **Signals & billing**: Non-zero bash exit (`status: "completed"` with `metadata.exit`) raises S1; user corrections following assistant action raise S2 (`错了，应该用 pnpm` = explicit, `以后提交前都要跑 npm test` = preference; temporary qualifiers use a `temporary#` digest). Emits per-turn `billing` when `providerID`, `modelID`, and all four token counters are present for one route.
+- **Signals & billing**: Non-zero bash exit (`status: "completed"` with `metadata.exit`) raises S1; user corrections following assistant action raise S2 (`错了，应该用 pnpm` = explicit, `以后提交前都要跑 npm test` = preference; temporary qualifiers use a `temporary#` digest). Host-injected blocks such as `<skill_content>`, `<skill_resources>`, `<system-reminder>`, and schedule reminders are ignored for both S2 detection and recall prompts. Questions and negated clauses (`What is wrong…?`, `That is not wrong`, `不用重做`) are not S2, while another clause in the same message may still carry a correction (`这里不用重做，但另一处重做` is explicit). Emits per-turn `billing` when `providerID`, `modelID`, and all four token counters are present for one route.
 
 ## Optional recall on OpenCode 1.x
 

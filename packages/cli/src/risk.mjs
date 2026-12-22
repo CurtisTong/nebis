@@ -34,6 +34,9 @@ export const DEFAULTS = {
   RECALL_TASK_TYPE: 'auto',
   RECALL_SOURCES: [],
   RECALL_SEMANTIC_GROUPS: [],
+  // Optional project tech-stack tags. Only candidates that explicitly declare
+  // stack tags are filtered; untagged knowledge stays general-purpose.
+  RECALL_STACK_TAGS: [],
   RECALL_TASK_BUDGETS: {
     'simple-qa': { limit: 1, maxBytes: 384, maxTokens: 96 },
     bugfix: { limit: 3, maxBytes: 768, maxTokens: 192 },
@@ -64,9 +67,12 @@ export const DEFAULTS = {
   REPLAY_EXECUTOR: 'local',
   REPLAY_IMAGE: null,
   REPLAY_REQUIRE_ISOLATION: false,
+  REPLAY_REQUIRE_IMAGE_DIGEST: false,
   // Default is `before-after` so non-scripted playbooks/SOPs can pass the gate
   // with a distinct before/after pair. Set `replay` to require scripted runs.
   SKILL_VERIFICATION: 'before-after',
+  // Per-asset overrides, evaluated in order; the first matching rule wins.
+  SKILL_VERIFICATION_RULES: [],
   // Publishing to a hosted team knowledge base is the one path that leaves the
   // machine, so every default here is the conservative side of the switch.
   // Publishing itself is allowed (it is always an explicit `publish <id> --write`
@@ -106,6 +112,127 @@ export function semanticGroups(value) {
     groups.push(phrases)
   }
   return groups
+}
+
+const RECALL_STACK_SLUG = /^[a-z][a-z0-9-]{0,23}$/
+
+/** Up to 16 unique lowercase stack slugs, or null when the value is invalid. */
+export function recallStackTags(value) {
+  if (!Array.isArray(value) || value.length > 16) return null
+  const seen = new Set()
+  const tags = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !RECALL_STACK_SLUG.test(item) || seen.has(item)) return null
+    seen.add(item)
+    tags.push(item)
+  }
+  return tags
+}
+
+export const SKILL_VERIFICATION_CATEGORIES = ['dev', 'doc', 'review', 'comms', 'general']
+
+function skillFrontmatter(text) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
+  return match ? match[1] : ''
+}
+
+function frontmatterList(front, key) {
+  const inline = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)
+  if (!inline) return []
+  const raw = inline[1].trim()
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    return raw.slice(1, -1).split(',').map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  }
+  if (raw !== '') return raw.split(/[,\s]+/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  // YAML block list:
+  // tags:
+  //   - payment
+  const lines = front.split(/\r?\n/)
+  const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*$`).test(line.trim()))
+  if (start < 0) return []
+  const items = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const item = /^\s*-\s*(.+?)\s*$/.exec(lines[i])
+    if (!item) break
+    items.push(item[1].replace(/^['"]|['"]$/g, ''))
+  }
+  return items
+}
+
+function proposalCategory(proposal) {
+  if (typeof proposal?.category === 'string' && proposal.category.trim()) return proposal.category.trim().toLowerCase()
+  const front = skillFrontmatter(proposal?.patch?.after)
+  const declared = /^category:\s*(\S.*?)\s*$/m.exec(front)?.[1]?.trim().replace(/^['"]|['"]$/g, '').toLowerCase()
+  return declared || null
+}
+
+function proposalTags(proposal) {
+  const tags = new Set()
+  if (Array.isArray(proposal?.tags)) {
+    for (const tag of proposal.tags) if (typeof tag === 'string' && tag.trim()) tags.add(tag.trim().toLowerCase())
+  }
+  const front = skillFrontmatter(proposal?.patch?.after)
+  for (const tag of frontmatterList(front, 'tags')) tags.add(tag.toLowerCase())
+  return [...tags]
+}
+
+/**
+ * The verification level a skill proposal must satisfy.
+ *
+ * Rules are checked in order and the first match wins; `match` fields are ANDed.
+ * An unmatched proposal falls back to the store-wide `SKILL_VERIFICATION`.
+ */
+export function resolveSkillVerification(proposal, cfg = {}) {
+  const config = { ...DEFAULTS, ...cfg }
+  const rules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+  for (let index = 0; index < rules.length; index += 1) {
+    const rule = rules[index]
+    const match = rule?.match
+    if (!match || typeof match !== 'object' || Array.isArray(match)) continue
+    if (match.namePrefix !== undefined &&
+        (typeof proposal?.target !== 'string' || !proposal.target.startsWith(match.namePrefix))) continue
+    if (match.category !== undefined && proposalCategory(proposal) !== match.category) continue
+    if (match.tag !== undefined && !proposalTags(proposal).includes(String(match.tag).toLowerCase())) continue
+    return { required: rule.require === 'replay' ? 'replay' : 'before-after', ruleIndex: index + 1 }
+  }
+  return {
+    required: config.SKILL_VERIFICATION === 'replay' ? 'replay' : 'before-after',
+    ruleIndex: null,
+  }
+}
+
+function skillVerificationRulesError(value) {
+  if (!Array.isArray(value)) return 'must be an array of verification rules'
+  if (value.length > 32) return 'may contain at most 32 rules'
+  for (let index = 0; index < value.length; index += 1) {
+    const rule = value[index]
+    const label = `rule #${index + 1}`
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return `${label} must be an object`
+    for (const key of Object.keys(rule)) {
+      if (!['match', 'require'].includes(key)) return `${label} has unknown key ${JSON.stringify(key)}`
+    }
+    if (!rule.match || typeof rule.match !== 'object' || Array.isArray(rule.match)) {
+      return `${label} needs a non-empty match object`
+    }
+    const matchKeys = Object.keys(rule.match)
+    if (matchKeys.length === 0) return `${label} match must not be empty`
+    for (const key of matchKeys) {
+      if (!['namePrefix', 'category', 'tag'].includes(key)) {
+        return `${label} match has unknown key ${JSON.stringify(key)}`
+      }
+      const value = rule.match[key]
+      if (typeof value !== 'string' || value === '') return `${label} match.${key} must be a non-empty string`
+      if (value.length > 64) return `${label} match.${key} is longer than 64 characters`
+      if (/[\p{Cc}\p{Cf}]/u.test(value)) return `${label} match.${key} contains control characters`
+      if (key === 'category' && !SKILL_VERIFICATION_CATEGORIES.includes(value)) {
+        return `${label} match.category must be one of ${SKILL_VERIFICATION_CATEGORIES.join(', ')}`
+      }
+    }
+    if (!['before-after', 'replay'].includes(rule.require)) {
+      return `${label} require must be before-after or replay`
+    }
+  }
+  return null
 }
 
 function validRecallBudgets(budgets) {
@@ -237,9 +364,12 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
   // Replay only carries meaning for skill bodies. A memory entry is additive
   // and individually reversible, so it is not held to the same bar.
   if (proposal.scope === 'skill') {
-    const allowBeforeAfter = cfg.SKILL_VERIFICATION === 'before-after' && proposal.verification === 'before-after' && !proposal.replay
+    const resolved = resolveSkillVerification(proposal, cfg)
+    const allowBeforeAfter = resolved.required === 'before-after' && proposal.verification === 'before-after' && !proposal.replay
     if (allowBeforeAfter) {
       if (!hasValidBeforeAfter(proposal)) escalate.push('before-after-missing')
+    } else if (!proposal.replay && resolved.required === 'replay' && resolved.ruleIndex !== null) {
+      escalate.push('replay-required-by-policy')
     } else {
       const verdict = proposal.replay?.verdict
       if (!verdict || verdict === 'not_run' || verdict === 'tie' || verdict === 'regressed') {
@@ -265,6 +395,9 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       // in `proposal list`, not only at accept.
       if (cfg.REPLAY_REQUIRE_ISOLATION === true && !isolatedExecutor(proposal.replay.executor ?? { type: proposal.replay.executorType })) {
         escalate.push('replay-not-isolated')
+      }
+      if (cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(proposal.replay.executor ?? {})) {
+        escalate.push('replay-image-digest-required')
       }
       // Repeating a run until one lands `improved` is a selection, not a
       // measurement: each extra attempt raises the chance that a null effect
@@ -306,7 +439,10 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
   if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
     const observed = new Set(usage.observedSessions)
     const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
-    const unseen = evidence
+    const withRecord = (entry) => typeof entry?.observationId === 'string' && entry.observationId !== ''
+    const recordEntries = evidence.filter(withRecord)
+    const legacyEvidence = evidence.filter((entry) => !withRecord(entry))
+    const unseen = legacyEvidence
       .map((entry) => entry?.session)
       .filter((session) => typeof session === 'string' && session !== '' && !observed.has(session))
     if (unseen.length > 0) {
@@ -323,7 +459,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
     // an answer: this session produced no such signal.
     const signals = usage.observedSignals
     const mismatched = []
-    for (const entry of evidence) {
+    for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
       if (!signals || typeof signals !== 'object' || Array.isArray(signals)) continue
@@ -344,7 +480,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
     // existed are `unknown` and pass this check: they neither vouch nor accuse.
     const sources = usage.observedSources ?? {}
     const assertedOnly = []
-    for (const entry of evidence) {
+    for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
       const produced = signals?.[session]
@@ -367,7 +503,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
     // accused of anything.
     const observedCategories = usage.observedCategories ?? {}
     const weak = []
-    for (const entry of evidence) {
+    for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || entry?.signal !== 'S2') continue
       if (!observed.has(session)) continue
@@ -383,6 +519,60 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       escalate.push(
         `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
+    }
+    // Evidence v2: an entry that names an observation is checked against that
+    // exact queue record — existence, session, signal, source and correction
+    // strength — instead of the session aggregate. Legacy entries without an id
+    // keep the session-level checks above.
+    if (recordEntries.length > 0) {
+      const records = usage.observedRecords && typeof usage.observedRecords === 'object' && !Array.isArray(usage.observedRecords)
+        ? usage.observedRecords
+        : {}
+      if (Object.keys(records).length === 0) {
+        const cited = recordEntries
+          .map((entry) => entry.session)
+          .filter((session) => typeof session === 'string' && session !== '')
+        if (cited.length > 0) {
+          escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
+        }
+      } else {
+        const missing = []
+        const sessionMismatch = []
+        const signalMismatch = []
+        const recordAsserted = []
+        const recordWeak = []
+        for (const entry of recordEntries) {
+          const id = entry.observationId
+          const record = Object.hasOwn(records, id) ? records[id] : null
+          if (!record || typeof record !== 'object') {
+            missing.push(id)
+            continue
+          }
+          if (record.session !== entry.session) {
+            sessionMismatch.push(id)
+            continue
+          }
+          const produced = Array.isArray(record.signals) ? record.signals : []
+          if (!produced.includes(entry.signal)) {
+            signalMismatch.push(`${id}:${entry.signal}`)
+            continue
+          }
+          if (record.source === 'agent') recordAsserted.push(`${entry.session}:${entry.signal}`)
+          if (entry.signal === 'S2' && record.source !== 'human') {
+            const categories = record.correctionCategories
+            if (categories && typeof categories === 'object') {
+              const total = Object.values(categories).reduce((sum, value) => sum + (Number(value) || 0), 0)
+              if (total > 0 && (Number(categories.explicit) || 0) === 0) recordWeak.push(`${entry.session}:S2`)
+            }
+          }
+        }
+        const list = (items) => [...new Set(items)].slice(0, 3).map((item) => oneLine(item)).join(', ')
+        if (missing.length > 0) escalate.push(`evidence-observation-missing(${list(missing)})`)
+        if (sessionMismatch.length > 0) escalate.push(`evidence-observation-session-mismatch(${list(sessionMismatch)})`)
+        if (signalMismatch.length > 0) escalate.push(`evidence-observation-signal-mismatch(${list(signalMismatch)})`)
+        if (recordAsserted.length > 0) escalate.push(`evidence-agent-asserted(${list(recordAsserted)})`)
+        if (recordWeak.length > 0) escalate.push(`evidence-correction-weak(${list(recordWeak)})`)
+      }
     }
   } else {
     // Nothing has been retained, so none of the checks above can run against what
@@ -596,10 +786,8 @@ const DOCKER_EXTRA_ARGS = new Map([
   ['--pids-limit', 'value'],
   ['--shm-size', 'value'],
   ['--ulimit', 'value'],
-  ['--tmpfs', 'value'],
   ['--label', 'value'],
   ['--hostname', 'value'],
-  ['--add-host', 'value'],
   ['--cap-drop', 'value'],
   ['--read-only', 'flag'],
   ['--init', 'flag'],
@@ -657,7 +845,13 @@ function isolatedExecutor(executor) {
   if (executor?.type !== 'docker') return false
   if (executor.network !== 'none') return false
   if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) return false
+  if (executor.mount !== undefined && !['ro', 'snapshot'].includes(executor.mount)) return false
   return true
+}
+
+function digestPinned(executor) {
+  return executor?.type === 'docker' &&
+    typeof executor.image === 'string' && /@sha256:[a-f0-9]{64}$/i.test(executor.image)
 }
 
 function isolationLabel(executor) {
@@ -668,6 +862,9 @@ function isolationLabel(executor) {
   }
   if (!Array.isArray(executor.args)) return 'executor=docker, args=unrecorded'
   if (dockerExtraArgError(executor.args)) return 'executor=docker, args=unsafe'
+  if (executor.mount !== undefined && !['ro', 'snapshot'].includes(executor.mount)) {
+    return `executor=docker, mount=${executor.mount}`
+  }
   return 'executor=docker'
 }
 
@@ -723,11 +920,20 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     // risk table (amend/retire are high and need a human/--force), not by 2σ.
     return { pass: true, reason: 'memory-review-is-human' }
   }
-  if (proposal.scope === 'skill' && !replayRun && cfg.SKILL_VERIFICATION === 'before-after' && proposal.verification === 'before-after') {
-    if (hasValidBeforeAfter(proposal)) {
-      return { pass: true, reason: 'before-after-reviewed', verification: 'before-after' }
+  if (proposal.scope === 'skill' && !replayRun) {
+    const resolved = resolveSkillVerification(proposal, cfg)
+    if (resolved.required === 'replay') {
+      return {
+        pass: false,
+        reason: resolved.ruleIndex !== null ? 'replay-required-by-policy' : 'replay-run-missing',
+      }
     }
-    return { pass: false, reason: 'before-after-missing' }
+    if (proposal.verification === 'before-after') {
+      if (hasValidBeforeAfter(proposal)) {
+        return { pass: true, reason: 'before-after-reviewed', verification: 'before-after' }
+      }
+      return { pass: false, reason: 'before-after-missing' }
+    }
   }
   if (!replayRun) return { pass: false, reason: 'replay-run-missing' }
   // A run whose samples never executed is not a measurement of the change: the
@@ -766,6 +972,12 @@ export function passesGate(proposal, config = {}, replayRun = null) {
       return {
         pass: false,
         reason: `replay-not-isolated(${isolationLabel(replayRun.executor)})`,
+      }
+    }
+    if (cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(replayRun.executor)) {
+      return {
+        pass: false,
+        reason: `replay-image-digest-required(${replayRun.executor?.image ?? 'none'})`,
       }
     }
   }
@@ -875,6 +1087,9 @@ export function checkConfigValues(raw = {}) {
   if ('RECALL_TASK_BUDGETS' in raw && !validRecallBudgets(raw.RECALL_TASK_BUDGETS)) {
     bad('RECALL_TASK_BUDGETS', 'expected task types with non-negative integer limit (0–50), maxBytes or maxTokens')
   }
+  if ('RECALL_STACK_TAGS' in raw && !recallStackTags(raw.RECALL_STACK_TAGS)) {
+    bad('RECALL_STACK_TAGS', 'expected up to 16 unique lowercase stack slugs (e.g. java, spring-boot)')
+  }
   if ('VERSION_RETENTION' in raw) {
     const value = Number(raw.VERSION_RETENTION)
     if (!Number.isInteger(value) || value < 0) bad('VERSION_RETENTION', 'must be an integer of at least 0')
@@ -891,6 +1106,9 @@ export function checkConfigValues(raw = {}) {
   if ('REPLAY_REQUIRE_ISOLATION' in raw && typeof raw.REPLAY_REQUIRE_ISOLATION !== 'boolean') {
     bad('REPLAY_REQUIRE_ISOLATION', 'must be true or false')
   }
+  if ('REPLAY_REQUIRE_IMAGE_DIGEST' in raw && typeof raw.REPLAY_REQUIRE_IMAGE_DIGEST !== 'boolean') {
+    bad('REPLAY_REQUIRE_IMAGE_DIGEST', 'must be true or false')
+  }
   // A typo here would silently fall back to `local`, which is the one value a
   // team that asked for isolation must not get by accident.
   if ('REPLAY_EXECUTOR' in raw && !['local', 'docker'].includes(raw.REPLAY_EXECUTOR)) {
@@ -898,6 +1116,10 @@ export function checkConfigValues(raw = {}) {
   }
   if ('SKILL_VERIFICATION' in raw && !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION)) {
     bad('SKILL_VERIFICATION', 'must be replay or before-after')
+  }
+  if ('SKILL_VERIFICATION_RULES' in raw) {
+    const problem = skillVerificationRulesError(raw.SKILL_VERIFICATION_RULES)
+    if (problem) bad('SKILL_VERIFICATION_RULES', problem)
   }
   if ('REMOTE_PROVIDER' in raw && raw.REMOTE_PROVIDER !== null && (typeof raw.REMOTE_PROVIDER !== 'string' || !raw.REMOTE_PROVIDER.trim())) {
     bad('REMOTE_PROVIDER', 'must be a non-empty command/path string or null')

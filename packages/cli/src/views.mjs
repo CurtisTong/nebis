@@ -289,6 +289,9 @@ export function observedSessions(scope, cwd) {
   // the same `S1` may have been parsed out of a transcript once and asserted by
   // an agent another time, and the proposal cites the session, not the row.
   const seen = new Map()
+  // id -> exact observation, for Evidence v2. Older rows without an id remain
+  // valid session-level evidence but cannot be cited by observationId.
+  const records = new Map()
   // Both scopes: a hook records into whichever store it was wired for, so a
   // user-scope proposal routinely cites sessions the project queue saw. Read the
   // raw files rather than `readQueueSince(…, 0)`, because a session observed in
@@ -304,8 +307,15 @@ export function observedSessions(scope, cwd) {
             ? record.source
             : 'unknown'
         const bySignal = seen.get(record.session) ?? new Map()
+        const recordSignals = []
+        const recordCategories = {}
         for (const signal of record.signals ?? []) {
           if (typeof signal?.type !== 'string') continue
+          if (!recordSignals.includes(signal.type)) recordSignals.push(signal.type)
+          for (const [category, count] of Object.entries(signal.categories ?? {})) {
+            if (!Number.isFinite(count) || count <= 0) continue
+            recordCategories[category] = (recordCategories[category] ?? 0) + count
+          }
           const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {}, counts: {} }
           entry.sources.add(source)
           // How many observations of this signal came from each layer. The set
@@ -322,6 +332,14 @@ export function observedSessions(scope, cwd) {
           bySignal.set(signal.type, entry)
         }
         seen.set(record.session, bySignal)
+        if (typeof record.id === 'string' && record.id !== '') {
+          records.set(record.id, {
+            session: record.session,
+            signals: recordSignals,
+            source,
+            correctionCategories: recordCategories,
+          })
+        }
       }
     } catch {
       /* an unreadable queue simply does not vouch for anything */
@@ -334,6 +352,9 @@ export function observedSessions(scope, cwd) {
   const sessions = [...seen.keys()]
   return {
     observedSessions: sessions,
+    // Per observation id, the exact record a proposal may cite. An empty map
+    // means the retained queue has no id-bearing observations to verify against.
+    observedRecords: Object.fromEntries(records),
     // Per session, which signals it actually produced.
     observedSignals: Object.fromEntries(
       sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),

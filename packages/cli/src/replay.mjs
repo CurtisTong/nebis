@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import { dockerExtraArgError, isBaselineUnscored } from './risk.mjs'
@@ -160,6 +161,9 @@ export function validateReplayTask(task, id) {
       if (exec.network !== undefined && !['none', 'bridge', 'host'].includes(exec.network)) {
         throw new ReplayError('task.executor.network must be none, bridge or host')
       }
+      if (exec.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(exec.mount)) {
+        throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
+      }
       if (exec.args !== undefined) {
         const argErr = dockerExtraArgError(exec.args)
         if (argErr) throw new ReplayError(argErr)
@@ -206,16 +210,52 @@ export function resolveExecutor(task = {}, config = {}) {
   const argErr = dockerExtraArgError(extraArgs)
   if (argErr) throw new ReplayError(argErr)
   const network = declared?.network ?? 'none'
-  if (config.REPLAY_REQUIRE_ISOLATION === true && network !== 'none') {
+  const isolated = config.REPLAY_REQUIRE_ISOLATION === true
+  if (isolated && network !== 'none') {
     throw new ReplayError(
       `task.executor.network ${JSON.stringify(network)} is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "none"`,
+    )
+  }
+  if (declared?.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(declared.mount)) {
+    throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
+  }
+  if (isolated && declared?.mount === 'rw') {
+    throw new ReplayError(
+      'task.executor.mount "rw" is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "ro" or "snapshot"',
+    )
+  }
+  const mount = declared?.mount ?? (isolated ? 'ro' : 'rw')
+  if (isolated && config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !/@sha256:[a-f0-9]{64}$/i.test(image)) {
+    throw new ReplayError(
+      'REPLAY_REQUIRE_IMAGE_DIGEST requires task.executor.image to pin an @sha256:<64 hex> digest',
     )
   }
   return {
     type: 'docker',
     image,
     network,
+    mount,
     args: extraArgs,
+  }
+}
+
+/** Value of an allowlisted docker flag in `extraArgs`, or undefined when absent. */
+function dockerArgValue(extraArgs, name) {
+  for (let index = 0; index < extraArgs.length; index += 1) {
+    const raw = extraArgs[index]
+    if (raw === name) return extraArgs[index + 1]
+    if (raw.startsWith(`${name}=`)) return raw.slice(name.length + 1)
+  }
+  return undefined
+}
+
+/** The effective container security baseline for a docker run. */
+export function dockerSecurityBaseline(extraArgs = []) {
+  return {
+    capDrop: dockerArgValue(extraArgs, '--cap-drop') ?? 'ALL',
+    noNewPrivileges: true,
+    pidsLimit: dockerArgValue(extraArgs, '--pids-limit') ?? '256',
+    memory: dockerArgValue(extraArgs, '--memory') ?? '1g',
   }
 }
 
@@ -236,7 +276,17 @@ export function resolveExecutor(task = {}, config = {}) {
  *     home is not mounted and a build that cannot write its cache fails for a
  *     reason that has nothing to do with the change under test.
  */
-export function dockerArgs({ cwd, image, network = 'none', envNames = [], extraArgs = [], cmd, stdin = false }) {
+export function dockerArgs({
+  cwd,
+  image,
+  network = 'none',
+  envNames = [],
+  extraArgs = [],
+  cmd,
+  stdin = false,
+  mount = 'rw',
+  mountSource = cwd,
+}) {
   const args = ['run', '--rm']
   if (stdin) args.push('-i')
   // Root-owned files in a mounted repository are a trap: on POSIX, run as the
@@ -245,7 +295,15 @@ export function dockerArgs({ cwd, image, network = 'none', envNames = [], extraA
   if (process.platform !== 'win32' && typeof process.getuid === 'function') {
     args.push('--user', `${process.getuid()}:${process.getgid()}`)
   }
-  args.push('--network', network, '-v', `${cwd}:${cwd}`, '-w', cwd)
+  const source = mount === 'snapshot' ? mountSource : cwd
+  const volume = mount === 'ro' ? `${source}:${cwd}:ro` : `${source}:${cwd}`
+  args.push('--network', network, '-v', volume, '-w', cwd)
+  // Fixed security baseline. A card may override resource caps with allowlisted
+  // extraArgs, but `no-new-privileges` is kernel-owned and cannot be removed.
+  if (dockerArgValue(extraArgs, '--cap-drop') === undefined) args.push('--cap-drop', 'ALL')
+  args.push('--security-opt', 'no-new-privileges')
+  if (dockerArgValue(extraArgs, '--pids-limit') === undefined) args.push('--pids-limit', '256')
+  if (dockerArgValue(extraArgs, '--memory') === undefined) args.push('--memory', '1g')
   for (const name of envNames) {
     if (name === 'HOME' || name === 'TMPDIR') continue
     args.push('-e', name)
@@ -526,6 +584,8 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
             envNames: Object.keys(env),
             extraArgs: executor.args,
             stdin: input !== undefined,
+            mount: executor.mount ?? 'rw',
+            mountSource: executor.mountSource ?? cwd,
             cmd,
           }),
         }
@@ -560,18 +620,48 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
     executor.type === 'docker' && typeof result.stderr === 'string' && result.stderr.trim() !== ''
       ? String(result.stderr).trim().split('\n').slice(-1)[0].slice(0, 300)
       : null
+  const errorCode = result.error?.code ?? null
+  const spawnError =
+    (executor.type === 'docker' && errorCode === 'ENOENT' ? 'docker-missing(ENOENT)' : errorCode) ??
+    (executor.type === 'docker' && result.status === 125
+      ? 'docker-failed(125)'
+      : executor.type === 'docker' && result.status === 137
+        ? 'docker-oom(137)'
+        : null)
   return {
     exit: result.status,
     signal: result.signal ?? null,
-    timedOut: result.error?.code === 'ETIMEDOUT',
+    timedOut: errorCode === 'ETIMEDOUT',
     // ENOBUFS means the command produced more than maxBuffer and was killed:
     // whatever landed in stdout is a prefix, not the output.
-    spawnError:
-      result.error?.code ??
-      (executor.type === 'docker' && result.status === 125 ? 'docker-failed(125)' : null),
+    spawnError,
     error: result.error?.message ?? stderrTail ?? null,
     durationMs: Date.now() - started,
     stdout: result.stdout ?? '',
+  }
+}
+
+const SNAPSHOT_SKIP_NAMES = new Set([
+  '.git', '.env', '.npmrc', '.netrc', '.ssh', '.aws', '.DS_Store',
+])
+const SNAPSHOT_SKIP_PATTERNS = [
+  /^\.env\./i,
+  /\.(?:pem|key)$/i,
+  /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i,
+]
+
+function copySnapshot(src, dest) {
+  fs.mkdirSync(dest, { recursive: true })
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (SNAPSHOT_SKIP_NAMES.has(entry.name) || SNAPSHOT_SKIP_PATTERNS.some((pattern) => pattern.test(entry.name))) continue
+    const from = path.join(src, entry.name)
+    const to = path.join(dest, entry.name)
+    if (entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) copySnapshot(from, to)
+    else if (entry.isFile()) {
+      fs.copyFileSync(from, to)
+      try { fs.chmodSync(to, fs.statSync(from).mode) } catch { /* best-effort mode copy */ }
+    }
   }
 }
 
@@ -613,9 +703,23 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   // Where it runs. Also the same for both sides: a baseline measured on the host
   // and a candidate in a container is not a comparison either.
   const executor = resolveExecutor(task, config)
+  const snapshotRoots = []
+  const snapshotFor = (dir) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-snapshot-'))
+    snapshotRoots.push(root)
+    const workspace = path.join(root, 'workspace')
+    copySnapshot(dir, workspace)
+    return workspace
+  }
+  const snapshots = new Map()
 
   const runOne = (cmd, runCwd, artifact) => {
-    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor, input: artifact?.bytes })
+    let effectiveExecutor = executor
+    if (executor.type === 'docker' && executor.mount === 'snapshot') {
+      if (!snapshots.has(runCwd)) snapshots.set(runCwd, snapshotFor(runCwd))
+      effectiveExecutor = { ...executor, mountSource: snapshots.get(runCwd) }
+    }
+    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor: effectiveExecutor, input: artifact?.bytes })
     return { ...command, ...scoreOf(task, command, artifact?.digest) }
   }
 
@@ -625,11 +729,17 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const baselineResults = []
   const candidateResults = []
   const order = []
-  for (let i = 0; i < totalRuns; i += 1) {
-    baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
-    order.push('baseline')
-    candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
-    order.push('candidate')
+  try {
+    for (let i = 0; i < totalRuns; i += 1) {
+      baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
+      order.push('baseline')
+      candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
+      order.push('candidate')
+    }
+  } finally {
+    for (const root of snapshotRoots) {
+      try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* temp cleanup */ }
+    }
   }
 
   // A `number` task whose command never prints a parseable last line scores 0
@@ -742,7 +852,12 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     executor: {
       type: executor.type,
       ...(executor.image ? { image: executor.image } : {}),
-      ...(executor.type === 'docker' ? { network: executor.network, args: executor.args ?? [] } : {}),
+      ...(executor.type === 'docker' ? {
+        network: executor.network,
+        args: executor.args ?? [],
+        mount: executor.mount ?? 'rw',
+        securityBaseline: dockerSecurityBaseline(executor.args ?? []),
+      } : {}),
     },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.

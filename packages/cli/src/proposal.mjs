@@ -11,7 +11,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { replayTaskHash, validateReplayTask } from './replay.mjs'
-import { RiskError, classify, passesGate, runBlocker, touchesProtected } from './risk.mjs'
+import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
 import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
@@ -308,6 +308,10 @@ export function cmdProposal(flags, args, cwd) {
         `this body was also measured by ${history.otherCards.length === 1 ? 'another card' : `${history.otherCards.length} other cards`} (${shown}${rest}); each card counts as its own measurement, so compare them before trusting this run`,
       )
     }
+    const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
+    const verificationLine = verificationRequired
+      ? `verification required: ${verificationRequired.required}${verificationRequired.ruleIndex !== null ? ` (rule #${verificationRequired.ruleIndex})` : ' (store config)'}`
+      : null
     out(
       {
         bucket: found.bucket,
@@ -316,6 +320,7 @@ export function cmdProposal(flags, args, cwd) {
         ...(measured ? { measured } : {}),
         ...(evidenceProvenance.length > 0 ? { evidenceProvenance } : {}),
         ...(notes.length > 0 ? { notes } : {}),
+        ...(verificationRequired ? { verificationRequired } : {}),
       },
       flags.json,
       [
@@ -334,6 +339,7 @@ export function cmdProposal(flags, args, cwd) {
           : null,
         `claim: ${oneLine(found.claim)}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
+        verificationLine,
         `evidence: ${(found.evidence ?? []).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
         ...(evidenceProvenance.length > 0
           ? [

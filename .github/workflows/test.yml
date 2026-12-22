@@ -35,6 +35,21 @@ jobs:
             exit 1
           fi
 
+  docker-replay-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: pull the lightweight replay image
+        run: docker pull alpine:3.20
+      - name: real Docker daemon replay isolation tests
+        env:
+          NEBIS_TEST_DOCKER: '1'
+          NEBIS_TEST_DOCKER_IMAGE: alpine:3.20
+        run: node packages/cli/test/replay-docker.integration.mjs
+
   disclosure:
     # The repository is public, so this gate cannot name what it is avoiding: a
     # deny list of an employer's internal hostnames written here would be the

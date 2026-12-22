@@ -395,6 +395,65 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
 })
 
+test('SPEC-01: adapter verification matrix is the single source of truth and README tables match it', async () => {
+  const { VERIFICATION } = await import(pathToFileURL(path.join(srcDir, 'adapters.mjs')).href)
+  const levels = ['schema', 'runtime', 'events', 'e2e']
+  const ids = ['claude-code', 'codex', 'cursor', 'zcode', 'deepseek-harness', 'opencode', 'workbuddy']
+  assert.deepEqual(Object.keys(VERIFICATION).sort(), [...ids].sort(), 'VERIFICATION lists all 7 hosts')
+  for (const id of ids) {
+    const row = VERIFICATION[id]
+    assert.ok(['T0', 'T0*', 'T1'].includes(row.tier), `${id} has a capability tier`)
+    assert.equal(typeof row.testedVersion === 'string' || row.testedVersion === null, true, `${id} testedVersion`)
+    assert.equal(typeof row.testedAt === 'string' || row.testedAt === null, true, `${id} testedAt`)
+    if (row.testedAt !== null) assert.match(row.testedAt, /^\d{4}-\d{2}-\d{2}$/, `${id} testedAt is ISO day`)
+    for (const level of levels) {
+      assert.equal(typeof row.levels[level], 'boolean', `${id}.levels.${level}`)
+      if (!row.levels[level]) {
+        assert.ok(
+          row.gaps.some((gap) => gap.toLowerCase().includes(level)),
+          `${id} has no gap sentence for unverified level ${level}`,
+        )
+      }
+    }
+  }
+  const labels = {
+    'Claude Code': 'claude-code',
+    'Codex CLI': 'codex',
+    Cursor: 'cursor',
+    ZCode: 'zcode',
+    opencode: 'opencode',
+    'DeepSeek Harness': 'deepseek-harness',
+    'WorkBuddy desktop': 'workbuddy',
+    'WorkBuddy 桌面端': 'workbuddy',
+  }
+  const tables = {}
+  for (const file of ['README.md', 'README.zh-CN.md']) {
+    const text = fs.readFileSync(path.join(repoRoot, file), 'utf8')
+    assert.match(text, /packages\/cli\/src\/adapters\.mjs/, `${file} names adapters.mjs as the source`)
+    const rows = {}
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^\|\s*([^|]+?)\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|/.exec(line)
+      if (!match) continue
+      const label = match[1].replace(/`/g, '').trim()
+      const id = labels[label]
+      if (!id) continue
+      rows[id] = [match[2], match[3], match[4], match[5]].map((mark) => mark === '✓')
+    }
+    tables[file] = rows
+  }
+  for (const [file, rows] of Object.entries(tables)) {
+    assert.deepEqual(Object.keys(rows).sort(), [...ids].sort(), `${file} verification table has all 7 hosts`)
+    for (const id of ids) {
+      const expected = levels.map((level) => VERIFICATION[id].levels[level])
+      assert.deepEqual(rows[id], expected, `${file} ${id} marks match adapters.mjs`)
+    }
+  }
+  const grill = fs.readFileSync(path.join(repoRoot, 'docs', 'value-grill.zh-CN.md'), 'utf8')
+  assert.match(grill, /基线说明（2026-12-22 补注）/, 'value-grill carries the baseline note')
+  assert.match(grill, /@nebis\/ledger/, 'value-grill note names the removed ledger package')
+  assert.match(grill, /WorkBuddy 5\.13\.2/, 'value-grill note names WorkBuddy 5.13.2')
+})
+
 test('cli split: 3 active command groups live in modules and cli.mjs stays a thin dispatcher', async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-groups-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

@@ -142,6 +142,8 @@ export function cmdAdapters(flags, cwd) {
       verification: detail?.verification ?? { schema: false, runtime: false, events: false, e2e: false },
       verified: detail?.verified ?? 0,
       verifiedOn: detail?.verifiedOn ?? null,
+      testedVersion: detail?.testedVersion ?? null,
+      testedAt: detail?.testedAt ?? null,
       gaps: detail?.gaps ?? [],
       autoRecall: detail?.autoRecall,
     }

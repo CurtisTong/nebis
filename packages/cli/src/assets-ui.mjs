@@ -17,6 +17,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { conflictsSummary } from './conflicts.mjs'
+import { healthSummary } from './health.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { activeMemory } from './lifecycle.mjs'
 import { resolveLocale } from './locale.mjs'
@@ -559,6 +561,22 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
   const playbooks = assets.filter((a) => a.kind === 'playbook').length
   const verifiedCount = assets.filter((a) => a.tier !== 'T0').length
 
+  let health = {
+    scope, window: { days, start: new Date(now - days * 86_400_000).toISOString(), end: new Date(now).toISOString() },
+    days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '',
+  }
+  let conflicts = { scope, total: 0, count: 0, items: [], warnings: [], note: '' }
+  try {
+    health = healthSummary(scope, cwd, { days, now })
+  } catch (err) {
+    warnings.push(oneLine(`health: ${err.message}`))
+  }
+  try {
+    conflicts = conflictsSummary(scope, cwd)
+  } catch (err) {
+    warnings.push(oneLine(`conflicts: ${err.message}`))
+  }
+
   return {
     scope,
     locale,
@@ -580,6 +598,8 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     assets,
     pending,
     team,
+    health,
+    conflicts,
     audit: {
       version: VERSION,
       storePath: paths.root,
@@ -969,6 +989,24 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
     assets,
     pending,
     team: { configured: true, usable: true, assets: teamAssets },
+    health: {
+      scope: 'project',
+      window: { days: 30, start: new Date(now - 30 * 86_400_000).toISOString(), end: new Date(now).toISOString() },
+      days: 30,
+      totalSkills: assets.length,
+      issueCount: 0,
+      issues: [],
+      warnings: [],
+      note: zh ? '示例数据无已知健康告警。' : 'Sample data has no health alerts.',
+    },
+    conflicts: {
+      scope: 'project',
+      total: 0,
+      count: 0,
+      items: [],
+      warnings: [],
+      note: zh ? '示例数据无已知冲突。' : 'Sample data has no known conflicts.',
+    },
     audit: {
       version: VERSION,
       storePath: '(example preview)',
@@ -1335,6 +1373,13 @@ const CLIENT_JS = `
     tabAssets: '我的资产',
     tabPending: '待沉淀',
     tabTeam: '团队与流转',
+    tabHealth: '健康与冲突',
+    healthTitle: '技能健康',
+    conflictsTitle: '规则冲突',
+    healthEmpty: '当前无已知冲突或失效技能',
+    healthReads: function (s, f, c) { return '读取 ' + s + ' 次 · S1 ' + f + ' · 显式纠正 ' + c; },
+    copyGovernance: '复制治理命令',
+    conflictsSummaryLabel: function (reason) { return reason === 'different-values' ? '不同取值' : '互相矛盾'; },
     cats: { all: '全部', dev: '开发', doc: '文档', review: '审核', comms: '沟通', general: '通用' },
     kinds: { all: '全部类型', rule: '经验 / 口径', playbook: '模板 / 流程' },
     searchPh: '搜索标题或正文…',
@@ -1455,6 +1500,13 @@ const CLIENT_JS = `
     tabAssets: 'My assets',
     tabPending: 'To capture',
     tabTeam: 'Team & share',
+    tabHealth: 'Health & conflicts',
+    healthTitle: 'Skill health',
+    conflictsTitle: 'Rule conflicts',
+    healthEmpty: 'No known conflicts or unhealthy skills',
+    healthReads: function (s, f, c) { return s + ' reads · S1 ' + f + ' · explicit corrections ' + c; },
+    copyGovernance: 'Copy command',
+    conflictsSummaryLabel: function (reason) { return reason === 'different-values' ? 'different values' : 'opposite requirements'; },
     cats: { all: 'All', dev: 'Dev', doc: 'Docs', review: 'Review', comms: 'Comms', general: 'General' },
     kinds: { all: 'All types', rule: 'Rules', playbook: 'Playbooks' },
     searchPh: 'Search title or body…',
@@ -1580,7 +1632,7 @@ const CLIENT_JS = `
   function todayIso() {
     return new Date().toISOString().slice(0, 10);
   }
-  var TAG_RE = /^[a-z][a-z0-9-]{0,23}$/;
+  var TAG_RE = /^[a-z][a-z0-9:-]{0,23}$/;
   var parseTagsInput = ${parseTagInputValue.toString()};
   var isPastDay = ${isExpiredOn.toString()};
   function validateTags(tags) {
@@ -2218,6 +2270,73 @@ const CLIENT_JS = `
     return container;
   }
 
+  function renderHealthTab(d) {
+    var health = d.health || { issues: [], issueCount: 0 };
+    var conflicts = d.conflicts || { items: [], total: 0 };
+    var issues = health.issues || [];
+    var items = conflicts.items || [];
+    var container = el('div');
+
+    if (!issues.length && !items.length) {
+      container.appendChild(el('div', { class: 'empty' }, [
+        el('h3', { text: T.healthEmpty }),
+      ]));
+      return container;
+    }
+
+    container.appendChild(el('h2', { class: 'section-title' }, [
+      T.healthTitle,
+      el('span', { class: 'count-dot' + (issues.length ? ' alert' : ''), text: issues.length }),
+    ]));
+    if (issues.length) {
+      container.appendChild(el('div', { class: 'list' }, issues.map(function (issue) {
+        return el('article', { class: 'card' }, [
+          el('div', { class: 'card-head' }, [
+            el('div', { class: 'card-main' }, [
+              el('h3', { class: 'card-title', text: issue.name }),
+              el('p', { class: 'card-summary', text: (issue.reasons || []).join(' ') }),
+              el('div', { class: 'meta-row' }, [
+                el('span', { class: 'badge T0', text: issue.priority + ' / ' + issue.status }),
+                el('span', { text: T.healthReads(issue.sessions || 0, issue.failedSessions || 0, issue.correctedSessions || 0) }),
+              ]),
+            ]),
+            el('div', { class: 'card-actions' }, [
+              el('button', { class: 'sm', text: T.copyGovernance, onClick: function () { copyText(issue.command || ('nebis asset improve ' + issue.name)); } }),
+            ]),
+          ]),
+        ]);
+      })));
+    } else {
+      container.appendChild(el('p', { class: 'card-summary', text: T.healthEmpty }));
+    }
+
+    container.appendChild(el('h2', { class: 'section-title', style: 'margin-top: 24px;' }, [
+      T.conflictsTitle,
+      el('span', { class: 'count-dot' + (items.length ? ' alert' : ''), text: items.length }),
+    ]));
+    if (items.length) {
+      container.appendChild(el('div', { class: 'list' }, items.map(function (item) {
+        var sources = (item.sources || []).map(function (source) {
+          return '[' + source.scope + '/' + source.kind + '] ' + source.id + (source.line ? ':' + source.line : '');
+        }).join(' · ');
+        return el('article', { class: 'card' }, [
+          el('div', { class: 'card-head' }, [
+            el('div', { class: 'card-main' }, [
+              el('h3', { class: 'card-title', text: item.key + ' · ' + T.conflictsSummaryLabel(item.reason) }),
+              el('p', { class: 'card-summary', text: sources }),
+            ]),
+            el('div', { class: 'card-actions' }, [
+              el('button', { class: 'sm', text: T.copyGovernance, onClick: function () { copyText(item.command || 'nebis conflicts'); } }),
+            ]),
+          ]),
+        ]);
+      })));
+    } else {
+      container.appendChild(el('p', { class: 'card-summary', text: locale === 'zh' ? '当前无已知规则冲突。' : 'No known rule conflicts.' }));
+    }
+    return container;
+  }
+
   function renderTeamTab(d) {
     var container = el('div');
     var shareable = d.assets.filter(function (a) { return a.shareReady; });
@@ -2451,11 +2570,16 @@ const CLIENT_JS = `
         el('button', { class: 'tab' + (state.tab === 'team' ? ' active' : ''), onClick: function () { state.tab = 'team'; render(); } }, [
           T.tabTeam,
         ]),
+        el('button', { class: 'tab' + (state.tab === 'health' ? ' active' : ''), onClick: function () { state.tab = 'health'; render(); } }, [
+          T.tabHealth,
+          el('span', { class: 'count-dot' + (((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) ? ' alert' : ''), text: ((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) }),
+        ]),
       ]),
     ]));
 
     if (state.tab === 'assets') app.appendChild(renderAssetsTab(d));
     else if (state.tab === 'pending') app.appendChild(renderPendingTab(d));
+    else if (state.tab === 'health') app.appendChild(renderHealthTab(d));
     else app.appendChild(renderTeamTab(d));
 
     app.appendChild(el('footer', { class: 'foot' }, [
@@ -2675,7 +2799,7 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
   const locale = view.locale === 'zh' ? 'zh' : 'en'
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
-  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
+  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
   // `--examples` renders a shareable page. Embedding the real store in it (the
   // old behaviour, via `realView`) leaked real claims, pending proposals and
   // internal paths into the HTML even though the initial tab was the example.
@@ -2856,12 +2980,14 @@ export function cmdUi(flags, args, cwd) {
     ? [
         `nebis · AI 资产库（${view.source === 'example' ? '示例数据' : (scope === 'project' ? '项目库' : '个人库')} · ${view.projectName}）`,
         `已沉淀 ${s.totalAssets} 条资产（${s.rules} 条经验 · ${s.playbooks} 个模板）· 近 ${days} 天复用 ${s.reusesInWindow} 次 · 待沉淀 ${s.pendingCount} 条`,
+        `健康告警 ${view.health?.issueCount ?? 0} 条 · 规则冲突 ${view.conflicts?.total ?? 0} 条`,
         s.teamCount > 0 ? `团队可用资产：${s.teamCount} 条` : '团队资产目录：未配置或暂无条目',
         '运行 `nebis ui --write` 生成可交互的离线 HTML 资产页（加 `--examples` 查看研发+职能完整示例）。',
       ]
     : [
         `nebis · AI Asset Library (${view.source === 'example' ? 'example' : scope} · ${view.projectName})`,
         `${s.totalAssets} saved assets (${s.rules} rules, ${s.playbooks} playbooks) · ${s.reusesInWindow} reuses in ${days}d · ${s.pendingCount} to capture`,
+        `${view.health?.issueCount ?? 0} health alert(s) · ${view.conflicts?.total ?? 0} rule conflict(s)`,
         s.teamCount > 0 ? `Team assets: ${s.teamCount}` : 'Team catalog: not configured or empty',
         'Run `nebis ui --write` to save the offline interactive HTML page (add `--examples` for sample data).',
       ]

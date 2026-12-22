@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
 
 /**
@@ -149,6 +150,10 @@ function transcriptDetails(value) {
   return { claude: { usage, corrections: value.corrections.map(link) } }
 }
 
+function todayStamp() {
+  return new Date().toISOString().slice(0, 10).replace(/-/g, '')
+}
+
 export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source = 'agent' } = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RecordError('record must be a JSON object')
@@ -195,6 +200,12 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
   const parsed = typeof raw.ts === 'string' ? Date.parse(raw.ts) : NaN
   const ts =
     Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
+  // Every observation gets an immutable kernel-assigned id. Callers cannot
+  // supply or collide one; older queue rows without an id remain readable.
+  const day = Number.isFinite(Date.parse(ts))
+    ? new Date(Date.parse(ts)).toISOString().slice(0, 10).replace(/-/g, '')
+    : todayStamp()
+  const id = `obs-${day}-${randomBytes(6).toString('hex')}`
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   const given = raw.session ?? raw.session_id
@@ -215,6 +226,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     if (fields.billing || turnTokens) fields.usageKind = 'turn'
   }
   return {
+    id,
     ts,
     // Which layer observed this, not just which tool it names. A record that
     // says `tool: claude-code` can still have been composed by an agent; the

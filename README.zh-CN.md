@@ -176,14 +176,14 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 ### 实际验证状态
 
-`·` 表示本地未实测，不代表不可用：
+`·` 表示本地未实测，不代表不可用。验证状态由 `packages/cli/src/adapters.mjs` 维护并由测试校验：
 
 | 工具 | 结构 | 运行时 | 事件 | 端到端 | 验证环境 |
 |---|:--:|:--:|:--:|:--:|---|
 | Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332 —— 实测 `claude -p` SessionEnd 与转录解析 |
-| Codex CLI | ✓ | ✓ | ✓ | · | 0.172.0 —— `hooks/list` 解析通过；未在本地执行授权轮次 |
+| Codex CLI | ✓ | ✓ | ✓ | ✓ | 0.172.0 —— `/hooks` 信任后的运行端到端写入原生钩子记录 |
 | Cursor | · | · | · | · | 本地无安装包；依据官方文档编写 |
-| ZCode | ✓ | ✓ | · | · | Stop 钩子接入；已通过 4.2.0 桌面端回归测试 |
+| ZCode | ✓ | ✓ | · | · | 0.18.0 —— 实测 `zcode -p` Stop 载荷（4.2.0 桌面端完整事件组合单独检测） |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 —— `event.subscribe` + `session.context`，实测写入 S1/S2 |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 —— Cordis 插件实测写入 `turn/end` 记录 |
 | WorkBuddy 桌面端 | ✓ | ✓ | ✓ | ✓ | 5.13.2 —— 配置被识别、3/3 工具启用、真实 capture 记录、接受后导出上架技能并在下一任务召回命中 |
@@ -228,7 +228,10 @@ nebis remote provider doctor
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
+| `RECALL_STACK_TAGS` | 可选的项目技术栈 slug 列表（最多 16 项，如 `["react", "typescript"]`）；显式声明不交集 `stack:` / `stack:<tag>` 的候选会被过滤，未声明技术栈的通用知识照常召回 |
 | `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
+| `SKILL_VERIFICATION_RULES` | 可选的按序规则（最多 32 条），按 `namePrefix` / `category` / `tag` 为单条技能指定 `"before-after"` 或 `"replay"`；首条命中生效，未命中回退到 `SKILL_VERIFICATION` |
+| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST` | 团队/CI 隔离策略（默认 `false`）：强制 Docker 网络 `none`、`mount` 默认 `"ro"` 并拒绝 `"rw"`，可选要求镜像固定 `@sha256` 摘要 |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
 | `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
 | `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |
@@ -263,7 +266,7 @@ nebis remote provider doctor
 
 ## 闸门证明了什么，又没有证明什么
 
-- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`）；技能改动拥有与 `sha256(patch.after)` 一致的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
+- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动拥有与 `sha256(patch.after)` 一致的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
 - **未证明**：检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
@@ -335,7 +338,7 @@ nebis remote provider doctor
 - **默认不自动合入**：`AUTO_MERGE_MEMORY_ADD: false`；开启后也仅限高置信度且证据充分的新增记忆自动合入（技能、修改、退役一律不自动合入）。
 - **闸门只验证来源与过程，不保证事实正确**：回放检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
-- **容器隔离测试范围**：回放默认使用白名单环境变量；Docker 隔离路径（`executor: { type: "docker" }`）已通过桩命令单测，尚未在本地真实容器守护进程中实跑。
+- **容器隔离与测试范围**：回放默认使用白名单环境变量；Docker 运行在 `REPLAY_REQUIRE_ISOLATION` 下默认 `"ro"` 只读挂载（需写构建产物可声明 `"snapshot"` 临时副本），固定附加安全基线（cap-drop ALL、no-new-privileges、pids-limit 256、memory 1g），并由 GitHub Actions 的真实 Docker daemon 集成测试（`NEBIS_TEST_DOCKER=1`）验证正/负向边界。
 - **记忆与导出上限**：`nebis-memory` 最多渲染 `100` 条有效记忆且单条超过 `500` 字符截断为 `…`；`tier: domain`/`case` 技能通过 `nebis-index` 按需索引而不直接链接。
 
 ## 在真实宿主上验证

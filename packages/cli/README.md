@@ -26,7 +26,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 ## What it refuses to do
 
-- Accept a proposal without `evidence[]`, or accept a skill change without valid T2 `beforeAfter` examples (default) or a matching T3 `replay.runId` and `candidateHash === sha256(patch.after)` when `SKILL_VERIFICATION: "replay"`.
+- Accept a proposal without `evidence[]`, or accept a skill change without valid T2 `beforeAfter` examples (default) or a matching T3 `replay.runId` and `candidateHash === sha256(patch.after)` when `SKILL_VERIFICATION: "replay"` or a matching `SKILL_VERIFICATION_RULES` entry requires replay.
 - Score a `number` replay card whose command exited non-zero (`command-failed`) or trust agent-typed σ over measured replay variance.
 - Modify risk rules (`rule-tampering`), write to `--scope team`, or overwrite a skill/memory whose `baseHash` changed (even with `--force`).
 - Publish unmerged proposals, private projects, path-leaking bodies, or (by default / in `publish all`) user-scope claims without an originating repository (an explicit single-item `publish <id> --scope user --write --force` may publish a reviewed cross-project/non-git item as `project: global`, while local-path and other fences stay non-overridable).

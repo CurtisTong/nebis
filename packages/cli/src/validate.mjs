@@ -27,6 +27,11 @@ const MAX_BEFORE_AFTER_BYTES = 8 * 1024
 const MAX_SESSION = 128
 const MAX_EVIDENCE = 20
 const MAX_STEP = 100000
+// Kernel-assigned observation ids: obs-YYYYMMDD-<12 hex>. A proposal written
+// against an older kernel may still carry no id; when it does, the gate checks
+// the exact observation rather than the whole session.
+const OBSERVATION_ID = /^obs-\d{8}-[a-f0-9]{12}$/
+const SAFE_OBSERVATION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 // A skill body is loaded into the agent's context and copied into versions/ on
 // every later write. Real SKILL.md files are a few KB; 256 KiB is generous and
 // still refuses a 5 MB paste.
@@ -37,7 +42,7 @@ const KIND = /^[a-z][a-z0-9-]{0,23}$/
 // Tags are matched against by people and by `status`, not rendered as prose, so
 // they are slugs. Eight is enough to characterise a claim and few enough that
 // the list stays a filter rather than a description.
-const TAG = /^[a-z][a-z0-9-]{0,23}$/
+const TAG = /^[a-z][a-z0-9:-]{0,23}$/
 const MAX_TAGS = 8
 /** A lifecycle date is a day, not a timestamp: `validUntil` means "through". */
 const DAY = /^\d{4}-\d{2}-\d{2}$/
@@ -326,6 +331,7 @@ export function assertProposalShape(proposal) {
   // makes a proposal look better supported than it is, which is the one thing
   // this field exists to prevent.
   const seenEvidence = new Map()
+  const seenObservationIds = new Map()
   proposal.evidence.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new ValidationError(`evidence[${index}] must be an object`)
@@ -344,6 +350,22 @@ export function assertProposalShape(proposal) {
     }
     if (!EVIDENCE_SIGNALS.has(entry.signal)) {
       throw new ValidationError(`evidence[${index}].signal must be S1 or S2`)
+    }
+    if (entry.observationId !== undefined) {
+      const value = entry.observationId
+      if (typeof value !== 'string' || value.length === 0 || value.length > 64 ||
+          /[\s\p{Cc}\p{Cf}]/u.test(value) ||
+          (value.startsWith('obs-') ? !OBSERVATION_ID.test(value) : !SAFE_OBSERVATION_ID.test(value))) {
+        throw new ValidationError(
+          `evidence[${index}].observationId must be obs-YYYYMMDD-<12 hex> or a safe identifier of at most 64 characters`,
+        )
+      }
+      if (seenObservationIds.has(value)) {
+        throw new ValidationError(
+          `evidence[${index}] repeats evidence[${seenObservationIds.get(value)}].observationId (${value}); one observation cannot count twice`,
+        )
+      }
+      seenObservationIds.set(value, index)
     }
     const key = `${entry.session}\u0000${entry.step}\u0000${entry.signal}`
     if (seenEvidence.has(key)) {

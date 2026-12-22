@@ -120,6 +120,10 @@ export const REFUSAL_ADVICE = {
     en: 'a before-after skill proposal needs distinct, non-empty before and after examples',
     zh: '前后对比核验（before-after）提案需要提供非空且不同的 before 和 after 示例',
   },
+  'replay-required-by-policy': {
+    en: 'SKILL_VERIFICATION_RULES matched this skill and requires a replay run; run `nebis replay run` and bind the run, or have a human review and explicitly override with --force',
+    zh: 'SKILL_VERIFICATION_RULES 命中了这条技能核验策略并要求回放实测；请运行 `nebis replay run` 并把结果绑定到提案，或由人工核对后显式使用 --force',
+  },
   'replay-target-mismatch': { en: 'the run measured a different target', zh: '那次运行测的是另一个目标' },
   'replay-candidate-mismatch': {
     en: 'the run measured a different body than the one about to be written',
@@ -144,6 +148,10 @@ export const REFUSAL_ADVICE = {
   'replay-not-isolated': {
     en: 'this store requires the run to execute in an isolated sandbox',
     zh: '本存储库要求这次运行在隔离沙箱里执行',
+  },
+  'replay-image-digest-required': {
+    en: 'this store requires the container image to be pinned by an @sha256 digest; re-run with a digest-pinned image',
+    zh: '本存储库要求容器镜像必须使用 @sha256 摘要固定版本；请改用带摘要的镜像重新运行',
   },
   'replay-stale': {
     en: 'the body changed after the run, so the numbers describe an older body',
@@ -172,6 +180,18 @@ export const REFUSAL_ADVICE = {
   'evidence-correction-weak': {
     en: 'the correction was a preference or an instruction, not a rejection of the work',
     zh: '这次纠正只是一个偏好或一条指示，不是对工作的否定',
+  },
+  'evidence-observation-missing': {
+    en: 'the cited observationId is not in the retained queue; cite an id printed by `nebis reflect` or verify the retention window',
+    zh: '引用的 observationId 不在保留的队列里；请引用 `nebis reflect` 输出的 id，或确认是否已超出保留期',
+  },
+  'evidence-observation-session-mismatch': {
+    en: 'the cited observationId belongs to a different session than the evidence entry claims',
+    zh: '引用的 observationId 属于另一条会话，与证据条目声明的 session 不一致',
+  },
+  'evidence-observation-signal-mismatch': {
+    en: 'the cited observation did not contain the signal the evidence entry claims',
+    zh: '引用的那条观测并没有包含证据条目所声称的信号',
   },
   'add-over-existing': {
     en: 'the target now exists, so an add would overwrite it; re-propose it as an amend',
@@ -286,13 +306,18 @@ const RULES = [
   [/^replay-target-mismatch/i, 'replay-target-mismatch', 'evidence'],
   [/^replay-task-changed/i, 'replay-task-changed', 'evidence'],
   [/^replay-not-isolated/i, 'replay-not-isolated', 'evidence'],
+  [/^replay-image-digest-required/i, 'replay-image-digest-required', 'evidence'],
   [/^replay-run-missing/i, 'replay-run-missing', 'evidence'],
+  [/^replay-required-by-policy/i, 'replay-required-by-policy', 'evidence'],
   [/^before-after-missing/i, 'before-after-missing', 'evidence'],
   [/^evidence-not-observed/i, 'evidence-not-observed', 'evidence'],
   [/^evidence-unverifiable/i, 'evidence-unverifiable', 'unverifiable'],
   [/^evidence-signal-unobserved/i, 'evidence-signal-unobserved', 'evidence'],
   [/^evidence-agent-asserted/i, 'evidence-agent-asserted', 'evidence'],
   [/^evidence-correction-weak/i, 'evidence-correction-weak', 'evidence'],
+  [/^evidence-observation-missing/i, 'evidence-observation-missing', 'evidence'],
+  [/^evidence-observation-session-mismatch/i, 'evidence-observation-session-mismatch', 'evidence'],
+  [/^evidence-observation-signal-mismatch/i, 'evidence-observation-signal-mismatch', 'evidence'],
   [/^memory base hash mismatch/i, 'memory-base-hash-mismatch', 'evidence'],
 
   [/^base hash mismatch/i, 'base-hash-mismatch', 'stale'],

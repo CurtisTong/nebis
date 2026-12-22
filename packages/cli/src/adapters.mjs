@@ -454,12 +454,18 @@ export const KNOWN_EXTERNAL = [
  */
 export const VERIFICATION = {
   'claude-code': {
+    tier: 'T0',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '2.1.332',
+    testedAt: '2026-12-21',
     verifiedOn: 'Claude Code 2.1.332 (real `claude -p` SessionEnd; native transcript)',
     gaps: [],
   },
   codex: {
+    tier: 'T0',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '0.172.0',
+    testedAt: '2026-12-21',
     verifiedOn:
       'codex-cli 0.172.0 (a `/hooks`-trusted run recorded a native-hook record end to end, no bypass flag)',
     // First use on a machine still needs `/hooks` trust — Codex runs an untrusted
@@ -468,12 +474,23 @@ export const VERIFICATION = {
     gaps: [],
   },
   cursor: {
+    tier: 'T0',
     levels: { schema: false, runtime: false, events: false, e2e: false },
+    testedVersion: null,
+    testedAt: null,
     verifiedOn: null,
-    gaps: ['no Cursor install was available: the schema follows the vendor docs and nothing has been run'],
+    gaps: [
+      'schema: no Cursor install was available: the schema follows the vendor docs and nothing has been run',
+      'runtime: no Cursor install was available to run the wired hook',
+      'events: no Cursor install was available to inspect the payload fields the kernel reads',
+      'e2e: no Cursor install was available to run an end-to-end session',
+    ],
   },
   zcode: {
+    tier: 'T0*',
     levels: { schema: true, runtime: true, events: false, e2e: false },
+    testedVersion: '0.18.0',
+    testedAt: '2026-12-21',
     verifiedOn: 'ZCode 0.18.0 (real `zcode -p` Stop payload recorded)',
     gaps: [
       'events: Stop alone lacks tool results and corrections. Opt into UserPromptSubmit and PostToolUseFailure with --auto-recall.',
@@ -481,17 +498,26 @@ export const VERIFICATION = {
     ],
   },
   'deepseek-harness': {
+    tier: 'T1',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '0.2.2-rc.5',
+    testedAt: '2026-12-21',
     verifiedOn: 'DeepSeek Harness 0.2.2-rc.5 (plugin on session/event, a real turn recorded)',
     gaps: [],
   },
   opencode: {
+    tier: 'T1',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '2.5.0',
+    testedAt: '2026-12-21',
     verifiedOn: 'opencode 2.5.0 ({ id, setup } + event.subscribe + session.context); the 1.x server() path is kept but not re-measured',
     gaps: [],
   },
   workbuddy: {
+    tier: 'T1',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '5.13.2',
+    testedAt: '2026-12-21',
     verifiedOn:
       'WorkBuddy 5.13.2 desktop (real mcp.json accepted and nebis shown green with 3/3 tools; real capture recorded; accepted proposal exported and skills uploaded, then recalled in the next task)',
     gaps: [],
@@ -741,7 +767,10 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     })
   })
   const measured = desktop ? {
+    tier: 'T0*',
     levels: { schema: true, runtime: true, events: true, e2e: true },
+    testedVersion: '4.2.0',
+    testedAt: '2026-12-21',
     verifiedOn: 'ZCode 4.2.0 (0.18.4 desktop surface, isolated user hooks and loopback model stub)',
     gaps: ['Project hooks require a separate trust review. Verification describes this event combination, not local activation.'],
   } : VERIFICATION[adapter.id] ?? null
@@ -784,6 +813,8 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     resume: adapter.resume ?? null,
     verification,
     verifiedOn: measured?.verifiedOn ?? adapter.verifiedOn ?? null,
+    testedVersion: measured?.testedVersion ?? adapter.testedVersion ?? null,
+    testedAt: measured?.testedAt ?? adapter.testedAt ?? null,
     gaps,
     // How many of the four levels hold. `4/4` and `1/4` are the numbers a reader
     // compares; the booleans are what a script branches on.

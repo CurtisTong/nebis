@@ -14,9 +14,9 @@ npm i -D @nebis/opencode
 
 ## 工作机制
 
-- **轮次订阅**：同时订阅 `session.execution.succeeded`、`.failed`、`.interrupted` 与 `session.idle`，按轮次去重并每轮写入一条记录（包含无报错轮次）。
+- **轮次订阅**：同时订阅 `session.execution.succeeded`、`.failed`、`.interrupted` 与 `session.idle`，按轮次去重并每轮写入一条记录（包含无报错轮次）；2.x 中消息列表越过已记录边界（`recordedLength`/`recordedLastKey`）时会重新开始一轮，连续只有 `session.idle` 的轮次也能各记一次。
 - **2.x 与 1.x 兼容**：同时支持 opencode 2.x（`{ id: "nebis", setup }`、`event.subscribe`、`session.context`，按消息边界统计增量）与旧版 1.x（`server()`、`session.messages`）。
-- **信号与计费**：非零 bash 退出（`status: "completed"` 且 `metadata.exit` 非零）触发 S1；助手动作后的用户纠正触发 S2（如「错了，应该用 pnpm」计为明确纠正、「以后提交前都要跑 npm test」计为长期偏好；含临时限定的使用 `temporary#` 摘要）。当同轮单一模型且 `providerID`、`modelID` 与四项 Token 计数完整时写入 `billing`。
+- **信号与计费**：非零 bash 退出（`status: "completed"` 且 `metadata.exit` 非零）触发 S1；助手动作后的用户纠正触发 S2（如「错了，应该用 pnpm」计为明确纠正、「以后提交前都要跑 npm test」计为长期偏好；含临时限定的使用 `temporary#` 摘要）。宿主注入块（`<skill_content>`、`<skill_resources>`、`<system-reminder>`、定时提醒等）在 S2 识别与召回提示中都会被忽略；问句或否定子句（`What is wrong…?`、`That is not wrong`、`不用重做`）不计 S2，但同一消息的其他子句仍可构成纠正（`这里不用重做，但另一处重做` 计为明确纠正）。当同轮单一模型且 `providerID`、`modelID` 与四项 Token 计数完整时写入 `billing`。
 
 ## OpenCode 1.x 可选任务前召回
 

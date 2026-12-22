@@ -6,7 +6,7 @@ import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from 
 import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking-policy.mjs'
 import { manualPolicies } from './govern-policy.mjs'
-import { DEFAULTS, recallSources, recallTaskTypes, semanticGroups } from './risk.mjs'
+import { DEFAULTS, recallSources, recallStackTags, recallTaskTypes, semanticGroups } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { chineseText } from './locale.mjs'
 import { findProjectRoot } from './scope.mjs'
@@ -87,6 +87,58 @@ function promotedMemory(entry) {
   return new Set(entry.promotedFrom.map((root) => path.resolve(root.trim()))).size >= 2
 }
 
+function frontmatterList(front, key) {
+  const inline = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)
+  if (!inline) return []
+  const raw = inline[1].trim()
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    return raw.slice(1, -1).split(',').map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  }
+  if (raw !== '') return raw.split(/[,\s]+/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  const lines = front.split(/\r?\n/)
+  const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*$`).test(line.trim()))
+  if (start < 0) return []
+  const items = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const item = /^\s*-\s*(.+?)\s*$/.exec(lines[i])
+    if (!item) break
+    items.push(item[1].replace(/^['"]|['"]$/g, ''))
+  }
+  return items
+}
+
+function stackValues(values) {
+  const stacks = new Set()
+  for (const raw of values) {
+    const value = String(raw ?? '').trim().toLowerCase()
+    if (!value) continue
+    if (value.startsWith('stack:')) stacks.add(value.slice('stack:'.length))
+    else if (value.startsWith('stack-')) stacks.add(value.slice('stack-'.length))
+  }
+  return [...stacks]
+}
+
+function declaredMemoryStacks(entry, tags) {
+  const stacks = new Set(stackValues(tags))
+  if (Array.isArray(entry?.stack)) {
+    for (const item of entry.stack) if (typeof item === 'string' && item.trim()) stacks.add(item.trim().toLowerCase())
+  }
+  return [...stacks]
+}
+
+function declaredSkillStacks(body) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(body ?? ''))?.[1] ?? ''
+  if (!front) return []
+  const stacks = new Set(frontmatterList(front, 'stack').map((item) => item.trim().toLowerCase()).filter(Boolean))
+  for (const value of stackValues(frontmatterList(front, 'tags'))) stacks.add(value)
+  return [...stacks]
+}
+
+function stackAllowed(activeStacks, declared) {
+  if (!activeStacks.size || !declared.length) return true
+  return declared.some((stack) => activeStacks.has(stack))
+}
+
 // 外部目录中的链接不能把授权范围扩展到其他项目或个人技能。
 function withinSkillSource(root, file) {
   try {
@@ -105,6 +157,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const rank = matcher(text, Boolean(documents), groups)
   if (!rank) return { hits: [], warnings: [] }
   const project = findProjectRoot(cwd)
+  const activeStacks = new Set(recallStackTags(config?.RECALL_STACK_TAGS) ?? [])
   const candidates = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
   const seenClaims = new Set()
@@ -131,8 +184,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         const key = claimKey(claim)
         if (seen?.size && seen.has(historyId(scopes[0], scope, `memory:${entry.id}@${memoryHash(entry)}`))) knownClaims.add(key)
         if (!claim || !key || seenClaims.has(key)) continue
-        documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
+        if (!stackAllowed(activeStacks, declaredMemoryStacks(entry, tags))) continue
+        documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
         const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
         const relevance = rank([tags.join(' '), when].filter(Boolean).join(' '), claim)
@@ -173,6 +227,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
       const body = skill.text ?? readSkill(scope, name, { cwd })?.text
       if (!body) continue
+      if (!stackAllowed(activeStacks, declaredSkillStacks(body))) continue
       documents?.push({ kind: 'skill', scope, id: name, text: body })
       const description = descriptionOf(body)
       const relevance = rank(name, description)

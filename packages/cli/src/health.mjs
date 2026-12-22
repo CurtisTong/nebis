@@ -194,6 +194,39 @@ export function buildHealth(scope, cwd, { days = 30, now = Date.now() } = {}) {
   return { scope, window, skills, excluded, warnings: [...warnings], note }
 }
 
+/**
+ * Pure data summary reused by `nebis ui`. Lists skills that need attention
+ * (high-risk review or insufficient/stale read evidence) with a next command.
+ */
+export function healthSummary(scope, cwd, { days = 30, now = Date.now(), limit = 20 } = {}) {
+  const report = buildHealth(scope, cwd, { days, now })
+  const attention = report.skills.filter((skill) =>
+    skill.priority === 'review' || ['insufficient-data', 'stale', 'check-coverage'].includes(skill.status))
+  const issues = attention.slice(0, limit).map((skill) => ({
+    name: skill.name,
+    priority: skill.priority,
+    status: skill.status,
+    sessions: skill.sessions,
+    failedSessions: skill.failedSessions,
+    correctedSessions: skill.correctedSessions,
+    failureRate: skill.failureRate,
+    correctionRate: skill.correctionRate,
+    lastReadAt: skill.lastReadAt,
+    reasons: skill.reasons,
+    command: `nebis asset improve ${skill.name}`,
+  }))
+  return {
+    scope: report.scope,
+    window: report.window,
+    days: report.window.days,
+    totalSkills: report.skills.length,
+    issueCount: attention.length,
+    issues,
+    warnings: report.warnings,
+    note: report.note,
+  }
+}
+
 export function cmdHealth(flags, args, cwd) {
   if (args.length || flags.write || flags.rollback) die('health is read-only and takes no positional arguments', 2)
   if (flags.scope !== undefined && !['project', 'user'].includes(flags.scope)) die('health --scope must be project or user', 2)

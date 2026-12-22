@@ -103,10 +103,27 @@ function correctionCategory(text) {
 function isInjectedBlock(text) {
   const value = String(text ?? '').trimStart()
   return (
-    /^<(skill_content|skill_resources|system-reminder|command-message|local-command-stdout|goal_round|goal_complete|subagent-settled|tool-jobs|user-approval|schedule)\b/i.test(value) ||
+    /^<(skill_content|skill_resources|system-reminder|command-message|local-command-stdout|goal_round|goal_complete|subagent-settled|tool-jobs|user-approval|schedule|nebis-recall|nebis-memory|nebis-context)\b/i.test(value) ||
     value.startsWith('Background subagent ') ||
     value.startsWith('[SCHEDULE REMINDER BATCH]')
   )
+}
+
+/**
+ * Whether a user-role message is host/skill injected context rather than a
+ * person speaking. Mirrors DSH's two guards: structural metadata first
+ * (`synthetic`, `ignored`, non-user `source.kind` — fail closed), then the
+ * known host markup prefix fallback for captures that carry no metadata.
+ */
+function isInjectedContext(text, rawMessage) {
+  const info = rawMessage?.info && typeof rawMessage.info === 'object' ? rawMessage.info : null
+  for (const message of [rawMessage, info]) {
+    if (!message || typeof message !== 'object') continue
+    if (message.synthetic === true || message.ignored === true) return true
+    const kind = message.source?.kind
+    if (kind !== undefined && kind !== null && kind !== 'user') return true
+  }
+  return isInjectedBlock(text)
 }
 
 function looksLikeCorrection(text) {
@@ -273,7 +290,10 @@ function summarize(messages, sessionId, sawAgentAction = false, billingStart = 0
       }
       // Injected blocks are skipped before the heuristic runs, exactly where DSH
       // does it: the guard belongs to the reader, not to the pattern list.
-      if (part?.type === 'text' && !part.synthetic && !part.ignored && role === 'user' && sawAgentAction && !isInjectedBlock(part.text) && looksLikeCorrection(part.text)) {
+      const partNonHuman = part?.synthetic === true || part?.ignored === true ||
+        (part?.source?.kind !== undefined && part?.source?.kind !== null && part.source.kind !== 'user')
+      if (part?.type === 'text' && !partNonHuman && role === 'user' && sawAgentAction &&
+          !isInjectedContext(part.text, raw) && looksLikeCorrection(part.text)) {
         corrections += 1
         const ref = correctionRef(part.text)
         if (ref !== '') correctionRefs.push(ref)
@@ -464,7 +484,7 @@ function currentTurn(messages, state) {
     (requestIndex < 0 || messageKey(messages[requestIndex]) === requestKey)
   const latest = messages.findLastIndex((message) => {
     const { role, parts } = normalizeMessage(message)
-    return role === 'user' && parts.some((part) => part?.type === 'text' && !isInjectedBlock(part.text))
+    return role === 'user' && parts.some((part) => part?.type === 'text' && !isInjectedContext(part.text, message))
   })
   // 首次接入、上下文压缩或上轮读取失败时，跳过最近一次请求之前的历史。
   let start = continues ? length : 0
@@ -706,6 +726,6 @@ const nebisPlugin = {
  * So: one default export, and the detectors hang off it for the drift test in
  * `packages/cli/test/plugins.mjs` to compare against the kernel and the dsh plugin.
  */
-nebisPlugin.detectors = { correctionCategory, looksLikeCorrection, isToolFailure, summarize }
+nebisPlugin.detectors = { correctionCategory, looksLikeCorrection, isToolFailure, isInjectedContext, summarize }
 
 export default nebisPlugin

@@ -127,8 +127,13 @@ async function publish(packages, io) {
       const detail = npmError(error)
       const token = process.env.NPM_PUBLISH_TOKEN
       // 新包在 npm 上尚不存在，无法提前配置 Trusted Publisher，OIDC 必然
-      // ENEEDAUTH；仅在此时用工作流传入的一次性 token 兜底，不改默认 OIDC 路径。
+      // ENEEDAUTH；仅在确认包本身从未发布过时用工作流传入的一次性 token 兜底，
+      // 不改默认 OIDC 路径，也不掩盖已有包的权限问题。
       if (!token || !/\bENEEDAUTH\b|need auth|404 Not Found - PUT/i.test(detail)) throw error
+      const lookup = await get(`${registry}/${encodeURIComponent(pkg.name)}`, {
+        signal: AbortSignal.timeout(20_000), redirect: 'error',
+      })
+      if (lookup.status !== 404) throw error
       const authDir = mkdtempSync(join(tmpdir(), 'nebis-npm-auth-'))
       const authFile = join(authDir, '.npmrc')
       try {

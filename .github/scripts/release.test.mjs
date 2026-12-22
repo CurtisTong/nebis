@@ -35,13 +35,18 @@ function fixture({ versions = {}, filter = null } = {}) {
     wait: async (ms) => { time += ms },
     log: (message) => logs.push(message),
     async get(url, opts) {
-      const pkg = packages.find(({ name, version: v }) => url === `${registry}/${encodeURIComponent(name)}/${v}` || url === `${registry}/${name}.tgz`)
+      const pkg = packages.find(({ name, version: v }) =>
+        url === `${registry}/${encodeURIComponent(name)}` ||
+        url === `${registry}/${encodeURIComponent(name)}/${v}` ||
+        url === `${registry}/${name}.tgz`)
       if (!pkg) throw new Error(`意料外的查询 ${url}`)
       const tar = url.endsWith('.tgz')
-      const stage = tar ? 'tarball' : 'doc'
+      const stage = tar ? 'tarball' : url === `${registry}/${encodeURIComponent(pkg.name)}` ? 'package' : 'doc'
       calls.push({ stage, name: pkg.name, time, signal: opts.signal })
       const doc = { name: pkg.name, version: pkg.version, gitHead: sha, dist: { integrity: pkg.integrity, tarball: `${registry}/${pkg.name}.tgz` } }
-      return io.reply?.(pkg.name, stage, doc) ?? (tar ? new Response(`${pkg.name}@${pkg.version}`) : Response.json(doc))
+      return io.reply?.(pkg.name, stage, doc) ?? (tar
+        ? new Response(`${pkg.name}@${pkg.version}`)
+        : stage === 'package' ? absent() : Response.json(doc))
     },
     async run(file, args, opts = {}) {
       if (file === 'git') return sha
@@ -225,6 +230,25 @@ test('新包 OIDC 无权限时用一次性 NPM_PUBLISH_TOKEN 兜底并清除临�
     assert.equal(writes.length, 14)
     assert.ok(logs.some((line) => line.includes('首次发布 token')))
     assert.equal(existsSync(authSeen), false)
+  } finally {
+    if (previous === undefined) delete process.env.NPM_PUBLISH_TOKEN
+    else process.env.NPM_PUBLISH_TOKEN = previous
+  }
+})
+
+test('已有包认证失败时不用一次性 NPM_PUBLISH_TOKEN 兜底', async () => {
+  const previous = process.env.NPM_PUBLISH_TOKEN
+  process.env.NPM_PUBLISH_TOKEN = 'npm_fixture_token'
+  try {
+    for (const code of ['ENEEDAUTH', '404 Not Found - PUT']) {
+      const { io, writes } = fixture()
+      io.reply = (name, stage) => stage === 'package'
+        ? Response.json({ name, versions: { [version]: {} } })
+        : absent()
+      io.onPublish = () => { throw error(code) }
+      await assert.rejects(release('publish', io), new RegExp(code))
+      assert.deepEqual(writes, ['packages/cli'], code)
+    }
   } finally {
     if (previous === undefined) delete process.env.NPM_PUBLISH_TOKEN
     else process.env.NPM_PUBLISH_TOKEN = previous

@@ -306,7 +306,7 @@ export function cmdReflect(flags, cwd) {
     // hold a newline.
     ...records.map(
       (record) =>
-        `  ${record.ts}  ${oneLine(record.tool)}  ${oneLine(record.outcome)}  ${summarize(record)}`,
+        `  ${record.ts}  ${oneLine(record.tool)}  ${oneLine(record.outcome)}  ${summarize(record)}${record.id ? `  id=${oneLine(record.id)}` : ''}`,
     ),
     '',
     'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
