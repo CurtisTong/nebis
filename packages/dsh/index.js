@@ -278,42 +278,56 @@ function routeOf(event) {
  * 路由按 `model/selection`、`request/header`、上一轮继承的顺序取用；本轮内
  * 观察到两个不同路由时整轮不记（换过模型，合并会把两笔账单记到一个模型上）。
  */
-function accumulateUsage(events, previousRoute = null) {
+export function createUsageAccumulator(previousRoute = null) {
   const routes = new Set()
   let route = null
   const totals = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
   let messages = 0
   let complete = true
-  for (const event of events) {
-    const named = routeOf(event)
-    if (named) {
-      // `model/selection` wins over `request/header` when both name a route this
-      // turn: it is the explicit choice, and the header is what it resolved to.
-      if (!route || event?.type === 'model/selection') route = named
-      routes.add(JSON.stringify([named.provider, named.model]))
-      continue
-    }
-    const data = event?.data ?? event
-    if (event?.type !== 'assistant/message' || data?.message?.role !== 'assistant') continue
-    messages += 1
-    const usage = data?.usage
-    const input = usage?.inputTokens
-    const output = usage?.outputTokens
-    if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) { complete = false; continue }
-    const cacheRead = usage?.cacheReadTokens ?? 0
-    const cacheWrite = usage?.cacheWriteTokens ?? 0
-    if (![cacheRead, cacheWrite].every((n) => Number.isSafeInteger(n) && n >= 0)) { complete = false; continue }
-    totals.input += input
-    totals.cacheRead += cacheRead
-    totals.cacheWrite += cacheWrite
-    totals.output += output
+  return {
+    observe(event) {
+      const named = routeOf(event)
+      if (named) {
+        // `model/selection` wins over `request/header` when both name a route this
+        // turn: it is the explicit choice, and the header is what it resolved to.
+        if (!route || event?.type === 'model/selection') route = named
+        routes.add(JSON.stringify([named.provider, named.model]))
+        return
+      }
+      const data = event?.data ?? event
+      if (event?.type !== 'assistant/message' || data?.message?.role !== 'assistant') return
+      messages += 1
+      const usage = data?.usage
+      const input = usage?.inputTokens
+      const output = usage?.outputTokens
+      if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) { complete = false; return }
+      const cacheRead = usage?.cacheReadTokens ?? 0
+      const cacheWrite = usage?.cacheWriteTokens ?? 0
+      if (![cacheRead, cacheWrite].every((n) => Number.isSafeInteger(n) && n >= 0)) { complete = false; return }
+      totals.input += input
+      totals.cacheRead += cacheRead
+      totals.cacheWrite += cacheWrite
+      totals.output += output
+    },
+    result() {
+      // A turn with no route of its own runs on whatever was chosen last; that is the
+      // route the host is still billed against, and the session carried it forward.
+      // Two different routes in one turn must NOT be inherited by the next one: the
+      // first route seen used to be returned and stored, so a later turn with no
+      // route event was billed to the wrong model.
+      if (routes.size > 1) return { route: null }
+      const resolved = route ?? (routes.size === 0 ? previousRoute : null)
+      if (!complete || messages === 0 || !resolved) return { route: resolved }
+      if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return { route: resolved }
+      return { billing: { provider: resolved.provider, model: resolved.model, ...totals }, usageKind: 'turn', route: resolved }
+    },
   }
-  // A turn with no route of its own runs on whatever was chosen last; that is the
-  // route the host is still billed against, and the session carried it forward.
-  const resolved = route ?? (routes.size === 0 ? previousRoute : null)
-  if (!complete || messages === 0 || !resolved || routes.size > 1) return { route: resolved }
-  if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return { route: resolved }
-  return { billing: { provider: resolved.provider, model: resolved.model, ...totals }, usageKind: 'turn', route: resolved }
+}
+
+function accumulateUsage(events, previousRoute = null) {
+  const accumulator = createUsageAccumulator(previousRoute)
+  for (const event of events) accumulator.observe(event)
+  return accumulator.result()
 }
 
 /** Collapse one finished turn's events into the signals the kernel understands. */
@@ -386,7 +400,7 @@ export function summarizeTurn(turn, config = {}) {
   // 上一轮的路由一并传进去：没换模型的那一轮不会自己再报一次选型。
   if (!measurements.billing) {
     measurements = {
-      ...accumulateUsage(events, turn?.previousRoute ?? config.previousRoute ?? null),
+      ...(turn?.usage ?? accumulateUsage(events, turn?.previousRoute ?? config.previousRoute ?? null)),
       ...measurements,
     }
   }
@@ -493,6 +507,17 @@ const NON_CORRECTION_PATTERNS = [
 ]
 const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
 
+// 问句（“What is wrong with this build?”）与否定（“That is not wrong”、
+// “不用重做”）命中了上面的关键词，却不是“代理做错了”的证据。先过这道守卫，
+// 问句和否定句既不算纠正，也不归为 explicit。
+const QUESTION_OR_NEGATED = {
+  question: /[?？]\s*$|^(?:what|why|how|where|when|who|which|is|are|was|were|do|does|did|can|could|should|would|will|have|has)\b|^(?:为什么|为何|怎么|怎样|如何|哪|是否|是不是|能不能|可不可以|有没有)/i,
+  negated: /(?:不|别|不要|不用|不必|无需|没必要|没有必要)(?:用|要|必)?(?:重做|重新来|重新做|改|错|动)|没(?:有)?错|不是错|(?:n'?t|\bnot|\bnever)\s+(?:wrong|redo|redo it|change|be wrong)\b|\b(?:no|don'?t)\s+(?:need|have)\s+to\s+(?:redo|change)\b/i,
+}
+function isQuestionOrNegated(text) {
+  return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
+}
+
 // The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
 // than imported because this package ships on its own.
 const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
@@ -503,6 +528,7 @@ export function correctionCategory(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
+  if (isQuestionOrNegated(trimmed)) return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
   if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
@@ -517,6 +543,7 @@ export function looksLikeCorrection(text) {
   if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
+  if (isQuestionOrNegated(trimmed)) return false
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
@@ -839,7 +866,13 @@ export function apply(ctx, config = {}) {
   // order: re-inserting on write keeps the oldest session at the front.
   const sessions = new Map()
   const sessionState = (sessionId, session) => {
-    const state = sessions.get(sessionId) ?? { sessionId, events: [], reads: createSkillReads(), cwd: cwdOf(session) }
+    const state = sessions.get(sessionId) ?? {
+      sessionId,
+      events: [],
+      usage: createUsageAccumulator(),
+      reads: createSkillReads(),
+      cwd: cwdOf(session),
+    }
     sessions.delete(sessionId)
     sessions.set(sessionId, state)
     while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
@@ -859,6 +892,7 @@ export function apply(ctx, config = {}) {
       const ids = hostIds(event.data ?? event)
       if (state.started && (ids?.turn_id === undefined || ids.turn_id !== state.startIds?.turn_id)) {
         state.events = []
+        state.usage = createUsageAccumulator(state.route ?? null)
         state.reads.drain()
         delete state.recallIds
         delete state.recallCwd
@@ -870,6 +904,11 @@ export function apply(ctx, config = {}) {
     }
     state.events.push(event)
     if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS)
+    // Billing is accumulated as each event arrives, outside the capped window.
+    // A long turn drops its oldest events from `state.events`; recomputing the
+    // bill from that tail silently lost the messages that were dropped.
+    state.usage ??= createUsageAccumulator(state.route ?? null)
+    state.usage.observe(event)
     // Outside the capped window on purpose: the oldest events of a long turn are
     // dropped, and a skill read at the start of one must not be dropped with them.
     state.reads.observe(event)
@@ -885,7 +924,7 @@ export function apply(ctx, config = {}) {
     // Turns already finished in this session: a user message that opens the
     // next turn follows one, so it can be feedback rather than a request.
     const record = summarizeTurn(
-      { sessionId, events, priorTurns: state.turns ?? 0, skillsUsed, previousRoute: state.route ?? null },
+      { sessionId, events, priorTurns: state.turns ?? 0, skillsUsed, previousRoute: state.route ?? null, usage: state.usage.result() },
       config,
     )
     // 记下这一轮的路由，供还没换模型的下一轮继承；它不进发给内核的记录。
@@ -893,6 +932,7 @@ export function apply(ctx, config = {}) {
       state.route = record.route
       delete record.route
     }
+    state.usage = createUsageAccumulator(state.route ?? null)
     // 子进程仍从主目录写用户库，任务归属以宿主报告的项目为准。
     const origin = state.recallCwd ?? state.cwd
     if (origin && path.isAbsolute(origin)) record.cwd = origin

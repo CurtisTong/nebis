@@ -707,21 +707,18 @@ check('automatic retries stop at the attempt budget instead of filling the platf
   if (after !== 5) throw new Error(`attempts grew to ${after}`)
 })
 
-check('a page the search cannot find is verified by the team recent-page listing', () => {
+check('a recent-page listing without a readable body is not a verified publish', () => {
   const fx = fixture()
   const id = mergedMemory(fx, 'A claim the semantic search will never surface.')
   // The live team brain ranks by meaning, not by identity: a page written
   // seconds ago is not in the hits for its own slug (measured 2026-12-10: 192
-  // unrelated hits, ours among none of them). `--list` is ordered by updated_at,
-  // so it is the only read that can answer "did the write land".
-  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_EMPTY_TEAM: '1' } }, 0)
-  if (payload.state !== 'verified') throw new Error(`state=${payload.state} reason=${payload.reason}`)
-  if (payload.remote?.via !== 'listing') throw new Error(`via=${payload.remote?.via}`)
-  if (!payload.remote?.updatedAt) throw new Error('the listing time was not recorded')
-  if (jobOf(fx, id).state !== 'verified') throw new Error(`job=${jobOf(fx, id).state}`)
-  // The body was sent, so the hash is still the one this job published — but the
-  // page was not re-read, and `via` is what tells the two apart.
-  if (payload.remote.bodyHash !== jobOf(fx, id).bodyHash) throw new Error('bodyHash was not carried through')
+  // unrelated hits, ours among none of them). `--list` is ordered by updated_at
+  // but carries no body, so it can say a slug was touched and not what it says.
+  const payload = jsonAt(['publish', id, '--write'], { cwd: fx.dir, env: { ...fx.env, NEBIS_FAKE_EMPTY_TEAM: '1' } }, 1)
+  if (payload.state === 'verified') throw new Error('a listing-only read was reported as verified')
+  if (!/team-not-confirmed/.test(String(payload.reason ?? ''))) throw new Error(`reason=${payload.reason}`)
+  if (!/listing carries no body/.test(String(payload.reason ?? ''))) throw new Error(`reason=${payload.reason}`)
+  if (jobOf(fx, id).state === 'verified') throw new Error(`job=${jobOf(fx, id).state}`)
 })
 
 check('a stale listing entry does not make a failed write look published', () => {

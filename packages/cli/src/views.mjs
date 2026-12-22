@@ -13,7 +13,7 @@ import { INDEX_MARKER, INDEX_SKILL, descriptionOf, indexDescription, tierOf } fr
 import { checkConfigValues } from './risk.mjs'
 import { loadTeam } from './team.mjs'
 import { resolveConfig, resolutionOrder } from './scope.mjs'
-import { listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows } from './store.mjs'
+import { listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, writeSkill } from './store.mjs'
 import { readJson } from './util.mjs'
 import { out } from './cli-core.mjs'
 
@@ -181,6 +181,13 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
   }
 
   try {
+    // The merged body, kept so a failed settle can put the store back. A skill
+    // rollback writes the body first and moves the proposal second; if the move
+    // fails the skill already holds the pre-merge body while the proposal is
+    // still `merged`, and a retry would be refused by the afterHash fence
+    // (`skill changed since merge`) — stuck. Undoing the body write lets the
+    // same rollback be retried from the reviewed state.
+    let mergedBody = null
     if (merged.scope === 'skill') {
       const current = readSkill(scope, merged.target, { cwd })
       if (!current) {
@@ -211,6 +218,7 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
           error: `cannot roll back ${id}: no prior version link; restore a version explicitly with versions --restore`,
         }
       }
+      mergedBody = current.text
       if (beforeHash) {
         const restored = restoreSkill(scope, merged.target, beforeHash, { reason: `rollback:${id}` }, { cwd })
         if (!restored) return { ok: false, error: `cannot roll back ${id}: version ${beforeHash} not found` }
@@ -224,7 +232,29 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
 
     // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
     // time for every bucket instead of relying on each caller to remember.
-    const moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
+    let moved
+    try {
+      moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
+    } catch (err) {
+      // If the proposal already left `merged/`, the move happened and only a
+      // trailing ledger write failed: do not undo the body in that case.
+      const stillMerged = listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === id)
+      if (merged.scope === 'skill' && stillMerged && mergedBody !== null) {
+        try {
+          writeSkill(scope, merged.target, mergedBody, { reason: `rollback:${id}:undo` }, { cwd })
+        } catch (undoErr) {
+          return {
+            ok: false,
+            memoryChanged,
+            error:
+              `cannot roll back ${id}: ${err.message}; the skill body was restored but could not be ` +
+              `put back (${undoErr.message}) — inspect it before retrying`,
+          }
+        }
+      }
+      if (stillMerged) throw err
+      return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
+    }
     if (!moved) throw new Error('proposal not found in merged')
     return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
   } catch (err) {
@@ -297,11 +327,14 @@ export function observedSessions(scope, cwd) {
       /* an unreadable queue simply does not vouch for anything */
     }
   }
-  const sessions = [...seen.keys()].slice(0, 5000)
+  // No cap: the gate treats this list as the complete membership set. A
+  // `slice(0, 5000)` made session #5001 look fabricated (`evidence-not-observed`)
+  // even though the queue held it; the projections below are built from the
+  // same in-memory map either way, so dropping the cap costs nothing extra.
+  const sessions = [...seen.keys()]
   return {
     observedSessions: sessions,
-    // Per session, which signals it actually produced. Bounded by the same
-    // session cap; the values are at most a couple of words.
+    // Per session, which signals it actually produced.
     observedSignals: Object.fromEntries(
       sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
     ),

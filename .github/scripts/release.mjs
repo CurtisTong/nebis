@@ -116,7 +116,9 @@ async function publish(packages, io) {
     pending = await missing(pending)
   }
   async function publishOne(pkg) {
-    const args = ['publish', '--access', 'public', '--tag', 'latest', '--provenance']
+    // A prerelease must not take the `latest` dist-tag away from the stable line.
+    const distTag = /^\d+\.\d+\.\d+-/.test(String(pkg.version ?? '')) ? 'next' : 'latest'
+    const args = ['publish', '--access', 'public', '--tag', distTag, '--provenance']
     try {
       // 必须从目录发布，npm 才会把当前提交写入版本文档的 gitHead。
       await run('npm', args, { cwd: pkg.cwd })

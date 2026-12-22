@@ -33,7 +33,8 @@ function planRemoval(config, before, wiring, adapter, scope, refuse) {
           hooks.push(handler)
           continue
         }
-        if (group.enabled === false || handler.enabled === false) return refuse(`${name} is disabled.`, 'disabled')
+        // Disabled is a reason not to *install*, not a reason to refuse a
+        // removal: the same hook is removable through `adapters --uninstall`.
         removed++
       }
       if (hooks.length || !group.hooks.length) kept.push({ ...group, hooks })
@@ -89,7 +90,9 @@ function inspectWiring(adapter, opts) {
   const hookSwitch = adapter.wire?.enableSwitch
   const enabled = hookSwitch ? valueAt(config, hookSwitch.path) : undefined
   if (enabled !== undefined && typeof enabled !== 'boolean') return refuse('Invalid hook enable switch.')
-  if (hookSwitch && enabled === hookSwitch.off) return refuse(hookSwitch.reason, 'disabled')
+  // The global disable switch blocks installing/upgrading; uninstalling must
+  // still be possible or a user who disabled the hooks could never remove them.
+  if (!opts.uninstall && hookSwitch && enabled === hookSwitch.off) return refuse(hookSwitch.reason, 'disabled')
   const current = hooksOf(config, adapter)
   if (current !== undefined && !object(current)) return refuse('Invalid hook events object.')
   for (const name of events[tool]) {

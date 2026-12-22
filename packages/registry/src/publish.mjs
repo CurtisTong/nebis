@@ -38,6 +38,13 @@ export function writeIfChanged(file, text) {
  * `nebis-registry plan` prints and what a CI check runs.
  */
 export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
+  if (write && (plan.conflicts?.length ?? 0) > 0) {
+    // A conflict is a decision the plan could not make. Applying the rest would
+    // still delete the conflicting skill's published body (it is absent from
+    // plan.publish), turning a refused publish into a missing page. Refuse the
+    // whole write; the caller can still preview.
+    throw new RegistryError('refusing to apply a plan with conflicts')
+  }
   const results = []
   const skillsDir = path.join(outDir, 'skills')
   const wanted = new Map(plan.publish.map((item) => [item.name, item]))

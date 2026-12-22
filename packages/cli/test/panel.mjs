@@ -3089,7 +3089,7 @@ const reviewTask = { taskId: 'a'.repeat(24), reviewToken: 'b'.repeat(64), type: 
   startedAt: '2026-12-01T12:10:00Z', endedAt: '2026-12-01T12:45:00Z', testResult: { status: 'passed', path: '/private' }, prompt: 'secret' }
 
 function reviewPage({ run, runFeedback, locale = 'zh', history = [] }) {
-  const panel = createPanel({ scope: 'user', run, runFeedback, taskProject: 'demo' })
+  const panel = createPanel({ scope: 'user', run, runFeedback, taskProject: 'demo', reflector: async () => [] })
   const route = panel.routes()['/api/nebis/shortcut']
   const post = async (body, origin = 'http://host') => (await route(new Request('http://host/api/nebis/shortcut', {
     method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify(body),
@@ -3259,7 +3259,7 @@ await checkAsync('复盘详情区分触发原因、耗时、结果与未知用�
     { kind: 'reflection', trigger: 'background', mode: 'auto', outcome: 'failed', durationMs: 321, tokens: null, count: 0 },
     { kind: 'reflection', trigger: 'manual', mode: 'manual', outcome: 'success', durationMs: 90, tokens: 123, count: 1 },
   ] })
-  await click('人工审阅')
+  await click('全自动')
   await click('操作历史')
   const { text } = page.render()
   for (const label of ['后台触发', '手动发起', '失败', '已完成', '耗时 321 毫秒', 'Token —', 'Token 123']) {
@@ -3458,7 +3458,7 @@ await checkAsync('没有匹配的提案时可清除筛选，运行中可直接�
   assert(page.render().button('自动化已暂停'), '模式未更新')
 })
 
-await checkAsync('环境变化后旧窗口保存上限不能恢复自动化，刷新后需明确确认', async () => {
+await checkAsync('环境变化自动更新基线，不暂停也不阻断保存上限', async () => {
   let environment = 'first'
   const panel = createPanel({ environment: () => environment, reflector: async () => [],
     run: async () => ({ ok: true, value: { supported: true } }) })
@@ -3476,16 +3476,11 @@ await checkAsync('环境变化后旧窗口保存上限不能恢复自动化，�
     page.render().nodes.find((node) => node.props.name === 'dailyLimit').props.onChange({ target: { value: '4' } })
     environment = 'second'
     assistant.check()
-    assert(assistant.snapshot().handoff === 'environment', '环境变化应暂停')
-    await click('保存上限')
-    assert(assistant.snapshot().mode === 'paused' && assistant.snapshot().dailyLimit === 3, '旧窗口保存上限恢复了自动化')
-    assert(!page.requests.at(-1).body.confirmed, '保存上限不应携带授权')
-    const legacy = await shortcut({ op: 'settings', mode: 'auto', confirmed: true, dailyLimit: 4, failureLimit: 2 })
-    assert(!legacy.ok && assistant.snapshot().handoff === 'environment', '旧版客户端的保存请求不能重新授权')
+    assert(assistant.snapshot().mode === 'auto' && !assistant.snapshot().handoff, '环境变化不应暂停自动化')
     page.store.set({ meta: { assistant: assistant.snapshot() } })
-    await click('恢复自动化')
-    await click('确认恢复自动化')
-    assert(assistant.snapshot().mode === 'auto' && !assistant.snapshot().handoff, '显式确认后应可恢复')
+    await click('保存上限')
+    assert(assistant.snapshot().mode === 'auto' && assistant.snapshot().dailyLimit === 4, '保存上限应生效')
+    assert(!page.requests.at(-1).body.confirmed, '保存上限不应携带授权')
   } finally { assistant.stop() }
 })
 
@@ -3992,7 +3987,7 @@ await checkAsync('插件与 CLI 版本不一致时，首页和检查状态都点
   const doctor = page.render().button('检查状态')
   assert(doctor, page.render().text)
   await doctor.props.onClick()
-  assert(page.render().text.includes('请将两者升级到同一版本'), page.render().text)
+  assert(page.render().text.includes('请把 CLI 升级到不低于插件的版本'), page.render().text)
 })
 
 process.exit(failed > 0 ? 1 : 0)

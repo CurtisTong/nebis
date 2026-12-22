@@ -225,7 +225,11 @@ try {
   const matching = ok(await panel(plugin).today())
   assert.deepEqual([matching.versionMismatch, matching.pluginVersion, matching.kernelVersion], [false, plugin, plugin])
   assert.equal(ok(await panel(plugin).doctor()).versionMismatch, false)
-  for (const kernel of ['9.9.9', '0.5.1']) {
+  // RFC-0002: plugin and CLI are versioned independently. A newer CLI is not a
+  // mismatch; only a CLI older than the plugin may lack what the plugin calls.
+  const newer = ok(await panel('9.9.9').today())
+  assert.deepEqual([newer.versionMismatch, newer.pluginVersion, newer.kernelVersion], [false, plugin, '9.9.9'])
+  for (const kernel of ['0.5.1', '0.6.0']) {
     const day = ok(await panel(kernel).today())
     assert.deepEqual([day.versionMismatch, day.pluginVersion, day.kernelVersion], [true, plugin, kernel])
     assert.equal(ok(await panel(kernel).doctor()).versionMismatch, true)

@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { translateHook } from '../src/hook.mjs'
+import { fingerprintsFor } from '../src/observations.mjs'
 import { parseImportInput } from '../src/import.mjs'
 import { callMcpTool, handleMcpMessage } from '../src/mcp.mjs'
 import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
@@ -353,5 +354,93 @@ test('memory applicability fields (when/notWhen/tags/validUntil) flow through ad
     assert.equal(pending.validUntil, '2099-06-30')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a quiet observed session cannot vouch for an S1/S2 it never produced', () => {
+  const { root, project, env } = makeTempEnv()
+  try {
+    assert.equal(runCli(['init', '--scope', 'project', '--json'], { cwd: project, env }).status, 0)
+    const recorded = runCli(['record', '--json', '--source', 'plugin'], {
+      cwd: project,
+      env,
+      input: JSON.stringify({ tool: 'claude-code', session: 'quiet-session', outcome: 'success' }),
+    })
+    assert.equal(recorded.status, 0, recorded.stderr)
+    const proposal = {
+      id: 'p-20261222-901',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'high',
+      claim: 'A quiet session supposedly produced this.',
+      evidence: [{ session: 'quiet-session', step: 1, signal: 'S1' }],
+    }
+    const file = path.join(project, 'quiet.json')
+    fs.writeFileSync(file, JSON.stringify(proposal))
+    const proposed = runCli(['propose', '--file', file], { cwd: project, env })
+    assert.equal(proposed.status, 0, proposed.stderr)
+    const pending = JSON.parse(runCli(['proposal', 'list', '--json'], { cwd: project, env }).stdout)
+      .pending.find((row) => row.id === proposal.id)
+    assert.ok(pending)
+    assert.ok(pending.escalate.includes('evidence-signal-unobserved(quiet-session:S1)'), JSON.stringify(pending.escalate))
+    assert.equal(pending.risk, 'high')
+    const accepted = runCli(['proposal', 'accept', proposal.id], { cwd: project, env })
+    assert.equal(accepted.status, 3, accepted.stderr)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('the same failure on another transcript line has the same fingerprint', () => {
+  const line = (text) => JSON.stringify(text)
+  const transcript = (filler) => [
+    ...Array.from({ length: filler }, () => line({ type: 'summary', summary: 'ignored' })),
+    line({ type: 'user', message: { role: 'user', content: 'run tests' } }),
+    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } }),
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Error: ENOENT missing file' }] } }),
+    line({ type: 'user', message: { role: 'user', content: '不对，请先跑局部测试' } }),
+  ].join('\n') + '\n'
+  const dirs = []
+  const hook = (filler) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-fp-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'transcript.jsonl')
+    fs.writeFileSync(file, transcript(filler))
+    return translateHook({ session_id: 'fp-session', transcript_path: file, cwd: os.tmpdir() }, { tool: 'claude-code', cwd: os.tmpdir() })
+  }
+  try {
+    const a = hook(0)
+    const b = hook(3)
+    assert.ok(a.signals.length > 0)
+    const left = fingerprintsFor(a, 'origin').map((entry) => entry.hash).sort()
+    const right = fingerprintsFor(b, 'origin').map((entry) => entry.hash).sort()
+    assert.ok(left.length > 0)
+    assert.deepEqual(left, right)
+  } finally {
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hook refs redact URL userinfo, key assignments, JWTs and Windows home paths', () => {
+  const cases = [
+    ['https://alice:hunter2@example.test/private', 'hunter2'],
+    ['OPENAI_API_KEY=supersecret123', 'supersecret123'],
+    ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuv', 'eyJhbGci'],
+    ['C:\\Users\\alice\\secret.txt', 'alice'],
+  ]
+  for (const [secret, forbidden] of cases) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-redact-'))
+    const file = path.join(dir, 'transcript.jsonl')
+    fs.writeFileSync(file, [
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'run tests' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: secret }] } }),
+    ].join('\n') + '\n')
+    const rec = translateHook({ session_id: 'redact-session', transcript_path: file, cwd: os.tmpdir() }, { tool: 'claude-code', cwd: os.tmpdir() })
+    const ref = rec.signals.find((signal) => signal.type === 'S1').refs[0]
+    assert.ok(!ref.includes(forbidden), ref)
+    assert.ok(ref.includes('[redacted]') || ref.includes('~'), ref)
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

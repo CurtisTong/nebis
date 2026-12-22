@@ -242,12 +242,11 @@ export function detect({ home = os.homedir(), env = process.env } = {}) {
  * asked for an exact slug it returns a full page of unrelated hits and ranks a
  * page that was written seconds ago out of the list. `--list` is not a search at
  * all: it ignores the term and returns the most recently updated pages. That
- * makes it useless for "does this exist" in general and exactly right for the
- * one question a publish asks — "did the page I just wrote land, and when".
+ * makes it a clue about existence and time, not proof of content.
  *
  * The entries carry `slug`, `type`, `title` and `updated_at`, and no body, so
- * this can prove *existence and time*, never content. `verify` says so in
- * `remote.via`.
+ * this can prove *existence and time*, never content. `verify` therefore
+ * reports a listing hit as `unchecked`, never `verified`.
  */
 export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 20000, term = 'recent', limit = 10 } = {}) {
   const wrapper = resolveWrappers({ home, env }).query
@@ -569,20 +568,18 @@ export function verify({ proposalId, bodyHash, slug, home = os.homedir(), env = 
       }
     }
     if (page && Number.isFinite(floor) && Number.isFinite(at) && at >= floor - CLOCK_SKEW_MS) {
+      // The listing has no body: it proves a page with this slug was updated
+      // around this attempt, not that it carries this proposal's marker and
+      // body hash. Somebody else editing the same slug, or a stale page
+      // re-stamped by another write, would otherwise be reported as our write
+      // having landed. Return what the read actually proves; the CLI treats
+      // `unchecked` as a miss to review, never as success.
       return {
-        state: 'verified',
+        state: 'unchecked',
         consulted: true,
-        detail: null,
+        detail: `the team listing shows ${slug} updated at ${new Date(at).toISOString()}, but the listing carries no body; the proposal marker and hash were not read back`,
         durationMs: listing.durationMs,
-        remote: {
-          slug,
-          title: typeof page.title === 'string' ? page.title : null,
-          dedupedInto: false,
-          bodyHash,
-          verifiedAt: new Date().toISOString(),
-          via: 'listing',
-          updatedAt: new Date(at).toISOString(),
-        },
+        remote: null,
       }
     }
   }

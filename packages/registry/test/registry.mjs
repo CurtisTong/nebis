@@ -261,6 +261,28 @@ check('a skill that leaves every store leaves the directory', () => {
   if (manifest.skills.gone) throw new Error('the manifest still lists a skill that is gone')
 })
 
+check('a conflict blocks the write instead of deleting the already-published skill', () => {
+  const a = makeStore('conflict-keep-a', { rule: skillBody('rule', 'version one') })
+  const b = makeStore('conflict-keep-b', { rule: skillBody('rule', 'version one') })
+  const out = path.join(sandbox, 'conflict-keep-team')
+  run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--write'])
+  const manifestFile = path.join(out, 'nebis-team.json')
+  const bodyFile = path.join(out, 'skills', 'rule', 'SKILL.md')
+  const manifestBefore = fs.readFileSync(manifestFile, 'utf8')
+  const bodyBefore = fs.readFileSync(bodyFile, 'utf8')
+
+  fs.writeFileSync(path.join(a, '.nebis', 'skills', 'rule', 'SKILL.md'),
+    '---\nname: rule\ndescription: changed\n---\nversion two\n')
+  const result = runJson(
+    ['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--write'],
+    { expectExit: 5 },
+  )
+  if (result.conflicts.length !== 1) throw new Error(`conflicts=${JSON.stringify(result.conflicts)}`)
+  if (result.dryRun !== true) throw new Error('a blocked publish reported itself as written')
+  if (fs.readFileSync(manifestFile, 'utf8') !== manifestBefore) throw new Error('the manifest changed during a conflict')
+  if (fs.readFileSync(bodyFile, 'utf8') !== bodyBefore) throw new Error('the published skill body was deleted or changed during a conflict')
+})
+
 check('claims seen in two stores are reported, never published', () => {
   const a = makeStore('claims-a', {}, [{ id: 'a1', status: 'merged', claim: 'build with -am' }])
   const b = makeStore('claims-b', {}, [{ id: 'b1', status: 'merged', claim: 'build with -am' }])

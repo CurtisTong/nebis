@@ -545,6 +545,7 @@ export function createPanel({
   }
 
   let lastAttachAt = -Infinity
+  let watcherGeneration = 0
   const attachRetryMs = 10000
   const attach = (dir) => {
     // A watcher must not outlive the effect that owns it. Resolution is
@@ -559,13 +560,24 @@ export function createPanel({
     lastAttachAt = now()
     watcher?.close()
     watcher = null
+    const generation = ++watcherGeneration
+    let handle = null
     try {
-      watcher = watch(dir, () => bump(), {
+      handle = watch(dir, () => bump(), {
         onError: (err) => {
           lastError = `the store watcher stopped (${err?.code ?? err?.message ?? 'unknown'}); retrying`
-          watcher = null
+          // The failed store still owns live fs.watch handles; clearing the
+          // reference without closing them leaked them and let their late
+          // callbacks clear a newer watcher.
+          try { handle?.close?.() } catch { /* already closed */ }
+          if (watcherGeneration === generation && watcher === handle) watcher = null
         },
       })
+      if (watcherGeneration !== generation) {
+        try { handle?.close?.() } catch { /* already closed */ }
+        return
+      }
+      watcher = handle
       if (!watcher.watching) {
         lastError = `no watcher could be opened on ${dir}; the page falls back to periodic refreshes`
       } else {
@@ -573,7 +585,8 @@ export function createPanel({
       }
     } catch (err) {
       lastError = `could not watch ${dir}: ${err?.code ?? err?.message ?? 'unknown'}`
-      watcher = null
+      try { handle?.close?.() } catch { /* already closed */ }
+      if (watcherGeneration === generation) watcher = null
     }
   }
 
@@ -926,6 +939,7 @@ export function createPanel({
         assistant.stop()
         if (debounce !== null) clearTimeout(debounce)
         debounce = null
+        watcherGeneration += 1
         watcher?.close()
         watcher = null
       }

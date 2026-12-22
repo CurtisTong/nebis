@@ -487,6 +487,41 @@ for (const [id, strategy] of Object.entries(STRATEGIES)) {
   strategy.trustNote = wire.trust?.plan ?? null
 }
 
+
+/**
+ * The hook fields a merge is about to touch must already have the shape it
+ * assumes. `adapters --apply` does not run setup's structural checks, so a
+ * malformed config (for example `hooks.SessionEnd = {}`) reached
+ * `.findIndex(...)` and surfaced a raw TypeError instead of a plan error.
+ */
+function wiringShapeError(parsed, adapter) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'host configuration must be a JSON object'
+  const id = adapter.id
+  const hookPath = adapterWire(id).hooksPath ?? ['hooks']
+  let node = parsed
+  for (const key of hookPath) {
+    const next = node?.[key]
+    if (next === undefined) return null
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return `${hookPath.join('.')} must be an object`
+    node = next
+  }
+  if (id === 'cursor') {
+    const list = node.sessionEnd
+    if (list !== undefined && !Array.isArray(list)) return 'hooks.sessionEnd must be an array'
+    return null
+  }
+  for (const name of setupEvents[id] ?? []) {
+    const groups = node[name]
+    if (groups === undefined) continue
+    if (!Array.isArray(groups)) return `${name} hook groups must be an array`
+    for (const group of groups) {
+      if (!group || typeof group !== 'object' || Array.isArray(group)) return `${name} hook groups contain a non-object entry`
+      if (group.hooks !== undefined && !Array.isArray(group.hooks)) return `${name} hook group has a non-array hooks field`
+    }
+  }
+  return null
+}
+
 function strategyOf(adapter) {
   return STRATEGIES[adapter.id]
 }
@@ -898,6 +933,11 @@ export function planWiring(
     }
   }
 
+  const shapeError = wiringShapeError(parsed, adapter)
+  if (shapeError) {
+    return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `invalid host configuration: ${shapeError}` }
+  }
+
   // A hook whose command cannot be resolved never fires, so refuse before
   // writing one. When it does resolve, write the absolute path.
   // 固定正在安装的内核，避免桌面进程的 PATH 命中旧版本。只有用户传入的命令可覆盖包装脚本。
@@ -1089,6 +1129,10 @@ export function planUnwiring(
     parsed = JSON.parse(before)
   } catch (err) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `not valid JSON (${err.message})` }
+  }
+  const shapeError = wiringShapeError(parsed, adapter)
+  if (shapeError) {
+    return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `invalid host configuration: ${shapeError}` }
   }
   const { cfg, changed } = strategy.unwire(parsed, adapterWire(adapter.id).unwireArgs ? { scope, file } : undefined)
   const after = changed

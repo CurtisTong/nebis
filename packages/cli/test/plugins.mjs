@@ -622,6 +622,12 @@ check('the kernel and both adapters agree on every correction', () => {
     // Deferrals are not instructions about the work.
     '这个问题以后再说吧',
     '以后再说这个功能',
+    // Questions and negations match the correction keywords but are not
+    // evidence that the agent was corrected.
+    'What is wrong with this build?',
+    'That is not wrong',
+    '不用重做',
+    '为什么重做？',
   ]
   for (const text of corpus) {
     const kernel = kernelCorrection(text)
@@ -643,6 +649,11 @@ check('the kernel and both adapters agree on every correction', () => {
   // same constant would pass.
   if (kernelCorrection('不对，重做') !== true) throw new Error('corpus has no positive case')
   if (kernelCorrection('looks good') !== false) throw new Error('corpus has no negative case')
+  for (const text of ['What is wrong with this build?', 'That is not wrong', '不用重做']) {
+    if (kernelCorrection(text) || kernelCategory(text) !== null) {
+      throw new Error(`a question or negation was counted as a correction: ${JSON.stringify(text)}`)
+    }
+  }
 })
 
 check('a clean opencode session produces no signals', () => {
@@ -999,6 +1010,46 @@ await checkAsync('DSH apply tells the kernel which skills a turn read', async ()
   }
 })
 
+await checkAsync('DSH bills every assistant message in a long turn, not only the capped window', async () => {
+  const { dir, script, capture } = captureCommand()
+  try {
+    const ctx = {
+      handlers: {},
+      on(event, handler) {
+        this.handlers[event] = handler
+      },
+    }
+    apply(ctx, { command: script, alwaysRecord: true, tool: 'deepseek-harness' })
+    const handler = ctx.handlers['session/event']
+    const session = { header: { id: 'dsh-long-bill' } }
+    handler(session, { type: 'turn/start', data: { turn: 1 } })
+    handler(session, { type: 'model/selection', data: { provider: 'p', model: 'm' } })
+    // More assistant messages than MAX_EVENTS: the oldest events leave the
+    // signal window, but the billing accumulator must still have counted them.
+    for (let i = 0; i < 450; i += 1) {
+      handler(session, {
+        type: 'assistant/message',
+        data: {
+          message: { role: 'assistant', content: [] },
+          usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        },
+      })
+    }
+    handler(session, { type: 'turn/end', data: { turn: 1 } })
+    const record = await waitFor(() => {
+      try {
+        return JSON.parse(fs.readFileSync(capture, 'utf8'))
+      } catch {
+        return null
+      }
+    })
+    assert.equal(record.usageKind, 'turn')
+    assert.deepEqual(record.billing, { provider: 'p', model: 'm', input: 450, cacheRead: 0, cacheWrite: 0, output: 900 })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await checkAsync('opencode 2.x plugin forwards session.idle to the kernel command', async () => {
   const { dir, script, capture, argv: argvFile } = captureCommand()
   const previous = process.env.NEBIS_CMD
@@ -1110,6 +1161,43 @@ async function captureV2Turns(turns) {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
+
+await checkAsync('opencode 2.x idle-only turns record every turn, not only the first', async () => {
+  const { dir, script, capture } = captureCommand()
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  let cleanup
+  try {
+    fs.writeFileSync(script, `#!/bin/sh\n{ cat; printf '\\n'; } >> ${JSON.stringify(capture)}\n`)
+    const first = [{ type: 'user', text: 'first request' }, { type: 'assistant', tokens: { input: 5, output: 1 } }]
+    const second = [...first, { type: 'user', text: 'second request' }, { type: 'assistant', tokens: { input: 7, output: 2 } }]
+    let snapshot = first
+    let finished = false
+    function* events() {
+      yield { type: 'session.idle', data: { sessionID: 'ses-idle-only' } }
+      snapshot = second
+      yield { type: 'session.idle', data: { sessionID: 'ses-idle-only' } }
+      finished = true
+    }
+    cleanup = await nebisPlugin.setup(v2Context({ events: events(), context: async () => snapshot }))
+    await waitFor(() => finished)
+    const records = await waitFor(() => {
+      try {
+        const lines = fs.readFileSync(capture, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+        return lines.length >= 2 ? lines : null
+      } catch {
+        return null
+      }
+    })
+    if (records.length !== 2) throw new Error(`records=${records.length}`)
+    assert.equal(records[1].tokens.in, 7)
+  } finally {
+    cleanup?.()
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 await checkAsync('opencode 2.x 只统计本轮失败、纠正和 token，保留前轮助手动作', async () => {
   const first = [

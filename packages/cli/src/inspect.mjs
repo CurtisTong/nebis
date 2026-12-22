@@ -246,6 +246,7 @@ export function cmdDoctor(flags, cwd) {
   // that quietly never reaches the agent.
   const expiredClaims = []
   const scheduledClaims = []
+  const activeByScope = new Map()
   const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) => {
     const rows = readMemory(scope, {
       cwd,
@@ -271,9 +272,16 @@ export function cmdDoctor(flags, cwd) {
         scheduledClaims.push({ scope, id: entry.id ?? null, validFrom: entry.validFrom ?? null })
       }
     }
-    return activeMemory(rows)
+    const active = activeMemory(rows)
+    activeByScope.set(scope, active)
+    return active
   })
-  const memoryTokens = Math.ceil(memorySkillText(memoryEntries, today(), activeScope).length / 4)
+  // The budget is about what `export` would actually render into the active
+  // store's nebis-memory skill — not a concatenation of project, user and
+  // builtin (which also counted other repositories' user entries). The
+  // diagnostics above still scan every scope; only the budget narrows.
+  const renderedMemory = activeByScope.get(activeScope) ?? []
+  const memoryTokens = Math.ceil(memorySkillText(renderedMemory, today(), activeScope).length / 4)
   const memoryRatio = memoryTokens / budgetUsage.contextTokens
   const descBudgetPct = Number(config.SKILL_DESC_BUDGET_PCT) > 0 ? Number(config.SKILL_DESC_BUDGET_PCT) : 1
   const memoryBudgetRatio = Number(config.BUDGET_RATIO) > 0 ? Number(config.BUDGET_RATIO) : 0.1
@@ -281,7 +289,7 @@ export function cmdDoctor(flags, cwd) {
   // ratio can never exceed what those caps allow. A budget above that ceiling
   // cannot fire, and a threshold that cannot fire is worse than none.
   const memoryCapRatio = ((MAX_MEMORY_ENTRIES * MAX_CLAIM_CHARS) / 4) / budgetUsage.contextTokens
-  const mergedMemory = memoryEntries.length
+  const mergedMemory = renderedMemory.length
   const budget = {
     ...budgetUsage,
     descBudgetPct,

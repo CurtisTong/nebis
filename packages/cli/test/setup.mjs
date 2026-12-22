@@ -139,14 +139,24 @@ try {
     assert.equal(fs.readFileSync(config, 'utf8'), text)
     assert(!fs.existsSync(store))
   }
-  for (const [input, status] of [
-    ['{', 'invalid'], [JSON.stringify({ hooks: { enabled: false } }), 'disabled'],
-    [JSON.stringify(stop({ ...old, enabled: false })), 'disabled'],
-    [JSON.stringify({ hooks: { events: { Stop: [{ enabled: false, hooks: [old] }] } } }), 'disabled'],
-  ]) {
+  for (const [input, status] of [['{', 'invalid']]) {
     fs.writeFileSync(config, input)
     assert.equal(run(remove, 3).wiring.status, status)
     assert.equal(fs.readFileSync(config, 'utf8'), input)
+  }
+  // Disabled hooks are still removable. The disabled state blocks installing
+  // and upgrading; uninstalling through setup must match adapters --uninstall.
+  for (const input of [
+    JSON.stringify({ hooks: { enabled: false } }),
+    JSON.stringify(stop({ ...old, enabled: false })),
+    JSON.stringify({ hooks: { events: { Stop: [{ enabled: false, hooks: [old] }] } } }),
+  ]) {
+    fs.writeFileSync(config, input)
+    const result = run(uninstall)
+    assert.notEqual(result.wiring.status, 'disabled')
+    if (JSON.parse(input).hooks.events) {
+      assert(result.wiring.removed > 0, `disabled hooks were not removed: ${JSON.stringify(result.wiring)}`)
+    }
   }
   const linked = path.join(root, 'linked.json')
   fs.writeFileSync(linked, JSON.stringify(stop(old)))
@@ -240,7 +250,7 @@ try {
   assert.deepEqual(partial.events, observed.events)
   fs.unlinkSync(damaged)
   fs.writeFileSync(config, JSON.stringify({ hooks: { enabled: false } }))
-  assert.deepEqual(run(remove, 3).activity, observed)
+  assert.deepEqual(run(remove).activity, observed)
   fs.writeFileSync(config, JSON.stringify(updated))
 
   const userConfig = path.join(home, '.claude/settings.json')
@@ -308,8 +318,17 @@ try {
   assert.equal(run(removeClaude).wiring.action, 'unchanged')
   fs.writeFileSync(userConfig, JSON.stringify({ disableAllHooks: true }))
   assert.equal(run({ ...claude, write: true }, 3).wiring.status, 'disabled')
-  assert.equal(run(removeClaude, 3).wiring.status, 'disabled')
+  // Uninstalling is still possible when the switch is off, like adapters --uninstall.
+  assert.equal(run(removeClaude).wiring.removed, 0)
   assert.deepEqual(json(userConfig), { disableAllHooks: true })
+  fs.writeFileSync(userConfig, JSON.stringify({}))
+  run({ ...claude, write: true })
+  const disabledWithHooks = json(userConfig)
+  disabledWithHooks.disableAllHooks = true
+  fs.writeFileSync(userConfig, JSON.stringify(disabledWithHooks))
+  assert.equal(run({ ...claude, write: true }, 3).wiring.status, 'disabled')
+  assert.equal(run(removeClaude).wiring.removed, 3)
+  assert.deepEqual(json(userConfig), { disableAllHooks: true, hooks: {} })
 
   // 在写到一半时模拟磁盘满，原件与备份都必须可读，不能残留半份临时文件。
   const target = path.join(root, 'settings.json')

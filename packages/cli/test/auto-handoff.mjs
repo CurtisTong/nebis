@@ -39,10 +39,11 @@ function fixture(t, options = {}) {
       assert.equal(args[0], 'reflect-submit')
       batch = null
       options.onSubmit?.()
-      return ok({ closed: true, id: input.batchId, proposals: [proposal],
-        autoMerge: { merged: input.auto ? [merge] : [], skipped: [] }, ...options.result })
+      const proposals = Array.isArray(input.drafts) && input.drafts.length ? [proposal] : []
+      return ok({ closed: true, id: input.batchId, proposals,
+        autoMerge: { merged: input.auto && proposals.length ? [merge] : [], skipped: [] }, ...options.result })
     },
-    reflector: options.reflector ?? Object.assign(async (_, { invoke }) => {
+    reflector: 'reflector' in options ? options.reflector : Object.assign(async (_, { invoke }) => {
       const call = () => { calls.push('model'); options.onModel?.(); return [proposal] }
       return invoke ? invoke(call) : call()
     }, { reportsUsage: !!options.failUsage }),
@@ -72,27 +73,44 @@ function paused(f, reason) {
   }
 }
 
-test('默认人工，环境未知不能授权，空闲时也核对基线，恢复必须重新确认', async (t) => {
+test('默认全自动，切回人工后重新开启需确认；环境变化自动更新基线不暂停', async (t) => {
   let hash = null
   const f = fixture(t, { idle: true, environment: () => hash })
-  assert.equal(f.assistant.snapshot().mode, 'manual')
-  assert.equal((await f.assistant.configure(auto)).ok, false)
-  hash = 'a'.repeat(64)
+  assert.equal(f.assistant.snapshot().mode, 'auto')
   assert.equal((await f.assistant.configure({ mode: 'auto' })).ok, false)
+  assert.equal((await f.assistant.configure({ ...auto, dailyLimit: 0 })).ok, false)
+  assert.equal((await f.assistant.configure({ ...auto, failureLimit: 6 })).ok, false)
+  assert.equal((await f.assistant.configure({ mode: 'manual' })).ok, true)
+  assert.equal(f.assistant.snapshot().mode, 'manual')
+  assert.equal((await f.assistant.configure({ mode: 'auto' })).ok, false)
+  hash = 'a'.repeat(64)
   await f.enable()
   const g = fixture(t, { stateFile: f.stateFile, idle: true, environment: () => hash })
   await g.tick()
-  assert.equal(g.assistant.snapshot().mode, 'auto')
   hash = 'b'.repeat(64)
   await g.tick()
-  paused(g, 'environment')
-  hash = 'a'.repeat(64)
-  await g.tick()
-  assert.equal((await g.assistant.configure({ mode: 'auto' })).ok, false)
-  paused(g, 'environment')
-  await g.enable()
+  assert.equal(g.assistant.snapshot().mode, 'auto')
   assert.equal(g.assistant.snapshot().handoff, null)
+  assert.equal(read(f.stateFile).environment, 'b'.repeat(64))
+  const h = fixture(t, { stateFile: f.stateFile, idle: true, environment: () => { throw new Error('private-route') } })
+  await h.tick()
+  assert.equal(h.assistant.snapshot().mode, 'auto')
+  assert.equal(h.assistant.snapshot().handoff, null)
+  assert.doesNotMatch(fs.readFileSync(f.stateFile, 'utf8'), /private-route/)
   assert.deepEqual(g.calls, [])
+})
+
+test('模型尚未就绪时等待，模型接入后自动处理待复盘批次', async (t) => {
+  const f = fixture(t, { reflector: null })
+  f.assistant.check()
+  await f.assistant.settled()
+  assert.equal(f.assistant.snapshot().mode, 'auto')
+  assert.deepEqual(f.calls, [])
+  f.assistant.setModel(async () => [proposal])
+  await f.assistant.settled()
+  assert.equal(f.assistant.snapshot().mode, 'auto')
+  assert.ok(f.calls.includes('reflect'))
+  assert.ok(f.calls.includes('reflect-submit'))
 })
 
 test('额度变更保留授权与失败退避，另一个窗口暂停后拒绝旧请求', async (t) => {
@@ -112,33 +130,14 @@ test('额度变更保留授权与失败退避，另一个窗口暂停后拒绝�
   assert.deepEqual(read(f.stateFile), paused)
 })
 
-test('启用环境核对后旧授权缺少基线，模型身份消失或读取失败均暂停', async (t) => {
-  for (const environment of [() => 'baseline', () => null, () => { throw new Error('private-route') }]) {
-    const f = fixture(t, { idle: true })
-    await f.enable()
-    const g = fixture(t, { stateFile: f.stateFile, environment })
-    await g.tick()
-    paused(g, 'environment')
-    assert.deepEqual(g.calls, [])
-    assert.doesNotMatch(fs.readFileSync(f.stateFile, 'utf8'), /private-route/)
-  }
-})
-
-test('直接触发、复盘中和导出写入前发生变化，均停止后续自动操作', async (t) => {
-  for (const stage of ['reflect', 'onModel', 'beforeWrite']) {
-    let hash = 'initial'
-    const f = fixture(t, { idle: stage === 'reflect', environment: () => hash, [stage]: () => { hash = 'changed' } })
-    await f.enable()
-    if (stage === 'reflect') {
-      hash = null
-      assert.equal(f.assistant.reflect().ok, false)
-      await f.assistant.settled()
-      assert.deepEqual(f.calls, [])
-    }
-    paused(f, 'environment')
-    assert.equal(f.calls.includes('reflect-submit'), stage === 'beforeWrite')
-    assert.ok(!f.calls.includes('apply'))
-  }
+test('环境变化不中断进行中的复盘和导出', async (t) => {
+  let hash = 'initial'
+  const f = fixture(t, { environment: () => hash, onModel: () => { hash = 'changed' } })
+  await f.enable()
+  assert.equal(f.assistant.snapshot().mode, 'auto')
+  assert.equal(f.assistant.snapshot().handoff, null)
+  assert.ok(f.calls.includes('reflect-submit'))
+  assert.ok(f.calls.includes('apply'))
 })
 
 test('导出冲突、非授权操作、预演过期或写入数不符立即交给人工，不重试导出', async (t) => {
@@ -159,19 +158,28 @@ test('导出冲突、非授权操作、预演过期或写入数不符立即交�
   }
 })
 
-test('来源缺失、无可核对会话或批次不唯一时不请求模型、不关批', async (t) => {
-  for (const records of [[], [{ ...record, source: undefined }], [{ ...record, session: 'unknown' }],
-    [record, { ...record, source: 'manual' }]]) {
+test('无可信观测时自动关闭批次且不调用模型；混合批次继续处理可信部分；回执不唯一时暂停', async (t) => {
+  for (const records of [[], [{ ...record, source: undefined }], [{ ...record, session: 'unknown' }]]) {
     const f = fixture(t, { records })
     await f.enable()
-    paused(f, 'source')
-    assert.deepEqual(f.calls, ['status', 'reflect'])
+    assert.equal(f.assistant.snapshot().mode, 'auto')
+    assert.equal(f.assistant.snapshot().handoff, null)
+    assert.deepEqual(f.calls, ['status', 'reflect', 'reflect-submit'])
+    assert.ok(!f.calls.includes('model'))
     assert.equal(f.assistant.snapshot().used, 0)
   }
+  const mixed = fixture(t, { records: [record, { ...record, source: 'manual' }] })
+  await mixed.enable()
+  assert.equal(mixed.assistant.snapshot().mode, 'auto')
+  assert.ok(mixed.calls.includes('model'))
+  assert.ok(mixed.calls.includes('reflect-submit'))
+  assert.equal(mixed.assistant.snapshot().used, 1)
   const skipped = fixture(t, { reflector: Object.assign(async () => [], { reportsUsage: true }) })
   await skipped.enable()
-  paused(skipped, 'observations')
-  assert.deepEqual(skipped.calls, ['status', 'reflect'])
+  assert.equal(skipped.assistant.snapshot().mode, 'auto')
+  assert.equal(skipped.assistant.snapshot().handoff, null)
+  assert.deepEqual(skipped.calls, ['status', 'reflect', 'reflect-submit'])
+  assert.equal(skipped.assistant.snapshot().used, 0)
   for (const options of [{ receipt: { id: 'b-other' } }, { receipt: { attempts: 3 } }]) {
     const f = fixture(t, options)
     await f.enable()
@@ -190,17 +198,14 @@ test('来源缺失、无可核对会话或批次不唯一时不请求模型、�
   assert.ok(!broken.calls.includes('reflect'))
 })
 
-test('无可发送观测而暂停后，批次已被读取，恢复时报批次待处理且不重读', async (t) => {
+test('宿主过滤掉全部观测时自动关闭空批次，不暂停也不扣额度', async (t) => {
   const f = fixture(t, { reflector: Object.assign(async () => [], { reportsUsage: true }) })
   await f.enable()
-  paused(f, 'observations')
-  assert.equal(f.assistant.snapshot().used, 0)
-  const before = f.calls.length
-  await f.enable()
-  paused(f, 'stale')
-  assert.deepEqual(f.calls.slice(before), ['status'])
-  assert.equal(f.assistant.snapshot().used, 0)
-  assert.match(f.assistant.snapshot().error, /reflect or cancel/i)
+  const snapshot = f.assistant.snapshot()
+  assert.equal(snapshot.mode, 'auto')
+  assert.equal(snapshot.handoff, null)
+  assert.equal(snapshot.used, 0)
+  assert.deepEqual(f.calls, ['status', 'reflect', 'reflect-submit'])
 })
 
 test('重复或矛盾的采纳回执不触发导出，混合审核结果仍保留已采纳项', async (t) => {
@@ -217,8 +222,10 @@ test('重复或矛盾的采纳回执不触发导出，混合审核结果仍保�
   const f = fixture(t, { result: { proposals: [proposal, other],
     autoMerge: { merged: [merge], skipped: [{ id: other.id, reason: 'evidence-not-observed(private-session)' }] } } })
   await f.enable()
-  paused(f, 'review')
-  assert.ok(!f.calls.includes('preview'))
+  assert.equal(f.assistant.snapshot().mode, 'auto')
+  assert.equal(f.assistant.snapshot().handoff, null)
+  assert.ok(f.calls.includes('preview'))
+  assert.ok(f.calls.includes('apply'))
   assert.deepEqual(f.assistant.snapshot().reversible.map((row) => row.id), [proposal.id])
   assert.doesNotMatch(fs.readFileSync(f.stateFile, 'utf8'), /private-session/)
 })

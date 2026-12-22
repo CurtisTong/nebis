@@ -7,8 +7,11 @@
  *
  * Security boundaries:
  *   - Binds strictly to 127.0.0.1 (never 0.0.0.0).
+ *   - Every request must carry a local Host header (DNS-rebinding defence).
+ *   - Every /api call requires the per-server token embedded in /bridge.js, so
+ *     reads need the same proof as writes; POST additionally requires
+ *     `X-Nebis-UI: 1` + `application/json`.
  *   - Rejects cross-origin API calls (checks Origin against localhost/127.0.0.1:<port>)
- *     and requires `X-Nebis-UI: 1` + `application/json` on every POST.
  *   - Delegates every read/write to `nebis` CLI with fixed `cwd` and never passes `--force`.
  *
  * Usage:
@@ -16,6 +19,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -77,12 +81,14 @@ function sendJson(res, status, data) {
   res.end(body)
 }
 
-const BRIDGE_JS = `
+function bridgeJs(token) {
+  return `
 (function () {
+  var token = ${JSON.stringify(token)};
   function post(url, body) {
     return fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify(body || {}),
     }).then(function (r) {
       return r.json().then(function (d) {
@@ -94,7 +100,7 @@ const BRIDGE_JS = `
   window.__nebisBridge = {
     mode: 'local-write',
     reload: function () {
-      return fetch('/api/data', { headers: { 'x-nebis-ui': '1' } }).then(function (r) {
+      return fetch('/api/data', { headers: { 'x-nebis-ui': '1', 'x-nebis-ui-token': token } }).then(function (r) {
         return r.json().then(function (d) {
           if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
           return d;
@@ -110,6 +116,7 @@ const BRIDGE_JS = `
   window.dispatchEvent(new Event('nebis-bridge-ready'));
 })();
 `
+}
 
 export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh', days = 30 } = {}) {
   const baseArgs = () => {
@@ -120,6 +127,19 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
   }
 
   let boundPort = 0
+  // Per-server secret injected into the bridge script. Host validation is the
+  // primary DNS-rebinding defence; the token keeps a page that did not load
+  // this server's script from driving its read/write API by a blind request.
+  const uiToken = randomBytes(24).toString('hex')
+  const isAllowedHost = (host) => {
+    const value = String(host ?? '').toLowerCase()
+    const allowed = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`])
+    if (boundPort === 80) {
+      allowed.add('127.0.0.1')
+      allowed.add('localhost')
+    }
+    return allowed.has(value)
+  }
   const isAllowedOrigin = (origin) => {
     if (!origin) return true
     return origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`
@@ -128,6 +148,10 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
   const server = http.createServer(async (req, res) => {
     const url = (req.url ?? '/').split('?')[0]
     const method = req.method ?? 'GET'
+
+    if (!isAllowedHost(req.headers.host)) {
+      return sendJson(res, 403, { error: 'invalid Host header' })
+    }
 
     if (method === 'GET' && url === '/') {
       const rendered = runCli(['ui', '--html', '--days', String(days), ...baseArgs()], { cwd })
@@ -147,13 +171,16 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
 
     if (method === 'GET' && url === '/bridge.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(BRIDGE_JS)
+      res.end(bridgeJs(uiToken))
       return
     }
 
     if (url.startsWith('/api/')) {
       const origin = req.headers.origin
       if (!isAllowedOrigin(origin)) return sendJson(res, 403, { error: 'cross-origin request refused' })
+      if (req.headers['x-nebis-ui-token'] !== uiToken) {
+        return sendJson(res, 403, { error: 'missing or invalid X-Nebis-UI-Token header' })
+      }
       if (method === 'POST') {
         if (req.headers['x-nebis-ui'] !== '1') return sendJson(res, 403, { error: 'missing X-Nebis-UI header' })
         const ctype = String(req.headers['content-type'] ?? '')
@@ -215,7 +242,7 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
       // A dry run with refused paths still carries the plan the page needs.
       // Keep it a successful preview so the UI can show the conflicts and
       // disable its confirm button; an actual write stays a failed request.
-      if (!write && cliRes.status === 5 && out.data && typeof out.data === 'object' && Array.isArray(out.data.plans) && !out.data.error) {
+      if (!write && cliRes.status === 5 && out.data && typeof out.data === 'object' && Array.isArray(out.data.plans)) {
         out.ok = true
         out.status = 200
       }
@@ -230,6 +257,10 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     }
 
     sendJson(res, 404, { error: 'not found' })
+  })
+  server.on('listening', () => {
+    const address = server.address()
+    if (address && typeof address === 'object') boundPort = address.port
   })
 
   return {

@@ -180,6 +180,10 @@ export function cmdReplay(flags, args, cwd) {
         `they run ${executor.type === 'docker' ? `in ${executor.image} with no network by default` : 'on this host'}, ` +
         'and see an allowlisted environment, not the caller\'s\n',
     )
+    // The body the run measures is the one present BEFORE it starts. Reading it
+    // afterwards let a target rewritten during the run bind the old baseline
+    // numbers to the new body, so `hydrateReplay`'s stale check never fired.
+    const targetBefore = readSkill(scope, normalized.target, { cwd })
     let result
     try {
       result = runReplay(normalized, { cwd, runs, config: loadConfig(cwd) })
@@ -190,12 +194,14 @@ export function cmdReplay(flags, args, cwd) {
       if (err instanceof ReplayError) die(err.message, 2)
       die(`replay failed: ${err.message}`, 1)
     }
-
-    // The body the run actually measured. Without it a run was evidence that a
-    // *target* improved, not evidence that *this* body improved — so a run taken
-    // against one body could carry a proposal that rewrites it into something
-    // else, and the 2σ gate would pass on a measurement of a different artifact.
-    const measured = readSkill(scope, normalized.target, { cwd })
+    const targetAfter = readSkill(scope, normalized.target, { cwd })
+    const measured = targetBefore
+    const targetChangedDuringRun =
+      (targetBefore ? targetBefore.hash.slice(0, 12) : null) !==
+      (targetAfter ? targetAfter.hash.slice(0, 12) : null)
+    if (targetChangedDuringRun && Array.isArray(result.warnings)) {
+      result.warnings.push('target-changed-during-run: the skill body changed while the replay was running; the numbers describe the pre-run body')
+    }
 
     const record = {
       // Same rule: a run id is resolved later (`replay show`, proposal replay
@@ -209,7 +215,9 @@ export function cmdReplay(flags, args, cwd) {
       // Two numbers, so a later reader can tell whether the evidence was as
       // strong as the card asked for.
       runsRequested: taskRuns,
-      runsOverridden: runs !== taskRuns,
+      // Only fewer runs than the card asks for is weakened evidence; running
+      // more is stronger evidence and used to be refused by the same flag.
+      runsOverridden: runs < taskRuns,
       started: nowIso(),
       ...result,
       finished: nowIso(),

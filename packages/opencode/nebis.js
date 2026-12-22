@@ -53,6 +53,17 @@ const NON_CORRECTION_PATTERNS = [
 ]
 const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
 
+// 问句（“What is wrong with this build?”）与否定（“That is not wrong”、
+// “不用重做”）命中了上面的关键词，却不是“代理做错了”的证据。先过这道守卫，
+// 问句和否定句既不算纠正，也不归为 explicit。
+const QUESTION_OR_NEGATED = {
+  question: /[?？]\s*$|^(?:what|why|how|where|when|who|which|is|are|was|were|do|does|did|can|could|should|would|will|have|has)\b|^(?:为什么|为何|怎么|怎样|如何|哪|是否|是不是|能不能|可不可以|有没有)/i,
+  negated: /(?:不|别|不要|不用|不必|无需|没必要|没有必要)(?:用|要|必)?(?:重做|重新来|重新做|改|错|动)|没(?:有)?错|不是错|(?:n'?t|\bnot|\bnever)\s+(?:wrong|redo|redo it|change|be wrong)\b|\b(?:no|don'?t)\s+(?:need|have)\s+to\s+(?:redo|change)\b/i,
+}
+function isQuestionOrNegated(text) {
+  return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
+}
+
 // The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
 // than imported because this package ships on its own.
 const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
@@ -63,6 +74,7 @@ function correctionCategory(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
+  if (isQuestionOrNegated(trimmed)) return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
   if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
@@ -97,6 +109,7 @@ function looksLikeCorrection(text) {
   if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
+  if (isQuestionOrNegated(trimmed)) return false
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
@@ -311,6 +324,9 @@ function emit(record, command, commandArgs = [], cwd = undefined) {
         // inherit the server's working directory.
         ...(dir ? { cwd: dir } : {}),
       })
+      // EPIPE arrives on stdin, not on the child: without a listener it is an
+      // unhandled 'error' event that takes the host process down.
+      child.stdin.on('error', () => {})
       child.stdin.end(JSON.stringify(record))
       // Silent by design (a broken adapter must never stall a session), which
       // makes a misconfigured install invisible: `nebis` off PATH, a read-only
@@ -594,13 +610,26 @@ const nebisPlugin = {
             state.at = now
             continue
           }
-          if (!TURN_EVENTS.includes(event.type) || state.recorded) continue
+          if (!TURN_EVENTS.includes(event.type)) continue
           try {
             const session = await readSession(ctx, sessionID)
             // A subagent session is work inside the parent turn, and a session
             // from another location belongs to that location's plugin instance.
             if (session?.parentID) continue
             if (session && !sameDirectory(session.location?.directory, ctx.location?.directory)) continue
+            const messages = await listContextMessages(ctx, sessionID)
+            // `recorded` was reset only by session.execution.started. A v2 host
+            // that emits only session.idle for consecutive turns therefore had
+            // every turn after the first skipped. A turn also ends where the
+            // message list grows past the recorded boundary; when it does, the
+            // duplicate flag is cleared and this event is recorded as usual.
+            if (state.recorded) {
+              const boundary =
+                messages.length !== (state.recordedLength ?? -1) ||
+                (messages.length > 0 && messageKey(messages.at(-1)) !== state.recordedLastKey)
+              if (!boundary) continue
+              state.recorded = false
+            }
             state.recorded = true
             state.at = now
             sessions.set(sessionID, state)
@@ -610,9 +639,11 @@ const nebisPlugin = {
               sessionID,
               state,
               eventType: event.type,
-              messages: await listContextMessages(ctx, sessionID),
+              messages,
               cwd: session?.location?.directory ?? ctx.location?.directory,
             })
+            state.recordedLength = messages.length
+            state.recordedLastKey = messages.length > 0 ? messageKey(messages.at(-1)) : null
           } catch {
             // a broken adapter must never break the user's session
           }

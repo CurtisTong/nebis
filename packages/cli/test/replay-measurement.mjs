@@ -171,6 +171,57 @@ try {
   const stale = invoke(['replay', 'run', task.id])
   assert.equal(stale.targetHash, hash(after))
   assert.match(runBlocker(stale).warning, /targetHash/)
+
+  // A numeric run whose last line is not a number scored 0 by parse failure,
+  // not by measurement. Its verdict may look improved, but the gate must
+  // refuse it by the same blocker it uses for any unexecuted sample.
+  fs.rmSync(path.join(cwd, '.parse-index'), { force: true })
+  const unparsed = run({
+    input: undefined,
+    score: { type: 'number' },
+    baseline: { cmd: "n=0; if [ -f .parse-index ]; then read n < .parse-index; fi; echo $((n+1)) > .parse-index; if [ $((n % 3)) -eq 1 ]; then echo oops; else echo 10; fi" },
+    candidate: { cmd: 'echo 20' },
+  })
+  assert.ok(unparsed.warnings.some((warning) => warning.startsWith('score-unparsed(')))
+  assert.equal(unparsed.verdict, 'improved')
+  assert.equal(runBlocker(unparsed).label, 'replay-score-unparsed')
+  assert.equal(passesGate(proposal, {}, unparsed).pass, false)
+
+  // Extra docker arguments are a second command line. Host mounts, root user,
+  // privileges and network selection must be refused before any spawn; only
+  // resource/toolchain knobs are admitted, and isolation refuses a non-none
+  // network even when the policy is the only thing asking for it.
+  for (const args of [
+    ['--privileged'],
+    ['-v', '/:/host'],
+    ['--mount', 'type=bind,src=/,dst=/host'],
+    ['--user', '0:0'],
+    ['--entrypoint', '/bin/sh'],
+    ['--network', 'host'],
+    ['--cap-add', 'ALL'],
+    ['--device', '/dev/sda'],
+    ['--fail-start'],
+  ]) {
+    assert.throws(
+      () => validate({ executor: { type: 'docker', image: 'node:22', args } }),
+      /executor\.args/,
+      JSON.stringify(args),
+    )
+  }
+  assert.doesNotThrow(() => validate({ executor: { type: 'docker', image: 'node:22', args: ['--cpus', '2', '--platform=linux/amd64'] } }))
+  assert.throws(
+    () => runReplay(
+      validate({ executor: { type: 'docker', image: 'node:22', network: 'host' } }),
+      { cwd, parentEnv: env, config: { REPLAY_REQUIRE_ISOLATION: true } },
+    ),
+    /network/,
+  )
+  const dockerHost = { ...measured, executor: { type: 'docker', image: 'node:22', network: 'host' } }
+  assert.match(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, dockerHost).reason, /replay-not-isolated\(executor=docker, network=host\)/)
+  const dockerUnsafeArgs = { ...measured, executor: { type: 'docker', image: 'node:22', network: 'none', args: ['--privileged'] } }
+  assert.match(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, dockerUnsafeArgs).reason, /replay-not-isolated\(executor=docker, args=unsafe\)/)
+  const dockerNone = { ...measured, executor: { type: 'docker', image: 'node:22', network: 'none', args: ['--cpus', '2'] } }
+  assert.equal(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, dockerNone).pass, true)
   console.log('replay measurement ok')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

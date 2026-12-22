@@ -181,6 +181,21 @@ function readTeamSkills(root, problems, governed = {}) {
     }
     let bytes
     try {
+      // A team checkout is untrusted input. A symlinked skill directory or
+      // SKILL.md could point at any readable file on this machine (a local
+      // skill, a config with a token); only a regular file that really lives
+      // inside the team root is accepted.
+      const rootReal = fs.realpathSync(root)
+      const dirStat = fs.lstatSync(skillDir)
+      const fileStat = fs.lstatSync(file)
+      if (dirStat.isSymbolicLink() || fileStat.isSymbolicLink()) {
+        throw Object.assign(new Error('symlinked skill'), { code: 'ELINK' })
+      }
+      const realFile = fs.realpathSync(file)
+      const rel = path.relative(rootReal, realFile)
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw Object.assign(new Error('skill resolves outside the team root'), { code: 'EOUTSIDE' })
+      }
       bytes = fs.readFileSync(file)
     } catch (err) {
       problems.push(

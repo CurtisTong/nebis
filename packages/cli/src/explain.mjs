@@ -51,12 +51,16 @@ export function knownCode(value) {
  */
 export async function explainProposal(scope, id, { cwd, home, config, trace, locale = DEFAULT_LOCALE }) {
   const isPending = trace?.found === true && trace.bucket === 'pending'
+  // The proposal may live in the other store: `trace` already resolved which one
+  // (`trace.storeScope`). Re-querying the caller's scope found nothing there and
+  // answered `pending` with no verdict, while `accept --scope user` refused it.
+  const storeScope = trace?.storeScope ?? scope
   // The *stored* proposal, not the trace's summary of it: hydration needs
   // `replay.runId`, the fences need `baseHash`, and the budget needs `patch`. A
   // reconstruction looked identical and answered differently — it reported
   // `replay-run-missing` for a proposal whose run was right there, because the
   // field the gate reads had been dropped on the way through `trace`.
-  const pending = isPending ? listProposals(scope, 'pending', { cwd }).find((row) => row?.id === id) ?? null : null
+  const pending = isPending ? listProposals(storeScope, 'pending', { cwd }).find((row) => row?.id === id) ?? null : null
   if (pending === null) {
     // Not pending: the answer is what already happened, not what would happen.
     return {
@@ -72,7 +76,7 @@ export async function explainProposal(scope, id, { cwd, home, config, trace, loc
   let veto
   try {
     const { vetoOfProposal } = await import('./report.mjs')
-    veto = vetoOfProposal(scope, pending, { cwd, config })
+    veto = vetoOfProposal(storeScope, pending, { cwd, config })
   } catch (err) {
     // The report catches the same throw and records `not-evaluated`; `explain` is
     // where a person goes to find out *why*, so dying with a stack hint here is

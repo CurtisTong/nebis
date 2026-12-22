@@ -29,30 +29,36 @@ recording. Older hosts keep their existing controls.
 
 ## Reflection and export
 
-- **Manual review** is the default. Click **Reflect now** to start. DSH uses
-  `agentDefaultModel` and `llm` to send compact observations to the configured
-  model in a separate context without tools. The request consumes model quota.
-  It includes row numbers, temporary session numbers, signals and filtered error
-  types or feedback categories. The model drafts memory additions only.
-- To enable **Fully automatic**, click the current mode and confirm the change.
-  Pause or switch to manual review at any time. The plugin runs with DSH without
-  a separate daemon. It takes over only unprocessed open batches and never opens
-  one automatically below `N_TASKS`. The default daily limit is 3 runs (1–20).
-  Automation pauses after 2 consecutive failures by default (1–5).
-- A failed reflection stays recoverable: the problem card offers **Switch to
-  manual** and, in manual review, **Reflect now**. The host records a retry
-  receipt for its own just-read attempt even for manual runs, so explicitly
-  switching to **Fully automatic** after a manual failure continues that same
-  batch; batches read externally or receipts cleared by returning to manual
-  stay `stale`. Mode checks wait for the model before comparing the environment
-  fingerprint, so startup ordering cannot falsely pause an authorized batch.
+- **Fully automatic** mode is on by default for a fresh host install. No
+  confirmation step is required; pause automation or switch to manual review at
+  any time. The plugin runs with DSH without a separate daemon, takes over only
+  unprocessed open batches and never opens one automatically below `N_TASKS`.
+  The default daily limit is 3 runs (1–20). Transient model or reading failures
+  back off and retry automatically; after the consecutive failure limit (default
+  2, 1–5) the next retry waits six hours instead of pausing for manual recovery.
+  Model route or project dependency changes update the recorded fingerprint and
+  do not pause an in-progress or future run. Model calls use
+  `agentDefaultModel`/`llm` and consume quota as part of default automatic mode.
+- Manual review remains available: click **Reflect now** to collect compact
+  observations and send them to the configured model in a separate context
+  without tools. The request includes row numbers, temporary session numbers,
+  signals and filtered error types or feedback categories. The model drafts
+  memory additions only.
+- A failed reflection stays recoverable: genuine ambiguous states (an
+  unconfirmed submission or a corrupt store) show the problem card with
+  **Switch to manual** / **Reflect now**. Batches read externally or receipts
+  cleared by returning to manual stay `stale`.
 - Successful submission closes the batch. Manual submissions await review.
   Automation considers only the new memory additions from that submission.
-  They need distinct observed sessions from trusted sources, declared and
-  derived `high` confidence, low risk and no escalations. Other proposals stay
-  pending. Only conflict-free creation or updates of DSH's `nebis-memory` can
-  be exported automatically. Preview other skills, removals and conflicts
-  manually. Resolve any conflicts before confirming a fresh preview.
+  They need distinct observed sessions from trusted sources (`plugin` /
+  `native-hook`), low risk with no escalations, and a declared and derived
+  confidence of at least `medium` (declaring `high` still requires the evidence
+  to derive `high`). Proposals that do not qualify stay pending without pausing
+  automation; records from untrusted sources are ignored for automatic work and
+  a batch with no trusted observations closes without calling the model. Only
+  conflict-free creation or updates of DSH's `nebis-memory` can be exported
+  automatically. Preview other skills, removals and conflicts manually. Resolve
+  any conflicts before confirming a fresh preview.
 - Settings and the last 30 activity entries live in the trusted host user's
   `~/.dsh/nebis/` directory. **Activity history** offers **Undo memory** only
   for reversible memory additions. Enter a reason and confirm, then manually

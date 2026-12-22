@@ -7,22 +7,25 @@ const fail = (error, code = 400) => ({ ok: false, error, code })
 const limited = (n, max) => Number.isInteger(n) && n >= 1 && n <= max
 const dayOf = (time) => new Date(time).toLocaleDateString('sv-SE')
 const describe = (error) => String(error?.message ?? error).slice(0, 350)
+// Transient model/reflection failures back off instead of pausing for manual
+// recovery. Consecutive failures reach the limit, then the next attempt waits
+// several hours so a broken route cannot burn the daily allowance immediately.
+function retryDelay(failures, limit) {
+  if (failures >= limit) return 6 * 60 * 60 * 1000
+  return Math.min(30 * 60 * 1000, 60 * 1000 * 2 ** Math.max(0, failures - 1))
+}
 const reasons = {
-  environment: 'Review the model and project environment before resuming automation.',
-  source: 'Review the reflection sources and sessions.',
-  observations: 'The batch had nothing this host could send to the model. Reflect it manually or cancel it before resuming automation.',
   ambiguous: 'Check the batch and proposal receipts before resuming automation.',
   stale: 'The open batch was already read by automation. Reflect or cancel it before resuming automation.',
   export: 'Review DSH export changes',
   storage: 'Check the DSH automation settings and store before resuming.',
-  review: 'Review the proposals that were not automatically merged.',
 }
 const succeeded = (answer) => answer?.ok === true && (answer.code === undefined || answer.code === 0)
 const identified = (id) => typeof id === 'string' && !!id.trim() && id !== 'unknown'
 const reversible = (row) => row?.kind === 'merged' && row.canRollback === true && identified(row.id)
 
 function trustedRecords(records) {
-  return Array.isArray(records) && records.length > 0 && records.every((row) =>
+  return Array.isArray(records) && records.some((row) =>
     ['plugin', 'native-hook'].includes(row?.source) && identified(row.session) &&
     Array.isArray(row.signals) && row.signals.some((signal) => ['S1', 'S2'].includes(signal?.type)))
 }
@@ -91,7 +94,7 @@ function persist(file, state) {
 
 export function createAssistant({ run, scope, shortcuts, stateFile, reflector, due, changed, now, environment }) {
   const initial = {
-    format: 1, mode: 'manual', dailyLimit: 3, failureLimit: 2, day: dayOf(now()), used: 0,
+    format: 1, mode: 'auto', dailyLimit: 3, failureLimit: 2, day: dayOf(now()), used: 0,
     failures: 0, error: null, history: [], reversible: [], handoff: null, needsExport: false, retry: null, pendingExport: false,
   }
   let state = initial
@@ -183,12 +186,15 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     } catch { return null }
   }
 
-  function checkEnvironment() {
+  // The model route and project dependencies are recorded for diagnostics, not
+  // used as a pause gate: default-on automation must not freeze on a lockfile or
+  // model change. Only an unreadable fingerprint is skipped; the next check
+  // updates the baseline once the host can report it.
+  function syncEnvironment() {
     if (state.mode !== 'auto' || environment === undefined) return true
-    if (state.environment && state.environment === fingerprint()) return true
-    controller?.abort()
-    handoff('environment')
-    return false
+    const current = fingerprint()
+    if (current && state.environment !== current) update({ environment: current })
+    return true
   }
 
   function setPhase(value) {
@@ -225,20 +231,16 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     configuring = true
     try {
       if (limitsOnly) {
-        if (state.mode !== 'auto' || !checkEnvironment()) return fail('Automation is not running', 409)
+        if (state.mode !== 'auto') return fail('Automation is not running', 409)
+        syncEnvironment()
         update({ dailyLimit, failureLimit })
         return ok(snapshot())
       }
-      const track = mode === 'auto' && environment !== undefined
-      const baseline = track ? fingerprint() : null
-      if (track && (!checkEnvironment() || !baseline)) return fail(reasons.environment, 409)
+      const baseline = mode === 'auto' && environment !== undefined ? fingerprint() : null
       if (mode === 'auto' && !(await supported())) return fail('Upgrade nebis to use reflect-submit', 409)
       refresh()
       if (loadError || state.revision !== revision) return fail(loadError ?? 'Settings changed in another window', 409)
-      if (mode === 'auto' && (!active || !model || (track && baseline !== fingerprint()))) {
-        if (state.mode === 'auto') handoff('environment')
-        return fail(reasons.environment, 409)
-      }
+      if (mode === 'auto' && (!active || !model)) return fail('Confirm automation with an available DSH model')
       if (mode !== 'auto' || state.mode !== 'auto') controller?.abort()
       update({ mode, dailyLimit, failureLimit, error: null, failures: 0, retryAfter: 0,
         handoff: null, environment: baseline, authorization: mode === state.mode ? state.authorization : randomUUID(),
@@ -256,18 +258,15 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
   function recordError(error, automatic) {
     const reason = describe(error)
     const failures = automatic ? state.failures + 1 : state.failures
-    const pause = automatic && failures >= state.failureLimit
     nextCheck = now() + 60_000
     if (loadError) return
     try {
+      // A submit that failed after the kernel may already have written results
+      // is genuinely ambiguous; transient reading/model failures stay automatic.
       if (automatic && phase === 'filing') return handoff('ambiguous', { retry: null, submitting: null, needsExport: true })
-      if (automatic && (phase === 'reading' || reason === 'Invalid reflection response') && reason !== 'busy') {
-        return handoff('ambiguous', { retry: null })
-      }
       if (automatic && phase === 'exporting' && reason !== 'busy') return handoff('export', { needsExport: true })
-      update({ error: reason, failures, retryAfter: nextCheck,
-        ...(pause ? { mode: 'paused', handoff: 'failures', authorization: randomUUID() } : {}) },
-        ...(pause ? [{ kind: 'paused', reason }] : []), { kind: 'error', reason })
+      const retryAfter = automatic ? now() + retryDelay(failures, state.failureLimit) : nextCheck
+      update({ error: reason, failures, retryAfter }, { kind: 'error', reason })
     } catch {
       // update 已保留待补写的暂停状态。
     }
@@ -362,11 +361,9 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     if (summaries) return reflector.suggest(summaries, options)
     if (!reflector.reportsUsage) return invoke(() => reflector(batch, { signal }))
     const drafts = await reflector(batch, options)
-    // 宿主过滤掉全部观测时不会调用模型，自动模式不能凭空数组关闭批次。
-    if (automatic && !invoked) {
-      guard()
-      handoff('observations', { retry: null })
-    }
+    // 宿主过滤掉全部观测时不会调用模型：自动模式把空结果提交以关闭批次，
+    // 而不是把批次留成需要人工恢复的暂停状态。
+    if (automatic && !invoked) guard()
     return drafts
   }
 
@@ -375,7 +372,7 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const guard = () => {
       refresh()
       signal.throwIfAborted()
-      if (loadError || !active || authorization !== state.authorization || (automatic && (state.mode !== 'auto' || !checkEnvironment()))) {
+      if (loadError || !active || authorization !== state.authorization || (automatic && state.mode !== 'auto')) {
         throw new DOMException('Automation stopped', 'AbortError')
       }
     }
@@ -434,13 +431,20 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       if (automatic && state.mode !== 'manual' && current?.id === id && attempts === current.attempts + 1) update({ retry })
       throw error
     }
-    if (automatic && !trustedRecords(batch.records)) return handoff('source', { retry: null })
     if (!Array.isArray(batch.records)) throw new Error('No records to review')
+    // 先保存本次读取回执，再做任何筛选：崩溃或跳过时下一轮仍能认出自己的尝试。
     update({ error: null, retry })
-    setPhase('analyzing')
-    const drafts = await analyze({ batch, automatic, background, signal, guard })
-    guard()
-    if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
+    let drafts
+    if (automatic && !trustedRecords(batch.records)) {
+      // 批次里没有可自动处理的可信观测（例如全是人工导入）：以空草稿关闭，
+      // 不调用模型也不暂停；人工记录仍留在历史里供审阅。
+      drafts = []
+    } else {
+      setPhase('analyzing')
+      drafts = await analyze({ batch, automatic, background, signal, guard })
+      guard()
+      if (!Array.isArray(drafts)) throw new Error('Invalid reflection response')
+    }
     setPhase('filing')
     // 提交可能先改变内核，再丢失回执。下次取得租约时不得重放未确认的提交。
     if (automatic) update({ submitting: retry, retry: null })
@@ -452,12 +456,10 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     const authorized = automatic && state.mode === 'auto' && state.authorization === authorization
     const patch = { retry: null, submitting: null, needsExport: state.needsExport || merged }
     const events = [{ kind: 'review', count: reviewed.length }, ...reviewed]
-    if (authorized && reviewed.some((row) => !reversible(row))) {
-      handoff('review', patch, ...events)
-    } else {
-      update({ ...patch, ...(state.handoff ? {} : { error: null, failures: 0, retryAfter: 0 }),
-        pendingExport: merged && authorized && !state.needsExport }, ...events)
-    }
+    // 未自动合并的提案是正常产出，留在收件箱即可；继续自动导出已合并项，
+    // 不因为有一条待人工审阅就暂停整个自动化。
+    update({ ...patch, ...(state.handoff ? {} : { error: null, failures: 0, retryAfter: 0 }),
+      pendingExport: merged && authorized && !state.needsExport }, ...events)
     changed()
     guard()
     if (automatic && state.pendingExport) await exportChanges(guard)
@@ -471,10 +473,6 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
       release = acquire()
       if (!release) return fail('Another instance is reflecting', 409)
       refresh()
-      if (!summaries && !checkEnvironment()) {
-        release()
-        return fail(reasons.environment, 409)
-      }
       if (state.mode === 'auto' && state.submitting) {
         handoff('ambiguous', { submitting: null, retry: null, needsExport: true })
         release()
@@ -534,10 +532,8 @@ export function createAssistant({ run, scope, shortcuts, stateFile, reflector, d
     refresh()
     try {
       if (loadError || job || writing || now() < nextCheck || now() < state.retryAfter) return
-      // 模型尚未就绪时不能核对环境指纹：否则宿主刚启动、会话选型还没恢复，
-      // 已授权的全自动会被误判成环境变化而停用。
       if (state.mode !== 'auto' || !model) return
-      if (!checkEnvironment()) return
+      syncEnvironment()
       if (!state.submitting && !state.pendingExport && (due() !== true || usedToday() >= state.dailyLimit)) return
       startJob(true)
     } catch (error) { recordError(error, state.mode === 'auto') }

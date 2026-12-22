@@ -80,7 +80,7 @@ test('只发当次摘要，按当前路由记录本地历史，不落盘正文�
   assert.equal(request.messages.length, 1)
   assert.deepEqual(JSON.parse(request.messages[0].content[0].text), context.split('\n'))
   assert.doesNotMatch(JSON.stringify(request), /0123456789abcdef|never-forward/)
-  assert.equal(assistant.snapshot().mode, 'manual')
+  assert.equal(assistant.snapshot().mode, 'auto')
   assert.equal(assistant.snapshot().used, 1)
   assert.equal(assistant.snapshot().history[0].count, 0)
   assert.equal(assistant.snapshot().history[0].tokens, 17)

@@ -2676,9 +2676,14 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
   const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
+  // `--examples` renders a shareable page. Embedding the real store in it (the
+  // old behaviour, via `realView`) leaked real claims, pending proposals and
+  // internal paths into the HTML even though the initial tab was the example.
+  // The example page starts with an empty real store; a bridge page reloads the
+  // real data over the API when the user switches tabs.
   const bundle = {
     initialMode: isExample ? 'example' : 'real',
-    real: isExample ? (realView ?? emptyReal) : view,
+    real: isExample ? emptyReal : view,
     example: isExample ? view : (exampleView ?? exampleAssetView(locale)),
   }
   const t = (z, e) => (zh ? z : e)

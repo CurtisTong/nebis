@@ -281,8 +281,8 @@ function readsBySkill(usageRows, sinceMs) {
  * "merge" only for the second kind, and reads this rather than keeping its own
  * table of which type does which.
  */
-function vetoOf(scope, proposal, { cwd, config, usageBase }) {
-  const decision = judgeProposal(scope, proposal, { cwd, config, usage: usageBase })
+function vetoOf(scope, proposal, { cwd, config, usageBase, memory = null }) {
+  const decision = judgeProposal(scope, proposal, { cwd, config, usage: usageBase, memory })
   if (decision.merge) return null
   return {
     type: decision.type,
@@ -303,8 +303,8 @@ function vetoOf(scope, proposal, { cwd, config, usageBase }) {
  * `vetoOf`, which asks `judgeProposal` — the function `proposal accept` itself
  * calls. That is the point: there is one definition of "would this pass".
  */
-export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), config = {} } = {}) {
-  return vetoOf(scope, proposal, { cwd, config })
+export function vetoOfProposal(scope, proposal, { cwd = process.cwd(), config = {}, memory = null } = {}) {
+  return vetoOf(scope, proposal, { cwd, config, memory })
 }
 
 /**
@@ -491,6 +491,14 @@ export function buildReport(
     const when = decidedWhen(proposal, 'rolled_back')
     return !Number.isFinite(when) || when >= sinceMs
   })
+  // `rate` is a cohort ratio: of the proposals merged in this window (still
+  // merged or since rolled back), how many were rolled back. Counting every
+  // rollback in the window over only the still-merged rows could exceed 100%.
+  const rolledBackCohort = proposals.rolled_back.filter((proposal) => {
+    if (isFixture(proposal)) return false
+    const when = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
+    return !Number.isFinite(when) || when >= sinceMs
+  })
   const fixtures = PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]).filter((proposal) => {
     if (!isFixture(proposal)) return false
     const when = filedWhen(proposal)
@@ -566,10 +574,22 @@ export function buildReport(
     return usageBase
   }
   const pendingRows = []
+  // One memory snapshot for every pending memory proposal: `judgeProposal` used
+  // to re-read memory.jsonl once per proposal (O(pending × rows)).
+  let memorySnapshot = null
+  const memoryFor = () => {
+    memorySnapshot ??= readMemory(scope, { cwd })
+    return memorySnapshot
+  }
   for (const proposal of proposals.pending) {
     let veto = null
     try {
-      veto = vetoOf(scope, proposal, { cwd, config, usageBase: usageFor(proposal) })
+      veto = vetoOf(scope, proposal, {
+        cwd,
+        config,
+        usageBase: usageFor(proposal),
+        ...(proposal?.scope === 'memory' ? { memory: memoryFor() } : {}),
+      })
     } catch (err) {
       // `veto: null` means "nothing refuses it". An exception means "the kernel
       // could not judge it", which is a third answer: counting it as `wouldPass`
@@ -702,7 +722,7 @@ export function buildReport(
         // advice for it.
         unrecorded: rejected.filter((proposal) => refusalOfProposal(proposal).category === 'unrecorded').length,
       },
-      rolledBack: { total: rolledBack.length, rate: pct(rolledBack.length, merged.length) },
+      rolledBack: { total: rolledBack.length, rate: pct(rolledBackCohort.length, merged.length + rolledBackCohort.length) },
       pending: {
         total: pendingRows.length,
         // Pending is a *stock*, not a flow: a proposal filed before the window is

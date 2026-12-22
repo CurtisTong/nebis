@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -179,11 +180,26 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     const bridgeJs = await bridgeRes.text()
     assert.match(bridgeJs, /exportPlan: function/)
     assert.match(bridgeJs, /exportNow: function \(\) \{ return post\('\/api\/export', \{ write: true \}\); \}/)
+    const tokenMatch = /var token = "([a-f0-9]+)"/.exec(bridgeJs)
+    assert.ok(tokenMatch, 'the bridge script must carry the per-server token')
+    const token = tokenMatch[1]
 
-    // 2. Cross-origin rejected
+    // 2. A missing token or a foreign Host is rejected, including reads.
+    const noToken = await fetch(`${info.url}/api/data`, { headers: { origin: info.url, 'x-nebis-ui': '1' } })
+    assert.equal(noToken.status, 403)
+    const rebinding = await new Promise((resolve, reject) => {
+      const req = http.get(
+        { hostname: '127.0.0.1', port: info.port, path: '/api/data', headers: { host: `evil.example:${info.port}`, 'x-nebis-ui-token': token } },
+        (res) => { res.resume(); resolve(res.statusCode) },
+      )
+      req.on('error', reject)
+    })
+    assert.equal(rebinding, 403)
+
+    // 3. Cross-origin rejected
     const xOrigin = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
-      headers: { origin: 'http://evil.example', 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: 'http://evil.example', 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ claim: 'nope' }),
     })
     assert.equal(xOrigin.status, 403)
@@ -191,7 +207,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     // 3. Missing X-Nebis-UI header rejected
     const noHdr = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-nebis-ui-token': token },
       body: JSON.stringify({ claim: 'nope' }),
     })
     assert.equal(noHdr.status, 403)
@@ -200,7 +216,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     //    accepts without --force, and exports nebis-memory with bounds.
     const capRes = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({
         claim: '周报先写阻塞项再写进展',
         when: '跨部门研发周报',
@@ -217,7 +233,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     const id = capData.written.proposals[0]
 
     const dataRes = await fetch(`${info.url}/api/data`, {
-      headers: { origin: info.url, 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
     })
     assert.equal(dataRes.status, 200)
     const dataPayload = await dataRes.json()
@@ -230,7 +246,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
 
     const accRes = await fetch(`${info.url}/api/accept`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ id }),
     })
     assert.equal(accRes.status, 200)
@@ -242,7 +258,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     assert.equal(fs.existsSync(memorySkillFile), false)
     const previewRes = await fetch(`${info.url}/api/export`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({}),
     })
     assert.equal(previewRes.status, 200)
@@ -253,7 +269,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
 
     const expRes = await fetch(`${info.url}/api/export`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ write: true }),
     })
     assert.equal(expRes.status, 200)
@@ -270,7 +286,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     fs.writeFileSync(path.join(conflictDir, 'SKILL.md'), 'handwritten')
     const conflictPreviewRes = await fetch(`${info.url}/api/export`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({}),
     })
     assert.equal(conflictPreviewRes.status, 200)
@@ -279,7 +295,7 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     assert.ok(conflictPreview.plans.some((p) => p.action === 'conflict'), JSON.stringify(conflictPreview.plans))
     const conflictRes = await fetch(`${info.url}/api/export`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ write: true }),
     })
     assert.equal(conflictRes.status, 400)
@@ -289,14 +305,14 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     // 5. Reject moves proposal out of pending
     const cap2 = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ claim: '临时测试草稿待拒绝', tool: 'ui-manual' }),
     })
     assert.equal(cap2.status, 200)
     const id2 = (await cap2.json()).written.proposals[0]
     const rejRes = await fetch(`${info.url}/api/reject`, {
       method: 'POST',
-      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token },
       body: JSON.stringify({ id: id2, reason: 'test cleanup' }),
     })
     assert.equal(rejRes.status, 200)

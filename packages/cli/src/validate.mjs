@@ -281,6 +281,16 @@ export function assertProposalShape(proposal) {
     }
   }
   if (proposal.scope === 'skill') {
+    if (proposal.action === 'retire') {
+      // A skill is a file the agent loads; retiring it means deleting it. The
+      // accept path has no removal for skill proposals (it used to write
+      // `patch.after` as an amend and leave the skill in place), so a retire
+      // was silently accepted as a body replacement. Until removal has its own
+      // reviewed path, refuse the shape instead of pretending it deleted.
+      throw new ValidationError(
+        'skill proposals cannot use action "retire": a skill is changed with "amend" (or rolled back); "retire" applies to memory entries only',
+      )
+    }
     const after = proposal.patch?.after
     if (typeof after !== 'string' || after.trim() === '') {
       throw new ValidationError('skill proposal needs a non-empty patch.after')

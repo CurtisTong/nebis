@@ -48,15 +48,28 @@ export function oneLine(value, max = 0) {
  */
 export function conflictMarker(text, { skipFenced = false } = {}) {
   const lines = String(text ?? '').split('\n')
-  let fenced = false
+  // CommonMark has two fence characters. Only backticks were tracked, so a
+  // `~~~` block documenting a merge conflict was read as a real conflict and
+  // the skill was refused by export/doctor. A closing fence must use the same
+  // character, be at least as long, and carry no info string.
+  let fence = null
   let start = 0
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
-    if (skipFenced && /^\s*```/.test(line)) {
-      fenced = !fenced
-      continue
+    if (skipFenced) {
+      const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+      if (fence === null) {
+        if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
+          fence = { char: match[1][0], length: match[1].length }
+          continue
+        }
+      } else if (match && match[1][0] === fence.char && match[1].length >= fence.length && match[2].trim() === '') {
+        fence = null
+        continue
+      } else {
+        continue
+      }
     }
-    if (fenced) continue
     if (start === 0) {
       if (/^<{7}(\s|$)/.test(line)) start = i + 1
       continue

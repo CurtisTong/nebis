@@ -6,7 +6,12 @@ import { sha256, shortSessionId } from './util.mjs'
 import { isHostInjectedRef } from './views.mjs'
 
 const SECRET_TOKEN_RE = /(?:\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[A-Za-z0-9_-]{6,}\b|\bBearer\s+\S+)/gi
+const URL_CREDENTIAL_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
+const BARE_USERINFO_RE = /(?<![A-Za-z0-9_./-])([A-Za-z0-9._-]+:[^\s/@]+)@(?=[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g
+const SECRET_ASSIGNMENT_RE = /(?<![A-Za-z0-9_])([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi
 const HOME_PATH_RE = /\/(?:Users|home)\/[^/\s]+/g
+const WINDOWS_HOME_RE = /\b[A-Za-z]:[\\/]Users[\\/][^\\/\s]+/gi
 
 function refSnippet(value, max = 96) {
   if (typeof value !== 'string') return ''
@@ -14,7 +19,12 @@ function refSnippet(value, max = 96) {
     .replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(URL_CREDENTIAL_RE, '$1[redacted]@')
+    .replace(BARE_USERINFO_RE, '[redacted]@')
+    .replace(JWT_RE, '[redacted]')
+    .replace(SECRET_ASSIGNMENT_RE, '$1=[redacted]')
     .replace(SECRET_TOKEN_RE, '[redacted]')
+    .replace(WINDOWS_HOME_RE, '~')
     .replace(HOME_PATH_RE, '~')
   if (!cleaned) return ''
   return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`
@@ -70,6 +80,17 @@ export const NON_CORRECTION_PATTERNS = [
 ]
 
 const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
+
+// 问句（“What is wrong with this build?”）与否定（“That is not wrong”、
+// “不用重做”）命中了上面的关键词，却不是“代理做错了”的证据。先过这道守卫，
+// 问句和否定句既不算纠正，也不归为 explicit。
+const QUESTION_OR_NEGATED = {
+  question: /[?？]\s*$|^(?:what|why|how|where|when|who|which|is|are|was|were|do|does|did|can|could|should|would|will|have|has)\b|^(?:为什么|为何|怎么|怎样|如何|哪|是否|是不是|能不能|可不可以|有没有)/i,
+  negated: /(?:不|别|不要|不用|不必|无需|没必要|没有必要)(?:用|要|必)?(?:重做|重新来|重新做|改|错|动)|没(?:有)?错|不是错|(?:n'?t|\bnot|\bnever)\s+(?:wrong|redo|redo it|change|be wrong)\b|\b(?:no|don'?t)\s+(?:need|have)\s+to\s+(?:redo|change)\b/i,
+}
+function isQuestionOrNegated(text) {
+  return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
+}
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 /** 32 MiB: transcripts can be large; a hook must not block a turn for long. */
@@ -82,6 +103,7 @@ export function looksLikeCorrection(text) {
   if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
+  if (isQuestionOrNegated(trimmed)) return false
   return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
 }
 
@@ -108,6 +130,7 @@ export function correctionCategory(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
+  if (isQuestionOrNegated(trimmed)) return null
   if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
   if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
   if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'

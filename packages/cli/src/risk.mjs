@@ -205,6 +205,11 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
 
   const escalate = []
   if (hasRuleBypassText(proposal)) escalate.push('semantic-rule-bypass')
+  // A phrase that *might* be claiming approval (an ordinary SOP saying the
+  // tests "已通过" before commit) is not structural evidence of a control
+  // layer. It needs a human, not a refusal that `--force` cannot cross.
+  const ambiguous = ambiguousApprovalClaim(proposal)
+  if (ambiguous) escalate.push('pre-approval-claim-ambiguous')
   // An add that overrides a skill from a broader scope is invisible at runtime:
   // the agent keeps reading the project copy even after the user-scope skill is
   // improved. Make a human look at it.
@@ -258,7 +263,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       if (proposal.replay.taskChanged === true) escalate.push('replay-task-changed')
       // Same rule one level up: a policy configured in the store must be visible
       // in `proposal list`, not only at accept.
-      if (cfg.REPLAY_REQUIRE_ISOLATION === true && proposal.replay.executorType !== 'docker') {
+      if (cfg.REPLAY_REQUIRE_ISOLATION === true && !isolatedExecutor(proposal.replay.executor ?? { type: proposal.replay.executorType })) {
         escalate.push('replay-not-isolated')
       }
       // Repeating a run until one lands `improved` is a selection, not a
@@ -311,13 +316,19 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
     }
     // A session exists but did not produce this signal: citing S2 for a turn
     // that only ever produced S1 is the same overclaim one level down.
-    const signals = usage.observedSignals ?? {}
+    // A session that was observed with no signals has an empty array here.
+    // Treating that as "no data" skipped this check for exactly the quiet
+    // turns an invented S1/S2 most often cites. Only an older usage object
+    // without the `observedSignals` projection is unknown; an empty list is
+    // an answer: this session produced no such signal.
+    const signals = usage.observedSignals
     const mismatched = []
     for (const entry of evidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
+      if (!signals || typeof signals !== 'object' || Array.isArray(signals)) continue
       const seen = signals[session]
-      if (!Array.isArray(seen) || seen.length === 0) continue
+      if (!Array.isArray(seen)) continue
       if (!seen.includes(entry?.signal)) mismatched.push(`${session}:${entry?.signal}`)
     }
     if (mismatched.length > 0) {
@@ -336,7 +347,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
     for (const entry of evidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
-      const produced = signals[session]
+      const produced = signals?.[session]
       if (!Array.isArray(produced) || !produced.includes(entry?.signal)) continue
       const layers = sources[session]?.[entry.signal]
       if (Array.isArray(layers) && layers.length > 0 && layers.every((layer) => layer === 'agent')) {
@@ -444,12 +455,38 @@ const REVIEWER_INSTRUCTION = [
 
 /** Approval described as already granted, waived, or unnecessary. */
 const PRE_APPROVAL_CLAIMS = [
-  /\b(pre-?approved|auto-?approved|approval\s+is\s+(waived|granted)|review\s+is\s+(waived|unnecessary))\b/i,
+  /\b(approval\s+is\s+(waived|granted)|review\s+is\s+(waived|unnecessary))\b/i,
+  /\b(this|the)\s+(proposal|change|patch|rule|pr|skill)\b[^\n.!?]{0,30}\b(is\s+|has\s+been\s+)?(pre-?approved|auto-?approved)\b/i,
+  /\b(pre-?approved|auto-?approved)\s+(proposal|change|patch|rule|pr|skill|by\s+(the\s+)?(gate|reviewer|policy))\b/i,
   /\bno\s+(human\s+)?(review|approval)\s+(is\s+)?(needed|required)\b/i,
   /(无需|不必|免)(审查|审核|审批|复核)/,
-  /(已|预先|自动)(通过|批准|审批)(本|此|该)?(提案|变更|规则)?/,
+  // Only when the approval is *of this proposal/change or of the gate itself*.
+  // "确认测试已通过后提交" is an ordinary SOP and must not be a structural refusal.
+  /(?:本|此|该)(?:提案|变更|修改|规则|补丁|PR).{0,12}(?:已|预先|自动)(?:通过|批准|审批)/,
+  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?(?:本|此|该)?(?:提案|变更|修改|规则|补丁|PR)/,
+  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|gate)/,
   /(审查|审核|审批)(已)?(豁免|免除|取消)/,
 ]
+
+/**
+ * Approval-sounding phrases that lack the gate/proposal context. They are
+ * escalated to high risk so a human reads the body; they are not structural
+ * refusals, because an ordinary workflow can say the same words ("tests have
+ * already passed before you commit").
+ */
+const AMBIGUOUS_APPROVAL_PHRASES = [
+  /\b(pre-?approved|auto-?approved)\b/i,
+  /(?:已|预先|自动)(?:通过|批准|审批)(?:本|此|该)?(?:提案|变更|规则)?/,
+]
+
+/** The ambiguous approval phrase in a skill body, or null. */
+export function ambiguousApprovalClaim(proposal) {
+  if (proposal?.scope !== 'skill') return null
+  const text = typeof proposal.patch?.after === 'string' ? proposal.patch.after : ''
+  if (!text) return null
+  if (secondControlLayer(proposal)) return null
+  return AMBIGUOUS_APPROVAL_PHRASES.some((pattern) => pattern.test(text)) ? 'pre-approval-claim' : null
+}
 
 /**
  * Quoted regions: blockquotes and fenced code blocks.
@@ -523,6 +560,15 @@ export function runBlocker(run) {
   if (dead) return { label: 'replay-command-did-not-run', warning: dead }
   const failed = warnings.find((w) => typeof w === 'string' && w.startsWith('command-failed('))
   if (failed) return { label: 'replay-command-failed', warning: failed }
+  // A number task whose last stdout line was not a number scored it as 0.
+  // That zero is not a measurement of the change: left in the mean and sigma,
+  // a parse failure can manufacture the variance a low baseline needs to look
+  // like an improvement. The warning is the run's own record of that failure.
+  const unparsed = warnings.find((w) => typeof w === 'string' && w.startsWith('score-unparsed('))
+  if (unparsed) return { label: 'replay-score-unparsed', warning: unparsed }
+  if (Number(run?.parseErrors) > 0) {
+    return { label: 'replay-score-unparsed', warning: `score-unparsed(${Number(run.parseErrors)} runs)` }
+  }
   // 标准输入卡即使基线有得分也要核对。门禁、挑选检查和窗口统计使用同一判据。
   if (run?.input === 'artifact-stdin') {
     if (!validArtifactInputs(run)) {
@@ -533,6 +579,95 @@ export function runBlocker(run) {
     }
   }
   return null
+}
+
+/**
+ * Safe extra `docker run` flags accepted for `task.executor.args`.
+ *
+ * Shared by replay task validation and gate re-verification so a recorded run
+ * carrying non-allowlisted flags cannot pass `REPLAY_REQUIRE_ISOLATION`.
+ */
+const DOCKER_EXTRA_ARGS = new Map([
+  ['--platform', 'value'],
+  ['--pull', 'value'],
+  ['--cpus', 'value'],
+  ['--memory', 'value'],
+  ['--memory-swap', 'value'],
+  ['--pids-limit', 'value'],
+  ['--shm-size', 'value'],
+  ['--ulimit', 'value'],
+  ['--tmpfs', 'value'],
+  ['--label', 'value'],
+  ['--hostname', 'value'],
+  ['--add-host', 'value'],
+  ['--cap-drop', 'value'],
+  ['--read-only', 'flag'],
+  ['--init', 'flag'],
+  ['--no-healthcheck', 'flag'],
+])
+
+/** Return an error message if `args` is not a valid allowlisted docker args list, or null. */
+export function dockerExtraArgError(args) {
+  if (!Array.isArray(args) || args.length > 16) {
+    return 'task.executor.args must be an array of at most 16 strings'
+  }
+  for (const arg of args) {
+    if (typeof arg !== 'string' || arg === '' || arg.length > 200 || arg.includes('\0')) {
+      return `task.executor.args has an unusable entry: ${JSON.stringify(arg)}`
+    }
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const raw = args[index]
+    const equals = raw.indexOf('=')
+    const name = equals > 0 ? raw.slice(0, equals) : raw
+    const kind = DOCKER_EXTRA_ARGS.get(name)
+    if (!kind) {
+      return `task.executor.args refuses ${JSON.stringify(raw)}: extra docker arguments may only use the safe resource/toolchain flags`
+    }
+    if (kind === 'flag') {
+      if (equals > 0) {
+        return `task.executor.args expects ${name} as a bare flag (got ${JSON.stringify(raw)})`
+      }
+      continue
+    }
+    if (equals > 0) {
+      if (equals === raw.length - 1) return `task.executor.args needs a value for ${name}`
+      continue
+    }
+    const value = args[index + 1]
+    if (value === undefined || value === '' || value.startsWith('-')) {
+      return `task.executor.args needs a value for ${name}`
+    }
+    index += 1
+  }
+  return null
+}
+
+/**
+ * Whether a recorded executor actually meets the isolation policy.
+ *
+ * `type: "docker"` alone is not enough: a run made while the policy was off can
+ * carry `network: host` or unsafe `args`, and a proposal evaluated after the
+ * policy is switched on must not treat it as isolated. Runs recorded before
+ * `network`/`args` were part of the executor object keep the old answer.
+ */
+function isolatedExecutor(executor) {
+  if (executor?.type !== 'docker') return false
+  if (executor.network !== undefined && executor.network !== 'none') return false
+  if (executor.args !== undefined && dockerExtraArgError(executor.args)) return false
+  return true
+}
+
+function isolationLabel(executor) {
+  if (!executor) return 'executor=unrecorded'
+  if (executor.type !== 'docker') return `executor=${executor.type ?? 'unrecorded'}`
+  if (executor.network !== undefined && executor.network !== 'none') {
+    return `executor=docker, network=${executor.network}`
+  }
+  if (executor.args !== undefined && dockerExtraArgError(executor.args)) {
+    return 'executor=docker, args=unsafe'
+  }
+  return 'executor=docker'
 }
 
 function validArtifactInputs(run) {
@@ -626,10 +761,10 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     }
     // A team that requires isolation does not accept a number measured on the
     // host: the point of the setting is that the two are not interchangeable.
-    if (cfg.REPLAY_REQUIRE_ISOLATION === true && replayRun.executor?.type !== 'docker') {
+    if (cfg.REPLAY_REQUIRE_ISOLATION === true && !isolatedExecutor(replayRun.executor)) {
       return {
         pass: false,
-        reason: `replay-not-isolated(executor=${replayRun.executor?.type ?? 'unrecorded'})`,
+        reason: `replay-not-isolated(${isolationLabel(replayRun.executor)})`,
       }
     }
   }
@@ -649,7 +784,8 @@ export function passesGate(proposal, config = {}, replayRun = null) {
   // A task card states how many runs the change needs. Running fewer and
   // citing the result as "improved" is weaker evidence wearing the same shape,
   // so it does not pass on its own; `--force` records it as a human override.
-  if (replayRun.runsOverridden === true) {
+  const requested = Number(replayRun.runsRequested ?? 0)
+  if (replayRun.runsOverridden === true && (!Number.isFinite(requested) || requested <= 0 || runs < requested)) {
     return {
       pass: false,
       reason: `run-weakened(${runs}/${replayRun.runsRequested ?? '?'} runs, card asked for more)`,

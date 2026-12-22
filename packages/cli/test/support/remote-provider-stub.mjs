@@ -18,7 +18,7 @@
  *   NEBIS_FAKE_STDERR=<text>       the failure's stderr text
  *   NEBIS_FAKE_SLEEP=<ms>          busy-wait inside publish (widens the lock window)
  *   NEBIS_FAKE_NO_TEAM=1           verify: the provider was not consulted (unchecked)
- *   NEBIS_FAKE_EMPTY_TEAM=1        verify: the search sees no hits (listing still works)
+ *   NEBIS_FAKE_EMPTY_TEAM=1        verify: the search sees no hits (listing still returns a timestamp, not verification)
  *   NEBIS_FAKE_PAGE_TIME=<iso>     updated_at for the index row publish writes
  *   NEBIS_FAKE_PAGE_TYPE=<type>    type for that row
  *   NEBIS_FAKE_TERMINAL_REFUSAL=<code>  publish reports a terminal refusal with `reason`
@@ -135,19 +135,11 @@ function verify(payload) {
     const skew = 120000
     if (page && Number.isFinite(at) && at >= writtenAfter - skew) {
       return {
-        state: 'verified',
+        state: 'unchecked',
         consulted: true,
-        detail: null,
+        detail: `the team listing shows ${slug} updated at ${new Date(at).toISOString()}, but the listing carries no body; the proposal marker and hash were not read back`,
         durationMs: 0,
-        remote: {
-          slug,
-          title: typeof page.title === 'string' ? page.title : null,
-          dedupedInto: false,
-          bodyHash,
-          verifiedAt: new Date().toISOString(),
-          via: 'listing',
-          updatedAt: new Date(at).toISOString(),
-        },
+        remote: null,
       }
     }
   }

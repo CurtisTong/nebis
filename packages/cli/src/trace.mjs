@@ -32,6 +32,7 @@ import { findSkillWrite, layout, listProposals, listSkills, readMemory, readQueu
 import { nowIso, oneLine, readJsonl } from './util.mjs'
 import { PROPOSAL_ID } from './validate.mjs'
 import { observedSessions, proposalElsewhere } from './views.mjs'
+import { loadTeam } from './team.mjs'
 
 export const TRACE_FORMAT = 'nebis.trace'
 export const TRACE_FORMAT_VERSION = 1
@@ -299,12 +300,22 @@ function traceProposal(id, scope, cwd, { config, now, locale = DEFAULT_LOCALE })
  * from the name fence, so "is this a skill at all" must not be asked by letting
  * the exception escape: the caller is probing.
  */
-function skillInScopes(name, _scope, cwd) {
+function skillInScopes(name, _scope, cwd, config = {}) {
   const found = []
-  for (const current of ['project', 'user', 'builtin']) {
+  // `team` is a read-only source in the same resolution order export uses
+  // (project > team > user > builtin). Leaving it out made a skill the agent
+  // really loads look unknown to `trace`.
+  let team = null
+  for (const current of ['project', 'team', 'user', 'builtin']) {
     let skill = null
     try {
-      skill = readSkill(current, name, { cwd })
+      if (current === 'team') {
+        team ??= loadTeam({ cwd, config })
+        const entry = team.skills.find((row) => row.name === name)
+        if (entry) skill = { hash: entry.hash, file: entry.file }
+      } else {
+        skill = readSkill(current, name, { cwd })
+      }
     } catch {
       return []
     }
@@ -324,9 +335,12 @@ function skillInScopes(name, _scope, cwd) {
 function traceSkill(name, scope, cwd, { config }) {
   const gaps = []
   const warnings = []
-  const scopes = skillInScopes(name, scope, cwd)
+  const scopes = skillInScopes(name, scope, cwd, config)
   if (scopes.length === 0) {
-    const known = ['project', 'user', 'builtin'].flatMap((current) => listSkills(current, { cwd }))
+    const known = [
+      ...['project', 'user', 'builtin'].flatMap((current) => listSkills(current, { cwd })),
+      ...loadTeam({ cwd, config }).skills.map((row) => row.name),
+    ]
     return {
       found: false,
       storeScope: scope,
@@ -342,69 +356,77 @@ function traceSkill(name, scope, cwd, { config }) {
   const inherited = scopes.slice(1)
 
   let versions = []
-  let ledgerRows = []
-  const ledger = ledgerFor(live.scope, cwd, (entry) => entry?.event === 'skill:write' && entry?.skill === name)
-  if (ledger.unreadable) warnings.push(`${oneLine(ledger.file)} could not be read; version reasons are missing`)
-  ledgerRows = ledger.rows
-  const reasonOf = new Map()
-  for (const entry of ledgerRows) {
-    if (typeof entry.after === 'string') reasonOf.set(entry.after, { reason: entry.reason ?? null, ts: entry.ts ?? null })
-  }
-  for (const version of skillVersions(live.scope, name, { cwd })) {
-    const written = reasonOf.get(version.hash) ?? null
-    versions.push({ hash: version.hash, at: mtimeOf(version.file), reason: written?.reason ?? null })
-  }
-  // Oldest last is how a human reads a body's history; the store lists newest
-  // first because retention keeps the newest. Sort by time so both agree here.
-  versions.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
-  const retention = Number.isFinite(Number(config.VERSION_RETENTION)) ? Number(config.VERSION_RETENTION) : 50
-  if (versions.length >= retention) {
-    gaps.push(
-      `this store keeps ${retention} versions of a skill; the oldest ones were pruned, so the chain above is a tail`,
-    )
-  }
-
-  // Which proposals touched this name, and what the store did with each.
-  const proposals = []
-  for (const bucket of BUCKETS) {
-    for (const proposal of listProposals(live.scope, bucket, { cwd })) {
-      if (proposal?.scope !== 'skill' || proposal?.target !== name) continue
-      proposals.push({
-        id: proposal.id ?? null,
-        bucket,
-        action: proposal.action ?? null,
-        risk: proposal.risk ?? null,
-        forced: proposal.forced === true,
-        at: proposal.appliedAt ?? proposal.rejectedAt ?? proposal.rolledBackAt ?? proposal.ts ?? null,
-        refusal: bucket === 'rejected' ? refusalOfProposal(proposal).code : null,
-      })
-    }
-  }
-  proposals.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
-
+  let proposals = []
   let reads = { count: 0, last: null, inWindow: 0 }
-  let usageRows = []
-  try {
-    usageRows = readUsage(live.scope, { cwd, onError: (err) => warnings.push(`${oneLine(err.file)} could not be read`) })
-  } catch {
-    warnings.push('usage.jsonl could not be read; reads are not shown')
-  }
-  const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
-  const sinceMs = Date.now() - usageDays * DAY_MS
-  for (const row of usageRows) {
-    if (row?.kind !== 'skill' || row?.name !== name) continue
-    reads.count += 1
-    const when = typeof row.ts === 'string' ? Date.parse(row.ts) : NaN
-    if (Number.isFinite(when) && when >= sinceMs) reads.inWindow += 1
-    if (!reads.last || String(row.ts) > reads.last) reads.last = row.ts ?? null
-  }
-  if (reads.last === null) {
-    gaps.push(`no read is recorded in the last ${usageDays}d (USAGE_RETENTION_DAYS) — the rule is loaded by every session that resolves it, and nothing shows it being opened`)
+  const fromTeam = live.scope === 'team'
+  if (fromTeam) {
+    gaps.push('the team source is read-only: no local versions, proposals or reads are stored for it')
+  } else {
+    let ledgerRows = []
+    const ledger = ledgerFor(live.scope, cwd, (entry) => entry?.event === 'skill:write' && entry?.skill === name)
+    if (ledger.unreadable) warnings.push(`${oneLine(ledger.file)} could not be read; version reasons are missing`)
+    ledgerRows = ledger.rows
+    const reasonOf = new Map()
+    for (const entry of ledgerRows) {
+      if (typeof entry.after === 'string') reasonOf.set(entry.after, { reason: entry.reason ?? null, ts: entry.ts ?? null })
+    }
+    for (const version of skillVersions(live.scope, name, { cwd })) {
+      const written = reasonOf.get(version.hash) ?? null
+      versions.push({ hash: version.hash, at: mtimeOf(version.file), reason: written?.reason ?? null })
+    }
+    // Oldest last is how a human reads a body's history; the store lists newest
+    // first because retention keeps the newest. Sort by time so both agree here.
+    versions.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+    const retention = Number.isFinite(Number(config.VERSION_RETENTION)) ? Number(config.VERSION_RETENTION) : 50
+    if (versions.length >= retention) {
+      gaps.push(
+        `this store keeps ${retention} versions of a skill; the oldest ones were pruned, so the chain above is a tail`,
+      )
+    }
+
+    // Which proposals touched this name, and what the store did with each.
+    for (const bucket of BUCKETS) {
+      for (const proposal of listProposals(live.scope, bucket, { cwd })) {
+        if (proposal?.scope !== 'skill' || proposal?.target !== name) continue
+        proposals.push({
+          id: proposal.id ?? null,
+          bucket,
+          action: proposal.action ?? null,
+          risk: proposal.risk ?? null,
+          forced: proposal.forced === true,
+          at: proposal.appliedAt ?? proposal.rejectedAt ?? proposal.rolledBackAt ?? proposal.ts ?? null,
+          refusal: bucket === 'rejected' ? refusalOfProposal(proposal).code : null,
+        })
+      }
+    }
+    proposals.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+
+    let usageRows = []
+    try {
+      usageRows = readUsage(live.scope, { cwd, onError: (err) => warnings.push(`${oneLine(err.file)} could not be read`) })
+    } catch {
+      warnings.push('usage.jsonl could not be read; reads are not shown')
+    }
+    const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
+    const sinceMs = Date.now() - usageDays * DAY_MS
+    for (const row of usageRows) {
+      if (row?.kind !== 'skill' || row?.name !== name) continue
+      reads.count += 1
+      const when = typeof row.ts === 'string' ? Date.parse(row.ts) : NaN
+      if (Number.isFinite(when) && when >= sinceMs) reads.inWindow += 1
+      if (!reads.last || String(row.ts) > reads.last) reads.last = row.ts ?? null
+    }
+    if (reads.last === null) {
+      gaps.push(`no read is recorded in the last ${usageDays}d (USAGE_RETENTION_DAYS) — the rule is loaded by every session that resolves it, and nothing shows it being opened`)
+    }
   }
 
   // The body itself still has to be readable: a skill that fails to parse is
   // exported as nothing, and `doctor` is the only other place that says so.
-  const body = readSkill(live.scope, name, { cwd })
+  // A team skill has no store to read: its text came from the team source.
+  const body = fromTeam
+    ? { text: loadTeam({ cwd, config }).skills.find((row) => row.name === name)?.text ?? '' }
+    : readSkill(live.scope, name, { cwd })
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body?.text ?? '')
   const description = /^description:\s*(.*)$/m.exec(frontmatter?.[1] ?? '')?.[1]?.trim() ?? null
 
@@ -487,26 +509,35 @@ function traceSession(id, scope, cwd, { config }) {
   // with, which is why this link survives the queue's own retention only until
   // `gc` prunes the batch.
   const batches = []
-  const batchDir = layout(scope, { cwd }).batches
-  try {
-    for (const name of fs.readdirSync(batchDir).filter((file) => file.endsWith('.json'))) {
-      try {
-        const batch = JSON.parse(fs.readFileSync(path.join(batchDir, name), 'utf8'))
-        const carried = Array.isArray(batch?.records) ? batch.records.some((row) => row?.session === id) : false
-        if (!carried) continue
-        batches.push({
-          id: batch.id ?? name.replace(/\.json$/, ''),
-          created: batch.created ?? null,
-          closedAt: batch.closedAt ?? null,
-          closeReason: batch.closeReason ?? null,
-          produced: Number.isFinite(batch.produced) ? batch.produced : null,
-        })
-      } catch {
-        /* an unreadable batch is `doctor`'s finding, not a reason to fail a trace */
+  const seenBatches = new Set()
+  // Batches live in the same stores the records came from. Reading only the
+  // active scope printed `batches: []` plus a false "no retained batch" gap for
+  // a session whose batch sat in the other store.
+  for (const current of stores) {
+    const batchDir = layout(current, { cwd }).batches
+    try {
+      for (const name of fs.readdirSync(batchDir).filter((file) => file.endsWith('.json'))) {
+        try {
+          const batch = JSON.parse(fs.readFileSync(path.join(batchDir, name), 'utf8'))
+          const carried = Array.isArray(batch?.records) ? batch.records.some((row) => row?.session === id) : false
+          if (!carried) continue
+          const batchId = batch.id ?? name.replace(/\.json$/, '')
+          if (seenBatches.has(batchId)) continue
+          seenBatches.add(batchId)
+          batches.push({
+            id: batchId,
+            created: batch.created ?? null,
+            closedAt: batch.closedAt ?? null,
+            closeReason: batch.closeReason ?? null,
+            produced: Number.isFinite(batch.produced) ? batch.produced : null,
+          })
+        } catch {
+          /* an unreadable batch is `doctor`'s finding, not a reason to fail a trace */
+        }
       }
+    } catch (err) {
+      if (err.code !== 'ENOENT') warnings.push(`the batches directory could not be read (${oneLine(err.code ?? err.message)})`)
     }
-  } catch (err) {
-    if (err.code !== 'ENOENT') warnings.push(`the batches directory could not be read (${oneLine(err.code ?? err.message)})`)
   }
   if (batches.length === 0 && records.length > 0) {
     gaps.push(`no retained batch carried this session (BATCH_RETENTION_DAYS ${retention.batches}d)`)
@@ -572,7 +603,7 @@ export function buildTrace(
   // "proposal" for it routed a session id like `p-20261210-1` away from the
   // session it actually names.
   const looksLikeProposal = PROPOSAL_ID.test(ref)
-  const wanted = kind ?? (looksLikeProposal ? 'proposal' : skillInScopes(ref, scope, cwd).length > 0 ? 'skill' : 'session')
+  const wanted = kind ?? (looksLikeProposal ? 'proposal' : skillInScopes(ref, scope, cwd, config).length > 0 ? 'skill' : 'session')
   const base = {
     format: TRACE_FORMAT,
     formatVersion: TRACE_FORMAT_VERSION,

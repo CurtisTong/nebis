@@ -280,7 +280,7 @@ nebis remote provider doctor
 |---|---|---|
 | 新增记忆 | `low` | 证据已观测即可直接 `accept`，无需 `--force` |
 | 新增技能 | `low` | 默认需通过 T2（非空且不同的 `beforeAfter` 前后对比），配置 `SKILL_VERIFICATION: "replay"` 时需通过匹配 `patch.after` 的 T3 回放实测 |
-| 修改或退役记忆/技能 | `high` | 需人工审阅后带 `--force` 且 `baseHash` 匹配 |
+| 修改记忆/技能或退役记忆 | `high` | 需人工审阅后带 `--force` 且 `baseHash` 匹配（`retire` 仅用于记忆，技能 `retire` 会被校验器拒绝） |
 | `baseHash` 过期、篡改规则、超 256 KiB、双层控制 | `forbidden` | 直接拒绝；`--force` 无法越过哈希栅栏与结构规则 |
 
 ### 失败时的 `--json` 输出

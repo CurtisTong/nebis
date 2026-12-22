@@ -65,30 +65,31 @@ export function cmdGc(flags, cwd) {
       : []),
     ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
   ].join('\n')
-  out(
-    {
-      dryRun: !flags.write,
-      scope,
-      counts: {
-        ...Object.fromEntries(Object.entries(result.plans).map(([name, files]) => [name, files.length])),
-        usage: result.usage.dropped,
-      },
-      plans: result.plans,
-      usage: { file: result.usage.file, dropped: result.usage.dropped },
-      // `planned` counts the rows this run would write, `recorded` the ones it
-      // wrote: a difference is a store the report will under-count, and saying
-      // which is which is the whole point of keeping the count at all.
-      stats: result.stats ?? { file: null, planned: 0, recorded: 0 },
-      removed: result.removed,
-      // Directories in reports/ are outside the retention window; saying so is
-      // better than a count that reads as "the whole directory is managed".
-      unmanagedReports: result.unmanagedReports ?? [],
-      warnings: result.warnings ?? [],
-      failed: result.failed ?? 0,
+  const payload = {
+    dryRun: !flags.write,
+    scope,
+    counts: {
+      ...Object.fromEntries(Object.entries(result.plans).map(([name, files]) => [name, files.length])),
+      usage: result.usage.dropped,
     },
-    flags.json,
-    text,
-  )
+    plans: result.plans,
+    usage: { file: result.usage.file, dropped: result.usage.dropped },
+    // `planned` counts the rows this run would write, `recorded` the ones it
+    // wrote: a difference is a store the report will under-count, and saying
+    // which is which is the whole point of keeping the count at all.
+    stats: result.stats ?? { file: null, planned: 0, recorded: 0 },
+    removed: result.removed,
+    // Directories in reports/ are outside the retention window; saying so is
+    // better than a count that reads as "the whole directory is managed".
+    unmanagedReports: result.unmanagedReports ?? [],
+    warnings: result.warnings ?? [],
+    failed: result.failed ?? 0,
+  }
+  if ((result.failed ?? 0) > 0) {
+    payload.error = `${result.failed} deletion(s) failed`
+    payload.code = 1
+  }
+  out(payload, flags.json, text)
   // A deletion that did not happen is a runtime failure, not a success with a
   // warning: a cron job pruning the store needs to notice.
   if (result.failed > 0) process.exit(1)

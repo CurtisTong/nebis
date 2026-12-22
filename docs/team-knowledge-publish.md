@@ -178,7 +178,7 @@ approved ──► queued ──► sending ──► verified ──► withdra
 |---|---|---|
 | 1 | 批准 → 查回全程保留提案 ID 与正文 hash | ✅ 正文/frontmatter/任务三处一致，测试断言 |
 | 2 | 重跑不重复创建 | ✅ 二次 `--write` 与 `retry` 都先查回；测试断言 put 次数为 1 |
-| 2b | 写入落地能被确认（搜索看不见的页） | ✅ 最近页列表回读；`remote.via=listing`；测试断言旧列表项不算数 |
+| 2b | 写入落地能被确认（搜索看不见的页） | ⚠️ 2026-12-22 撤回：最近页列表只有 slug+时间、没有正文；`listing` 命中只返回 `unchecked`，不再算 `verified`（旧列表项仍不算数） |
 | 3 | wrapper 只写个人时显示未发布 | ✅ `rc=0` 无 `[team]` 段 → `verify-miss`，退出 1 |
 | 4 | 服务中断不丢任务，恢复后可重试 | ✅ 任务文件先于写入落盘；`retry` 测试覆盖 |
 | 4b | 页面在团队侧消失后可修复（不必手删 job 文件） | ✅ 查回确认 `missing`/`conflict` → 拒绝并指出 `--force`；`--force` 重写并记录 `overrode` |
@@ -244,7 +244,7 @@ wire 形状与适配器判断，但**没有**验证真实服务的三件事：�
 | A4 | 平台有没有可靠的撤回通道？ | **有，但不在 wrapper 里**。MCP `delete_page` = 软删除：删除后 `get_page` 返回 `page_not_found`、`query` 不再返回、`include_deleted: true` 能看到 `deleted_at`；`restore_page` 可恢复，**恢复窗口 72 小时** | `publish withdraw` 仍标记 `supported: false`（Nebis 不直连 MCP），但输出与 job 里现在记录了这条真实能力，交给管理员执行时不再含糊 |
 
 | A5 | 个人侧 CLI 缺失时，`mandatory_dual` 的退出码说明什么？ | **团队侧成功（`t_rc=0`）但整体 `rc=1`**，同时把内容排进 `~/.claude/contexts/pending-captures/`（`retry_target=[personal]`）。本机没有 `gbrain` CLI，且平台 bootstrap 只装两个 `-smart` wrapper、不装它 | 退出码不能判断团队侧；Nebis 原有实现因此把一次**成功**的团队写入报成 `team-not-consulted: the wrapper did not route this to the team brain`。现已改为按证据区分（见 A6），并让 `provider doctor` 报 `personal-cli` warn |
-| A6 | 语义 `query` 能查回刚写入的页吗？ | **不能**。拿精确 slug 查，返回 192 行语义排序结果，目标页一条都不在；`--list` 则**不是搜索**：忽略查询词、按 `updated_at` 倒序返回最近页，刚写的页排第一并带 `updated_at`，软删后立即消失 | 这就是 `verified` 在真实环境不可达的原因：每次 publish 都判 `unchecked`，每次重试再写一遍、再排一个 capture。`verify()` 现在先查搜索、查不到再对最近页列表比对 `slug + updated_at ≥ 写入时刻`（容忍 120s 时钟偏差），用 `remote.via: query\|listing` 记录**证据来源**：listing 证明写入落地，query 证明正文标记 |
+| A6 | 语义 `query` 能查回刚写入的页吗？ | **不能**。拿精确 slug 查，返回 192 行语义排序结果，目标页一条都不在；`--list` 则**不是搜索**：忽略查询词、按 `updated_at` 倒序返回最近页，刚写的页排第一并带 `updated_at`，软删后立即消失 | 这就是 `verified` 在真实环境不可达的原因：每次 publish 都判 `unchecked`，每次重试再写一遍、再排一个 capture。**2026-12-22 更正**：`--list` 没有正文，不能证明 marker 与 hash；`verify()` 对 listing 命中只返回 `unchecked`（说明只有 slug+时间），CLI 也不再接受旧 provider 的 `via: listing` 为 `verified` |
 
 **顺带确认的两条**：
 

@@ -78,7 +78,13 @@ export function fingerprintsFor(row, source) {
     if (!Array.isArray(signal?.refs)) continue
     for (const raw of signal.refs) {
       if (typeof raw !== 'string') continue
-      const ref = raw.trim().replace(/\s+/g, ' ')
+      // Claude's transcript reader prefixes each ref with its line number
+      // (`line:12: …`). The line is where the text happened to sit in one
+      // transcript, not part of the failure or correction: hashing it made the
+      // same problem at line 2 and line 10 two different fingerprints, so
+      // recurrence/gaps/patterns never saw a repeat across sessions.
+      const ref = raw.trim().replace(/\s+/g, ' ').replace(/^line:\d+:\s*/, '')
+      if (ref === '') continue
       if (!specific(signal, ref)) continue
       const hash = sha256(JSON.stringify([source, signal.type, ref])).slice(0, 16)
       result.push({ signal: signal.type, hash, source: row.source })

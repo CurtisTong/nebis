@@ -246,8 +246,10 @@ function execute(command, options) {
       ...identity,
       publishedAt: previous?.publishedAt ?? null,
     })
-    // 审批模式下冲突阻止整次发布，不能把未冲突的部分当成已审版本。
-    const blocked = options.review !== undefined && plan.conflicts.length > 0
+    // 冲突让整次发布停下：冲突技能不在 plan.publish 里，若继续应用，清理步骤
+    // 会删掉已上线的那个技能，退出码 5 也救不回缺页。审批模式同样不能把
+    // 未冲突的部分当成已审版本。
+    const blocked = plan.conflicts.length > 0
     const review = options.review !== undefined && !blocked
       ? checkReview(options.review, withPreviousStamp.digest)
       : undefined

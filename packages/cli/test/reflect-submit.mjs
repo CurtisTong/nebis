@@ -146,15 +146,19 @@ try {
       { ...weak, claim: 'agent', evidence: weak.evidence.slice(0, 3).concat(weak.evidence[5]) },
       { ...weak, claim: 'preference', evidence: weak.evidence.slice(0, 3).concat(weak.evidence[7]) }]
     const result = f.submit(payload(view, drafts, true))
-    const [memory] = f.memory()
-    assert.equal(memory.claim, strong.claim)
-    assert.deepEqual(result.autoMerge.merged, [{ id: result.proposals[0].id, memoryId: memory.id }])
+    const memories = f.memory()
+    assert.equal(memories.length, 2)
+    assert.equal(memories[0].claim, strong.claim)
+    assert.equal(memories[1].claim, 'low')
+    assert.deepEqual(result.autoMerge.merged, [
+      { id: result.proposals[0].id, memoryId: memories[0].id },
+      { id: result.proposals[2].id, memoryId: memories[1].id },
+    ])
     assert.equal(result.autoMerge.enabled, true)
-    assert.deepEqual(result.autoMerge.skipped.map((item) => item.id), result.proposals.slice(1).map((item) => item.id))
+    assert.equal(result.autoMerge.skipped.length, 4)
     assert.ok(result.autoMerge.skipped.every((item) => item.reason))
-    assert.equal(f.memory().length, 1)
     const { pending, merged } = f.list()
-    assert.equal(pending.length, 6)
+    assert.equal(pending.length, 5)
     assert.deepEqual(result.autoMerge.skipped.slice(-3).map((item) => item.reason),
       ['evidence-not-independent', 'evidence-untrusted-source', 'evidence-correction-weak'])
     assert.equal(pending.find((p) => p.id === old.id).claim, old.claim)
@@ -162,8 +166,38 @@ try {
     f.record('next')
     const next = f.compact()
     f.submit(payload(next, [draft(next.records)], true), true)
-    assert.equal(f.memory().length, 1)
+    assert.equal(f.memory().length, 2)
     assert.equal(f.run(['reflect', '--done']).closed, true)
+  }
+  {
+    const f = fixture('auto-medium')
+    f.config({ MAX_PROPOSALS_PER_BATCH: 8 })
+    for (const id of ['s1', 's2', 's3', 's4']) f.record(id)
+    f.record('s5', [{ type: 'S2', categories: { explicit: 1 } }])
+    const view = f.compact()
+    const evidence = (...sessions) => sessions.map((session) => {
+      const index = view.records.findIndex((row) => row.session === session)
+      assert.ok(index >= 0, session)
+      return { session, step: index + 1, signal: view.records[index].signals[0].type }
+    })
+    const make = (claim, confidence, entries) => ({
+      scope: 'memory', action: 'add', target: 'memory.jsonl', claim, confidence, evidence: entries,
+    })
+    const result = f.submit(payload(view, [
+      make('两条独立机械证据', 'medium', evidence('s1', 's2')),
+      make('单条机械证据', 'medium', evidence('s3')),
+      make('声明过高', 'high', evidence('s1', 's2')),
+      make('单条弱反馈', 'low', evidence('s5')),
+    ], true))
+    assert.deepEqual(result.autoMerge.merged.map((item) => result.proposals.find((p) => p.id === item.id).claim),
+      ['两条独立机械证据', '单条机械证据'])
+    const skipped = Object.fromEntries(result.autoMerge.skipped.map((item) => {
+      const proposal = result.proposals.find((p) => p.id === item.id)
+      return [proposal.claim, item.reason]
+    }))
+    assert.equal(skipped['声明过高'], 'confidence-not-earned(medium)')
+    assert.equal(skipped['单条弱反馈'], 'confidence-below-threshold')
+    assert.equal(f.memory().length, 2)
   }
   {
     const f = fixture('auto-history-ids')

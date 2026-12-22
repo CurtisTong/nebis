@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "nebis panel",
-    "description": "Review tasks and proposals or preview exports in Inbox. Search guidance and check its impact in Knowledge. Track reflection usage and history in Activity. Reflection sends compact observations to your configured model and uses quota. Start manually or confirm fully automatic mode.",
+    "description": "Review tasks and proposals or preview exports in Inbox. Search guidance and check its impact in Knowledge. Track reflection usage and history in Activity. Reflection sends compact observations to your configured model and uses quota. Fully automatic mode is on by default; pause it or switch to manual review at any time.",
     "detail": "docs/DETAIL.md"
   }
 }

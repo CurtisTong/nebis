@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { isBaselineUnscored } from './risk.mjs'
+import { dockerExtraArgError, isBaselineUnscored } from './risk.mjs'
 import { sha256Bytes } from './util.mjs'
 import { assertSkillName } from './validate.mjs'
 
@@ -161,14 +161,8 @@ export function validateReplayTask(task, id) {
         throw new ReplayError('task.executor.network must be none, bridge or host')
       }
       if (exec.args !== undefined) {
-        if (!Array.isArray(exec.args) || exec.args.length > 16) {
-          throw new ReplayError('task.executor.args must be an array of at most 16 strings')
-        }
-        for (const arg of exec.args) {
-          if (typeof arg !== 'string' || arg === '' || arg.length > 200) {
-            throw new ReplayError(`task.executor.args has an unusable entry: ${JSON.stringify(arg)}`)
-          }
-        }
+        const argErr = dockerExtraArgError(exec.args)
+        if (argErr) throw new ReplayError(argErr)
       }
     }
   }
@@ -183,6 +177,11 @@ export function validateReplayTask(task, id) {
  * mistake or an attempt to smuggle an option where the image belongs.
  */
 const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/-]*(:[\w.-]+)?(@sha256:[a-f0-9]{64})?$/i
+
+/**
+ * Extra `docker run` flags are allowlisted in `risk.mjs` (`dockerExtraArgError`)
+ * so both task validation and gate isolation checks enforce the exact same set.
+ */
 
 /**
  * Which executor a run uses.
@@ -203,11 +202,20 @@ export function resolveExecutor(task = {}, config = {}) {
     )
   }
   if (!DOCKER_IMAGE.test(image)) throw new ReplayError(`unusable image reference: ${JSON.stringify(image)}`)
+  const extraArgs = Array.isArray(declared?.args) ? declared.args : []
+  const argErr = dockerExtraArgError(extraArgs)
+  if (argErr) throw new ReplayError(argErr)
+  const network = declared?.network ?? 'none'
+  if (config.REPLAY_REQUIRE_ISOLATION === true && network !== 'none') {
+    throw new ReplayError(
+      `task.executor.network ${JSON.stringify(network)} is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "none"`,
+    )
+  }
   return {
     type: 'docker',
     image,
-    network: declared?.network ?? 'none',
-    args: Array.isArray(declared?.args) ? declared.args : [],
+    network,
+    args: extraArgs,
   }
 }
 
@@ -731,7 +739,11 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     // Which executor produced the numbers. A gate that requires isolation reads
     // this; a reader comparing two runs can tell a host measurement from a
     // sandboxed one.
-    executor: { type: executor.type, ...(executor.image ? { image: executor.image } : {}) },
+    executor: {
+      type: executor.type,
+      ...(executor.image ? { image: executor.image } : {}),
+      ...(executor.type === 'docker' ? { network: executor.network, args: executor.args ?? [] } : {}),
+    },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
     ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),

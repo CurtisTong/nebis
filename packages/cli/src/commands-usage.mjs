@@ -147,8 +147,13 @@ function usageAnyScope(flags, names, scope, cwd) {
   }
 
   const where = fallback === null ? scope : `${scope} or ${fallback}`
+  const payload = { recorded, unknown, invalid }
+  if (recorded.length === 0) {
+    payload.error = `no skill read was recorded (unknown: ${unknown.length}, invalid: ${invalid.length})`
+    payload.code = 1
+  }
   out(
-    { recorded, unknown, invalid },
+    payload,
     flags.json,
     [
       ...recorded.map((record) => `skill:${record.name} used (${record.scope})`),

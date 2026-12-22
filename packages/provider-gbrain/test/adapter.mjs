@@ -418,3 +418,32 @@ test('doctor --no-probe reads files and never calls the team', () => {
   assert.equal(probe.status, 'skip')
   assert.equal(report.ok, true)
 })
+
+test('a recent-page listing without the marker and body hash is not verified', () => {
+  const fake = homeDir('listing-fake')
+  const slug = 'nebis/p-20261222-777'
+  const env = withQuery(fake, `
+const args = process.argv.slice(2)
+process.stdout.write('----- [personal] (rc=0, 1 lines) -----\\n(no hits)\\n')
+if (args.includes('--list')) {
+  const stamp = new Date().toISOString()
+  process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n' + JSON.stringify([
+    { slug: ${JSON.stringify(slug)}, type: 'convention', title: 'someone else edited this', updated_at: stamp },
+  ]) + '\\n')
+} else {
+  process.stdout.write('----- [team] (rc=0, 1 lines) -----\\n[]\\n')
+}
+`, 'query-listing.js')
+  const verdict = verify({
+    proposalId: 'p-20261222-777',
+    bodyHash: 'abc123abc123',
+    slug,
+    env,
+    home: homeDir('listing-home'),
+    writtenAfter: new Date().toISOString(),
+  })
+  assert.equal(verdict.state, 'unchecked')
+  assert.equal(verdict.consulted, true)
+  assert.match(verdict.detail, /no body/)
+  assert.equal(verdict.remote, null)
+})

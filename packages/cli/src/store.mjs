@@ -98,6 +98,7 @@ exports/
 publish/
 usage.jsonl
 .lock
+.lock.steal
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */
@@ -145,14 +146,37 @@ export function protectStats(dir) {
 /** Serialize read-modify-write sequences for one scope. */
 export function withStoreLock(scope, fn, opts = {}) {
   const paths = layout(scope, opts)
-  ensureDir(paths.root)
+  ensureStoreRoot(scope, paths.root)
   return withFileLock(path.join(paths.root, '.lock'), fn, opts)
 }
 
 export function acquireStoreLock(scope, opts = {}) {
   const paths = layout(scope, opts)
-  ensureDir(paths.root)
+  ensureStoreRoot(scope, paths.root)
   return acquireFileLock(path.join(paths.root, '.lock'), opts)
+}
+
+/**
+ * The user store aggregates memory from every repository on this machine, so
+ * it is not world-readable: 0700 on the root keeps other accounts out of the
+ * whole tree regardless of individual file modes. `initScope` used to be the
+ * only place that set it, so `record`/`import` on a fresh machine created the
+ * directory 0755 via umask and the comment there was not true until someone
+ * ran `init`. Every creation path goes through these two lock helpers.
+ *
+ * Only a directory we create is chmodded: an existing store may have been made
+ * read-only on purpose, and re-granting the owner write bit would silently
+ * undo that (a 0555 user store must stay a permission error).
+ */
+function ensureStoreRoot(scope, root) {
+  const created = !exists(root)
+  ensureDir(root)
+  if (!created || scope !== 'user') return
+  try {
+    fs.chmodSync(root, 0o700)
+  } catch {
+    /* an fs that cannot chmod (or a root we do not own) is not fatal */
+  }
 }
 
 export function initScope(scope, opts = {}) {
@@ -317,7 +341,7 @@ export function appendMemory(scope, entry, opts = {}) {
 export function readUsage(scope, opts = {}) {
   const file = layout(scope, opts).usage
   try {
-    return readJsonl(file)
+    return readJsonl(file, { sinceMs: opts.sinceMs })
   } catch (err) {
     // The usage log is machine-local telemetry: one torn append must not take
     // down `audit`, `usage` and `gc` together. Callers get the readable rows
@@ -459,6 +483,10 @@ export function amendMemory(scope, proposal, opts = {}) {
     proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal),
     supersedes: target.id,
+    // A promoted claim's cross-project qualification lives in `promotedFrom`
+    // (recall/export/govern read it). An amend replaces the row, so dropping
+    // the field silently turned a promoted claim into an ordinary one.
+    ...(Array.isArray(target.promotedFrom) ? { promotedFrom: target.promotedFrom } : {}),
     // A date the amend does not restate is inherited: "this is still the
     // JDK-8 rule, reworded" must not silently make an expiring claim permanent.
     ...inheritedLifecycle(proposal, target),
@@ -896,7 +924,14 @@ export function readQueueSince(scope, sinceMs, opts = {}) {
   const dir = layout(scope, opts).queue
   if (!exists(dir)) return []
   const records = []
+  // Day files are named by UTC date (`today()`); a file older than the day
+  // before the window cannot hold a row at or after it. One day of slack
+  // covers a payload timestamp that crosses midnight relative to the file
+  // name. Non-date names (hand-written fixtures, legacy files) are still read.
+  const floorDay = Number.isFinite(sinceMs) ? new Date(sinceMs - 86400000).toISOString().slice(0, 10) : null
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
+    const dated = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(file)
+    if (floorDay !== null && dated && dated[1] < floorDay) continue
     const full = path.join(dir, file)
     let rows
     try {

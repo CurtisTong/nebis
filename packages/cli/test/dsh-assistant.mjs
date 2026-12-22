@@ -73,12 +73,14 @@ test('人工复盘记录本地历史；无观测不调用也不扣额度', async
     f.advance(45)
     return [empty, usage, stop]
   }) })
+  await f.assistant.configure({ mode: 'manual' })
   f.assistant.reflect()
   await f.assistant.settled()
   assert.deepEqual(f.reports, [])
   const [event] = historyOf(f.assistant)
   assert.deepEqual(event, { at: event.at, kind: 'reflection', mode: 'manual', outcome: 'success', trigger: 'manual', durationMs: 45, count: 0, tokens: 11 })
   const skipped = fixture(t, { records: [{}], reflector: hostModel(() => assert.fail()) })
+  await skipped.assistant.configure({ mode: 'manual' })
   skipped.assistant.reflect()
   await skipped.assistant.settled()
   assert.deepEqual(skipped.reports, [])
@@ -86,12 +88,14 @@ test('人工复盘记录本地历史；无观测不调用也不扣额度', async
   assert.equal(skipped.submissions.length, 1)
 })
 
-test('自动重试按实际调用独立计量，跨窗口和重启保持退避、配额和暂停', async (t) => {
+test('自动重试按实际调用独立计量，跨窗口和重启保持退避与配额', async (t) => {
   const stateFile = path.join(temp(t), 'automation.json')
   const reflector = hostModel(() => [usage, { type: 'finish', reason: { kind: 'error', failure: { message: 'private-context' } } }])
   const f = fixture(t, { stateFile, reflector })
   await f.assistant.configure(auto)
   await f.assistant.settled()
+  assert.equal(f.assistant.snapshot().mode, 'auto')
+  assert.equal(f.assistant.snapshot().failures, 1)
   const g = fixture(t, { stateFile, reflector })
   g.set({ id: 'b-test', attempts: 1 })
   g.assistant.check()
@@ -101,10 +105,16 @@ test('自动重试按实际调用独立计量，跨窗口和重启保持退避�
   g.assistant.check()
   await g.assistant.settled()
   assert.equal(g.assistant.snapshot().used, 2)
-  assert.equal(g.assistant.snapshot().mode, 'paused')
+  assert.equal(g.assistant.snapshot().mode, 'auto')
+  assert.equal(g.assistant.snapshot().failures, 2)
   assert.equal(historyOf(g.assistant).length, 2)
   assert.ok(historyOf(g.assistant).every((row) => row.outcome === 'failed' && row.tokens === 11))
   assert.doesNotMatch(fs.readFileSync(stateFile, 'utf8'), /private-|ENOENT/)
+  const before = g.calls.length
+  g.advance(60_000)
+  g.assistant.check()
+  await g.assistant.settled()
+  assert.equal(g.calls.length, before, '达到连续失败上限后应退避而不是立刻重试')
 })
 
 test('跨窗口取消记录已产生的用量，且不覆盖暂停或误判失败', async (t) => {
@@ -160,30 +170,36 @@ test('遗留租约可立即恢复；暂停再恢复不会让旧请求继续提�
   assert.equal(f.assistant.snapshot().failures, 0)
 })
 
-test('默认人工，明确同意才可开启；手动复盘不自动合并', async (t) => {
-  const { assistant, calls, submissions } = fixture(t)
-  assistant.check()
-  assert.equal(assistant.snapshot().mode, 'manual')
+test('默认全自动，切回人工后重新开启需确认；手动复盘不自动合并', async (t) => {
+  const stateFile = path.join(temp(t), 'manual.json')
+  const { assistant, calls, submissions } = fixture(t, { stateFile })
+  assert.equal(assistant.snapshot().mode, 'auto')
   assert.equal((await assistant.configure({ mode: 'auto' })).ok, false)
   assert.equal((await assistant.configure({ ...auto, dailyLimit: 0 })).ok, false)
   assert.equal((await assistant.configure({ ...auto, failureLimit: 6 })).ok, false)
   assert.equal(calls.length, 0)
-  assert.equal(assistant.reflect().ok, true)
-  assert.equal(assistant.reflect().code, 409)
-  await assistant.settled()
-  assert.equal(submissions.length, 1)
-  assert.equal(submissions[0].auto, false)
-  assert.equal(assistant.snapshot().needsExport, false)
-  assert.ok(!assistant.snapshot().history.some((event) => event.kind === 'exported'))
+  assert.equal((await assistant.configure({ mode: 'manual' })).ok, true)
+  assert.equal(assistant.snapshot().mode, 'manual')
+  const manual = fixture(t, { stateFile })
+  assert.equal(manual.assistant.snapshot().mode, 'manual')
+  const settle = manual.assistant.reflect()
+  assert.equal(settle.ok, true)
+  assert.equal(manual.assistant.reflect().code, 409)
+  await manual.assistant.settled()
+  assert.equal(manual.submissions.length, 1)
+  assert.equal(manual.submissions[0].auto, false)
+  assert.equal(manual.assistant.snapshot().needsExport, false)
+  assert.ok(!manual.assistant.snapshot().history.some((event) => event.kind === 'exported'))
 })
 
 test('已由外部读取的批次不被自动接管；旧 CLI 不得启动模型', async (t) => {
   const f = fixture(t, { run: async () => ({ ok: false, code: 2 }) })
   assert.equal((await f.assistant.configure(auto)).ok, false)
-  assert.equal(f.assistant.snapshot().mode, 'manual')
+  assert.equal(f.assistant.snapshot().mode, 'auto')
   const other = fixture(t, { reflector: null })
   assert.equal(other.assistant.reflect().ok, false)
   assert.equal((await other.assistant.configure(auto)).ok, false)
+  assert.equal(other.assistant.snapshot().mode, 'auto')
   const external = { id: 'b-other', attempts: 2 }
   const g = fixture(t)
   g.set(external)
@@ -191,6 +207,8 @@ test('已由外部读取的批次不被自动接管；旧 CLI 不得启动模型
   await g.assistant.settled()
   assert.equal(g.calls.filter(([op]) => op === 'reflect').length, 0)
   assert.equal(g.assistant.snapshot().used, 0)
+  assert.equal(g.assistant.snapshot().mode, 'paused')
+  assert.equal(g.assistant.snapshot().handoff, 'stale')
 })
 
 test('手动复盘失败后切回全自动会续接这次读取并执行', async (t) => {
@@ -200,6 +218,7 @@ test('手动复盘失败后切回全自动会续接这次读取并执行', async
     if (attempts === 1) throw new Error('offline')
     return [proposal]
   } })
+  await f.assistant.configure({ mode: 'manual' })
   assert.equal(f.assistant.reflect().ok, true)
   await f.assistant.settled()
   assert.equal(f.assistant.snapshot().mode, 'manual')
@@ -289,22 +308,24 @@ function deferred() {
   return { resolve, promise }
 }
 
-test('失败退避，连续失败后暂停，重启保留用量和暂停状态', async (t) => {
+test('失败退避且不永久暂停，连续失败达到上限后延长退避，重启保留用量和状态', async (t) => {
   const stateFile = path.join(temp(t), 'test.json')
   const { assistant, advance } = fixture(t, { stateFile, reflector: async () => { throw new Error('offline') } })
   await assistant.configure(auto)
   await assistant.settled()
   assistant.check()
   assert.equal(assistant.snapshot().used, 1)
+  assert.equal(assistant.snapshot().mode, 'auto')
+  assert.equal(assistant.snapshot().failures, 1)
   advance(61_000)
   assistant.check()
   await assistant.settled()
-  assert.equal(assistant.snapshot().mode, 'paused')
+  assert.equal(assistant.snapshot().mode, 'auto')
   assert.equal(assistant.snapshot().failures, 2)
   const restarted = fixture(t, { stateFile }).assistant
-  assert.equal(restarted.snapshot().mode, 'paused')
+  assert.equal(restarted.snapshot().mode, 'auto')
   assert.equal(restarted.snapshot().used, 2)
-  assert.equal(restarted.snapshot().history[0].kind, 'paused')
+  assert.equal(restarted.snapshot().history[0].kind, 'error')
   assert.equal((await restarted.configure({ mode: 'manual' })).value.mode, 'manual')
 })
 

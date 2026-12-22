@@ -81,11 +81,10 @@ export function cmdAdapters(flags, cwd) {
       lines.push('', `${pruned} earlier .nebis-*.bak backup(s) removed; the file as it was before nebis is kept`)
     }
 
-    out(
-      {
-        scope,
-        dryRun: !flags.write,
-        uninstall: Boolean(flags.uninstall),
+    const payload = {
+      scope,
+      dryRun: !flags.write,
+      uninstall: Boolean(flags.uninstall),
         plans: results.map((r) => ({
           id: r.id,
           action: r.action,
@@ -105,10 +104,12 @@ export function cmdAdapters(flags, cwd) {
           applied: r.applied ?? false,
           backup: r.backup ?? null,
         })),
-      },
-      flags.json,
-      lines.join('\n'),
-    )
+    }
+    if (errors.length > 0) {
+      payload.error = `${errors.length} adapter(s) refused`
+      payload.code = 5
+    }
+    out(payload, flags.json, lines.join('\n'))
     if (errors.length > 0) process.exit(5)
     return
   }

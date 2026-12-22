@@ -27,7 +27,7 @@
         "skill",
         "preset"
       ],
-      "description": "the KIND of change, not the store it lives in \u2014 the store is where the file is (project/.nebis/proposals or ~/.nebis/proposals), and `proposal list/show --json` report it as `storeScope`"
+      "description": "the KIND of change, not the store it lives in — the store is where the file is (project/.nebis/proposals or ~/.nebis/proposals), and `proposal list/show --json` report it as `storeScope`"
     },
     "action": {
       "enum": [
@@ -36,7 +36,7 @@
         "retire",
         "config"
       ],
-      "description": "`config` is accepted by this schema and refused by `propose`: the kernel never applies a config change, so filing one would only hold a pending slot for ever. It stays in the enum because a proposal file written against an older kernel may still carry it, and such a file must get the refusal message rather than a shape error."
+      "description": "`retire` is only valid for `scope: \"memory\"` (`scope: \"skill\"` with `action: \"retire\"` is rejected by validation). `config` is accepted by this schema and refused by `propose`: the kernel never applies a config change, so filing one would only hold a pending slot for ever. It stays in the enum because a proposal file written against an older kernel may still carry it, and such a file must get the refusal message rather than a shape error."
     },
     "target": {
       "type": "string",
@@ -187,6 +187,42 @@
           ]
         }
       }
+    },
+    "verification": {
+      "enum": [
+        "replay",
+        "before-after"
+      ],
+      "description": "skill proposals: which gate applies. before-after requires a distinct non-empty beforeAfter pair; replay requires a kernel-written runId"
+    },
+    "beforeAfter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "after": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "description": "skill proposals: the before/after comparison for verification \"before-after\""
+    },
+    "when": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "memory only; when this claim applies"
+    },
+    "notWhen": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "memory only; when this claim does not apply"
     }
   }
 }

@@ -52,9 +52,9 @@ Core commands:
   demo                    try the full loop in an isolated temp directory
 
 Command groups:
-  asset <cmd>             skills, knowledge, proposals, replay, versions, gaps, health
+  asset <cmd>             skills, knowledge, proposal, replay, versions, gaps, health
   remote <cmd>            provider, publish, pull, promote
-  ops <cmd>               init, adapters, doctor, gc, audit, schedule, trace, explain, report
+  ops <cmd>               init, adapters, doctor, gc, audit, schedule, trace, explain, report, hook
 
 Run \`nebis --help --all\` to list all top-level commands and every flag.
 `
@@ -81,9 +81,9 @@ const HELP = `nebis ${VERSION}: a local, auditable asset layer for AI collaborat
 
 Usage: nebis <command> [options]
 
-  asset <cmd>             group: skills, knowledge, proposals, replay, quality checks
+  asset <cmd>             group: skills, knowledge, proposal, replay, quality checks
   remote <cmd>            group: provider, publish, pull, promote
-  ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, report, hooks
+  ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, report, hook
 
   init                    create the store for a scope (default: project)
   add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
@@ -235,6 +235,8 @@ function assertNoRepeatedFlags(argv) {
   const seen = new Map()
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
+    // Everything after `--` is positional text, not options.
+    if (arg === '--') break
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
@@ -246,6 +248,31 @@ function assertNoRepeatedFlags(argv) {
     }
     seen.set(name, value)
   }
+}
+
+/** The command a group path ends at (`ops hook` → `hook`). */
+function leafCommand(command, args) {
+  let current = command
+  let rest = args
+  while (Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, current) && rest.length > 0) {
+    current = rest[0]
+    rest = rest.slice(1)
+  }
+  return current
+}
+
+/** A flag's value from raw argv, for the parse-failure path before `parse` succeeds. */
+function rawFlagValue(argv, name) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--') break
+    if (arg === name) {
+      const next = argv[i + 1]
+      return typeof next === 'string' && !next.startsWith('-') ? next : ''
+    }
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1)
+  }
+  return undefined
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -321,23 +348,28 @@ export async function main(argv = process.argv.slice(2)) {
     assertNoRepeatedFlags(argv)
     parsed = parse(true)
   } catch (err) {
-    const [command] = parse(false).positionals
+    const lenient = parse(false).positionals
     const end = argv.indexOf('--')
     const json = argv.slice(0, end < 0 ? argv.length : end).includes('--json')
-    if (command === 'hook') return reportHookSkip(json, 'invalid-arguments')
+    // A parse failure still has to honour `--json` and `--locale`: the error
+    // envelope and the language are part of the documented contract for every
+    // failure, not only for failures after parsing succeeded.
+    setJsonRequested(json, rawFlagValue(argv, '--locale'))
+    if (leafCommand(lenient[0], lenient.slice(1)) === 'hook') return reportHookSkip(json, 'invalid-arguments')
     die(err.message, 2)
   }
 
   const flags = parsed.values
   setJsonRequested(flags.json, flags.locale)
   const [command, ...args] = parsed.positionals
+  const leaf = leafCommand(command, args)
 
-  if (flags.scope !== undefined && command !== 'hook') {
+  if (flags.scope !== undefined && leaf !== 'hook') {
     if (flags.scope === 'team') die('the team source is read-only; nothing writes to it', 2)
     if (!['project', 'user'].includes(flags.scope)) die(`invalid --scope: ${flags.scope}`, 2)
   }
   if (flags.locale !== undefined && normalizeLocale(flags.locale) === null) {
-    if (command === 'hook') return reportHookSkip(flags.json, 'invalid-arguments')
+    if (leaf === 'hook') return reportHookSkip(flags.json, 'invalid-arguments')
     die(`invalid --locale: ${flags.locale} (known: ${LOCALES.join(', ')})`, 2)
   }
   const cwd = process.cwd()
@@ -359,9 +391,32 @@ function commandFlagError(command, flags, args) {
   const owners = {
     delivery: 'usage', check: 'reflect-submit', dir: 'skills',
     title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', 'valid-until': 'add',
+    runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
+    'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish',
+    compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
+    'task-type': 'recall', 'auto-recall': 'adapters', command: 'adapters',
+    reason: 'proposal', html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
   }
+  // Boolean parser options default to false, so "set" is `=== true` for them;
+  // string options are unset only when undefined.
+  const active = (flag) => (typeof flags[flag] === 'boolean' ? flags[flag] : flags[flag] !== undefined)
   for (const [flag, owner] of Object.entries(owners)) {
-    if (flags[flag] !== undefined && command !== owner) return `--${flag} is only for ${owner}`
+    if (active(flag) && command !== owner) return `--${flag} is only for ${owner}`
+  }
+  // Flags several commands share. A flag nobody consumes on this command used
+  // to be accepted silently (`status --runs 5`, `gc --days 7`), so a typo or a
+  // wrong command looked like it had taken effect.
+  const shared = {
+    show: ['versions', 'gaps'],
+    session: ['usage', 'recall'],
+    limit: ['gaps', 'pull', 'recall'],
+    list: ['mcp', 'pull', 'recall'],
+    examples: ['ui', 'replay', 'mcp'],
+    kind: ['add', 'import', 'trace'],
+    days: ['ui', 'explain', 'gaps', 'health', 'improve', 'knowledge', 'patterns', 'recurrence', 'report', 'skills', 'stale'],
+  }
+  for (const [flag, allowed] of Object.entries(shared)) {
+    if (active(flag) && !allowed.includes(command)) return `--${flag} is not for ${command} (only for ${allowed.join(', ')})`
   }
   if (flags.host !== undefined && command !== 'mcp') return '--host is only for mcp'
   if (flags.pack !== undefined && command !== 'export') return '--pack is only for export'

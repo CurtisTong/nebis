@@ -62,6 +62,6 @@ Run publish only when the user asks you to publish, and never to "share" somethi
 
 - `nebis replay` 列出任务卡与运行记录；`nebis replay --examples` 打印 `number`、`exit` 与容器三种起步任务卡模板（不落盘）。
 - **防挑数与防复制卡**：内核按卡 ID、候选正文与基线正文计数，引用非首次可用运行的提案会被升为高风险（`run-selected(k/n)`）；命令、评分方式与样本数完全一致的第二张卡会被判为 `card-copy`。仅在卡片或正文变更后重跑，或明确说明由人审 `--force` 接受的理由。
-- **执行前安全审查**：运行前检查 `baseline.cmd`、`candidate.cmd`、调用脚本、工作目录、`env_allow`、`env` 与 `executor`（`REPLAY_EXECUTOR`、`REPLAY_IMAGE`、`REPLAY_REQUIRE_ISOLATION`）。`REPLAY_REQUIRE_ISOLATION` 会拒绝采用宿主测量结果，但无法阻止命令先在宿主执行；需要容器隔离时先确认 `"executor": { "type": "docker", "image": "..." }`。
+- **执行前安全审查**：运行前检查 `baseline.cmd`、`candidate.cmd`、调用脚本、工作目录、`env_allow`、`env` 与 `executor`（`REPLAY_EXECUTOR`、`REPLAY_IMAGE`、`REPLAY_REQUIRE_ISOLATION`）。`REPLAY_REQUIRE_ISOLATION` 会拒绝采用宿主测量结果与非 `none` 网络的 Docker 运行，但无法阻止命令先在宿主执行；需要容器隔离时先确认 `"executor": { "type": "docker", "image": "..." }`。`executor.args` 只接受资源/工具链白名单参数，挂载、特权、用户、网络、入口点、能力与设备参数会在运行前被拒绝。
 - **运行与哈希绑定**：运行 `nebis replay run <task> --json`（每侧 3–10 次，默认 3），核对 `verdict`、`warnings` 与 `candidateHash`（必须等于 `sha256(patch.after)`）。修改任务卡会使旧运行变为 `replay-task-changed` 需重跑。在提案中只填 `"replay": { "runId": "r-..." }`，不要手填 `baseline`/`candidate`/`sigma`。
 - **评分规则**：`number`（默认）需实测噪声基线（提升 `> 2 SE`，确定性常量为 `tie`；非零退出不计分，除非显式设 `score.allow_nonzero_exit: true`），可选 `min_effect` 要求最小收益；`exit` 要求候选全过且基线至少失败一次；需要区分真实零通过和基线文件缺失时使用 `input: "artifact-stdin"`（详见 `references/risk-rules.md`）。

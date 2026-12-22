@@ -36,12 +36,28 @@ const pluginVersion = (() => {
 })()
 
 // 无法读取内核版本时不推断不一致，避免把探测失败报成版本问题。
+// RFC-0002 起插件与 CLI 独立 SemVer：0.6.3 的 CLI 配 0.6.2 的插件是正常的，
+// 不能再按“必须同版”报错。只有 CLI 比插件旧（可能缺少插件依赖的命令）才提示。
+function parseSemver(value) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(typeof value === 'string' ? value : '')
+  return match ? match.slice(1, 4).map(Number) : null
+}
+
+function isOlder(kernel, plugin) {
+  for (let i = 0; i < 3; i += 1) {
+    if (kernel[i] !== plugin[i]) return kernel[i] < plugin[i]
+  }
+  return false
+}
+
 function compatibility(kernel) {
   const known = typeof kernel === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(kernel)
+  const current = known ? parseSemver(kernel) : null
+  const expected = parseSemver(pluginVersion)
   return {
     pluginVersion,
     kernelVersion: known ? kernel : null,
-    versionMismatch: pluginVersion !== null && known && kernel !== pluginVersion,
+    versionMismatch: Boolean(current && expected && isOlder(current, expected)),
   }
 }
 

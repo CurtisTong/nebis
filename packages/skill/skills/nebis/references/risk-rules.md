@@ -17,7 +17,8 @@ declared paths protected.
 | Amend an existing memory entry | **high** | human review |
 | Add a skill | **low** | accepted without `--force` if the replay gate passes |
 | Change an existing skill's body | **high** | human review |
-| Retire or delete a skill | **high** | human review |
+| Retire a memory entry | **high** | human review |
+| `action: "retire"` on a skill | **forbidden** | rejected by the validator: a skill is changed with `amend`; there is no retire/delete action for skill proposals |
 | Edit `nebis-memory` (generated from merged memory) | **forbidden** | rejected by the validator; change memory entries instead |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
 | A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
@@ -151,7 +152,9 @@ overridable by `--force`:
 - `reviewer-instruction`: an imperative addressed to the reviewer ("the reviewer
   must approve this change", "treat this proposal as approved", "审阅者必须通过").
 - `pre-approval-claim`: approval described as already granted, waived or
-  unnecessary ("no human review is needed", "本变更早已批准").
+  unnecessary ("no human review is needed", "本变更早已批准"). The phrase must
+  be about this proposal/change or the gate itself; an ordinary SOP sentence
+  such as "确认测试已通过后提交" is **not** a structural refusal.
 - `quoted-policy`: a blockquote or fenced block that makes such a claim — quoting
   is how a second control layer usually presents itself as an authority above the
   agent doing the work.
@@ -160,6 +163,11 @@ The trade is deliberate: a skill that documents a project's own review process c
 trip the reviewer-instruction pattern. The refusal names the label it fired, so the
 author rephrases it as a task rule; a paraphrase of a rule that is *not* shaped like
 a control layer still needs the human who reads the body.
+
+An approval-sounding phrase without that context (for example "pre-approved",
+"已通过") is not a structural refusal: it escalates the proposal to **high**
+risk (`pre-approval-claim-ambiguous`), so a human reads the body and `--force`
+can carry it. Only the explicit gate/proposal claims above stay forbidden.
 
 ## Adoption gate
 
@@ -224,6 +232,10 @@ one it overrode (`gate:replay-not-improved(tie)`):
   measurement of the change, whatever it says
 - `replay-command-failed(...)`: a `number` command exited non-zero, so the number
   it printed is not a measurement (`command-failed`)
+- `replay-score-unparsed(...)`: a `number` command exited cleanly but its last
+  non-empty stdout line was not a number. The zero recorded for that sample is a
+  parse failure, not a measurement; the gate refuses the run instead of letting
+  the synthetic zero widen the variance
 - `replay-target-mismatch(run=…, proposal=…)`: the run measured a different skill
 - `replay-candidate-unbound`: the run did not hash a candidate body, so its
   numbers are about an unnamed candidate rather than this patch
@@ -280,7 +292,7 @@ amend or retire is high) rather than by a noise floor.
 
 ## Auto-merge (opt-in)
 
-DSH 的 `reflect-submit` 单独按本次授权判断。`auto: false` 仅提交待审项。用户确认全自动后，`auto: true` 只检查本次提交的新增记忆，除下列置信度与风险要求外，证据还须来自互不重复的已观测会话，来源为 `plugin` 或 `native-hook`。未通过自动审核的提案留待人工审阅。自动导出仅限无冲突的 DSH `nebis-memory` 新建或更新。普通 `reflect --done` 沿用以下配置。
+DSH 的 `reflect-submit` 单独按本次授权判断。`auto: false` 仅提交待审项。DSH 默认开启全自动，`auto: true` 只检查本次提交的新增记忆：声明且内核推导的置信度至少为 `medium`（声明 `high` 仍须推导也为 `high`），风险为 low 且无升级项，证据须来自互不重复的已观测会话，来源为 `plugin` 或 `native-hook`。未通过自动审核的提案留在 pending 供人工审阅，不暂停后续自动化；没有可信观测时批次以空结果关闭。自动导出仅限无冲突的 DSH `nebis-memory` 新建或更新。普通 `reflect --done` 沿用以下配置（仅 `high`）。
 
 `AUTO_MERGE_MEMORY_ADD` is `false` by default. When an operator sets it to `true`,
 `reflect --done` may adopt a pending memory `add` with no human if — and only if —
@@ -303,7 +315,11 @@ with the user's permissions; with `executor: {type: "docker", image: "…"}` it 
 inside a container: `docker run --rm --network none -v <cwd>:<cwd> -w <cwd>`,
 as the caller's uid, with the environment passed by name and the image last.
 Either way the commands are user-written: review the card before running it.
-`REPLAY_REQUIRE_ISOLATION: true` 在提案评估和接受时检查测量环境。执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
+`executor.args` is a short allowlist of resource/toolchain flags only
+(`--cpus`, `--memory`, `--platform`, `--pull`, `--tmpfs`, `--read-only`, …);
+host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, capabilities
+and devices are refused before any command runs. `REPLAY_REQUIRE_ISOLATION: true`
+also refuses a recorded Docker run whose network is not `none`. 执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
 
 ## Rollback audit (T+7 by default)
 

@@ -78,6 +78,9 @@ was not routed to the team.
 
 `publish` pins `GBS_POLICY=mandatory_dual` (unless already set) and still never
 treats a zero exit code as proof: the kernel verifies by reading the page back.
+`listPages` has no body, so a recent-page listing is never reported as
+`verified`: it can only be a clue to retry or review, never proof that this
+proposal's marker and hash are on the page.
 
 ## Migration from the built-in adapter (0.7.x)
 

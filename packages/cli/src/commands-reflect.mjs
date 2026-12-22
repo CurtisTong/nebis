@@ -36,15 +36,22 @@ export function newBatchId() {
 }
 
 /**
- * B1, narrowly: adopt a memory `add` without a human only when the kernel can
- * vouch for the evidence itself.
+ * B1: adopt a memory `add` without a human only when the kernel can vouch for
+ * the evidence itself.
  *
- * Off unless `AUTO_MERGE_MEMORY_ADD` is true. The conditions are the ones the
- * open decision named, and each is something a manual `proposal accept` would
- * otherwise ask a human to check: a memory `add` (additive and reversible by
- * `proposal rollback`, unlike an amend or any skill change), `confidence: high`
- * rather than merely above `MIN_CONFIDENCE`, a low mechanical risk with no
- * escalations, and every cited session observed in a retained queue.
+ * Two callers use it with different confidence bars:
+ * - `reflect --done` with `AUTO_MERGE_MEMORY_ADD: true` stays narrow and needs
+ *   declared and derived `high` confidence.
+ * - DSH's automatic `reflect-submit` (`submission.auto`) is the default-on
+ *   path; it also adopts low-risk memory `add`s whose declared/derived
+ *   confidence reaches `medium`, as long as every cited session is independent
+ *   and from a trusted source (`submissionSkipReason`). Declaring more than the
+ *   evidence derives is still refused.
+ *
+ * Both share the rest: only a memory `add` (additive and reversible by
+ * `proposal rollback`, unlike an amend or any skill change), a low mechanical
+ * risk with no escalations, and every cited session observed in a retained
+ * queue.
  *
  * A candidate that fails any condition is left pending and named. Silence would
  * read as "the loop had nothing to do", which is the failure mode this whole
@@ -79,7 +86,13 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       }
       throw err
     }
-    if (proposal.confidence !== 'high') {
+    const declared = proposal.confidence
+    if (submission) {
+      if (declared !== 'medium' && declared !== 'high') {
+        skip('confidence-below-threshold')
+        continue
+      }
+    } else if (declared !== 'high') {
       skip('confidence-not-high')
       continue
     }
@@ -116,7 +129,15 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       continue
     }
     const derived = confidenceWordOf(proposal)
-    if (derived !== 'high') {
+    if (submission) {
+      // The unattended bar for default-on automation is derived `medium`:
+      // a mechanical signal or at least two observations, from independent
+      // trusted sessions. A `high` declaration still has to be earned.
+      if (derived === 'low' || (declared === 'high' && derived !== 'high')) {
+        skip(`confidence-not-earned(${derived})`)
+        continue
+      }
+    } else if (derived !== 'high') {
       skip(`confidence-not-earned(${derived})`)
       continue
     }

@@ -970,9 +970,11 @@ function proposalUsage(scope, proposal, cwd, config, usage) {
  * Throws what reading the store throws. A caller that must not fail (`report`)
  * catches it and says the kernel could not judge the proposal.
  */
-export function judgeProposal(scope, proposal, { cwd, config = {}, force = false, usage = null } = {}) {
+export function judgeProposal(scope, proposal, { cwd, config = {}, force = false, usage = null, memory = null } = {}) {
   const id = proposal?.id
-  const entries = proposal?.scope === 'memory' && id ? readMemory(scope, { cwd }) : []
+  // `memory` is an optional snapshot a caller that judges many proposals
+  // already holds; without it every pending memory proposal re-reads the file.
+  const entries = proposal?.scope === 'memory' && id ? (memory ?? readMemory(scope, { cwd })) : []
   const writes = memoryWrites(entries, id)
   const refuse = (type, settle, reason, message, exit = 3, named = refusalOf(reason)) => ({
     merge: false,

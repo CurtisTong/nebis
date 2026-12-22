@@ -278,7 +278,7 @@ Minimal replay card example (`.nebis/replay/tasks/rt-check.json`):
 |---|---|---|
 | Memory `add` | `low` | Accepted without `--force` (if evidence is observed) |
 | Skill `add` | `low` | Default T2 (`before-after` distinct examples), or T3 `replay run` matching `patch.after` when `SKILL_VERIFICATION: "replay"` |
-| Memory/skill `amend` or `retire` | `high` | Requires `--force` after human review and matching `baseHash` |
+| Memory `amend` or `retire`, skill `amend` | `high` | Requires `--force` after human review and matching `baseHash` (`retire` is a memory action only) |
 | Stale `baseHash`, rule-tampering, `>256 KiB` body, `second-control-layer` | `forbidden` | Rejected; `--force` cannot bypass hash fences or structural rules |
 
 ### `--json` on failure

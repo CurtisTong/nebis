@@ -42,6 +42,52 @@ function packDescriptor(pack, cwd) {
     .find((descriptor) => descriptor?.id === pack) ?? null
 }
 
+/**
+ * A pack descriptor may come from a third-party adapter manifest
+ * (`NEBIS_ADAPTERS`), so its strings are input, not configuration. `id` names
+ * the output directory and `instruction.name` a file inside it; both used to be
+ * joined without any check, so `../../x.zip` wrote outside the export directory.
+ */
+const PACK_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+const PACK_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+function packSegmentsProblem(segments, base) {
+  if (!Array.isArray(segments) || segments.length === 0) return 'must be a non-empty array of path segments'
+  for (const segment of segments) {
+    if (typeof segment !== 'string' || segment === '' || segment === '.' || segment === '..' ||
+        segment.includes('/') || segment.includes('\\') || segment.includes('\0')) {
+      return `contains an unusable path segment: ${JSON.stringify(segment)}`
+    }
+  }
+  const resolved = path.resolve(base, ...segments)
+  const relative = path.relative(path.resolve(base), resolved)
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return 'resolves outside the builtin directory'
+  return null
+}
+
+function packDescriptorProblem(descriptor) {
+  if (typeof descriptor.id !== 'string' || !PACK_ID.test(descriptor.id)) {
+    return `pack id ${JSON.stringify(descriptor.id)} is not a single safe path segment`
+  }
+  if (descriptor.instruction !== undefined) {
+    const instruction = descriptor.instruction
+    if (!instruction || typeof instruction !== 'object' || typeof instruction.name !== 'string' || !PACK_FILE.test(instruction.name)) {
+      return `instruction.name ${JSON.stringify(instruction?.name)} is not a single safe file name`
+    }
+    const problem = packSegmentsProblem(instruction.source, path.join(KERNEL_ROOT, 'builtin'))
+    if (problem) return `instruction.source ${problem}`
+  }
+  if (descriptor.builtinSkill !== undefined) {
+    const builtin = descriptor.builtinSkill
+    if (!builtin || typeof builtin !== 'object' || typeof builtin.name !== 'string' || !SKILL_NAME.test(builtin.name)) {
+      return `builtinSkill.name ${JSON.stringify(builtin?.name)} is not a skill name`
+    }
+    const problem = packSegmentsProblem(builtin.dir, path.join(KERNEL_ROOT, 'builtin'))
+    if (problem) return `builtinSkill.dir ${problem}`
+  }
+  return null
+}
+
 function packYamlValue(value) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim()
   return /^[A-Za-z0-9\u4e00-\u9fff][^:#\n]*$/.test(text) ? text : JSON.stringify(text)
@@ -125,7 +171,11 @@ function packPathError(target, base, { checkBase = false } = {}) {
     if (baseStat && !baseStat.isDirectory()) return `refusing non-directory output path: ${entry}`
   }
   const relative = path.relative(entry, destination)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return null
+  // This used to `return null` (meaning "no error") for an escaping path, which
+  // let the write continue outside the export directory. Escaping is an error.
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    return `refusing output path outside ${entry}: ${destination}`
+  }
   let cursor = entry
   for (const segment of relative.split(path.sep).filter(Boolean)) {
     cursor = path.join(cursor, segment)
@@ -175,12 +225,17 @@ export function cmdExportPack(flags, cwd) {
   if (flags.tool !== undefined || flags.all || flags.uninstall) {
     die('--pack cannot be combined with --tool, --all or --uninstall', 2)
   }
+  const descriptorProblem = packDescriptorProblem(descriptor)
+  if (descriptorProblem) die(`refusing pack descriptor: ${descriptorProblem}`, 2)
   const selectedSkill = flags.skill === undefined ? null : String(flags.skill).trim()
   if (selectedSkill !== null && !SKILL_NAME.test(selectedSkill)) {
     die(`invalid --skill: ${flags.skill} (expected lowercase letters, digits, hyphens; max 64)`, 2)
   }
-  const scope = flags.scope === undefined ? 'user' : flags.scope
-  if (scope !== 'project' && scope !== 'user') die(`invalid --scope: ${scope}`, 2)
+  // `--pack` has always defaulted to the user scope; an explicit --scope goes
+  // through the same resolver as every other command, so project scope in the
+  // home directory is refused here too (it used to point at the user store and
+  // still label the result `project`).
+  const scope = flags.scope === undefined ? 'user' : resolvedScope(flags, cwd)
   const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
   const storeRoot = layout(scope, { cwd: base, home }).root
   const storeExists = exists(storeRoot)
@@ -572,37 +627,40 @@ export function cmdExport(flags, cwd) {
     lines.push('', `${refused.length} path(s) refused — existing files were not overwritten.`)
   }
 
-  out(
-    {
-      scope,
-      dryRun: !flags.write,
-      uninstall: Boolean(flags.uninstall),
-      memory,
-      index,
-      targets: targets.map((target) => ({
-        id: target.id,
-        label: target.label,
-        root: targetRoot(target, { scope, cwd: base, home }),
-      })),
-      plans: results.map((r) => ({
-        target: r.target,
-        skill: r.skill,
-        // Which level the linked copy came from: the project store or the
-        // external team source. A script exporting a team skill needs to know.
-        level: r.level ?? scope,
-        source: r.source,
-        dest: r.dest,
-        action: r.action,
-        reason: r.reason,
-        // Same lesson as the `adapters` plan: a field the text view prints and
-        // the JSON projection forgets is a field that only half exists.
-        note: r.note ?? null,
-        applied: r.applied ?? false,
-      })),
-    },
-    flags.json,
-    lines.join('\n'),
-  )
+  const payload = {
+    scope,
+    dryRun: !flags.write,
+    uninstall: Boolean(flags.uninstall),
+    memory,
+    index,
+    targets: targets.map((target) => ({
+      id: target.id,
+      label: target.label,
+      root: targetRoot(target, { scope, cwd: base, home }),
+    })),
+    plans: results.map((r) => ({
+      target: r.target,
+      skill: r.skill,
+      // Which level the linked copy came from: the project store or the
+      // external team source. A script exporting a team skill needs to know.
+      level: r.level ?? scope,
+      source: r.source,
+      dest: r.dest,
+      action: r.action,
+      reason: r.reason,
+      // Same lesson as the `adapters` plan: a field the text view prints and
+      // the JSON projection forgets is a field that only half exists.
+      note: r.note ?? null,
+      applied: r.applied ?? false,
+    })),
+  }
+  // A non-zero exit still owes `--json` the documented `{error, code}` fields;
+  // the payload keeps the plans so the caller can see what was refused.
+  if (refused.length > 0) {
+    payload.error = `${refused.length} path(s) refused — existing files were not overwritten`
+    payload.code = 5
+  }
+  out(payload, flags.json, lines.join('\n'))
   // A refused path is a failed export. Exiting 0 let `export --write && ...`
   // continue after a target had been skipped.
   if (refused.length > 0) process.exit(5)

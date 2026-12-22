@@ -219,8 +219,8 @@ check('init creates the project scope', () => {
   if (out.scope !== 'project') throw new Error('wrong scope')
   if (!fs.existsSync(path.join(work, '.nebis', 'queue'))) throw new Error('queue dir missing')
 
-  // Most fixtures below cite `session: 's'` as evidence, and a proposal has to
-  // rest on an observation the store actually saw. Written straight into the
+  // Most fixtures below cite `session: 's'` or `'smoke'` as S1 evidence, and a
+  // proposal has to rest on an observation the store actually saw. Written straight into the
   // queue rather than through `record`, so the counter and the N_TASKS tests
   // still see only their own records.
   // A timestamp before the epoch keeps this row out of every reflection window
@@ -228,16 +228,16 @@ check('init creates the project scope', () => {
   // records, while "has this session ever been seen" still answers yes.
   fs.writeFileSync(
     path.join(work, '.nebis', 'queue', 'seed-observation.jsonl'),
-    JSON.stringify({
+    ['s', 'smoke'].map((session) => JSON.stringify({
       ts: '1969-12-31T23:59:59.000Z',
       tool: 'claude-code',
-      session: 's',
+      session,
       cwd: work,
       project: path.basename(work),
       outcome: 'failed',
       signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
       tokens: { in: 0, out: 0 },
-    }) + '\n',
+    })).join('\n') + '\n',
   )
 })
 
@@ -11422,7 +11422,7 @@ const fs = require('fs')
 const { spawnSync } = require('child_process')
 const args = process.argv.slice(2)
 fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args))
-if (args.includes('--fail-start')) {
+if (args.includes('node:22-alpine-fail')) {
   process.stderr.write('Unable to find image locally')
   process.exit(125)
 }
@@ -11491,7 +11491,7 @@ process.exit(r.status ?? 1)
       score: { type: 'number' },
       baseline: { cmd: 'echo 1' },
       candidate: { cmd: 'echo 2', artifact: '.nebis/replay/tasks/rt-dead.json' },
-      executor: { type: 'docker', image: 'node:22-alpine', args: ['--fail-start'] },
+      executor: { type: 'docker', image: 'node:22-alpine-fail' },
     }),
   )
   const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--json'], { cwd: dir, env }).stdout)

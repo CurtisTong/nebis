@@ -98,7 +98,7 @@ export function sessionHistory(scope, cwd, key, now, warnings) {
       seen.add(sourceId(item))
     }
   }
-  for (const read of readUsage(scope, { cwd, onError: () => warnings.add('Incomplete read log.') })) {
+  for (const read of readUsage(scope, { cwd, sinceMs: start, onError: () => warnings.add('Incomplete read log.') })) {
     if (read?.scope !== scope || typeof read.session !== 'string' || digest(read.session) !== key.session ||
         (read.tool && read.tool !== key.tool) || (read.projectHash && read.projectHash !== key.project) ||
         (scope === 'user' && !read.projectHash) || isFixture(read)) continue

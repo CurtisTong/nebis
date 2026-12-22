@@ -327,9 +327,14 @@ function localPathIn(text) {
   const value = String(text ?? '')
   const home = os.homedir()
   if (home && home.length > 1 && value.includes(home)) return home
-  const match = /(?:^|[\s"'(=`])(\/(?:Users|home|Volumes|private|tmp|var)\/[^\s"'`)]*)/.exec(value)
-  if (match) return match[1]
-  const windows = /(?:^|[\s"'(=`])([A-Za-z]:\\Users\\[^\s"'`)]*)/.exec(value)
+  // A path is a path whatever precedes it: Chinese prose puts no space before
+  // `/Users/...`, and the old boundary `(?:^|[\s"'(=\`])` let that through.
+  // Only ASCII path/URL characters are excluded as a prefix, so `https://host/
+  // home/x` is not read as a local path while `见/Users/alice` is.
+  const posix = /(?:(?:file:\/\/\/?)|(?<![A-Za-z0-9_.:\/-]))(\/(?:Users|home|Volumes|private|tmp|var)\/[^\s"'`)]*)/.exec(value)
+  if (posix) return posix[1]
+  // Any drive-letter absolute path, with either separator, not only \Users\.
+  const windows = /(?<![A-Za-z0-9_.])([A-Za-z]:[\\/][^\s"'`)]*)/.exec(value)
   return windows ? windows[1] : null
 }
 
@@ -581,6 +586,18 @@ export function preflight({ home = os.homedir(), env = process.env, provider } =
  * readable page with the wrong hash is a conflict rather than a success.
  */
 function settle({ result, verified, job, slug }) {
+  // A recent-page listing has a slug and a timestamp but no body. It can say a
+  // page exists, not that this proposal's marker and hash are on it; an older
+  // provider reporting that as `verified` must not turn a guess into a
+  // successful publish. Treat it as unchecked so it is retried/reviewed.
+  if (verified?.state === 'verified' && verified.remote?.via === 'listing') {
+    verified = {
+      state: 'unchecked',
+      consulted: true,
+      detail: 'the provider verified by a recent-page listing only; the body marker and hash were not read back',
+      remote: null,
+    }
+  }
   if (verified?.state === 'verified') {
     return {
       state: 'verified',
@@ -591,11 +608,10 @@ function settle({ result, verified, job, slug }) {
         title: verified.remote?.title ?? null,
         bodyHash: verified.remote?.bodyHash ?? job.bodyHash,
         verifiedAt: nowIso(),
-        // Which question was answered. `query` found the page *and* its body
-        // marker through the search other members use; `listing` found it in the
-        // team's recent pages at or after this attempt, which proves the write
-        // landed but not what the body says. A reader comparing two `verified`
-        // jobs should be able to tell them apart.
+        // Which question was answered. A verified answer is expected to come
+        // from a query that found the page *and* its body marker; `via` is kept
+        // for older jobs and providers, but a listing-only answer is normalised
+        // to `unchecked` above.
         ...(verified.remote?.via ? { via: verified.remote.via } : {}),
         ...(verified.remote?.updatedAt ? { updatedAt: verified.remote.updatedAt } : {}),
       },
@@ -1074,7 +1090,7 @@ export function cmdProvider(flags, args, cwd) {
       '',
       preflight
         ? report.ok
-          ? 'publishing is possible; `nebis publish` still verifies each page by reading it back (search, or the team recent-page listing when the search cannot see a fresh page)'
+          ? 'publishing is possible; `nebis publish` still verifies each page by reading its body marker and hash back (a recent-page listing alone is not verification)'
           : 'pre-flight would pass, so a publish would be attempted — but the team probe failed, so it could not be verified as published'
         : 'publishing would fail pre-flight; local capture, proposals and replay are unaffected',
     ].join('\n')
@@ -1110,13 +1126,9 @@ export function cmdPublish(flags, args, cwd) {
     // job changes, so a stale record stays visible next to its current answer.
     const remoteNow = flags.verify
       ? jobs.map((job) => {
-          // The recorded write time is the anchor a listing check needs: "the
-          // page was updated at or after this moment" is evidence that the page
-          // this job published is still there. Without it a search that returns
-          // a full page of unrelated hits reads as "could not be checked" while
-          // the page sits in the team brain — found on a live run, where
-          // `get_page` answered `id 4113` for the page this command had just
-          // declined to confirm.
+          // The recorded write time is still passed as a clue for providers,
+          // but it is not evidence that the body is ours: a listing has no body
+          // and is reported as unchecked rather than verified.
           const anchor = job.remote?.updatedAt ?? job.remote?.verifiedAt ?? null
           const now = activeProvider.verify({
             proposalId: job.proposalId,

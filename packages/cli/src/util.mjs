@@ -145,6 +145,59 @@ function sleepMs(ms) {
 }
 
 /**
+ * Remove a lock we judged stale, without deleting a newer lock somebody else
+ * just created. Two waiters can read the same dead lock; the old code let both
+ * unlink it, so the second unlink removed the first waiter's fresh lock and
+ * both entered the critical section.
+ *
+ * The steal itself is serialized by an exclusive `<lock>.steal` marker. Inside
+ * it we re-read the lock and only unlink it if it still holds the exact bytes
+ * we judged stale. The marker is removed in `finally`; a marker left by a
+ * crashed stealer is aged out so it cannot wedge the lock forever.
+ */
+function removeStaleLock(lockPath, observed) {
+  const claimPath = `${lockPath}.steal`
+  let fd = null
+  try {
+    fd = fs.openSync(claimPath, 'wx')
+    fs.writeSync(fd, `${process.pid} ${Date.now()}\n`)
+    fs.closeSync(fd)
+    fd = null
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      try {
+        const stat = fs.statSync(claimPath)
+        if (Date.now() - stat.mtimeMs > 5000) fs.unlinkSync(claimPath)
+      } catch {
+        /* the other stealer finished or vanished */
+      }
+      return false
+    }
+    if (fd !== null) {
+      try { fs.closeSync(fd) } catch { /* nothing to do */ }
+    }
+    return false
+  }
+  try {
+    let current
+    try {
+      current = fs.readFileSync(lockPath, 'utf8')
+    } catch {
+      return false
+    }
+    if (current !== observed) return false
+    try {
+      fs.unlinkSync(lockPath)
+    } catch {
+      /* already gone */
+    }
+    return true
+  } finally {
+    try { fs.unlinkSync(claimPath) } catch { /* already gone */ }
+  }
+}
+
+/**
  * Advisory lock for read-modify-write sequences (counter, batch, proposal
  * apply). `wx` creation is atomic; a lock left by a killed process is broken
  * after `staleMs`. An exit hook removes locks held by `die()`'s process.exit.
@@ -194,34 +247,36 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
       // its lock stolen while it is still working, and two writers would run.
       let ownerAlive = false
       let ownerKnown = false
+      let observed = null
       try {
-        const owner = Number(fs.readFileSync(lockPath, 'utf8').trim().split(/\s+/)[0])
+        observed = fs.readFileSync(lockPath, 'utf8')
+        const owner = Number(observed.trim().split(/\s+/)[0])
         if (Number.isInteger(owner) && owner > 0) {
           ownerKnown = true
           try {
             process.kill(owner, 0)
             ownerAlive = true
           } catch (killErr) {
-            if (killErr.code === 'ESRCH') {
-              fs.unlinkSync(lockPath)
-              continue
-            }
-            ownerAlive = true
+            // ESRCH: no such process → dead. EPERM: it exists but is not ours.
+            ownerAlive = killErr.code !== 'ESRCH'
           }
         }
       } catch {
         /* lock is being written or disappeared */
       }
-      try {
-        const stat = fs.statSync(lockPath)
-        const age = Date.now() - stat.mtimeMs
-        // Unknown owner (unparsable content) falls back to age alone.
-        if (age > staleMs && !(ownerKnown && ownerAlive)) {
-          fs.unlinkSync(lockPath)
-          continue
+      if (observed !== null) {
+        let age = null
+        try {
+          age = Date.now() - fs.statSync(lockPath).mtimeMs
+        } catch {
+          /* lock disappeared between open and stat */
         }
-      } catch {
-        /* lock disappeared between open and stat */
+        // Unknown owner (unparsable content) falls back to age alone.
+        const stale = (ownerKnown && !ownerAlive) || (age !== null && age > staleMs && !(ownerKnown && ownerAlive))
+        if (stale && removeStaleLock(lockPath, observed)) continue
+        // Not removed: either somebody replaced the lock between our read and
+        // the steal, or another waiter is stealing it right now. Fall through
+        // to the normal wait so the next attempt sees the new lock.
       }
       // Checked before sleeping as well as after: `sleepMs` is `Atomics.wait`, and on
       // a throttled process (macOS App Nap, a loaded machine) a 10ms wait has been
@@ -278,15 +333,26 @@ export function writeJsonl(p, values) {
   return p
 }
 
-export function readJsonl(p) {
+export function readJsonl(p, { sinceMs } = {}) {
   if (!exists(p)) return []
   const text = fs.readFileSync(p, 'utf8')
   const lines = text.split('\n')
   const endsWithNewline = text.endsWith('\n')
   const records = []
+  const since = Number.isFinite(sinceMs) ? sinceMs : null
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
     if (line.trim() === '') continue
+    // Windowed reads (usage logs on the hook path) skip old rows without
+    // JSON.parse-ing the whole line. Only the leading `"ts"` is inspected;
+    // a row without it is parsed as usual and filtered by the caller.
+    if (since !== null) {
+      const stamp = /^\s*\{\s*"ts"\s*:\s*"([^"]+)"/.exec(line)
+      if (stamp) {
+        const ts = Date.parse(stamp[1])
+        if (Number.isFinite(ts) && ts < since) continue
+      }
+    }
     try {
       records.push(JSON.parse(line))
     } catch (err) {

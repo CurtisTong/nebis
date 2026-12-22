@@ -137,6 +137,10 @@ export const REFUSAL_ADVICE = {
     en: 'the baseline never scored, so the comparison had nothing on the other side; measure against the real pre-change state',
     zh: '基线一次都没得分，所以这个对比的另一边是空的；请对着改动前的真实状态去测',
   },
+  'replay-score-unparsed': {
+    en: 'a number run exited cleanly but printed no number, so its score of zero is a parse failure rather than a measurement',
+    zh: '数字型回放正常退出却没有打印数字；它的 0 分是解析失败，不是测量结果',
+  },
   'replay-not-isolated': {
     en: 'this store requires the run to execute in an isolated sandbox',
     zh: '本存储库要求这次运行在隔离沙箱里执行',
@@ -264,6 +268,7 @@ const RULES = [
   [/^below-noise-floor/i, 'below-noise-floor', 'quality'],
   [/^below-min-effect/i, 'below-min-effect', 'quality'],
   [/^replay-baseline-unmeasured/i, 'replay-baseline-unmeasured', 'quality'],
+  [/^replay-score-unparsed/i, 'replay-score-unparsed', 'quality'],
   [/^replay-not-improved/i, 'replay-not-improved', 'quality'],
   [/^replay-too-few-runs/i, 'replay-too-few-runs', 'quality'],
   [/^replay-noise-floor-not-measured/i, 'replay-noise-floor-not-measured', 'quality'],
