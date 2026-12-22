@@ -113,14 +113,24 @@ test('审批不能覆盖治理变化，损坏的原清单不能当作首次发�
   assert.equal(fs.readFileSync(damaged, 'utf8'), '{')
 })
 
-test('拒绝无效字节，发布和核验都禁止通过技能目录链接访问外部文件', (t) => {
+test('拒绝无效字节：有读取问题时发布不应用，核验和发布都禁止通过技能目录链接访问外部文件', (t) => {
   const { run, file } = fixture(t)
   const publish = ['publish', ...release, '--write']
+  run(publish)
+  const manifestBefore = fs.readFileSync(file('team/nebis-team.json'), 'utf8')
+  const bodyBefore = fs.readFileSync(file('team/skills/shared/SKILL.md'), 'utf8')
+  const originalA = fs.readFileSync(file('a/skills/shared/SKILL.md'))
   fs.appendFileSync(file('a/skills/shared/SKILL.md'), Buffer.from([0xff]))
   const plan = run(['plan', ...release])
   assert.match(plan.problems[0].detail, /UTF-8/)
   assert.equal(plan.publish.length, 0)
-  run([...publish, '--allow', 'shared'])
+  // A read error is not "the skill was withdrawn": applying this plan would
+  // delete the published copy. The whole write is refused, even with --allow.
+  const blocked = run([...publish, '--allow', 'shared'], 5)
+  assert.equal(blocked.dryRun, true)
+  assert.equal(fs.readFileSync(file('team/nebis-team.json'), 'utf8'), manifestBefore)
+  assert.equal(fs.readFileSync(file('team/skills/shared/SKILL.md'), 'utf8'), bodyBefore)
+  fs.writeFileSync(file('a/skills/shared/SKILL.md'), originalA)
   const body = file('team/skills/shared/SKILL.md')
   fs.appendFileSync(body, Buffer.from([0xff]))
   run(verify, 3)

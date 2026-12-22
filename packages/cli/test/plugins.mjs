@@ -558,6 +558,8 @@ for (const [text, expected] of [
   ['以后每天 9 点发日报', 'preference'],
   ['改成不对称加密', 'instruction'],
   ['不对，以后别这样改', 'explicit'],
+  ['这里不用重做，但另一处重做', 'explicit'],
+  ['That is not wrong, but redo the other part', 'explicit'],
 ]) {
   check(`中文纠正「${text}」应为 ${expected ?? '无信号'}`, () => {
     for (const [name, detect, classify] of [
@@ -628,6 +630,9 @@ check('the kernel and both adapters agree on every correction', () => {
     'That is not wrong',
     '不用重做',
     '为什么重做？',
+    // A negated clause does not suppress a real correction in another clause.
+    '这里不用重做，但另一处重做',
+    'That is not wrong, but redo the other part',
   ]
   for (const text of corpus) {
     const kernel = kernelCorrection(text)
@@ -1534,6 +1539,32 @@ await checkAsync('a failing kernel command is silent unless NEBIS_DEBUG is set',
     process.stderr.write = originalWrite
     if (previousDebug === undefined) delete process.env.NEBIS_DEBUG
     else process.env.NEBIS_DEBUG = previousDebug
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+await checkAsync('opencode emit survives a child that exits before reading stdin', async () => {
+  const { dir, script } = captureCommand()
+  const previous = process.env.NEBIS_CMD
+  process.env.NEBIS_CMD = script
+  const called = path.join(dir, 'called')
+  let cleanup
+  try {
+    fs.writeFileSync(script, `#!/bin/sh\n: > ${JSON.stringify(called)}\nexit 0\n`, { mode: 0o755 })
+    cleanup = await nebisPlugin.setup(v2Context({
+      events: [{ type: 'session.idle', data: { sessionID: 'epipe' } }],
+      context: async () => [
+        { type: 'user', text: 'hello' },
+        { type: 'assistant', tokens: { input: 1, output: 1 } },
+      ],
+    }))
+    await waitFor(() => fs.existsSync(called))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  } finally {
+    cleanup?.()
+    if (previous === undefined) delete process.env.NEBIS_CMD
+    else process.env.NEBIS_CMD = previous
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

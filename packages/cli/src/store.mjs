@@ -37,6 +37,11 @@ import { refusalOf } from './refusal.mjs'
  * Anything that the kernel cannot reconstruct from these files is not state.
  */
 
+/** Private files for the user store (0700 root + 0600 files); project files keep the umask. */
+function writeMode(scope) {
+  return scope === 'user' ? { mode: 0o600 } : {}
+}
+
 export function layout(scope, opts) {
   const root = scopeRoot(scope, opts)
   return {
@@ -114,7 +119,7 @@ export const MACHINE_LOCAL_ENTRIES = MACHINE_LOCAL_IGNORE.split('\n')
  * the missing lines keeps the file the user's: rewording it would discard the
  * rules they added.
  */
-function ensureMachineIgnore(root) {
+function ensureMachineIgnore(root, scope = null) {
   const file = path.join(root, '.gitignore')
   let current = ''
   if (exists(file)) {
@@ -126,13 +131,13 @@ function ensureMachineIgnore(root) {
     }
   }
   if (current === '') {
-    writeText(file, MACHINE_LOCAL_IGNORE)
+    writeText(file, MACHINE_LOCAL_IGNORE, writeMode(scope))
     return
   }
   const lines = new Set(current.split('\n').map((line) => line.trim()))
   const missing = MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry))
   if (missing.length === 0) return
-  writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`)
+  writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`, writeMode(scope))
 }
 
 // sync 或 experiment 可能先于 init 写入。只在新统计目录内创建忽略规则，不覆盖项目文件。
@@ -201,9 +206,9 @@ export function initScope(scope, opts = {}) {
   ]) {
     ensureDir(dir)
   }
-  if (!exists(paths.ledger)) writeText(paths.ledger, '')
-  if (!exists(paths.memory)) writeText(paths.memory, '')
-  if (scope !== 'builtin') ensureMachineIgnore(paths.root)
+  if (!exists(paths.ledger)) writeText(paths.ledger, '', writeMode(scope))
+  if (!exists(paths.memory)) writeText(paths.memory, '', writeMode(scope))
+  if (scope !== 'builtin') ensureMachineIgnore(paths.root, scope)
   // The user store aggregates memory from every repository on this machine, so
   // it is not world-readable: 0700 on the root keeps other accounts out of the
   // whole tree regardless of individual file modes. A project store is meant to
@@ -259,7 +264,7 @@ export function recordDroppedTurn(scope, { tool = null, reason, detail = null } 
       tool,
       reason,
       ...(detail ? { detail: String(detail).slice(0, 200) } : {}),
-    })
+    }, writeMode(scope))
     return true
   } catch {
     // Never throw from the hook path: a record about a failure is not worth
@@ -334,7 +339,7 @@ export function appendMemory(scope, entry, opts = {}) {
     ...entry,
   }
   assertMemoryComplete(paths.memory)
-  appendJsonl(paths.memory, record)
+  appendJsonl(paths.memory, record, writeMode(scope))
   return record
 }
 
@@ -353,7 +358,7 @@ export function readUsage(scope, opts = {}) {
 
 export function appendUsage(scope, record, opts = {}) {
   const paths = layout(scope, opts)
-  appendJsonl(paths.usage, record)
+  appendJsonl(paths.usage, record, writeMode(scope))
   return record
 }
 
@@ -498,7 +503,7 @@ export function amendMemory(scope, proposal, opts = {}) {
   )
   next.push(replacement)
   assertMemoryComplete(paths.memory)
-  writeJsonl(paths.memory, next)
+  writeJsonl(paths.memory, next, writeMode(scope))
   appendJsonl(paths.ledger, {
     ts: now,
     scope,
@@ -506,7 +511,7 @@ export function amendMemory(scope, proposal, opts = {}) {
     proposal: proposal.id,
     superseded: target.id,
     id: newId,
-  })
+  }, writeMode(scope))
   return { amended: true, id: newId, superseded: target.id }
 }
 
@@ -523,8 +528,8 @@ export function retireMemory(scope, proposal, opts = {}) {
       : entry,
   )
   assertMemoryComplete(paths.memory)
-  writeJsonl(paths.memory, next)
-  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id })
+  writeJsonl(paths.memory, next, writeMode(scope))
+  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id }, writeMode(scope))
   return { retired: true, id: target.id }
 }
 
@@ -661,10 +666,10 @@ export function rollbackMemoryProposal(scope, { memoryRollback, ...merged }, opt
       : { status: 'rolled_back', rolledBackAt: now })
     if (retiring) delete target.retirementHash
     if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
-    writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } })
-    writeJsonl(paths.memory, entries)
+    writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } }, writeMode(scope))
+    writeJsonl(paths.memory, entries, writeMode(scope))
   }
-  appendJsonl(paths.ledger, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() })
+  appendJsonl(paths.ledger, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() }, writeMode(scope))
   return count
 }
 
@@ -729,10 +734,10 @@ export function orphanSkillDirs(scope, opts = {}) {
   return skillDirNames(scope, opts).filter((name) => !exists(path.join(dir, name, 'SKILL.md')))
 }
 
-function snapshotSkill(paths, name, bytes) {
+function snapshotSkill(paths, name, bytes, mode = {}) {
   const hash = sha256Bytes(bytes).slice(0, 12)
   const file = path.join(paths.versions, name, `${hash}.md`)
-  if (!exists(file)) writeTextAtomic(file, bytes)
+  if (!exists(file)) writeTextAtomic(file, bytes, mode)
   else if (!fs.readFileSync(file).equals(bytes)) throw new Error(`version ${hash} of ${name} has conflicting bytes`)
   return hash
 }
@@ -758,8 +763,8 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
   // replace invalid sequences, so the version file would stop being a faithful
   // copy of what was there.
   const beforeBytes = exists(file) ? fs.readFileSync(file) : null
-  const before = beforeBytes === null ? null : snapshotSkill(paths, name, beforeBytes)
-  writeTextAtomic(file, text)
+  const before = beforeBytes === null ? null : snapshotSkill(paths, name, beforeBytes, writeMode(scope))
+  writeTextAtomic(file, text, writeMode(scope))
 
   const record = {
     ts: nowIso(),
@@ -773,7 +778,7 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
     before,
     after: sha256(text).slice(0, 12),
   }
-  appendJsonl(paths.ledger, record)
+  appendJsonl(paths.ledger, record, writeMode(scope))
   return record
 }
 
@@ -787,7 +792,7 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
   const dir = skillDir(scope, name, opts)
   if (!exists(dir)) return null
   const file = path.join(dir, 'SKILL.md')
-  if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file))
+  if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file), writeMode(scope))
   fs.rmSync(dir, { recursive: true, force: true })
   appendJsonl(paths.ledger, {
     ts: nowIso(),
@@ -795,7 +800,7 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
     event: 'skill:removed',
     skill: name,
     reason,
-  })
+  }, writeMode(scope))
   return { name, removed: true }
 }
 
@@ -906,7 +911,7 @@ export function skillVersions(scope, name, opts = {}) {
 
 export function appendQueue(scope, record, opts = {}) {
   const paths = layout(scope, opts)
-  return appendJsonl(path.join(paths.queue, `${today()}.jsonl`), record)
+  return appendJsonl(path.join(paths.queue, `${today()}.jsonl`), record, writeMode(scope))
 }
 
 export function readQueue(scope, date = today(), opts = {}) {
@@ -990,7 +995,7 @@ export function bumpCounter(scope, opts = {}) {
   current.n = (current.n ?? 0) + 1
   if (current.since === undefined || current.since === null) current.since = 0
   current.updated = nowIso()
-  writeJsonAtomic(paths.counter, current)
+  writeJsonAtomic(paths.counter, current, writeMode(scope))
   return current
 }
 
@@ -1019,7 +1024,7 @@ export function readCounter(scope, opts = {}) {
 export function resetCounter(scope, opts = {}) {
   const paths = layout(scope, opts)
   const next = { n: 0, since: nowIso(), updated: nowIso() }
-  writeJsonAtomic(paths.counter, next)
+  writeJsonAtomic(paths.counter, next, writeMode(scope))
   return next
 }
 
@@ -1051,7 +1056,7 @@ export function readBatch(scope, opts = {}) {
 
 export function writeBatch(scope, batch, opts = {}) {
   const paths = layout(scope, opts)
-  writeJsonAtomic(paths.batch, batch)
+  writeJsonAtomic(paths.batch, batch, writeMode(scope))
   return batch
 }
 
@@ -1106,7 +1111,7 @@ export function closeBatch(scope, { reason = 'done', produced = null } = {}, opt
     // the loop read the observations and produced nothing, which is the failure
     // nobody would otherwise notice.
     ...(produced === null ? {} : { produced }),
-  })
+  }, writeMode(scope))
   fs.unlinkSync(paths.batch)
   appendJsonl(paths.ledger, {
     ts: nowIso(),
@@ -1114,7 +1119,7 @@ export function closeBatch(scope, { reason = 'done', produced = null } = {}, opt
     event: 'reflect:done',
     id: batch.id,
     reason,
-  })
+  }, writeMode(scope))
   return batch
 }
 
@@ -1150,7 +1155,7 @@ export function readReplayRun(scope, id, opts = {}) {
 export function writeReplayRun(scope, run, opts = {}) {
   assertReplayRunId(run.id)
   const file = path.join(layout(scope, opts).replayRuns, `${run.id}.json`)
-  writeJsonAtomic(file, run)
+  writeJsonAtomic(file, run, writeMode(scope))
   appendJsonl(layout(scope, opts).ledger, {
     ts: nowIso(),
     scope,
@@ -1167,7 +1172,7 @@ export function writeReplayRun(scope, run, opts = {}) {
     ...(typeof run.taskHash === 'string' ? { taskHash: run.taskHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'candidateHash') ? { candidateHash: run.candidateHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'targetHash') ? { targetHash: run.targetHash } : {}),
-  })
+  }, writeMode(scope))
   return file
 }
 
@@ -1218,14 +1223,14 @@ export function writeProposal(scope, proposal, opts = {}) {
   // reachable from tests and future callers.
   assertProposalId(p.id)
   if (p.scope === 'skill') assertProposalSkillName(p.target)
-  writeJson(path.join(paths.pending, `${p.id}.json`), p)
+  writeJson(path.join(paths.pending, `${p.id}.json`), p, writeMode(scope))
   appendJsonl(paths.ledger, {
     ts: nowIso(),
     scope,
     event: 'proposal',
     id: p.id,
     risk: p.risk,
-  })
+  }, writeMode(scope))
   return p
 }
 
@@ -1333,7 +1338,7 @@ export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   const src = path.join(fromDir, `${id}.json`)
   if (!exists(src)) return null
   const proposal = { ...readJson(src), ...extra, status: extra.status ?? to }
-  writeJson(path.join(toDir, `${id}.json`), proposal)
+  writeJson(path.join(toDir, `${id}.json`), proposal, writeMode(scope))
   fs.unlinkSync(src)
   appendJsonl(paths.ledger, {
     ts: nowIso(),
@@ -1341,6 +1346,6 @@ export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
     event: `proposal:${to}`,
     id,
     reason: extra.reason ?? null,
-  })
+  }, writeMode(scope))
   return proposal
 }

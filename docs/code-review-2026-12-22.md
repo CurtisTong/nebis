@@ -565,3 +565,18 @@
 - 定向套件全绿：`p1-p2-fixes.mjs`（24）、`step2-capture-mcp.mjs`、`assets-ui.mjs`、`dsh-shortcuts.mjs`、`setup.mjs`、`p1-provider-ui-bridge.mjs`（合计 46 条 `node:test`）、`plugins.mjs`（51）、`replay-measurement.mjs`、`report.mjs`（37）、`provider-gbrain`（28）、`registry`（16 + 5）、`release.test.mjs`（22）。
 - `smoke.mjs`：364 passed / 0 failed。
 - 运行 `npm test` 时工作区还有另一路并发修改（`packages/dsh/assistant.js`、`reflection.js`、`commands-reflect.mjs` 及 `auto-handoff`/`dsh-assistant`/`correction-assistant` 测试，正在把全自动模式改为默认开启）。本轮未触碰这些文件；该批次的 `correction-assistant.mjs:83` 仍断言 `mode === 'manual'`，与并发改动后的默认值 `'auto'` 不一致，是当时 `npm test` 唯一的失败项，与本轮 P1/P2 改动无关。
+
+## 第二轮复审修复（2026-12-22 15:2x）
+
+复审发现及处理：
+
+- **registry 读错误仍会删已上线技能（高）**：`packages/registry/src/cli.mjs` 的 `blocked` 现在同时看 `plan.problems`，`publish --write` 有读错误即整次不应用、退出 5（`plan` 仍只报告并退出 0）；`applyPlan` 的冲突保护保持。新增回归：改坏一个 store 后 `publish --write` 被拒，manifest 与已上线技能逐字节不变。
+- **旧回放的 `executor` 缺 `network`/`args` 被当作 isolated（中）**：`risk.mjs` 的 `isolatedExecutor` 要求显式 `network === 'none'` 且 `args` 为数组；旧 run 视为无法核实，`isolationLabel` 给出 `network=unrecorded` / `args=unrecorded`。回归加入 `replay-measurement.mjs`。
+- **缺少回归测试（中）**：`p1-p2-fixes.mjs` 新增 A3 并发抢占（4 个子进程抢同一把死锁，日志必须成对交替）、C7 多跑样本、C8 回放期间目标被改写、D6 回滚率 cohort、D7 memory 快照传入、H3 watcher 代际隔离、F5 畸形 hook 配置 plan error、G4 扩展 flag 校验；`release.test.mjs` 新增预发布 `--tag next` 用例；`plugins.mjs` 新增 opencode 子进程提前退出（stdin EPIPE）用例。
+- **用户库文件权限（低）**：`util.mjs` 的写函数支持 `mode`，`store.mjs` 对 user scope 的 ledger/memory/usage/queue/proposals/versions/counter/batch/replay 等写入传 `0o600`；A2 测试同时断言根目录 0700 与文件 0600。
+- **dry-run export 冲突信封（低）**：并发修复让 `ui/server.mjs` 的预览放行不再依赖 `!out.data.error`；export dry-run 冲突仍带 `error`/`code`，G5 用例覆盖。
+- **G4 只做一半**：`cli.mjs` 的共享 flag owner 表补上 `file`/`tool`/`source` 以及 `write`/`force`/`all`/`rollback`/`uninstall`/`apply`；`status` 等不再静默接受未消费选项。知识复核命令保留自己的只读错误文案（测试断言不出现 `--force|--write`），故把 `knowledge` 加入这些 flag 的放行名单由其自行拒绝。
+- **DSH 文案与默认全自动矛盾（中）**：`packages/dsh/nebis-adapter.json` 改为默认开启全自动、可随时暂停/切人工、连续失败后退避 6 小时；`client.js` 的 `mode.failure` 中英文改为「达到连续失败上限后等待 6 小时」，不再声称暂停。
+- **`pre-approval-claim-ambiguous` 未登记（低）**：`refusal.mjs` 增加建议文案与匹配规则，`explain` 可解释该风险码。
+
+验证：`npm test` 全绿——自定义套件 646 条 + `node:test` 362 条，共 1008 条，0 失败（`packages/cli/test/p1-p2-fixes.mjs` 32 条）。

@@ -63,6 +63,12 @@ const QUESTION_OR_NEGATED = {
 function isQuestionOrNegated(text) {
   return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
 }
+// 否定和疑问只作用于所在子句：「这里不用重做，但另一处重做」仍包含真实纠正。
+const CLAUSE_SPLIT = /(?<=[，；;。！!？?\n])|\b(?:but|however)\b|(?=但(?:是)?)/i
+function correctionClauses(text) {
+  return text.split(CLAUSE_SPLIT).map((clause) => clause.trim()).filter((clause) =>
+    clause !== '' && !isQuestionOrNegated(clause))
+}
 
 // The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
 // than imported because this package ships on its own.
@@ -74,11 +80,12 @@ function correctionCategory(text) {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
-  if (isQuestionOrNegated(trimmed)) return null
-  if (EXPLICIT_CORRECTION.test(trimmed)) return 'explicit'
-  if (CHINESE_PREFERENCE.test(trimmed) || STANDING_PREFERENCE.test(trimmed)) return 'preference'
-  if (NEW_INSTRUCTION.test(trimmed)) return 'instruction'
-  if (BARE_NEGATION.test(trimmed)) return 'negation'
+  const clauses = correctionClauses(trimmed)
+  if (clauses.length === 0) return null
+  if (clauses.some((clause) => EXPLICIT_CORRECTION.test(clause))) return 'explicit'
+  if (clauses.some((clause) => CHINESE_PREFERENCE.test(clause) || STANDING_PREFERENCE.test(clause))) return 'preference'
+  if (clauses.some((clause) => NEW_INSTRUCTION.test(clause))) return 'instruction'
+  if (clauses.some((clause) => BARE_NEGATION.test(clause))) return 'negation'
   return 'negation'
 }
 
@@ -109,8 +116,7 @@ function looksLikeCorrection(text) {
   if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
-  if (isQuestionOrNegated(trimmed)) return false
-  return CORRECTION_PATTERNS.some((re) => re.test(trimmed))
+  return correctionClauses(trimmed).some((clause) => CORRECTION_PATTERNS.some((re) => re.test(clause)))
 }
 
 /**

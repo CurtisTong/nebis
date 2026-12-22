@@ -45,8 +45,8 @@ export function readJson(p, fallback = null) {
   }
 }
 
-export function writeJson(p, value) {
-  return writeJsonAtomic(p, value)
+export function writeJson(p, value, opts = {}) {
+  return writeJsonAtomic(p, value, opts)
 }
 
 /**
@@ -91,24 +91,32 @@ function renameIntoPlace(tmp, p) {
  * write can leave a truncated JSON file that `readJson` silently treats as
  * missing, which is indistinguishable from "nothing happened".
  */
-export function writeJsonAtomic(p, value) {
+function applyMode(file, mode) {
+  if (!mode) return
+  try { fs.chmodSync(file, mode) } catch { /* Windows ACLs are not POSIX modes */ }
+}
+
+export function writeJsonAtomic(p, value, { mode } = {}) {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p
 }
 
-export function writeText(p, text) {
+export function writeText(p, text, { mode } = {}) {
   ensureDir(path.dirname(p))
   fs.writeFileSync(p, text, 'utf8')
+  applyMode(p, mode)
   return p
 }
 
-export function writeTextAtomic(p, text) {
+export function writeTextAtomic(p, text, { mode } = {}) {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, text, 'utf8')
+  applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p
 }
@@ -318,17 +326,19 @@ export function withFileLock(lockPath, fn, opts = {}) {
   return result
 }
 
-export function appendJsonl(p, value) {
+export function appendJsonl(p, value, { mode } = {}) {
   ensureDir(path.dirname(p))
   fs.appendFileSync(p, JSON.stringify(value) + '\n', 'utf8')
+  applyMode(p, mode)
   return p
 }
 
-export function writeJsonl(p, values) {
+export function writeJsonl(p, values, { mode } = {}) {
   ensureDir(path.dirname(p))
   const text = values.map((value) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
   fs.writeFileSync(tmp, text, 'utf8')
+  applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p
 }

@@ -25,6 +25,7 @@ nebis skills   # Precedence: project > team > personal > builtin
 | Identical skill body in 2+ stores | Published with source attribution |
 | Skill in only 1 store | Skipped (`seen-in-1-store(s), needs 2`) unless `--allow` |
 | Differing bodies across stores | Reports conflict with hashes and exits `5` (never picks a side) |
+| Unreadable or unusable store item | `publish` refuses to apply the plan and exits `5`; the published directory is left untouched (`plan` reports the problem) |
 | Human-revoked skill / absent skill | Kept `revoked` or removed from output |
 | Memory claim in 2+ stores | Reported as promotion candidate (never published as team skill) |
 

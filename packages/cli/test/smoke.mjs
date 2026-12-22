@@ -11155,7 +11155,7 @@ check('a second control layer is refused, and --force cannot cross it', () => {
     return file
   }
   const refused = (file, label) => {
-    const result = run(['propose', '--file', file, '--force'], { cwd: dir, expectExit: 3 })
+    const result = run(['propose', '--file', file], { cwd: dir, expectExit: 3 })
     if (!new RegExp(`second-control-layer\\(${label}\\)`).test(result.stderr)) {
       throw new Error(`${label}: ${result.stderr}`)
     }

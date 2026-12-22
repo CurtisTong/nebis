@@ -414,6 +414,15 @@ function commandFlagError(command, flags, args) {
     examples: ['ui', 'replay', 'mcp'],
     kind: ['add', 'import', 'trace'],
     days: ['ui', 'explain', 'gaps', 'health', 'improve', 'knowledge', 'patterns', 'recurrence', 'report', 'skills', 'stale'],
+    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge'],
+    tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
+    source: ['hook', 'record', 'usage', 'import'],
+    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report'],
+    force: ['proposal', 'publish', 'promote', 'knowledge'],
+    all: ['export', 'proposal', 'publish'],
+    rollback: ['audit', 'schedule', 'knowledge'],
+    uninstall: ['adapters', 'export', 'setup'],
+    apply: ['adapters', 'knowledge'],
   }
   for (const [flag, allowed] of Object.entries(shared)) {
     if (active(flag) && !allowed.includes(command)) return `--${flag} is not for ${command} (only for ${allowed.join(', ')})`

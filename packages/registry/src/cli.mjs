@@ -246,10 +246,10 @@ function execute(command, options) {
       ...identity,
       publishedAt: previous?.publishedAt ?? null,
     })
-    // 冲突让整次发布停下：冲突技能不在 plan.publish 里，若继续应用，清理步骤
-    // 会删掉已上线的那个技能，退出码 5 也救不回缺页。审批模式同样不能把
-    // 未冲突的部分当成已审版本。
-    const blocked = plan.conflicts.length > 0
+    // 冲突或读错误让整次发布停下：出问题的技能不在 plan.publish 里，若继续
+    // 应用，清理步骤会删掉已上线的那个技能，退出码 5 也救不回缺页。审批模式
+    // 同样不能把未冲突的部分当成已审版本。
+    const blocked = plan.conflicts.length > 0 || plan.problems.length > 0
     const review = options.review !== undefined && !blocked
       ? checkReview(options.review, withPreviousStamp.digest)
       : undefined
@@ -260,7 +260,7 @@ function execute(command, options) {
       : { ...withPreviousStamp, publishedAt: new Date().toISOString() }
     const applied = applyPlan(plan, manifest, { outDir, write })
     report({ command, options, plan, manifest, applied, outDir, review })
-    if (plan.conflicts.length > 0) process.exitCode = 5
+    if (plan.conflicts.length > 0 || (command === 'publish' && plan.problems.length > 0)) process.exitCode = 5
     return
   }
 
@@ -307,7 +307,7 @@ function report({ command, options, plan, manifest, applied, outDir, review }) {
   let verb = 'plan'
   if (command === 'publish') {
     verb = applied.write ? 'publish (files written)' : 'publish plan (dry run — add --write to apply)'
-    if (options.write && !applied.write) verb = 'publish blocked by conflicts'
+    if (options.write && !applied.write) verb = 'publish blocked by conflicts or unreadable items'
   }
   const lines = [
     `${verb}`,

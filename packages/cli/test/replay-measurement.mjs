@@ -222,6 +222,12 @@ try {
   assert.match(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, dockerUnsafeArgs).reason, /replay-not-isolated\(executor=docker, args=unsafe\)/)
   const dockerNone = { ...measured, executor: { type: 'docker', image: 'node:22', network: 'none', args: ['--cpus', '2'] } }
   assert.equal(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, dockerNone).pass, true)
+  // Runs written before `network`/`args` were recorded cannot prove isolation:
+  // the old card could request `network: host` and the run would not show it.
+  const legacyDocker = { ...measured, executor: { type: 'docker', image: 'node:22' } }
+  assert.match(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, legacyDocker).reason, /replay-not-isolated\(executor=docker, network=unrecorded\)/)
+  const legacyNoArgs = { ...measured, executor: { type: 'docker', image: 'node:22', network: 'none' } }
+  assert.match(passesGate(proposal, { REPLAY_REQUIRE_ISOLATION: true }, legacyNoArgs).reason, /replay-not-isolated\(executor=docker, args=unrecorded\)/)
   console.log('replay measurement ok')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

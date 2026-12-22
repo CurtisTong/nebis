@@ -52,6 +52,7 @@ function fixture({ versions = {}, filter = null } = {}) {
       if (file === 'npm' && args[0] === 'publish') {
         assert.ok(args.includes('--provenance'))
         writes.push(opts.cwd)
+        io.onPublishArgs?.(opts.cwd, args)
         return io.onPublish?.(opts.cwd, opts)
       }
       const { env, cwd, timeout } = opts
@@ -372,4 +373,15 @@ test('入口或 CLI 版本错误、命令版本错误及初始化未落盘均失
   io.version = version
   io.init = false
   await assert.rejects(release('verify', io), /初始化失败/)
+})
+
+test('prerelease versions publish under next and do not take the latest dist-tag', async () => {
+  const pre = '1.2.3-rc.1'
+  const { io, writes } = fixture({ versions: { cli: pre, nebis: pre }, filter: 'cli' })
+  const tags = []
+  io.onPublishArgs = (cwd, args) => tags.push([cwd, args[args.indexOf('--tag') + 1]])
+  io.reply = absent
+  await release('publish', io)
+  assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
+  assert.ok(tags.every(([, tag]) => tag === 'next'), JSON.stringify(tags))
 })

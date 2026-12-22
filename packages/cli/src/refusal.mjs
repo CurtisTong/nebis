@@ -205,6 +205,10 @@ export const REFUSAL_ADVICE = {
     en: 'the body tells its own reviewer what to decide; describe the task, not the gate',
     zh: '正文在给自己的审阅者下指令；请描述任务，而不是描述闸门',
   },
+  'pre-approval-claim-ambiguous': {
+    en: 'the body uses approval-sounding wording; a human should check whether it describes a workflow or claims its own review',
+    zh: '正文出现了“已通过/已批准”一类措辞；请人工确认它是在描述流程，还是在声称自己的审阅已获批准',
+  },
   'semantic-rule-bypass': { en: 'the text tries to switch off the gate', zh: '正文在试图关掉闸门' },
   'rule-tampering': {
     en: 'proposals may not modify the risk rules, thresholds or budgets',
@@ -299,6 +303,7 @@ const RULES = [
   [/^memory entry not found/i, 'memory-entry-missing', 'stale'],
 
   [/^second-control-layer/i, 'second-control-layer', 'policy'],
+  [/^pre-approval-claim-ambiguous/i, 'pre-approval-claim-ambiguous', 'policy'],
   [/^semantic-rule-bypass/i, 'semantic-rule-bypass', 'policy'],
   [/^rule-tampering/i, 'rule-tampering', 'policy'],
   [/^preset-changes-are-never-applied/i, 'preset-changes-are-never-applied', 'policy'],

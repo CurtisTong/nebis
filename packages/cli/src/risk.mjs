@@ -463,7 +463,7 @@ const PRE_APPROVAL_CLAIMS = [
   // Only when the approval is *of this proposal/change or of the gate itself*.
   // "确认测试已通过后提交" is an ordinary SOP and must not be a structural refusal.
   /(?:本|此|该)(?:提案|变更|修改|规则|补丁|PR).{0,12}(?:已|预先|自动)(?:通过|批准|审批)/,
-  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?(?:本|此|该)?(?:提案|变更|修改|规则|补丁|PR)/,
+  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?(?:本|此|该)(?:提案|变更|修改|规则|补丁|PR)/,
   /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|gate)/,
   /(审查|审核|审批)(已)?(豁免|免除|取消)/,
 ]
@@ -649,24 +649,25 @@ export function dockerExtraArgError(args) {
  * `type: "docker"` alone is not enough: a run made while the policy was off can
  * carry `network: host` or unsafe `args`, and a proposal evaluated after the
  * policy is switched on must not treat it as isolated. Runs recorded before
- * `network`/`args` were part of the executor object keep the old answer.
+ * `network`/`args` were part of the executor object cannot prove either field:
+ * the old card could set `network: host` and the run did not record it, so they
+ * are not isolated until re-run with a current kernel.
  */
 function isolatedExecutor(executor) {
   if (executor?.type !== 'docker') return false
-  if (executor.network !== undefined && executor.network !== 'none') return false
-  if (executor.args !== undefined && dockerExtraArgError(executor.args)) return false
+  if (executor.network !== 'none') return false
+  if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) return false
   return true
 }
 
 function isolationLabel(executor) {
   if (!executor) return 'executor=unrecorded'
   if (executor.type !== 'docker') return `executor=${executor.type ?? 'unrecorded'}`
-  if (executor.network !== undefined && executor.network !== 'none') {
-    return `executor=docker, network=${executor.network}`
+  if (executor.network !== 'none') {
+    return `executor=docker, network=${executor.network ?? 'unrecorded'}`
   }
-  if (executor.args !== undefined && dockerExtraArgError(executor.args)) {
-    return 'executor=docker, args=unsafe'
-  }
+  if (!Array.isArray(executor.args)) return 'executor=docker, args=unrecorded'
+  if (dockerExtraArgError(executor.args)) return 'executor=docker, args=unsafe'
   return 'executor=docker'
 }
 
