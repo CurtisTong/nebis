@@ -21,6 +21,7 @@ import { applyMemoryHistory } from './proposal.mjs'
 import { submissionSkipReason, submitReflection } from './reflect-submit.mjs'
 import { repeatedInBatch } from './gaps.mjs'
 import { observedSessions } from './views.mjs'
+import { observedSessionSet } from './observed.mjs'
 import { readStdin } from './cli-stdin.mjs'
 
 /**
@@ -74,7 +75,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
   if (candidates.length === 0) return result
 
   const usage = submission?.usage ?? observedSessions(scope, cwd)
-  const observed = new Set(usage.observedSessions)
+  const observed = observedSessionSet(usage)
   for (const proposal of candidates) {
     const skip = (reason) => result.skipped.push({ id: proposal.id, reason })
     try {

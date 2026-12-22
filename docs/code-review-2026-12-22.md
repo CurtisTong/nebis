@@ -580,3 +580,16 @@
 - **`pre-approval-claim-ambiguous` 未登记（低）**：`refusal.mjs` 增加建议文案与匹配规则，`explain` 可解释该风险码。
 
 验证：`npm test` 全绿——自定义套件 646 条 + `node:test` 362 条，共 1008 条，0 失败（`packages/cli/test/p1-p2-fixes.mjs` 32 条）。
+
+## 第三轮：结构性优化与 CI 收尾（2026-12-22）
+
+- **离线闸门**：修正 `packages/cli/src/publish.mjs` 注释中的 URL 字面量，CI 的 `kernel stays offline` 步骤通过。
+- **真实 Docker CI**：`docker-replay-integration` job 在 GitHub Actions Ubuntu runner 上通过（run `51014712315`，提交 `d1560f9`）。
+- **统一上下文**：`cli-core.mjs` 新增 `resolveContext({ flags, cwd, home })`，迁移 `explain` / `report` / `trace` / `proposal` / `propose` / `import` / `publish` / `pull` / `reflect` / `replay` / `gc` / `usage` / `recall` 等入口；`loadConfig` 支持传入 `home`。
+- **统一失败出口**：新增 `EXIT_CODES` 与 `finish()`，`adapters` / `export` / `gc` / `usage` 的部分失败统一输出 `{ error, code }` 信封并设置退出码。
+- **截断契约**：`import` 返回 `total` / `truncated`；`gaps` 返回 `truncated`；`recall` 返回 `total` / `truncated`；JSON 契约同步更新。
+- **成员查询**：新增 `packages/cli/src/observed.mjs`（`observedSessionSet` / `observedSessionMembership`），门禁与 `reflect` / `trace` 共用同一成员判断。
+- **大文件拆分**：`assets-ui.mjs` 的 CSS 与客户端脚本抽到 `assets-ui-assets.mjs`（原文件约 2995 行降至约 1240 行），保留内嵌 JS 语法/转义测试。
+- **性能基准**：新增 `packages/cli/test/perf-hook.mjs`（90 天 × 2000 行队列），以 1500ms 预算钉住 `readQueueSince` 窗口查询，并加入 `npm test` / `npm run bench`。
+- **SPEC-05 微调**：存在健康告警或规则冲突时，首页展示告警条并可一键跳转到「健康与冲突」Tab。
+- **验证**：`npm test` 全绿；GitHub Actions run `51014712315` 的 `docker-replay-integration`、`test (20)`、`test (22)`、`disclosure`、`registry`、`packaged` 全部通过。

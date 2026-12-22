@@ -253,7 +253,8 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
     }
   }
   const weighted = (hit) => hit.score * (hit.ranking?.factor ?? 1)
-  return { hits: candidates.sort((a, b) => weighted(b) - weighted(a)).slice(0, limit), warnings, knownClaims }
+  const total = candidates.length
+  return { hits: candidates.sort((a, b) => weighted(b) - weighted(a)).slice(0, limit), total, warnings, knownClaims }
 }
 
 // 只在本轮 additionalContext 中使用固定提示头，诊断、会话和计量信息留在预览中。
@@ -435,11 +436,11 @@ export function cmdRecall(flags, args, cwd) {
   const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'team', 'user', 'builtin']
   const config = loadConfig(cwd)
   const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
-  const { hits, warnings } = lookup(text, cwd, scopes, limit, { config, groups })
+  const { hits, total, warnings } = lookup(text, cwd, scopes, limit, { config, groups })
   const lines = hits.map((hit) => {
     const bounds = `${hit.when ? ` [when: ${hit.when}]` : ''}${hit.notWhen ? ` [not: ${hit.notWhen}]` : ''}`
     return `[${hit.scope}/${hit.tier ?? hit.kind}] ${hit.id} — ${hit.text}${bounds}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`
   })
   if (!hits.length) lines.push('No matching knowledge.')
-  out({ hits, limit, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
+  out({ hits, limit, total, truncated: total > hits.length, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
 }

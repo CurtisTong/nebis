@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { oneLine } from './text.mjs'
 import { hasValidBeforeAfter } from './validate.mjs'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters } from './adapters.mjs'
+import { observedSessionMembership } from './observed.mjs'
 
 const DEFAULT_KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -437,7 +438,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
   // seen — a claim resting on a session that does not exist is not "strong
   // evidence", it is invented evidence.
   if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
-    const observed = new Set(usage.observedSessions)
+    const observed = observedSessionMembership(usage)
     const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
     const withRecord = (entry) => typeof entry?.observationId === 'string' && entry.observationId !== ''
     const recordEntries = evidence.filter(withRecord)

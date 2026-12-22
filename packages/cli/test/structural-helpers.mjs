@@ -5,6 +5,8 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { EXIT_CODES, finish, resolveContext } from '../src/cli-core.mjs'
+import { parseImportInput } from '../src/import.mjs'
+import { observedSessionMembership, observedSessionSet } from '../src/observed.mjs'
 import { layout, readQueueSince } from '../src/store.mjs'
 
 test('resolveContext resolves scope, root and merged config from one place', (t) => {
@@ -52,6 +54,33 @@ test('finish emits one JSON failure envelope and sets the exit code', () => {
     process.stdout.write = previousWrite
     process.exitCode = previousExit
   }
+})
+
+test('truncation contracts report total and truncated for capped inputs', () => {
+  const many = JSON.stringify(Array.from({ length: 25 }, (_, i) => ({ claim: `Rule ${i}` })))
+  const capped = parseImportInput(many)
+  assert.equal(capped.items.length, 20)
+  assert.equal(capped.total, 25)
+  assert.equal(capped.truncated, true)
+  assert.ok(capped.warnings.some((warning) => /truncated/.test(warning)))
+
+  const small = parseImportInput(JSON.stringify([{ claim: 'One' }, { claim: 'Two' }]))
+  assert.equal(small.items.length, 2)
+  assert.equal(small.total, 2)
+  assert.equal(small.truncated, false)
+  assert.deepEqual(parseImportInput(''), { format: 'empty', items: [], total: 0, truncated: false, warnings: [] })
+})
+
+test('observed session membership is shared across gate and views', () => {
+  const usage = { observedSessions: ['s-1', 's-2'] }
+  const membership = observedSessionMembership(usage)
+  assert.equal(membership.complete, true)
+  assert.equal(membership.size, 2)
+  assert.equal(membership.has('s-1'), true)
+  assert.equal(membership.has('s-3'), false)
+  assert.equal(membership.has(''), false)
+  assert.equal(observedSessionSet(usage).has('s-2'), true)
+  assert.equal(observedSessionMembership(null).complete, false)
 })
 
 test('readQueueSince skips dated day files older than its window', (t) => {

@@ -398,9 +398,9 @@ export const JSON_CONTRACT = {
     probes: [['pack', 'string'], ['memory', 'object'], ['files', 'array'], ['skipped', 'array'], ['warnings', 'array']],
   },
   gaps: {
-    required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
-    probes: [['total', 'number'], ['groups', 'array'], ['window.days', 'number']],
+    required: ['scope', 'window', 'total', 'truncated', 'groups', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'total', 'truncated', 'groups', 'warnings', 'note'],
+    probes: [['total', 'number'], ['truncated', 'boolean'], ['groups', 'array'], ['window.days', 'number']],
   },
   health: {
     required: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
@@ -437,9 +437,9 @@ export const JSON_CONTRACT = {
     probes: [['applied', 'boolean'], ['exported', 'boolean']],
   },
   import: {
-    required: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
-    allowed: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'items', 'written', 'warnings', 'note'],
-    probes: [['source', 'enum:human|agent'], ['write', 'boolean'], ['draft', 'boolean'], ['count', 'number'], ['items', 'array']],
+    required: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'total', 'truncated', 'items', 'written', 'warnings', 'note'],
+    allowed: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'total', 'truncated', 'items', 'written', 'warnings', 'note'],
+    probes: [['source', 'enum:human|agent'], ['write', 'boolean'], ['draft', 'boolean'], ['count', 'number'], ['total', 'number'], ['truncated', 'boolean'], ['items', 'array']],
   },
   mcp: {
     required: ['name', 'version', 'transport', 'protocolVersion', 'tools', 'configExample'],
@@ -468,9 +468,9 @@ export const JSON_CONTRACT = {
       ['decision.action', 'enum:inject|skip'], ['decision.reason', 'string'], ['decision.skipped', 'object']],
   },
   recall: {
-    required: ['hits', 'limit', 'warnings'],
-    allowed: ['hits', 'limit', 'warnings'],
-    probes: [['hits', 'array'], ['limit', 'number'], ['warnings', 'array']],
+    required: ['hits', 'limit', 'total', 'truncated', 'warnings'],
+    allowed: ['hits', 'limit', 'total', 'truncated', 'warnings'],
+    probes: [['hits', 'array'], ['limit', 'number'], ['total', 'number'], ['truncated', 'boolean'], ['warnings', 'array']],
   },
   'reflect-submit --check': {
     required: ['supported'], allowed: ['supported'], probes: [['supported', 'boolean']],

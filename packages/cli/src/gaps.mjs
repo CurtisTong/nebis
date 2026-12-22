@@ -79,7 +79,7 @@ export function buildGaps(scope, cwd, { days = 30, limit = 10, now = Date.now(),
     }
   })
   const note = 'Exact references in at least two distinct host sessions. A repeated signal is a lead for review. Proposal links reflect shared evidence only.'
-  return { scope, window, total: selected.length, groups, warnings: [...warnings], note }
+  return { scope, window, total: selected.length, truncated: listed.length < selected.length, groups, warnings: [...warnings], note }
 }
 
 export function cmdGaps(flags, args, cwd) {

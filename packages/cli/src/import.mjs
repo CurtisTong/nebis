@@ -173,9 +173,15 @@ function extractChatMarkdown(text, defaults) {
 /** Parse JSON, JSONL, or plain text/Markdown into normalized import items. */
 export function parseImportInput(rawText, { tool = 'import', kind = 'rule' } = {}) {
   const text = String(rawText ?? '').trim()
-  if (!text) return { format: 'empty', items: [], warnings: [] }
+  if (!text) return { format: 'empty', items: [], total: 0, truncated: false, warnings: [] }
   const defaults = { tool, kind }
   const warnings = []
+  const capped = (items) => {
+    const total = items.length
+    const truncated = total > MAX_ITEMS
+    if (truncated) warnings.push(`truncated to ${MAX_ITEMS} items`)
+    return { items: items.slice(0, MAX_ITEMS), total, truncated }
+  }
 
   // 1. Single JSON object or array
   if (text.startsWith('{') || text.startsWith('[')) {
@@ -183,7 +189,8 @@ export function parseImportInput(rawText, { tool = 'import', kind = 'rule' } = {
       const parsed = JSON.parse(text)
       const list = Array.isArray(parsed) ? parsed : [parsed]
       const items = list.map((row) => normalizeEntry(row, defaults)).filter(Boolean)
-      return { format: 'json', items: items.slice(0, MAX_ITEMS), warnings: list.length > MAX_ITEMS ? [`truncated to ${MAX_ITEMS} items`] : warnings }
+      const { items: kept, total, truncated } = capped(items)
+      return { format: 'json', items: kept, total, truncated, warnings }
     } catch {
       // Fall through to JSONL if it looks like multiple JSON lines.
     }
@@ -204,14 +211,15 @@ export function parseImportInput(rawText, { tool = 'import', kind = 'rule' } = {
     }
     if (allOk) {
       const items = parsed.map((row) => normalizeEntry(row, defaults)).filter(Boolean)
-      return { format: 'jsonl', items: items.slice(0, MAX_ITEMS), warnings: parsed.length > MAX_ITEMS ? [`truncated to ${MAX_ITEMS} items`] : warnings }
+      const { items: kept, total, truncated } = capped(items)
+      return { format: 'jsonl', items: kept, total, truncated, warnings }
     }
   }
 
   // 3. Plain text / Markdown
   const items = extractChatMarkdown(text, defaults)
-  if (items.length > MAX_ITEMS) warnings.push(`truncated to ${MAX_ITEMS} items`)
-  return { format: 'text', items: items.slice(0, MAX_ITEMS), warnings }
+  const { items: kept, total, truncated } = capped(items)
+  return { format: 'text', items: kept, total, truncated, warnings }
 }
 
 function nextProposalIds(scope, cwd, count, dateStamp) {
@@ -331,7 +339,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
   const ts = nowIso()
   const dayStamp = today().replace(/-/g, '')
 
-  const { format, items, warnings } = parseImportInput(raw, { tool, kind })
+  const { format, items, total, truncated, warnings } = parseImportInput(raw, { tool, kind })
   if (items.length === 0) {
     die(zh ? '未解析到可导入的内容。请通过 --file 或标准输入提供文本/JSON。' : 'no importable items found; pass text or JSON via --file or stdin', 2)
   }
@@ -425,6 +433,8 @@ export async function cmdImport(flags, args, cwd, readStdin) {
     tool,
     format,
     count: prepared.length,
+    total,
+    truncated,
     items: prepared.map((e) => ({
       index: e.index,
       scope: e.scope,

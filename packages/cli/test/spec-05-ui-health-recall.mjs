@@ -78,6 +78,7 @@ test('SPEC-05: ui --json and --html include health and conflict summaries', (t) 
 
   const html = run(['ui', '--html', '--locale', 'zh']).stdout
   assert.match(html, /健康与冲突/)
+  assert.match(html, /health-alert/)
   assert.match(html, /risky-skill/)
   assert.match(html, /nebis asset improve risky-skill/)
   assert.match(html, /package-manager/)

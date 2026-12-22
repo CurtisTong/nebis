@@ -32,6 +32,7 @@ import { findSkillWrite, layout, listProposals, listSkills, readMemory, readQueu
 import { nowIso, oneLine, readJsonl } from './util.mjs'
 import { PROPOSAL_ID } from './validate.mjs'
 import { observedSessions, proposalElsewhere } from './views.mjs'
+import { observedSessionSet } from './observed.mjs'
 import { loadTeam } from './team.mjs'
 
 export const TRACE_FORMAT = 'nebis.trace'
@@ -137,7 +138,7 @@ function traceProposal(id, scope, cwd, { config, now, locale = DEFAULT_LOCALE })
   const proposal = found.proposal
   const storeScope = found.scope
   const observed = observedSessions(storeScope, cwd)
-  const observedSet = new Set(observed.observedSessions)
+  const observedSet = observedSessionSet(observed)
   const evidence = (Array.isArray(proposal.evidence) ? proposal.evidence : []).map((entry) => {
     const session = typeof entry?.session === 'string' ? entry.session : null
     const signal = typeof entry?.signal === 'string' ? entry.signal : null
