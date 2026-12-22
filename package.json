@@ -1,6 +1,6 @@
 {
   "name": "nebis",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "Monorepo for nebis: a local, auditable asset layer for AI collaboration.",
   "type": "module",
