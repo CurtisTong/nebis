@@ -738,8 +738,10 @@ export function buildReport(
         rows: pendingRows,
       },
       recent: {
+        total: recent.length,
         rows: recent.slice(0, RECENT_LISTED),
         more: Math.max(0, recent.length - RECENT_LISTED),
+        truncated: recent.length > RECENT_LISTED,
       },
     },
     consumption: {

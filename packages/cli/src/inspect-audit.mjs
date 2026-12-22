@@ -1,0 +1,344 @@
+/**
+ * nebis audit: stale merged items and rollback checks.
+ */
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { inspectAll, verificationBadge } from './adapters.mjs'
+import { applyGc } from './gc.mjs'
+import { chineseText } from './locale.mjs'
+import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
+import { isLearnable } from './record.mjs'
+import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
+import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
+import { loadTeam } from './team.mjs'
+import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
+import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
+import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
+import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
+
+import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.mjs'
+import { statusTextZh } from './inspect-text.mjs'
+
+/**
+ * What the loop has actually produced, from the store's own records.
+ *
+ * Everything here is local: the queue, the usage log, the ledger, the proposal
+ * buckets and the replay runs. That is the honest scope of a tool with no
+ * daemon and no server — "team analytics" beyond this belongs to whatever
+ * aggregates several machines, and this command is the shape such a thing would
+ * collect.
+ *
+ * Every number states its window, because the files it reads are pruned: a count
+ * of 3 reads is three in the retained window, not three ever.
+ */
+function memoryReadHistory(scope, cwd, usage) {
+  const reads = new Map()
+  for (const row of usage) {
+    if (row?.kind !== 'skill' || row.name !== MEMORY_SKILL) continue
+    const at = Date.parse(row.ts)
+    if (Number.isFinite(at)) reads.set(row.version, Math.max(reads.get(row.version) ?? -Infinity, at))
+  }
+  const versions = new Map()
+  if (reads.size) {
+    try {
+      for (const row of readJsonl(layout(scope, { cwd }).ledger)) {
+        if (row?.event === 'skill:write' && row.skill === MEMORY_SKILL && row.reason === 'memory-export' &&
+            typeof row.after === 'string' && reads.has(row.after) && Array.isArray(row.memoryIds) &&
+            row.memoryIds.every((id) => typeof id === 'string')) versions.set(row.after, row.memoryIds)
+      }
+    } catch { /* 无法核实旧版成员时，不据此标记已读或自动退役。 */ }
+  }
+  const latest = new Map()
+  let unknown = -Infinity
+  for (const [version, at] of reads) {
+    const ids = versions.get(version)
+    if (!ids) unknown = Math.max(unknown, at)
+    else for (const id of ids) latest.set(id, Math.max(latest.get(id) ?? -Infinity, at))
+  }
+  return (id, applied) => ({
+    via: latest.has(id) && (applied === null || latest.get(id) >= applied),
+    unknown: unknown > -Infinity && (applied === null || unknown >= applied),
+  })
+}
+
+export function cmdAudit(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const home = os.homedir()
+  const config = loadConfig(cwd)
+  const configured = Number(config.AUTO_MERGE_ROLLBACK_DAYS)
+  const windowDays = Number.isFinite(configured) && configured > 0 ? configured : 7
+  const usageProblems = []
+  const usage = readUsage(scope, { cwd, home, onError: (err) => usageProblems.push(err) })
+  const now = Date.now()
+  // `gc` prunes the usage log by `USAGE_RETENTION_DAYS`. A read older than that
+  // horizon has no surviving record, so "not used" stops being evidence and
+  // becomes an absence — the same distinction as an unreadable log, one row at a
+  // time. Without this, pruning turned a read item into a stale one and
+  // `--rollback` would retire it as never read.
+  const usageRetentionDays = Number(loadConfig(cwd).USAGE_RETENTION_DAYS) > 0
+    ? Number(loadConfig(cwd).USAGE_RETENTION_DAYS)
+    : 180
+  const usageHorizon = now - usageRetentionDays * 86400000
+  const olderThanUsageHorizon = (stamp) => {
+    const when = Date.parse(stamp ?? '')
+    return Number.isFinite(when) && when < usageHorizon
+  }
+  const brokenProposals = []
+  const mergedProposals = listProposals(scope, 'merged', {
+    cwd,
+    onError: (err) => brokenProposals.push(err),
+  })
+  // Ids only: the audit asks whether the claim a proposal created is still the
+  // live one, and a map keeps that lookup from being a scan per row.
+  const memoryById = new Map(
+    readMemory(scope, { cwd, home, onError: () => {} })
+      .filter((entry) => entry && typeof entry.id === 'string')
+      .map((entry) => [entry.id, entry]),
+  )
+  const memoryRead = memoryReadHistory(scope, cwd, usage)
+  const rows = mergedProposals.map((proposal) => {
+    // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
+    // happily returns a date ~1000 years away, which reported an age of
+    // -3,768,602 days instead of admitting it could not read the timestamp.
+    const applied =
+      typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : Number.NaN
+    const ageDays = Number.isFinite(applied) ? (now - applied) / 86400000 : null
+    // A read only counts if it happened after the merge. Reading the previous
+    // body and then replacing it used to satisfy `used`, so a change nobody
+    // had read since it landed was reported as in use — the audit hiding
+    // exactly the stale item it exists to find.
+    const appliedMs = Number.isFinite(applied) ? applied : null
+    // A merged skill body can be replaced out of band. After that the name is the
+    // same but the artifact is not, so a later read says nothing about this merge
+    // — and neither does its absence, because there is nothing left to roll back.
+    // `superseded` is that state; `used`/`stale` are claims about a live body.
+    // Three states, not two: what this merge produced can still be live, can have
+    // been replaced (an edit for a skill, a later amend for a memory claim), or
+    // can be gone entirely. The last two both mean the merge is history rather
+    // than a candidate for retirement — auditing a superseded claim as "nobody
+    // read it" asks for a rollback of the very change that replaced it.
+    const liveState = mergedLiveState(scope, proposal, { cwd, memory: memoryById })
+    // What a reviewer cannot get from `used`/`stale`: how strong the evidence is
+    // (computed, never typed in) and whether the claim still applies.
+    const memoryRow =
+      proposal.scope === 'memory' && typeof proposal.memoryId === 'string'
+        ? memoryById.get(proposal.memoryId) ?? null
+        : null
+    const superseded = liveState !== 'live'
+    const used = usage.some((record) => {
+      const matches =
+        (record.kind === 'proposal' && record.name === proposal.id) ||
+        (proposal.scope === 'skill' && record.kind === 'skill' && record.name === proposal.target) ||
+        (proposal.scope === 'memory' && record.kind === 'memory' && record.name === proposal.memoryId)
+      if (!matches) return false
+      if (appliedMs === null) return true
+      const when = Date.parse(record.ts)
+      return Number.isFinite(when) && when >= appliedMs
+    })
+    const history = memoryRow && memoryRead(proposal.memoryId, appliedMs)
+    const usedViaMemorySkill = history?.via ?? false
+    const read = used || usedViaMemorySkill
+    const usageUnknown = usageProblems.length > 0 || (!read && history?.unknown === true)
+    return {
+      id: proposal.id,
+      scope: proposal.scope,
+      target: proposal.target,
+      appliedAt: proposal.appliedAt ?? null,
+      ageDays,
+      // `null` when the merged body is gone: a read of the replacement says
+      // nothing about this merge, so neither `true` nor `false` is honest.
+      used: superseded ? null : used,
+      // Same `null` rule: a superseded claim is not on the rendered file any
+      // more, so a read of it says nothing about this merge either.
+      usedViaMemorySkill: superseded ? null : usedViaMemorySkill,
+      // Their absence past the retention horizon says nothing.
+      usageTruncated: !read && olderThanUsageHorizon(proposal.appliedAt),
+      // A forced merge is the one a reviewer should revisit: it went in
+      // against a rule, not on its own evidence.
+      forced: Boolean(proposal.forced),
+      overrode: proposal.overrode ?? [],
+      // No readable timestamp means the age is unknown, not zero: an item that
+      // could never go stale would be permanently exempt from the T+7 audit.
+      ageUnknown: ageDays === null,
+      // With an unreadable usage log, "not used" is unproven: never call an
+      // item stale on missing evidence.
+      usageUnknown,
+      // The merged body is gone: the row is history, not a candidate for
+      // retirement, and its `used` flag cannot be trusted either way.
+      superseded,
+      // Which of the two superseded states, so a reader can tell a hand edit from
+      // a deletion without opening the store.
+      liveState,
+      ...(memoryRow
+        ? { lifecycle: lifecycleOf(memoryRow), ...confidenceOf(memoryRow) }
+        : {}),
+      stale:
+        // An expired claim is stale by its own statement, whatever its age: the
+        // window asks "has this had time to prove itself", and a rule past its
+        // `validUntil` has answered that question already.
+        (memoryRow !== null && lifecycleOf(memoryRow) === 'expired') ||
+        // Explicit rather than relying on `!null`: a superseded row is history.
+        (!superseded &&
+          !usageUnknown &&
+          !(!read && olderThanUsageHorizon(proposal.appliedAt)) &&
+          ageDays !== null &&
+          ageDays >= windowDays &&
+          !read),
+    }
+  })
+  // Memory claims that no merged proposal accounts for — promoted ones, and
+  // entries written into the store directly. `usage memory <id>` has always been
+  // recorded for them and nothing ever read it, so a rule that reached every
+  // agent on the machine was exempt from the audit that exists to prune unread
+  // rules. They cannot be rolled back (there is no proposal), but they can be
+  // retired, and `retireMemory` keeps its own hash fence.
+  const covered = new Set(mergedProposals.map((proposal) => proposal.memoryId).filter(Boolean))
+  const memoryProblems = []
+  const standalone = readMemory(scope, { cwd, home, onError: (err) => memoryProblems.push(err) })
+    .filter((entry) => entry && entry.status === 'merged' && typeof entry.id === 'string')
+    .filter((entry) => !covered.has(entry.id))
+    .map((entry) => {
+      const merged = Date.parse(entry.ts)
+      const appliedMs = Number.isFinite(merged) ? merged : null
+      const used = usage.some((record) => {
+        if (record.kind !== 'memory' || record.name !== entry.id) return false
+        if (appliedMs === null) return true
+        const when = Date.parse(record.ts)
+        return Number.isFinite(when) && when >= appliedMs
+      })
+      const ageDays = appliedMs === null ? null : (now - appliedMs) / 86400000
+      const history = memoryRead(entry.id, appliedMs)
+      const read = used || history.via
+      const usageUnknown = usageProblems.length > 0 || memoryProblems.length > 0 || (!read && history.unknown)
+      return {
+        id: entry.id,
+        source: 'memory',
+        scope: 'memory',
+        target: entry.id,
+        lifecycle: lifecycleOf(entry),
+        ...confidenceOf(entry),
+        claim: typeof entry.claim === 'string' ? entry.claim : '',
+        appliedAt: entry.ts ?? null,
+        ageDays,
+        used,
+        forced: false,
+        overrode: [],
+        ageUnknown: ageDays === null,
+        usedViaMemorySkill: history.via,
+        usageUnknown,
+        usageTruncated: !read && olderThanUsageHorizon(entry.ts),
+        stale:
+          lifecycleOf(entry) === 'expired' ||
+          (!usageUnknown && !olderThanUsageHorizon(entry.ts) && ageDays !== null && ageDays >= windowDays && !read),
+      }
+    })
+  rows.push(...standalone)
+
+  let memorySkillRefreshed = null
+  if (flags.rollback) {
+    const release = acquireStoreLock(scope, { cwd })
+    try {
+      for (const row of rows) {
+        if (!row.stale) continue
+        if (row.source === 'memory') {
+          const entry = readMemory(scope, { cwd, home }).find((item) => item?.id === row.id)
+          if (!entry) {
+            row.retired = false
+            row.rollbackError = `memory entry disappeared: ${row.id}`
+            continue
+          }
+          const result = retireMemory(
+            scope,
+            { id: `audit:t+7:${row.id}`, memoryId: row.id, baseHash: memoryHash(entry) },
+            { cwd, home },
+          )
+          row.retired = !result?.error
+          if (result?.error) row.rollbackError = result.error
+          continue
+        }
+        const result = rollbackMergedProposal(scope, row.id, cwd, 'audit:t+7')
+        row.rolledBack = result.ok
+        if (!result.ok) row.rollbackError = result.error
+      }
+      // Same rule as `proposal rollback`: a claim the audit just retired is still
+      // rendered into `nebis-memory` until the file is rebuilt, and the audit's
+      // job is to take unread rules out of the agent's context. Rebuilding once
+      // after the loop keeps this a single write instead of one per item.
+      if (
+        rows.some((row) => row.stale && (row.rolledBack || row.retired)) &&
+        readSkill(scope, MEMORY_SKILL, { cwd, home }) !== null
+      ) {
+        try {
+          const rebuilt = generateMemorySkill(scope, { cwd })
+          memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
+        } catch {
+          memorySkillRefreshed = null
+        }
+      }
+    } finally {
+      release()
+    }
+  }
+
+  const forced = rows.filter((row) => row.forced)
+  const undated = rows.filter((row) => row.ageUnknown)
+  const text = [
+    `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
+    ...(memorySkillRefreshed === null || !rows.some((row) => row.rolledBack || row.retired)
+      ? []
+      : [memorySkillRefreshed ? '  nebis-memory rebuilt from what is still active' : '  nebis-memory is already current']),
+    ...rows.map(
+      (row) =>
+        `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.usedViaMemorySkill ? ' (via nebis-memory)' : row.usageUnknown ? ' (incomplete usage history)' : ''}${row.forced ? `  FORCED(${oneLine((row.overrode ?? []).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
+        // A memory row is identified only by its hash; the claim is what the
+        // reviewer actually needs to decide whether it still earns its place.
+        (row.source === 'memory' && row.claim ? `  "${row.claim.slice(0, 70)}${row.claim.length > 70 ? '…' : ''}"` : ''),
+    ),
+    flags.rollback && rows.every((row) => !row.stale) ? 'nothing stale to roll back' : '',
+    ...(rows.some((row) => row.usageTruncated)
+      ? [
+          '',
+          `note — ${rows.filter((row) => row.usageTruncated).length} item(s) are older than USAGE_RETENTION_DAYS ` +
+            `(${usageRetentionDays}d); a read that old has no surviving record, so they are not reported stale`,
+        ]
+      : []),
+    ...(usageProblems.length > 0
+      ? [
+          '',
+          `WARNING — the usage log could not be read, so nothing is reported stale:`,
+          ...usageProblems.map((err) => `  ${err.file}  (${err.message})`),
+        ]
+      : []),
+    ...(brokenProposals.length > 0
+      ? [
+          '',
+          `WARNING — ${brokenProposals.length} merged proposal file(s) could not be read and are not audited:`,
+          ...brokenProposals.map((err) => `  ${err.file}  (${err.message})`),
+        ]
+      : []),
+  ]
+    .filter(Boolean)
+    .join('\n')
+  out(
+    {
+      windowDays,
+      rows,
+      unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })),
+      // The text names these; the JSON has to as well, or a reader of the JSON
+      // cannot tell why nothing was reported stale.
+      usageUnreadable: usageProblems.map((err) => ({
+        file: err.file,
+        message: err.message,
+        detail: 'could not be read, so nothing is reported stale',
+      })),
+      usageRetentionDays,
+      usageTruncated: rows.filter((row) => row.usageTruncated).map((row) => row.id),
+    },
+    flags.json,
+    text,
+  )
+}
+

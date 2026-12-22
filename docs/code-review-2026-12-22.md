@@ -599,3 +599,10 @@
 - `packages/dsh/client.js` 源码拆为 `client-parts/01-shell.js`、`02-components.js`、`03-assets.js`、`04-panel.js`，由 `tools/build-client.mjs` 拼装；`npm test` 先执行 `--check` 防止生成物漂移，浏览器仍只加载单个 `client.js`。
 - `packages/cli/test/smoke.mjs` 抽出共享 `smoke-harness.mjs`，并把 wiring 与 replay selection 两个子系统拆为 `smoke-wiring.mjs` / `smoke-replay-selection.mjs`，根 `npm test` 依次运行三个入口。
 - `recall --preview` 与 `knowledge` 输出补齐 `total` / `truncated`（knowledge 另有 `priorityTotal`）；`perf-hook.mjs` 增加 `observedSessions` 全量扫描与完整 `record` 路径预算。
+
+### 继续拆分与面板基准（2026-12-22 后续二）
+
+- `packages/cli/src/inspect.mjs` 拆为 `inspect-doctor.mjs` / `inspect-status.mjs` / `inspect-audit.mjs` / `inspect-shared.mjs` / `inspect-text.mjs`，原文件保留 barrel 导出。
+- `smoke.mjs` 再拆出 `smoke-adapters.mjs`，四个 smoke 入口合计仍覆盖原有 364 项检查。
+- `report.gate.recent` 增加 `total` / `truncated`；新增 `perf-panel.mjs` 钉住 DSH 面板缓存轮询预算；`perf-hook.mjs` 增加 `observedSessions` 与完整 `record` 路径预算。
+- README 开发章节补充 `client:build` / `client:check`、拆分 smoke 入口与 `npm run bench` 的维护说明。

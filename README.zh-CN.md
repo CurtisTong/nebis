@@ -414,7 +414,7 @@ nebis remote provider doctor
 
 ## 开发
 
-需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。
+需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。
 
 ## 许可
 

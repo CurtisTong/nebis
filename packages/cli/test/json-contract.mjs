@@ -267,6 +267,8 @@ export const JSON_CONTRACT = {
       ['gate.pending.rows[].veto.tone', TONE],
       ['gate.pending.rows[].veto.detail', 'string'],
       ['gate.pending.rows[].veto.advice', 'string|null'],
+      ['gate.recent.total', 'number'],
+      ['gate.recent.truncated', 'boolean'],
       ['gate.recent.more', 'number'],
       ['gate.recent.rows[].bucket', 'enum:merged|rejected|rolled_back'],
       ['gate.recent.rows[].at', 'string|null'],

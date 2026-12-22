@@ -896,7 +896,7 @@ check('the nested shapes a renderer depends on are pinned', () => {
   // every verdict above it.
   expectKeys(report.gate, 'filed,fixtures,merged,pending,recent,rejected,rolledBack', 'gate')
   assert(typeof report.gate.fixtures === 'number', `gate.fixtures=${JSON.stringify(report.gate.fixtures)}`)
-  expectKeys(report.gate.recent, 'more,rows', 'gate.recent')
+  expectKeys(report.gate.recent, 'more,rows,total,truncated', 'gate.recent')
   expectKeys(
     report.gate.recent.rows[0],
     'action,advice,at,autoMerged,bucket,category,claim,code,forced,id,reason,reasonSource,risk,scope,target,tone',

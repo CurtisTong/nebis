@@ -413,7 +413,7 @@ The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled)
 
 ## Development
 
-Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core/doc checks, and `npm test` for the full suite.
+Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core/doc checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`.
 
 ## License
 
