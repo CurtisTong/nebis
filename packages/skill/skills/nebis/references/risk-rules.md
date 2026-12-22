@@ -15,7 +15,7 @@ declared paths protected.
 |---|---|---|
 | Add a memory entry | **low** | accepted without `--force`; reversible by `proposal rollback` |
 | Amend an existing memory entry | **high** | human review |
-| Add a skill | **low** | accepted without `--force` if the replay gate passes |
+| Add a skill | **low** | accepted without `--force` if its required check passes: valid `beforeAfter` examples by default, or a replay run when `SKILL_VERIFICATION: "replay"` or a matching rule requires replay |
 | Change an existing skill's body | **high** | human review |
 | Retire a memory entry | **high** | human review |
 | `action: "retire"` on a skill | **forbidden** | rejected by the validator: a skill is changed with `amend`; there is no retire/delete action for skill proposals |
@@ -184,7 +184,14 @@ can carry it. Only the explicit gate/proposal claims above stay forbidden.
 
 ## Adoption gate
 
-A skill proposal must cite a **kernel-written** replay run: `replay.runId` from
+By default, a skill proposal passes on a before/after pair: `verification:
+"before-after"` and a non-empty, distinct `beforeAfter: { before, after }`. Those
+examples are written by the proposer; the kernel checks that they exist and
+differ, not that they were run.
+
+When replay is required (`SKILL_VERIFICATION: "replay"`, a matching
+`SKILL_VERIFICATION_RULES` entry, or the proposal itself supplies replay), the
+proposal must cite a **kernel-written** replay run: `replay.runId` from
 `nebis replay run <task>`. The kernel ignores `baseline`, `candidate` and `sigma`
 typed into the proposal.
 

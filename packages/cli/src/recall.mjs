@@ -302,8 +302,8 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const skipped = {}
   const manualOnly = []
   const decision = (action, reason) => ({ action, reason, skipped, ...(manualOnly.length ? { manualOnly } : {}) })
-  const empty = (reason) => ({ text: null, selected: [], bytes: 0, headerBytes: 0, estimatedTokens: 0, policy,
-    decision: decision('skip', reason) })
+  const empty = (reason, total = 0, truncated = false) => ({ text: null, selected: [], bytes: 0, headerBytes: 0, estimatedTokens: 0, policy,
+    total, truncated, decision: decision('skip', reason) })
   if (!task || /^(?:\/|<system-reminder>|<skill_content>)/.test(task)) return empty('ignored-prompt')
   if (!limit || maxBytes <= 0 || maxTokens <= 0) return empty('disabled')
   if (remainingSessionBytes <= 0) return empty('session-budget')
@@ -361,9 +361,11 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     chosen.push({ knowledgeId, bytes: rowBytes, estimatedTokens: estimate(rowBytes), score: hit.score, scope: hit.scope,
       ...(hit.match ? { match: hit.match } : {}), ...(hit.ranking ? { ranking: hit.ranking } : {}) })
   }
-  if (!chosen.length) return empty(result.hits.length ? 'filtered' : 'no-match')
+  if (!chosen.length) {
+    return empty(result.hits.length ? 'filtered' : 'no-match', result.total, result.total > 0)
+  }
   return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy,
-    decision: decision('inject', 'selected') }
+    total: result.total, truncated: result.total > chosen.length, decision: decision('inject', 'selected') }
 }
 
 export function promptContext(prompt, scope, cwd, config = {}, key = null, now = Date.now(), onDecision = null) {

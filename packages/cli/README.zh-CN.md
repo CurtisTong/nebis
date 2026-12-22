@@ -26,7 +26,7 @@ nebis demo --locale zh
 
 ## 它拒绝做的事
 
-- 接受缺少 `evidence[]` 的提案，或在缺少有效 T2 `beforeAfter` 对比（默认）或缺少匹配 T3 `replay.runId` 与 `candidateHash === sha256(patch.after)`（`SKILL_VERIFICATION: "replay"` 或命中的 `SKILL_VERIFICATION_RULES` 规则要求回放时）时合入技能改动。
+- 合入没有 `evidence[]` 的提案。改技能时，如果该有的验证没有，也不合入：默认要交有效且不一样的 `beforeAfter` 前后例子；配置要求回放时，要交能对得上 `patch.after` 的回放记录（`replay.runId` 与 `candidateHash === sha256(patch.after)`）。
 - 为非零退出的 `number` 回放计分（`command-failed`），或采信提案自填的 σ 而不看实测方差。
 - 篡改风控规则（`rule-tampering`）、写入 `--scope team`，或覆盖 `baseHash` 已变更的技能与记忆（`--force` 也不行）。
 - 发布未合入提案、私有项目、带本机路径的正文，或在 `publish all` / 未带 `--force` 时发布缺少来源项目的个人记忆主张（对人工审阅过的跨项目/非 Git 个人记忆，可用单条显式 `publish <id> --scope user --write --force` 以 `project: global` 发布，本机路径等其余栅栏仍不可越过）。
@@ -36,8 +36,8 @@ nebis demo --locale zh
 
 - **宿主接入与卸载**：用 `nebis setup --tool zcode`（或 `claude-code` / `codex`）预览，加 `--write` 应用，完成一次会话后用 `nebis doctor --json` 与 `nebis status` 验证；卸载先预览 `nebis setup --tool zcode --uninstall`。
 - **今日待办**：运行 `nebis today` 查看待审提案、重复纠正与知识复核优先动作。
-- **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索，用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。
-- **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。记忆录入支持 `when`、`notWhen`、`tags`、`validUntil`；页面与 `nebis ui --json` 的资产和待审提案都会展示这些适用边界（过期判断沿用内核的 UTC 日期），本机页面中的待审提案正文只读。点击「预览导出」先查看 `export` 计划，确认后才会执行 `export --write` 刷新生成的记忆与宿主链接。
+- **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索，用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。在 `.nebis/config.json` 里设置 `RECALL_STACK_TAGS`，可以只召回本项目技术栈和通用知识，排掉明确标了别的技术栈的条目。
+- **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。记忆录入支持 `when`、`notWhen`、`tags`、`validUntil`；页面与 `nebis ui --json` 的资产和待审提案都会展示这些适用边界（过期判断沿用内核的 UTC 日期），本机页面中的待审提案正文只读。点击「预览导出」先查看 `export` 计划，确认后才会执行 `export --write` 刷新生成的记忆与宿主链接。离线页面和本机页面都有「健康与冲突」页：列出读后仍失败或被纠正的技能、互相矛盾的规则，并给出可复制的排查命令。
 
 ## 命令列表
 

@@ -42,7 +42,7 @@ Host hook or plugin → local queue → reflection batch (batch.json)
     ↓
 nebis reflect --compact --json      Inspect failures (S1) and corrections (S2)
     ↓
-Draft edits & run replay            Verify skill changes with nebis replay run
+Draft the change & its check         Write a before/after example by default; run replay when required
     ↓
 nebis propose --file proposal.json  Submit evidenced proposals
 nebis reflect --done                Close the batch
@@ -53,7 +53,7 @@ nebis export --write                Expose skills and memory to the host
 
 - **Capture**: A hook (`nebis hook --tool <id>`) or plugin (`nebis record`) records tool, session, signals (`S1` mechanical failures, `S2` user corrections), and source (`native-hook`, `plugin`, or `agent`).
 - **Reflect**: After `N_TASKS` distinct sessions (default `5`) with at least one S1/S2 signal, `batch.json` opens. Inspect it in a **fresh session** using the [`nebis` skill](packages/skill/skills/nebis/SKILL.md).
-- **Gate**: Proposals require real session evidence (`evidence[]`). Skill edits also require a `nebis replay run` whose `candidateHash` matches `sha256(patch.after)` and clears the task card bar (`exit` cards require all candidate runs to pass and ≥1 baseline failure; `number` cards require `> 2 SE`).
+- **Gate**: Proposals require real session evidence (`evidence[]`). By default, a skill edit needs a before/after pair (`beforeAfter`): what the same task gave before and what it gives after. The two examples must differ. When the store asks for a stricter check (`SKILL_VERIFICATION: "replay"`, or a matching `SKILL_VERIFICATION_RULES` entry requires replay), attach a measured `nebis replay run` that is tied to the skill body being merged. `exit` cards require every candidate run to pass and at least one baseline failure; `number` cards require a gain over 2 standard errors (`> 2 SE`).
 - **Store**: Project state lives in `.nebis/` and personal state in `~/.nebis/` as plain files. Generated host packs live under `<store>/exports/<host>/` (gitignored via `exports/`).
 
 ## Install
@@ -135,6 +135,8 @@ nebis improve --days 30            # Draft skill fixes for repeated post-read si
 ```
 
 - **Automatic recall**: Preview budget and matches before wiring with `nebis recall --preview --task-type bugfix -- "query"`. Enable optional sources (`RECALL_SOURCES`) or local synonyms (`RECALL_SEMANTIC_GROUPS`) in `.nebis/config.json`.
+- **Filter recall by tech stack**: Set `RECALL_STACK_TAGS` in `.nebis/config.json` (e.g. `["react", "typescript"]`) to keep out memory and skills that explicitly belong to other stacks; general knowledge with no stack label still recalls.
+- **See health and conflicts in the UI**: The offline page from `nebis ui --write` and the local `nebis-ui` page both have a "Health & conflicts" tab. It lists skills still failing or being corrected after being read, rules that contradict each other, and commands you can copy to investigate.
 - **Repeated corrections**: Inspect cross-session correction patterns with `nebis corrections --json`, review decisions via `nebis corrections review --json`, and check follow-up recurrence with `nebis recurrence <id>`.
 
 ### Knowledge governance and audit
@@ -196,7 +198,7 @@ A team directory holds `nebis-team.json` and `skills/<name>/SKILL.md` (see [refe
 
 `nebis publish` pushes approved items through the configured **remote provider** and verifies publication by querying the embedded proposal ID and hash rather than trusting the provider's exit codes:
 
-- Only `merged/` items can publish; skills require `PUBLISH_ALLOW_SKILLS=true` plus a passing replay gate.
+- Only `merged/` items can publish. Publishing a skill also requires `PUBLISH_ALLOW_SKILLS=true` and a replay record still inside its retention window.
 - User-scope memory claims require an originating repository for `publish all` (and cannot reference local paths); an explicit single-item `nebis publish <id> --scope user --write --force` may publish a reviewed cross-project or non-git item as `project: global` (local-path and other policy fences remain non-overridable).
 - Preview with `nebis publish plan` or `nebis publish <id>`; pass `--write` to execute. Read back with `nebis pull`.
 
@@ -226,10 +228,10 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
-| `RECALL_STACK_TAGS` | Optional project tech-stack slugs (max 16, e.g. `["react", "typescript"]`); candidates declaring a disjoint `stack:` / `stack:<tag>` filter out, untagged general knowledge still recalls |
-| `SKILL_VERIFICATION` | `"before-after"` (default T2 gate for playbooks/SOPs with distinct `beforeAfter` examples) or `"replay"` (strict scripted gate) |
-| `SKILL_VERIFICATION_RULES` | Optional ordered rules (max 32) matching `namePrefix` / `category` / `tag` to require `"before-after"` or `"replay"` per skill; first match wins, otherwise falls back to `SKILL_VERIFICATION` |
-| `REPLAY_REQUIRE_ISOLATION`, `REPLAY_REQUIRE_IMAGE_DIGEST` | Team/CI isolation policy (`false`): forces Docker network `none`, defaults Docker `mount` to `"ro"`, refuses `"rw"`, and with `REPLAY_REQUIRE_IMAGE_DIGEST` requires an `@sha256` image digest (the digest setting only applies while isolation is on) |
+| `RECALL_STACK_TAGS` | Optional. List the stacks this project uses (up to 16 lowercase short names, e.g. `["react", "typescript"]`). A candidate that declares only other stacks is skipped: memory uses tags such as `stack:java`; skills use `stack` in frontmatter. General knowledge with no stack label still recalls. |
+| `SKILL_VERIFICATION` | How skill changes are checked by default: `"before-after"` (the default) needs a distinct `beforeAfter` example pair; `"replay"` needs a measured `nebis replay run`. |
+| `SKILL_VERIFICATION_RULES` | Optional, up to 32 rules, to require more for particular skills. Match by `namePrefix`, `category`, or `tag`; the first matching rule's `require` wins; all conditions in one rule must match; if none match, `SKILL_VERIFICATION` applies. |
+| `REPLAY_REQUIRE_ISOLATION`, `REPLAY_REQUIRE_IMAGE_DIGEST` | Team/CI isolation settings, both off by default; with them off, Docker replay still mounts the project read-write as before. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (`"snapshot"` gives a throwaway copy when a build needs to write, removed after the run), and refuses `"rw"`. Turning on `REPLAY_REQUIRE_IMAGE_DIGEST` as well requires an image pinned to an `@sha256` digest; it only takes effect with isolation on. |
 | `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; unset means no remote provider (no built-in fallback) |
 | `NEBIS_ADAPTER_PATHS` | `path.delimiter`-separated (`:` on POSIX, `;` on Windows) `node_modules` roots a host declares for adapter discovery (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` remains the higher-priority deliberate override |
 | `NEBIS_HOST` | Default MCP host id used by `nebis` / `nebis-mcp` when `--host` is omitted (`mcp` by default; `workbuddy` sets `capture.tool` and the default user scope) |
@@ -264,8 +266,10 @@ Only `nebis replay run <task>` executes commands (`baseline.cmd` / `candidate.cm
 
 ## What the gate proves, and what it does not
 
-- **Proven**: Cited sessions and signals exist in the retained queue (`evidence-not-observed` / `evidence-unverifiable`), and optional `observationId` cites one exact retained observation (`evidence-observation-*`); skill edits have a matching `nebis replay run` (`candidateHash === sha256(patch.after)`) that clears the card bar; human edits are protected by `baseHash` (even against `--force`); protected config/rules cannot be modified (`rule-tampering`).
-- **Not proven**: Whether a checker tests the right behavior, whether a memory claim is true, or whether an isolated replay guarantees real-world improvement.
+- **Proven**: Cited sessions and signals exist in the retained queue (`evidence-not-observed` / `evidence-unverifiable`), and optional `observationId` cites one exact retained observation (`evidence-observation-*`); skill edits have the check their store asks for: a valid before/after pair by default, or a `nebis replay run` matching `sha256(patch.after)` when replay is required; human edits are protected by `baseHash` (even against `--force`); protected config/rules cannot be modified (`rule-tampering`).
+- **Not proven**: Whether the before/after examples are representative, whether a checker tests the right behavior, whether a memory claim is true, or whether an isolated replay guarantees real-world improvement.
+
+When you can, include an `observationId`: `nebis reflect` labels each failure or correction with one, so a proposal that cites it is checked against that exact record instead of the whole session. Older proposals without it still work.
 
 Minimal replay card example (`.nebis/replay/tasks/rt-check.json`):
 
@@ -280,9 +284,23 @@ Minimal replay card example (`.nebis/replay/tasks/rt-check.json`):
 | Change | Risk | Gate handling |
 |---|---|---|
 | Memory `add` | `low` | Accepted without `--force` (if evidence is observed) |
-| Skill `add` | `low` | Default T2 (`before-after` distinct examples), or T3 `replay run` matching `patch.after` when `SKILL_VERIFICATION: "replay"` |
+| Skill `add` | `low` | A distinct `beforeAfter` example pair by default; when `SKILL_VERIFICATION: "replay"` or a matching `SKILL_VERIFICATION_RULES` entry requires replay, attach a measured replay run matching `patch.after` |
 | Memory `amend` or `retire`, skill `amend` | `high` | Requires `--force` after human review and matching `baseHash` (`retire` is a memory action only) |
 | Stale `baseHash`, rule-tampering, `>256 KiB` body, `second-control-layer` | `forbidden` | Rejected; `--force` cannot bypass hash fences or structural rules |
+
+To keep before/after examples for ordinary SOPs and require replay only for security and payment skills, write this in `.nebis/config.json`:
+
+```json
+{
+  "SKILL_VERIFICATION": "before-after",
+  "SKILL_VERIFICATION_RULES": [
+    { "match": { "namePrefix": "sec-" }, "require": "replay" },
+    { "match": { "category": "dev", "tag": "payment" }, "require": "replay" }
+  ]
+}
+```
+
+The first rule checks whether the skill name starts with `sec-`. The second requires category `dev` and tag `payment`, both at once. Rules are tried from top to bottom and the first match decides how that skill is checked.
 
 ### `--json` on failure
 
@@ -334,9 +352,9 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 ## Known limitations
 
 - **Auto-merge is off by default**: `AUTO_MERGE_MEMORY_ADD: false`; when enabled, only high-confidence, well-observed memory additions auto-merge (`skills`/`amend`/`retire` never do).
-- **The gate verifies provenance, not truth**: Replay checks `candidateHash`, non-zero exits, interleaved `SE`, and attempt counts, but cannot detect a vacuous checker script or semantic prompt leakage.
+- **The gate verifies provenance, not truth**: A default before/after pair is just two examples a person wrote; it was never run. Replay checks `candidateHash`, non-zero exits, interleaved `SE`, and attempt counts, but cannot detect a vacuous checker script or semantic prompt leakage.
 - **Capture & attribution**: Without `transcript_path` or task hooks, `Stop`-only hosts report `unknown`; multi-task Codex sessions retain session-level totals when per-task timestamps are missing; DSH plugin only treats `source.kind === 'user'` as human corrections.
-- **Isolation & containers**: Replay defaults to an allowlisted host env. Docker runs mount `"ro"` under `REPLAY_REQUIRE_ISOLATION` (or `"snapshot"` for writable temp copies), always apply a fixed security baseline (cap-drop ALL, no-new-privileges, pids-limit 256, memory 1g), and are verified by a real-daemon GitHub Actions job (`NEBIS_TEST_DOCKER=1`).
+- **Isolation & containers**: Replay passes only allowlisted environment variables into the container. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (use a `"snapshot"` temp copy when a build must write; it is removed after the run), and always adds `cap-drop ALL`, `security-opt no-new-privileges`, `pids-limit 256`, and `memory 1g`. A GitHub Actions job runs positive and negative integration tests against a real Docker daemon (`NEBIS_TEST_DOCKER=1`).
 - **Memory & export caps**: `nebis-memory` renders at most `MAX_MEMORY_ENTRIES` (`100`) active claims and truncates claims at `500` chars (`…`); `tier: domain`/`case` skills load via `nebis-index` instead of direct linking.
 
 ## Verifying on a real host

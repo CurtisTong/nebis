@@ -407,7 +407,8 @@ function priorityItems(scope, days, issues, versions, workflows) {
   }
   const order = ['review-quality', 'check-recurrence', 'review-expiry', 'inspect-blocker', 'review-proposal', 'inspect-replay',
     'prepare-replay', 'review-decision', 'review-cost', 'check-recall', 'review-description', 'draft-knowledge', 'check-coverage']
-  return items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action)).slice(0, 3)
+  const sorted = items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
+  return { items: sorted.slice(0, 3), total: sorted.length }
 }
 
 export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() } = {}) {
@@ -442,7 +443,8 @@ export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.n
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const priority = priorityItems(scope, days, issues, versions, flows)
   const governance = governanceReview(scope, cwd, { current, versions, tasks: measured.tasks, groups, warnings, now, days })
-  return { scope, window: gaps.window, issues, versions, workflows: flows, priority, governance, warnings: [...warnings],
+  return { scope, window: gaps.window, issues, versions, workflows: flows, priority: priority.items,
+    priorityTotal: priority.total, truncated: priority.total > priority.items.length, governance, warnings: [...warnings],
     note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
 }
 

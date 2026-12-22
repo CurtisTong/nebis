@@ -44,7 +44,7 @@ npx @nebis/nebis demo --locale zh
     ↓
 nebis reflect --compact --json      查看本批次的失败（S1）与纠正（S2）
     ↓
-起草修改并回放验证                  用 nebis replay run 验证技能改动
+起草修改并写验证材料                默认写清 beforeAfter 前后例子；必要时跑 nebis replay run
     ↓
 nebis propose --file proposal.json  提交附带证据的提案
 nebis reflect --done                关闭当前批次
@@ -55,7 +55,7 @@ nebis export --write                将记忆与技能导出到宿主目录
 
 - **采集**：钩子（`nebis hook --tool <id>`）或插件（`nebis record`）记录工具、会话、信号（`S1` 机械失败、`S2` 用户纠正）及来源（`native-hook`、`plugin` 或 `agent`）。
 - **复盘**：出现 S1/S2 信号且不同会话数达到 `N_TASKS`（默认 `5`）时开启 `batch.json`。应在**新会话**中按 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)审阅。
-- **闸门**：提案必须引用真实会话的 `evidence[]`。技能改动还需 `nebis replay run` 实测，且 `candidateHash` 等于 `sha256(patch.after)`（`exit` 要求候选全过且基线至少失败一次；`number` 要求提升 `> 2 SE`）。
+- **闸门**：提案必须引用真实会话的 `evidence[]`。改技能时，默认交一对改动前后的例子（`beforeAfter`）：同一件事改前是什么结果、改后是什么结果，两段不能一样。如果配置要求更严格的验证（`SKILL_VERIFICATION: "replay"`，或命中的 `SKILL_VERIFICATION_RULES` 要求回放），就要附上 `nebis replay run` 的实测结果，而且结果要对得上要合入的技能正文。`exit` 任务要求候选全部通过且基线至少失败一次；`number` 任务要求提升超过 2 个标准误（`> 2 SE`）。
 - **存储**：项目状态保存在 `.nebis/`，个人状态保存在 `~/.nebis/`，均为普通文件。宿主上传包生成到 `<store>/exports/<host>/`（已在 `.gitignore` 中忽略 `exports/`）。
 
 ## 安装
@@ -137,6 +137,8 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 ```
 
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
+- **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
+- **在页面里看健康和冲突**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 的本机页面都有「健康与冲突」页，列出读后仍失败或被纠正的技能、互相矛盾的规则，以及可直接复制的排查命令。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 
 ### 知识治理与审计
@@ -198,7 +200,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 `nebis publish` 通过已配置的**远端 provider** 发布已合入条目，并通过回查嵌入的提案 ID 与摘要确认写入成功，而不轻信 provider 的退出码：
 
-- 仅 `merged/` 状态条目可发布；发布技能还需开启 `PUBLISH_ALLOW_SKILLS=true` 且通过回放闸门。
+- 仅 `merged/` 状态条目可发布；发布技能还要打开 `PUBLISH_ALLOW_SKILLS=true`，并保留一份还在保留期内的回放记录。
 - 个人作用域的记忆主张在 `publish all` 时要求有来源项目（且不能包含本机路径）；对人工审阅过的跨项目或非 Git 个人经验，可通过单条显式 `nebis publish <id> --scope user --write --force` 以 `project: global` 发布并记入覆盖审计（本机路径等其余策略栅栏仍不可越过）。
 - 先用 `nebis publish plan` 或 `nebis publish <id>` 预览，加 `--write` 执行；用 `nebis pull` 回读团队库内容。
 
@@ -228,10 +230,10 @@ nebis remote provider doctor
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
-| `RECALL_STACK_TAGS` | 可选的项目技术栈 slug 列表（最多 16 项，如 `["react", "typescript"]`）；显式声明不交集 `stack:` / `stack:<tag>` 的候选会被过滤，未声明技术栈的通用知识照常召回 |
-| `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
-| `SKILL_VERIFICATION_RULES` | 可选的按序规则（最多 32 条），按 `namePrefix` / `category` / `tag` 为单条技能指定 `"before-after"` 或 `"replay"`；首条命中生效，未命中回退到 `SKILL_VERIFICATION` |
-| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST` | 团队/CI 隔离策略（默认 `false`）：强制 Docker 网络 `none`、`mount` 默认 `"ro"` 并拒绝 `"rw"`，同时在 `REPLAY_REQUIRE_IMAGE_DIGEST` 开启时要求镜像固定 `@sha256` 摘要（摘要要求仅在隔离开启时生效） |
+| `RECALL_STACK_TAGS` | 可选。写上本项目在用的技术栈（最多 16 个小写短名，如 `["react", "typescript"]`）。候选如果只标了别的技术栈，就不会被召回：记忆用 `stack:java` 这类标签，技能用 frontmatter 的 `stack`。没标技术栈的通用知识照常召回。 |
+| `SKILL_VERIFICATION` | 改技能时默认怎么验：`"before-after"`（默认）只要一对不一样的 `beforeAfter` 前后例子；`"replay"` 要求用 `nebis replay run` 跑出实测结果。 |
+| `SKILL_VERIFICATION_RULES` | 可选，最多 32 条，用来给某些技能单独加严。按 `namePrefix`（技能名前缀）、`category`（分类）或 `tag`（标签）匹配，命中第一条就按它的 `require` 验；同一条规则里写多个条件要同时满足；都没命中就用 `SKILL_VERIFICATION`。 |
+| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST` | 团队/CI 的隔离要求，默认都关；关闭时 Docker 回放仍默认直接读写挂载项目目录。打开 `REPLAY_REQUIRE_ISOLATION` 后，Docker 回放只能断网运行，默认只读挂载项目目录（要写构建产物就用 `"snapshot"` 临时副本，跑完删除），不能再用 `"rw"`。再把 `REPLAY_REQUIRE_IMAGE_DIGEST` 打开，还要求镜像固定到 `@sha256` 摘要；它只在隔离开启时生效。 |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
 | `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
 | `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |
@@ -266,8 +268,10 @@ nebis remote provider doctor
 
 ## 闸门证明了什么，又没有证明什么
 
-- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动拥有与 `sha256(patch.after)` 一致的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
-- **未证明**：检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益。
+- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动有它应得的那种验证：默认是一对有效的前后对比，配置要求回放时是与 `sha256(patch.after)` 对得上的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
+- **未证明**：前后对比里的例子有没有代表性、检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益。
+
+复盘时能带上 `observationId` 就带上：`nebis reflect` 会给每条失败或纠正标出这个 id，提案引用它以后，门禁核对的是“就是这一条”，不再只看整个会话里有没有出过问题。旧提案没写也照常能用。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
 
@@ -282,9 +286,23 @@ nebis remote provider doctor
 | 变更类型 | 风险 | 闸门处理 |
 |---|---|---|
 | 新增记忆 | `low` | 证据已观测即可直接 `accept`，无需 `--force` |
-| 新增技能 | `low` | 默认需通过 T2（非空且不同的 `beforeAfter` 前后对比），配置 `SKILL_VERIFICATION: "replay"` 时需通过匹配 `patch.after` 的 T3 回放实测 |
+| 新增技能 | `low` | 默认交一对不一样的 `beforeAfter` 前后例子；配置 `SKILL_VERIFICATION: "replay"`，或命中要求回放的 `SKILL_VERIFICATION_RULES` 时，要附上与 `patch.after` 对得上的回放实测 |
 | 修改记忆/技能或退役记忆 | `high` | 需人工审阅后带 `--force` 且 `baseHash` 匹配（`retire` 仅用于记忆，技能 `retire` 会被校验器拒绝） |
 | `baseHash` 过期、篡改规则、超 256 KiB、双层控制 | `forbidden` | 直接拒绝；`--force` 无法越过哈希栅栏与结构规则 |
+
+普通 SOP 继续用前后对比，只让安全和支付类技能跑回放，可以在 `.nebis/config.json` 里这样写：
+
+```json
+{
+  "SKILL_VERIFICATION": "before-after",
+  "SKILL_VERIFICATION_RULES": [
+    { "match": { "namePrefix": "sec-" }, "require": "replay" },
+    { "match": { "category": "dev", "tag": "payment" }, "require": "replay" }
+  ]
+}
+```
+
+第一条规则看技能名是不是以 `sec-` 开头；第二条要求分类是 `dev` 且带 `payment` 标签，两个条件要同时满足。规则从上往下匹配，哪条先命中就按哪条验。
 
 ### 失败时的 `--json` 输出
 
@@ -336,9 +354,9 @@ nebis remote provider doctor
 ## 已知局限
 
 - **默认不自动合入**：`AUTO_MERGE_MEMORY_ADD: false`；开启后也仅限高置信度且证据充分的新增记忆自动合入（技能、修改、退役一律不自动合入）。
-- **闸门只验证来源与过程，不保证事实正确**：回放检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
+- **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
-- **容器隔离与测试范围**：回放默认使用白名单环境变量；Docker 运行在 `REPLAY_REQUIRE_ISOLATION` 下默认 `"ro"` 只读挂载（需写构建产物可声明 `"snapshot"` 临时副本），固定附加安全基线（cap-drop ALL、no-new-privileges、pids-limit 256、memory 1g），并由 GitHub Actions 的真实 Docker daemon 集成测试（`NEBIS_TEST_DOCKER=1`）验证正/负向边界。
+- **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。打开 `REPLAY_REQUIRE_ISOLATION` 后，Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本，跑完删除），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。
 - **记忆与导出上限**：`nebis-memory` 最多渲染 `100` 条有效记忆且单条超过 `500` 字符截断为 `…`；`tier: domain`/`case` 技能通过 `nebis-index` 按需索引而不直接链接。
 
 ## 在真实宿主上验证

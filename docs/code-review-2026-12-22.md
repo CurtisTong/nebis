@@ -593,3 +593,9 @@
 - **性能基准**：新增 `packages/cli/test/perf-hook.mjs`（90 天 × 2000 行队列），以 1500ms 预算钉住 `readQueueSince` 窗口查询，并加入 `npm test` / `npm run bench`。
 - **SPEC-05 微调**：存在健康告警或规则冲突时，首页展示告警条并可一键跳转到「健康与冲突」Tab。
 - **验证**：`npm test` 全绿；GitHub Actions run `51014712315` 的 `docker-replay-integration`、`test (20)`、`test (22)`、`disclosure`、`registry`、`packaged` 全部通过。
+
+### 补充拆分与截断契约（2026-12-22 后续）
+
+- `packages/dsh/client.js` 源码拆为 `client-parts/01-shell.js`、`02-components.js`、`03-assets.js`、`04-panel.js`，由 `tools/build-client.mjs` 拼装；`npm test` 先执行 `--check` 防止生成物漂移，浏览器仍只加载单个 `client.js`。
+- `packages/cli/test/smoke.mjs` 抽出共享 `smoke-harness.mjs`，并把 wiring 与 replay selection 两个子系统拆为 `smoke-wiring.mjs` / `smoke-replay-selection.mjs`，根 `npm test` 依次运行三个入口。
+- `recall --preview` 与 `knowledge` 输出补齐 `total` / `truncated`（knowledge 另有 `priorityTotal`）；`perf-hook.mjs` 增加 `observedSessions` 全量扫描与完整 `record` 路径预算。

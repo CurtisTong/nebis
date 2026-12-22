@@ -50,9 +50,9 @@ export const JSON_CONTRACT = {
     probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['priority', 'array'], ['actions', 'array'], ['warnings', 'string[]']],
   },
   knowledge: {
-    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'governance', 'warnings', 'note'],
-    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array']],
+    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
+    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean']],
   },
   stale: {
     required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
@@ -462,9 +462,9 @@ export const JSON_CONTRACT = {
     probes: [['status', 'enum:active|frozen'], ['commands', 'string[]']],
   },
   'recall --preview': {
-    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'warnings'],
-    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'warnings'],
-    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'],
+    required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'total', 'truncated', 'warnings'],
+    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'total', 'truncated', 'warnings'],
+    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'], ['total', 'number'], ['truncated', 'boolean'],
       ['decision.action', 'enum:inject|skip'], ['decision.reason', 'string'], ['decision.skipped', 'object']],
   },
   recall: {
