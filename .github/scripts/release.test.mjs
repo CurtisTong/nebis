@@ -52,7 +52,7 @@ function fixture({ versions = {}, filter = null } = {}) {
       if (file === 'npm' && args[0] === 'publish') {
         assert.ok(args.includes('--provenance'))
         writes.push(opts.cwd)
-        return io.onPublish?.(opts.cwd)
+        return io.onPublish?.(opts.cwd, opts)
       }
       const { env, cwd, timeout } = opts
       assert.notEqual(env.HOME, cwd, 'nebis init 拒绝在主目录创建项目存储')
@@ -202,6 +202,31 @@ test('明确拒绝立即失败，不当作已发布或传播延迟', async () =>
     await assert.rejects(release('publish', io), new RegExp(`@nebis/cli@${version} npm publish 失败.*${code}`))
     assert.equal(io.now(), 0)
     assert.deepEqual(writes, ['packages/cli'])
+  }
+})
+
+test('新包 OIDC 无权限时用一次性 NPM_PUBLISH_TOKEN 兜底并清除临时配置', async () => {
+  const previous = process.env.NPM_PUBLISH_TOKEN
+  process.env.NPM_PUBLISH_TOKEN = 'npm_fixture_token'
+  try {
+    const { io, writes, logs } = fixture()
+    io.reply = absent
+    let authSeen = null
+    let tokenWrites = 0
+    io.onPublish = (cwd, opts) => {
+      if (!opts.env?.npm_config_userconfig) throw error('ENEEDAUTH')
+      authSeen = opts.env.npm_config_userconfig
+      assert.match(readFileSync(authSeen, 'utf8'), /_authToken=npm_fixture_token/)
+      tokenWrites += 1
+    }
+    await release('publish', io)
+    assert.equal(tokenWrites, 7)
+    assert.equal(writes.length, 14)
+    assert.ok(logs.some((line) => line.includes('首次发布 token')))
+    assert.equal(existsSync(authSeen), false)
+  } finally {
+    if (previous === undefined) delete process.env.NPM_PUBLISH_TOKEN
+    else process.env.NPM_PUBLISH_TOKEN = previous
   }
 })
 

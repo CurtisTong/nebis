@@ -14583,11 +14583,17 @@ check('the release authenticates with OIDC, not a stored token', () => {
   if (!/id-token:\s*write/.test(workflow)) {
     throw new Error('release.yml has no `id-token: write`, so no OIDC token is minted')
   }
-  // A secret-backed token anywhere in the publish path is the thing this check
-  // exists to keep out. `secrets.NPM_TOKEN` in particular is the shape the
-  // previous version used.
-  if (/secrets\s*\.\s*NPM_TOKEN/.test(workflow) || /secrets\s*\[\s*['"]NPM_TOKEN/.test(workflow)) {
-    throw new Error('release.yml still reads secrets.NPM_TOKEN; trusted publishing needs no secret')
+  // OIDC is the default path. `secrets.NPM_TOKEN` may only be passed through as
+  // `NPM_PUBLISH_TOKEN` for the one-shot first-publish fallback in release.mjs
+  // (new packages cannot configure Trusted Publisher before they exist on npm),
+  // never as `NODE_AUTH_TOKEN` or directly into npm.
+  const tokenRefs = workflow
+    .split('\n')
+    .filter((line) => /secrets\s*\.\s*NPM_TOKEN|secrets\s*\[\s*['"]NPM_TOKEN/.test(line))
+  for (const line of tokenRefs) {
+    if (!/^\s*NPM_PUBLISH_TOKEN:\s*\$\{\{\s*secrets\.NPM_TOKEN\s*\}\}\s*$/.test(line)) {
+      throw new Error(`release.yml passes secrets.NPM_TOKEN outside NPM_PUBLISH_TOKEN fallback: ${line.trim()}`)
+    }
   }
   if (/^\s*NODE_AUTH_TOKEN:\s*\$\{\{/m.test(workflow)) {
     throw new Error('release.yml still sets NODE_AUTH_TOKEN from a secret, which stops npm using OIDC')

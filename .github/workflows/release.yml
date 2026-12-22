@@ -101,6 +101,9 @@ jobs:
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
           RELEASE_PACKAGES: ${{ steps.target.outputs.packages }}
+          # 新包首次发布前无法配置 Trusted Publisher，OIDC 会 ENEEDAUTH；
+          # release.mjs 仅在该失败时用这份 token 兜底，其余仍走 OIDC。
+          NPM_PUBLISH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -eu
           if [ "$DRY_RUN" = true ]; then

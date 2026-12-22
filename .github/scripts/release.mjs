@@ -115,11 +115,33 @@ async function publish(packages, io) {
     await wait(interval)
     pending = await missing(pending)
   }
-  for (const pkg of pending) {
+  async function publishOne(pkg) {
+    const args = ['publish', '--access', 'public', '--tag', 'latest', '--provenance']
     try {
       // 必须从目录发布，npm 才会把当前提交写入版本文档的 gitHead。
-      await run('npm', ['publish', '--access', 'public', '--tag', 'latest', '--provenance'], { cwd: pkg.cwd })
-      log(`${pkg.id} npm publish 成功`)
+      await run('npm', args, { cwd: pkg.cwd })
+      return 'oidc'
+    } catch (error) {
+      const detail = npmError(error)
+      const token = process.env.NPM_PUBLISH_TOKEN
+      // 新包在 npm 上尚不存在，无法提前配置 Trusted Publisher，OIDC 必然
+      // ENEEDAUTH；仅在此时用工作流传入的一次性 token 兜底，不改默认 OIDC 路径。
+      if (!token || !/\bENEEDAUTH\b|need auth|404 Not Found - PUT/i.test(detail)) throw error
+      const authDir = mkdtempSync(join(tmpdir(), 'nebis-npm-auth-'))
+      const authFile = join(authDir, '.npmrc')
+      try {
+        writeFileSync(authFile, `//registry.npmjs.org/:_authToken=${token}\n`, { mode: 0o600 })
+        await run('npm', args, { cwd: pkg.cwd, env: { ...process.env, npm_config_userconfig: authFile } })
+        return 'token'
+      } finally {
+        rmSync(authDir, { recursive: true, force: true })
+      }
+    }
+  }
+  for (const pkg of pending) {
+    try {
+      const via = await publishOne(pkg)
+      log(`${pkg.id} npm publish 成功${via === 'token' ? '（首次发布 token）' : ''}`)
     } catch (error) {
       const detail = npmError(error)
       if (!/\bEPUBLISHCONFLICT\b|cannot publish over the previously published versions?\b/i.test(detail)) {
