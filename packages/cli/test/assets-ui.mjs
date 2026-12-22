@@ -7,7 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { buildAssetView, exampleAssetView, renderAssetsHtml } from '../src/assets-ui.mjs'
+import { buildAssetView, exampleAssetView, isExpiredOn, parseTagInputValue, renderAssetsHtml } from '../src/assets-ui.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -43,6 +43,13 @@ test('buildAssetView handles empty/uninitialized project store safely', () => {
   }
 })
 
+test('asset UI applicability helpers keep valid tags and follow the kernel expiry day', () => {
+  assert.deepEqual(parseTagInputValue('constructor, API, api，docs'), ['constructor', 'api', 'docs'])
+  assert.equal(isExpiredOn('2026-12-22', '2026-12-22'), false)
+  assert.equal(isExpiredOn('2026-12-22', '2026-12-23'), true)
+  assert.equal(isExpiredOn('2026-12-22T23:59:59Z', '2026-12-22'), false)
+})
+
 test('buildAssetView reads memory, skills, usage, replay tier, pending proposal and open batch signals', () => {
   const { root, home, project, env } = makeTempEnv()
   try {
@@ -60,6 +67,10 @@ test('buildAssetView reads memory, skills, usage, replay tier, pending proposal 
         scope: 'project',
         kind: 'gotcha',
         claim: '调用写入脚本后必须回读确认结果，不能只看退出码。',
+        when: '双写远端知识库脚本',
+        notWhen: '纯本地文件原子写',
+        tags: ['io', 'verify'],
+        validUntil: '2099-12-31',
         evidence: [{ session: 's-1', step: 1, signal: 'S1' }],
         status: 'merged',
       }),
@@ -96,6 +107,9 @@ test('buildAssetView reads memory, skills, usage, replay tier, pending proposal 
       scope: 'memory',
       action: 'add',
       claim: '对外报价必须标注含税价与有效期。',
+      when: '面向外部客户的报价邮件',
+      notWhen: '内部预算估算草稿',
+      validUntil: '2099-06-30',
       evidence: [{ session: 's-2', step: 2, signal: 'S2' }],
     }))
 
@@ -148,6 +162,10 @@ test('buildAssetView reads memory, skills, usage, replay tier, pending proposal 
     const mem1 = view.assets.find((a) => a.id === 'm-1')
     assert.equal(mem1.tier, 'T1')
     assert.equal(mem1.reusesTotal, 1)
+    assert.equal(mem1.when, '双写远端知识库脚本')
+    assert.equal(mem1.notWhen, '纯本地文件原子写')
+    assert.deepEqual(mem1.tags, ['io', 'verify'])
+    assert.equal(mem1.validUntil, '2099-12-31')
 
     const mem2 = view.assets.find((a) => a.id === 'm-2')
     assert.equal(mem2.tier, 'T0')
@@ -164,7 +182,11 @@ test('buildAssetView reads memory, skills, usage, replay tier, pending proposal 
     assert.equal(mem2.summary, '')
     assert.equal(mem2.body, '会议纪要末尾必须列出负责人和截止日期。')
 
-    assert.equal(view.pending.some((p) => p.sourceType === 'proposal' && p.id === 'p-pend-1'), true)
+    const pendingProp = view.pending.find((p) => p.sourceType === 'proposal' && p.id === 'p-pend-1')
+    assert.ok(pendingProp)
+    assert.equal(pendingProp.when, '面向外部客户的报价邮件')
+    assert.equal(pendingProp.notWhen, '内部预算估算草稿')
+    assert.equal(pendingProp.validUntil, '2099-06-30')
     assert.equal(view.pending.some((p) => p.sourceType === 'signal' && p.body.includes('不要使用内部缩写')), true)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -209,6 +231,15 @@ test('renderAssetsHtml escapes script-breaking characters, stays CSP-locked, and
   assert.ok(html.includes("default-src 'none'"))
   assert.ok(!html.includes('</script><img src=x'))
   assert.ok(html.includes('\\u003c/script\\u003e\\u003cimg src=x'))
+  // Manual modal applicability drawer exists and defaults to collapsed (no `open` attr)
+  assert.ok(html.includes('<details id="m-bounds-wrap" class="optional-drawer">'))
+  assert.ok(html.includes('id="m-when"'))
+  assert.ok(html.includes('id="m-not-when"'))
+  assert.ok(html.includes('id="m-tags"'))
+  assert.ok(html.includes('id="m-valid-until"'))
+  assert.ok(html.includes('id="m-hint"'))
+  assert.ok(html.includes('id="modal-export"'))
+  assert.ok(html.includes('id="x-confirm"'))
 
   const dataMatch = /<script type="application\/json" id="nebis-data">([\s\S]*?)<\/script>/.exec(html)
   assert.ok(dataMatch, 'missing nebis-data script block')
@@ -219,6 +250,20 @@ test('renderAssetsHtml escapes script-breaking characters, stays CSP-locked, and
   const jsMatch = /<\/script>\s*<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(html)
   assert.ok(jsMatch, 'missing inline client script block')
   assert.doesNotThrow(() => new vm.Script(jsMatch[1]))
+
+  // Example view showcases when/notWhen/validUntil and embeds them in copyPrompt
+  const zhRule = view.assets.find((a) => a.id === 'ex-no-jargon')
+  assert.ok(zhRule.when && zhRule.notWhen)
+  assert.ok(zhRule.copyPrompt.includes(zhRule.when))
+  assert.ok(zhRule.copyPrompt.includes(zhRule.notWhen))
+  const zhExpiry = view.assets.find((a) => a.id === 'ex-exit-code')
+  assert.match(zhExpiry.validUntil, /^\d{4}-\d{2}-\d{2}$/)
+
+  const enView = exampleAssetView('en')
+  const enRule = enView.assets.find((a) => a.id === 'ex-no-jargon')
+  assert.ok(enRule.when && enRule.notWhen)
+  assert.ok(enRule.copyPrompt.includes(enRule.when))
+  assert.ok(enRule.copyPrompt.includes(enRule.notWhen))
 })
 
 test('nebis ui CLI supports --json, --html, --examples, --write and rejects bad flag combos', () => {

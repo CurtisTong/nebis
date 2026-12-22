@@ -37,7 +37,7 @@ nebis demo --locale zh
 - **宿主接入与卸载**：用 `nebis setup --tool zcode`（或 `claude-code` / `codex`）预览，加 `--write` 应用，完成一次会话后用 `nebis doctor --json` 与 `nebis status` 验证；卸载先预览 `nebis setup --tool zcode --uninstall`。
 - **今日待办**：运行 `nebis today` 查看待审提案、重复纠正与知识复核优先动作。
 - **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索，用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。
-- **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。
+- **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。记忆录入支持 `when`、`notWhen`、`tags`、`validUntil`；页面与 `nebis ui --json` 的资产和待审提案都会展示这些适用边界（过期判断沿用内核的 UTC 日期），本机页面中的待审提案正文只读。点击「预览导出」先查看 `export` 计划，确认后才会执行 `export --write` 刷新生成的记忆与宿主链接。
 
 ## 命令列表
 
@@ -51,9 +51,9 @@ hook / record / reflect / reflect-submit / propose / proposal  采集、复盘�
 today / knowledge / corrections / recurrence / patterns / stale  今日待办、知识治理与重复纠正
 recall / gaps / health / conflicts / improve                召回、健康度、冲突与草稿
 ui                                                          汇总或导出离线 AI 资产库页面（nebis-ui 启动本机写回桥接）
-add <text…>                                                 一步记录、采纳并导出规则或技能（--skill、--draft、--no-export）
+add <text…>                                                 一步记录、采纳并导出规则或技能（记忆支持 --when、--not-when、--tags、--valid-until；另支持 --skill、--draft、--no-export）
 import [--file <path>]                                      导入 JSON/文本或对话片段（--draft、--write）
-mcp [--scope project|user] [--host <id>] [--list|--examples]  启动 stdio MCP 服务（recall、capture、list_assets）
+mcp [--scope project|user] [--host <id>] [--list|--examples]  启动 stdio MCP 服务（recall、capture [when/notWhen/tags/validUntil]、list_assets）
 export --pack workbuddy [--skill <name>] [--out <dir>] [--write]  生成 WorkBuddy 技能上传 zip
 asset / remote / ops                                        分组命名空间（资产、远端、运维）
 replay / skills / versions / usage / promote / gc / audit   回放、技能版本、清理与审计

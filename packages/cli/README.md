@@ -38,7 +38,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 - **WorkBuddy (MCP-only)**: Run `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy --write` to merge only `mcpServers.nebis` into `~/.workbuddy/mcp.json` (default user scope; `--scope project` uses `<workspace>/.workbuddy/mcp.json`). Use `nebis export --pack workbuddy --write` to generate uploadable zips (`nebis-workbuddy`, `nebis-memory`, core skills). `capture` defaults to `tool: "workbuddy"`, `source: "agent"`, and `doctor` reports `configured-mcp-awaiting-use` until a real capture writes a record.
 - **Daily review**: Run `nebis today` to inspect pending proposals, repeated corrections, and knowledge review priorities.
 - **Recall, gaps & conflicts**: Search with `nebis recall "keywords"`, preview auto-recall with `nebis recall --preview --task-type bugfix -- "query"`, find repeated signals via `nebis gaps --days 30`, check `nebis conflicts` / `nebis improve`, and govern versions with `nebis knowledge inspect` / `nebis knowledge govern`.
-- **Local UI bridge (`nebis-ui`)**: Run `nebis-ui` (exposed from `packages/cli/ui/server.mjs`, strictly bound to `127.0.0.1`) for browser-based capture and proposal review without editing JSON by hand.
+- **Local UI bridge (`nebis-ui`)**: Run `nebis-ui` (exposed from `packages/cli/ui/server.mjs`, strictly bound to `127.0.0.1`) for browser-based capture and proposal review without editing JSON by hand. Memory capture accepts `when`, `notWhen`, `tags`, and `validUntil`; assets and pending proposals expose those bounds in the page and in `nebis ui --json` (expiry follows the kernel's UTC day), and pending proposal text is read-only in the live page. **Preview export** shows the `export` plan first; only confirming it runs `export --write` to refresh generated memory and host links.
 
 ## Commands
 
@@ -69,9 +69,9 @@ recall <text…>          search local memory and skill descriptions (default 3 
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
-add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
+add <text…>             record a rule or skill (--skill), accept and export it (--when, --not-when, --tags, --valid-until for memory; --draft, --no-export)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
-mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture, list_assets)
+mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture [when/notWhen/tags/validUntil], list_assets)
 asset <cmd>             command group: skills, knowledge, proposals, replay, quality checks
 remote <cmd>            command group: provider, publish, pull, promote
 ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, report, hooks

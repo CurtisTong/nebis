@@ -246,6 +246,38 @@ function normalizeBeforeAfter(raw) {
   return { before, after }
 }
 
+function memoryBounds(entry) {
+  const when = typeof entry?.when === 'string' && entry.when.trim() ? oneLine(entry.when).trim() : null
+  const notWhen = typeof entry?.notWhen === 'string' && entry.notWhen.trim() ? oneLine(entry.notWhen).trim() : null
+  const tags = Array.isArray(entry?.tags) ? entry.tags.filter((tag) => typeof tag === 'string' && tag.trim()) : []
+  const validUntil = typeof entry?.validUntil === 'string' && entry.validUntil.trim() ? entry.validUntil.trim() : null
+  return {
+    ...(when ? { when } : {}),
+    ...(notWhen ? { notWhen } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(validUntil ? { validUntil } : {}),
+  }
+}
+
+/** Parse the manual-add tag field. Also inlined into the standalone page. */
+export function parseTagInputValue(raw) {
+  const seen = new Set()
+  return String(raw || '')
+    .split(/[,，]/)
+    .map((tag) => tag.trim().toLowerCase())
+    .filter((tag) => {
+      if (!tag || seen.has(tag)) return false
+      seen.add(tag)
+      return true
+    })
+}
+
+/** A `validUntil` day is inclusive, and the kernel compares days in UTC. */
+export function isExpiredOn(validUntil, today = new Date().toISOString().slice(0, 10)) {
+  const match = typeof validUntil === 'string' ? /^(\d{4}-\d{2}-\d{2})/.exec(validUntil) : null
+  return Boolean(match && match[1] < today)
+}
+
 /** Build a read-only asset-centric payload from a local nebis store. */
 export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale = 'zh', home, env } = {}) {
   const zh = locale === 'zh'
@@ -308,10 +340,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     const category = inferCategory(`${entry.kind ?? ''} ${claim}`)
     const ev = safeEvidence(entry.evidence)
     const shareReady = ev.length >= 1 && !/[/\\](Users|home)[/\\]|[A-Z]:\\/i.test(claim)
-    const when = typeof entry.when === 'string' && entry.when.trim() ? oneLine(entry.when).trim() : null
-    const notWhen = typeof entry.notWhen === 'string' && entry.notWhen.trim() ? oneLine(entry.notWhen).trim() : null
-    const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string' && tag.trim()) : []
-    const validUntil = typeof entry.validUntil === 'string' && entry.validUntil.trim() ? entry.validUntil.trim() : null
+    const bounds = memoryBounds(entry)
     assets.push({
       id: entry.id,
       kind: 'rule',
@@ -319,10 +348,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       title,
       summary: distinctSummary(title, summary),
       body: claim,
-      ...(when ? { when } : {}),
-      ...(notWhen ? { notWhen } : {}),
-      ...(tags.length > 0 ? { tags } : {}),
-      ...(validUntil ? { validUntil } : {}),
+      ...bounds,
       category,
       tier,
       tierDetail,
@@ -337,7 +363,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       shareReason: shareReady
         ? (zh ? '已有来源记录且不含本机路径，可推荐给团队' : 'Backed by evidence with no local path; ready to share')
         : (zh ? '建议先补充来源或移除本机路径后再分享' : 'Add evidence and strip local paths before sharing'),
-      copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: when ?? '', notWhen: notWhen ?? '' }),
+      copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: bounds.when ?? '', notWhen: bounds.notWhen ?? '' }),
       audit: {
         storageKind: 'memory',
         rawKind: entry.kind ?? 'memory',
@@ -417,12 +443,14 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     const ev = safeEvidence(p.evidence)
     const sessions = new Set(ev.map((e) => e.session).filter(Boolean)).size
     const tier = isSkill ? (p.replay ? 'T3' : p.beforeAfter ? 'T2' : 'T0') : (sessions > 0 ? 'T1' : 'T0')
+    const bounds = isSkill ? {} : memoryBounds(p)
     pending.push({
       id: p.id,
       sourceType: 'proposal',
       kind: isSkill ? 'playbook' : 'rule',
       title: title || p.id,
       body: parsed.body || String(rawBody),
+      ...bounds,
       category: inferCategory(`${p.target ?? ''} ${rawBody}`, parsed.meta),
       reason: sessions > 0
         ? (zh ? `来自待审提案，关联 ${sessions} 次真实对话证据` : `Pending proposal backed by ${sessions} session(s)`)
@@ -653,6 +681,8 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
           title: '对外公告和客户回复禁止直接抛出内部缩写',
           summary: '向客户或跨部门发消息时，所有内部代号和英文缩写必须翻译成对方能看懂的中文。',
           body: '面向客户或非技术部门撰稿时，禁止直接使用未经解释的内部系统代号或英文缩写；首次出现需改为通俗中文表达，并用温和、不推诿的语气说明下一步时间点。',
+          when: '面向客户或非技术部门的对外沟通',
+          notWhen: '研发内部排障日志或代码注释',
           category: 'comms',
           tier: 'T1',
           tierDetail: '4 次对话提及',
@@ -674,6 +704,7 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
           title: '远端写入包装脚本不能只看退出码，必须回读确认',
           summary: '部分双写策略下远端失败仍返回 0，调用方必须在写入后回查目标页或唯一标识。',
           body: '调用外部知识库双写脚本时，退出码为 0 不能保证远端已落库；必须在写入后回读目标标识或正文摘要确认结果，不能把退出码当作最终凭证。',
+          validUntil: new Date(now + 180 * 86_400_000).toISOString().slice(0, 10),
           category: 'dev',
           tier: 'T1',
           tierDetail: '2 次对话提及',
@@ -787,6 +818,8 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
           title: 'Avoid unexplained internal acronyms in external replies',
           summary: 'Translate internal codenames into plain language for customers and partner teams.',
           body: 'When drafting for customers or non-technical teams, never leave internal acronyms unexplained; replace them with plain wording and state the concrete next timestamp.',
+          when: 'Customer-facing replies and cross-team announcements',
+          notWhen: 'Internal engineering logs or code comments',
           category: 'comms',
           tier: 'T1',
           tierDetail: 'seen in 4 sessions',
@@ -804,7 +837,7 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
       ]
 
   for (const a of assets) {
-    a.copyPrompt = buildCopyPrompt(a.title, a.body, a.kind, locale)
+    a.copyPrompt = buildCopyPrompt(a.title, a.body, a.kind, locale, { when: a.when ?? '', notWhen: a.notWhen ?? '' })
   }
 
   const pending = zh
@@ -1126,6 +1159,31 @@ header.top {
 .badge.T1 { background: var(--t1-bg); color: var(--t1); }
 .badge.T0 { background: var(--t0-bg); color: var(--t0); }
 .badge.draft { background: #fff0f6; color: #a61e4d; }
+.bounds-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 8px; font-size: 11.5px;
+}
+.bound-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 6px; line-height: 1.45;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+  max-width: 100%; word-break: break-word;
+}
+.bound-chip.when { background: var(--t3-bg); border-color: #c3fae8; color: var(--t3); }
+.bound-chip.not-when { background: var(--t1-bg); border-color: #fde68a; color: #8a5306; }
+.bound-chip.valid-until { background: var(--t0-bg); border-color: var(--border); color: var(--muted); }
+.bound-chip.expired { background: var(--danger-bg); border-color: #ffc9c9; color: var(--danger); }
+.bound-chip.tag { background: var(--surface-2); border-color: var(--border); color: var(--subtle); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+details.optional-drawer {
+  margin-bottom: 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface-2); padding: 8px 12px;
+}
+details.optional-drawer summary {
+  cursor: pointer; font-size: 12.5px; font-weight: 550; color: var(--muted);
+}
+details.optional-drawer[open] summary { margin-bottom: 10px; }
+.readonly-note { font-size: 12px; color: var(--subtle); margin: -4px 0 10px; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
 .card-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 
 .card-detail {
@@ -1202,6 +1260,11 @@ details.audit-drawer summary { cursor: pointer; font-weight: 550; color: var(--s
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .modal-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.export-plan-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 12.5px; }
+.export-plan-row { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; word-break: break-word; }
+.export-plan-row.conflict, .export-plan-row.error { border-color: #ffc9c9; background: var(--danger-bg); color: var(--danger); }
+.export-plan-action { font-weight: 600; }
+.export-plan-reason { color: var(--muted); margin-top: 2px; }
 
 .digest-box {
   background: linear-gradient(135deg, #1c1b18 0%, #34322c 100%); color: #fff;
@@ -1342,6 +1405,35 @@ const CLIENT_JS = `
     needPaste: '请先粘贴一段对话内容',
     evidenceTitle: '依据来源',
     noEvidence: '暂无关联会话记录',
+    whenLabel: '适用',
+    notWhenLabel: '不适用',
+    validUntilLabel: '有效至',
+    expiredLabel: '已过期',
+    tagsLabel: '标签',
+    exportPreview: '预览导出',
+    exportPreparing: '生成预览中…',
+    exportNow: '确认导出',
+    exporting: '导出中…',
+    exportPreviewFailed: '生成导出预览失败：',
+    exportBlocked: '计划中有冲突或错误，无法确认导出。请先解决下列路径。',
+    exportNoPlan: '没有需要写入的变更。',
+    exportMemoryWrite: function (n) { return '将刷新 nebis-memory（' + n + ' 条有效记忆）'; },
+    exportMemoryRemove: '将移除 nebis-memory（没有有效记忆）',
+    exportMemoryCurrent: 'nebis-memory 已是最新',
+    exportIndexWrite: function (n) { return '将刷新 nebis-index（' + n + ' 个按需技能）'; },
+    exportIndexRemove: '将移除 nebis-index（没有按需技能）',
+    exportIndexCurrent: 'nebis-index 已是最新',
+    exportActions: { create: '新增链接', remove: '移除链接', conflict: '冲突（不覆盖）', error: '错误（未写入）', skip: '跳过', missing: '未链接', unchanged: '无变化' },
+    saving: '写入中…',
+    saveProposal: '写入待审提案',
+    liveManualHint: '本机写回模式：保存后将写入本地 .nebis/ 待审队列（不会自动合入），可在「待沉淀」核验采纳。',
+    proposalLockedNote: '待审提案原文在页面内只读，确认无误后点击「收进资产库」经闸门核验采纳。',
+    acceptRefreshed: '已采纳并刷新 nebis-memory',
+    acceptNoExport: '已采纳写入存储（可点右上角「预览导出」同步宿主）',
+    exportDone: function (summary) { return '导出完成：' + summary; },
+    exportNoChange: '导出无变更（已是最新）',
+    invalidTag: function (tag) { return '标签格式无效（仅支持英文小写、数字和连字符，1-24 位）：' + tag; },
+    tooManyTags: '标签最多 8 个',
   } : {
     title: 'AI Asset Library',
     realBadge: 'Local store',
@@ -1433,6 +1525,35 @@ const CLIENT_JS = `
     needPaste: 'Please paste some text first',
     evidenceTitle: 'Evidence',
     noEvidence: 'No linked session evidence',
+    whenLabel: 'When',
+    notWhenLabel: 'Not when',
+    validUntilLabel: 'Valid until',
+    expiredLabel: 'Expired',
+    tagsLabel: 'Tags',
+    exportPreview: 'Preview export',
+    exportPreparing: 'Preparing preview…',
+    exportNow: 'Export now',
+    exporting: 'Exporting…',
+    exportPreviewFailed: 'Export preview failed: ',
+    exportBlocked: 'The plan has conflicts or errors, so export is disabled. Resolve the paths below first.',
+    exportNoPlan: 'No changes to apply.',
+    exportMemoryWrite: function (n) { return 'Update nebis-memory (' + n + ' active entries)'; },
+    exportMemoryRemove: 'Remove nebis-memory (no active memory)',
+    exportMemoryCurrent: 'nebis-memory is up to date',
+    exportIndexWrite: function (n) { return 'Update nebis-index (' + n + ' on-demand skills)'; },
+    exportIndexRemove: 'Remove nebis-index (no on-demand skills)',
+    exportIndexCurrent: 'nebis-index is up to date',
+    exportActions: { create: 'create link', remove: 'remove link', conflict: 'conflict (no overwrite)', error: 'error (not written)', skip: 'skip', missing: 'not linked', unchanged: 'unchanged' },
+    saving: 'Saving…',
+    saveProposal: 'Save pending proposal',
+    liveManualHint: 'Local write-back mode: saves a pending proposal in .nebis/ (never auto-merges). Review and accept under "To capture".',
+    proposalLockedNote: 'Pending proposals are read-only here; click "Save to library" to verify and accept through the gate.',
+    acceptRefreshed: 'Accepted and refreshed nebis-memory',
+    acceptNoExport: 'Accepted into store (use "Preview export" to sync hosts)',
+    exportDone: function (summary) { return 'Exported: ' + summary; },
+    exportNoChange: 'Export unchanged (already up to date)',
+    invalidTag: function (tag) { return 'Invalid tag (lowercase letters, digits, hyphens, 1-24 chars): ' + tag; },
+    tooManyTags: 'At most 8 tags are allowed',
   };
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -1450,19 +1571,174 @@ const CLIENT_JS = `
     },
     undoFn: null,
     toastTimer: null,
+    savingManual: false,
+    exportPlan: null,
+    exportPreparing: false,
+    exporting: false,
   };
+
+  function todayIso() {
+    return new Date().toISOString().slice(0, 10);
+  }
+  var TAG_RE = /^[a-z][a-z0-9-]{0,23}$/;
+  var parseTagsInput = ${parseTagInputValue.toString()};
+  var isPastDay = ${isExpiredOn.toString()};
+  function validateTags(tags) {
+    if (tags.length > 8) return T.tooManyTags;
+    for (var i = 0; i < tags.length; i += 1) {
+      if (!TAG_RE.test(tags[i])) return T.invalidTag(tags[i]);
+    }
+    return null;
+  }
+  function renderBounds(item) {
+    var hasTags = Boolean(item && Array.isArray(item.tags) && item.tags.length);
+    if (!item || (!item.when && !item.notWhen && !item.validUntil && !hasTags)) return null;
+    var sep = locale === 'zh' ? '：' : ': ';
+    var chips = [];
+    if (item.when) chips.push(el('span', { class: 'bound-chip when', text: T.whenLabel + sep + item.when }));
+    if (item.notWhen) chips.push(el('span', { class: 'bound-chip not-when', text: T.notWhenLabel + sep + item.notWhen }));
+    if (item.validUntil) {
+      var expired = isPastDay(item.validUntil, todayIso());
+      chips.push(el('span', {
+        class: 'bound-chip ' + (expired ? 'expired' : 'valid-until'),
+        text: (expired ? T.expiredLabel + ' · ' : '') + T.validUntilLabel + ' ' + item.validUntil,
+      }));
+    }
+    if (hasTags) {
+      item.tags.forEach(function (tag) {
+        chips.push(el('span', { class: 'bound-chip tag', text: '#' + tag }));
+      });
+    }
+    return el('div', { class: 'bounds-row' }, chips);
+  }
+  function syncManualModeUi() {
+    var hint = document.getElementById('m-hint');
+    var saveBtn = document.getElementById('m-save');
+    if (hint) hint.textContent = bridge() ? T.liveManualHint : T.manualHint;
+    if (saveBtn && !state.savingManual) saveBtn.textContent = bridge() ? T.saveProposal : T.saveDraft;
+  }
+  function syncManualKindUi() {
+    var mKind = document.getElementById('m-kind');
+    var wrap = document.getElementById('m-bounds-wrap');
+    if (wrap && mKind) wrap.style.display = mKind.value === 'playbook' ? 'none' : '';
+  }
+
+  function exportResultSummary(res) {
+    var parts = [];
+    if (res && res.memory && res.memory.written) parts.push('nebis-memory');
+    if (res && res.memory && res.memory.removed) parts.push(locale === 'zh' ? '移除 nebis-memory' : 'removed nebis-memory');
+    if (res && res.index && res.index.written) parts.push('nebis-index');
+    if (res && res.index && res.index.removed) parts.push(locale === 'zh' ? '移除 nebis-index' : 'removed nebis-index');
+    var plans = res && Array.isArray(res.plans) ? res.plans : [];
+    var created = plans.filter(function (p) { return p.action === 'create'; }).length;
+    var removed = plans.filter(function (p) { return p.action === 'remove'; }).length;
+    if (created > 0) parts.push(locale === 'zh' ? '新增 ' + created + ' 个链接' : created + ' link(s) created');
+    if (removed > 0) parts.push(locale === 'zh' ? '移除 ' + removed + ' 个链接' : removed + ' link(s) removed');
+    return parts;
+  }
+
+  function exportPlanApplyable(res) {
+    if (!res) return false;
+    var plans = Array.isArray(res.plans) ? res.plans : [];
+    if (plans.some(function (p) { return p.action === 'conflict' || p.action === 'error'; })) return false;
+    var mem = res.memory || {};
+    var idx = res.index || {};
+    if (mem.wouldWrite || mem.wouldRemove || idx.wouldWrite || idx.wouldRemove) return true;
+    return plans.some(function (p) { return p.action === 'create' || p.action === 'remove'; });
+  }
+
+  function renderExportPreview(res) {
+    var box = document.getElementById('x-preview');
+    var confirm = document.getElementById('x-confirm');
+    if (!box) return;
+    box.textContent = '';
+    if (!res) return;
+
+    var mem = res.memory || {};
+    var idx = res.index || {};
+    var plans = Array.isArray(res.plans) ? res.plans : [];
+    var lines = [];
+    if (mem.wouldWrite) lines.push(T.exportMemoryWrite(mem.entries || 0));
+    else if (mem.wouldRemove) lines.push(T.exportMemoryRemove);
+    else if (mem.unchanged) lines.push(T.exportMemoryCurrent);
+    if (idx.wouldWrite) lines.push(T.exportIndexWrite(idx.entries || 0));
+    else if (idx.wouldRemove) lines.push(T.exportIndexRemove);
+    else if (idx.unchanged) lines.push(T.exportIndexCurrent);
+    if (lines.length) {
+      box.appendChild(el('div', { class: 'card-summary' }, lines.map(function (line) { return el('div', { text: line }); })));
+    }
+
+    var blocked = plans.filter(function (p) { return p.action === 'conflict' || p.action === 'error'; });
+    if (blocked.length) {
+      box.appendChild(el('p', { class: 'warn-note', text: T.exportBlocked }));
+    }
+    var visible = plans.filter(function (p) { return p.action !== 'unchanged'; });
+    if (visible.length) {
+      box.appendChild(el('div', { class: 'export-plan-list' }, visible.map(function (p) {
+        var label = T.exportActions[p.action] || p.action;
+        var target = (p.target || '') + (p.skill ? ' · ' + p.skill : '');
+        var rows = [el('div', {}, [el('span', { class: 'export-plan-action', text: label }), ' · ' + target])];
+        if (p.dest) rows.push(el('div', { class: 'export-plan-reason', text: p.dest }));
+        if (p.reason) rows.push(el('div', { class: 'export-plan-reason', text: p.reason }));
+        return el('div', { class: 'export-plan-row ' + p.action }, rows);
+      })));
+    } else if (!lines.length) {
+      box.appendChild(el('p', { class: 'card-summary', text: T.exportNoPlan }));
+    }
+    if (confirm) {
+      confirm.disabled = !exportPlanApplyable(res);
+      confirm.textContent = T.exportNow;
+    }
+  }
+
+  function confirmExport() {
+    var b = bridge();
+    if (!b || !b.exportNow || state.exporting || !exportPlanApplyable(state.exportPlan)) return;
+    var confirm = document.getElementById('x-confirm');
+    state.exporting = true;
+    if (confirm) {
+      confirm.disabled = true;
+      confirm.textContent = T.exporting;
+    }
+    render();
+    b.exportNow().then(function (res) {
+      if (res && res.dryRun) throw new Error(locale === 'zh' ? '导出未写入' : 'export did not write');
+      state.exporting = false;
+      state.exportPlan = null;
+      closeModal('modal-export');
+      var parts = exportResultSummary(res);
+      showToast(parts.length ? T.exportDone(parts.join(' · ')) : T.exportNoChange);
+      render();
+      syncFromBridge();
+    }).catch(function (err) {
+      state.exporting = false;
+      showToast((locale === 'zh' ? '导出失败：' : 'Export failed: ') + err.message);
+      render();
+      if (confirm && state.exportPlan) {
+        confirm.disabled = !exportPlanApplyable(state.exportPlan);
+        confirm.textContent = T.exportNow;
+      }
+    });
+  }
 
   function cur() { return state.stores[mode]; }
   function bridge() { return mode === 'real' && window.__nebisBridge ? window.__nebisBridge : null; }
   function syncFromBridge() {
     var b = bridge();
-    if (!b || !b.reload) return;
-    b.reload().then(function (fresh) {
+    if (!b || !b.reload) return Promise.resolve(false);
+    return b.reload().then(function (fresh) {
       if (fresh && fresh.assets) {
         state.stores.real = fresh;
         render();
+        return true;
       }
-    }).catch(function () { /* keep current view */ });
+      render();
+      return false;
+    }).catch(function (err) {
+      render();
+      showToast((locale === 'zh' ? '刷新视图失败：' : 'Refresh failed: ') + (err && err.message ? err.message : 'unknown'));
+      return false;
+    });
   }
 
   function el(tag, attrs, children) {
@@ -1548,19 +1824,30 @@ const CLIENT_JS = `
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function makeCopyPrompt(title, body, kind) {
+  function makeCopyPrompt(title, body, kind, opts) {
+    var when = opts && opts.when ? String(opts.when).trim() : '';
+    var notWhen = opts && opts.notWhen ? String(opts.notWhen).trim() : '';
+    var bounds = [];
+    if (when) bounds.push(locale === 'zh' ? '适用场景：' + when : 'Applies when: ' + when);
+    if (notWhen) bounds.push(locale === 'zh' ? '不适用：' + notWhen : 'Does not apply when: ' + notWhen);
+    var suffix = bounds.length ? '\\n' + bounds.map(function (line) { return '- ' + line; }).join('\\n') : '';
     if (locale === 'zh') {
       return kind === 'playbook'
         ? '请按以下模板/流程执行本次任务（' + title + '）：\\n\\n' + body
-        : '请在本轮任务中遵守以下经验约束：\\n- ' + body;
+        : '请在本轮任务中遵守以下经验约束：\\n- ' + body + suffix;
     }
     return kind === 'playbook'
       ? 'Follow this playbook (' + title + '):\\n\\n' + body
-      : 'Apply this rule:\\n- ' + body;
+      : 'Apply this rule:\\n- ' + body + suffix;
   }
 
   function makeShareMarkdown(asset) {
-    var lines = ['## ' + asset.title, '', '- 类型：' + (asset.kind === 'playbook' ? T.kindPlaybook : T.kindRule), '- 核验：' + (T.tiers[asset.tier] || asset.tier) + '（' + asset.tierDetail + '）', '- 复用：' + asset.reusesTotal + ' 次', '', asset.body];
+    var lines = ['## ' + asset.title, '', '- 类型：' + (asset.kind === 'playbook' ? T.kindPlaybook : T.kindRule), '- 核验：' + (T.tiers[asset.tier] || asset.tier) + '（' + asset.tierDetail + '）', '- 复用：' + asset.reusesTotal + ' 次'];
+    if (asset.when) lines.push('- ' + T.whenLabel + '：' + asset.when);
+    if (asset.notWhen) lines.push('- ' + T.notWhenLabel + '：' + asset.notWhen);
+    if (asset.validUntil) lines.push('- ' + T.validUntilLabel + '：' + asset.validUntil);
+    if (asset.tags && asset.tags.length) lines.push('- ' + T.tagsLabel + '：' + asset.tags.join(', '));
+    lines.push('', asset.body);
     if (asset.beforeAfter) {
       lines.push('', '### 对比示例', '', '**之前**：' + asset.beforeAfter.before, '', '**之后**：' + asset.beforeAfter.after);
     }
@@ -1605,9 +1892,10 @@ const CLIENT_JS = `
         el('h3', { class: 'card-title', text: asset.title }),
         asset.summary && asset.summary !== asset.title ? el('p', { class: 'card-summary', text: asset.summary }) : null,
         el('div', { class: 'meta-row' }, badges),
+        renderBounds(asset),
       ]),
       el('div', { class: 'card-actions' }, [
-        el('button', { class: 'soft sm', text: T.copyAi, onClick: function () { copyText(asset.copyPrompt || makeCopyPrompt(asset.title, asset.body, asset.kind)); } }),
+        el('button', { class: 'soft sm', text: T.copyAi, onClick: function () { copyText(asset.copyPrompt || makeCopyPrompt(asset.title, asset.body, asset.kind, asset)); } }),
         el('button', { class: 'sm', text: isOpen ? T.collapse + ' ▴' : T.details + ' ▾', onClick: function () { state.openIds[asset.id] = !isOpen; render(); } }),
       ]),
     ]);
@@ -1637,6 +1925,12 @@ const CLIENT_JS = `
           body: asset.body,
           tool: 'ui-manual',
         };
+        if (asset.kind !== 'playbook') {
+          if (asset.when) payload.when = asset.when;
+          if (asset.notWhen) payload.notWhen = asset.notWhen;
+          if (asset.tags && asset.tags.length) payload.tags = asset.tags;
+          if (asset.validUntil) payload.validUntil = asset.validUntil;
+        }
         if (asset.beforeAfter) {
           payload.beforeAfter = asset.beforeAfter;
           if (asset.kind === 'playbook') payload.verification = 'before-after';
@@ -1713,7 +2007,7 @@ const CLIENT_JS = `
     var filtered = d.assets.filter(function (a) {
       if (state.cat !== 'all' && a.category !== state.cat) return false;
       if (state.kind !== 'all' && a.kind !== state.kind) return false;
-      if (q && (a.title + ' ' + a.body + ' ' + (a.summary || '')).toLowerCase().indexOf(q) < 0) return false;
+      if (q && (a.title + ' ' + a.body + ' ' + (a.summary || '') + ' ' + (a.when || '') + ' ' + (a.notWhen || '') + ' ' + (a.validUntil || '') + ' ' + (a.tags ? a.tags.join(' ') : '')).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
 
@@ -1755,11 +2049,14 @@ const CLIENT_JS = `
     }
 
     var list = el('div', { class: 'list' }, ordered.map(function (item) {
-      var titleInput = el('input', { value: item.title });
-      var bodyInput = el('textarea');
+      var isLockedProposal = Boolean(bridge() && item.sourceType === 'proposal');
+      var titleInput = el('input', { value: item.title, readonly: isLockedProposal ? 'readonly' : null });
+      var bodyInput = el('textarea', { readonly: isLockedProposal ? 'readonly' : null });
       bodyInput.value = item.body;
-      titleInput.addEventListener('input', function () { item.title = titleInput.value; });
-      bodyInput.addEventListener('input', function () { item.body = bodyInput.value; });
+      if (!isLockedProposal) {
+        titleInput.addEventListener('input', function () { item.title = titleInput.value; });
+        bodyInput.addEventListener('input', function () { item.body = bodyInput.value; });
+      }
 
       var isDeferred = Boolean(state.deferredIds[item.id]);
       var meta = [
@@ -1770,19 +2067,25 @@ const CLIENT_JS = `
         item.createdAt ? el('span', { text: relDate(item.createdAt) }) : null,
       ];
 
+      var acceptBtn = null;
+      var dismissBtn = null;
       var accept = function () {
         var b = bridge();
         if (b && item.sourceType === 'proposal') {
-          b.accept(item.id).then(function () {
-            showToast(locale === 'zh' ? '已采纳并写入存储' : 'Accepted into store');
+          if (acceptBtn) acceptBtn.disabled = true;
+          b.accept(item.id).then(function (res) {
+            var refreshed = Boolean(res && res.memoryRefreshed && res.memoryRefreshed.written);
+            showToast(refreshed ? T.acceptRefreshed : T.acceptNoExport);
             syncFromBridge();
           }).catch(function (err) {
+            if (acceptBtn) acceptBtn.disabled = false;
             showToast((locale === 'zh' ? '采纳失败：' : 'Accept failed: ') + err.message);
           });
           return;
         }
         if (b && item.sourceType === 'signal') {
-          b.capture({
+          if (acceptBtn) acceptBtn.disabled = true;
+          var sigPayload = {
             scope: item.kind === 'playbook' ? 'skill' : 'memory',
             kind: item.kind === 'playbook' ? 'playbook' : 'rule',
             title: item.title,
@@ -1790,10 +2093,18 @@ const CLIENT_JS = `
             body: item.body,
             tool: item.tool || 'ui-bridge',
             beforeAfter: item.beforeAfter || undefined,
-          }).then(function () {
+          };
+          if (item.kind !== 'playbook') {
+            if (item.when) sigPayload.when = item.when;
+            if (item.notWhen) sigPayload.notWhen = item.notWhen;
+            if (item.tags && item.tags.length) sigPayload.tags = item.tags;
+            if (item.validUntil) sigPayload.validUntil = item.validUntil;
+          }
+          b.capture(sigPayload).then(function () {
             showToast(locale === 'zh' ? '已生成待审提案并写入 .nebis/' : 'Saved as pending proposal in .nebis/');
             syncFromBridge();
           }).catch(function (err) {
+            if (acceptBtn) acceptBtn.disabled = false;
             showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
           });
           return;
@@ -1820,10 +2131,14 @@ const CLIENT_JS = `
           beforeAfter: item.beforeAfter || null,
           shareReady: false,
           shareReason: '',
-          copyPrompt: makeCopyPrompt(item.title, item.body, item.kind),
+          copyPrompt: makeCopyPrompt(item.title, item.body, item.kind, item),
           isPreviewDraft: true,
           audit: { storageKind: item.kind === 'playbook' ? 'skill' : 'memory', scope: d.scope, proposalId: item.id, hash: 'preview' },
         };
+        if (item.when) newAsset.when = item.when;
+        if (item.notWhen) newAsset.notWhen = item.notWhen;
+        if (item.tags && item.tags.length) newAsset.tags = item.tags;
+        if (item.validUntil) newAsset.validUntil = item.validUntil;
         d.assets.unshift(newAsset);
         render();
         showToast(T.toastAdded, function () {
@@ -1838,10 +2153,12 @@ const CLIENT_JS = `
       var dismiss = function () {
         var b = bridge();
         if (b && item.sourceType === 'proposal') {
+          if (dismissBtn) dismissBtn.disabled = true;
           b.reject(item.id, 'dismissed in UI').then(function () {
             showToast(T.toastRemoved);
             syncFromBridge();
           }).catch(function (err) {
+            if (dismissBtn) dismissBtn.disabled = false;
             showToast((locale === 'zh' ? '拒绝失败：' : 'Reject failed: ') + err.message);
           });
           return;
@@ -1863,20 +2180,31 @@ const CLIENT_JS = `
         el('button', { class: 'sm ghost', text: T.downloadDraft, onClick: function () {
           var draft = clone(item.draftProposal || { id: item.id, scope: 'memory', action: 'add', target: 'memory.jsonl' });
           draft.claim = item.body;
+          if (item.kind !== 'playbook') {
+            if (item.when) draft.when = item.when;
+            if (item.notWhen) draft.notWhen = item.notWhen;
+            if (item.tags && item.tags.length) draft.tags = item.tags;
+            if (item.validUntil) draft.validUntil = item.validUntil;
+          }
           downloadJson((item.id || 'proposal').replace(/[^a-zA-Z0-9_-]/g, '_') + '.json', draft);
         } }),
       ];
 
+      dismissBtn = el('button', { class: 'sm ghost', text: T.dismissBtn, onClick: dismiss });
+      acceptBtn = el('button', { class: 'primary sm', text: T.acceptBtn, onClick: accept });
       var rightBtns = [
-        el('button', { class: 'sm ghost', text: T.dismissBtn, onClick: dismiss }),
+        dismissBtn,
         !isDeferred ? el('button', { class: 'sm', text: T.deferBtn, onClick: function () { state.deferredIds[item.id] = true; render(); } }) : null,
-        el('button', { class: 'primary sm', text: T.acceptBtn, onClick: accept }),
+        acceptBtn,
       ];
 
+      var boundsEl = renderBounds(item);
       return el('article', { class: 'card', style: isDeferred ? 'opacity: 0.7;' : '' }, [
         el('div', { class: 'reason-bar', text: item.reason }),
         el('div', { class: 'meta-row', style: 'margin-bottom: 10px;' }, meta),
-        el('div', { class: 'field' }, [el('label', { text: T.titleLabel }), titleInput]),
+        boundsEl,
+        isLockedProposal ? el('div', { class: 'readonly-note', style: 'margin-top: 8px;', text: T.proposalLockedNote }) : null,
+        el('div', { class: 'field', style: boundsEl && !isLockedProposal ? 'margin-top: 10px;' : '' }, [el('label', { text: T.titleLabel }), titleInput]),
         el('div', { class: 'field' }, [el('label', { text: T.bodyLabel }), bodyInput]),
         renderBeforeAfter(item.beforeAfter),
         el('div', { class: 'pending-footer' }, [
@@ -1994,6 +2322,8 @@ const CLIENT_JS = `
 
   function openModal(id) {
     if (id === 'modal-digest') renderDigestModal();
+    if (id === 'modal-manual') { syncManualModeUi(); syncManualKindUi(); }
+    if (id === 'modal-export') renderExportPreview(state.exportPlan);
     document.getElementById(id).classList.add('open');
   }
   function closeModal(id) { document.getElementById(id).classList.remove('open'); }
@@ -2057,6 +2387,27 @@ const CLIENT_JS = `
       ]),
       el('div', { class: 'top-actions' }, [
         el('button', { class: 'sm', text: mode === 'example' ? T.switchToReal : T.switchToExample, onClick: function () { mode = mode === 'example' ? 'real' : 'example'; render(); } }),
+        bridge() ? el('button', {
+          class: 'sm',
+          text: state.exportPreparing ? T.exportPreparing : T.exportPreview,
+          disabled: (state.exportPreparing || state.exporting) ? 'disabled' : null,
+          onClick: function () {
+            var b = bridge();
+            if (!b || !b.exportPlan || state.exportPreparing || state.exporting) return;
+            state.exportPreparing = true;
+            render();
+            b.exportPlan().then(function (plan) {
+              state.exportPreparing = false;
+              state.exportPlan = plan;
+              render();
+              openModal('modal-export');
+            }).catch(function (err) {
+              state.exportPreparing = false;
+              render();
+              showToast(T.exportPreviewFailed + err.message);
+            });
+          },
+        }) : null,
         el('button', { class: 'sm', text: T.monthlyCard, onClick: function () { openModal('modal-digest'); } }),
         el('button', { class: 'primary sm', text: T.addManual, onClick: function () { openModal('modal-manual'); } }),
       ]),
@@ -2112,6 +2463,7 @@ const CLIENT_JS = `
       el('span', { text: 'nebis ' + (d.audit && d.audit.version ? d.audit.version : '') + ' · ' + d.generatedAt.slice(0, 16).replace('T', ' ') + ' UTC' }),
     ]));
 
+    syncManualModeUi();
     if (keepSearchFocus) {
       var nextSearch = document.getElementById('asset-search');
       if (nextSearch) {
@@ -2130,45 +2482,93 @@ const CLIENT_JS = `
       state.undoFn = null;
     });
 
-    ['modal-manual', 'modal-import', 'modal-digest'].forEach(function (id) {
+    ['modal-manual', 'modal-import', 'modal-digest', 'modal-export'].forEach(function (id) {
       var bg = document.getElementById(id);
       bg.addEventListener('click', function (e) { if (e.target === bg) closeModal(id); });
     });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        ['modal-manual', 'modal-import', 'modal-digest', 'modal-export'].forEach(closeModal);
+      }
+    });
+
+    document.getElementById('x-close').addEventListener('click', function () { closeModal('modal-export'); });
+    document.getElementById('x-cancel').addEventListener('click', function () { closeModal('modal-export'); });
+    document.getElementById('x-confirm').addEventListener('click', confirmExport);
 
     // Manual add modal
     var mTitle = document.getElementById('m-title');
     var mBody = document.getElementById('m-body');
     var mKind = document.getElementById('m-kind');
     var mCat = document.getElementById('m-cat');
+    var mBoundsWrap = document.getElementById('m-bounds-wrap');
+    var mWhen = document.getElementById('m-when');
+    var mNotWhen = document.getElementById('m-not-when');
+    var mTags = document.getElementById('m-tags');
+    var mValidUntil = document.getElementById('m-valid-until');
     var mBefore = document.getElementById('m-before');
     var mAfter = document.getElementById('m-after');
+    var mSave = document.getElementById('m-save');
+    mKind.addEventListener('change', syncManualKindUi);
+    syncManualKindUi();
+    syncManualModeUi();
+    function resetManualForm() {
+      mTitle.value = ''; mBody.value = ''; mBefore.value = ''; mAfter.value = '';
+      if (mWhen) mWhen.value = '';
+      if (mNotWhen) mNotWhen.value = '';
+      if (mTags) mTags.value = '';
+      if (mValidUntil) mValidUntil.value = '';
+      if (mBoundsWrap) mBoundsWrap.open = false;
+    }
     document.getElementById('m-cancel').addEventListener('click', function () { closeModal('modal-manual'); });
     document.getElementById('m-close').addEventListener('click', function () { closeModal('modal-manual'); });
-    document.getElementById('m-save').addEventListener('click', function () {
+    mSave.addEventListener('click', function () {
+      if (state.savingManual) return;
       var title = mTitle.value.trim();
       var body = mBody.value.trim();
       if (!title || !body) { showToast(T.needTitleBody); return; }
+      var isRule = mKind.value !== 'playbook';
+      var when = isRule && mWhen ? mWhen.value.trim() : '';
+      var notWhen = isRule && mNotWhen ? mNotWhen.value.trim() : '';
+      var tags = isRule && mTags ? parseTagsInput(mTags.value) : [];
+      if (isRule && tags.length) {
+        var tagErr = validateTags(tags);
+        if (tagErr) { showToast(tagErr); return; }
+      }
+      var validUntil = isRule && mValidUntil ? mValidUntil.value.trim() : '';
       var before = mBefore.value.trim();
       var after = mAfter.value.trim();
       var hasBa = Boolean(before && after);
       var b = bridge();
       if (b) {
-        b.capture({
-          scope: mKind.value === 'playbook' ? 'skill' : 'memory',
-          kind: mKind.value === 'playbook' ? 'playbook' : 'rule',
+        var payload = {
+          scope: isRule ? 'memory' : 'skill',
+          kind: isRule ? 'rule' : 'playbook',
           title: title,
           claim: body,
           body: body,
           tool: 'ui-manual',
           beforeAfter: hasBa ? { before: before, after: after } : undefined,
-        }).then(function () {
-          mTitle.value = ''; mBody.value = ''; mBefore.value = ''; mAfter.value = '';
+        };
+        if (when) payload.when = when;
+        if (notWhen) payload.notWhen = notWhen;
+        if (tags.length) payload.tags = tags;
+        if (validUntil) payload.validUntil = validUntil;
+        state.savingManual = true;
+        mSave.disabled = true;
+        mSave.textContent = T.saving;
+        b.capture(payload).then(function () {
+          resetManualForm();
           closeModal('modal-manual');
           state.tab = 'pending';
           showToast(locale === 'zh' ? '已写入待审提案（可在「待沉淀」核验采纳）' : 'Saved as pending proposal');
           syncFromBridge();
         }).catch(function (err) {
           showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+        }).finally(function () {
+          state.savingManual = false;
+          mSave.disabled = false;
+          syncManualModeUi();
         });
         return;
       }
@@ -2191,12 +2591,16 @@ const CLIENT_JS = `
         beforeAfter: hasBa ? { before: before, after: after } : null,
         shareReady: hasBa,
         shareReason: hasBa ? (locale === 'zh' ? '含前后对比示例，可推荐给团队' : 'Includes before/after example') : '',
-        copyPrompt: makeCopyPrompt(title, body, mKind.value),
+        copyPrompt: makeCopyPrompt(title, body, mKind.value, { when: when, notWhen: notWhen }),
         isPreviewDraft: true,
         audit: { storageKind: mKind.value === 'playbook' ? 'skill' : 'memory', scope: cur().scope, proposalId: null, hash: 'preview' },
       };
+      if (when) asset.when = when;
+      if (notWhen) asset.notWhen = notWhen;
+      if (tags.length) asset.tags = tags;
+      if (validUntil) asset.validUntil = validUntil;
       cur().assets.unshift(asset);
-      mTitle.value = ''; mBody.value = ''; mBefore.value = ''; mAfter.value = '';
+      resetManualForm();
       closeModal('modal-manual');
       state.tab = 'assets';
       render();
@@ -2298,7 +2702,7 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
       <h2>${t('手动记一条资产', 'Add an asset manually')}</h2>
       <button id="m-close" class="ghost sm" aria-label="close">✕</button>
     </div>
-    <p class="card-summary">${t('适用于任何封闭或网页端 AI。当前为离线预览页，保存后可下载 JSON 并用 nebis import --file <文件> --draft --write 落盘。', 'Works for any closed or web AI tool. Offline preview — download the JSON and run nebis import --file <file> --draft --write to persist.')}</p>
+    <p id="m-hint" class="card-summary">${t('适用于任何封闭或网页端 AI。当前为离线预览页，保存后可下载 JSON 并用 nebis import --file <文件> --draft --write 落盘。', 'Works for any closed or web AI tool. Offline preview — download the JSON and run nebis import --file <file> --draft --write to persist.')}</p>
     <div class="field-row">
       <div class="field">
         <label for="m-kind">${t('资产类型', 'Type')}</label>
@@ -2320,6 +2724,15 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
     </div>
     <div class="field"><label for="m-title">${t('一句话标题', 'Short title')}</label><input id="m-title" maxlength="120"></div>
     <div class="field"><label for="m-body">${t('可复用正文 / 约束', 'Reusable rule or playbook')}</label><textarea id="m-body"></textarea></div>
+    <details id="m-bounds-wrap" class="optional-drawer">
+      <summary>${t('适用场景 / 反例与有效期（可选）', 'Applicability, counter-example & expiry (optional)')}</summary>
+      <div class="field"><label for="m-when">${t('适用场景（什么时候用）', 'Applies when')}</label><input id="m-when" maxlength="200" placeholder="${t('例如：Java 8 Maven 多模块构建', 'e.g. Java 8 Maven multi-module builds')}"></div>
+      <div class="field"><label for="m-not-when">${t('不适用反例（什么时候别用）', 'Does not apply when')}</label><input id="m-not-when" maxlength="200" placeholder="${t('例如：Gradle 或单模块项目', 'e.g. Gradle or single-module repos')}"></div>
+      <div class="field-row">
+        <div class="field" style="margin-bottom:0;"><label for="m-tags">${t('标签（英文小写，逗号分隔）', 'Tags (lowercase, comma-separated)')}</label><input id="m-tags" maxlength="120" placeholder="api, maven"></div>
+        <div class="field" style="margin-bottom:0;"><label for="m-valid-until">${t('有效至（可选）', 'Valid until (optional)')}</label><input id="m-valid-until" type="date"></div>
+      </div>
+    </details>
     <div class="field-row">
       <div class="field"><label for="m-before">${t('之前示例（可选）', 'Before example (optional)')}</label><textarea id="m-before" style="min-height:60px;"></textarea></div>
       <div class="field"><label for="m-after">${t('之后示例（可选）', 'After example (optional)')}</label><textarea id="m-after" style="min-height:60px;"></textarea></div>
@@ -2358,6 +2771,21 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
       <button id="d-print">${t('打印 / 存为 PDF', 'Print / Save PDF')}</button>
       <button id="d-copy" class="soft">${t('复制 Markdown 汇报', 'Copy Markdown')}</button>
       <button id="d-done" class="primary">${t('关闭', 'Close')}</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-export" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>${t('导出预览', 'Export preview')}</h2>
+      <button id="x-close" class="ghost sm" aria-label="close">✕</button>
+    </div>
+    <p class="card-summary">${t('尚未写入。确认后将执行 nebis export --write，刷新记忆并更新宿主链接。', 'Nothing has been written yet. Confirming runs nebis export --write to refresh generated memory and update host links.')}</p>
+    <div id="x-preview"></div>
+    <div class="modal-foot">
+      <button id="x-cancel">${t('取消', 'Cancel')}</button>
+      <button id="x-confirm" class="primary">${t('确认导出', 'Export now')}</button>
     </div>
   </div>
 </div>

@@ -173,6 +173,12 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     assert.equal(htmlRes.status, 200)
     const html = await htmlRes.text()
     assert.ok(html.includes('/bridge.js'))
+    assert.ok(html.includes('id="modal-export"'))
+    const bridgeRes = await fetch(`${info.url}/bridge.js`)
+    assert.equal(bridgeRes.status, 200)
+    const bridgeJs = await bridgeRes.text()
+    assert.match(bridgeJs, /exportPlan: function/)
+    assert.match(bridgeJs, /exportNow: function \(\) \{ return post\('\/api\/export', \{ write: true \}\); \}/)
 
     // 2. Cross-origin rejected
     const xOrigin = await fetch(`${info.url}/api/capture`, {
@@ -190,17 +196,37 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     })
     assert.equal(noHdr.status, 403)
 
-    // 4. Valid capture writes pending proposal (never auto-merges) and can be accepted without --force
+    // 4. Valid capture (with applicability bounds) writes pending proposal, surfaces bounds in /api/data,
+    //    accepts without --force, and exports nebis-memory with bounds.
     const capRes = await fetch(`${info.url}/api/capture`, {
       method: 'POST',
       headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
-      body: JSON.stringify({ claim: '周报先写阻塞项再写进展', tool: 'ui-manual' }),
+      body: JSON.stringify({
+        claim: '周报先写阻塞项再写进展',
+        when: '跨部门研发周报',
+        notWhen: '日常站会口头同步',
+        tags: ['weekly', 'docs'],
+        validUntil: '2099-12-31',
+        tool: 'ui-manual',
+      }),
     })
     assert.equal(capRes.status, 200)
     const capData = await capRes.json()
     assert.equal(capData.source, 'human')
     assert.equal(capData.written.proposals.length, 1)
     const id = capData.written.proposals[0]
+
+    const dataRes = await fetch(`${info.url}/api/data`, {
+      headers: { origin: info.url, 'x-nebis-ui': '1' },
+    })
+    assert.equal(dataRes.status, 200)
+    const dataPayload = await dataRes.json()
+    const pendingItem = dataPayload.pending.find((p) => p.id === id)
+    assert.ok(pendingItem)
+    assert.equal(pendingItem.when, '跨部门研发周报')
+    assert.equal(pendingItem.notWhen, '日常站会口头同步')
+    assert.deepEqual(pendingItem.tags, ['weekly', 'docs'])
+    assert.equal(pendingItem.validUntil, '2099-12-31')
 
     const accRes = await fetch(`${info.url}/api/accept`, {
       method: 'POST',
@@ -211,6 +237,54 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     const accData = await accRes.json()
     assert.equal(accData.applied, true)
     assert.equal(fs.readdirSync(path.join(project, '.nebis', 'proposals', 'pending')).length, 0)
+
+    const memorySkillFile = path.join(project, '.nebis', 'skills', 'nebis-memory', 'SKILL.md')
+    assert.equal(fs.existsSync(memorySkillFile), false)
+    const previewRes = await fetch(`${info.url}/api/export`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(previewRes.status, 200)
+    const preview = await previewRes.json()
+    assert.equal(preview.dryRun, true)
+    assert.equal(preview.memory.wouldWrite, true)
+    assert.equal(fs.existsSync(memorySkillFile), false, 'export preview must not write nebis-memory')
+
+    const expRes = await fetch(`${info.url}/api/export`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({ write: true }),
+    })
+    assert.equal(expRes.status, 200)
+    const expData = await expRes.json()
+    assert.equal(expData.dryRun, false)
+    assert.equal(expData.memory.written, true)
+    const memSkill = fs.readFileSync(memorySkillFile, 'utf8')
+    assert.ok(memSkill.includes('(when: 跨部门研发周报)'), memSkill)
+    assert.ok(memSkill.includes('(not: 日常站会口头同步)'), memSkill)
+
+    // 4b. A conflict is still previewable; the write is refused with a clear error.
+    const conflictDir = path.join(project, '.claude', 'skills', 'nebis-memory')
+    fs.mkdirSync(conflictDir, { recursive: true })
+    fs.writeFileSync(path.join(conflictDir, 'SKILL.md'), 'handwritten')
+    const conflictPreviewRes = await fetch(`${info.url}/api/export`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(conflictPreviewRes.status, 200)
+    const conflictPreview = await conflictPreviewRes.json()
+    assert.equal(conflictPreview.dryRun, true)
+    assert.ok(conflictPreview.plans.some((p) => p.action === 'conflict'), JSON.stringify(conflictPreview.plans))
+    const conflictRes = await fetch(`${info.url}/api/export`, {
+      method: 'POST',
+      headers: { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1' },
+      body: JSON.stringify({ write: true }),
+    })
+    assert.equal(conflictRes.status, 400)
+    const conflictData = await conflictRes.json()
+    assert.match(conflictData.error, /refused/i)
 
     // 5. Reject moves proposal out of pending
     const cap2 = await fetch(`${info.url}/api/capture`, {

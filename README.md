@@ -22,8 +22,8 @@ To start using nebis in a project:
 
 1. **Install & connect a host**: `npm i -g @nebis/cli`, then see [Install](#install).
 2. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
-3. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--skill <name>` for a playbook, `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes, `nebis ui --write` for the offline AI asset library page (`nebis-ui` for the local `127.0.0.1` write-back bridge), or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
-4. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, Cursor, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture`, `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
+3. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--when <text>`, `--not-when <text>`, `--tags a,b`, `--valid-until YYYY-MM-DD` for memory applicability bounds; `--skill <name>` for a playbook; `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes, `nebis ui --write` for the offline AI asset library page (`nebis-ui` for the local `127.0.0.1` write-back bridge; its preview export shows the plan before `--write`), or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
+4. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, Cursor, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture` — including optional `when` / `notWhen` / `tags` / `validUntil` for memory rules — and `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
 
 ## Contents
 
@@ -291,7 +291,7 @@ See [packages/cli/README.md](packages/cli/README.md) for the complete command ta
 
 | Group | Key commands |
 |---|---|
-| Asset library & capture | `add`, `today`, `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`, `--scope`, `--host`), `recall` |
+| Asset library & capture | `add` (`--when`, `--not-when`, `--tags`, `--valid-until`), `today`, `ui` (`--write`, `--html`, `--examples`), `import` (`--file`, `--draft`, `--write`), `mcp` (`--list`, `--examples`, `--scope`, `--host`; `capture` accepts `when`, `notWhen`, `tags`, `validUntil`), `recall` |
 | Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` (`--write`, `--pack workbuddy`) |
 | Capture & reflect | `hook`, `record`, `reflect`, `reflect-submit`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
 | Asset quality & governance | `skills`, `knowledge`, `replay`, `versions`, `gaps`, `health`, `conflicts`, `stale`, `corrections`, `improve`, `patterns`, `recurrence` |

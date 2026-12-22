@@ -94,12 +94,18 @@ const BRIDGE_JS = `
   window.__nebisBridge = {
     mode: 'local-write',
     reload: function () {
-      return fetch('/api/data', { headers: { 'x-nebis-ui': '1' } }).then(function (r) { return r.json(); });
+      return fetch('/api/data', { headers: { 'x-nebis-ui': '1' } }).then(function (r) {
+        return r.json().then(function (d) {
+          if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+          return d;
+        });
+      });
     },
     capture: function (entry) { return post('/api/capture', entry); },
     accept: function (id) { return post('/api/accept', { id: id }); },
     reject: function (id, reason) { return post('/api/reject', { id: id, reason: reason || 'dismissed in UI' }); },
-    exportNow: function () { return post('/api/export', {}); },
+    exportPlan: function () { return post('/api/export', {}); },
+    exportNow: function () { return post('/api/export', { write: true }); },
   };
   window.dispatchEvent(new Event('nebis-bridge-ready'));
 })();
@@ -197,7 +203,29 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     }
 
     if (method === 'POST' && url === '/api/export') {
-      const out = parseJsonResult(runCli(['export', '--write', '--json', ...baseArgs()], { cwd }))
+      let request
+      try {
+        request = JSON.parse((await readBody(req)) || '{}')
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      const write = request?.write === true
+      const cliRes = runCli(['export', ...(write ? ['--write'] : []), '--json', ...baseArgs()], { cwd })
+      const out = parseJsonResult(cliRes)
+      // A dry run with refused paths still carries the plan the page needs.
+      // Keep it a successful preview so the UI can show the conflicts and
+      // disable its confirm button; an actual write stays a failed request.
+      if (!write && cliRes.status === 5 && out.data && typeof out.data === 'object' && Array.isArray(out.data.plans) && !out.data.error) {
+        out.ok = true
+        out.status = 200
+      }
+      if (!out.ok && out.data && typeof out.data === 'object' && !out.data.error) {
+        const plans = Array.isArray(out.data.plans) ? out.data.plans : []
+        const refused = plans.filter((p) => p.action === 'conflict' || p.action === 'error').length
+        out.data.error = refused > 0
+          ? `${refused} path(s) refused (existing files were not overwritten)`
+          : `nebis export exited with ${cliRes.status ?? 1}`
+      }
       return sendJson(res, out.status, out.data)
     }
 
