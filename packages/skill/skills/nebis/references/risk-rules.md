@@ -87,9 +87,10 @@ escalation from a serious one without opening the file.
   single run cannot opt out. The run pins the
   card by `taskHash`; the numbers describe the old commands, not the file on disk.
   Re-run the card, or re-propose against a run recorded after the edit.
-- `replay-image-digest-required`: `REPLAY_REQUIRE_IMAGE_DIGEST` is on and the
-  recorded Docker image is not pinned by an `@sha256:<64hex>` digest; re-run
-  with a digest-pinned image.
+- `replay-image-digest-required`: `REPLAY_REQUIRE_ISOLATION` and
+  `REPLAY_REQUIRE_IMAGE_DIGEST` are both on and the recorded Docker image is not
+  pinned by an `@sha256:<64hex>` digest; re-run with a digest-pinned image.
+  `REPLAY_REQUIRE_IMAGE_DIGEST` alone has no effect.
 - `evidence-observation-missing(<ids>)`: the cited `observationId` is not in the
   retained queue; cite an id printed by `nebis reflect` or check retention.
 - `evidence-observation-session-mismatch(<ids>)`: the cited `observationId`
@@ -255,7 +256,7 @@ one it overrode (`gate:replay-not-improved(tie)`):
   body than `patch.after`
 - `replay-task-changed(<task>)`: the card was edited after the run recorded it
 - `replay-not-isolated(executor=…)`: the store requires a sandboxed run
-- `replay-image-digest-required(<image>)`: the store requires the image to pin an `@sha256` digest
+- `replay-image-digest-required(<image>)`: the store requires isolation and the image to pin an `@sha256` digest
 - `replay-baseline-unmeasured(0/<runs> passes)`: a legacy baseline scored zero on
   every run, so the comparison had nothing on one side. The usual cause is a
   baseline command pointed at a file that did not exist yet (`cannot read …`
@@ -334,12 +335,14 @@ resource caps. `executor.mount` controls the workspace mount: `"ro"` (read-only)
 read-write and cleaned up after the run) or `"rw"` (legacy direct mount).
 `REPLAY_REQUIRE_ISOLATION: true` defaults to `"ro"`, refuses `"rw"`, refuses a
 non-`none` network, and with `REPLAY_REQUIRE_IMAGE_DIGEST: true` requires the
-image to pin an `@sha256:<64hex>` digest.
+image to pin an `@sha256:<64hex>` digest. `REPLAY_REQUIRE_IMAGE_DIGEST` only
+takes effect while `REPLAY_REQUIRE_ISOLATION: true`; setting it alone is ignored.
 Either way the commands are user-written: review the card before running it.
 `executor.args` is a short allowlist of resource/toolchain flags only
 (`--cpus`, `--memory`, `--platform`, `--pull`, `--read-only`, `--cap-drop`, …);
-host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, `--add-host`,
-capability additions (`--cap-add`) and devices are refused before any command runs.
+host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, `--tmpfs`,
+`--add-host`, capability additions (`--cap-add`) and devices are refused before
+any command runs.
 执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
 
 ## Rollback audit (T+7 by default)

@@ -30,7 +30,7 @@
 import os from 'node:os'
 
 import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mjs'
-import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
+import { die, out, resolveContext, warn } from './cli-core.mjs'
 import { listJobs, readPolicy } from './publish.mjs'
 import { oneLine } from './text.mjs'
 
@@ -162,8 +162,7 @@ export function cmdPull(flags, args, cwd) {
   const limit = parseLimit(flags.limit)
   if (limit === null) die(`--limit must be an integer from ${LIMITS.min} to ${LIMITS.max}`, 2)
 
-  const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const provider = resolveRemoteProvider({ config, env: process.env })
   // `pull` needs a remote provider; with none configured, say how to set one
   // instead of crashing.

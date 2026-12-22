@@ -18,7 +18,7 @@ import { SKILL_NAME, ValidationError } from './validate.mjs'
 import { layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
-import { KERNEL_ROOT, VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
 
 /**
  * Say what the renderer left out. A skill that claims to be project memory but
@@ -656,12 +656,12 @@ export function cmdExport(flags, cwd) {
   }
   // A non-zero exit still owes `--json` the documented `{error, code}` fields;
   // the payload keeps the plans so the caller can see what was refused.
-  if (refused.length > 0) {
-    payload.error = `${refused.length} path(s) refused — existing files were not overwritten`
-    payload.code = 5
-  }
-  out(payload, flags.json, lines.join('\n'))
-  // A refused path is a failed export. Exiting 0 let `export --write && ...`
-  // continue after a target had been skipped.
-  if (refused.length > 0) process.exit(5)
+  finish(
+    payload,
+    flags.json,
+    lines.join('\n'),
+    refused.length > 0
+      ? { code: EXIT_CODES.PARTIAL, error: `${refused.length} path(s) refused — existing files were not overwritten` }
+      : {},
+  )
 }

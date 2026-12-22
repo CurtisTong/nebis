@@ -396,7 +396,7 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       if (cfg.REPLAY_REQUIRE_ISOLATION === true && !isolatedExecutor(proposal.replay.executor ?? { type: proposal.replay.executorType })) {
         escalate.push('replay-not-isolated')
       }
-      if (cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(proposal.replay.executor ?? {})) {
+      if (cfg.REPLAY_REQUIRE_ISOLATION === true && cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(proposal.replay.executor ?? {})) {
         escalate.push('replay-image-digest-required')
       }
       // Repeating a run until one lands `improved` is a selection, not a
@@ -974,7 +974,7 @@ export function passesGate(proposal, config = {}, replayRun = null) {
         reason: `replay-not-isolated(${isolationLabel(replayRun.executor)})`,
       }
     }
-    if (cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(replayRun.executor)) {
+    if (cfg.REPLAY_REQUIRE_ISOLATION === true && cfg.REPLAY_REQUIRE_IMAGE_DIGEST === true && !digestPinned(replayRun.executor)) {
       return {
         pass: false,
         reason: `replay-image-digest-required(${replayRun.executor?.image ?? 'none'})`,

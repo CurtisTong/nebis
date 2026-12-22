@@ -17,7 +17,7 @@ import { ValidationError, assertProposalId, assertProposalShape, assertProposalS
 import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { die, out, resolveContext } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
 
@@ -140,8 +140,7 @@ function refreshMemorySkill(scope, cwd) {
 }
 
 export function cmdProposal(flags, args, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const action = args[0] ?? 'list'
   const id = args[1]
 
@@ -730,8 +729,7 @@ export function checkProposalLimit(config, pending, incoming) {
 }
 
 export function cmdPropose(flags, args, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const text = flags.file ? fs.readFileSync(flags.file, 'utf8') : null
   if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)', 2)
 

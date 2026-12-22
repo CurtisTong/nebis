@@ -78,6 +78,43 @@ test('SPEC-03: evidence observationId validation rejects malformed and duplicate
   }), ValidationError)
 })
 
+test('SPEC-03: proposal schema observationId rule matches validator', () => {
+  const schema = JSON.parse(fs.readFileSync(
+    path.join(REPO, 'packages', 'skill', 'skills', 'nebis', 'references', 'proposal.schema.json'), 'utf8',
+  ))
+  const rule = schema.properties.evidence.items.properties.observationId
+  const matchesSchema = (value) => value.length <= rule.maxLength && rule.oneOf.some((branch) =>
+    new RegExp(branch.pattern).test(value) &&
+    !(branch.not && new RegExp(branch.not.pattern).test(value)))
+  const base = {
+    id: 'p-20261222-001',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'A rule',
+    evidence: [{ session: 's', step: 1, signal: 'S1', observationId: 'obs-20261222-abcdef012345' }],
+  }
+  const samples = [
+    'obs-20261222-abcdef012345',
+    'safe-identifier_1',
+    'obs-20261222-xyz',
+    'obs-20261222-ABCDEF012345',
+    'obs-bad',
+    'bad id',
+    'x'.repeat(65),
+  ]
+  for (const observationId of samples) {
+    let accepted = true
+    try {
+      assertProposalShape({ ...base, evidence: [{ session: 's', step: 1, signal: 'S1', observationId }] })
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error
+      accepted = false
+    }
+    assert.equal(accepted, matchesSchema(observationId), JSON.stringify(observationId))
+  }
+})
+
 test('SPEC-03: observationId binds evidence to one queue record and rejects cross-record claims', (t) => {
   const { cwd, run } = sandbox(t)
   run(['init', '--scope', 'project', '--json'])

@@ -10,7 +10,7 @@ import os from 'node:os'
 import { ValidationError, assertSkillName } from './validate.mjs'
 import { acquireStoreLock, appendUsage, listProposals, memoryHash, readMemory, readSkill, readUsage } from './store.mjs'
 import { nowIso, oneLine, shortSessionId } from './util.mjs'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { EXIT_CODES, die, finish, out, resolveContext } from './cli-core.mjs'
 import { projectDigest } from './exposure-key.mjs'
 
 function countUnreadableMemory(scope, cwd) {
@@ -148,11 +148,7 @@ function usageAnyScope(flags, names, scope, cwd) {
 
   const where = fallback === null ? scope : `${scope} or ${fallback}`
   const payload = { recorded, unknown, invalid }
-  if (recorded.length === 0) {
-    payload.error = `no skill read was recorded (unknown: ${unknown.length}, invalid: ${invalid.length})`
-    payload.code = 1
-  }
-  out(
+  finish(
     payload,
     flags.json,
     [
@@ -160,10 +156,13 @@ function usageAnyScope(flags, names, scope, cwd) {
       ...unknown.map((name) => `skill:${oneLine(name)} is not a store skill in ${where}; skipped`),
       ...invalid.map((name) => `skill:${oneLine(name)} is not a valid skill name; skipped`),
     ].join('\n'),
+    recorded.length === 0
+      ? {
+          code: EXIT_CODES.FAILURE,
+          error: `no skill read was recorded (unknown: ${unknown.length}, invalid: ${invalid.length})`,
+        }
+      : {},
   )
-  // Nothing recorded is a failed call, not an empty success: the caller asked
-  // for reads to be written and none was.
-  if (recorded.length === 0) process.exitCode = 1
 }
 
 export function cmdUsage(flags, args, cwd) {
@@ -174,7 +173,7 @@ export function cmdUsage(flags, args, cwd) {
   if (flags.source !== undefined && !['plugin', 'agent'].includes(flags.source)) {
     die('usage --source is plugin or agent; native-hook is written by `nebis hook`', 2)
   }
-  const scope = resolvedScope(flags, cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const home = os.homedir()
 
   if (args.length === 0 || args[0] === 'list') {
@@ -192,8 +191,8 @@ export function cmdUsage(flags, args, cwd) {
     // `gc` prunes this log by `USAGE_RETENTION_DAYS`, so an empty file is "no
     // usage in the retained window", not "nothing was ever read" — and a count
     // of 3 is three reads in that window, not three ever.
-    const usageWindowDays = Number(loadConfig(cwd).USAGE_RETENTION_DAYS) > 0
-      ? Number(loadConfig(cwd).USAGE_RETENTION_DAYS)
+    const usageWindowDays = Number(config.USAGE_RETENTION_DAYS) > 0
+      ? Number(config.USAGE_RETENTION_DAYS)
       : 180
     const usageNote = `counts cover the last ${usageWindowDays}d; older records are pruned by gc`
     const lines = rows.length > 0

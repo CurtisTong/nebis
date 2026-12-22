@@ -26,7 +26,7 @@ nebis demo --locale zh
 
 ## 它拒绝做的事
 
-- 接受缺少 `evidence[]` 的提案，或在缺少有效 T2 `beforeAfter` 对比（默认）或缺少匹配 `replay.runId` 与 `candidateHash === sha256(patch.after)`（`SKILL_VERIFICATION: "replay"` 时）时合入技能改动。
+- 接受缺少 `evidence[]` 的提案，或在缺少有效 T2 `beforeAfter` 对比（默认）或缺少匹配 T3 `replay.runId` 与 `candidateHash === sha256(patch.after)`（`SKILL_VERIFICATION: "replay"` 或命中的 `SKILL_VERIFICATION_RULES` 规则要求回放时）时合入技能改动。
 - 为非零退出的 `number` 回放计分（`command-failed`），或采信提案自填的 σ 而不看实测方差。
 - 篡改风控规则（`rule-tampering`）、写入 `--scope team`，或覆盖 `baseHash` 已变更的技能与记忆（`--force` 也不行）。
 - 发布未合入提案、私有项目、带本机路径的正文，或在 `publish all` / 未带 `--force` 时发布缺少来源项目的个人记忆主张（对人工审阅过的跨项目/非 Git 个人记忆，可用单条显式 `publish <id> --scope user --write --force` 以 `project: global` 发布，本机路径等其余栅栏仍不可越过）。

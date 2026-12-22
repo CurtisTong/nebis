@@ -14,9 +14,7 @@
  *   <proposal-id>    why is this proposal not moving, and what would it take
  */
 
-import os from 'node:os'
-
-import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { VERSION, die, out, resolveContext } from './cli-core.mjs'
 import { listProposals } from './store.mjs'
 import { buildTrace } from './trace.mjs'
 import { adviceFor, categoryLabel, categoryOf, REFUSAL_CATEGORIES } from './refusal.mjs'
@@ -109,11 +107,8 @@ export async function cmdExplain(flags, args, cwd) {
   if (typeof ref !== 'string' || ref === '') {
     die('explain needs a refusal code (e.g. below-noise-floor) or a proposal id', 2)
   }
-  const scope = resolvedScope(flags, cwd)
-  const home = os.homedir()
-  const root = layout(scope, { cwd, home }).root
+  const { scope, root, config, home } = resolveContext({ flags, cwd })
   if (!exists(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
-  const config = loadConfig(cwd)
   assertDays(flags.days, 'explain')
   const locale = resolveLocale(flags.locale)
 

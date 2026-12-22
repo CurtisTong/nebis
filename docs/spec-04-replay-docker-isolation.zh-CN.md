@@ -58,10 +58,12 @@
 - `--pids-limit 256`
 - `--memory 1g`
 
+`DOCKER_EXTRA_ARGS` 白名单收紧：移除 `--tmpfs` 与 `--add-host`（防止覆盖只读挂载或改写容器 hosts 映射）。
+
 当 `config.REPLAY_REQUIRE_ISOLATION === true` 时：
 - 强制 `network === 'none'`（已有）；
 - 强制 `mount !== 'rw'`；
-- 可选配置 `REPLAY_REQUIRE_IMAGE_DIGEST: true`（默认 `false`），开启时要求 `image` 必须含 `@sha256:<64hex>`。
+- 可选配置 `REPLAY_REQUIRE_IMAGE_DIGEST: true`（默认 `false`），开启时要求 `image` 必须含 `@sha256:<64hex>`；该配置仅在隔离开启时生效。
 
 ### 3.3 失败关闭与运行记录
 

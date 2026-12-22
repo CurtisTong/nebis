@@ -16,7 +16,7 @@ import { findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
 import { BATCH_ID, acquireStoreLock, appendProposalMemory, closeBatch, layout, listProposals, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
 import { nowIso, oneLine } from './util.mjs'
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { die, out, resolveContext } from './cli-core.mjs'
 import { applyMemoryHistory } from './proposal.mjs'
 import { submissionSkipReason, submitReflection } from './reflect-submit.mjs'
 import { repeatedInBatch } from './gaps.mjs'
@@ -190,7 +190,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
 }
 
 export function cmdReflect(flags, cwd) {
-  const scope = resolvedScope(flags, cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const release = acquireStoreLock(scope, { cwd })
   try {
 
@@ -228,7 +228,7 @@ export function cmdReflect(flags, cwd) {
     // were already counted. `--cancel` never adopts anything.
     const autoMerge =
       reason === 'done' && !openBatch.submission
-        ? autoMergeMemoryAdds(scope, openBatch, loadConfig(cwd), cwd)
+        ? autoMergeMemoryAdds(scope, openBatch, config, cwd)
         : { enabled: false, merged: [], skipped: [] }
     const batch = closeBatch(scope, { reason, produced }, { cwd })
     const empty = produced === 0 && reason === 'done'
@@ -324,7 +324,7 @@ export async function cmdReflectSubmit(flags, args, cwd) {
   if (args.length || unsupported) die('unexpected reflect-submit arguments', 2)
   if (flags.check) return out({ supported: true }, flags.json)
   if (!flags.scope || !flags.json) die('reflect-submit requires --scope user|project --json', 2)
-  const scope = resolvedScope(flags, cwd)
+  const { scope } = resolveContext({ flags, cwd })
   const text = await readStdin({ maxBytes: 65536 })
   return out(submitReflection(scope, cwd, text, autoMergeMemoryAdds), true)
 }

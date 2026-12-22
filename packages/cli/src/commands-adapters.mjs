@@ -10,7 +10,7 @@ import os from 'node:os'
 import { allAdapters, inspectAll, verificationBadge } from './adapters.mjs'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.mjs'
 import { discoverProjectRoot } from './scope.mjs'
-import { KERNEL_ROOT, assertProjectDirectory, die, out } from './cli-core.mjs'
+import { EXIT_CODES, KERNEL_ROOT, assertProjectDirectory, die, finish, out } from './cli-core.mjs'
 
 export function cmdAdapters(flags, cwd) {
   const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
@@ -105,12 +105,14 @@ export function cmdAdapters(flags, cwd) {
           backup: r.backup ?? null,
         })),
     }
-    if (errors.length > 0) {
-      payload.error = `${errors.length} adapter(s) refused`
-      payload.code = 5
-    }
-    out(payload, flags.json, lines.join('\n'))
-    if (errors.length > 0) process.exit(5)
+    finish(
+      payload,
+      flags.json,
+      lines.join('\n'),
+      errors.length > 0
+        ? { code: EXIT_CODES.PARTIAL, error: `${errors.length} adapter(s) refused` }
+        : {},
+    )
     return
   }
 

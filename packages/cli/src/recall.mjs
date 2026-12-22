@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { KERNEL_ROOT, die, loadConfig, out, resolveContext, resolvedScope } from './cli-core.mjs'
 import { allAdapters } from './adapters.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
@@ -400,13 +400,13 @@ export function cmdRecall(flags, args, cwd) {
     die(`recall --preview --task-type needs one of ${recallTaskTypes.join(', ')}`, 2)
   }
   if (flags.preview) {
-    const scope = resolvedScope(flags, cwd)
+    const { scope, config } = resolveContext({ flags, cwd })
     const tools = allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((adapter) => adapter.id)
     if (flags.tool && !tools.includes(flags.tool)) die(`recall --preview needs one of ${tools.join(', ')}`, 2)
     // 没指定 --tool 就没有可信的宿主身份：不借用其他宿主的会话历史，也不伪造曝光。
     const key = flags.tool ? exposureKey(flags.tool, flags.session, cwd) : null
     const warnings = new Set()
-    const output = selectContext(text, scope, cwd, loadConfig(cwd), key, Date.now(), warnings, flags)
+    const output = selectContext(text, scope, cwd, config, key, Date.now(), warnings, flags)
     const { policy: p, bytes, estimatedTokens, headerBytes } = output
     const zh = chineseText(flags)
     const label = (key) => zh ? reasonZh[key] : key

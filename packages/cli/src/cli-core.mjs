@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { oneLine, readJson } from './util.mjs'
 import { chineseError, chineseText } from './locale.mjs'
-import { defaultWriteScope, discoverProjectRoot, resolveConfig } from './scope.mjs'
+import { defaultWriteScope, discoverProjectRoot, resolveConfig, scopeRoot } from './scope.mjs'
 
 export const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -163,9 +163,49 @@ export function out(value, asJson, raw) {
   else process.stdout.write((raw ?? JSON.stringify(value, null, 2)) + '\n')
 }
 
-export function loadConfig(cwd) {
-  const { __sources, ...config } = resolveConfig({ cwd })
+export function loadConfig(cwd, home = os.homedir()) {
+  const { __sources, ...config } = resolveConfig({ cwd, home })
   return config
+}
+
+/**
+ * Resolve the scope, store root and merged config together.
+ *
+ * Commands used to hand-write `resolvedScope` + `loadConfig` + `layout(...).root`
+ * in different orders; one helper keeps the project/home guard and config
+ * precedence identical everywhere.
+ */
+export function resolveContext({ flags = {}, cwd = process.cwd(), home = os.homedir() } = {}) {
+  const scope = resolvedScope(flags, cwd)
+  const config = loadConfig(cwd, home)
+  return { scope, root: scopeRoot(scope, { cwd, home }), config, cwd, home }
+}
+
+/** Process exit codes shared by commands that report a partial failure. */
+export const EXIT_CODES = {
+  OK: 0,
+  FAILURE: 1,
+  USAGE: 2,
+  REFUSED: 3,
+  ALREADY_SETTLED: 4,
+  PARTIAL: 5,
+}
+
+/**
+ * Emit a final payload and exit code in one place.
+ *
+ * For commands that still print a structured result on failure (export,
+ * adapters, gc, usage), `error` is folded into the same `{error, code}` JSON
+ * envelope `die` uses, so a non-zero exit and `--json` always agree.
+ */
+export function finish(value, asJson, raw, { code = EXIT_CODES.OK, error = null } = {}) {
+  let payload = value
+  if (error !== null && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    payload = { ...payload, error, code }
+  }
+  out(payload, asJson, raw)
+  if (code !== EXIT_CODES.OK) process.exitCode = code
+  return payload
 }
 
 export function assertProjectDirectory(scope, cwd) {

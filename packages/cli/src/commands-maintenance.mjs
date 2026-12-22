@@ -8,9 +8,9 @@
 
 import os from 'node:os'
 import { applyGc, planGc } from './gc.mjs'
-import { initScope, layout, withStoreLock } from './store.mjs'
+import { initScope, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
-import { assertProjectDirectory, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.mjs'
 
 export function cmdInit(flags, cwd) {
   // `init` creates a store, so it defaults to project rather than following
@@ -24,12 +24,11 @@ export function cmdInit(flags, cwd) {
 }
 
 export function cmdGc(flags, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const home = os.homedir()
-  if (!exists(layout(scope, { cwd, home }).root)) {
-    die(`no ${scope} store at ${layout(scope, { cwd, home }).root} — run nebis init first`, 2)
+  const { scope, root, config } = resolveContext({ flags, cwd })
+  if (!exists(root)) {
+    die(`no ${scope} store at ${root} — run nebis init first`, 2)
   }
-  const config = loadConfig(cwd)
+  const home = os.homedir()
   const result = withStoreLock(
     scope,
     () => applyGc(planGc(scope, { cwd, home, config }), { write: flags.write }),
@@ -85,12 +84,14 @@ export function cmdGc(flags, cwd) {
     warnings: result.warnings ?? [],
     failed: result.failed ?? 0,
   }
-  if ((result.failed ?? 0) > 0) {
-    payload.error = `${result.failed} deletion(s) failed`
-    payload.code = 1
-  }
-  out(payload, flags.json, text)
   // A deletion that did not happen is a runtime failure, not a success with a
   // warning: a cron job pruning the store needs to notice.
-  if (result.failed > 0) process.exit(1)
+  finish(
+    payload,
+    flags.json,
+    text,
+    (result.failed ?? 0) > 0
+      ? { code: EXIT_CODES.FAILURE, error: `${result.failed} deletion(s) failed` }
+      : {},
+  )
 }

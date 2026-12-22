@@ -14,7 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { die, out, resolveContext } from './cli-core.mjs'
 import { resolveLocale } from './locale.mjs'
 import { checkProposalLimit } from './proposal.mjs'
 import { normalize } from './record.mjs'
@@ -325,8 +325,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
 
   const locale = resolveLocale(flags.locale)
   const zh = locale === 'zh'
-  const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const draft = Boolean(flags.draft)
   const write = Boolean(flags.write)
   const ts = nowIso()

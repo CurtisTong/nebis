@@ -24,7 +24,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { VERSION, die, out, resolveContext } from './cli-core.mjs'
 import { lifecycleOf } from './lifecycle.mjs'
 import { refusalOfProposal, adviceFor } from './refusal.mjs'
 import { DEFAULT_LOCALE, resolveLocale } from './locale.mjs'
@@ -784,13 +784,11 @@ export function cmdTrace(flags, args, cwd) {
   if (flags.kind !== undefined && !['proposal', 'skill', 'session'].includes(flags.kind)) {
     die('--kind must be proposal, skill or session', 2)
   }
-  const scope = resolvedScope(flags, cwd)
-  const root = layout(scope, { cwd, home: os.homedir() }).root
+  const { scope, root, config, home } = resolveContext({ flags, cwd })
   if (!fs.existsSync(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
-  const config = loadConfig(cwd)
   const trace = buildTrace(scope, ref, {
     cwd,
-    home: os.homedir(),
+    home,
     kind: flags.kind ?? null,
     config,
     locale: resolveLocale(flags.locale),

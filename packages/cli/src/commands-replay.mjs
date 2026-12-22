@@ -12,7 +12,7 @@ import { ReplayError, resolveExecutor, runReplay, validateReplayTask } from './r
 import { ValidationError } from './validate.mjs'
 import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.mjs'
 import { nowIso, readJson } from './util.mjs'
-import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { KERNEL_ROOT, die, out, resolveContext } from './cli-core.mjs'
 import { replayRunHistory } from './proposal.mjs'
 
 /**
@@ -58,7 +58,7 @@ export function cmdReplay(flags, args, cwd) {
     return
   }
 
-  const scope = resolvedScope(flags, cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const action = args[0] ?? 'list'
 
   if (action === 'list') {
@@ -170,7 +170,7 @@ export function cmdReplay(flags, args, cwd) {
     // unusable image fails as a bad invocation, not as a failed measurement.
     let executor
     try {
-      executor = resolveExecutor(normalized, loadConfig(cwd))
+      executor = resolveExecutor(normalized, config)
     } catch (err) {
       if (err instanceof ReplayError) die(err.message, 2)
       throw err
@@ -186,7 +186,7 @@ export function cmdReplay(flags, args, cwd) {
     const targetBefore = readSkill(scope, normalized.target, { cwd })
     let result
     try {
-      result = runReplay(normalized, { cwd, runs, config: loadConfig(cwd) })
+      result = runReplay(normalized, { cwd, runs, config })
     } catch (err) {
       // A card the runner rejects (its artifact is missing, its score type is
       // unusable) is a bad invocation: the operator has to fix the card, and a

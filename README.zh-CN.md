@@ -231,7 +231,7 @@ nebis remote provider doctor
 | `RECALL_STACK_TAGS` | 可选的项目技术栈 slug 列表（最多 16 项，如 `["react", "typescript"]`）；显式声明不交集 `stack:` / `stack:<tag>` 的候选会被过滤，未声明技术栈的通用知识照常召回 |
 | `SKILL_VERIFICATION` | `"before-after"`（默认 T2 闸门，允许附带非空且不同 `beforeAfter` 示例的模板/SOP 通过）或 `"replay"`（严格脚本回放闸门） |
 | `SKILL_VERIFICATION_RULES` | 可选的按序规则（最多 32 条），按 `namePrefix` / `category` / `tag` 为单条技能指定 `"before-after"` 或 `"replay"`；首条命中生效，未命中回退到 `SKILL_VERIFICATION` |
-| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST` | 团队/CI 隔离策略（默认 `false`）：强制 Docker 网络 `none`、`mount` 默认 `"ro"` 并拒绝 `"rw"`，可选要求镜像固定 `@sha256` 摘要 |
+| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST` | 团队/CI 隔离策略（默认 `false`）：强制 Docker 网络 `none`、`mount` 默认 `"ro"` 并拒绝 `"rw"`，同时在 `REPLAY_REQUIRE_IMAGE_DIGEST` 开启时要求镜像固定 `@sha256` 摘要（摘要要求仅在隔离开启时生效） |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
 | `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
 | `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |

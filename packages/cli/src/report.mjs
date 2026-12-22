@@ -33,7 +33,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { VERSION, die, out, resolveContext } from './cli-core.mjs'
 import { assertDays } from './days.mjs'
 import { confidenceWordOf, isFixture, lifecycleSummary } from './lifecycle.mjs'
 import { judgeProposal } from './proposal.mjs'
@@ -920,16 +920,14 @@ export function formatReport(report) {
 }
 
 export function cmdReport(flags, cwd) {
-  const scope = resolvedScope(flags, cwd)
+  const { scope, root, config, home } = resolveContext({ flags, cwd })
   assertDays(flags.days, 'report')
   // "No store" and "a store with nothing in it" are different answers, and a
   // funnel of zeros is the wrong one for the first. `gc` refuses the same way.
-  const root = layout(scope, { cwd, home: os.homedir() }).root
   if (!exists(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
-  const config = loadConfig(cwd)
   const report = buildReport(scope, {
     cwd,
-    home: os.homedir(),
+    home,
     days: flags.days,
     config,
     locale: resolveLocale(flags.locale),
@@ -937,7 +935,7 @@ export function cmdReport(flags, cwd) {
   // `--write` is the artifact for somebody who is not at the terminal: the same
   // payload, rendered once into a file that needs nothing to open. The path is
   // in the payload too, so a script does not have to read the text view.
-  const written = flags.write ? writeReport(report, { cwd, home: os.homedir() }) : null
+  const written = flags.write ? writeReport(report, { cwd, home }) : null
   out(
     written === null ? report : { ...report, written },
     flags.json,

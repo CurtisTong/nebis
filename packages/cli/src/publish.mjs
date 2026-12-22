@@ -28,7 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mjs'
-import { die, loadConfig, out, resolvedScope, warn } from './cli-core.mjs'
+import { die, loadConfig, out, resolveContext, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
 import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.mjs'
@@ -329,8 +329,8 @@ function localPathIn(text) {
   if (home && home.length > 1 && value.includes(home)) return home
   // A path is a path whatever precedes it: Chinese prose puts no space before
   // `/Users/...`, and the old boundary `(?:^|[\s"'(=\`])` let that through.
-  // Only ASCII path/URL characters are excluded as a prefix, so `https://host/
-  // home/x` is not read as a local path while `见/Users/alice` is.
+  // Only ASCII path/URL characters are excluded as a prefix, so a URL path such
+  // as `example.test/home/x` is not read as a local path while `见/Users/alice` is.
   const posix = /(?:(?:file:\/\/\/?)|(?<![A-Za-z0-9_.:\/-]))(\/(?:Users|home|Volumes|private|tmp|var)\/[^\s"'`)]*)/.exec(value)
   if (posix) return posix[1]
   // Any drive-letter absolute path, with either separator, not only \Users\.
@@ -1103,8 +1103,7 @@ export function cmdProvider(flags, args, cwd) {
 }
 
 export function cmdPublish(flags, args, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd)
+  const { scope, config } = resolveContext({ flags, cwd })
   const policy = readPolicy(config)
   const activeProvider = resolveRemoteProvider({ config, env: process.env })
   // The resolved provider is the only source of provider identity in payloads

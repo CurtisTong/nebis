@@ -11,7 +11,7 @@ import {
   runReplay,
   validateReplayTask,
 } from '../src/replay.mjs'
-import { checkConfigValues, passesGate } from '../src/risk.mjs'
+import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
 
 const DIGEST = `node:22@sha256:${'a'.repeat(64)}`
 const task = (extra = {}) => validateReplayTask({
@@ -175,7 +175,7 @@ test('SPEC-04: Docker failures are recorded with explicit codes and fail the gat
   assert.equal(passesGate(proposal, {}, missing).pass, false)
 })
 
-test('SPEC-04: gate re-checks mount and image digest from the recorded executor', () => {
+test('SPEC-04: gate and classify re-check mount and image digest under REPLAY_REQUIRE_ISOLATION', () => {
   const isolated = {
     type: 'docker', image: DIGEST, network: 'none', args: [], mount: 'ro',
   }
@@ -189,4 +189,32 @@ test('SPEC-04: gate re-checks mount and image digest from the recorded executor'
     passesGate(proposal, cfg, passingRun({ ...isolated, image: 'node:22' })).reason,
     /replay-image-digest-required\(node:22\)/,
   )
+
+  const digestOnly = { REPLAY_REQUIRE_ISOLATION: false, REPLAY_REQUIRE_IMAGE_DIGEST: true }
+  const unpinned = { ...isolated, image: 'node:22' }
+  assert.equal(passesGate(proposal, digestOnly, passingRun(unpinned)).pass, true)
+
+  const classifiedProposal = {
+    scope: 'skill',
+    action: 'add',
+    target: 'probe',
+    patch: { after: 'new skill body\n' },
+    evidence: [{ session: 's1', step: 1, signal: 'S1' }],
+    replay: {
+      runId: 'r-spec04',
+      verdict: 'improved',
+      candidateVerified: true,
+      executor: unpinned,
+    },
+  }
+  const withoutIsolation = classify(classifiedProposal, {
+    ...digestOnly,
+    SKILL_VERIFICATION: 'replay',
+  })
+  assert.equal(withoutIsolation.escalate.includes('replay-image-digest-required'), false)
+  const withIsolation = classify(classifiedProposal, {
+    ...cfg,
+    SKILL_VERIFICATION: 'replay',
+  })
+  assert.equal(withIsolation.escalate.includes('replay-image-digest-required'), true)
 })
