@@ -45,14 +45,14 @@ export const JSON_CONTRACT = {
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
   today: {
-    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'priority', 'actions', 'warnings'],
-    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'priority', 'actions', 'warnings'],
-    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['priority', 'array'], ['actions', 'array'], ['warnings', 'string[]']],
+    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'actions', 'warnings'],
+    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['retireSuggestions', 'number'], ['priority', 'array'], ['actions', 'array'], ['warnings', 'string[]']],
   },
   knowledge: {
-    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
-    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean']],
+    required: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
+    allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
+    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['retireSuggestions', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean']],
   },
   stale: {
     required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
@@ -122,7 +122,7 @@ export const JSON_CONTRACT = {
     required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
     allowed: [
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
-      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected',
+      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'related',
     ],
   },
   // `notes` is always present (an empty array when there is nothing to say), so
@@ -136,7 +136,7 @@ export const JSON_CONTRACT = {
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes', 'verificationRequired'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],

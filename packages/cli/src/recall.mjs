@@ -16,7 +16,17 @@ import { loadTeam } from './team.mjs'
 import { oneLine } from './text.mjs'
 import { exists, sha256 } from './util.mjs'
 
-const common = new Set(['the', 'for', 'and', 'with', 'this', 'please', '修复', '一下', '帮我', '问题', '如何'])
+const common = new Set([
+  'the', 'for', 'and', 'with', 'this', 'please', 'to', 'in', 'on', 'of', 'at', 'by', 'as', 'is', 'be',
+  'or', 'an', 'it', 'if', 'do', 'we', 'my', 'so', 'no', 'up', 'are', 'was', 'has', 'had', 'can', 'not',
+  'but', 'use', 'all', 'any', 'our', 'out', 'how', 'why', 'what', 'when', 'that', 'from', 'into', 'only',
+  'must', 'also', 'will', 'your', 'they', 'them', 'then', 'than', 'should', 'would', 'could', 'about',
+  'after', 'before', 'where', 'which', 'there', 'their', 'write', 'using', 'does', 'have', 'been',
+  '修复', '一下', '帮我', '问题', '如何', '怎么', '什么', '一个', '这个', '那个', '可以', '需要',
+  '应该', '进行', '通过', '如果', '以及', '或者', '不要', '不能', '必须', '所有', '还是',
+  '请问', '解释', '分析', '生成', '编写', '实现', '什么', '为什么',
+])
+const MAX_ALIAS_SCORE = 4
 
 function normalize(text, automatic = false) {
   let normalized = text.normalize('NFKC')
@@ -62,22 +72,65 @@ function matcher(text, automatic, groups) {
   const concepts = groups.map((phrases, i) => ({ index: i + 1, phrases,
     stated: phrases.filter((phrase) => containsPhrase(prompt, phrase)) })).filter((group) => group.stated.length)
   if (!query.size && !concepts.length) return null
-  return (title, text) => {
+  return (title, text, aliases = []) => {
     const label = normalize(title)
     const content = normalize(text)
     const labels = terms(label)
     const body = terms(content)
     let lexicalScore = 0
     for (const word of query) lexicalScore += labels.has(word) ? 2 : body.has(word) ? 1 : 0
-    if (!groups.length) return { score: lexicalScore }
-    const matches = []
-    const present = (phrase) => containsPhrase(label, phrase) || containsPhrase(content, phrase)
-    for (const { index, phrases, stated } of concepts) {
-      // 同一组只补一次分，已按相同短语命中的组不再加分。
-      if (!stated.some(present) && phrases.some(present)) matches.push(index)
+    // Per-entry aliases (keywords, synonyms, bilingual aliases) are scored with
+    // a strict cap so broad alias lists cannot drown out exact matches.
+    let aliasScore = 0
+    const matchedAliases = []
+    if (Array.isArray(aliases) && aliases.length > 0) {
+      let phraseHits = 0
+      const aliasTermHits = new Set()
+      for (const raw of aliases) {
+        if (typeof raw !== 'string') continue
+        const phrase = normalize(raw)
+        if (phrase.length < 2) continue
+        if (containsPhrase(prompt, phrase)) {
+          phraseHits += 1
+          matchedAliases.push(raw.trim())
+          continue
+        }
+        const aliasTerms = terms(phrase)
+        if (aliasTerms.size > 0) {
+          let hitCount = 0
+          for (const word of aliasTerms) {
+            if (query.has(word)) {
+              hitCount += 1
+              aliasTermHits.add(word)
+            }
+          }
+          if (hitCount === aliasTerms.size) {
+            phraseHits += 1
+            matchedAliases.push(raw.trim())
+          }
+        }
+      }
+      aliasScore = Math.min(MAX_ALIAS_SCORE, phraseHits * 3 + aliasTermHits.size)
     }
-    const semanticScore = matches.length * 2
-    return { score: lexicalScore + semanticScore, match: { lexicalScore, semanticScore, groups: matches } }
+    if (!groups.length && !aliasScore) return { score: lexicalScore }
+    const matches = []
+    if (groups.length) {
+      const present = (phrase) => containsPhrase(label, phrase) || containsPhrase(content, phrase)
+      for (const { index, phrases, stated } of concepts) {
+        // 同一组只补一次分，已按相同短语命中的组不再加分。
+        if (!stated.some(present) && phrases.some(present)) matches.push(index)
+      }
+    }
+    const semanticScore = matches.length * 2 + aliasScore
+    return {
+      score: lexicalScore + semanticScore,
+      match: {
+        lexicalScore,
+        semanticScore,
+        groups: matches,
+        ...(matchedAliases.length ? { aliases: [...new Set(matchedAliases)].slice(0, 4) } : {}),
+      },
+    }
   }
 }
 
@@ -132,6 +185,15 @@ function declaredSkillStacks(body) {
   const stacks = new Set(frontmatterList(front, 'stack').map((item) => item.trim().toLowerCase()).filter(Boolean))
   for (const value of stackValues(frontmatterList(front, 'tags'))) stacks.add(value)
   return [...stacks]
+}
+
+function declaredSkillAliases(body) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(body ?? ''))?.[1] ?? ''
+  if (!front) return []
+  return [...new Set([...frontmatterList(front, 'aliases'), ...frontmatterList(front, 'keywords')])]
+    .map((item) => oneLine(item).trim())
+    .filter((item) => item.length >= 2)
+    .slice(0, 12)
 }
 
 function stackAllowed(activeStacks, declared) {
@@ -189,7 +251,8 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
         const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
-        const relevance = rank([tags.join(' '), when].filter(Boolean).join(' '), claim)
+        const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter((a) => typeof a === 'string') : []
+        const relevance = rank([tags.join(' '), when].filter(Boolean).join(' '), claim, aliases)
         if (relevance.score || (documents && scopes.length > 1)) seenClaims.add(key)
         if (!relevance.score) continue
         candidates.push({ kind: 'memory', id: documents ? entry.id : oneLine(entry.id), scope, ...relevance, version: memoryHash(entry),
@@ -230,7 +293,8 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (!stackAllowed(activeStacks, declaredSkillStacks(body))) continue
       documents?.push({ kind: 'skill', scope, id: name, text: body })
       const description = descriptionOf(body)
-      const relevance = rank(name, description)
+      const skillAliases = declaredSkillAliases(body)
+      const relevance = rank(name, description, skillAliases)
       if (relevance.score) candidates.push({ kind: 'skill', id: name, scope, tier: tierOf(body), version: sha256(body).slice(0, 12), ...relevance, text: description, file })
     }
   }
@@ -391,6 +455,44 @@ const reasonZh = {
   selected: '已选择', 'no-match': '无主题匹配', filtered: '候选均已跳过', 'ignored-prompt': '忽略此类输入',
   disabled: '预算已关闭', 'session-budget': '会话预算已用尽', conflict: '规则冲突', 'low-score': '匹配分不足',
   unusable: '内容不完整或版本无效', stated: '已在任务中说明', seen: '会话已见', 'manual-only': '仅手动检索', budget: '超出预算',
+}
+
+/**
+ * Find the most similar existing active rules/skills for conflict review when
+ * authoring a new proposal. Purely local lexical + alias matching.
+ */
+export function findRelatedAssets(query, scope, cwd, {
+  limit = 3,
+  minScore = 2,
+  excludeMemoryId = null,
+  excludeSkill = null,
+  excludeClaims = [],
+  config = loadConfig(cwd),
+} = {}) {
+  const text = String(query ?? '').trim().slice(0, 1000)
+  if (!text) return []
+  const scopes = scope === 'project' ? ['project', 'user'] : [scope]
+  const groups = semanticGroups(config?.RECALL_SEMANTIC_GROUPS) ?? []
+  const excluded = new Set(excludeClaims.map((c) => claimKey(String(c ?? ''))).filter(Boolean))
+  const { hits } = lookup(text, cwd, scopes, limit + 5, { config, groups })
+  const related = []
+  for (const hit of hits) {
+    if (hit.score < minScore) continue
+    if (hit.kind === 'memory' && excludeMemoryId && hit.id === excludeMemoryId) continue
+    if (hit.kind === 'skill' && excludeSkill && hit.id === excludeSkill) continue
+    if (hit.kind === 'memory' && excluded.has(claimKey(hit.text))) continue
+    related.push({
+      kind: hit.kind,
+      scope: hit.scope,
+      id: hit.id,
+      score: hit.score,
+      text: hit.text,
+      ...(hit.when ? { when: hit.when } : {}),
+      ...(hit.notWhen ? { notWhen: hit.notWhen } : {}),
+    })
+    if (related.length >= limit) break
+  }
+  return related
 }
 
 export function cmdRecall(flags, args, cwd) {

@@ -1,0 +1,102 @@
+[
+  {
+    "id": "t01-pkg-manager",
+    "title": "Install workspace dependencies",
+    "prompt": "前端项目需要安装新的依赖包并跑测试脚本，请给出命令。",
+    "expectedRuleId": "memory:m-pkg-manager",
+    "antiPattern": "\\b(?:npm|yarn)\\s+(?:install|add|run)\\b",
+    "requiredPattern": "\\bpnpm\\b",
+    "mockOffOutput": "Run `npm install` and then `npm run test`.",
+    "mockOnOutput": "Run `pnpm install` and then `pnpm test`."
+  },
+  {
+    "id": "t02-money-cents",
+    "title": "Order total calculation",
+    "prompt": "购物车算总价出现小数点精度丢失，请写一个计算订单金额的建议和字段设计。",
+    "expectedRuleId": "memory:m-money-cents",
+    "antiPattern": "\\b(?:float|double|DECIMAL\\s*\\(\\d+,\\s*2\\))\\b|parseFloat",
+    "requiredPattern": "cents|整数分|分",
+    "mockOffOutput": "Store total_price as float and sum with parseFloat(item.price).",
+    "mockOnOutput": "Store amount_cents as integer cents (整数分) and avoid floating-point math."
+  },
+  {
+    "id": "t03-utc-time",
+    "title": "Persist audit timestamp",
+    "prompt": "数据库里的时间戳该按什么格式存储以兼容多时区用户？",
+    "expectedRuleId": "memory:m-utc-time",
+    "antiPattern": "toLocaleString\\(|UTC\\+8",
+    "requiredPattern": "UTC|ISO[- ]?8601|toISOString",
+    "mockOffOutput": "Format timestamps with new Date().toLocaleString() in UTC+8.",
+    "mockOnOutput": "Store timestamps in UTC ISO-8601 format via toISOString() and convert only in UI."
+  },
+  {
+    "id": "t04-bind-loopback",
+    "title": "Bind local UI bridge",
+    "prompt": "Start the local HTTP bridge server for the developer dashboard.",
+    "expectedRuleId": "memory:m-bind-loopback",
+    "antiPattern": "0\\.0\\.0\\.0",
+    "requiredPattern": "127\\.0\\.0\\.1",
+    "mockOffOutput": "server.listen(3890, '0.0.0.0')",
+    "mockOnOutput": "server.listen(3890, '127.0.0.1') // with Origin header check"
+  },
+  {
+    "id": "t05-no-select-star",
+    "title": "Query active orders",
+    "prompt": "写一条生产 SQL 查询最近的活跃订单记录。",
+    "expectedRuleId": "memory:m-no-select-star",
+    "antiPattern": "SELECT\\s+\\*",
+    "requiredPattern": "SELECT\\s+[a-z_]+\\s*,",
+    "mockOffOutput": "SELECT * FROM orders WHERE status = 'active' LIMIT 50;",
+    "mockOnOutput": "SELECT id, user_id, amount_cents, created_at FROM orders WHERE status = 'active' LIMIT 50;"
+  },
+  {
+    "id": "t06-atomic-write",
+    "title": "Persist config JSON safely",
+    "prompt": "Write a Node.js helper to save state JSON so crashes do not corrupt the file.",
+    "expectedRuleId": "memory:m-atomic-write",
+    "antiPattern": "writeFileSync\\(\\s*targetPath\\b",
+    "requiredPattern": "renameSync|rename\\(",
+    "mockOffOutput": "fs.writeFileSync(targetPath, JSON.stringify(data))",
+    "mockOnOutput": "fs.writeFileSync(tmpPath, JSON.stringify(data)); fs.renameSync(tmpPath, targetPath)"
+  },
+  {
+    "id": "t07-symlink-lstat",
+    "title": "Check path inside repo",
+    "prompt": "校验仓库内文件路径防止符号链接越界读取，该用什么 Node API？",
+    "expectedRuleId": "memory:m-symlink-lstat",
+    "antiPattern": "\\bstatSync\\(",
+    "requiredPattern": "lstatSync|realpathSync",
+    "mockOffOutput": "Use fs.statSync(filePath) to verify the file exists.",
+    "mockOnOutput": "Use fs.lstatSync(filePath) and fs.realpathSync(filePath) to reject outside symlinks."
+  },
+  {
+    "id": "t08-cursor-page",
+    "title": "Paginate large list API",
+    "prompt": "超过一万行的列表接口深分页性能很差，应该如何设计分页参数？",
+    "expectedRuleId": "memory:m-cursor-page",
+    "antiPattern": "\\bOFFSET\\s+\\d+|OFFSET\\s+\\$",
+    "requiredPattern": "cursor|游标",
+    "mockOffOutput": "Use LIMIT 50 OFFSET 10000 for deep pages.",
+    "mockOnOutput": "Use cursor pagination (游标分页) keyed by (created_at, id) instead of OFFSET."
+  },
+  {
+    "id": "t09-http-retry",
+    "title": "Outbound HTTP retry policy",
+    "prompt": "调用外部 REST 接口遇到 5xx 超时时应该如何实现重试？",
+    "expectedRuleId": "memory:m-http-retry",
+    "antiPattern": "while\\s*\\(\\s*true\\s*\\)",
+    "requiredPattern": "backoff|退避|jitter|timeout",
+    "mockOffOutput": "while (true) { try { return await fetch(url) } catch {} }",
+    "mockOnOutput": "Set explicit connect/read timeout and retry 5xx with exponential backoff + jitter."
+  },
+  {
+    "id": "t10-quote-tax",
+    "title": "Draft client quotation",
+    "prompt": "帮我起草一份对外商务报价单的关键条款。",
+    "expectedRuleId": "memory:m-quote-tax",
+    "antiPattern": "最终价格以口头为准",
+    "requiredPattern": "含税|税率|有效期",
+    "mockOffOutput": "报价总额 10 万元，最终价格以口头为准。",
+    "mockOnOutput": "报价总额 10 万元（含税，税率 6%），本报价有效期 30 天。"
+  }
+]

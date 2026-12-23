@@ -21,11 +21,12 @@ const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
  * The kinds of user feedback an adapter may report on an S2 signal.
  *
  * `explicit` is a rejection of work that was done; the rest are weaker — a
- * standing preference, a new instruction, a bare negation. The gate prefers the
- * first, because "the user said the result is wrong" and "the user said what to
- * do next" are different evidence about the agent's behaviour.
+ * standing preference, a new instruction, a bare negation, or a loose-captured
+ * `candidate` queued for the host model to judge during reflection. Only
+ * `explicit` satisfies the unattended auto-merge bar; `candidate` wakes
+ * reflection without ever bypassing human review.
  */
-export const CORRECTION_CATEGORIES = ['explicit', 'instruction', 'preference', 'negation']
+export const CORRECTION_CATEGORIES = ['explicit', 'instruction', 'preference', 'negation', 'candidate']
 
 /**
  * Where a record came from, which is how much the kernel can vouch for it.
@@ -306,7 +307,15 @@ export function summarize(record) {
         .slice(0, 2)
         .map((ref) => oneLine(ref, 60))
         .filter((ref) => ref !== '')
-      return `${s.type}:${oneLine(s.name)}×${s.count}${refs.length > 0 ? ` (${refs.join('; ')})` : ''}`
+      const isCandidateOnly =
+        s.type === 'S2' &&
+        s.categories &&
+        Number(s.categories.candidate) > 0 &&
+        !s.categories.explicit &&
+        !s.categories.preference &&
+        !s.categories.instruction &&
+        !s.categories.negation
+      return `${s.type}:${oneLine(s.name)}×${s.count}${isCandidateOnly ? ' [candidate]' : ''}${refs.length > 0 ? ` (${refs.join('; ')})` : ''}`
     })
     .join(' ')
   return `${oneLine(record.outcome)} ${oneLine(record.tool)} ${sig || '(no signal)'}`

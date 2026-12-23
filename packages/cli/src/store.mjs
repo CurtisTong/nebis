@@ -314,6 +314,7 @@ function memoryProposalHash(p) {
   const fields = [p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
     p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]
   if (p.when !== undefined || p.notWhen !== undefined) fields.push(p.when, p.notWhen)
+  if (p.aliases !== undefined) fields.push(p.aliases)
   return sha256(JSON.stringify(fields))
 }
 
@@ -615,7 +616,7 @@ export function replayLedger(scope, opts = {}) {
  */
 function inheritedLifecycle(proposal, target) {
   const out = {}
-  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen']) {
+  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases']) {
     if (proposal[field] !== undefined) out[field] = proposal[field]
     else if (target[field] !== undefined) out[field] = target[field]
   }

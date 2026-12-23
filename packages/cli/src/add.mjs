@@ -90,16 +90,20 @@ export async function cmdAdd(flags, args, cwd, readStdin) {
     ['when', flags.when],
     ['notWhen', flags['not-when']],
     ['tags', flags.tags],
+    ['aliases', flags.aliases],
     ['validUntil', flags['valid-until']],
   ].filter(([, val]) => val !== undefined)
   if (isSkill && memoryMeta.length > 0) {
-    die('--when, --not-when, --tags, and --valid-until apply to memory rules, not --skill playbooks', 2)
+    die('--when, --not-when, --tags, --aliases, and --valid-until apply to memory rules, not --skill playbooks', 2)
   }
   if (!isSkill) {
     if (typeof flags.when === 'string' && flags.when.trim()) entry.when = oneLine(flags.when).trim()
     if (typeof flags['not-when'] === 'string' && flags['not-when'].trim()) entry.notWhen = oneLine(flags['not-when']).trim()
     if (typeof flags.tags === 'string' && flags.tags.trim()) {
       entry.tags = flags.tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
+    }
+    if (typeof flags.aliases === 'string' && flags.aliases.trim()) {
+      entry.aliases = flags.aliases.split(/[,，]/).map((a) => oneLine(a).trim()).filter(Boolean)
     }
     if (typeof flags['valid-until'] === 'string' && flags['valid-until'].trim()) entry.validUntil = flags['valid-until'].trim()
   }

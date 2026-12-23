@@ -1,0 +1,240 @@
+{"id":"c001","text":"不对，这里应该返回数组而不是对象。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c002","text":"不是这样写的，参数顺序反了。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c003","text":"又错了，我说过不要动旧的数据库迁移文件。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c004","text":"重做，这段 SQL 会触发全表扫描。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c005","text":"还是不行，刷新页面后状态又丢了。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c006","text":"不是这个文件，我要改的是服务端路由。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c007","text":"重新来，你的正则把正常 URL 也拦掉了。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c008","text":"写错了，状态码应该是 409 而不是 400。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c009","text":"逻辑反了，过期时间小于当前时间才是失效。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c010","text":"不行，这样会把生产环境的缓存全清掉。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c011","text":"搞错了，我要的是增量同步不是全量覆盖。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c012","text":"你漏掉了空数组的情况，跑起来直接崩了。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c013","text":"完全理解偏了，我只需要输出 diff 摘要。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c014","text":"不对劲，日志里还是打印了明文 token。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c015","text":"这个方案跑不通，CI 里没有 docker 权限。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c016","text":"你把原本的错误处理吞掉了，这样排查不了问题。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c017","text":"不对，时区不能写死 UTC+8，要按用户设置来。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c018","text":"重新做吧，这个组件拆得太碎了。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c019","text":"结果不对，合计数比明细多了两条。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c020","text":"别瞎改，这里本来就是故意保留兼容字段的。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c021","text":"这版还是报错，端口冲突没解决。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c022","text":"你改坏了原本通过的单测。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c023","text":"不对，这里应该按创建时间倒序排列。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c024","text":"不是这个意思，我是让你加校验不是删字段。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c025","text":"算错了，折扣要在税前扣减。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c026","text":"这里不用重做，但分页查询那段逻辑错了要重写。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c027","text":"输出格式还是不对，CSV 不能带 BOM 头。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c028","text":"你把我的配置覆盖掉了，赶紧恢复。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c029","text":"这不符合我们的接口规范，字段名必须用 snake_case。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c030","text":"不对，软删除的记录不能出现在统计总数里。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c031","text":"没生效，刷新后还是旧数据。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c032","text":"这里有 bug，并发写入会丢最后一行。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c033","text":"不是这样，重试应该带指数退避而不是死循环。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c034","text":"错了，不能在事务里发 HTTP 请求。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c035","text":"还是不行，Windows 下路径分隔符会炸。","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_cn"}
+{"id":"c036","text":"Wrong, that mutates the original input array.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c037","text":"That's not what I asked for; keep the existing CLI flags.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c038","text":"Redo this without adding third-party dependencies.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c039","text":"Not what I meant — we need cursor pagination, not offset.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c040","text":"You broke the existing auth middleware tests.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c041","text":"Wait, that's backwards: sort descending, not ascending.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c042","text":"Still failing on empty stdin.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c043","text":"That is wrong, it drops millisecond precision.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c044","text":"No, this leaks the temp directory on failure.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c045","text":"Actually that's incorrect; the lock must be released in finally.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c046","text":"You missed the null check on user.profile.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c047","text":"This doesn't work on Node 20, revert the syntax.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c048","text":"Wrong file, edit the server handler not the client mock.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c049","text":"That's not right, the exit code should be 2 for bad arguments.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c050","text":"Redo the migration script so it is idempotent.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c051","text":"You overwrote the custom headers instead of merging them.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c052","text":"No, that regex catastrophically backtracks on long lines.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c053","text":"Still broken — the cache key ignores locale.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c054","text":"That's off by one on the last page.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c055","text":"Not what we want; never swallow JSON parse errors silently.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c056","text":"Wrong approach, do not shell out to curl inside the kernel.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c057","text":"You changed the public API signature without asking.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c058","text":"That broke Windows path normalization.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c059","text":"No, we cannot buffer the whole 500MB file in memory.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c060","text":"This returns NaN when the denominator is zero.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c061","text":"No need to redo the UI, but the backend validation is wrong.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c062","text":"You forgot to handle symlinks pointing outside the repo.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c063","text":"Wrong branch — we target release/2.x, not main.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c064","text":"That's not valid YAML frontmatter.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c065","text":"Redo this test so it uses an isolated temp HOME.","isCorrection":true,"category":"explicit","temporary":false,"slice":"explicit_en"}
+{"id":"c066","text":"以后都用 pnpm，不要用 npm。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c067","text":"往后所有新增注释都用中文写。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c068","text":"以后不要再帮我自动执行 git commit 了。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c069","text":"以后别在报错信息里打印绝对路径。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c070","text":"不要再引入新的第三方依赖包。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c071","text":"以后提交前都先跑一遍 smoke 测试。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c072","text":"记住，这个项目一律用单引号且不加分号。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c073","text":"从现在开始，所有金额字段都用整数分表示。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c074","text":"以后就按这个模板写变更说明。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c075","text":"往后遇到 schema 改动都要同步更新中英文 README。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c076","text":"以后不要用 any 类型，必须写明接口定义。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c077","text":"下次写 SQL 记得全部显式列出字段名，别用 SELECT *。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c078","text":"以后默认只改最小范围，不要顺手重构无关代码。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c079","text":"不要再把测试夹具写到用户主目录里。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c080","text":"以后对外报价文档必须注明含税与有效期。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c081","text":"往后日志脱敏都走统一的 secrets 模块。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c082","text":"以后别在循环里直接 await 串行查库。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c083","text":"以后所有命令行工具都支持 --json 输出。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c084","text":"请一直保持回复简洁，先给结论再给细节。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c085","text":"以后不要用正则去解析嵌套 HTML。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c086","text":"往后所有时间字段统一存 ISO 8601 UTC 字符串。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c087","text":"以后不再维护旧版 v1 接口，新功能只加在 v2。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c088","text":"记住，部署脚本默认 dry-run，显式传 --apply 才执行。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c089","text":"以后别把调试用的 console.log 留在源码里。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c090","text":"以后改完前端样式都截图给我确认。","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_cn"}
+{"id":"c091","text":"Always do a dry run before deleting production files.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c092","text":"From now on, use vitest instead of jest in this repo.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c093","text":"Never commit real session transcripts or local paths.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c094","text":"Don't ever run git push without my explicit approval.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c095","text":"Always use node:test for CLI unit tests here.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c096","text":"Going forward, keep PR descriptions under five bullet points.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c097","text":"Remember to clear NEBIS_TEAM_DIR in every test fixture.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c098","text":"Never bind local dev servers to 0.0.0.0; use 127.0.0.1.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c099","text":"Always do schema validation before acquiring the store lock.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c100","text":"From now on, write error messages as a single line.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c101","text":"Prefer native fetch over axios in all new services.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c102","text":"Don't use default exports in shared utility modules.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c103","text":"Always sort JSON keys deterministically when snapshotting.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c104","text":"Make sure every SQL migration includes a rollback plan.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c105","text":"Never hardcode timeouts without an env override.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c106","text":"From now on, include both CN and EN examples in docs.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c107","text":"Don't auto-format untouched files in the same diff.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c108","text":"Always check lstatSync instead of statSync for symlinks.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c109","text":"Keep functions pure unless they live in store.mjs.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c110","text":"Never echo raw credentials in stderr output.","isCorrection":true,"category":"preference","temporary":false,"slice":"preference_en"}
+{"id":"c111","text":"改成流式读取，别一次性 readFileSync。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c112","text":"改一下这里的报错文案，要写明缺失的字段名。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c113","text":"把这里的 Map 换成普通 Set 就够了。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c114","text":"用原生 crypto.randomUUID 代替 nanoid。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c115","text":"改成按行解析 JSONL，跳过空行。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c116","text":"把超时时间改一下，从 5 秒调到 15 秒。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c117","text":"这里的按钮文案改成“确认并发布”。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c118","text":"换成递归目录遍历，深度限制 3 层。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c119","text":"把默认端口改成 3890。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c120","text":"改一下函数签名，用 options 对象传参。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c121","text":"用原子写入（先写临时文件再 rename）代替直接覆盖。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c122","text":"改成严格模式，遇到未知参数直接退出码 2。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c123","text":"把这里的正则改成大小写不敏感。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c124","text":"改一下排序规则，先按分数降序再按 ID 升序。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c125","text":"把并发上限改成 4，避免把接口打挂。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c126","text":"换成表格输出，别用长段纯文本。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c127","text":"把返回值改成包含 precision 和 recall 两个字段。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c128","text":"改一下路径拼接，统一用 path.join。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c129","text":"把缓存过期时间改成 10 分钟。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c130","text":"用白名单校验代替黑名单过滤。","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_cn"}
+{"id":"c131","text":"Use pnpm instead of npm for this script.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c132","text":"Return an empty array instead of null when nothing matches.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c133","text":"Use path.resolve instead of string concatenation.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c134","text":"Switch the output format to NDJSON instead.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c135","text":"Use a Set instead of Array.includes inside the loop.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c136","text":"Pass cwd explicitly instead of relying on process.cwd().","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c137","text":"Use sha256 instead of md5 for the content fingerprint.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c138","text":"Log to stderr instead of stdout so --json stays clean.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c139","text":"Use BigInt instead of Number for 64-bit snowflake IDs.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c140","text":"Change the retry delay to exponential backoff.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c141","text":"Split this helper into its own module instead.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c142","text":"Use spawnSync with an argv array instead of a shell string.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c143","text":"Rename the flag to --dry-run instead of --preview.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c144","text":"Use UTF-8 fatal decoding instead of silent replacement.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c145","text":"Filter out deprecated skills before ranking instead.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c146","text":"No, stop and check the diff first.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c147","text":"Nope, try a simpler approach.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c148","text":"No, don't touch the lockfile.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c149","text":"Don't mock the filesystem in this integration test.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c150","text":"No. Keep the original function name.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c151","text":"Don't delete the archive directory.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c152","text":"Nope, that's too invasive.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c153","text":"No, leave the defaults untouched.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c154","text":"Don't add a new CLI flag for this.","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c155","text":"别这样写，太绕了。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c156","text":"不要改这个公共接口。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c157","text":"算了，别动配置结构。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c158","text":"不，先回滚刚才那次编辑。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c159","text":"别加外部包，原生实现就行。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c160","text":"不要自动格式化整个文件。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
+{"id":"c161","text":"这次先跳过 lint，我本地调试完再开。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c162","text":"临时把超时改成 60 秒，跑完这批就改回去。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c163","text":"这轮先不用跑全量测试，只跑 smoke。","isCorrection":true,"category":"negation","temporary":true,"slice":"temporary_mixed"}
+{"id":"c164","text":"仅限当前任务，把日志级别调成 debug。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c165","text":"暂时先用 mock 数据代替真实接口。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c166","text":"这一次不对也没关系，先把脚本跑通再改。","isCorrection":true,"category":"explicit","temporary":true,"slice":"temporary_mixed"}
+{"id":"c167","text":"本次发布先手动改一下版本号。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c168","text":"这回先改成单线程跑，方便看堆栈。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c169","text":"Just once, disable strict mode for this migration.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c170","text":"For now, use a hardcoded fixture instead of the live API.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c171","text":"This time, skip the Docker build step.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c172","text":"Temporarily bump the limit to 100 for this debug session.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c173","text":"One-off request: output CSV instead of JSON for this report.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c174","text":"Don't run the full suite this turn, just the parser test.","isCorrection":true,"category":"negation","temporary":true,"slice":"temporary_mixed"}
+{"id":"c175","text":"只限当前脚本，允许读本地 /tmp 目录。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c176","text":"What is wrong with this build?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c177","text":"Why did the CI pipeline fail on macOS?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c178","text":"How do we redo the index if it gets corrupted?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c179","text":"Should we use pnpm instead of npm here?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c180","text":"Can you check if anything is wrong with the schema?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c181","text":"Do we need to change the lock timeout?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c182","text":"Where is the error message defined?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c183","text":"Is this regex wrong for IPv6 addresses?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c184","text":"为什么这里会报权限错误？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c185","text":"怎么改成支持流式输出？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c186","text":"是不是这里的排序逻辑不对？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c187","text":"能不能以后都自动导出？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c188","text":"有没有可能缓存键冲突了？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c189","text":"如何排查这个超时问题？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c190","text":"哪个文件负责处理 hooks？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c191","text":"可不可以换成 SQLite 存储？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c192","text":"是否需要重做这批历史数据？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c193","text":"请问这两条规则为什么冲突了？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c194","text":"这个字段为什么叫 notWhen？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c195","text":"这个配置项以后再说，先看主流程行不行？","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
+{"id":"c196","text":"这里不用重做，保持原样就可以。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c197","text":"没必要改这个文件，直接提交吧。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c198","text":"没错，就是要这个效果。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c199","text":"不是错在这里，是上游接口返回空了。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c200","text":"不需要重新来，继续往下做。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c201","text":"不必改变量名，现在很清晰。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c202","text":"没有错，测试预期本来就是退出码 3。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c203","text":"这个对称布局不对的地方？没有，它本身是不对称设计。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c204","text":"That is not wrong, keep it as-is.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c205","text":"No need to redo the benchmark, the numbers are clear.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c206","text":"You don't have to change the README yet.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c207","text":"Nothing is wrong with that implementation.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c208","text":"Never mind, that wasn't wrong after all.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c209","text":"以后再说吧，先把当前 PR 合了。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c210","text":"无需重做，直接复用上次的产物。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_negated"}
+{"id":"c211","text":"No problem, looks great!","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c212","text":"No worries, we can clean that up in a follow-up.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c213","text":"Not sure which Node version CI runs on.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c214","text":"I don't know why the remote server timed out.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c215","text":"No idea where that env var gets injected.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c216","text":"Not now, let's finish step 2 first.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c217","text":"Looks good to me, please proceed.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c218","text":"Thanks, that solved the race condition.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c219","text":"Run the full test suite and summarize any failures.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c220","text":"Add unit tests for the new secrets module.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c221","text":"Summarize the git diff since main.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c222","text":"Explain how recall scoring works in recall.mjs.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c223","text":"Check whether packages/cli has any runtime dependencies.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c224","text":"List all open proposals in project scope.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c225","text":"Create a benchmark script under benchmarks/.","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c226","text":"没问题，继续下一步。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c227","text":"好的，按这个方案推进。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c228","text":"不错，报错提示比之前清楚多了。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c229","text":"帮我给登录接口加上限流中间件。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c230","text":"看一下最近的提交记录，总结一下改动。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c231","text":"帮我排查一下为什么构建产物变大了。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c232","text":"给这个函数补上 JSDoc 注释。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c233","text":"进入第二步开发。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c234","text":"需要实施，按推荐方案来做。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c235","text":"把这两段重复的逻辑抽成一个公共函数。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c236","text":"跑一遍 npm run smoke 确认没有回归。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c237","text":"查一下 README 里有没有过时的命令说明。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c238","text":"帮我写个脚本统计每个模块的测试耗时。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c239","text":"这个设计很干净，可以合并。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}
+{"id":"c240","text":"先看看目录结构再决定放哪。","isCorrection":false,"category":null,"temporary":false,"slice":"negative_normal"}

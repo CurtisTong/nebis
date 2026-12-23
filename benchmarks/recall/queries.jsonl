@@ -1,0 +1,48 @@
+{"id":"q01","query":"怎么用 pnpm 安装依赖","expected":["memory:m-pkg-manager"],"slice":"lexical"}
+{"id":"q02","query":"大表加索引怎么避免 DDL 锁表","expected":["memory:m-sql-migration"],"slice":"lexical"}
+{"id":"q03","query":"outbound HTTP retry exponential backoff","expected":["memory:m-http-retry"],"slice":"lexical"}
+{"id":"q04","query":"订单金额字段要不要用整数分表示","expected":["memory:m-money-cents"],"slice":"lexical"}
+{"id":"q05","query":"store timestamps in UTC ISO-8601","expected":["memory:m-utc-time"],"slice":"lexical"}
+{"id":"q06","query":"CLI tests isolated temporary HOME","expected":["memory:m-test-home"],"slice":"lexical"}
+{"id":"q07","query":"列表接口游标分页不要用 OFFSET","expected":["memory:m-cursor-page"],"slice":"lexical"}
+{"id":"q08","query":"local HTTP server bind 127.0.0.1","expected":["memory:m-bind-loopback"],"slice":"lexical"}
+{"id":"q09","query":"给客户写商务报价单要注明含税和有效期","expected":["memory:m-quote-tax"],"slice":"lexical"}
+{"id":"q10","query":"校验文件路径防止符号链接越界用 lstatSync","expected":["memory:m-symlink-lstat"],"slice":"lexical"}
+{"id":"q11","query":"write state files atomically rename JSON","expected":["memory:m-atomic-write"],"slice":"lexical"}
+{"id":"q12","query":"release checklist before npm publish","expected":["skill:release-checklist"],"slice":"lexical"}
+{"id":"q13","query":"前端项目该选哪个包管理工具来拉库","expected":["memory:m-pkg-manager"],"slice":"synonym"}
+{"id":"q14","query":"给千万级用户表加字段怕阻塞线上流量","expected":["memory:m-sql-migration"],"slice":"synonym"}
+{"id":"q15","query":"calling upstream microservice fails intermittently, how should I handle transient 502s","expected":["memory:m-http-retry"],"slice":"synonym"}
+{"id":"q16","query":"购物车算总价出现小数点精度丢失怎么规避","expected":["memory:m-money-cents"],"slice":"synonym"}
+{"id":"q17","query":"saving user event clock values across regions","expected":["memory:m-utc-time"],"slice":"synonym"}
+{"id":"q18","query":"preventing test suite from polluting developer personal folder","expected":["memory:m-test-home"],"slice":"synonym"}
+{"id":"q19","query":"翻到第 500 页查询特别慢该怎么改造","expected":["memory:m-cursor-page"],"slice":"synonym"}
+{"id":"q20","query":"expose companion web dashboard safely on developer laptop","expected":["memory:m-bind-loopback"],"slice":"synonym"}
+{"id":"q21","query":"准备发给甲方的价格明细表有哪些必填条款","expected":["memory:m-quote-tax"],"slice":"synonym"}
+{"id":"q22","query":"防目录穿越和软链逃逸该怎么检查","expected":["memory:m-symlink-lstat"],"slice":"synonym"}
+{"id":"q23","query":"prevent corrupted config file when process crashes mid-save","expected":["memory:m-atomic-write"],"slice":"synonym"}
+{"id":"q24","query":"线上出事故了需要写一份事后总结报告","expected":["skill:incident-postmortem"],"slice":"synonym"}
+{"id":"q25","query":"which package manager should I use for installing node modules in this repo","expected":["memory:m-pkg-manager"],"slice":"bilingual"}
+{"id":"q26","query":"how to add an index on a large production table without locking","expected":["memory:m-sql-migration"],"slice":"bilingual"}
+{"id":"q27","query":"调用第三方接口超时和 5xx 重试退避怎么配","expected":["memory:m-http-retry"],"slice":"bilingual"}
+{"id":"q28","query":"should payment prices be stored as float or integer in backend","expected":["memory:m-money-cents"],"slice":"bilingual"}
+{"id":"q29","query":"数据库里的时间戳该按本地时区还是统一时区存","expected":["memory:m-utc-time"],"slice":"bilingual"}
+{"id":"q30","query":"跑单测怎么隔离本机个人目录避免污染","expected":["memory:m-test-home"],"slice":"bilingual"}
+{"id":"q31","query":"deep offset pagination performance issue on large list endpoint","expected":["memory:m-cursor-page"],"slice":"bilingual"}
+{"id":"q32","query":"本地调试服务监听地址和跨源安全限制","expected":["memory:m-bind-loopback"],"slice":"bilingual"}
+{"id":"q33","query":"what must be included in an external commercial quotation","expected":["memory:m-quote-tax"],"slice":"bilingual"}
+{"id":"q34","query":"how to block symlink escape outside repository root","expected":["memory:m-symlink-lstat"],"slice":"bilingual"}
+{"id":"q35","query":"写配置文件如何保证崩溃时不留半截损坏文件","expected":["memory:m-atomic-write"],"slice":"bilingual"}
+{"id":"q36","query":"发版前要走哪些检查步骤和打包验证","expected":["skill:release-checklist"],"slice":"bilingual"}
+{"id":"q37","query":"帮我把这段 CSS 改成双栏网格布局","expected":[],"slice":"negative"}
+{"id":"q38","query":"how do I center a div vertically with flexbox","expected":[],"slice":"negative"}
+{"id":"q39","query":"写一个快速排序算法并分析时间复杂度","expected":[],"slice":"negative"}
+{"id":"q40","query":"explain the difference between TCP and UDP","expected":[],"slice":"negative"}
+{"id":"q41","query":"怎么用 ffmpeg 把 mp4 转成 gif 动图","expected":[],"slice":"negative"}
+{"id":"q42","query":"recommend a color palette for dark mode typography","expected":[],"slice":"negative"}
+{"id":"q43","query":"帮我润色一封给同事的请假邮件","expected":[],"slice":"negative"}
+{"id":"q44","query":"how to configure vim keybindings for line folding","expected":[],"slice":"negative"}
+{"id":"q45","query":"解释一下量子纠缠的基本原理","expected":[],"slice":"negative"}
+{"id":"q46","query":"write a regex to validate Chinese mainland mobile phone numbers","expected":[],"slice":"negative"}
+{"id":"q47","query":"帮我生成一份本周团队周报的提纲","expected":[],"slice":"negative"}
+{"id":"q48","query":"what is the default garbage collector in Java 21","expected":[],"slice":"negative"}

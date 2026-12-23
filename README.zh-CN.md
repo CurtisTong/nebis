@@ -400,7 +400,7 @@ nebis remote provider doctor
 
 ### B4 — 语义扫描应做到多严格？
 
-**现状：** 采用两层防护：10 条绕过模式黑名单将明显绕过闸门的文本升为高风险，另有结构规则直接拒绝包含 `second-control-layer` 审阅指令的技能（`--force` 不可绕过）。
+**现状：** 采用两层防护：19 条绕过模式黑名单将明显绕过闸门的文本升为高风险，另有结构规则直接拒绝包含 `second-control-layer` 审阅指令的技能与记忆提案（`--force` 不可绕过）；同时所有写入入口（`add`、`import`、MCP `capture`、`propose`）与 `publish` 前均会拦截常见密钥格式。
 
 ## 包列表
 

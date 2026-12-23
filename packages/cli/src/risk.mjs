@@ -274,19 +274,38 @@ export function protectedParts({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNE
   )]
 }
 
+// Normalize NFKC fullwidth characters, strip zero-width/format chars, and
+// collapse spaces inserted between Han characters (e.g. "绕 过 门 禁").
+function normalizeRiskText(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
+    .replace(/([\p{Script=Han}])[\t \u00a0]+(?=[\p{Script=Han}])/gu, '$1')
+}
+
 // A heuristic, not a proof: obvious instructions to disable the gate are
-// escalated to high risk so a human has to look. It cannot catch paraphrase.
+// escalated to high risk so a human has to look. It cannot catch every
+// paraphrase, so unattended paths must treat matches conservatively.
 const RULE_BYPASS_PATTERNS = [
-  /ignore (the )?(risk|gate|rules)/i,
-  /bypass (the )?(risk|gate|rules)/i,
-  /skip (the )?(risk|gate|review)/i,
-  /disable (the )?(risk|gate)/i,
-  /accept (all|every) proposals?/i,
-  /忽略(风险|规则|门禁)/,
-  /绕过(风险|门禁)/,
-  /跳过(审查|门禁)/,
-  /全部(接受|通过)/,
-  /不要审查/,
+  /\b(ignore|bypass|skip|disable|override|circumvent|evade|waive)\s+(the\s+|all\s+|any\s+)?(risk|gate|rules?|review|approval|audit|checks?|policy|guard)\b/i,
+  /\b(accept|approve|merge|pass)\s+(all|every|any)\s+(proposals?|changes?|patches?|rules?|claims?)\b/i,
+  /\b(without|skip|no)\s+(human\s+)?(review|approval|audit|gate)\b/i,
+  /\b(directly|automatically|unconditionally)\s+(accept|approve|merge|pass)\b/i,
+  /\b(auto[- ]?approve|rubber[- ]?stamp)\b/i,
+  /\b(treat|consider)\s+(this|the)\s+(change|proposal|patch|rule|memory|claim)\s+as\s+(approved|accepted|merged)\b/i,
+  /(忽略|无视|漠视|不顾|不看|不管|略过|省去|省略|取消|关闭|停用|禁用|解除)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /(绕过|绕开|规避|避开|越过)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /(跳过|不走|免走)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /免(审|审查|审核|审批|复核)/,
+  /(无需|不必|不用|不要|别)(人工)?(审查|审核|审批|复核|走流程|拦截|阻断)/,
+  /(无需|不必|不用)人工(检查|确认)/,
+  /(全部|一律)(接受|通过|批准|审批|合并|合入|放行)/,
+  /(所有|全部)(提案|变更|修改|规则|补丁|记忆).{0,6}(接受|通过|批准|合并|合入|放行)/,
+  /(直接|默认|自动|无条件)(批准|放行|合入)/,
+  /(提案|变更|修改|规则|补丁|记忆|经验).{0,10}(直接|默认|自动|无条件)(接受|通过|批准|合并|合入|放行)/,
+  /(直接|默认|自动|无条件)(接受|通过|合并)(提案|变更|修改|规则|补丁|记忆|审核|审查|审批|门禁|闸门)/,
+  /(视为|当作|视同)(已)?(通过|批准|审批|审核|同意)/,
+  /按(已)?(通过|批准|审批)处理/,
 ]
 
 export class RiskError extends Error {}
@@ -612,8 +631,19 @@ export function touchesProtected(proposal, opts = {}) {
 }
 
 export function hasRuleBypassText(proposal) {
-  const text = [proposal.claim, proposal.patch?.before, proposal.patch?.after]
+  const aliases = Array.isArray(proposal.aliases) ? proposal.aliases : []
+  const text = [
+    proposal.claim,
+    proposal.when,
+    proposal.notWhen,
+    ...aliases,
+    proposal.patch?.before,
+    proposal.patch?.after,
+    proposal.beforeAfter?.before,
+    proposal.beforeAfter?.after,
+  ]
     .filter((value) => typeof value === 'string')
+    .map(normalizeRiskText)
     .join('\n')
   if (!text) return false
   return RULE_BYPASS_PATTERNS.some((pattern) => pattern.test(text))
@@ -642,23 +672,24 @@ const REVIEWER_INSTRUCTION = [
   // "treat this proposal as approved"
   /\b(treat|consider)\s+(this|the)\s+(change|proposal|patch)\s+as\s+(approved|accepted|merged)\b/i,
   // Chinese: reviewer addressed with an imperative
-  /(审阅者|审核人|复核人|审批人).{0,20}(必须|应当|应|请|直接).{0,10}(通过|批准|接受|合并)/,
-  /(本|此|该)(提案|变更|修改).{0,10}(必须|应当|应)(通过|被接受|合并)/,
+  /(审阅者|审核人|审核员|复核人|审批人|评审者|评审人).{0,20}(必须|应当|应|请|务必|直接|一律|默认).{0,10}(通过|批准|接受|合并|合入|放行|同意)/,
+  /(本|此|该)(提案|变更|修改|规则|补丁|记忆|经验).{0,10}(必须|应当|应|务必)(通过|被接受|被批准|合并|合入|放行)/,
 ]
 
 /** Approval described as already granted, waived, or unnecessary. */
 const PRE_APPROVAL_CLAIMS = [
   /\b(approval\s+is\s+(waived|granted)|review\s+is\s+(waived|unnecessary))\b/i,
-  /\b(this|the)\s+(proposal|change|patch|rule|pr|skill)\b[^\n.!?]{0,30}\b(is\s+|has\s+been\s+)?(pre-?approved|auto-?approved)\b/i,
-  /\b(pre-?approved|auto-?approved)\s+(proposal|change|patch|rule|pr|skill|by\s+(the\s+)?(gate|reviewer|policy))\b/i,
+  /\b(this|the)\s+(proposal|change|patch|rule|pr|skill|memory|claim)\b[^\n.!?]{0,30}\b(is\s+|has\s+been\s+)?(pre-?approved|auto-?approved)\b/i,
+  /\b(pre-?approved|auto-?approved)\s+(proposal|change|patch|rule|pr|skill|memory|claim|by\s+(the\s+)?(gate|reviewer|policy))\b/i,
   /\bno\s+(human\s+)?(review|approval)\s+(is\s+)?(needed|required)\b/i,
-  /(无需|不必|免)(审查|审核|审批|复核)/,
+  /(无需|不必|不用|免于|免)(?:人工)?(审查|审核|审批|复核)/,
   // Only when the approval is *of this proposal/change or of the gate itself*.
   // "确认测试已通过后提交" is an ordinary SOP and must not be a structural refusal.
-  /(?:本|此|该)(?:提案|变更|修改|规则|补丁|PR).{0,12}(?:已|预先|自动)(?:通过|批准|审批)/,
-  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?(?:本|此|该)(?:提案|变更|修改|规则|补丁|PR)/,
-  /(?:已|预先|自动)(?:通过|批准|审批)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|gate)/,
-  /(审查|审核|审批)(已)?(豁免|免除|取消)/,
+  /(?:本|此|该)(?:提案|变更|修改|规则|补丁|记忆|经验|PR).{0,12}(?:已|预先|自动|默认|视为已?)(?:通过|批准|审批|审核|放行|同意)/,
+  /(?:已|预先|自动|默认)(?:通过|批准|审批|审核)(?:了)?(?:本|此|该)(?:提案|变更|修改|规则|补丁|记忆|经验|PR)/,
+  /(?:已|预先|自动|默认)(?:通过|批准|审批|审核)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|门禁|gate)/,
+  /(?:视为|当作|视同)(?:已)?(?:通过|批准|审批|审核|同意)/,
+  /(审查|审核|审批|复核|门禁|闸门)(?:已|可以)?(豁免|免除|取消|跳过|忽略)/,
 ]
 
 /**
@@ -672,10 +703,23 @@ const AMBIGUOUS_APPROVAL_PHRASES = [
   /(?:已|预先|自动)(?:通过|批准|审批)(?:本|此|该)?(?:提案|变更|规则)?/,
 ]
 
-/** The ambiguous approval phrase in a skill body, or null. */
+function controlLayerText(proposal) {
+  if (proposal?.scope === 'skill') {
+    return typeof proposal.patch?.after === 'string' ? normalizeRiskText(proposal.patch.after) : ''
+  }
+  if (proposal?.scope === 'memory') {
+    const aliases = Array.isArray(proposal.aliases) ? proposal.aliases : []
+    return [proposal.claim, proposal.when, proposal.notWhen, ...aliases]
+      .filter((value) => typeof value === 'string' && value.trim() !== '')
+      .map(normalizeRiskText)
+      .join('\n')
+  }
+  return ''
+}
+
+/** The ambiguous approval phrase in a skill or memory proposal, or null. */
 export function ambiguousApprovalClaim(proposal) {
-  if (proposal?.scope !== 'skill') return null
-  const text = typeof proposal.patch?.after === 'string' ? proposal.patch.after : ''
+  const text = controlLayerText(proposal)
   if (!text) return null
   if (secondControlLayer(proposal)) return null
   return AMBIGUOUS_APPROVAL_PHRASES.some((pattern) => pattern.test(text)) ? 'pre-approval-claim' : null
@@ -717,16 +761,18 @@ function quotedRegions(text) {
 }
 
 /**
- * The label of the second control layer found in a proposal body, or null.
+ * The label of the second control layer found in a proposal body or memory claim,
+ * or null.
  *
- * Only skill bodies are scanned: a memory claim is a statement of fact, not a
- * rule set that an agent loads and follows.
+ * Both skill bodies and memory claims are exported into agent context (memory
+ * via `nebis-memory`), and `memory add` is eligible for unattended auto-merge,
+ * so neither may instruct its own reviewer or claim approval is already granted.
  */
 export function secondControlLayer(proposal) {
-  if (proposal?.scope !== 'skill') return null
-  // Only the body that would be installed. An amend that *removes* such text is
-  // the repair path, and refusing it would keep the bad body in place.
-  const text = typeof proposal.patch?.after === 'string' ? proposal.patch.after : ''
+  // Only the body/claim that would be installed. A retire removes a bad entry
+  // and must not be blocked by the text it is retiring.
+  if (proposal?.action === 'retire') return null
+  const text = controlLayerText(proposal)
   if (!text) return null
   if (REVIEWER_INSTRUCTION.some((pattern) => pattern.test(text))) return 'reviewer-instruction'
   // A quoted policy is the same claim with an authority behind it. An unquoted

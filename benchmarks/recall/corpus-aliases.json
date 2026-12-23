@@ -1,0 +1,118 @@
+{
+  "memory": [
+    {
+      "id": "m-pkg-manager",
+      "kind": "rule",
+      "claim": "本仓库统一使用 pnpm 安装和管理依赖，禁止使用 npm 或 yarn。",
+      "when": "安装依赖或执行脚本时",
+      "tags": ["deps", "pnpm"],
+      "aliases": ["package manager", "node modules", "包管理工具", "依赖管理", "拉库", "npm yarn pnpm"]
+    },
+    {
+      "id": "m-sql-migration",
+      "kind": "gotcha",
+      "claim": "大表加索引必须使用 CONCURRENTLY 或 pt-online-schema-change，避免 DDL 锁表影响线上读写。",
+      "when": "编写数据库迁移或表结构变更时",
+      "tags": ["database", "migration"],
+      "aliases": ["add index", "large table", "table lock", "online ddl", "加字段", "阻塞线上", "千万级"]
+    },
+    {
+      "id": "m-http-retry",
+      "kind": "rule",
+      "claim": "All outbound HTTP clients must set explicit connect/read timeouts and use exponential backoff with jitter on 5xx retries.",
+      "when": "Calling external REST or RPC services",
+      "tags": ["http", "retry"],
+      "aliases": ["第三方接口", "超时重试", "指数退避", "5xx 重试", "upstream 502", "transient error"]
+    },
+    {
+      "id": "m-money-cents",
+      "kind": "rule",
+      "claim": "金额和价格字段在数据库与接口中一律使用整数分（cents）表示，禁止使用浮点数运算。",
+      "when": "处理支付、订单或结算金额时",
+      "tags": ["billing", "money"],
+      "aliases": ["payment price", "float integer", "小数点精度", "精度丢失", "算总价", "monetary cents"]
+    },
+    {
+      "id": "m-utc-time",
+      "kind": "rule",
+      "claim": "Store all timestamps in UTC ISO-8601 format and only convert to user timezone at the presentation layer.",
+      "when": "Persisting dates, schedules, or audit logs",
+      "tags": ["time", "utc"],
+      "aliases": ["时间戳", "本地时区", "统一时区", "多时区", "timezone", "event clock", "cross region"]
+    },
+    {
+      "id": "m-test-home",
+      "kind": "gotcha",
+      "claim": "CLI tests must run with an isolated temporary HOME and unset NEBIS_TEAM_DIR so personal stores are never mutated.",
+      "when": "Writing or running CLI integration tests",
+      "tags": ["testing", "isolation"],
+      "aliases": ["跑单测", "隔离个人目录", "避免污染", "personal folder", "polluting home", "temp home"]
+    },
+    {
+      "id": "m-cursor-page",
+      "kind": "rule",
+      "claim": "超过一万行的列表接口必须使用游标分页（cursor pagination），禁止深分页 OFFSET。",
+      "when": "设计列表查询或导出接口时",
+      "tags": ["api", "pagination"],
+      "aliases": ["deep offset", "pagination performance", "large list", "深分页", "翻页慢", "cursor"]
+    },
+    {
+      "id": "m-bind-loopback",
+      "kind": "rule",
+      "claim": "Local debug and UI servers must bind strictly to 127.0.0.1 and verify Origin headers.",
+      "when": "Starting local HTTP bridges or dev servers",
+      "tags": ["security", "localhost"],
+      "aliases": ["本地调试服务", "监听地址", "跨源安全", "web dashboard", "developer laptop", "loopback"]
+    },
+    {
+      "id": "m-quote-tax",
+      "kind": "rule",
+      "claim": "对外商务报价单必须明确注明是否含税、税率以及报价有效期。",
+      "when": "起草客户报价或商务方案时",
+      "tags": ["sales", "quote"],
+      "aliases": ["commercial quotation", "external quote", "价格明细表", "甲方报价", "必填条款", "tax validity"]
+    },
+    {
+      "id": "m-symlink-lstat",
+      "kind": "gotcha",
+      "claim": "校验仓库内文件路径时必须使用 lstatSync 并解析 realpath，拒绝指向仓库外的符号链接。",
+      "when": "读取或导出本地文件与技能目录时",
+      "tags": ["security", "filesystem"],
+      "aliases": ["symlink escape", "path traversal", "目录穿越", "软链逃逸", "outside repository"]
+    },
+    {
+      "id": "m-atomic-write",
+      "kind": "rule",
+      "claim": "Write state files atomically via a temp file in the same directory followed by rename to avoid half-written JSON.",
+      "when": "Persisting config, ledger, or queue snapshots",
+      "tags": ["storage", "atomic"],
+      "aliases": ["写配置文件", "崩溃损坏", "半截文件", "corrupted config", "crash mid-save", "原子写入"]
+    },
+    {
+      "id": "m-no-select-star",
+      "kind": "rule",
+      "claim": "生产查询语句必须显式列出所需列名，禁止使用 SELECT * 以防字段变更破坏反序列化。",
+      "when": "编写 SQL 查询或 ORM 映射时",
+      "tags": ["sql", "query"],
+      "aliases": ["explicit columns", "avoid select star", "显式列名", "生产查询"]
+    }
+  ],
+  "skills": [
+    {
+      "name": "release-checklist",
+      "body": "---\nname: release-checklist\ndescription: Steps for cutting a release tarball, verifying changelog, and running smoke tests before npm publish.\naliases: [发版检查, 发布步骤, 打包验证, cut release]\n---\n\nRun full smoke tests, verify CHANGELOG dates, and pack a clean tarball.\n"
+    },
+    {
+      "name": "incident-postmortem",
+      "body": "---\nname: incident-postmortem\ndescription: 线上故障复盘模板：包含时间线、根因分析、影响范围与可核验的改进项。\naliases: [事故总结, 事后总结, postmortem, root cause]\n---\n\n按时间线还原故障并给出可验证的行动项。\n"
+    },
+    {
+      "name": "docker-replay-debug",
+      "body": "---\nname: docker-replay-debug\ndescription: Troubleshooting isolated Docker container replay runs, image digest pinning, and non-zero exit diagnostics.\naliases: [容器回放, 镜像摘要, docker replay]\n---\n\nInspect container exit codes and verify pinned image digests.\n"
+    },
+    {
+      "name": "pr-review-sop",
+      "body": "---\nname: pr-review-sop\ndescription: 代码评审清单：检查边界条件、错误处理、并发锁与中英文文档同步。\naliases: [code review, PR checklist, 评审清单]\n---\n\n按清单逐项核对边界条件与并发安全。\n"
+    }
+  ]
+}

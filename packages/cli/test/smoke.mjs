@@ -10749,7 +10749,7 @@ check('the open-decision papers describe the behaviour that exists', () => {
   // B4: a denylist, and the paper must say so with the real count.
   const riskSrc = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'risk.mjs'), 'utf8')
   const block = riskSrc.slice(riskSrc.indexOf('const RULE_BYPASS_PATTERNS = ['))
-  const patterns = (block.slice(0, block.indexOf(']')).match(/^\s+\//gm) ?? []).length
+  const patterns = (block.slice(0, block.indexOf('\n]')).match(/^\s+\//gm) ?? []).length
   if (!new RegExp(`${patterns}-pattern denylist`).test(section)) {
     throw new Error(`B4 does not state the real denylist size (${patterns})`)
   }

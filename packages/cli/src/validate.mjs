@@ -8,6 +8,8 @@
  * can be wrong.
  */
 
+import { formatSecretFindings, scanProposalSecrets } from './secrets.mjs'
+
 export class ValidationError extends Error {}
 
 /** Matches the proposal schema. Also means "safe as a filename stem". */
@@ -44,6 +46,8 @@ const KIND = /^[a-z][a-z0-9-]{0,23}$/
 // the list stays a filter rather than a description.
 const TAG = /^[a-z][a-z0-9:-]{0,23}$/
 const MAX_TAGS = 8
+const MAX_ALIASES = 12
+const MAX_ALIAS_CHARS = 48
 /** A lifecycle date is a day, not a timestamp: `validUntil` means "through". */
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 
@@ -164,7 +168,7 @@ export function assertSkillBody(text, label = 'skill body') {
  * dropped is a field the author believes is in effect.
  */
 export function assertMemoryLifecycle(proposal) {
-  const fields = ['validFrom', 'validUntil', 'tags', 'when', 'notWhen']
+  const fields = ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases']
   const present = fields.filter((field) => proposal[field] !== undefined)
   if (present.length === 0) return proposal
   if (proposal.scope !== 'memory') {
@@ -214,6 +218,27 @@ export function assertMemoryLifecycle(proposal) {
     }
     if (value.trim().length > 200) {
       throw new ValidationError(`${field} is too long (${value.trim().length} > 200)`)
+    }
+  }
+  if (proposal.aliases !== undefined && proposal.aliases !== null) {
+    if (!Array.isArray(proposal.aliases)) throw new ValidationError('aliases must be an array')
+    if (proposal.aliases.length > MAX_ALIASES) {
+      throw new ValidationError(`at most ${MAX_ALIASES} aliases are kept (got ${proposal.aliases.length})`)
+    }
+    const seenAliases = new Set()
+    for (const alias of proposal.aliases) {
+      if (typeof alias !== 'string' || /[\p{Cc}\p{Cf}]/u.test(alias)) {
+        throw new ValidationError(`invalid alias: ${JSON.stringify(alias)}`)
+      }
+      const trimmed = alias.trim().normalize('NFKC')
+      if (trimmed.length < 2 || trimmed.length > MAX_ALIAS_CHARS || !/[\p{L}\p{N}]/u.test(trimmed)) {
+        throw new ValidationError(
+          `invalid alias: ${JSON.stringify(alias)} (expected 2..${MAX_ALIAS_CHARS} chars containing letters or digits)`,
+        )
+      }
+      const key = trimmed.toLowerCase()
+      if (seenAliases.has(key)) throw new ValidationError('aliases list a duplicate')
+      seenAliases.add(key)
     }
   }
   return proposal
@@ -376,6 +401,15 @@ export function assertProposalShape(proposal) {
     }
     seenEvidence.set(key, index)
   })
+
+  if (proposal.action !== 'retire') {
+    const secrets = scanProposalSecrets(proposal)
+    if (secrets.length > 0) {
+      throw new ValidationError(
+        `secret-detected: refused because content matches secret pattern(s) (${formatSecretFindings(secrets)}); redact credentials before saving`,
+      )
+    }
+  }
 
   return proposal
 }

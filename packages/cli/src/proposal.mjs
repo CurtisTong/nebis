@@ -11,6 +11,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { replayTaskHash, validateReplayTask } from './replay.mjs'
+import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
@@ -20,6 +21,44 @@ import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
+
+/**
+ * Honest verification status for a proposal: distinguishes rules backed by a
+ * verified scripted replay run from text-only before/after pairs or unverified
+ * claims so non-scripted rules are never mistaken for script-verified ones.
+ */
+export function verificationStatusOf(proposal) {
+  if (proposal?.action === 'retire') {
+    return { status: 'not-applicable', verified: true, label: 'retire' }
+  }
+  if (proposal?.scope === 'skill') {
+    if (
+      proposal.replay?.verdict === 'improved' &&
+      proposal.replay?.stale !== true &&
+      proposal.replay?.candidateVerified === true
+    ) {
+      return { status: 'verified-replay', verified: true, label: 'verified (scripted replay)' }
+    }
+    if (
+      proposal.verification === 'before-after' &&
+      typeof proposal.beforeAfter?.before === 'string' &&
+      typeof proposal.beforeAfter?.after === 'string' &&
+      proposal.beforeAfter.before.trim() &&
+      proposal.beforeAfter.after.trim()
+    ) {
+      return {
+        status: 'unverified-before-after',
+        verified: false,
+        label: 'unverified (before-after only; no check script)',
+      }
+    }
+    return { status: 'unverified', verified: false, label: 'unverified (no check script)' }
+  }
+  if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r) => String(r).startsWith('evidence-'))) {
+    return { status: 'unverified', verified: false, label: 'unverified (no observed/scripted check)' }
+  }
+  return { status: 'unverified-evidence-only', verified: false, label: 'unverified (observed evidence only; no check script)' }
+}
 
 async function acceptAllInteractively(scope, cwd, config, flags) {
   if (flags.json) die('proposal accept --all is interactive and does not support --json', 2)
@@ -216,8 +255,12 @@ export function cmdProposal(flags, args, cwd) {
           // — the list says so rather than re-reading every run file per row,
           // and `accept` re-hydrates before deciding.
           const measured = Number(p.replay?.selection?.cards ?? 0)
+          const vStatus = p.scope === 'skill' ? verificationStatusOf(p) : null
           const tags = [
             ...(Array.isArray(p.escalate) ? p.escalate : []),
+            ...(vStatus && !vStatus.verified && !(Array.isArray(p.escalate) && p.escalate.some((r) => String(r).startsWith('replay-')))
+              ? ['unverified']
+              : []),
             ...(measured > 1 ? [`measured-by-${measured}-cards`] : []),
           ]
           const why = tags.length > 0 ? `  [${tags.join(' ')}]` : ''
@@ -308,9 +351,31 @@ export function cmdProposal(flags, args, cwd) {
       )
     }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
+    const verificationStatus = verificationStatusOf(found)
     const verificationLine = verificationRequired
       ? `verification required: ${verificationRequired.required}${verificationRequired.ruleIndex !== null ? ` (rule #${verificationRequired.ruleIndex})` : ' (store config)'}`
       : null
+    const verificationStatusLine = `verification status: ${verificationStatus.label}`
+    const relatedQuery = [
+      found.claim,
+      found.when,
+      ...(Array.isArray(found.aliases) ? found.aliases : []),
+      ...(Array.isArray(found.tags) ? found.tags : []),
+    ]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+    const related =
+      found.bucket === 'pending' && found.action !== 'retire'
+        ? findRelatedAssets(relatedQuery, scope, cwd, {
+            limit: 3,
+            excludeMemoryId: found.memoryId ?? null,
+            excludeSkill: found.scope === 'skill' ? found.target : null,
+            excludeClaims: [found.claim],
+            config,
+          })
+        : Array.isArray(found.related)
+          ? found.related
+          : []
     out(
       {
         bucket: found.bucket,
@@ -320,6 +385,8 @@ export function cmdProposal(flags, args, cwd) {
         ...(evidenceProvenance.length > 0 ? { evidenceProvenance } : {}),
         ...(notes.length > 0 ? { notes } : {}),
         ...(verificationRequired ? { verificationRequired } : {}),
+        verificationStatus,
+        ...(related.length > 0 ? { related } : {}),
       },
       flags.json,
       [
@@ -339,6 +406,13 @@ export function cmdProposal(flags, args, cwd) {
         `claim: ${oneLine(found.claim)}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         verificationLine,
+        verificationStatusLine,
+        ...(related.length > 0
+          ? [
+              'related (check for conflicts):',
+              ...related.map((item) => `  [${item.scope}/${item.kind}] ${item.id} (score=${item.score}) — ${oneLine(item.text)}`),
+            ]
+          : []),
         `evidence: ${(found.evidence ?? []).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
         ...(evidenceProvenance.length > 0
           ? [
@@ -843,14 +917,40 @@ export function cmdPropose(flags, args, cwd) {
     throw err
   }
 
-  const saved = writeProposal(scope, { ...proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
+  const relatedQuery = [
+    proposal.claim,
+    proposal.when,
+    ...(Array.isArray(proposal.aliases) ? proposal.aliases : []),
+    ...(Array.isArray(proposal.tags) ? proposal.tags : []),
+  ]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join(' ')
+  const related =
+    proposal.action !== 'retire'
+      ? findRelatedAssets(relatedQuery, scope, cwd, {
+          limit: 3,
+          excludeMemoryId: proposal.memoryId ?? null,
+          excludeSkill: proposal.scope === 'skill' ? proposal.target : null,
+          excludeClaims: [proposal.claim],
+          config,
+        })
+      : []
+
+  const saved = writeProposal(
+    scope,
+    { ...proposal, risk: risk.risk, escalate: risk.escalate, ...(related.length > 0 ? { related } : {}) },
+    { cwd },
+  )
   // `storeScope`, so the payload never leaves the reader guessing whether `scope`
   // is the kind of change or the store. `scope` keeps its documented meaning.
-  out(
-    { ...saved, storeScope: scope },
-    flags.json,
-    `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`,
-  )
+  const lines = [`${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`]
+  if (related.length > 0) {
+    lines.push('related (check for conflicts):')
+    for (const item of related) {
+      lines.push(`  [${item.scope}/${item.kind}] ${item.id} (score=${item.score}) — ${oneLine(item.text)}`)
+    }
+  }
+  out({ ...saved, storeScope: scope }, flags.json, lines.join('\n'))
   } finally {
     release()
   }

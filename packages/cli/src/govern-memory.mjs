@@ -5,6 +5,7 @@ import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, isFixture, lifecycleOf } from './lifecycle.mjs'
 import { classify, hasRuleBypassText, passesGate, secondControlLayer } from './risk.mjs'
+import { findSecrets } from './secrets.mjs'
 import { findProjectRoot, resolveConfig } from './scope.mjs'
 import { layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
@@ -157,7 +158,8 @@ function checkActivation(state, before, after) {
   for (const row of after) {
     const claim = oneLine(row.claim).normalize('NFKC')
     check(validText(row.claim) && row.claim.length <= 300 && claimKey(claim) && !hasRuleBypassText({ claim }) &&
-      !secondControlLayer({ scope: 'skill', patch: { after: claim } }), '正文不符合记忆审阅规则。')
+      !secondControlLayer({ scope: 'memory', claim }), '正文不符合记忆审阅规则。')
+    check(findSecrets(row.claim).length === 0, '正文包含疑似密钥或凭据，请先脱敏后再保存。')
   }
   const overlaps = (a, b) => !(a.validUntil && b.validFrom && a.validUntil < b.validFrom || b.validUntil && a.validFrom && b.validUntil < a.validFrom)
   const others = state.rows.filter((row) => row.status === 'merged' && state.visible(row) && !before.includes(row) && overlaps(row, after[0]))

@@ -31,6 +31,7 @@ import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mj
 import { die, loadConfig, out, resolveContext, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
+import { findSecrets, scanProposalSecrets } from './secrets.mjs'
 import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.mjs'
 import { findProjectRoot } from './scope.mjs'
 
@@ -319,6 +320,13 @@ export function eligibilityOf({
   if (project?.name && policy.denyProjects.includes(project.name)) reasons.push(`private-project(${project.name})`)
   const leaked = localPathIn(text)
   if (leaked) reasons.push(`contains-local-path(${leaked})`)
+  const secretKinds = [
+    ...new Set([
+      ...findSecrets(String(text ?? '')),
+      ...scanProposalSecrets(proposal).map((finding) => finding.kind),
+    ]),
+  ]
+  if (secretKinds.length > 0) reasons.push(`contains-secret(${secretKinds.join(', ')})`)
   return reasons
 }
 

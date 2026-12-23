@@ -223,6 +223,7 @@ Options:
   --when <text>           with add (memory): applicability condition or stack (max 200 chars)
   --not-when <text>       with add (memory): counter-example or where it does not apply
   --tags <a,b>            with add (memory): comma-separated short lowercase tags
+  --aliases <a,b>         with add (memory): comma-separated keywords, synonyms, or bilingual aliases
   --valid-until <date>    with add (memory): expiry date YYYY-MM-DD
   --json                  machine-readable output
   -h, --help
@@ -313,6 +314,7 @@ export async function main(argv = process.argv.slice(2)) {
         when: { type: 'string' },
         'not-when': { type: 'string' },
         tags: { type: 'string' },
+        aliases: { type: 'string' },
         'valid-until': { type: 'string' },
         'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
@@ -390,7 +392,7 @@ export async function main(argv = process.argv.slice(2)) {
 function commandFlagError(command, flags, args) {
   const owners = {
     delivery: 'usage', check: 'reflect-submit', dir: 'skills',
-    title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', 'valid-until': 'add',
+    title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add', 'valid-until': 'add',
     runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
     'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish',
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',

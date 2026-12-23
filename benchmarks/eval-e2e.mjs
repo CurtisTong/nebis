@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+/**
+ * End-to-end A/B comparison harness (nebis OFF vs nebis ON).
+ *
+ * Runs a deterministic task suite N times per mode (`off` vs `on`) in isolated
+ * temporary workspaces, comparing:
+ *   - Same-error recurrence rate (`antiPattern` matched)
+ *   - Task pass rate (`requiredPattern` matched & `!antiPattern`)
+ *   - Token overhead (input + output + recalled context tokens)
+ *   - Expected-rule recall rate & irrelevant/false recall rate
+ *
+ * Supports `--driver mock` (offline deterministic smoke driver) or `--driver <cmd>`
+ * for any external agent/LLM wrapper that accepts JSON on stdin and prints JSON:
+ *   { "output": "...", "inputTokens": 120, "outputTokens": 45 }
+ * The external driver payload redacts scoring fields (expectedRuleId,
+ * antiPattern, requiredPattern, mockOffOutput, mockOnOutput) from `task`.
+ *
+ * Usage:
+ *   node benchmarks/eval-e2e.mjs [--runs 3] [--driver mock|<cmd>] [--json] [--out <file>]
+ */
+
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(__dirname, '..')
+const CLI_BIN = path.join(REPO_ROOT, 'packages', 'cli', 'bin', 'nebis.mjs')
+const DEFAULT_TASKS = path.join(__dirname, 'e2e', 'tasks.json')
+const DEFAULT_CORPUS = path.join(__dirname, 'recall', 'corpus.json')
+
+function pct(num, den) {
+  return den === 0 ? 0 : Number(((num / den) * 100).toFixed(2))
+}
+
+function round(num, digits = 1) {
+  return Number(num.toFixed(digits))
+}
+
+function estimateTokens(text) {
+  return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 4)
+}
+
+function seedProjectStore(corpus) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-eval-e2e-'))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_TEAM_DIR
+
+  const init = spawnSync(process.execPath, [CLI_BIN, 'init', '--scope', 'project', '--json'], {
+    cwd: project,
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+  if (init.status !== 0) {
+    fs.rmSync(root, { recursive: true, force: true })
+    throw new Error(`failed to init e2e eval store: ${init.stderr}`)
+  }
+
+  const now = new Date().toISOString()
+  const memRows = (corpus.memory ?? []).map((item) =>
+    JSON.stringify({
+      id: item.id,
+      scope: 'project',
+      status: 'merged',
+      ts: now,
+      kind: item.kind ?? 'rule',
+      claim: item.claim,
+      ...(item.when ? { when: item.when } : {}),
+      ...(item.notWhen ? { notWhen: item.notWhen } : {}),
+      ...(Array.isArray(item.tags) ? { tags: item.tags } : {}),
+      ...(Array.isArray(item.aliases) ? { aliases: item.aliases } : {}),
+      ...(Array.isArray(item.keywords) ? { keywords: item.keywords } : {}),
+      evidence: [{ session: 'e2e-seed', step: 1, signal: 'S1' }],
+    }),
+  )
+  fs.writeFileSync(path.join(project, '.nebis', 'memory.jsonl'), `${memRows.join('\n')}\n`)
+
+  for (const skill of corpus.skills ?? []) {
+    const dir = path.join(project, '.nebis', 'skills', skill.name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.body)
+  }
+
+  return { root, project, env, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+function runRecall(store, query, limit = 3) {
+  const res = spawnSync(
+    process.execPath,
+    [CLI_BIN, 'recall', '--scope', 'project', '--limit', String(limit), '--json', '--', query],
+    { cwd: store.project, env: store.env, encoding: 'utf8', timeout: 15000 },
+  )
+  if (res.status !== 0) throw new Error(`recall failed: ${res.stderr}`)
+  const parsed = JSON.parse(res.stdout)
+  const hits = Array.isArray(parsed.hits) ? parsed.hits : []
+  const hitIds = hits.map((h) => `${h.kind}:${h.id}`)
+  const recalledText = hits.map((h) => `- [${h.kind}:${h.id}] ${h.text}`).join('\n')
+  return { hits, hitIds, recalledText, recalledTokens: estimateTokens(recalledText) }
+}
+
+function redactTaskForDriver(task) {
+  const { id, title, prompt } = task
+  return { id, title, prompt }
+}
+
+function invokeDriver(driver, payload) {
+  if (driver === 'mock') {
+    const hasExpected = payload.nebisEnabled && payload.recalledIds.includes(payload.task.expectedRuleId)
+    const output = hasExpected ? payload.task.mockOnOutput : payload.task.mockOffOutput
+    const baseInput = estimateTokens(payload.task.prompt)
+    return {
+      output,
+      inputTokens: baseInput + (payload.nebisEnabled ? payload.recalledTokens : 0),
+      outputTokens: estimateTokens(output),
+    }
+  }
+  const externalPayload = { ...payload, task: redactTaskForDriver(payload.task) }
+  const res = spawnSync(driver, [], {
+    shell: true,
+    input: JSON.stringify(externalPayload),
+    encoding: 'utf8',
+    timeout: 60000,
+  })
+  if (res.status !== 0) {
+    throw new Error(`external driver failed (${res.status}): ${res.stderr || res.stdout}`)
+  }
+  const parsed = JSON.parse(res.stdout)
+  return {
+    output: String(parsed.output ?? ''),
+    inputTokens: Number(parsed.inputTokens ?? estimateTokens(payload.task.prompt) + payload.recalledTokens),
+    outputTokens: Number(parsed.outputTokens ?? estimateTokens(parsed.output)),
+  }
+}
+
+function runMode({ tasks, store, nebisEnabled, runs, driver, limit }) {
+  let totalRuns = 0
+  let passed = 0
+  let recurred = 0
+  let totalInputTokens = 0
+  let totalOutputTokens = 0
+  let totalRecalledTokens = 0
+  let expectedRecalled = 0
+  let totalHits = 0
+  let irrelevantHits = 0
+  const details = []
+
+  for (const task of tasks) {
+    const antiRe = new RegExp(task.antiPattern, 'i')
+    const reqRe = new RegExp(task.requiredPattern, 'i')
+    for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
+      totalRuns += 1
+      const recall = nebisEnabled
+        ? runRecall(store, task.prompt, limit)
+        : { hits: [], hitIds: [], recalledText: '', recalledTokens: 0 }
+
+      const hitExpected = recall.hitIds.includes(task.expectedRuleId)
+      if (nebisEnabled) {
+        if (hitExpected) expectedRecalled += 1
+        totalHits += recall.hitIds.length
+        irrelevantHits += recall.hitIds.filter((id) => id !== task.expectedRuleId).length
+        totalRecalledTokens += recall.recalledTokens
+      }
+
+      const result = invokeDriver(driver, {
+        mode: nebisEnabled ? 'on' : 'off',
+        nebisEnabled,
+        runIndex,
+        task,
+        recalledIds: recall.hitIds,
+        recalledText: recall.recalledText,
+        recalledTokens: recall.recalledTokens,
+      })
+
+      const isRecurrence = antiRe.test(result.output)
+      const isPass = !isRecurrence && reqRe.test(result.output)
+      if (isRecurrence) recurred += 1
+      if (isPass) passed += 1
+      totalInputTokens += result.inputTokens
+      totalOutputTokens += result.outputTokens
+
+      if (runIndex === 1) {
+        details.push({
+          taskId: task.id,
+          expectedRuleId: task.expectedRuleId,
+          recalledIds: recall.hitIds,
+          hitExpected,
+          recurred: isRecurrence,
+          passed: isPass,
+          recalledTokens: recall.recalledTokens,
+        })
+      }
+    }
+  }
+
+  return {
+    mode: nebisEnabled ? 'on' : 'off',
+    tasks: tasks.length,
+    runsPerTask: runs,
+    totalRuns,
+    passRate: pct(passed, totalRuns),
+    recurrenceRate: pct(recurred, totalRuns),
+    avgInputTokens: round(totalRuns ? totalInputTokens / totalRuns : 0),
+    avgOutputTokens: round(totalRuns ? totalOutputTokens / totalRuns : 0),
+    avgTotalTokens: round(totalRuns ? (totalInputTokens + totalOutputTokens) / totalRuns : 0),
+    avgRecalledTokens: round(totalRuns ? totalRecalledTokens / totalRuns : 0),
+    expectedRuleRecallRate: nebisEnabled ? pct(expectedRecalled, totalRuns) : 0,
+    irrelevantHitRate: nebisEnabled ? pct(irrelevantHits, totalHits) : 0,
+    sampleRun1: details,
+  }
+}
+
+export function evaluateE2E({
+  tasksPath = DEFAULT_TASKS,
+  corpusPath = DEFAULT_CORPUS,
+  runs = 3,
+  driver = 'mock',
+  limit = 3,
+} = {}) {
+  const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
+  const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
+  const store = seedProjectStore(corpus)
+  try {
+    const off = runMode({ tasks, store, nebisEnabled: false, runs, driver, limit })
+    const on = runMode({ tasks, store, nebisEnabled: true, runs, driver, limit })
+    return {
+      driver,
+      runsPerTask: runs,
+      tasks: tasks.length,
+      off,
+      on,
+      delta: {
+        passRatePp: round(on.passRate - off.passRate, 2),
+        recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),
+        avgTokenOverhead: round(on.avgTotalTokens - off.avgTotalTokens, 1),
+      },
+    }
+  } finally {
+    store.cleanup()
+  }
+}
+
+function formatReport(report) {
+  const { off, on, delta } = report
+  const lines = [
+    `E2E Comparison (${report.tasks} tasks x ${report.runsPerTask} runs, driver=${report.driver})`,
+    `  Mode  | Pass Rate | Recurrence Rate | Avg Tokens (Recalled) | Rule Recall | Irrelevant Hits`,
+    `  ------+-----------+-----------------+-----------------------+-------------+----------------`,
+    `  OFF   | ${String(off.passRate).padStart(8)}% | ${String(off.recurrenceRate).padStart(14)}% | ${String(off.avgTotalTokens).padStart(10)} (${String(off.avgRecalledTokens).padStart(6)}) |         n/a |             n/a`,
+    `  ON    | ${String(on.passRate).padStart(8)}% | ${String(on.recurrenceRate).padStart(14)}% | ${String(on.avgTotalTokens).padStart(10)} (${String(on.avgRecalledTokens).padStart(6)}) | ${String(on.expectedRuleRecallRate).padStart(10)}% | ${String(on.irrelevantHitRate).padStart(14)}%`,
+    '',
+    `  Delta (ON - OFF): pass ${delta.passRatePp >= 0 ? '+' : ''}${delta.passRatePp}pp, recurrence ${delta.recurrenceRatePp >= 0 ? '+' : ''}${delta.recurrenceRatePp}pp, tokens ${delta.avgTokenOverhead >= 0 ? '+' : ''}${delta.avgTokenOverhead}/run`,
+    '',
+    'Per-task (ON, run 1):',
+  ]
+  for (const row of on.sampleRun1) {
+    const status = row.passed ? 'PASS' : row.recurred ? 'RECUR' : 'FAIL'
+    lines.push(
+      `  ${row.taskId.padEnd(18)} ${status.padEnd(5)}  expected=${row.expectedRuleId.padEnd(22)} recalled=[${row.recalledIds.join(', ')}]`,
+    )
+  }
+  return lines.join('\n')
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2)
+  const json = args.includes('--json')
+  const runsIdx = args.indexOf('--runs')
+  const runs = runsIdx >= 0 && args[runsIdx + 1] ? Number(args[runsIdx + 1]) : 3
+  const drvIdx = args.indexOf('--driver')
+  const driver = drvIdx >= 0 && args[drvIdx + 1] ? args[drvIdx + 1] : 'mock'
+  const corpusIdx = args.indexOf('--corpus')
+  const corpusPath = corpusIdx >= 0 && args[corpusIdx + 1] ? path.resolve(args[corpusIdx + 1]) : DEFAULT_CORPUS
+  const outIdx = args.indexOf('--out')
+  const outFile = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1]) : null
+
+  const report = evaluateE2E({ runs, driver, corpusPath })
+  if (outFile) {
+    fs.mkdirSync(path.dirname(outFile), { recursive: true })
+    fs.writeFileSync(outFile, `${JSON.stringify(report, null, 2)}\n`)
+  }
+  if (json) console.log(JSON.stringify(report, null, 2))
+  else console.log(formatReport(report))
+}

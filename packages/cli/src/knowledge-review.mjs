@@ -381,23 +381,76 @@ function workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, wa
   return [...flows.values()]
 }
 
-function priorityItems(scope, days, issues, versions, workflows) {
+function buildRetireSuggestions(scope, days, versions) {
+  const suggestions = []
+  for (const v of versions) {
+    const exposures = v.effects?.exposures ?? 0
+    const reads = v.readSessions ?? 0
+    const recurrences = (v.effects?.failedSessions ?? 0) + (v.effects?.correctedSessions ?? 0)
+    const recurrenceRate = v.adoption?.recurrenceRate ?? null
+    const staleReasons = Array.isArray(v.staleReasons) ? v.staleReasons : []
+    let reason = null
+    if (staleReasons.includes('expired')) reason = 'expired'
+    else if (exposures >= 3 && (recurrences >= 2 || (typeof recurrenceRate === 'number' && recurrenceRate > 0))) {
+      reason = 'recalled-still-recurring'
+    } else if (staleReasons.includes('inactive') && exposures === 0) {
+      reason = 'inactive-zero-recall'
+    }
+    if (!reason) continue
+    suggestions.push({
+      knowledgeId: v.knowledgeId,
+      kind: v.knowledgeId.startsWith('memory:') ? 'memory' : 'skill',
+      reason,
+      exposures,
+      reads,
+      recurrences,
+      recurrenceRate,
+      staleReasons,
+      command: `nebis knowledge --scope ${scope} --days ${days}`,
+    })
+  }
+  return suggestions
+}
+
+function priorityItems(scope, days, issues, versions, workflows, retireSuggestions = []) {
   const items = []
+  const coveredIds = new Set()
   for (const f of workflows) {
     if (!f.draft && !f.proposals.some((p) => p.recurrence?.status === 'observed')) continue
+    coveredIds.add(f.knowledgeId)
     items.push({ kind: 'skill', id: f.id, action: f.next, command: f.command,
       why: f.draft ? 'Review the repeated post-read signal and candidate checks.' : 'A cited signal recurred after merge.',
       evidence: { knowledgeId: f.knowledgeId, fingerprint: f.fingerprint, proposals: f.proposals.map((p) => p.id) } })
   }
   for (const v of versions) {
     const ranking = v.ranking.find((r) => r.reason === 'regressed') ?? v.ranking.find((r) => r.reason === 'higher-cost')
-    if (v.action === 'review-expiry') items.push({ kind: 'stale', id: v.knowledgeId, action: v.action, why: guidance.expired[1],
-      command: `nebis stale --scope ${scope} --days ${days}`, evidence: { reasons: v.staleReasons } })
-    else if (v.action === 'check-recurrence') items.push({ kind: 'adoption', id: v.knowledgeId, action: v.action,
-      why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis knowledge --scope ${scope} --days ${days}` })
-    else if (ranking && ['review-quality', 'review-cost'].includes(v.action)) items.push({ kind: 'ranking', id: v.knowledgeId, action: v.action, evidence: ranking,
-      why: 'Review the paired task evidence before changing this version.',
-      command: `nebis knowledge --scope ${scope} --days ${days}` })
+    if (v.action === 'review-expiry') {
+      coveredIds.add(v.knowledgeId)
+      items.push({ kind: 'stale', id: v.knowledgeId, action: v.action, why: guidance.expired[1],
+        command: `nebis stale --scope ${scope} --days ${days}`, evidence: { reasons: v.staleReasons } })
+    } else if (v.action === 'check-recurrence') {
+      coveredIds.add(v.knowledgeId)
+      items.push({ kind: 'adoption', id: v.knowledgeId, action: v.action,
+        why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis knowledge --scope ${scope} --days ${days}` })
+    } else if (ranking && ['review-quality', 'review-cost'].includes(v.action)) {
+      coveredIds.add(v.knowledgeId)
+      items.push({ kind: 'ranking', id: v.knowledgeId, action: v.action, evidence: ranking,
+        why: 'Review the paired task evidence before changing this version.',
+        command: `nebis knowledge --scope ${scope} --days ${days}` })
+    }
+  }
+  for (const s of retireSuggestions) {
+    if (coveredIds.has(s.knowledgeId)) continue
+    items.push({
+      kind: 'retire',
+      id: s.knowledgeId,
+      action: 'suggest-retire',
+      why: s.reason === 'recalled-still-recurring'
+        ? `Recalled ${s.exposures} times but errors still recurred (${s.recurrences}); consider retiring or rewriting.`
+        : 'Long-inactive with zero recalls in the window; consider retiring.',
+      evidence: { reason: s.reason, exposures: s.exposures, reads: s.reads, recurrences: s.recurrences, staleReasons: s.staleReasons },
+      command: s.command,
+    })
   }
   for (const i of issues) {
     if (['expired', 'post-read-failure'].includes(i.diagnosis)) continue
@@ -405,7 +458,7 @@ function priorityItems(scope, days, issues, versions, workflows) {
       evidence: { sessions: i.sessions, matchedSessions: i.matchedSessions, knowledgeId: i.knowledgeId },
       command: `nebis gaps --show ${i.fingerprint} --scope ${scope} --days ${days}` })
   }
-  const order = ['review-quality', 'check-recurrence', 'review-expiry', 'inspect-blocker', 'review-proposal', 'inspect-replay',
+  const order = ['review-quality', 'check-recurrence', 'review-expiry', 'suggest-retire', 'inspect-blocker', 'review-proposal', 'inspect-replay',
     'prepare-replay', 'review-decision', 'review-cost', 'check-recall', 'review-description', 'draft-knowledge', 'check-coverage']
   const sorted = items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
   return { items: sorted.slice(0, 3), total: sorted.length }
@@ -441,14 +494,15 @@ export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.n
     i.candidates.some((m) => m.diagnosis === 'post-read-failure' && m.knowledgeId === skillId(s.skill, s.version))))
   const versions = await versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
-  const priority = priorityItems(scope, days, issues, versions, flows)
+  const retireSuggestions = buildRetireSuggestions(scope, days, versions)
+  const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions)
   const governance = governanceReview(scope, cwd, { current, versions, tasks: measured.tasks, groups, warnings, now, days })
-  return { scope, window: gaps.window, issues, versions, workflows: flows, priority: priority.items,
+  return { scope, window: gaps.window, issues, versions, workflows: flows, retireSuggestions, priority: priority.items,
     priorityTotal: priority.total, truncated: priority.total > priority.items.length, governance, warnings: [...warnings],
     note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
 }
 
-export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
+export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'suggest-retire': '建议下线长期无效规则', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
   'review-cost': '核查成本上升', 'review-draft': '复核改进草稿', 'check-coverage': '补充观测证据', 'review-description': '检查技能描述和读取记录',
   'keep-monitoring': '继续观察', 'verify-version': '确认历史版本', 'collect-more-data': '补充独立样本', 'check-recall': '核查召回条件',
   'draft-knowledge': '核实问题并起草知识', 'inspect-blocker': '核实阻塞原因', 'review-proposal': '人工审阅提案', 'review-decision': '复核处理结果',
@@ -485,6 +539,12 @@ export async function cmdKnowledgeReview(flags, args, cwd) {
     lines.push(`${f.knowledgeId}  ${f.fingerprint}  ${label(f.next)}  ${f.command}`)
     if (f.draft) lines.push(`  nebis improve --skill ${f.draft.skill} --draft --scope ${scope} --days ${days}`)
     for (const p of f.proposals) lines.push(`  ${p.id}  ${p.bucket}  ${p.replay.runId ?? '—'}  ${p.replay.status}  ${p.replay.verdict ?? '—'}  ${p.recurrence?.status ?? '—'}`)
+  }
+  if (result.retireSuggestions.length > 0) {
+    lines.push(zh ? `建议下线候选（${result.retireSuggestions.length} 条）` : `Retire suggestions (${result.retireSuggestions.length})`)
+    for (const s of result.retireSuggestions) {
+      lines.push(`  ${s.knowledgeId}  ${s.reason}  ${zh ? '召回' : 'exposures'}=${s.exposures}  ${zh ? '读取' : 'reads'}=${s.reads}  ${zh ? '后续复发' : 'recurrences'}=${s.recurrences}`)
+    }
   }
   lines.push(...result.warnings, zh ? '只读复核。关联不证明因果，混合版本任务不计入单版本成本。回放哈希匹配仍需经过提案审核。' : result.note)
   out(result, false, lines.join('\n'))

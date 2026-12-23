@@ -63,6 +63,7 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
     proposals: proposals.length,
     proposalIds: proposals,
     corrections,
+    retireSuggestions: Array.isArray(knowledge.retireSuggestions) ? knowledge.retireSuggestions.length : 0,
     priority: knowledge.priority,
     actions,
     warnings: [...warnings],

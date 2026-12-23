@@ -29,6 +29,7 @@ import {
 } from './store.mjs'
 import { oneLine } from './text.mjs'
 import { exists, nowIso, sha256, today } from './util.mjs'
+import { formatSecretFindings, scanFields } from './secrets.mjs'
 import { SKILL_NAME, ValidationError, assertProposalShape, hasValidBeforeAfter } from './validate.mjs'
 
 const MAX_IMPORT_BYTES = 256 * 1024
@@ -109,6 +110,23 @@ function normalizeEntry(raw, defaults) {
     const cleaned = [...new Set(list.map((tag) => String(tag ?? '').trim().toLowerCase()).filter(Boolean))]
     return cleaned.length > 0 ? cleaned : undefined
   }
+  const cleanAliases = (value) => {
+    const list = Array.isArray(value)
+      ? value
+      : typeof value === 'string'
+        ? value.split(/[,，]/)
+        : []
+    const seen = new Set()
+    const cleaned = []
+    for (const rawAlias of list) {
+      const alias = oneLine(String(rawAlias ?? '')).trim()
+      const key = alias.normalize('NFKC').toLowerCase()
+      if (!alias || seen.has(key)) continue
+      seen.add(key)
+      cleaned.push(alias)
+    }
+    return cleaned.length > 0 ? cleaned : undefined
+  }
   const cleanDate = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
 
   return {
@@ -128,6 +146,7 @@ function normalizeEntry(raw, defaults) {
       ...(cleanBoundary(raw.when) ? { when: cleanBoundary(raw.when) } : {}),
       ...(cleanBoundary(raw.notWhen) ? { notWhen: cleanBoundary(raw.notWhen) } : {}),
       ...(cleanTags(raw.tags) ? { tags: cleanTags(raw.tags) } : {}),
+      ...(cleanAliases(raw.aliases) ? { aliases: cleanAliases(raw.aliases) } : {}),
       ...(cleanDate(raw.validFrom) ? { validFrom: cleanDate(raw.validFrom) } : {}),
       ...(cleanDate(raw.validUntil) ? { validUntil: cleanDate(raw.validUntil) } : {}),
     } : {}),
@@ -290,7 +309,7 @@ function buildDraftProposal(item, id, session, ts) {
   }
   if (item.beforeAfter) base.beforeAfter = item.beforeAfter
   if (item.scope === 'memory') {
-    for (const field of ['when', 'notWhen', 'tags', 'validFrom', 'validUntil']) {
+    for (const field of ['when', 'notWhen', 'tags', 'aliases', 'validFrom', 'validUntil']) {
       if (item[field] !== undefined) base[field] = item[field]
     }
   }
@@ -360,6 +379,24 @@ export async function cmdImport(flags, args, cwd, readStdin) {
   }
 
   const prepared = plan.map(({ item, session }, idx) => {
+    const secrets = scanFields([
+      ['title', item.title],
+      ['claim', item.claim],
+      ['body', item.body],
+      ['when', item.when],
+      ['notWhen', item.notWhen],
+      ['tags', item.tags],
+      ['aliases', item.aliases],
+      ['beforeAfter.before', item.beforeAfter?.before],
+      ['beforeAfter.after', item.beforeAfter?.after],
+      ['patch.after', item.patchAfter],
+    ])
+    if (secrets.length > 0) {
+      die(
+        `item ${idx + 1}: secret-detected (${formatSecretFindings(secrets)}); redact credentials before importing`,
+        3,
+      )
+    }
     const record = buildRecord(item, session, cwd, ts, source)
     let proposal = null
     if (draft) {

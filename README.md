@@ -399,7 +399,7 @@ Releases publish via `.github/workflows/release.yml` using npm **Trusted Publish
 
 ### B4 — how strong should the semantic scan be?
 
-**Today:** A 10-pattern denylist escalates obvious gate-bypass phrases to `high`, plus a structural rule refuses `second-control-layer` reviewer instructions regardless of `--force`.
+**Today:** A 19-pattern denylist escalates obvious gate-bypass phrases to `high`, plus a structural rule refuses `second-control-layer` reviewer instructions on both skills and memory claims regardless of `--force`. All write entrypoints (`add`, `import`, MCP `capture`, `propose`) and `publish` also block common secret formats.
 
 ## Packages
 
