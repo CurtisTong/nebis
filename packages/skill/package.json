@@ -1,6 +1,6 @@
 {
   "name": "@nebis/skill",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "The nebis skill for AI collaboration: recall, add, reflect, review, audit. Distributed through the Agent Skills ecosystem.",
   "type": "module",
   "files": [
