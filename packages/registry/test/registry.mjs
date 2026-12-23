@@ -370,13 +370,17 @@ check('the kernel reads what this package publishes', () => {
   run(['publish', '--from', `${a},${b}`, '--out', out, '--id', 'platform', '--name', 'Platform Team', '--write'])
 
   const project = path.join(sandbox, 'kernel-project')
+  const fakeHome = path.join(sandbox, 'kernel-home')
   fs.mkdirSync(project, { recursive: true })
+  fs.mkdirSync(fakeHome, { recursive: true })
+  const baseEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, NEBIS_TEAM_DIR: out }
+  delete baseEnv.DSH_PROFILE_DIR
   const nebis = (args, env) =>
     JSON.parse(
       execFileSync(process.execPath, [kernel, ...args, '--json'], {
         cwd: project,
         encoding: 'utf8',
-        env: { ...process.env, NEBIS_TEAM_DIR: out, ...env },
+        env: { ...baseEnv, ...env },
       }),
     )
   nebis(['init'])

@@ -13,7 +13,8 @@ const time = (value) => typeof value === 'string' ? Date.parse(value) : NaN
 const iso = (ms) => new Date(ms).toISOString()
 const known = (value) => typeof value === 'string' && value.trim() !== '' && value !== 'unknown'
 
-function inventory(scope, cwd, paths, warnings, now) {
+function inventory(scope, cwd, paths, warnings, now, home) {
+  const storeOpts = home ? { cwd, home } : { cwd }
   const writes = new Map()
   const skills = new Map()
   try {
@@ -25,7 +26,7 @@ function inventory(scope, cwd, paths, warnings, now) {
   }
   let names
   try {
-    names = listSkills(scope, { cwd })
+    names = listSkills(scope, storeOpts)
   } catch {
     warnings.add('Unreadable skill directory. The inventory is incomplete.')
     return skills
@@ -33,7 +34,7 @@ function inventory(scope, cwd, paths, warnings, now) {
   for (const name of names) {
     if (name === MEMORY_SKILL || name === INDEX_SKILL) continue
     try {
-      const file = path.join(skillDir(scope, name, { cwd }), 'SKILL.md')
+      const file = path.join(skillDir(scope, name, storeOpts), 'SKILL.md')
       if (unusableSkill(file)) {
         warnings.add('Skipped invalid or unreadable skills.')
         continue
@@ -43,7 +44,7 @@ function inventory(scope, cwd, paths, warnings, now) {
       let since = -Infinity
       if (write) {
         since = time(write.ts)
-        if (!(since <= now) || write.after !== readSkill(scope, name, { cwd })?.hash.slice(0, 12)) {
+        if (!(since <= now) || write.after !== readSkill(scope, name, storeOpts)?.hash.slice(0, 12)) {
           since = Infinity
           warnings.add('Unverified current skill version. Its sessions were excluded.')
         }
@@ -56,7 +57,7 @@ function inventory(scope, cwd, paths, warnings, now) {
   return skills
 }
 
-function observe(scope, cwd, paths, skills, start, now, warnings) {
+function observe(scope, cwd, paths, skills, start, now, warnings, home) {
   const project = scope === 'project' ? path.dirname(paths.root) : null
   const groups = new Map()
   const byId = new Map()
@@ -115,7 +116,7 @@ function observe(scope, cwd, paths, skills, start, now, warnings) {
     incomplete = true
     warnings.add('Unreadable usage data. Recorded reads may be incomplete.')
   }
-  for (const row of readUsage(scope, { cwd, onError })) {
+  for (const row of readUsage(scope, home ? { cwd, home, onError } : { cwd, onError })) {
     if (row?.kind !== 'skill' || !skills.has(row.name)) continue
     const ts = time(row.ts)
     if (row.scope !== scope || !known(row.session) || !(ts <= now) || isFixture(row)) {
@@ -178,16 +179,16 @@ function summarize({ name, sessions, failed, corrected, flagged, last, since }, 
     correctionRate: rate(corrected), lastReadAt, status, priority, reasons }
 }
 
-export function buildHealth(scope, cwd, { days = 30, now = Date.now() } = {}) {
+export function buildHealth(scope, cwd, { days = 30, now = Date.now(), home } = {}) {
   const start = now - days * day
   const window = { days, start: iso(start), end: iso(now) }
-  const paths = layout(scope, { cwd })
+  const paths = layout(scope, home ? { cwd, home } : { cwd })
   const warnings = new Set()
-  const config = loadConfig(cwd)
+  const config = loadConfig(cwd, home)
   const retention = Math.min(config.QUEUE_RETENTION_DAYS, config.USAGE_RETENTION_DAYS)
   if (days > retention) warnings.add('Window exceeds queue or usage retention.')
-  const items = inventory(scope, cwd, paths, warnings, now)
-  const { excluded, incomplete } = observe(scope, cwd, paths, items, start, now, warnings)
+  const items = inventory(scope, cwd, paths, warnings, now, home)
+  const { excluded, incomplete } = observe(scope, cwd, paths, items, start, now, warnings, home)
   const skills = [...items.values()].map((item) => summarize(item, start, now, incomplete || retention < Math.max(days, 30)))
   skills.sort((a, b) => Number(b.priority === 'review') - Number(a.priority === 'review') || a.name.localeCompare(b.name))
   const note = 'Same-session associations only. Signals do not establish causation. Retained reads may span versions without write history. Missing reads do not prove non-use.'
@@ -198,8 +199,8 @@ export function buildHealth(scope, cwd, { days = 30, now = Date.now() } = {}) {
  * Pure data summary reused by `nebis ui`. Lists skills that need attention
  * (high-risk review or insufficient/stale read evidence) with a next command.
  */
-export function healthSummary(scope, cwd, { days = 30, now = Date.now(), limit = 20 } = {}) {
-  const report = buildHealth(scope, cwd, { days, now })
+export function healthSummary(scope, cwd, { days = 30, now = Date.now(), limit = 20, home } = {}) {
+  const report = buildHealth(scope, cwd, { days, now, home })
   const attention = report.skills.filter((skill) =>
     skill.priority === 'review' || ['insufficient-data', 'stale', 'check-coverage'].includes(skill.status))
   const issues = attention.slice(0, limit).map((skill) => ({

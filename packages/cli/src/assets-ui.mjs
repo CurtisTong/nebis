@@ -568,12 +568,12 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
   }
   let conflicts = { scope, total: 0, count: 0, items: [], warnings: [], note: '' }
   try {
-    health = healthSummary(scope, cwd, { days, now })
+    health = healthSummary(scope, cwd, { days, now, home })
   } catch (err) {
     warnings.push(oneLine(`health: ${err.message}`))
   }
   try {
-    conflicts = conflictsSummary(scope, cwd)
+    conflicts = conflictsSummary(scope, cwd, { home, env })
   } catch (err) {
     warnings.push(oneLine(`conflicts: ${err.message}`))
   }

@@ -9,16 +9,17 @@ import { oneLine } from './text.mjs'
 import { sha256 } from './util.mjs'
 
 // 与 recall 一样，先处理同名覆盖，再判断正文是否适用。
-function* documents(scope, cwd, warnings) {
+function* documents(scope, cwd, warnings, { home, env } = {}) {
   const project = findProjectRoot(cwd)
   const names = new Set([INDEX_SKILL, MEMORY_SKILL])
   const claims = new Set()
+  const storeOpts = home ? { cwd, home } : { cwd }
   for (const level of scope === 'user' ? ['user'] : ['project', 'team', 'user', 'builtin']) {
     if (level === 'project' && !project) continue
-    const team = level === 'team' ? loadTeam({ cwd, config: loadConfig(cwd) }) : null
+    const team = level === 'team' ? loadTeam({ cwd, home, env, config: loadConfig(cwd, home) }) : null
     if (team?.problems.length) warnings.push('team: incomplete skill catalog')
     if (!team) {
-      const rows = readMemory(level, { cwd, onError: () => warnings.push(`${level}: unreadable memory`) })
+      const rows = readMemory(level, { ...storeOpts, onError: () => warnings.push(`${level}: unreadable memory`) })
       for (const row of activeMemory(rows).reverse()) {
         if (isFixture(row) || typeof row.claim !== 'string' || typeof row.id !== 'string') continue
         if (level === 'user' && row.project && row.project !== project) continue
@@ -28,17 +29,17 @@ function* documents(scope, cwd, warnings) {
         yield { kind: 'memory', scope: level, id: row.id, text: row.claim }
       }
     }
-    const skills = team?.skills ?? listSkills(level, { cwd }).map((name) => ({ name }))
+    const skills = team?.skills ?? listSkills(level, storeOpts).map((name) => ({ name }))
     for (const skill of skills) {
       const { name } = skill
       if (names.has(name)) continue
       names.add(name)
       if (skill.status === 'deprecated') continue
-      if (!team && unusableSkill(path.join(layout(level, { cwd }).skills, name, 'SKILL.md'))) {
+      if (!team && unusableSkill(path.join(layout(level, storeOpts).skills, name, 'SKILL.md'))) {
         warnings.push(`${level}: unusable skill`)
         continue
       }
-      const text = skill.text ?? readSkill(level, name, { cwd })?.text
+      const text = skill.text ?? readSkill(level, name, storeOpts)?.text
       if (text) yield { kind: 'skill', scope: level, id: name, text }
     }
   }
@@ -141,15 +142,15 @@ function findConflicts(documents, sourceOf) {
   return items
 }
 
-export function buildConflicts(scope, cwd) {
+export function buildConflicts(scope, cwd, opts = {}) {
   const warnings = []
-  const items = detectConflicts(documents(scope, cwd, warnings))
+  const items = detectConflicts(documents(scope, cwd, warnings, opts))
   return { scope, total: items.length, items, warnings, note: 'Candidates for manual review only. No knowledge was changed or deleted.' }
 }
 
 /** Pure data summary reused by `nebis ui`; conflicts are already redacted. */
-export function conflictsSummary(scope, cwd) {
-  const report = buildConflicts(scope, cwd)
+export function conflictsSummary(scope, cwd, opts = {}) {
+  const report = buildConflicts(scope, cwd, opts)
   return {
     scope: report.scope,
     total: report.total,
