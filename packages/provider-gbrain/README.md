@@ -108,7 +108,7 @@ kernel no longer mentions gbrain:
   `gbrain delete <slug>` hint, the read-back verification states, and the
   `NEBIS_GBRAIN_PUT` / `NEBIS_GBRAIN_QUERY` / `GBRAIN_BIN` overrides.
 - **Docs that still name gbrain** are migration notes or the platform's own
-  measurement records (for example `docs/team-knowledge-publish.md`).
+  measurement records (for example `docs/archive/team-knowledge-publish.md`).
 
 ## Tests
 

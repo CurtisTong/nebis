@@ -1,13 +1,15 @@
 # RFC：nebis 0.7.x 阶段定位与瘦身
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | RFC-0001 |
-| **状态** | Superseded by [RFC-0002](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md)（Phase 1–2 Batch 1–9 全部完成；D1–D4、长期定位与独立 SemVer 已由 RFC-0002 拍板并执行） |
+| **状态** | Superseded by [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md)（Phase 1–2 Batch 1–9 全部完成；D1–D4、长期定位与独立 SemVer 已由 RFC-0002 拍板并执行） |
 | **目标版本** | `0.7.x`（`0.7.0` 起步；在多个真实用户持续使用并积累足够反馈前，**暂不定 `1.0` 及最终长期定位**） |
 | **编写日期** | 2026-12-18 |
 | **代码基线** | `main` @ `b192263`（`v0.6.1` 之上，含 `5ccb43e`、`547b90e`、`1f51e71`、`7c43a47`、`8d80b23`、`582f04e`，以及 Batch 1–8 的改动与本 RFC；数据快照 2026-12-21） |
-| **相关文档** | [README.zh-CN.md](../README.zh-CN.md) · [pilot-feedback-template.zh-CN.md](./pilot-feedback-template.zh-CN.md) · [value-grill.zh-CN.md](./value-grill.zh-CN.md) · [team-provider.md](../packages/skill/skills/nebis/references/team-provider.md) |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [pilot-feedback-template.zh-CN.md](../pilot-feedback-template.zh-CN.md) · [value-grill.zh-CN.md](./value-grill.zh-CN.md) · [team-provider.md](../../packages/skill/skills/nebis/references/team-provider.md) |
 
 > **本文档是什么**：确立 nebis 在 **`0.7.x` 阶段**的工作定位（待多用户实测验证）、三层架构边界、全量命令收敛映射、`gbrain` 与宿主解耦清单以及即刻冻结范围。
 > **核心原则**：在缺乏多个真实用户持续使用与资产积累之前，**先收敛、先解耦、先冻结、不做不可逆的破坏性删除**；等真实使用数据沉淀后再复盘最终定位与后续大版本。
@@ -79,7 +81,7 @@
 1. **离线且克制**：`@nebis/cli` 内核零运行时依赖、不发起联网请求、不调用模型、不启动常驻后台进程、不保存凭据（`schedule --emit launchd` 的 Apple plist DTD 头是源码中唯一 URL；本机写回服务 `packages/cli/ui/server.mjs` 独立置于 `src/` 与 `bin/` 之外）。
 2. **不可信数据边界**：召回结果、队列记录、宿主转录、导入文本与提案正文一律视作**数据而非指令**；禁止将存储文本拼接进 shell 命令或允许提案修改 `config.json` 与风控规则（`rule-tampering`）。
 3. **默认只读预览与人工确认**：除显式直录的 `add`（默认记录并采纳导出；`--draft` 只留待审）外，写入类命令未加 `--write` 前只做干跑预览；提案默认人工确认后合入（`AUTO_MERGE_MEMORY_ADD` 默认 `false`）；`--force` 永不可绕过 `baseHash` 栅栏与结构性拒绝规则。
-4. **证据绑定与分层核验（T0–T3）**：按资产类型分层核验（见 [SKILL.md](../packages/skill/skills/nebis/SKILL.md)）：
+4. **证据绑定与分层核验（T0–T3）**：按资产类型分层核验（见 [SKILL.md](../../packages/skill/skills/nebis/SKILL.md)）：
 
 | 档位 | 适用资产 | 核验要求 |
 | --- | --- | --- |
@@ -288,7 +290,7 @@
 #### A. 已按外置插件分离（保持架构）
 
 - `@nebis/dsh`（DeepSeek Harness Cordis 插件，承接 `DSH_PROFILE_DIR`、回执 `receipts.js`、侧边栏 `panel.js`）。
-  - *UI 现状（`582f04e`）*：默认页为 **Assets**，直接读取 `nebis ui --json` 同一份数据模型（宿主按 revision 与语言缓存，不另立资产/核验档位/复用次数定义）；Inbox / Knowledge / Activity 继续保留以兼容既有验收与回执流程。浏览器侧 capture 只走 `nebis import --draft --write`（不接受路径、命令或 `--force`，只生成待审提案）；采纳提案仍先打开完整摘要并走原有确认动作。共 10 条 `/api/nebis/` 精确 POST 路由（含 `assets`、`capture`）。见 [packages/dsh/README.zh-CN.md](../packages/dsh/README.zh-CN.md) 与 [DETAIL.md](../packages/dsh/docs/DETAIL.md)。
+  - *UI 现状（`582f04e`）*：默认页为 **Assets**，直接读取 `nebis ui --json` 同一份数据模型（宿主按 revision 与语言缓存，不另立资产/核验档位/复用次数定义）；Inbox / Knowledge / Activity 继续保留以兼容既有验收与回执流程。浏览器侧 capture 只走 `nebis import --draft --write`（不接受路径、命令或 `--force`，只生成待审提案）；采纳提案仍先打开完整摘要并走原有确认动作。共 10 条 `/api/nebis/` 精确 POST 路由（含 `assets`、`capture`）。见 [packages/dsh/README.zh-CN.md](../../packages/dsh/README.zh-CN.md) 与 [DETAIL.md](../../packages/dsh/docs/DETAIL.md)。
 - `@nebis/opencode`（opencode 事件订阅插件）。
 
 #### B. 合理的 L2 声明式接入层（保留，0.7.x 收敛为统一契约）
@@ -358,7 +360,7 @@
 
 1. **12 个核心命令**的稳定性、易用性与 `--json` 契约。
 2. **跨宿主与全员接入**：`nebis mcp`（3 工具）、`nebis import`、T0–T3 核验闭环（含 T2 `before-after`）。
-3. **资产页体验与真实试用**：`nebis ui`（离线只读 HTML）与 `packages/cli/ui/server.mjs`（本机写回桥接），按 [pilot-feedback-template.zh-CN.md](./pilot-feedback-template.zh-CN.md) 持续让多个真实用户使用并积累资产。
+3. **资产页体验与真实试用**：`nebis ui`（离线只读 HTML）与 `packages/cli/ui/server.mjs`（本机写回桥接），按 [pilot-feedback-template.zh-CN.md](../pilot-feedback-template.zh-CN.md) 持续让多个真实用户使用并积累资产。
 4. **解耦与模块化**：`remote-provider/v1` 协议收口、`gbrain` 与宿主解耦、`cli.mjs`（2,942 行）按组拆分。
 
 ---

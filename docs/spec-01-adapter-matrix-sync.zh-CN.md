@@ -15,7 +15,7 @@
 当前仓库中多处文档对各 Agent 宿主的验证状态描述存在漂移：
 
 1. `README.zh-CN.md` 将 Codex CLI 标注为 `3/4`（端到端为 `·`），ZCode 标注为“已通过 4.2.0 桌面端回归测试”，且包含第 7 个宿主 WorkBuddy（`4/4`）；
-2. `docs/value-grill.zh-CN.md` 仍停留在 2026-12-11/14 取材快照：仅列 6 个宿主、将 Codex CLI 记为 `4/4`、仍称 ZCode 4.x 路径不生效，并保留已被 RFC-0002 删除的 `@nebis/ledger` / `analytics`（V13）；
+2. `docs/archive/value-grill.zh-CN.md` 仍停留在 2026-12-11/14 取材快照：仅列 6 个宿主、将 Codex CLI 记为 `4/4`、仍称 ZCode 4.x 路径不生效，并保留已被 RFC-0002 删除的 `@nebis/ledger` / `analytics`（V13）；
 3. `packages/cli/src/adapters.mjs` 中的实测表与 README 之间缺少自动化一致守卫，后续更新单个宿主时极易再次漂移。
 
 ---
@@ -26,7 +26,7 @@
 
 - 确立 `packages/cli/src/adapters.mjs` 为宿主能力档位与四级验证状态（`schema` / `runtime` / `events` / `e2e`）的唯一事实源。
 - 统一 `README.md`、`README.zh-CN.md` 与 `adapters.mjs` 对全部 7 个宿主的验证口径。
-- 明确 `docs/value-grill.zh-CN.md` 的历史快照边界与 RFC-0002 之后的增量修订注记，避免外部评审误读。
+- 明确 `docs/archive/value-grill.zh-CN.md` 的历史快照边界与 RFC-0002 之后的增量修订注记，避免外部评审误读。
 - 在测试套件中增加轻量一致性守卫，防止代码与 README 再次分叉。
 
 ### 非目标
@@ -52,9 +52,9 @@
 - 逐行核对「能力层级」与「实际验证状态」两张表，使其与 `adapters.mjs` 完全逐项一致（特别是 Codex CLI、ZCode 4.2.0、WorkBuddy 5.13.2）。
 - 表格旁注明“验证状态由 `packages/cli/src/adapters.mjs` 维护并由测试校验”。
 
-### 3.3 `docs/value-grill.zh-CN.md`
+### 3.3 `docs/archive/value-grill.zh-CN.md`
 
-- 保持 2026-12-11/14 历史评审原貌以便追溯，但在文档顶部增加显眼的「基线说明（2026-12-22 补注）」：
+- 保留 2026-12-11/14 历史评审的技术结论与证据以便追溯，并在文档顶部增加显眼的「基线说明（2026-12-22 补注）」：
   - 说明该文档对应 RFC-0002 之前（`0.1.11`）的审查快照；
   - 明确列出 3 项已变更事实：① `@nebis/ledger` 与 `eval` 分组已按 RFC-0002 移除；② WorkBuddy 5.13.2 MCP-only 宿主已接入并实测；③ 最新宿主验证矩阵以 `adapters.mjs` 与 `README` 为准。
 
@@ -70,6 +70,6 @@
 ## 4. 验收标准
 
 1. `adapters.mjs`、`README.md`、`README.zh-CN.md` 对 7 个宿主的 4 级验证标记逐项一致。
-2. `docs/value-grill.zh-CN.md` 顶部清晰标明历史基线与 RFC-0002 后的关键差异，不再存在无说明的口径冲突。
+2. `docs/archive/value-grill.zh-CN.md` 顶部清晰标明历史基线与 RFC-0002 后的关键差异，不再存在无说明的口径冲突。
 3. 故意修改 `README.zh-CN.md` 中任意宿主的 `✓` 为 `·` 时，守卫测试能够失败报错。
 4. 根目录运行 `npm test` 全部通过。

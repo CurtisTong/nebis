@@ -448,7 +448,7 @@ test('SPEC-01: adapter verification matrix is the single source of truth and REA
       assert.deepEqual(rows[id], expected, `${file} ${id} marks match adapters.mjs`)
     }
   }
-  const grill = fs.readFileSync(path.join(repoRoot, 'docs', 'value-grill.zh-CN.md'), 'utf8')
+  const grill = fs.readFileSync(path.join(repoRoot, 'docs', 'archive', 'value-grill.zh-CN.md'), 'utf8')
   assert.match(grill, /基线说明（2026-12-22 补注）/, 'value-grill carries the baseline note')
   assert.match(grill, /@nebis\/ledger/, 'value-grill note names the removed ledger package')
   assert.match(grill, /WorkBuddy 5\.13\.2/, 'value-grill note names WorkBuddy 5.13.2')

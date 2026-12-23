@@ -4,12 +4,12 @@
 | --- | --- |
 | **文档编号** | RFC-0002 |
 | **状态** | Implemented（已落地，提交 `a661347`） |
-| **承接文档** | [RFC-0001（0.7.x 阶段定位与瘦身）](./rfc-0.7-positioning-and-slimming.zh-CN.md) |
+| **承接文档** | [RFC-0001（0.7.x 阶段定位与瘦身）](./archive/rfc-0.7-positioning-and-slimming.zh-CN.md) |
 | **编写日期** | 2026-12-21 |
 | **基线提交** | `main` @ `a490345`（RFC-0001 Batch 1–9 瘦身解耦已完成） |
-| **相关文档** | [README.zh-CN.md](../README.zh-CN.md) · [value-grill.zh-CN.md](./value-grill.zh-CN.md) · [team-provider.md](../packages/skill/skills/nebis/references/team-provider.md) |
+| **相关文档** | [README.zh-CN.md](../README.zh-CN.md) · [value-grill.zh-CN.md](./archive/value-grill.zh-CN.md) · [team-provider.md](../packages/skill/skills/nebis/references/team-provider.md) |
 
-> **本文档是什么**：对 [RFC-0001 §7](./rfc-0.7-positioning-and-slimming.zh-CN.md#7-待拍板问题) 中延后的 4 项关键决策（D1–D4）、长期定位以及多包发版策略给出最终拍板，并作为后续代码清理、包结构收敛与发版流水线改造的实施规格。
+> **本文档是什么**：对 [RFC-0001 §7](./archive/rfc-0.7-positioning-and-slimming.zh-CN.md#7-待拍板问题) 中延后的 4 项关键决策（D1–D4）、长期定位以及多包发版策略给出最终拍板，并作为后续代码清理、包结构收敛与发版流水线改造的实施规格。
 
 ---
 

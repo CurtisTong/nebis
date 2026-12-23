@@ -1,5 +1,7 @@
 # 落地方案推演与设计：审查优化点
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > 本文是 [`review-deepseek-2026-12-09.md`](review-deepseek-2026-12-09.md) 的设计稿：先推演，再定方案，最后给实施顺序。
 >
 > **状态**：设计稿，未改动任何代码。基线 `main` @ `864d0bb`（复核期间已前进到 `f35982b`，只动版本号与 release 工作流）。
@@ -79,7 +81,7 @@
 
 | 方案 | 数据 | 优点 | 缺点 | 结论 |
 |---|---|---|---|---|
-| **A 运行目录推导** | `replay/runs/*.json` | 零新状态；复核者用 `ls`/`jq` 就能自己算；accept 时重算，等待期间新出现的运行会被算进去 | 受 `REPLAY_RETENTION_DAYS`（90 天）窗口限制；每次 propose/accept 解析一遍 runs | **采用** |
+| **A 运行目录推导** | `replay/runs/*.json` | 零新状态；用 `ls`/`jq` 就能自行核对；accept 时重算，等待期间新出现的运行会被算进去 | 受 `REPLAY_RETENTION_DAYS`（90 天）窗口限制；每次 propose/accept 解析一遍 runs | **采用** |
 | B ledger 计数 | `ledger.jsonl` 的 `replay:run` | 无保留策略，不会被 gc 重置 | 现有事件只有 `id/task/verdict`，没有 `taskHash`/`candidateHash`/`targetHash`，无法分组；补字段是 schema 变更 | **2026-12-11 已补**：事件加这三个字段，`nebis replay` 增加 `ledger` 块（按测量分组）与 `pruned`（账本里有、`replay/runs/` 已没有的条数）。仍然只报告，不改变 A 的判定路径 |
 | C 专用计数器文件 | `.nebis/replay/attempts.json` | 便宜、可跨窗口 | 派生状态与证据分离，损坏后无法与运行文件对账；多一个要维护的不变式 | 不做 |
 | D 运行时写入序号 | 运行文件加 `attempt` 字段 | 抗剪枝；`replay` 列表可直接显示 | 读时仍要扫；并发 `replay run` 会算出同一个序号；旧运行没有该字段，仍需推导路径 | 不做（A 已够） |
@@ -345,7 +347,7 @@ PR2 是唯一需要 review 判定的：它改变了「哪种提案算低风险�
 - P2：`proposal list` 的 `notes` 批内提示、`repeat-rejected(n)`（审计窗口计数）、`replay --examples` 三张模板卡、`proposal show` 的同命令形状提示 —— 已实现。
 - P3：`min_effect`（卡片顶层字段，仅 `number` 卡；跑进 `replayRun.minEffect`，闸门给 `below-min-effect`）—— 已实现。
 
-## 10. 收尾验证（本轮补齐的护栏）
+## 10. 收尾验证（本次补齐的护栏）
 
 P1/P2/P3 落地后，用一轮“验收对齐”把规格与实现之间的缝补上：
 

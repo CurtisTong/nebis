@@ -3,7 +3,7 @@
  *
  * `nebis report` has two views already — the payload (`--json`) and the terminal
  * text. What it did not have is a file that survives leaving the terminal, which
- * is the point of the M3 line in `docs/loop-visibility.zh-CN.md` ("领导会前拿到
+ * is the point of the M3 line in `docs/archive/loop-visibility.zh-CN.md` ("领导会前拿到
  * 一页纸"). This module renders that file from the payload and nothing else.
  *
  * Four rules, for the same reasons `report.mjs` has them:

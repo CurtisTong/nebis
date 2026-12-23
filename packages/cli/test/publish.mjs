@@ -11,7 +11,7 @@
  *
  * What is deliberately *not* tested here: the platform's own semantics (dedup,
  * frontmatter retention, withdraw). Those are Phase A of
- * `docs/team-knowledge-publish.md`; the adapter only claims what the wrapper
+ * `docs/archive/team-knowledge-publish.md`; the adapter only claims what the wrapper
  * contract documents, and `provider doctor` says so.
  */
 import fs from 'node:fs'

@@ -95,7 +95,7 @@ socket，只有平台包装脚本会访问团队服务。
   `revision_required` → `needs-review` 及 `gbrain delete <slug>` 提示、回读验证状态、
   以及 `NEBIS_GBRAIN_PUT` / `NEBIS_GBRAIN_QUERY` / `GBRAIN_BIN` 覆盖。
 - **仍提到 gbrain 的文档**是迁移说明或平台的实测记录（例如
-  `docs/team-knowledge-publish.md`）。
+  `docs/archive/team-knowledge-publish.md`）。
 
 ## 测试
 

@@ -1,8 +1,10 @@
 # 代码审查：P0–P3 落地改动（`86252be`…）
 
-> 审查范围：`86252be`（重复运行即选择证据 + P1/P2/P3 主体）、`ce786ae`（验收缺口）、`139537d`（`min_effect` 校验）三个提交，以及本轮审查中新增的修复。
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
+> 审查范围：`86252be`（重复运行即选择证据 + P1/P2/P3 主体）、`ce786ae`（验收缺口）、`139537d`（`min_effect` 校验）三个提交，以及本次审查中新增的修复。
 >
-> 审查方式：逐行读 diff；对可疑边界做可复现实验（临时存储库 + 沙箱 `HOME`）；跑 `npm test`。
+> 验证方式：逐行读 diff；对可疑边界做可复现实验（临时存储库 + 沙箱 `HOME`）；跑 `npm test`。
 >
 > 结论：**1 个高优先级缺陷（已修复）、2 个中优先级（1 修复、1 留作产品决策）、若干低优先级观察**。核心判定逻辑（`runBlocker` 抽取、`replayRunHistory`、`hydrateReplay` 派生字段）语义正确，且沿用既有的「派生值不信任提案文件」模式。
 
@@ -66,7 +68,7 @@ if (proposal.scope === 'skill') {
 
 `notes` 是无条件输出的键（无提示时为空数组），但 `json-contract.mjs` 只把它放进 `allowed`。契约的语义是 `required` = 每次成功响应都有；一个脚本可以依赖空数组，但读契约的人无法从 `allowed` 看出这一点。已移入 `required`。
 
-这是本轮唯一一处「实现比契约更宽」的地方；`proposal show` 的 `notes` 是条件输出（只有同命令卡才出现），保持 `allowed` 正确。
+这是本次唯一一处「实现比契约更宽」的地方；`proposal show` 的 `notes` 是条件输出（只有同命令卡才出现），保持 `allowed` 正确。
 
 ---
 
@@ -100,7 +102,7 @@ if (proposal.scope === 'skill') {
 
 ## 五、其余观察
 
-- **F4**：`replay run` 为了打印 attempt 行会 `listReplayRuns` 整目录。实测 401 条运行 0.04–0.05 s，可以接受；本轮已让 `--json` 跳过这次扫描（该行只是文本视图的提示，脚本读的是 payload）。
+- **F4**：`replay run` 为了打印 attempt 行会 `listReplayRuns` 整目录。实测 401 条运行 0.04–0.05 s，可以接受；本次已让 `--json` 跳过这次扫描（该行只是文本视图的提示，脚本读的是 payload）。
 - **F5**：`proposal show` 打印的是提案文件里存的 `selection` 与 `repeatRejected`，是 propose 时刻的快照；等待期间新增的运行/拒绝不会反映到展示里。accept 用 `hydrateReplay` 重算，因此**判定不会错**，只是展示会旧。与 `candidateVerified` 等字段的处理一致，不单独修。
 - **F6**：`listReplayRuns` 在 `readdir` 与读取之间若撞上 `gc --write` 删除文件，会把该文件计为 unreadable，进而 `run-history-unreadable(n)` 升级。方向安全（多问人一次），窗口很窄；`gc` 需要人跑，不常见。
 - **F8**：`min_effect` 不进 `classify`，与 `below-noise-floor` 同类——它在 accept 阶段以 `gate:below-min-effect` 拒绝，提案列表仍显示 `low`。这是既有模式（风险分类只看来源与结构，不看测量强弱），README 已写明。
@@ -136,4 +138,4 @@ HOME=/tmp/sbx nebis init
 # 第四条全新主张：risk low，repeat None（修复前为 high / repeat-rejected(3)）
 ```
 
-> 注：审查期间工作区同时存在另一处**未提交**的 opencode 2.5.0 适配改动（`packages/opencode/`、`src/adapters.mjs`、`test/plugins.mjs`），不是本次审查对象，也未随本轮提交；它导致过两次并发的测试运行相互干扰，最终绿跑是在它落地后完成的。
+> 注：审查期间工作区同时存在另一处**未提交**的 opencode 2.5.0 适配改动（`packages/opencode/`、`src/adapters.mjs`、`test/plugins.mjs`），不是本次审查对象，也未随本次提交；它导致过两次并发的测试运行相互干扰，最终绿跑是在它落地后完成的。

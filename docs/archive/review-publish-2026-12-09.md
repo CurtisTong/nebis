@@ -1,5 +1,7 @@
 # 发布能力代码复核 + 畸形输入模拟（2026-12-09）
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > **范围**：`packages/cli/src/publish.mjs`、`packages/cli/src/gbrain.mjs`、
 > `packages/cli/src/{cli,risk,store}.mjs` 的发布相关改动，以及 `test/publish.mjs`。
 > **方法**：读代码 → 写畸形输入模拟（`test/malformed.mjs`，26 项）→ 用失败复现每个问题

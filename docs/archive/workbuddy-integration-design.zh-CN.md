@@ -1,8 +1,10 @@
 # WorkBuddy 接入执行方案设计
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > 日期：2026-12-21  
 > 关联调研：[workbuddy-integration-research.zh-CN.md](./workbuddy-integration-research.zh-CN.md)  
-> **状态**：已实施；2026-12-21 在 WorkBuddy 5.13.2 桌面端完成实机验证（记录见 [workbuddy-quickstart.zh-CN.md](./workbuddy-quickstart.zh-CN.md) 与 [workbuddy-validation-2026-12-21.md](./workbuddy-validation-2026-12-21.md)）
+> **状态**：已实施；2026-12-21 在 WorkBuddy 5.13.2 桌面端完成实机验证（记录见 [workbuddy-quickstart.zh-CN.md](../workbuddy-quickstart.zh-CN.md) 与 [workbuddy-validation-2026-12-21.md](./workbuddy-validation-2026-12-21.md)）
 
 ## 1. 目标与不变量
 

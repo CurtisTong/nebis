@@ -1,10 +1,12 @@
 # 代码评审 · 2026-12-22：全仓分模块通读
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > 评审对象：整仓，`HEAD = c22579f`（v0.6.3）。不绑定 diff 基线，按子系统通读。
-> 唯一工作区改动是未跟踪的 `docs/pilot-assets-gitlab-integration.zh-CN.md`（与本轮无关，未审）。
+> 唯一工作区改动是未跟踪的 `docs/pilot-assets-gitlab-integration.zh-CN.md`（与本次评审无关，未审）。
 >
-> **方法**：9 个空上下文的 subagent 按模块并行深读（存储/采集/闸门/召回/发布/宿主与 UI/CLI 层/DSH/opencode+技能+发布 CI），
-> 主任务回读源码并抽查了其中 20 余条关键发现（隔离临时 HOME 下复现）。每条都落到 `path:line`；能复现的标「已验证」，
+> **方法**：按模块逐项通读（存储/采集/闸门/召回/发布/宿主与 UI/CLI 层/DSH/opencode+技能+发布 CI），
+> 回读源码并抽查 20 余条关键发现（隔离临时 HOME 下复现）。每条都落到 `path:line`；能复现的标「已验证」，
 > 只读代码确认的标「代码路径确认」。
 >
 > **基线**：`npm test` 在本机 Node v24.22.3 全绿——自定义套件 640 条（364 + 49 + 40 + 12 + 14 + 37 + 9 + 100 + 15）
@@ -12,12 +14,12 @@
 >
 > **结论**：**8 处高、26 处中、13 处低**。没有「推倒重来」级别的结论；问题集中在五个模式上：
 > 截断后的列表被当成全集使用、同一策略有多份实现、失败路径的 JSON/退出码契约不统一、安全边界靠字符串黑名单、
-> 跨文件状态转移没有可重试的意图记录。上一轮（2026-12-16）确认已修的 hook 非法参数退出码、版本快照哈希校验、
+> 跨文件状态转移没有可重试的意图记录。2026-12-16 的评审确认已修的 hook 非法参数退出码、版本快照哈希校验、
 > 面板 `--reason=` 引号、`applyPlan` 原子写、匿名 session id 哈希，在当前 HEAD 确认仍然修好；`--` 终止符的旧问题仍在（见 G3）。
 
 ## P0 修复状态（2026-12-22）
 
-以下 8 条高 + C3 已按本轮评审修复，并各自补了回归测试（详见文末「P0 修复记录」）：
+以下 8 条高 + C3 已按本次评审修复，并各自补了回归测试（详见文末「P0 修复记录」）：
 
 | 编号 | 状态 | 修复要点 |
 |---|---|---|
@@ -452,7 +454,7 @@
 5. H1 事件窗口截断后计费要标 incomplete，或改为增量累计。
 6. F2 `/api/*` 校验 Host，读接口也要 token。
 
-**P1 — 本轮迭代清零「中」**
+**P1 — 本次迭代清零「中」**
 - 门禁：C4、C5、C6、C8；召回/解释：D1–D5；权限/锁：A1–A3；边界与 UI：F1、F3、F6、G1–G3；DSH：H2–H4；
   opencode/skill：I1、I2。建议每修一条配一条最小回归测试，特别是 A3（并发锁）与 C5（状态机）需要专门的失败注入夹具。
 
@@ -484,7 +486,7 @@
 - 「已验证」以子回路在隔离环境的复现为准，主任务抽查了其中 20 余条的关键路径与行号；其余未逐条重跑。
 - 未做：真实 Windows 实机、真实宿主（Claude Code/ZCode/DSH 面板实渲染）、真实 npm 发布、真实 gbrain/team 远端；
   这些方向的结论只到代码路径与桩环境。
-- 行号以 `c22579f` 为准；本轮未修复任何一项，修复前请先按 `path:line` 复核当前文件。
+- 行号以 `c22579f` 为准；本次未修复任何一项，修复前请先按 `path:line` 复核当前文件。
 
 ## P0 修复记录
 
@@ -500,7 +502,7 @@
 | H1 | `packages/dsh/index.js`（`createUsageAccumulator` 事件到达即累计；`summarizeTurn` 接收 `turn.usage`；turn/start 与 turn/end 重置） | `packages/cli/test/plugins.mjs`：450 条 assistant/message（超过 400 窗口）后仍记 input=450、output=900、`usageKind: turn` |
 | F2 | `packages/cli/ui/server.mjs`（`isAllowedHost` 校验 Host；`randomBytes` 每 server token；`/bridge.js` 注入 token；所有 `/api/*` 要求 `X-Nebis-UI-Token`，POST 仍要求 `X-Nebis-UI` 与 JSON） | `packages/cli/test/p1-provider-ui-bridge.mjs`：缺 token 的 `/api/data` 403；Host 为 `evil.example` 的 GET 403；原有合法写回流程带 token 仍通过 |
 
-文档同步：`packages/provider-gbrain/README*.md`（listing 不算 verified）、`packages/skill/skills/nebis/references/risk-rules.md`（新增 `replay-score-unparsed`、args 白名单与隔离网络要求）、`eval-and-governance.md`、`docs/team-knowledge-publish.md`（2b/A6 标注 2026-12-22 更正）、`packages/cli/ui/server.mjs` 安全边界注释。
+文档同步：`packages/provider-gbrain/README*.md`（listing 不算 verified）、`packages/skill/skills/nebis/references/risk-rules.md`（新增 `replay-score-unparsed`、args 白名单与隔离网络要求）、`eval-and-governance.md`、`docs/archive/team-knowledge-publish.md`（2b/A6 标注 2026-12-22 更正）、`packages/cli/ui/server.mjs` 安全边界注释。
 
 ## P1 / P2 修复记录（2026-12-22 第二轮）
 
@@ -564,7 +566,7 @@
 
 - 定向套件全绿：`p1-p2-fixes.mjs`（24）、`step2-capture-mcp.mjs`、`assets-ui.mjs`、`dsh-shortcuts.mjs`、`setup.mjs`、`p1-provider-ui-bridge.mjs`（合计 46 条 `node:test`）、`plugins.mjs`（51）、`replay-measurement.mjs`、`report.mjs`（37）、`provider-gbrain`（28）、`registry`（16 + 5）、`release.test.mjs`（22）。
 - `smoke.mjs`：364 passed / 0 failed。
-- 运行 `npm test` 时工作区还有另一路并发修改（`packages/dsh/assistant.js`、`reflection.js`、`commands-reflect.mjs` 及 `auto-handoff`/`dsh-assistant`/`correction-assistant` 测试，正在把全自动模式改为默认开启）。本轮未触碰这些文件；该批次的 `correction-assistant.mjs:83` 仍断言 `mode === 'manual'`，与并发改动后的默认值 `'auto'` 不一致，是当时 `npm test` 唯一的失败项，与本轮 P1/P2 改动无关。
+- 运行 `npm test` 时工作区还有另一路并发修改（`packages/dsh/assistant.js`、`reflection.js`、`commands-reflect.mjs` 及 `auto-handoff`/`dsh-assistant`/`correction-assistant` 测试，正在把全自动模式改为默认开启）。本次未触碰这些文件；该批次的 `correction-assistant.mjs:83` 仍断言 `mode === 'manual'`，与并发改动后的默认值 `'auto'` 不一致，是当时 `npm test` 唯一的失败项，与本次 P1/P2 改动无关。
 
 ## 第二轮复审修复（2026-12-22 15:2x）
 

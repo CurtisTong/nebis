@@ -1,5 +1,7 @@
 # 发布到托管团队知识库：实现记录与阶段 A 清单
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > **0.7.x Phase 2a 迁移（2026-12-18）**：gbrain 适配器已迁出内核，现位于独立包
 > `packages/provider-gbrain/`（`@nebis/provider-gbrain`，bin `nebis-provider-gbrain`），
 > 通过 `remote-provider/v1` stdin/stdout 协议接入。内核

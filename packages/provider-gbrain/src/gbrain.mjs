@@ -9,7 +9,7 @@
  * read off the wrapper templates the platform ships
  * (`setup-team-gbrain/templates/gbrain-put-smart.sh.template`, wrapper
  * 0.59.1.0) rather than guessed, and the parts that were *not* verified on a
- * live team brain are marked. Phase A of `docs/team-knowledge-publish.md` is
+ * live team brain are marked. Phase A of `docs/archive/team-knowledge-publish.md` is
  * what turns those marks into measurements.
  *
  * What the wrapper actually guarantees, and what it does not:

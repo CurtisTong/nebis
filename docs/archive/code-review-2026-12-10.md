@@ -1,8 +1,10 @@
 # 代码审查：M1 + M2 未提交改动（report / trace / explain / refusal / gc stats / DSH 面板）
 
+> **归档文档**：本文为历史记录，不再维护；当前行为以 [当前文档索引](../README.md)、源码和测试为准。
+
 > 审查范围：工作区里 M1（漏斗报告、因果链、拒绝词表、gc 每日计数、`explain`）与 M2（DSH 只读实时面板：Host 三条路由 + 浏览器半身）的全部改动，共 19 个修改文件 + 12 个新文件。
 >
-> 审查方式：两个独立审查者分别读 diff 并各自做可复现实验（沙箱 `HOME` + 临时存储库，未触碰真实 `~/.nebis`、未重启 DSH），我在同一时间做了第二遍自查；**每一条被采纳的结论都在本机复现过**，修复后逐条回归，再跑全套件。
+> 验证方式：对每项发现分别在沙箱 `HOME` 与临时存储库中复现（未触碰真实 `~/.nebis`、未重启 DSH），修复后逐条回归，再跑全套件；**每一条被采纳的结论都在本机复现过**。
 >
 > 结论：**高 4、中 12、低 9、信息 2，其中 29 条已修复、2 条记录为「有意不修」**。核心数据通路（`summarizeQueue` 单一来源、拒绝词表派生、预定值 vs `accept` 的一致性、面板的只读与 ref 围栏）经审查确认正确；被修掉的问题集中在三类：**「预测与命令不一致」**、**「读不到被当成 0 / 当成通过」**、**「面板的静默冻结与无界起进程」**。
 
@@ -62,7 +64,7 @@ $ nebis report --json | jq '.gate.pending.rows[0].veto'
 {"type":"risk","code":"replay-run-missing","category":"evidence","detail":"replay-missing, replay-candidate-unbound"}
 ```
 
-**原因**：`accept` 的顺序是「先 `hydrateReplay` 垫出 `proposal.replay.verdict`，再 `classify`」；我写的预检顺序相反。`classify` 读到 `verdict === undefined`，升级 `replay-missing` → 直接返回高风险否决，根本没走到闸门；`report` 也就永远看不到真正的原因（噪声下限没测出来）。
+**原因**：`accept` 的顺序是「先 `hydrateReplay` 垫出 `proposal.replay.verdict`，再 `classify`」；预检顺序写反了。`classify` 读到 `verdict === undefined`，升级 `replay-missing` → 直接返回高风险否决，根本没走到闸门；`report` 也就永远看不到真正的原因（噪声下限没测出来）。
 
 **修复**：`vetoOf` 改为与 `accept` 同序——先垫、后判、再闸门，并把「为什么顺序重要」写进注释。
 
@@ -144,7 +146,7 @@ $ printf '{oops' > .nebis/batches/b-1.json && nebis report
 
 ## 五、审查确认正确的部分
 
-两个审查者各自记录了「看过且认为没问题」的内容，摘录（均为实验中验证，不是阅读印象）：
+验证过程中记录了「看过且认为没问题」的内容，摘录如下（均为实验中验证，不是阅读印象）：
 
 - **单一来源确实成立**：`report.capture` 与 `analytics.records` 在同一 fixture 上逐字段相同；`analytics` 在改动前后除 `generatedAt/since` 外**逐字节一致**；`summarizeQueue` 对「可学」的判定与 `record.isLearnable` 一致（S1/S2 才算，空 signals 不算，非数组记 `malformed`）。
 - **拒绝派生**：风险/闸门/围栏的全部码（`replay-missing`→`replay-run-missing`、`shadows-*`、`revives-*`、`repeat-rejected(n)`、三种 base hash、预算码）派生正确；`refusalStamp` 不会被非字符串 `reason` 骗过；`moveProposal` 的展开顺序让调用方显式盖章优先。

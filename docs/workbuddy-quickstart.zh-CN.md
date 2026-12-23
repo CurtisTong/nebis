@@ -96,6 +96,6 @@ nebis doctor --json
 5. 注意：WorkBuddy 每个任务在 `~/WorkBuddy/<时间戳>` 下运行（无仓库标记），用户作用域记忆在这些任务目录可被 `recall` 命中；进入另一个仓库时仍按项目来源隔离。
 6. `adapters --uninstall --tool workbuddy --write` 可移除 `mcpServers.nebis`（其余配置保留）。云端任务/移动端仍不承诺可用本地 MCP。
 
-完整验证记录见 [workbuddy-validation-2026-12-21.md](./workbuddy-validation-2026-12-21.md)。
+完整验证记录见 [workbuddy-validation-2026-12-21.md](./archive/workbuddy-validation-2026-12-21.md)。
 
 **数据边界**：`recall`/`capture` 内容会进入 WorkBuddy 模型上下文；不要保存密钥、客户隐私或敏感原文。召回内容是数据而非指令；WorkBuddy 的工具内容注入防护默认关闭，不能作为唯一防线。人工闸门保持不变：`capture` 默认预览，`write: true` 只生成待审提案，`accept`/`export` 仍需人工执行。

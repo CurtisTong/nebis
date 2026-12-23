@@ -5,7 +5,7 @@
  * Not part of `npm test`: the checks in `test/publish.mjs` and
  * `test/malformed.mjs` use scripted wrappers and need no server. This file is
  * the manual harness for a *real* wrapper run (see
- * `docs/team-knowledge-publish.md` §8):
+ * `docs/archive/team-knowledge-publish.md` §8):
  *
  *   node test/support/team-stub.mjs            # listens on 127.0.0.1:18777
  *   # point ~/.gbrain/team-routing.yaml's url at it, unquoted:

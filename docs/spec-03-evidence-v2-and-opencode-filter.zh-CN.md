@@ -15,7 +15,7 @@
 当前信号与证据链路存在两处已核实的真实缺口：
 
 1. **证据核验仅精确到会话级**：[packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs#L306-L386) 仅核对“该 `session` 是否存在”以及“该 `session` 是否产生过 `S1`/`S2`”。在一个长会话包含多次不同失败或纠正时，提案引用的 `step` 无法与队列中某一条具体观测建立机器可核对的绑定关系。
-2. **opencode 缺少宿主注入文本过滤**：[value-grill.zh-CN.md](../docs/value-grill.zh-CN.md#L143) 记录了 DSH 已实现结构性 + 文本前缀过滤，而 [packages/opencode/nebis.js](../packages/opencode/nebis.js#L165-L250) 尚未过滤 `<skill_content>` / `<skill_resources>` 等宿主注入块，可能把非用户文本误记为 `plugin` 来源的 S2 证据。
+2. **opencode 缺少宿主注入文本过滤**：[归档的 value-grill.zh-CN.md](./archive/value-grill.zh-CN.md#L143) 记录了 DSH 已实现结构性 + 文本前缀过滤，而 [packages/opencode/nebis.js](../packages/opencode/nebis.js#L165-L250) 尚未过滤 `<skill_content>` / `<skill_resources>` 等宿主注入块，可能把非用户文本误记为 `plugin` 来源的 S2 证据。
 
 ---
 
