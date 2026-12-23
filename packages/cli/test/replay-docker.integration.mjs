@@ -96,7 +96,7 @@ test('docker replay negative: ro denies host writes and snapshot leaves host unt
     id: 'rt-docker-it-snapshot',
     baseline: { cmd: 'true' },
     candidate: { cmd: 'echo changed > snapshot-only.txt && test -f snapshot-only.txt' },
-    executor: { type: 'docker', image: IMAGE, mount: 'snapshot' },
+    executor: { type: 'docker', image: IMAGE, mount: 'snapshot', snapshot: { include: ['host-marker.txt'] } },
   })
   const snapshotRun = runReplay(snapshotTask, { cwd, parentEnv: process.env })
   assert.equal(fs.readFileSync(marker, 'utf8'), 'original\n', 'snapshot must not alter host files')
