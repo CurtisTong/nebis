@@ -168,9 +168,44 @@ export function validateReplayTask(task, id) {
         const argErr = dockerExtraArgError(exec.args)
         if (argErr) throw new ReplayError(argErr)
       }
+      normalizeSnapshotSpec(exec.snapshot)
     }
   }
   return { ...task, score: { ...(task.score ?? {}), type } }
+}
+
+function snapshotPatternList(value, label) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new ReplayError(`${label} must be an array of at most 64 patterns`)
+  }
+  return value.map((raw) => {
+    if (typeof raw !== 'string' || raw.trim() === '' || raw.length > 256) {
+      throw new ReplayError(`${label} must contain non-empty path/glob strings`)
+    }
+    const pattern = raw.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (/[\0\r\n]/.test(pattern)) throw new ReplayError(`${label} contains control characters`)
+    if (pattern.startsWith('/') || /^[A-Za-z]:\//.test(pattern) || pattern.split('/').includes('..')) {
+      throw new ReplayError(`${label} must stay inside the workspace: ${JSON.stringify(raw)}`)
+    }
+    return pattern
+  })
+}
+
+function normalizeSnapshotSpec(value) {
+  if (value === undefined) return { include: [], exclude: [] }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ReplayError('task.executor.snapshot must be an object with optional include/exclude arrays')
+  }
+  for (const key of Object.keys(value)) {
+    if (!['include', 'exclude'].includes(key)) {
+      throw new ReplayError(`task.executor.snapshot has unknown key ${JSON.stringify(key)}`)
+    }
+  }
+  return {
+    include: snapshotPatternList(value.include, 'task.executor.snapshot.include'),
+    exclude: snapshotPatternList(value.exclude, 'task.executor.snapshot.exclude'),
+  }
 }
 
 /**
@@ -236,6 +271,7 @@ export function resolveExecutor(task = {}, config = {}) {
     network,
     mount,
     args: extraArgs,
+    snapshot: normalizeSnapshotSpec(declared?.snapshot),
   }
 }
 
@@ -252,7 +288,8 @@ function dockerArgValue(extraArgs, name) {
 /** The effective container security baseline for a docker run. */
 export function dockerSecurityBaseline(extraArgs = []) {
   return {
-    capDrop: dockerArgValue(extraArgs, '--cap-drop') ?? 'ALL',
+    // Dropping ALL capabilities is kernel-owned; extraArgs cannot relax it.
+    capDrop: 'ALL',
     noNewPrivileges: true,
     pidsLimit: dockerArgValue(extraArgs, '--pids-limit') ?? '256',
     memory: dockerArgValue(extraArgs, '--memory') ?? '1g',
@@ -299,17 +336,29 @@ export function dockerArgs({
   const volume = mount === 'ro' ? `${source}:${cwd}:ro` : `${source}:${cwd}`
   args.push('--network', network, '-v', volume, '-w', cwd)
   // Fixed security baseline. A card may override resource caps with allowlisted
-  // extraArgs, but `no-new-privileges` is kernel-owned and cannot be removed.
-  if (dockerArgValue(extraArgs, '--cap-drop') === undefined) args.push('--cap-drop', 'ALL')
+  // extraArgs, but capability dropping and `no-new-privileges` are kernel-owned
+  // and cannot be removed or relaxed. Even if a caller bypasses validation, any
+  // `--cap-drop` in extraArgs is stripped so it cannot land after the baseline.
+  const safeExtraArgs = []
+  for (let index = 0; index < extraArgs.length; index += 1) {
+    const raw = extraArgs[index]
+    if (raw === '--cap-drop') {
+      index += 1
+      continue
+    }
+    if (raw.startsWith('--cap-drop=')) continue
+    safeExtraArgs.push(raw)
+  }
+  args.push('--cap-drop', 'ALL')
   args.push('--security-opt', 'no-new-privileges')
-  if (dockerArgValue(extraArgs, '--pids-limit') === undefined) args.push('--pids-limit', '256')
-  if (dockerArgValue(extraArgs, '--memory') === undefined) args.push('--memory', '1g')
+  if (dockerArgValue(safeExtraArgs, '--pids-limit') === undefined) args.push('--pids-limit', '256')
+  if (dockerArgValue(safeExtraArgs, '--memory') === undefined) args.push('--memory', '1g')
   for (const name of envNames) {
     if (name === 'HOME' || name === 'TMPDIR') continue
     args.push('-e', name)
   }
   args.push('-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp')
-  args.push(...extraArgs)
+  args.push(...safeExtraArgs)
   args.push(image, 'sh', '-c', cmd)
   return args
 }
@@ -650,18 +699,147 @@ const SNAPSHOT_SKIP_PATTERNS = [
   /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i,
 ]
 
-function copySnapshot(src, dest) {
-  fs.mkdirSync(dest, { recursive: true })
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (SNAPSHOT_SKIP_NAMES.has(entry.name) || SNAPSHOT_SKIP_PATTERNS.some((pattern) => pattern.test(entry.name))) continue
-    const from = path.join(src, entry.name)
-    const to = path.join(dest, entry.name)
-    if (entry.isSymbolicLink()) continue
-    if (entry.isDirectory()) copySnapshot(from, to)
-    else if (entry.isFile()) {
-      fs.copyFileSync(from, to)
-      try { fs.chmodSync(to, fs.statSync(from).mode) } catch { /* best-effort mode copy */ }
+function snapshotGlob(pattern) {
+  let source = pattern.endsWith('/') ? `${pattern}**` : pattern
+  let regex = '^'
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]
+    if (char === '*') {
+      if (source[index + 1] === '*') {
+        index += 1
+        if (source[index + 1] === '/') {
+          index += 1
+          regex += '(?:.*/)?'
+        } else {
+          regex += '.*'
+        }
+      } else {
+        regex += '[^/]*'
+      }
+    } else if (char === '?') {
+      regex += '[^/]'
+    } else if ('\\^$+?.()|{}[]'.includes(char)) {
+      regex += `\\${char}`
+    } else {
+      regex += char
     }
+  }
+  return new RegExp(`${regex}$`)
+}
+
+function snapshotPatternMatches(relative, pattern, cache = new Map()) {
+  const normalized = relative.split(path.sep).join('/')
+  let regex = cache.get(pattern)
+  if (!regex) {
+    regex = snapshotGlob(pattern)
+    cache.set(pattern, regex)
+  }
+  if (regex.test(normalized)) return true
+  // A bare basename pattern such as `*.local` applies at any depth.
+  return !pattern.includes('/') && regex.test(path.posix.basename(normalized))
+}
+
+function snapshotSensitive(relative) {
+  const normalized = relative.split(path.sep).join('/')
+  return normalized.split('/').some(
+    (segment) => SNAPSHOT_SKIP_NAMES.has(segment) || SNAPSHOT_SKIP_PATTERNS.some((pattern) => pattern.test(segment)),
+  )
+}
+
+function walkSnapshotFiles(root, dir = root, found = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === '.git') continue
+      walkSnapshotFiles(root, full, found)
+    } else if (entry.isFile()) {
+      found.push(path.relative(root, full).split(path.sep).join('/'))
+    }
+  }
+  return found
+}
+
+function gitTrackedSnapshotFiles(root) {
+  const probe = spawnSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  if (probe.status !== 0 || probe.stdout.trim() !== 'true') return null
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached'], {
+    encoding: 'utf8',
+    timeout: 10000,
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  if (listed.status !== 0) {
+    throw new ReplayError(`could not list Git-tracked files for snapshot: ${(listed.stderr || '').trim().slice(0, 200)}`)
+  }
+  return listed.stdout.split('\0').filter(Boolean).map((entry) => entry.split(path.sep).join('/'))
+}
+
+/**
+ * Copy the controlled workspace files into a fresh snapshot directory.
+ *
+ * In a Git work tree the copy set is the tracked files (`git ls-files`), so an
+ * untracked custom credential file cannot be pulled into a container. Outside
+ * Git the caller must say which files to copy with `executor.snapshot.include`;
+ * a non-Git directory with no include list fails closed. The built-in sensitive
+ * names and `executor.snapshot.exclude` are applied on top in both modes.
+ */
+function copySnapshot(src, dest, spec = { include: [], exclude: [] }) {
+  const include = Array.isArray(spec.include) ? spec.include : []
+  const exclude = Array.isArray(spec.exclude) ? spec.exclude : []
+  let candidates
+  if (include.length > 0) {
+    candidates = walkSnapshotFiles(src)
+  } else {
+    candidates = gitTrackedSnapshotFiles(src)
+    if (candidates === null) {
+      throw new ReplayError(
+        'snapshot in a non-Git directory requires task.executor.snapshot.include; refusing to copy the whole workspace',
+      )
+    }
+  }
+  const cache = new Map()
+  const selected = candidates.filter((relative) => {
+    if (relative.split('/').some((part) => part === '' || part === '.' || part === '..')) return false
+    if (snapshotSensitive(relative)) return false
+    if (include.length > 0 && !include.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
+    if (exclude.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
+    return true
+  })
+  fs.mkdirSync(dest, { recursive: true })
+  for (const relative of selected) {
+    const parts = relative.split('/')
+    let from = src
+    let safe = true
+    for (let index = 0; index < parts.length; index += 1) {
+      from = path.join(from, parts[index])
+      let stat
+      try {
+        stat = fs.lstatSync(from)
+      } catch {
+        safe = false
+        break
+      }
+      if (stat.isSymbolicLink()) {
+        safe = false
+        break
+      }
+      if (index < parts.length - 1 && !stat.isDirectory()) {
+        safe = false
+        break
+      }
+      if (index === parts.length - 1 && !stat.isFile()) {
+        safe = false
+        break
+      }
+    }
+    if (!safe) continue
+    const to = path.join(dest, ...parts)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(from, to)
+    try { fs.chmodSync(to, fs.statSync(from).mode) } catch { /* best-effort mode copy */ }
   }
 }
 
@@ -703,24 +881,26 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   // Where it runs. Also the same for both sides: a baseline measured on the host
   // and a candidate in a container is not a comparison either.
   const executor = resolveExecutor(task, config)
-  const snapshotRoots = []
-  const snapshotFor = (dir) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-snapshot-'))
-    snapshotRoots.push(root)
-    const workspace = path.join(root, 'workspace')
-    copySnapshot(dir, workspace)
-    return workspace
-  }
-  const snapshots = new Map()
 
   const runOne = (cmd, runCwd, artifact) => {
-    let effectiveExecutor = executor
-    if (executor.type === 'docker' && executor.mount === 'snapshot') {
-      if (!snapshots.has(runCwd)) snapshots.set(runCwd, snapshotFor(runCwd))
-      effectiveExecutor = { ...executor, mountSource: snapshots.get(runCwd) }
+    const run = (effectiveExecutor) => {
+      const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor: effectiveExecutor, input: artifact?.bytes })
+      return { ...command, ...scoreOf(task, command, artifact?.digest) }
     }
-    const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor: effectiveExecutor, input: artifact?.bytes })
-    return { ...command, ...scoreOf(task, command, artifact?.digest) }
+    if (executor.type === 'docker' && executor.mount === 'snapshot') {
+      // Every baseline and candidate sample gets its own clean copy. Reusing one
+      // snapshot across runs lets an earlier sample's writes contaminate later
+      // measurements (and leaks state between the two variants).
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-snapshot-'))
+      try {
+        const workspace = path.join(root, 'workspace')
+        copySnapshot(runCwd, workspace, executor.snapshot)
+        return run({ ...executor, mountSource: workspace })
+      } finally {
+        try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* temp cleanup */ }
+      }
+    }
+    return run(executor)
   }
 
   // Interleaved, not "all baseline then all candidate": a machine that gets
@@ -729,17 +909,11 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const baselineResults = []
   const candidateResults = []
   const order = []
-  try {
-    for (let i = 0; i < totalRuns; i += 1) {
-      baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
-      order.push('baseline')
-      candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
-      order.push('candidate')
-    }
-  } finally {
-    for (const root of snapshotRoots) {
-      try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* temp cleanup */ }
-    }
+  for (let i = 0; i < totalRuns; i += 1) {
+    baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
+    order.push('baseline')
+    candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
+    order.push('candidate')
   }
 
   // A `number` task whose command never prints a parseable last line scores 0
@@ -857,6 +1031,10 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
         args: executor.args ?? [],
         mount: executor.mount ?? 'rw',
         securityBaseline: dockerSecurityBaseline(executor.args ?? []),
+        ...(executor.mount === 'snapshot' && executor.snapshot &&
+        (executor.snapshot.include.length > 0 || executor.snapshot.exclude.length > 0)
+          ? { snapshot: executor.snapshot }
+          : {}),
       } : {}),
     },
     // Only an exit card has passes; `mean` is the pass rate for those, and the

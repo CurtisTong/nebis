@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -104,30 +105,65 @@ test('SPEC-04: dockerArgs applies the fixed security baseline and mount modes', 
   assert.equal(overridden.includes('256'), false)
   assert.ok(overridden.includes('2g'))
   assert.ok(overridden.includes('128'))
+  assert.equal(overridden.includes('NET_RAW'), false, 'cap-drop cannot be relaxed through extraArgs')
+  assert.equal(overridden.filter((arg) => arg === '--cap-drop').length, 1)
+  assert.equal(overridden[overridden.indexOf('--cap-drop') + 1], 'ALL')
   assert.deepEqual(dockerSecurityBaseline(['--memory', '2g', '--pids-limit=128', '--cap-drop', 'NET_RAW']), {
-    capDrop: 'NET_RAW', noNewPrivileges: true, pidsLimit: '128', memory: '2g',
+    capDrop: 'ALL', noNewPrivileges: true, pidsLimit: '128', memory: '2g',
   })
+  for (const args of [['--cap-drop', 'NET_RAW'], ['--cap-drop=NET_RAW'], ['--cap-drop', 'ALL']]) {
+    assert.throws(
+      () => validateReplayTask({
+        id: 'rt-spec04', target: 'probe', baseline: { cmd: 'true' },
+        executor: { type: 'docker', image: 'node:22', args },
+      }, 'rt-spec04'),
+      /executor\.args/,
+    )
+  }
+  for (const snapshot of [{ include: ['/etc/passwd'] }, { exclude: ['../secret'] }, { include: '*.txt' }, { unknown: [] }]) {
+    assert.throws(
+      () => validateReplayTask({
+        id: 'rt-spec04', target: 'probe', baseline: { cmd: 'true' },
+        executor: { type: 'docker', image: 'node:22', mount: 'snapshot', snapshot },
+      }, 'rt-spec04'),
+      /snapshot/,
+    )
+  }
 })
 
-test('SPEC-04: snapshot mount uses a filtered temp copy and cleans it up', (t) => {
+test('SPEC-04: snapshot mount restores a clean filtered copy for every sample', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-spec04-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const cwd = path.join(root, 'project')
   const bin = path.join(root, 'bin')
   const argvFile = path.join(root, 'argv.txt')
   const listFile = path.join(root, 'list.txt')
-  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true })
+  const sourcesFile = path.join(root, 'sources.txt')
+  fs.mkdirSync(path.join(cwd, 'config'), { recursive: true })
   fs.mkdirSync(bin, { recursive: true })
   fs.writeFileSync(path.join(cwd, 'kept.txt'), 'kept\n')
   fs.writeFileSync(path.join(cwd, '.env'), 'SECRET=1\n')
-  fs.writeFileSync(path.join(cwd, '.git', 'HEAD'), 'ref\n')
+  fs.writeFileSync(path.join(cwd, 'config', 'tracked-secret.txt'), 'TRACKED_SECRET=1\n')
+  fs.writeFileSync(path.join(cwd, 'config', 'local-secret.ini'), 'LOCAL_SECRET=1\n')
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`)
+  }
+  git('init', '-q')
+  git('add', 'kept.txt', '.env', 'config/tracked-secret.txt')
   fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
 printf '%s\\n' "$@" > ${JSON.stringify(argvFile)}
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-v" ]; then
     src=\${a%%:*}
-    if [ -d "$src" ]; then ls -A "$src" > ${JSON.stringify(listFile)}; fi
+    if [ -d "$src" ]; then
+      printf '%s\\n' "$src" >> ${JSON.stringify(sourcesFile)}
+      echo "--- $src" >> ${JSON.stringify(listFile)}
+      (cd "$src" && find . -type f | sort) >> ${JSON.stringify(listFile)}
+      echo mutated > "$src/kept.txt"
+      echo extra > "$src/from-prior-run.txt"
+    fi
   fi
   prev="$a"
 done
@@ -135,7 +171,10 @@ exit 0
 `, { mode: 0o755 })
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` }
   const run = runReplay(task({
-    executor: { type: 'docker', image: 'node:22', mount: 'snapshot' },
+    executor: {
+      type: 'docker', image: 'node:22', mount: 'snapshot',
+      snapshot: { exclude: ['config/tracked-secret.txt'] },
+    },
     baseline: { cmd: 'true' },
     candidate: { cmd: 'true' },
   }), { cwd, parentEnv: env })
@@ -144,14 +183,39 @@ exit 0
   const source = volume.slice(0, volume.lastIndexOf(':'))
   assert.notEqual(source, cwd, 'snapshot mount must not be the host directory')
   assert.ok(!source.startsWith(cwd), 'snapshot lives in a temp directory')
-  const listed = fs.readFileSync(listFile, 'utf8')
-  assert.match(listed, /kept\.txt/)
-  assert.doesNotMatch(listed, /\.env/)
-  assert.doesNotMatch(listed, /\.git/)
+  const sources = fs.readFileSync(sourcesFile, 'utf8').trim().split('\n')
+  assert.equal(sources.length, 6, 'one fresh snapshot for each baseline/candidate sample')
+  assert.equal(new Set(sources).size, 6, 'samples must not share a snapshot directory')
+  for (const line of fs.readFileSync(listFile, 'utf8').split('--- ').filter(Boolean)) {
+    const files = line.split('\n').slice(1).filter(Boolean)
+    assert.ok(files.includes('./kept.txt'), line)
+    assert.ok(!files.includes('./from-prior-run.txt'), `sample saw a prior run's writes: ${line}`)
+    assert.ok(!files.some((name) => /\.env|\.git|tracked-secret|local-secret/.test(name)), line)
+  }
+  assert.equal(fs.readFileSync(path.join(cwd, 'kept.txt'), 'utf8'), 'kept\n')
   assert.equal(fs.readFileSync(path.join(cwd, '.env'), 'utf8'), 'SECRET=1\n')
-  assert.equal(fs.existsSync(source), false, 'snapshot temp copy is removed after the run')
+  for (const dir of sources) assert.equal(fs.existsSync(dir), false, 'snapshot temp copy is removed after the run')
   assert.equal(run.executor.mount, 'snapshot')
   assert.equal(run.executor.securityBaseline.noNewPrivileges, true)
+  assert.deepEqual(run.executor.snapshot, { include: [], exclude: ['config/tracked-secret.txt'] })
+
+  // A non-Git snapshot fails closed unless the task names the files to copy.
+  const loose = path.join(root, 'loose')
+  fs.mkdirSync(loose, { recursive: true })
+  fs.writeFileSync(path.join(loose, 'needed.txt'), 'needed\n')
+  fs.writeFileSync(path.join(loose, 'custom-credential.txt'), 'secret\n')
+  const looseTask = (snapshot) => task({
+    executor: { type: 'docker', image: 'node:22', mount: 'snapshot', ...(snapshot ? { snapshot } : {}) },
+    baseline: { cmd: 'true' },
+    candidate: { cmd: 'true' },
+  })
+  assert.throws(
+    () => runReplay(looseTask(), { cwd: loose, parentEnv: env }),
+    /non-Git.*snapshot\.include/,
+  )
+  const included = runReplay(looseTask({ include: ['needed.txt'] }), { cwd: loose, parentEnv: env })
+  assert.equal(included.executor.mount, 'snapshot')
+  assert.deepEqual(included.executor.snapshot, { include: ['needed.txt'], exclude: [] })
 })
 
 test('SPEC-04: Docker failures are recorded with explicit codes and fail the gate', (t) => {

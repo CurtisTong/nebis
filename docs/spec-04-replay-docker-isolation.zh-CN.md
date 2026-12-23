@@ -51,9 +51,9 @@
 
 ### 3.2 默认容器安全基线
 
-`dockerArgs()` 默认附加（若 `extraArgs` 未显式覆盖同类限制）：
+`dockerArgs()` 默认附加（资源上限允许 `extraArgs` 覆盖，但 `--cap-drop ALL` 与 `--security-opt` 为内核固定基线）：
 
-- `--cap-drop ALL`
+- `--cap-drop ALL`（不可覆盖，`--cap-drop` 不在 `DOCKER_EXTRA_ARGS` 中）
 - `--security-opt no-new-privileges`（仅由内核固定追加，不放进用户可控 `DOCKER_EXTRA_ARGS`）
 - `--pids-limit 256`
 - `--memory 1g`
@@ -100,3 +100,10 @@
 2. 隔离模式下运行任意卡片后，宿主项目目录文件零变更。
 3. 离线环境执行 `npm test` 仍 0 失败、不访问网络。
 4. `packages/cli/test/rfc-guards.mjs` 全部通过。
+
+## 6. 评审补强（2026-12-23）
+
+- `--cap-drop ALL` 改为内核固定基线，`executor.args` 不再接受 `--cap-drop`，门禁复核的运行记录也只按 `ALL` 判定。
+- `"snapshot"` 改为每个基线和候选样本各自新建并清理一份快照，前一样本写入不会污染后一样本。
+- 快照默认只复制 Git 已跟踪文件，未跟踪的自定义凭证文件不会进入容器；`executor.snapshot.exclude` 可排除更多已跟踪文件，非 Git 目录若未提供 `executor.snapshot.include` 则 fail-closed。
+- 发布工作流调用完整测试工作流（含 Node 20/22 矩阵、真实 Docker 集成测试、打包安装与 registry 冒烟）作为发布前的硬门禁。

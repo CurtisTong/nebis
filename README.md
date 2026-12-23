@@ -231,7 +231,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `RECALL_STACK_TAGS` | Optional. List the stacks this project uses (up to 16 lowercase short names, e.g. `["react", "typescript"]`). A candidate that declares only other stacks is skipped: memory uses tags such as `stack:java`; skills use `stack` in frontmatter. General knowledge with no stack label still recalls. |
 | `SKILL_VERIFICATION` | How skill changes are checked by default: `"before-after"` (the default) needs a distinct `beforeAfter` example pair; `"replay"` needs a measured `nebis replay run`. |
 | `SKILL_VERIFICATION_RULES` | Optional, up to 32 rules, to require more for particular skills. Match by `namePrefix`, `category`, or `tag`; the first matching rule's `require` wins; all conditions in one rule must match; if none match, `SKILL_VERIFICATION` applies. |
-| `REPLAY_REQUIRE_ISOLATION`, `REPLAY_REQUIRE_IMAGE_DIGEST` | Team/CI isolation settings, both off by default; with them off, Docker replay still mounts the project read-write as before. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (`"snapshot"` gives a throwaway copy when a build needs to write, removed after the run), and refuses `"rw"`. Turning on `REPLAY_REQUIRE_IMAGE_DIGEST` as well requires an image pinned to an `@sha256` digest; it only takes effect with isolation on. |
+| `REPLAY_REQUIRE_ISOLATION`, `REPLAY_REQUIRE_IMAGE_DIGEST` | Team/CI isolation settings, both off by default; with them off, Docker replay still mounts the project read-write as before. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (`"snapshot"` gives a fresh throwaway copy for every sample when a build needs to write, removed after the run), and refuses `"rw"`. Turning on `REPLAY_REQUIRE_IMAGE_DIGEST` as well requires an image pinned to an `@sha256` digest; it only takes effect with isolation on. |
 | `REMOTE_PROVIDER` | Optional external executable (or `NEBIS_REMOTE_PROVIDER` env) for hosted publish/pull via stdin/stdout JSON; unset means no remote provider (no built-in fallback) |
 | `NEBIS_ADAPTER_PATHS` | `path.delimiter`-separated (`:` on POSIX, `;` on Windows) `node_modules` roots a host declares for adapter discovery (the DSH plugin supplies its profile's `node_modules`); `NEBIS_ADAPTERS` remains the higher-priority deliberate override |
 | `NEBIS_HOST` | Default MCP host id used by `nebis` / `nebis-mcp` when `--host` is omitted (`mcp` by default; `workbuddy` sets `capture.tool` and the default user scope) |
@@ -302,6 +302,18 @@ To keep before/after examples for ordinary SOPs and require replay only for secu
 
 The first rule checks whether the skill name starts with `sec-`. The second requires category `dev` and tag `payment`, both at once. Rules are tried from top to bottom and the first match decides how that skill is checked.
 
+The default `before-after` pair only checks that two proposer-written examples exist and differ. For a team or CI store, commit stricter replay rules and Docker isolation alongside them:
+
+```json
+{
+  "REPLAY_EXECUTOR": "docker",
+  "REPLAY_REQUIRE_ISOLATION": true,
+  "REPLAY_REQUIRE_IMAGE_DIGEST": true
+}
+```
+
+The personal default stays `local`; this repository-level policy refuses host measurements, network access, writable mounts and unpinned images for everyone using the store.
+
 ### `--json` on failure
 
 With `--json`, errors emit `{"error": "...", "code": <exit>}` on stdout while keeping the human message on stderr. Response shapes are locked by `packages/cli/test/json-contract.mjs`.
@@ -354,7 +366,7 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 - **Auto-merge is off by default**: `AUTO_MERGE_MEMORY_ADD: false`; when enabled, only high-confidence, well-observed memory additions auto-merge (`skills`/`amend`/`retire` never do).
 - **The gate verifies provenance, not truth**: A default before/after pair is just two examples a person wrote; it was never run. Replay checks `candidateHash`, non-zero exits, interleaved `SE`, and attempt counts, but cannot detect a vacuous checker script or semantic prompt leakage.
 - **Capture & attribution**: Without `transcript_path` or task hooks, `Stop`-only hosts report `unknown`; multi-task Codex sessions retain session-level totals when per-task timestamps are missing; DSH plugin only treats `source.kind === 'user'` as human corrections.
-- **Isolation & containers**: Replay passes only allowlisted environment variables into the container. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (use a `"snapshot"` temp copy when a build must write; it is removed after the run), and always adds `cap-drop ALL`, `security-opt no-new-privileges`, `pids-limit 256`, and `memory 1g`. A GitHub Actions job runs positive and negative integration tests against a real Docker daemon (`NEBIS_TEST_DOCKER=1`).
+- **Isolation & containers**: Replay passes only allowlisted environment variables into the container. With `REPLAY_REQUIRE_ISOLATION` on, Docker replay has no network, mounts the project read-only by default (use a `"snapshot"` copy when a build must write), and always adds `cap-drop ALL`, `security-opt no-new-privileges`, `pids-limit 256`, and `memory 1g`. Capability dropping is kernel-owned: `executor.args` cannot override that `cap-drop` baseline. A snapshot is rebuilt from the Git-tracked files for every baseline and candidate sample, so one sample cannot contaminate the next; untracked custom credential files are not copied, `executor.snapshot.exclude` can exclude more tracked files, and a non-Git directory fails closed unless `executor.snapshot.include` names the files to copy. A GitHub Actions job runs positive and negative integration tests against a real Docker daemon (`NEBIS_TEST_DOCKER=1`).
 - **Memory & export caps**: `nebis-memory` renders at most `MAX_MEMORY_ENTRIES` (`100`) active claims and truncates claims at `500` chars (`…`); `tier: domain`/`case` skills load via `nebis-index` instead of direct linking.
 
 ## Verifying on a real host

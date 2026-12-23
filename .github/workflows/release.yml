@@ -33,7 +33,15 @@ permissions:
   id-token: write
 
 jobs:
+  verify:
+    # The release is a hard gate over the whole test workflow: both Node matrix
+    # legs, the real Docker isolation job, packaging and the registry round trip.
+    # A tag cannot publish unless every one of them is green.
+    uses: ./.github/workflows/test.yml
+    secrets: inherit
+
   publish:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

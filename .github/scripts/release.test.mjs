@@ -101,6 +101,14 @@ test('工作区收敛为 7 包（移除 ledger），支持核心绑定与外围�
   assert.deepEqual(WORKSPACE_PACKAGES, ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain'])
 })
 
+test('发布把完整测试工作流（含 Node 矩阵与 Docker）作为硬门禁', () => {
+  const releaseYaml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8')
+  const testYaml = readFileSync(new URL('../workflows/test.yml', import.meta.url), 'utf8')
+  assert.match(testYaml, /\n\s+workflow_call:/)
+  assert.match(releaseYaml, /\n\s+verify:\s*\n(?:\s*#.*\n)*\s+uses:\s*\.\/\.github\/workflows\/test\.yml/)
+  assert.match(releaseYaml, /\n\s+publish:\s*\n\s+needs:\s*verify\b/)
+})
+
 test('工作流将核验放在发布成功之后，手工试运行只打包', async () => {
   const yaml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8')
   assert.match(yaml, /release\.mjs dry-run\s+exit 0[\s\S]*release\.mjs publish[\s\S]*- name: verify[\s\S]*!inputs.dry_run[\s\S]*run: node .github\/scripts\/release\.mjs verify/)

@@ -336,20 +336,24 @@ with the user's permissions; with `executor: {type: "docker", image: "…"}` it 
 inside a container: `docker run --rm --network none -v <cwd>:<cwd> -w <cwd>`,
 as the caller's uid, with the environment passed by name and the image last.
 The kernel always adds `--cap-drop ALL --security-opt no-new-privileges
---pids-limit 256 --memory 1g` unless an allowlisted `extraArgs` overrides the
-resource caps. `executor.mount` controls the workspace mount: `"ro"` (read-only),
-`"snapshot"` (filtered temp copy, excluding `.git` and credential files, mounted
-read-write and cleaned up after the run) or `"rw"` (legacy direct mount).
+--pids-limit 256 --memory 1g`; allowlisted `extraArgs` may adjust the resource
+caps, but `--cap-drop` is kernel-owned and cannot be overridden. `executor.mount`
+controls the workspace mount: `"ro"` (read-only), `"snapshot"` (a fresh temp copy
+per baseline/candidate sample, built from Git-tracked files and excluding `.git`
+and credential names, mounted read-write and cleaned up after each sample) or
+`"rw"` (legacy direct mount). A snapshot can exclude more tracked files with
+`executor.snapshot.exclude`; outside Git it refuses to copy the whole workspace
+unless `executor.snapshot.include` names the files to copy.
 `REPLAY_REQUIRE_ISOLATION: true` defaults to `"ro"`, refuses `"rw"`, refuses a
 non-`none` network, and with `REPLAY_REQUIRE_IMAGE_DIGEST: true` requires the
 image to pin an `@sha256:<64hex>` digest. `REPLAY_REQUIRE_IMAGE_DIGEST` only
 takes effect while `REPLAY_REQUIRE_ISOLATION: true`; setting it alone is ignored.
 Either way the commands are user-written: review the card before running it.
 `executor.args` is a short allowlist of resource/toolchain flags only
-(`--cpus`, `--memory`, `--platform`, `--pull`, `--read-only`, `--cap-drop`, …);
+(`--cpus`, `--memory`, `--platform`, `--pull`, `--read-only`, …);
 host mounts, `--privileged`, `--user`, `--network`, `--entrypoint`, `--tmpfs`,
-`--add-host`, capability additions (`--cap-add`) and devices are refused before
-any command runs.
+`--add-host`, capability changes (`--cap-add`, `--cap-drop`) and devices are
+refused before any command runs.
 执行前仍要核对实际使用的执行器，避免先在宿主机运行命令。
 
 ## Rollback audit (T+7 by default)

@@ -199,6 +199,8 @@ try {
     ['--entrypoint', '/bin/sh'],
     ['--network', 'host'],
     ['--cap-add', 'ALL'],
+    ['--cap-drop', 'NET_RAW'],
+    ['--cap-drop=NET_RAW'],
     ['--tmpfs', '/tmp'],
     ['--add-host', 'evil:127.0.0.1'],
     ['--device', '/dev/sda'],

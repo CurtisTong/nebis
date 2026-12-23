@@ -789,7 +789,8 @@ const DOCKER_EXTRA_ARGS = new Map([
   ['--ulimit', 'value'],
   ['--label', 'value'],
   ['--hostname', 'value'],
-  ['--cap-drop', 'value'],
+  // `--cap-drop` is deliberately not configurable: replay always drops ALL
+  // capabilities, and a card must not be able to relax that baseline.
   ['--read-only', 'flag'],
   ['--init', 'flag'],
   ['--no-healthcheck', 'flag'],
