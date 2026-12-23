@@ -233,7 +233,17 @@ const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/-]*(:[\w.-]+)?(@sha256:[a-f0-9]{64})?$
 export function resolveExecutor(task = {}, config = {}) {
   const declared = task.executor ?? null
   const type = declared?.type ?? (config.REPLAY_EXECUTOR === 'docker' ? 'docker' : 'local')
-  if (type !== 'docker') return { type: 'local' }
+  if (type !== 'docker') {
+    // The gate refuses an unisolated run as evidence, but refusing it there was
+    // too late: `replay run` had already executed the command on the host. The
+    // policy is a precondition of execution, so it fails before any spawn.
+    if (config.REPLAY_REQUIRE_ISOLATION === true) {
+      throw new ReplayError(
+        'REPLAY_REQUIRE_ISOLATION is set: isolated execution is required, but the task resolved to the local shell',
+      )
+    }
+    return { type: 'local' }
+  }
   const image = declared?.image ?? (typeof config.REPLAY_IMAGE === 'string' ? config.REPLAY_IMAGE : null)
   if (!image) {
     throw new ReplayError(

@@ -82,6 +82,79 @@ test('SPEC-04: mount policy and image digest requirement are enforced before spa
   assert.equal(checkConfigValues({ REPLAY_REQUIRE_IMAGE_DIGEST: 'yes' }).length, 1)
 })
 
+test('SPEC-04: REPLAY_REQUIRE_ISOLATION refuses local execution before any spawn', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-spec04-local-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const marker = path.join(root, 'spawned.txt')
+  const taskCard = (executor) => validateReplayTask({
+    id: 'rt-spec04', target: 'probe', runs: 3, score: { type: 'exit' },
+    baseline: { cmd: `touch ${JSON.stringify(marker)}` },
+    candidate: { cmd: 'true' },
+    ...(executor ? { executor } : {}),
+  }, 'rt-spec04')
+
+  assert.throws(
+    () => resolveExecutor(taskCard({ type: 'local' }), { REPLAY_REQUIRE_ISOLATION: true }),
+    /isolated execution is required/,
+  )
+  assert.throws(
+    () => resolveExecutor(taskCard(), { REPLAY_REQUIRE_ISOLATION: true }),
+    /isolated execution is required/,
+  )
+  assert.throws(
+    () => runReplay(taskCard({ type: 'local' }), { cwd: root, config: { REPLAY_REQUIRE_ISOLATION: true } }),
+    /isolated execution is required/,
+  )
+  assert.equal(fs.existsSync(marker), false, 'the local command must not run when isolation is required')
+  // Without the policy the same card still runs locally.
+  assert.equal(resolveExecutor(taskCard({ type: 'local' }), {}).type, 'local')
+})
+
+test('SPEC-04: docker resource flags are bounded', () => {
+  for (const args of [
+    ['--cpus', '999'],
+    ['--cpus=0'],
+    ['--cpus', '2.5', '--cpus', '900'],
+    ['--memory', '999g'],
+    ['--memory=0'],
+    ['--memory-swap=-1'],
+    ['--memory', '2g', '--memory-swap', '1g'],
+    ['--pids-limit', '99999'],
+    ['--shm-size', '8g'],
+    ['--ulimit', 'file=1024:2048'],
+    ['--ulimit', 'nofile=999999:999999'],
+    ['--ulimit', 'nproc=500:400'],
+    ['--ulimit', 'core=0'],
+  ]) {
+    assert.throws(
+      () => validateReplayTask({
+        id: 'rt-spec04', target: 'probe', baseline: { cmd: 'true' },
+        executor: { type: 'docker', image: 'node:22', args },
+      }, 'rt-spec04'),
+      /executor\.args/,
+      JSON.stringify(args),
+    )
+  }
+  for (const args of [
+    ['--cpus', '2'],
+    ['--cpus=1.5'],
+    ['--memory', '2g', '--memory-swap=4g'],
+    ['--pids-limit', '128'],
+    ['--shm-size', '512m'],
+    ['--ulimit', 'nofile=1024:2048'],
+    ['--ulimit', 'nofile=1024'],
+    ['--ulimit=nproc=256'],
+  ]) {
+    assert.doesNotThrow(
+      () => validateReplayTask({
+        id: 'rt-spec04', target: 'probe', baseline: { cmd: 'true' },
+        executor: { type: 'docker', image: 'node:22', args },
+      }, 'rt-spec04'),
+      JSON.stringify(args),
+    )
+  }
+})
+
 test('SPEC-04: dockerArgs applies the fixed security baseline and mount modes', () => {
   const cwd = '/work/project'
   const base = dockerArgs({ cwd, image: 'node:22', cmd: 'true' })
