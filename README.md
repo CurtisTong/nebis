@@ -160,7 +160,7 @@ Choose how strictly proposals are reviewed; these are workflow practices, not mo
 | Individual review | `nebis proposal show <id>`, `accept`/`reject` | Inspect and decide on each proposal separately |
 | Batch review | `nebis proposal accept --all` | Confirm once interactively; runs the gate per item and exports |
 
-`AUTO_MERGE_MEMORY_ADD` (default `false`) is an opt-in unattended setting for a narrow class of high-confidence, well-evidenced memory additions; proposals cannot modify `config.json`.
+`AUTO_MERGE_MEMORY_ADD` (default `true`, aligned with DSH full-auto) automatically adopts low-risk memory additions (`scope: memory`, `action: add`) with declared and derived confidence ≥ `medium` backed by independent trusted (`native-hook`/`plugin`) observations and safely exports `nebis-memory` when there are no conflicts or other pending skill changes; set to `false` to require manual review for every merge. Proposals cannot modify `config.json`.
 
 ## Capability tiers
 
@@ -223,7 +223,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `SIGMA_MULTIPLIER` | Standard-error threshold for `number` replay cards |
 | `MAX_PROPOSALS_PER_BATCH` | Pending proposals ceiling per scope (`3` by default) |
 | `MAX_SKILLS`, `SKILL_DESC_BUDGET_PCT`, `BUDGET_RATIO`, `CONTEXT_TOKENS` | Skill count and context budget ceilings (`CONTEXT_TOKENS`: `200000`) |
-| `AUTO_MERGE_MEMORY_ADD`, `AUTO_MERGE_ROLLBACK_DAYS` | Auto-merge switch (`false`) and T+7 audit window (`7` days) |
+| `AUTO_MERGE_MEMORY_ADD`, `AUTO_MERGE_ROLLBACK_DAYS` | Auto-merge switch (`true`, aligned with DSH full-auto) and T+7 audit window (`7` days) |
 | `DAILY_BATCH`, `WEEKLY_REPLAY` | Times printed by `nebis schedule` |
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
@@ -363,7 +363,7 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 
 ## Known limitations
 
-- **Auto-merge is off by default**: `AUTO_MERGE_MEMORY_ADD: false`; when enabled, only high-confidence, well-observed memory additions auto-merge (`skills`/`amend`/`retire` never do).
+- **Auto-merge scope**: `AUTO_MERGE_MEMORY_ADD` is `true` by default, aligned with DSH full-auto: `reflect --done` automatically adopts low-risk memory additions (`scope: memory`, `action: add`) with declared and derived confidence ≥ `medium` backed by independent trusted (`native-hook`/`plugin`) observations, and refreshes `nebis-memory` when no conflicts or other skill changes are pending (`skills`/`amend`/`retire` never auto-merge; set `AUTO_MERGE_MEMORY_ADD: false` to disable).
 - **The gate verifies provenance, not truth**: A default before/after pair is just two examples a person wrote; it was never run. Replay checks `candidateHash`, non-zero exits, interleaved `SE`, and attempt counts, but cannot detect a vacuous checker script or semantic prompt leakage.
 - **Capture & attribution**: Without `transcript_path` or task hooks, `Stop`-only hosts report `unknown`; multi-task Codex sessions retain session-level totals when per-task timestamps are missing; DSH plugin only treats `source.kind === 'user'` as human corrections.
 - **Isolation & containers**: Replay passes only allowlisted environment variables into the container. With `REPLAY_REQUIRE_ISOLATION` on, a task whose executor resolves to local is refused before any command is spawned, Docker replay has no network, mounts the project read-only by default (use a `"snapshot"` copy when a build must write), and always adds `cap-drop ALL`, `security-opt no-new-privileges`, `pids-limit 256`, and `memory 1g`. Resource flags in `executor.args` are bounded (`cpus` ≤ 8, `memory` ≤ 8g, `memory-swap` ≤ 16g and ≥ `memory` with `-1` refused, `pids-limit` ≤ 1024, `shm-size` ≤ 1g, `ulimit` only `nofile`/`nproc` up to 65536). Capability dropping is kernel-owned: `executor.args` cannot override that `cap-drop` baseline. A snapshot is rebuilt from the Git-tracked files for every baseline and candidate sample, so one sample cannot contaminate the next; untracked custom credential files are not copied, `executor.snapshot.exclude` can exclude more tracked files, and a non-Git directory fails closed unless `executor.snapshot.include` names the files to copy. A GitHub Actions job runs positive and negative integration tests against a real Docker daemon (`NEBIS_TEST_DOCKER=1`).
@@ -387,7 +387,7 @@ Releases publish via `.github/workflows/release.yml` using npm **Trusted Publish
 
 ### B1 — should a low-risk change merge without a human?
 
-**Today:** Off by default (`AUTO_MERGE_MEMORY_ADD: false`). Every merge goes through `proposal accept` unless explicitly enabled; when `true`, only `confidence: high`, observed, low-risk memory additions auto-merge (`forced: true`).
+**Today:** On by default (`AUTO_MERGE_MEMORY_ADD: true`), aligned with DSH full-auto. `reflect --done` automatically adopts low-risk memory additions (`scope: memory`, `action: add`) whose declared and derived confidence reach at least `medium` (declaring `high` still requires derived `high`), backed by independent observed `native-hook`/`plugin` sessions (`forced: true`), and safely exports `nebis-memory` when there are no conflicts or other pending skill changes. Set `AUTO_MERGE_MEMORY_ADD: false` to require manual `proposal accept` for every merge.
 
 ### B2 — is a T+7 daemon worth having?
 

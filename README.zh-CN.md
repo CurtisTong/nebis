@@ -162,7 +162,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | 逐条审阅 | `nebis proposal show <id>`、`accept`/`reject` | 逐份核对后决定是否合入 |
 | 批量确认 | `nebis proposal accept --all` | 交互确认一次，逐项过闸门并导出 |
 
-`AUTO_MERGE_MEMORY_ADD`（默认 `false`）为可选无人值守开关，仅允许极窄范围、高置信度且证据充分的新增记忆自动合入；提案本身不得修改 `config.json`。
+`AUTO_MERGE_MEMORY_ADD`（默认 `true`，与 DSH 全自动对齐）会在 `reflect --done` 时自动合入低风险、声明且推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（设为 `false` 可切回全人工审阅）；提案本身不得修改 `config.json`。
 
 ## 能力层级
 
@@ -225,7 +225,7 @@ nebis remote provider doctor
 | `SIGMA_MULTIPLIER` | `number` 类回放任务卡的标准误阈值系数 |
 | `MAX_PROPOSALS_PER_BATCH` | 每个作用域的待审提案上限（默认 `3`） |
 | `MAX_SKILLS`、`SKILL_DESC_BUDGET_PCT`、`BUDGET_RATIO`、`CONTEXT_TOKENS` | 技能数量与上下文预算上限（`CONTEXT_TOKENS` 默认 `200000`） |
-| `AUTO_MERGE_MEMORY_ADD`、`AUTO_MERGE_ROLLBACK_DAYS` | 自动合入开关（`false`）与 T+7 审计窗口（`7` 天） |
+| `AUTO_MERGE_MEMORY_ADD`、`AUTO_MERGE_ROLLBACK_DAYS` | 自动合入开关（`true`，与 DSH 全自动对齐）与 T+7 审计窗口（`7` 天） |
 | `DAILY_BATCH`、`WEEKLY_REPLAY` | `nebis schedule` 输出的计划时间 |
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
@@ -365,7 +365,7 @@ nebis remote provider doctor
 
 ## 已知局限
 
-- **默认不自动合入**：`AUTO_MERGE_MEMORY_ADD: false`；开启后也仅限高置信度且证据充分的新增记忆自动合入（技能、修改、退役一律不自动合入）。
+- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认开启（`true`），与 DSH 全自动对齐：`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入；设为 `false` 可关闭）。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。打开 `REPLAY_REQUIRE_ISOLATION` 后，解析为本地执行器的任务会在启动任何命令前被拒绝；Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。
@@ -388,7 +388,7 @@ nebis remote provider doctor
 
 ### B1 — 低风险改动是否应不经人工直接合入？
 
-**现状：** 默认关闭（`AUTO_MERGE_MEMORY_ADD: false`）。默认所有合入都经过 `proposal accept`；开启后仅 `confidence: high`、已有观测且低风险的新增记忆会自动合入（记为 `forced: true`）。
+**现状：** 默认开启（`AUTO_MERGE_MEMORY_ADD: true`），与 DSH 全自动对齐。`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`（声明 `high` 仍须推导为 `high`）、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆（记为 `forced: true`），并在无冲突且仅涉及 `nebis-memory` 时自动导出。设为 `false` 后所有合入均需人工执行 `proposal accept`。
 
 ### B2 — 是否值得内置 T+7 后台守护进程？
 

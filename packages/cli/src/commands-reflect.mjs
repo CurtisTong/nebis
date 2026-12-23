@@ -9,12 +9,15 @@
 
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
+import { MEMORY_SKILL, applyExport, generateIndexSkill, generateMemorySkill, planExport, selectTargets, targetRoot, tierOf } from './export.mjs'
 import { isLearnable, summarize } from './record.mjs'
 import { confidenceWordOf } from './lifecycle.mjs'
 import { RiskError, classify, passesGate } from './risk.mjs'
-import { findProjectRoot } from './scope.mjs'
+import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
+import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
-import { BATCH_ID, acquireStoreLock, appendProposalMemory, closeBatch, layout, listProposals, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
+import { BATCH_ID, acquireStoreLock, appendProposalMemory, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
 import { nowIso, oneLine } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { applyMemoryHistory } from './proposal.mjs'
@@ -40,19 +43,19 @@ export function newBatchId() {
  * B1: adopt a memory `add` without a human only when the kernel can vouch for
  * the evidence itself.
  *
- * Two callers use it with different confidence bars:
- * - `reflect --done` with `AUTO_MERGE_MEMORY_ADD: true` stays narrow and needs
- *   declared and derived `high` confidence.
- * - DSH's automatic `reflect-submit` (`submission.auto`) is the default-on
- *   path; it also adopts low-risk memory `add`s whose declared/derived
- *   confidence reaches `medium`, as long as every cited session is independent
- *   and from a trusted source (`submissionSkipReason`). Declaring more than the
- *   evidence derives is still refused.
+ * Both callers share the same default-on full-auto bar:
+ * - `reflect --done` (when `AUTO_MERGE_MEMORY_ADD` is `true`, the default)
+ * - DSH's automatic `reflect-submit` (`submission.auto`)
  *
- * Both share the rest: only a memory `add` (additive and reversible by
- * `proposal rollback`, unlike an amend or any skill change), a low mechanical
- * risk with no escalations, and every cited session observed in a retained
- * queue.
+ * Both require:
+ * - only a memory `add` (additive and reversible by `proposal rollback`, unlike
+ *   an amend or any skill change)
+ * - declared and derived confidence at least `medium` (declaring `high` still
+ *   requires derived `high`)
+ * - low mechanical risk with no escalations
+ * - every cited session observed in a retained queue, independent (no duplicate
+ *   session citations), from a trusted (`plugin` or `native-hook`) source, and
+ *   not backed solely by weak S2 feedback
  *
  * A candidate that fails any condition is left pending and named. Silence would
  * read as "the loop had nothing to do", which is the failure mode this whole
@@ -62,6 +65,187 @@ export function newBatchId() {
  * shape a human override writes — so `audit` lists it with the rule it
  * overrode and `proposal show` says what moved it.
  */
+function evidenceSkipReason(proposal, usage, batch) {
+  const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
+  const batchRecords = Array.isArray(batch?.records) ? batch.records : []
+  const sessions = new Set()
+  for (const item of evidence) {
+    const session = item?.session
+    const signal = item?.signal
+    const obsId = typeof item?.observationId === 'string' && item.observationId ? item.observationId : null
+    if (typeof session !== 'string' || session === 'unknown' || !session.trim() || sessions.has(session)) {
+      return 'evidence-not-independent'
+    }
+    const exact = obsId ? usage?.observedRecords?.[obsId] : null
+    if (exact) {
+      if (!['plugin', 'native-hook'].includes(exact.source)) return 'evidence-untrusted-source'
+      if (
+        signal === 'S2' &&
+        !exact.correctionCategories?.explicit &&
+        Object.values(exact.correctionCategories ?? {}).some((n) => n > 0)
+      ) {
+        return 'evidence-correction-weak'
+      }
+    } else {
+      const sources = usage?.observedSources?.[session]?.[signal] ?? []
+      if (!sources.some((source) => source === 'plugin' || source === 'native-hook')) {
+        return 'evidence-untrusted-source'
+      }
+      if (signal === 'S2') {
+        // 无 observationId 时按批次记录逐行检查，避免同会话其他行的 explicit 掩盖弱反馈。
+        const hasWeakRow = batchRecords.some(
+          (row) =>
+            row?.session === session &&
+            Array.isArray(row.signals) &&
+            row.signals.some(
+              (s) =>
+                s?.type === 'S2' &&
+                !s.categories?.explicit &&
+                Object.values(s.categories ?? {}).some((n) => n > 0),
+            ),
+        )
+        const categories = usage?.observedCategories?.[session]?.S2
+        if (hasWeakRow || (categories && !categories.explicit && Object.values(categories).some((n) => n > 0))) {
+          return 'evidence-correction-weak'
+        }
+      }
+    }
+    sessions.add(session)
+  }
+  return null
+}
+
+function hasMemoryExportConflict(scope, targets, { cwd, home }) {
+  const expected = path.resolve(layout(scope, { cwd, home }).skills, MEMORY_SKILL)
+  for (const target of targets) {
+    const dest = path.join(targetRoot(target, { scope, cwd, home }), MEMORY_SKILL)
+    const stat = fs.lstatSync(dest, { throwIfNoEntry: false })
+    if (!stat) continue
+    if (!stat.isSymbolicLink()) return true
+    try {
+      if (path.resolve(path.dirname(dest), fs.readlinkSync(dest)) !== expected) return true
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+function autoExportMemory(scope, config, cwd) {
+  try {
+    const home = os.homedir()
+    const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
+    const targets = selectTargets({}, { cwd: base, home })
+    if (!targets || targets.length === 0) {
+      return { attempted: false, exported: false, written: false, links: 0, targets: [], reason: 'no-targets' }
+    }
+    const preview = generateMemorySkill(scope, { cwd: base, home, dryRun: true })
+    if (preview.error) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: oneLine(preview.error) }
+    }
+    if (preview.dropped > 0 || preview.truncated > 0) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'memory-truncated' }
+    }
+    if (preview.wouldRemove) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'needs-review' }
+    }
+    if (hasMemoryExportConflict(scope, targets, { cwd: base, home })) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'export-conflict' }
+    }
+    const team =
+      scope === 'project'
+        ? loadTeam({ cwd: base, home, config })
+        : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
+    const ownNames = new Set(listSkills(scope, { cwd: base, home }))
+    const tiers = {}
+    for (const name of ownNames) {
+      const skill = readSkill(scope, name, { cwd: base, home })
+      if (skill) tiers[name] = tierOf(skill.text)
+    }
+    for (const skill of team.skills ?? []) {
+      if (tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
+    }
+    const indexPreview = generateIndexSkill(scope, {
+      cwd: base,
+      home,
+      tiers,
+      teamSkills: (team.skills ?? []).filter((skill) => !ownNames.has(skill.name)),
+      dryRun: true,
+    })
+    if (indexPreview.error || indexPreview.wouldWrite || indexPreview.wouldRemove) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'needs-review' }
+    }
+    const planOpts = {
+      cwd: base,
+      home,
+      teamSkills: team.skills,
+      teamRoot: team.root ?? null,
+      tiers,
+      revokedSkills: (team.revoked ?? []).map((item) => item.name),
+    }
+    const initialPlans = planExport(scope, targets, planOpts)
+    const blocked = initialPlans.some(
+      (plan) =>
+        plan.action === 'conflict' ||
+        plan.action === 'error' ||
+        (plan.skill === MEMORY_SKILL && plan.action === 'remove') ||
+        (plan.skill !== MEMORY_SKILL && plan.action !== 'unchanged'),
+    )
+    if (blocked) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'needs-review' }
+    }
+    const generated = generateMemorySkill(scope, { cwd: base, home, dryRun: false })
+    if (generated.error) {
+      return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: oneLine(generated.error) }
+    }
+    const finalPlans = planExport(scope, targets, planOpts).filter((plan) => plan.skill === MEMORY_SKILL)
+    if (finalPlans.some((plan) => plan.action !== 'create' && plan.action !== 'unchanged')) {
+      return {
+        attempted: true,
+        exported: false,
+        written: Boolean(generated.written),
+        links: 0,
+        targets: [],
+        reason: 'export-conflict',
+      }
+    }
+    let links = 0
+    for (const plan of finalPlans) {
+      if (plan.action === 'create') {
+        const applied = applyExport(plan, { write: true })
+        if (!applied.applied || applied.action === 'error' || applied.action === 'conflict') {
+          return {
+            attempted: true,
+            exported: false,
+            written: Boolean(generated.written),
+            links,
+            targets: [],
+            reason: 'export-failed',
+          }
+        }
+        links += 1
+      }
+    }
+    return {
+      attempted: true,
+      exported: true,
+      written: Boolean(generated.written),
+      links,
+      targets: targets.map((target) => target.id),
+      reason: null,
+    }
+  } catch (err) {
+    return {
+      attempted: true,
+      exported: false,
+      written: false,
+      links: 0,
+      targets: [],
+      reason: oneLine(err?.message ?? String(err)),
+    }
+  }
+}
+
 export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
   const enabled = submission ? submission.auto : config.AUTO_MERGE_MEMORY_ADD === true
   const result = { enabled, merged: [], skipped: [] }
@@ -88,13 +272,8 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       throw err
     }
     const declared = proposal.confidence
-    if (submission) {
-      if (declared !== 'medium' && declared !== 'high') {
-        skip('confidence-below-threshold')
-        continue
-      }
-    } else if (declared !== 'high') {
-      skip('confidence-not-high')
+    if (declared !== 'medium' && declared !== 'high') {
+      skip('confidence-below-threshold')
       continue
     }
     // "The evidence session was observed" is the whole basis for acting without a
@@ -116,29 +295,24 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       skip(`evidence-not-observed(${unseen.slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
       continue
     }
-    // A declared `high` is the author's own word, and this is the one path with
-    // no human between the proposal and the merge. So the evidence has to support
-    // `high` on its own terms: four observations with a mechanical signal, or
-    // three plus an independent second repository. An attended `accept` may still
-    // take a self-declared word, because a person is reading it; an unattended
-    // merge may not, because nobody is. Checked after the evidence checks so a
-    // claim that invented a session is still reported as inventing one, which is
-    // the more specific and more useful reason.
-    const blocked = submission && submissionSkipReason(proposal, submission)
+    // A declared confidence is the author's own word, and this is the one path
+    // with no human between the proposal and the merge. Every cited session must
+    // be independent and backed by a trusted adapter observation, and the
+    // evidence must earn at least `medium` (or `high` if `high` was declared).
+    // Checked after the evidence checks so a claim that invented a session is
+    // still reported as inventing one, which is the more specific reason.
+    const blocked = submission
+      ? submissionSkipReason(proposal, submission)
+      : evidenceSkipReason(proposal, usage, batch)
     if (blocked) {
       skip(blocked)
       continue
     }
     const derived = confidenceWordOf(proposal)
-    if (submission) {
-      // The unattended bar for default-on automation is derived `medium`:
-      // a mechanical signal or at least two observations, from independent
-      // trusted sessions. A `high` declaration still has to be earned.
-      if (derived === 'low' || (declared === 'high' && derived !== 'high')) {
-        skip(`confidence-not-earned(${derived})`)
-        continue
-      }
-    } else if (derived !== 'high') {
+    // The unattended bar for default-on automation is derived `medium`:
+    // a mechanical signal or at least two observations, from independent
+    // trusted sessions. A `high` declaration still has to be earned.
+    if (derived === 'low' || (declared === 'high' && derived !== 'high')) {
       skip(`confidence-not-earned(${derived})`)
       continue
     }
@@ -231,6 +405,10 @@ export function cmdReflect(flags, cwd) {
       reason === 'done' && !openBatch.submission
         ? autoMergeMemoryAdds(scope, openBatch, config, cwd)
         : { enabled: false, merged: [], skipped: [] }
+    const autoExport =
+      reason === 'done' && !openBatch.submission && autoMerge.merged.length > 0
+        ? autoExportMemory(scope, config, cwd)
+        : null
     const batch = closeBatch(scope, { reason, produced }, { cwd })
     const empty = produced === 0 && reason === 'done'
     const lines = [`${batch.id} closed (${reason})`]
@@ -249,7 +427,14 @@ export function cmdReflect(flags, cwd) {
       for (const merged of autoMerge.merged) lines.push(`  + ${merged.id}  memory ${merged.memoryId}`)
       for (const skipped of autoMerge.skipped) lines.push(`  - ${skipped.id}  skipped: ${skipped.reason}`)
     }
-    out({ closed: true, id: batch.id, reason, produced, autoMerge }, flags.json, lines.join('\n'))
+    if (autoExport) {
+      lines.push(
+        autoExport.exported
+          ? `auto-export (${MEMORY_SKILL}): updated (${autoExport.links} new link(s), targets: ${autoExport.targets.join(', ')})`
+          : `auto-export (${MEMORY_SKILL}): skipped (${autoExport.reason}); run \`nebis export --write\` to review`,
+      )
+    }
+    out({ closed: true, id: batch.id, reason, produced, autoMerge, ...(autoExport ? { autoExport } : {}) }, flags.json, lines.join('\n'))
     return
   }
 

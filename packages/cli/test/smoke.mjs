@@ -713,25 +713,26 @@ check('reflect --done closes the batch', () => {
   if (status.reflectionDue) throw new Error('reflectionDue should be false')
 })
 
-check('auto-merge adopts only the narrow memory add, and names what it skipped', () => {
+check('auto-merge is on by default (aligned with DSH), skips unqualified items, and auto-exports safely', () => {
   const dir = path.join(sandbox, 'automerge')
   fs.mkdirSync(dir)
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true })
   run(['init', '--json'], { cwd: dir })
-  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
-  const record = (session) =>
-    run(['record', '--json', '--source', 'plugin'], {
+  const record = (session, extra = {}) =>
+    run(['record', '--json', '--source', extra.source ?? 'plugin'], {
       cwd: dir,
       input: JSON.stringify({
         tool: 'claude-code',
         session,
         outcome: 'failed',
-        signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+        signals: extra.signals ?? [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
       }),
     })
   // The queue is what the kernel can vouch for: four sessions observed, so a
-  // claim citing all four with a mechanical signal *earns* `high` (0.25 + 0.4 +
-  // 0.1 = 0.75). An unattended merge reads the evidence, not the author's word.
+  // claim citing all four with a mechanical signal *earns* `high`, while a
+  // single mechanical S1 observation earns `medium`.
   for (const session of ['observed', 'observed-2', 'observed-3', 'observed-4']) record(session)
+  record('agent-only', { source: 'agent' })
   run(['reflect', '--json'], { cwd: dir })
   const earned = ['observed', 'observed-2', 'observed-3', 'observed-4'].map((session) => ({
     session,
@@ -756,7 +757,15 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
     return file
   }
   run(['propose', '--file', proposeFile('p-20261221-001')], { cwd: dir })
-  run(['propose', '--file', proposeFile('p-20261221-002', { claim: 'medium only', confidence: 'medium' })], { cwd: dir })
+  run([
+    'propose',
+    '--file',
+    proposeFile('p-20261221-002', {
+      claim: 'medium earned by mechanical S1',
+      confidence: 'medium',
+      evidence: [{ session: 'observed', step: 1, signal: 'S1' }],
+    }),
+  ], { cwd: dir })
   run([
     'propose',
     '--file',
@@ -764,22 +773,28 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   ], { cwd: dir })
 
   const closed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: dir }).stdout)
-  if (closed.autoMerge.enabled !== true) throw new Error('auto-merge did not report itself enabled')
+  if (closed.autoMerge.enabled !== true) throw new Error('auto-merge should be enabled by default')
   const mergedIds = closed.autoMerge.merged.map((entry) => entry.id)
-  if (mergedIds.join(',') !== 'p-20261221-001') throw new Error(`auto-merged ${mergedIds.join(',')}`)
+  if (mergedIds.join(',') !== 'p-20261221-001,p-20261221-002') throw new Error(`auto-merged ${mergedIds.join(',')}`)
   const skipped = Object.fromEntries(closed.autoMerge.skipped.map((entry) => [entry.id, entry.reason]))
-  if (skipped['p-20261221-002'] !== 'confidence-not-high') throw new Error(`002 skipped: ${skipped['p-20261221-002']}`)
   if (!/^evidence-not-observed\(ghost\)$/.test(skipped['p-20261221-003'] ?? '')) {
     throw new Error(`003 skipped: ${skipped['p-20261221-003']}`)
   }
+  // Safe auto-export: .claude exists and only nebis-memory is pending -> auto-exported.
+  if (!closed.autoExport?.exported || !closed.autoExport.targets.includes('claude-code')) {
+    throw new Error(`expected safe auto-export to claude-code: ${JSON.stringify(closed.autoExport)}`)
+  }
+  if (!fs.existsSync(path.join(dir, '.claude', 'skills', 'nebis-memory', 'SKILL.md'))) {
+    throw new Error('auto-export did not link nebis-memory into .claude/skills')
+  }
 
-  // An unattended merge must not act on a self-declared `high`. Its own store,
-  // because a batch holds at most `MAX_PROPOSALS_PER_BATCH` (3) proposals and
-  // this case needs the slot.
+  // An unattended merge must not act on a self-declared `high`, an untrusted
+  // `agent` observation, or duplicate session citations.
   const earnedDir = path.join(sandbox, 'automerge-unearned')
   fs.mkdirSync(earnedDir)
+  fs.mkdirSync(path.join(earnedDir, '.claude', 'skills', 'nebis-memory'), { recursive: true })
+  fs.writeFileSync(path.join(earnedDir, '.claude', 'skills', 'nebis-memory', 'SKILL.md'), '# user file\n')
   run(['init', '--json'], { cwd: earnedDir })
-  fs.writeFileSync(path.join(earnedDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   for (const session of ['e1', 'e2', 'e3', 'e4']) {
     run(['record', '--json', '--source', 'plugin'], {
       cwd: earnedDir,
@@ -791,10 +806,16 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
       }),
     })
   }
+  run(['record', '--json', '--source', 'agent'], {
+    cwd: earnedDir,
+    input: JSON.stringify({
+      tool: 'claude-code',
+      session: 'e-agent',
+      outcome: 'failed',
+      signals: [{ type: 'S1', name: 'tool_exit_nonzero', count: 1 }],
+    }),
+  })
   run(['reflect', '--json'], { cwd: earnedDir })
-  // Four sessions were observed, so the citation is real and the evidence checks
-  // pass; what is missing is the width and the mechanical signal that `high`
-  // requires. One observation supports `medium` at most.
   fs.writeFileSync(
     path.join(sandbox, 'automerge-unearned.json'),
     JSON.stringify({
@@ -807,17 +828,57 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
       evidence: [{ session: 'e1', step: 1, signal: 'S1' }],
     }),
   )
+  fs.writeFileSync(
+    path.join(sandbox, 'automerge-agent.json'),
+    JSON.stringify({
+      id: 'p-20261221-005',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'medium',
+      claim: 'Agent-asserted evidence only.',
+      evidence: [{ session: 'e-agent', step: 1, signal: 'S1' }],
+    }),
+  )
+  fs.writeFileSync(
+    path.join(sandbox, 'automerge-conflict.json'),
+    JSON.stringify({
+      id: 'p-20261221-006',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      confidence: 'medium',
+      claim: 'Valid medium claim with conflicting export dir.',
+      evidence: [{ session: 'e2', step: 1, signal: 'S1' }],
+    }),
+  )
   run(['propose', '--file', path.join(sandbox, 'automerge-unearned.json')], { cwd: earnedDir })
+  run(['propose', '--file', path.join(sandbox, 'automerge-agent.json')], { cwd: earnedDir })
+  run(['propose', '--file', path.join(sandbox, 'automerge-conflict.json')], { cwd: earnedDir })
   const unearnedClosed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: earnedDir }).stdout)
-  if (unearnedClosed.autoMerge.merged.length !== 0) {
-    throw new Error(`an unearned high was merged: ${JSON.stringify(unearnedClosed.autoMerge.merged)}`)
+  if (unearnedClosed.autoMerge.merged.map((e) => e.id).join(',') !== 'p-20261221-006') {
+    throw new Error(`unexpected merged in unearnedDir: ${JSON.stringify(unearnedClosed.autoMerge.merged)}`)
   }
   const unearnedSkip = unearnedClosed.autoMerge.skipped.find((entry) => entry.id === 'p-20261221-004')
   if (unearnedSkip?.reason !== 'confidence-not-earned(medium)') {
     throw new Error(`unearned high skipped as: ${JSON.stringify(unearnedSkip)}`)
   }
-  if (JSON.parse(run(['proposal', 'list', '--json'], { cwd: earnedDir }).stdout).pending.length !== 1) {
-    throw new Error('the unearned proposal did not stay pending for a human')
+  const agentSkip = unearnedClosed.autoMerge.skipped.find((entry) => entry.id === 'p-20261221-005')
+  if (agentSkip?.reason !== 'evidence-untrusted-source') {
+    throw new Error(`agent evidence skipped as: ${JSON.stringify(agentSkip)}`)
+  }
+  if (JSON.parse(run(['proposal', 'list', '--json'], { cwd: earnedDir }).stdout).pending.length !== 2) {
+    throw new Error('skipped proposals did not stay pending for a human')
+  }
+  // Existing real directory in .claude/skills/nebis-memory must block auto-export before writing store skill.
+  if (unearnedClosed.autoExport?.exported !== false || unearnedClosed.autoExport?.written !== false) {
+    throw new Error(`auto-export should have skipped conflict without writing store: ${JSON.stringify(unearnedClosed.autoExport)}`)
+  }
+  if (fs.existsSync(path.join(earnedDir, '.nebis', 'skills', 'nebis-memory'))) {
+    throw new Error('auto-export wrote store nebis-memory despite host conflict')
+  }
+  if (fs.readFileSync(path.join(earnedDir, '.claude', 'skills', 'nebis-memory', 'SKILL.md'), 'utf8') !== '# user file\n') {
+    throw new Error('auto-export overwrote a conflicting user file')
   }
 
   // The merge has the shape a human override takes, or `audit` cannot find it.
@@ -826,7 +887,7 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   if (!adopted || adopted.forced !== true || (adopted.overrode ?? []).join(',') !== 'auto-merge') {
     throw new Error(`auto-merged proposal is not marked: ${JSON.stringify(adopted)}`)
   }
-  if (listed.pending.length !== 2) throw new Error(`pending=${listed.pending.length}, a skipped candidate must stay pending`)
+  if (listed.pending.length !== 1) throw new Error(`pending=${listed.pending.length}, a skipped candidate must stay pending`)
   const memory = fs
     .readFileSync(path.join(dir, '.nebis', 'memory.jsonl'), 'utf8')
     .split('\n')
@@ -844,7 +905,6 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
   const textDir = path.join(sandbox, 'automerge-text')
   fs.mkdirSync(textDir)
   run(['init', '--json'], { cwd: textDir })
-  fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   run(['record', '--json', '--source', 'plugin'], { cwd: textDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
     run(['record', '--json', '--source', 'plugin'], {
@@ -872,12 +932,14 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
     throw new Error(`the text view does not report the merge: ${text}`)
   }
   if (!/\n {2}\+ p-20261221-010 {2}memory m-/.test(text)) throw new Error(`the text view does not name it: ${text}`)
+  if (!/auto-export \(nebis-memory\):/.test(text)) throw new Error(`the text view does not report auto-export: ${text}`)
 
-  // Off by default: the same store shape merges nothing and leaves the proposal
-  // for a human. A knob that is on when the config file has no opinion is not off.
+  // Opt-out: setting AUTO_MERGE_MEMORY_ADD: false merges nothing and leaves the
+  // proposal pending for a human.
   const offDir = path.join(sandbox, 'automerge-off')
   fs.mkdirSync(offDir)
   run(['init', '--json'], { cwd: offDir })
+  fs.writeFileSync(path.join(offDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: false }))
   run(['record', '--json', '--source', 'plugin'], { cwd: offDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
     run(['record', '--json', '--source', 'plugin'], {
@@ -895,29 +957,26 @@ check('auto-merge adopts only the narrow memory add, and names what it skipped',
       action: 'add',
       target: 'memory.jsonl',
       confidence: 'high',
-      claim: 'Off by default.',
-      // Evidence that would earn an unattended merge, so what this asserts is the
-      // default and not an unearned declaration.
+      claim: 'Opted out.',
       evidence: ['smoke', 'smoke-2', 'smoke-3', 'smoke-4'].map((session) => ({ session, step: 1, signal: 'S1' })),
     }),
   )
   run(['propose', '--file', offProposal], { cwd: offDir })
   const offClosed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: offDir }).stdout)
   if (offClosed.autoMerge.enabled !== false || offClosed.autoMerge.merged.length !== 0) {
-    throw new Error(`auto-merge ran without being enabled: ${JSON.stringify(offClosed.autoMerge)}`)
+    throw new Error(`auto-merge ran while disabled: ${JSON.stringify(offClosed.autoMerge)}`)
   }
   if (JSON.parse(run(['proposal', 'list', '--json'], { cwd: offDir }).stdout).pending.length !== 1) {
     throw new Error('the proposal was adopted with the knob off')
   }
 
-  // A value that is not a boolean falls back to false *and* is reported, or a
-  // typo would silently loosen the gate.
+  // A value that is not a boolean falls back to the default (true) *and* is reported.
   fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: 'yes' }))
   const status = JSON.parse(run(['status', '--json'], { cwd: textDir }).stdout)
   if (!status.configWarnings.some((warning) => warning.key === 'AUTO_MERGE_MEMORY_ADD')) {
     throw new Error('an unusable AUTO_MERGE_MEMORY_ADD value was not reported')
   }
-  if (status.config.AUTO_MERGE_MEMORY_ADD !== false) throw new Error('an unusable value did not fall back to false')
+  if (status.config.AUTO_MERGE_MEMORY_ADD !== true) throw new Error('an unusable value did not fall back to default true')
 })
 
 check('an open batch suppresses a second trigger without losing records', () => {
@@ -10671,7 +10730,7 @@ check('the open-decision papers describe the behaviour that exists', () => {
   const saysOptIn = /AUTO_MERGE_MEMORY_ADD/.test(section)
   if (callsAutoMerge !== saysOptIn) throw new Error('B1 and cmdReflect disagree about auto-merge')
   if (callsAutoMerge) {
-    if (!/off by default/i.test(section) || !/confidence.{0,12}high/i.test(section) || !/observed/.test(section)) {
+    if (!/on by default/i.test(section) || !/medium/i.test(section) || !/observed/.test(section)) {
       throw new Error('B1 does not state the auto-merge conditions and its default')
     }
   } else if (!/Every merge goes through `proposal accept`/.test(section)) {
