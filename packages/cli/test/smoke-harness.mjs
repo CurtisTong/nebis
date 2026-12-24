@@ -206,3 +206,16 @@ export function finish() {
   fs.rmSync(sandbox, { recursive: true, force: true })
   process.exit(failed > 0 ? 1 : 0)
 }
+
+export function parserOptions(source) {
+  const block = /return parseArgs\(\{[\s\S]*?^([ \t]+)options: \{\r?\n([\s\S]*?)\r?\n\1\},/m.exec(source)?.[2]
+  if (!block) throw new Error('parseArgs options block not found')
+  const options = new Set()
+  for (const line of block.split('\n')) {
+    const match = /^\s*(['"]?)([a-zA-Z][a-zA-Z0-9-]*)\1:\s*\{\s*type:/.exec(line)
+    if (!match) throw new Error(`unrecognized parser option: ${line}`)
+    options.add(match[2])
+  }
+  if (options.size < 15) throw new Error(`parsed only ${options.size} options`)
+  return options
+}

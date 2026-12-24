@@ -7,6 +7,7 @@
   "files": [
     "index.js",
     "panel.js",
+    "panel-validation.js",
     "assistant.js",
     "reflection.js",
     "shortcuts.js",

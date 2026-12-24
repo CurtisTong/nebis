@@ -20,7 +20,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node test/smoke.mjs && node test/plugins.mjs && node test/publish.mjs && node test/malformed.mjs"
+    "test": "node test/smoke.mjs && node test/smoke-scope-team.mjs && node test/smoke-contracts-cli.mjs && node test/plugins.mjs && node test/publish.mjs && node test/malformed.mjs"
   },
   "keywords": [
     "agent-skills",

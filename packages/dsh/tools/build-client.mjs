@@ -13,7 +13,18 @@ import { fileURLToPath } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const dshRoot = path.resolve(here, '..')
 const partsDir = path.join(dshRoot, 'client-parts')
-export const CLIENT_PARTS = ['01-shell.js', '02-components.js', '03-assets.js', '04-panel.js']
+export const CLIENT_PARTS = [
+  '01a-shell-en.js',
+  '01b-shell-zh.js',
+  '01c-shell-css.js',
+  '02a-store-flow.js',
+  '02b-chains-recent.js',
+  '02c-proposals-controls.js',
+  '03a-assets-page.js',
+  '03b-shortcuts-views.js',
+  '04a-workspace.js',
+  '04b-panel.js',
+]
 
 export function buildClientSource() {
   return CLIENT_PARTS.map((name) => fs.readFileSync(path.join(partsDir, name), 'utf8')).join('')
