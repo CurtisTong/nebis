@@ -8,7 +8,7 @@ export function commandFlagError(command, flags, args) {
     runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
     'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish', 'trusted-policy-hash': 'team', changed: 'team',
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
-    'task-type': 'recall', 'auto-recall': 'adapters', command: 'adapters',
+    'task-type': 'recall', path: 'recall', 'auto-recall': 'adapters', command: 'adapters',
     html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;

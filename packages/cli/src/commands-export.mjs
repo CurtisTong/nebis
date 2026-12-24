@@ -143,7 +143,10 @@ export function cmdExport(flags, cwd) {
     teamSkills: team.skills,
     teamRoot: team.root ?? null,
     tiers,
-    revokedSkills: (team.revoked ?? []).map((item) => item.name),
+    revokedSkills: [
+      ...(team.revoked ?? []).map((item) => item.name),
+      ...(team.blocked ?? []).map((item) => item.name),
+    ],
   }).map((plan) => applyExport(plan, { write: flags.write }))
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')

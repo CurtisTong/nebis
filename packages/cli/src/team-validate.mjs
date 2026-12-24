@@ -407,7 +407,7 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   const skillsDir = path.join(root, 'skills')
   if (isDirectory(skillsDir)) {
     try {
-      readTeamSkills(root, skillProblems, manifest.governed ?? {})
+      readTeamSkills(root, skillProblems, manifest.governed ?? {}, manifest.policy)
     } catch (skillErr) {
       errors.push(err('skill-unreadable', 'skills', `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`))
     }

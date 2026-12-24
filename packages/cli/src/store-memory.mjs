@@ -179,7 +179,7 @@ export function memoryHash(entry) {
     evidence: entry.evidence ?? [],
   };
   const fields = entry.hashVersion === 2
-    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases']
+    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases', 'applicability']
     : ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']
   for (const field of fields) {
     if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]

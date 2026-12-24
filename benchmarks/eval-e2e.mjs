@@ -191,7 +191,14 @@ function runMode({ tasks, corpus, nebisEnabled, runs, driver, limit, isolatePerT
           const isPass = !isRecurrence && reqRe.test(result.output)
           if (isRecurrence) recurred += 1
           if (isPass) passed += 1
-          pairs.push({ taskId: task.id, runIndex, passed: isPass, recurred: isRecurrence })
+          pairs.push({
+            taskId: task.id,
+            runIndex,
+            expectedRuleId: task.expectedRuleId ?? null,
+            recalledIds: recall.hitIds,
+            passed: isPass,
+            recurred: isRecurrence,
+          })
           totalInputTokens += result.inputTokens
           totalOutputTokens += result.outputTokens
 
@@ -239,6 +246,13 @@ function pairedMetrics(offPairs, onPairs) {
   let fixedOn = 0
   let offPassing = 0
   let regressedOn = 0
+  const byKnowledge = new Map()
+  const ensureKnowledge = (id) => {
+    if (!byKnowledge.has(id)) {
+      byKnowledge.set(id, { id, tasks: new Set(), runs: 0, recalledRuns: 0, offFailing: 0, fixedOn: 0, offPassing: 0, regressedOn: 0 })
+    }
+    return byKnowledge.get(id)
+  }
   for (const off of offPairs) {
     const on = onByKey.get(`${off.taskId}\u0000${off.runIndex}`)
     if (!on) continue
@@ -249,11 +263,38 @@ function pairedMetrics(offPairs, onPairs) {
       offPassing += 1
       if (!on.passed) regressedOn += 1
     }
+    const ruleId = on.expectedRuleId ?? off.expectedRuleId
+    if (ruleId) {
+      const k = ensureKnowledge(ruleId)
+      k.tasks.add(off.taskId)
+      k.runs += 1
+      if (Array.isArray(on.recalledIds) && on.recalledIds.includes(ruleId)) k.recalledRuns += 1
+      if (!off.passed) {
+        k.offFailing += 1
+        if (on.passed) k.fixedOn += 1
+      } else {
+        k.offPassing += 1
+        if (!on.passed) k.regressedOn += 1
+      }
+    }
   }
+  const knowledgeTracking = [...byKnowledge.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((k) => ({
+      id: k.id,
+      tasks: k.tasks.size,
+      runs: k.runs,
+      recalledRuns: k.recalledRuns,
+      hitRate: pct(k.recalledRuns, k.runs),
+      fixSuccessRate: k.offFailing === 0 ? null : pct(k.fixedOn, k.offFailing),
+      regressionRate: k.offPassing === 0 ? 0 : pct(k.regressedOn, k.offPassing),
+      regressedRuns: k.regressedOn,
+    }))
   return {
     knowledgeFixRate: offFailing === 0 ? null : pct(fixedOn, offFailing),
     regressionRate: offPassing === 0 ? 0 : pct(regressedOn, offPassing),
     counts: { offFailing, fixedOn, offPassing, regressedOn },
+    knowledgeTracking,
   }
 }
 
@@ -305,6 +346,7 @@ export function evaluateE2E({
     knowledgeFixRate: paired.knowledgeFixRate,
     regressionRate: paired.regressionRate,
     counts: paired.counts,
+    knowledgeTracking: paired.knowledgeTracking,
     delta: {
       passRatePp: round(on.passRate - off.passRate, 2),
       recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),

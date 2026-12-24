@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { conflictMarker, oneLine } from './text.mjs'
 import { sha256 } from './util.mjs'
+import { skillVerificationRulesError } from './risk-config.mjs'
 import { ValidationError, assertSkillFrontmatter, assertSkillName } from './validate.mjs'
 
 /**
@@ -108,6 +109,7 @@ export function canonicalTeamPolicy(policy = {}) {
   const source = plainObject(policy) ? policy : {}
   const replay = plainObject(source.replay) ? source.replay : {}
   const publish = plainObject(source.publish) ? source.publish : {}
+  const skills = plainObject(source.skills) ? source.skills : {}
   const denyProjects = Array.isArray(publish.denyProjects)
     ? [...new Set(publish.denyProjects.map((name) => String(name).trim()).filter(Boolean))].sort()
     : []
@@ -115,7 +117,17 @@ export function canonicalTeamPolicy(policy = {}) {
     typeof publish.slugPrefix === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(publish.slugPrefix)
       ? publish.slugPrefix
       : 'nebis'
-  return {
+  const requireDigest = skills.requireDigest === true
+  const requireMandatoryDigest = skills.requireMandatoryDigest === true
+  const verification = ['before-after', 'replay'].includes(skills.verification) ? skills.verification : undefined
+  const verificationRules =
+    Array.isArray(skills.verificationRules) && skills.verificationRules.length > 0 && !skillVerificationRulesError(skills.verificationRules)
+      ? skills.verificationRules.map((rule) => ({
+          match: Object.fromEntries(Object.entries(rule.match).sort(([a], [b]) => a.localeCompare(b))),
+          require: rule.require,
+        }))
+      : undefined
+  const canonical = {
     autoMergeMemoryAdd: source.autoMergeMemoryAdd === true,
     publish: {
       allowSkills: publish.allowSkills === true,
@@ -128,6 +140,15 @@ export function canonicalTeamPolicy(policy = {}) {
       requireIsolation: replay.requireIsolation !== false,
     },
   }
+  if (requireDigest || requireMandatoryDigest || verification !== undefined || verificationRules !== undefined) {
+    canonical.skills = {
+      requireDigest,
+      requireMandatoryDigest,
+      ...(verification !== undefined ? { verification } : {}),
+      ...(verificationRules !== undefined ? { verificationRules } : {}),
+    }
+  }
+  return canonical
 }
 
 /** The 64-hex SHA-256 of the canonical policy block. */
@@ -150,7 +171,7 @@ function normalizePolicy(raw, file) {
       }
     }
   }
-  checkKeys(raw, ['replay', 'autoMergeMemoryAdd', 'publish'], 'policy')
+  checkKeys(raw, ['replay', 'autoMergeMemoryAdd', 'publish', 'skills'], 'policy')
   if (raw.autoMergeMemoryAdd !== undefined) {
     if (typeof raw.autoMergeMemoryAdd !== 'boolean') {
       problems.push(problem('manifest-policy', file, 'policy.autoMergeMemoryAdd must be true or false'))
@@ -209,6 +230,45 @@ function normalizePolicy(raw, file) {
         } else {
           policy.publish.slugPrefix = raw.publish.slugPrefix
         }
+      }
+    }
+  }
+  if (raw.skills !== undefined) {
+    if (!plainObject(raw.skills)) {
+      problems.push(problem('manifest-policy', file, 'policy.skills must be a JSON object'))
+    } else {
+      checkKeys(raw.skills, ['requireDigest', 'requireMandatoryDigest', 'verification', 'verificationRules'], 'policy.skills')
+      const skillsPolicy = { requireDigest: false, requireMandatoryDigest: false }
+      for (const key of ['requireDigest', 'requireMandatoryDigest']) {
+        if (raw.skills[key] === undefined) continue
+        if (typeof raw.skills[key] !== 'boolean') {
+          problems.push(problem('manifest-policy', file, `policy.skills.${key} must be true or false`))
+        } else {
+          skillsPolicy[key] = raw.skills[key]
+        }
+      }
+      if (raw.skills.verification !== undefined) {
+        if (!['before-after', 'replay'].includes(raw.skills.verification)) {
+          problems.push(problem('manifest-policy', file, 'policy.skills.verification must be before-after or replay'))
+        } else {
+          skillsPolicy.verification = raw.skills.verification
+        }
+      }
+      if (raw.skills.verificationRules !== undefined) {
+        const rulesErr = skillVerificationRulesError(raw.skills.verificationRules)
+        if (rulesErr) {
+          problems.push(problem('manifest-policy', file, `policy.skills.verificationRules ${rulesErr}`))
+        } else if (raw.skills.verificationRules.length > 0) {
+          skillsPolicy.verificationRules = raw.skills.verificationRules
+        }
+      }
+      if (
+        skillsPolicy.requireDigest ||
+        skillsPolicy.requireMandatoryDigest ||
+        skillsPolicy.verification !== undefined ||
+        skillsPolicy.verificationRules !== undefined
+      ) {
+        policy.skills = skillsPolicy
       }
     }
   }
@@ -293,9 +353,75 @@ export function readManifest(root) {
           )
           continue
         }
+        if (
+          value &&
+          typeof value === 'object' &&
+          value.kind !== undefined &&
+          !['policy', 'knowledge'].includes(value.kind)
+        ) {
+          problems.push(
+            problem(
+              'manifest-field',
+              file,
+              `skills.${oneLine(name)}.kind must be "policy" or "knowledge"`,
+            ),
+          )
+          continue
+        }
+        let expectedSha256 = null
+        if (value && typeof value === 'object') {
+          let fromSha256 = null
+          let fromDigest = null
+          if (value.sha256 !== undefined) {
+            if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) {
+              problems.push(
+                problem(
+                  'manifest-field',
+                  file,
+                  `skills.${oneLine(name)}.sha256 must be 64 lowercase hex characters`,
+                ),
+              )
+              continue
+            }
+            fromSha256 = value.sha256
+          }
+          if (value.digest !== undefined) {
+            if (typeof value.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.digest)) {
+              problems.push(
+                problem(
+                  'manifest-field',
+                  file,
+                  `skills.${oneLine(name)}.digest must match sha256:<64 lowercase hex>`,
+                ),
+              )
+              continue
+            }
+            fromDigest = value.digest.slice('sha256:'.length)
+          }
+          if (fromSha256 && fromDigest && fromSha256 !== fromDigest) {
+            problems.push(
+              problem(
+                'manifest-field',
+                file,
+                `skills.${oneLine(name)}.sha256 and digest do not match`,
+              ),
+            )
+            continue
+          }
+          expectedSha256 = fromSha256 ?? fromDigest
+        }
+        const mandatory = Boolean(value && typeof value === 'object' && value.mandatory === true)
+        const kind =
+          value && typeof value === 'object' && typeof value.kind === 'string'
+            ? value.kind
+            : mandatory
+              ? 'policy'
+              : 'knowledge'
         governed[name] = {
           status,
-          mandatory: Boolean(value && typeof value === 'object' && value.mandatory === true),
+          mandatory,
+          kind,
+          sha256: expectedSha256,
           reason: value && typeof value === 'object' && typeof value.reason === 'string' ? oneLine(value.reason, 200) : null,
           since: value && typeof value === 'object' && typeof value.since === 'string' ? value.since : null,
         }
@@ -304,6 +430,20 @@ export function readManifest(root) {
   }
   const normalizedPolicy = normalizePolicy(parsed.policy, file)
   problems.push(...normalizedPolicy.problems)
+  const extendsList = []
+  if (parsed.extends !== undefined) {
+    if (!Array.isArray(parsed.extends) || parsed.extends.length > 4) {
+      problems.push(problem('manifest-field', file, 'the team manifest "extends" must be an array of at most 4 paths'))
+    } else {
+      for (const entry of parsed.extends) {
+        if (typeof entry !== 'string' || entry.trim() === '' || entry.includes('\0')) {
+          problems.push(problem('manifest-field', file, 'the team manifest "extends" entries must be non-empty paths'))
+          break
+        }
+        extendsList.push(entry.trim())
+      }
+    }
+  }
   if (problems.length > 0) return { file, manifest: null, problems }
   return {
     file,
@@ -315,6 +455,7 @@ export function readManifest(root) {
       publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
       provider: typeof parsed.provider === 'string' ? parsed.provider : null,
       description: typeof parsed.description === 'string' ? parsed.description : null,
+      extends: extendsList,
       governed,
       policy: normalizedPolicy.policy,
     },
@@ -374,14 +515,17 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
   if (manifest === null) {
     return { teamMode: true, valid: false, root, manifest: null, policy: null, policyHash: null, problems, source }
   }
-  const policy = manifest.policy
+  const effectivePolicy =
+    Array.isArray(manifest.extends) && manifest.extends.length > 0
+      ? loadTeamNode(root, { home }).effectivePolicy ?? manifest.policy
+      : manifest.policy
   return {
     teamMode: true,
     valid: true,
     root,
     manifest,
-    policy,
-    policyHash: teamPolicyHash(policy),
+    policy: effectivePolicy,
+    policyHash: teamPolicyHash(effectivePolicy),
     problems: [],
     source,
   }
@@ -403,16 +547,38 @@ export function applyTeamPolicy(config = {}, teamState = null) {
   }
   if (teamState.valid === true && teamState.policy) {
     const policy = canonicalTeamPolicy(teamState.policy)
+    const localDeny = Array.isArray(config.PUBLISH_DENY_PROJECTS) ? config.PUBLISH_DENY_PROJECTS : []
+    const denyProjects = [...new Set([...policy.publish.denyProjects, ...localDeny])].sort()
+    const teamRules = Array.isArray(policy.skills?.verificationRules) ? policy.skills.verificationRules : []
+    const localRules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+    const effectiveVerification =
+      policy.skills?.verification === 'replay' || config.SKILL_VERIFICATION === 'replay'
+        ? 'replay'
+        : (config.SKILL_VERIFICATION ?? policy.skills?.verification ?? 'before-after')
+    // Monotonic tightening (intersection): a project may tighten beyond team
+    // defaults (e.g., keep auto-merge off or require isolation), but can never
+    // relax a constraint that team policy enforces.
+    const localAutoMerge = config.AUTO_MERGE_MEMORY_ADD === true
+    const localPublishEnabled = config.PUBLISH_ENABLED !== false
+    const localPublishSkills = config.PUBLISH_ALLOW_SKILLS === true
     return attach({
       ...config,
       teamMode: true,
-      REPLAY_REQUIRE_ISOLATION: policy.replay.requireIsolation,
-      REPLAY_REQUIRE_IMAGE_DIGEST: policy.replay.requireImageDigest,
-      AUTO_MERGE_MEMORY_ADD: policy.autoMergeMemoryAdd,
-      PUBLISH_ENABLED: policy.publish.enabled,
-      PUBLISH_ALLOW_SKILLS: policy.publish.allowSkills,
-      PUBLISH_DENY_PROJECTS: [...policy.publish.denyProjects],
+      REPLAY_REQUIRE_ISOLATION: Boolean(policy.replay.requireIsolation || config.REPLAY_REQUIRE_ISOLATION === true),
+      REPLAY_REQUIRE_IMAGE_DIGEST: Boolean(
+        policy.replay.requireImageDigest || config.REPLAY_REQUIRE_IMAGE_DIGEST === true,
+      ),
+      AUTO_MERGE_MEMORY_ADD: Boolean(policy.autoMergeMemoryAdd && localAutoMerge),
+      PUBLISH_ENABLED: Boolean(policy.publish.enabled && localPublishEnabled),
+      PUBLISH_ALLOW_SKILLS: Boolean(policy.publish.allowSkills && localPublishSkills),
+      PUBLISH_DENY_PROJECTS: denyProjects,
       PUBLISH_SLUG_PREFIX: policy.publish.slugPrefix,
+      SKILL_VERIFICATION: effectiveVerification,
+      ...(teamRules.length > 0 || localRules.length > 0
+        ? { SKILL_VERIFICATION_RULES: [...teamRules, ...localRules].slice(0, 32) }
+        : {}),
+      ...(policy.skills?.requireDigest ? { TEAM_REQUIRE_SKILL_DIGEST: true } : {}),
+      ...(policy.skills?.requireMandatoryDigest ? { TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: true } : {}),
     })
   }
   return attach({
@@ -424,6 +590,8 @@ export function applyTeamPolicy(config = {}, teamState = null) {
     AUTO_MERGE_MEMORY_ADD: false,
     PUBLISH_ENABLED: false,
     PUBLISH_ALLOW_SKILLS: false,
+    TEAM_REQUIRE_SKILL_DIGEST: true,
+    TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: true,
   })
 }
 
@@ -435,7 +603,7 @@ export function applyTeamPolicy(config = {}, teamState = null) {
  * frontmatter, and no unresolved merge. A bad skill is skipped and named; it
  * does not take the rest of the source down.
  */
-export function readTeamSkills(root, problems, governed = {}) {
+export function readTeamSkills(root, problems, governed = {}, policy = null) {
   const dir = path.join(root, 'skills')
   if (!isDirectory(dir)) return []
   const skills = []
@@ -510,20 +678,46 @@ export function readTeamSkills(root, problems, governed = {}) {
       )
       continue
     }
-    const state = governed[name] ?? { status: 'published', reason: null, since: null }
+    const state = governed[name] ?? { status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null }
     // A revoked skill is not knowledge any more. Loading it would keep a rule
     // the team has withdrawn in front of every agent, which is the failure the
     // status exists to prevent.
     if (state.status === 'revoked') continue
+    const actualHash = sha256(text)
+    const digestRequired =
+      policy?.skills?.requireDigest === true ||
+      (state.mandatory === true && policy?.skills?.requireMandatoryDigest === true)
+    if (state.sha256 && state.sha256 !== actualHash) {
+      problems.push(
+        problem(
+          'skill-digest-mismatch',
+          file,
+          `skills/${name}: SHA-256 ${actualHash} does not match manifest digest ${state.sha256}`,
+        ),
+      )
+      continue
+    }
+    if (!state.sha256 && digestRequired) {
+      problems.push(
+        problem(
+          'skill-digest-missing',
+          file,
+          `skills/${name}: team policy requires a pinned SHA-256 digest in ${TEAM_MANIFEST}`,
+        ),
+      )
+      continue
+    }
     skills.push({
       name,
       file,
       dir: skillDir,
       text,
-      hash: sha256(text),
+      hash: actualHash,
+      expectedHash: state.sha256 ?? null,
       bytes: bytes.length,
       status: state.status,
       mandatory: Boolean(state.mandatory),
+      kind: state.kind ?? (state.mandatory ? 'policy' : 'knowledge'),
       reason: state.reason,
     })
   }
@@ -538,51 +732,236 @@ export function readTeamSkills(root, problems, governed = {}) {
  * nothing. A single bad skill is a `problem` with `usable: true` — the rest of
  * the source is still knowledge the team published.
  */
-export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
-  const root = teamRoot({ cwd, home, env, config })
-  if (root === null) {
-    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], deprecated: [], mandatory: [] }
+/**
+ * Merge a parent team's policy into a child team's policy using strict
+ * monotonic intersection: a child team may tighten rules, never relax a
+ * parent's security or governance restrictions.
+ */
+export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
+  const p = canonicalTeamPolicy(parentPolicy)
+  const c = canonicalTeamPolicy(childPolicy)
+  const merged = {
+    autoMergeMemoryAdd: p.autoMergeMemoryAdd && c.autoMergeMemoryAdd,
+    publish: {
+      allowSkills: p.publish.allowSkills && c.publish.allowSkills,
+      denyProjects: [...new Set([...p.publish.denyProjects, ...c.publish.denyProjects])].sort(),
+      enabled: p.publish.enabled && c.publish.enabled,
+      slugPrefix: c.publish.slugPrefix,
+    },
+    replay: {
+      requireImageDigest: p.replay.requireImageDigest || c.replay.requireImageDigest,
+      requireIsolation: p.replay.requireIsolation || c.replay.requireIsolation,
+    },
+  }
+  const reqDigest = Boolean(p.skills?.requireDigest || c.skills?.requireDigest)
+  const reqMandatoryDigest = Boolean(p.skills?.requireMandatoryDigest || c.skills?.requireMandatoryDigest)
+  const verification =
+    p.skills?.verification === 'replay' || c.skills?.verification === 'replay'
+      ? 'replay'
+      : (p.skills?.verification ?? c.skills?.verification)
+  const verificationRules = [
+    ...(Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []),
+    ...(Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []),
+  ].slice(0, 32)
+  if (reqDigest || reqMandatoryDigest || verification !== undefined || verificationRules.length > 0) {
+    merged.skills = {
+      requireDigest: reqDigest,
+      requireMandatoryDigest: reqMandatoryDigest,
+      ...(verification !== undefined ? { verification } : {}),
+      ...(verificationRules.length > 0 ? { verificationRules } : {}),
+    }
+  }
+  return merged
+}
+
+const MAX_INHERIT_DEPTH = 4
+
+function loadTeamNode(root, { home = os.homedir(), visited = new Set(), depth = 0 } = {}) {
+  let canonicalRoot = root
+  try {
+    canonicalRoot = fs.realpathSync(root)
+  } catch {
+    /* handled by isDirectory check below */
+  }
+  if (visited.has(canonicalRoot)) {
+    return {
+      usable: false,
+      manifest: null,
+      skills: [],
+      problems: [problem('extends-cycle', root, `team inheritance cycle detected at ${root}`)],
+      revoked: [],
+      blocked: [],
+      effectivePolicy: null,
+      chain: [],
+    }
+  }
+  if (depth > MAX_INHERIT_DEPTH) {
+    return {
+      usable: false,
+      manifest: null,
+      skills: [],
+      problems: [problem('extends-depth', root, `team inheritance exceeds maximum depth of ${MAX_INHERIT_DEPTH}`)],
+      revoked: [],
+      blocked: [],
+      effectivePolicy: null,
+      chain: [],
+    }
   }
   if (!isDirectory(root)) {
     return {
-      configured: true,
       usable: false,
-      root,
       manifest: null,
       skills: [],
       problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
       revoked: [],
-      deprecated: [],
-      mandatory: [],
+      blocked: [],
+      effectivePolicy: null,
+      chain: [],
     }
   }
   const { manifest, problems: manifestProblems } = readManifest(root)
   if (manifest === null) {
     return {
+      usable: false,
+      manifest: null,
+      skills: [],
+      problems: manifestProblems,
+      revoked: [],
+      blocked: [],
+      effectivePolicy: null,
+      chain: [],
+    }
+  }
+
+  const nextVisited = new Set(visited)
+  nextVisited.add(canonicalRoot)
+
+  const problems = [...manifestProblems]
+  let effectivePolicy = manifest.policy
+  const parentSkills = new Map()
+  const parentMandatory = new Map()
+  const parentRevoked = new Map()
+  const parentBlocked = []
+  const chain = [manifest.id]
+
+  for (const rel of manifest.extends ?? []) {
+    const parentRoot = resolveConfiguredPath(rel, root, home)
+    const parent = loadTeamNode(parentRoot, { home, visited: nextVisited, depth: depth + 1 })
+    problems.push(...parent.problems)
+    if (!parent.usable) continue
+    chain.push(...parent.chain)
+    if (parent.effectivePolicy) {
+      effectivePolicy = mergeStrictTeamPolicy(parent.effectivePolicy, effectivePolicy)
+    }
+    for (const r of parent.revoked) {
+      if (!parentRevoked.has(r.name)) parentRevoked.set(r.name, r)
+    }
+    parentBlocked.push(...parent.blocked)
+    for (const skill of parent.skills) {
+      const inherited = { ...skill, inheritedFrom: skill.inheritedFrom ?? parent.manifest.id }
+      if (skill.mandatory === true || skill.kind === 'policy') {
+        if (!parentMandatory.has(skill.name)) parentMandatory.set(skill.name, inherited)
+      }
+      if (!parentSkills.has(skill.name)) parentSkills.set(skill.name, inherited)
+    }
+  }
+
+  const governed = manifest.governed ?? {}
+  const ownSkills = readTeamSkills(root, problems, governed, effectivePolicy)
+  const ownRevoked = Object.entries(governed)
+    .filter(([, state]) => state.status === 'revoked')
+    .map(([name, state]) => ({ name, reason: state.reason, since: state.since }))
+
+  const allRevokedMap = new Map(parentRevoked)
+  for (const r of ownRevoked) allRevokedMap.set(r.name, r)
+
+  const mergedSkills = new Map()
+  // 1. Parent mandatory policies always take precedence and cannot be shadowed by child teams.
+  for (const [name, skill] of parentMandatory) {
+    if (allRevokedMap.has(name)) continue
+    mergedSkills.set(name, skill)
+  }
+  // 2. Child team's own skills (unless revoked by parent or shadowed by parent mandatory policy).
+  for (const skill of ownSkills) {
+    if (allRevokedMap.has(skill.name)) continue
+    if (mergedSkills.has(skill.name)) continue
+    mergedSkills.set(skill.name, skill)
+  }
+  // 3. Inherited non-mandatory parent knowledge skills fill in remaining names.
+  for (const [name, skill] of parentSkills) {
+    if (allRevokedMap.has(name)) continue
+    if (mergedSkills.has(name)) continue
+    mergedSkills.set(name, skill)
+  }
+
+  const ownBlocked = problems
+    .filter((item) => item.kind === 'skill-digest-mismatch' || item.kind === 'skill-digest-missing')
+    .map((item) => ({
+      name: path.basename(path.dirname(item.file)),
+      kind: item.kind,
+      reason: item.detail,
+    }))
+  const blockedMap = new Map()
+  for (const b of [...parentBlocked, ...ownBlocked]) {
+    if (!blockedMap.has(b.name)) blockedMap.set(b.name, b)
+  }
+
+  return {
+    usable: true,
+    manifest,
+    skills: [...mergedSkills.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    problems,
+    revoked: [...allRevokedMap.values()],
+    blocked: [...blockedMap.values()],
+    effectivePolicy,
+    chain,
+  }
+}
+
+export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
+  const root = teamRoot({ cwd, home, env, config })
+  if (root === null) {
+    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
+  }
+  const node = loadTeamNode(root, { home })
+  if (!node.usable) {
+    return {
       configured: true,
       usable: false,
       root,
       manifest: null,
       skills: [],
-      problems: manifestProblems,
+      problems: node.problems,
       revoked: [],
+      blocked: [],
       deprecated: [],
       mandatory: [],
+      policies: [],
+      chain: [],
     }
   }
-  const problems = [...manifestProblems]
-  const governed = manifest.governed ?? {}
-  const skills = readTeamSkills(root, problems, governed)
-  // Names the provider withdrew. They are not loaded, and `export` prunes a link
-  // that was created while they were still published.
-  const revoked = Object.entries(governed)
-    .filter(([, state]) => state.status === 'revoked')
-    .map(([name, state]) => ({ name, reason: state.reason, since: state.since }))
-  const deprecated = skills
+  const deprecated = node.skills
     .filter((skill) => skill.status === 'deprecated')
     .map((skill) => ({ name: skill.name, reason: skill.reason }))
-  const mandatory = skills
+  const mandatory = node.skills
     .filter((skill) => skill.mandatory === true)
     .map((skill) => skill.name)
-  return { configured: true, usable: true, root, manifest, skills, problems, revoked, deprecated, mandatory }
+  const policies = node.skills
+    .filter((skill) => skill.kind === 'policy' || skill.mandatory === true)
+    .map((skill) => skill.name)
+  return {
+    configured: true,
+    usable: true,
+    root,
+    manifest: node.manifest,
+    policy: node.effectivePolicy,
+    skills: node.skills,
+    problems: node.problems,
+    revoked: node.revoked,
+    blocked: node.blocked,
+    deprecated,
+    mandatory,
+    policies,
+    chain: node.chain,
+  }
 }

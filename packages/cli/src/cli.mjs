@@ -198,6 +198,7 @@ Options:
   --skill <name>          select a skill for improve, add or export --pack
   --draft                 request a change draft (improve, import, add)
   --task-type <type>      with recall --preview: simple-qa, bugfix, complex-dev, default or auto
+  --path <files>          with recall: comma-separated file paths for applicability filtering
   --preview               with recall: explain selection and skips without recording exposure
   --html                  with ui: render offline HTML (add --write to save a copy)
   --limit <n>             with recall or gaps: top matches (1..50, defaults 3 and 10)
@@ -328,6 +329,7 @@ export async function main(argv = process.argv.slice(2)) {
         'reason-codes': { type: 'string' },
         context: { type: 'string' },
         'task-type': { type: 'string' },
+        path: { type: 'string' },
         compact: { type: 'boolean', default: false },
         'expect-batch': { type: 'string' },
         'expect-attempt': { type: 'string' },

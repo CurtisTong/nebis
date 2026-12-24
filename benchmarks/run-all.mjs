@@ -145,6 +145,7 @@ function projectMetrics(project) {
     passRateOff: e2e.off.passRate,
     passRateOn: e2e.on.passRate,
     counts: e2e.counts,
+    knowledgeTracking: e2e.knowledgeTracking,
   }
 }
 
@@ -270,12 +271,45 @@ export function baselineDiff(current, baseline) {
   if (Object.keys(metrics).length === 0) {
     fail('baseline report has no comparable numeric metrics')
   }
+  const knowledgeRegressions = []
+  const baseTracking = Array.isArray(baseline?.suites?.e2e?.knowledgeTracking) ? baseline.suites.e2e.knowledgeTracking : []
+  const currTracking = Array.isArray(current?.suites?.e2e?.knowledgeTracking) ? current.suites.e2e.knowledgeTracking : []
+  if (baseTracking.length > 0 && currTracking.length > 0) {
+    const baseById = new Map(baseTracking.map((row) => [row.id, row]))
+    for (const row of currTracking) {
+      const prev = baseById.get(row.id)
+      if (!prev) continue
+      const fixDelta = num(row.fixSuccessRate) && num(prev.fixSuccessRate) ? Number((row.fixSuccessRate - prev.fixSuccessRate).toFixed(2)) : null
+      const regDelta = num(row.regressionRate) && num(prev.regressionRate) ? Number((row.regressionRate - prev.regressionRate).toFixed(2)) : null
+      if ((fixDelta !== null && fixDelta < -5) || (regDelta !== null && regDelta > 0)) {
+        const entry = {
+          id: row.id,
+          baselineFixSuccessRate: prev.fixSuccessRate,
+          currentFixSuccessRate: row.fixSuccessRate,
+          fixDeltaPp: fixDelta,
+          baselineRegressionRate: prev.regressionRate,
+          currentRegressionRate: row.regressionRate,
+          regressionDeltaPp: regDelta,
+        }
+        knowledgeRegressions.push(entry)
+        alerts.push({
+          metric: `knowledge.${row.id}`,
+          scope: 'knowledge',
+          baseline: prev.fixSuccessRate,
+          current: row.fixSuccessRate,
+          deltaPp: fixDelta,
+          reason: regDelta !== null && regDelta > 0 ? 'knowledge-regression-rate-worse' : 'knowledge-fix-rate-drop',
+        })
+      }
+    }
+  }
   return {
     baselineGeneratedAt: typeof baseline.generatedAt === 'string' ? baseline.generatedAt : null,
     baselineDriver: typeof baseline.driver === 'string' ? baseline.driver : null,
     metrics,
     missing,
     alerts,
+    ...(knowledgeRegressions.length > 0 ? { knowledgeRegressions } : {}),
   }
 }
 
@@ -311,6 +345,8 @@ export function buildReport(options = {}) {
     totalQueries: recall.totalQueries,
     recallAt1: recall.recallAt1,
     recallAt3: recall.recallAt3,
+    hitRateAt1: recall.hitRateAt1,
+    hitRateAt3: recall.hitRateAt3,
     mrr: recall.mrr,
     precision: recall.precision,
     precisionAtReturned: recall.precisionAtReturned,
@@ -345,6 +381,7 @@ export function buildReport(options = {}) {
     passRateOff: e2e.off.passRate,
     passRateOn: e2e.on.passRate,
     counts: e2e.counts,
+    knowledgeTracking: e2e.knowledgeTracking,
     off: { passRate: e2e.off.passRate, recurrenceRate: e2e.off.recurrenceRate, avgTotalTokens: e2e.off.avgTotalTokens },
     on: {
       passRate: e2e.on.passRate,
@@ -368,6 +405,8 @@ export function buildReport(options = {}) {
         totalQueries: recall.totalQueries,
         recallAt1: recall.recallAt1,
         recallAt3: recall.recallAt3,
+        hitRateAt1: recall.hitRateAt1,
+        hitRateAt3: recall.hitRateAt3,
         mrr: recall.mrr,
         precision: recall.precision,
         falseRecallRate: recall.falseRecallRate,
@@ -384,6 +423,7 @@ export function buildReport(options = {}) {
         bySlice: recallAliases.slices,
       },
       e2e: {
+        knowledgeTracking: e2e.knowledgeTracking,
         driver: e2e.driver,
         causalValidity: e2e.causalValidity ?? 'mock-non-causal',
         knowledgeFixRate: e2e.knowledgeFixRate,

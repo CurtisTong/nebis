@@ -272,7 +272,7 @@ export function planExport(
   const owned = new Set(listSkills(scope, { cwd, home }))
   const teamByName = new Map(teamSkills.map((skill) => [skill.name, skill]))
   const mandatoryTeamNames = new Set(
-    teamSkills.filter((skill) => skill.mandatory === true).map((skill) => skill.name),
+    teamSkills.filter((skill) => skill.mandatory === true || skill.kind === 'policy').map((skill) => skill.name),
   )
   const entries = [
     ...[...owned]
@@ -282,13 +282,14 @@ export function planExport(
         tier: Object.hasOwn(tiers, skill) ? tiers[skill] : tierOf(readSkill(scope, skill, { cwd, home })?.text),
       })),
     ...teamSkills
-      .filter((skill) => skill.mandatory === true || !owned.has(skill.name))
+      .filter((skill) => skill.mandatory === true || skill.kind === 'policy' || !owned.has(skill.name))
       .map((skill) => ({
         skill: skill.name,
         source: skill.dir,
         level: 'team',
         tier: tierOf(skill.text),
-        ...(skill.mandatory === true ? { mandatory: true } : {}),
+        ...(skill.mandatory === true || skill.kind === 'policy' ? { mandatory: true } : {}),
+        ...(skill.kind === 'policy' ? { assetClass: 'policy' } : {}),
       })),
   ]
   const prunable = [{ root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' }]
@@ -371,16 +372,49 @@ export function planExport(
         }
         continue
       }
+      const planned = planOne({
+        target,
+        root,
+        skill,
+        source,
+        dest: path.join(root, skill),
+        uninstall,
+      })
+      // If a mandatory team policy replaces an existing nebis store symlink
+      // (e.g. project exported a same-name skill before the team marked it
+      // mandatory), remove the shadowed store link first and relink to team.
+      if (!uninstall && entry.mandatory === true && planned.action === 'conflict') {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (current && isLink(dest, current) && linksToSource(dest, path.join(storeSkills, skill))) {
+          plans.push({
+            target: target.id,
+            label: target.label,
+            root,
+            skill,
+            source: path.join(storeSkills, skill),
+            dest,
+            action: 'remove',
+            level: scope,
+            reason: 'replaced by mandatory team policy',
+            note: 'replaced by mandatory team policy',
+          })
+          plans.push({
+            ...planned,
+            action: 'create',
+            reason: null,
+            level: 'team',
+            mandatory: true,
+            note: 'mandatory team policy overrides project copy',
+          })
+          continue
+        }
+      }
       plans.push({
-        ...planOne({
-          target,
-          root,
-          skill,
-          source,
-          dest: path.join(root, skill),
-          uninstall,
-        }),
+        ...planned,
         level: entry.level,
+        ...(entry.mandatory === true ? { mandatory: true } : {}),
+        ...(entry.assetClass ? { assetClass: entry.assetClass } : {}),
         // Exporting a copy that the agent will not load is worth saying: the
         // same name in a more specific scope wins, which is what `nebis skills`
         // now reports. Only for a real write, and only when both copies exist.

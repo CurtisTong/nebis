@@ -41,13 +41,24 @@ nebis skills   # Precedence: project > team > personal > builtin
 - `status --from <receipts...> --json`: adds per-skill `consumers: { total, upToDate, outdated[] }`; without `--from`, `consumers` is omitted.
 - `feedback --json` additionally returns `skillConsumers`.
 
+## Versioning, revocation & rollback
+
+- Each published skill gets a deterministic semantic version (`skills[name].version`, starting at `1.0.0`, auto-bumping minor when its `sha256` changes, idempotent when unchanged) and a `history[]` ledger.
+- Every `--write` publish archives an immutable body snapshot under `.history/skills/<name>/<sha256>.md`.
+- `revoke --out <dir> --skill <name> --reason <text> [--write]` marks a skill `revoked`, removes its active `skills/<name>` body while retaining `.history/`, and recomputes `manifest.digest`.
+- `rollback --out <dir> --skill <name> [--to <ver|sha256>] --reason <text> [--write]` verifies the archived snapshot’s SHA-256 fail-closed, restores `skills/<name>/SKILL.md`, bumps patch version, and updates `manifest.digest`.
+- `pr-summary --out <dir>` verifies the release and renders a Markdown PR review table (skill class, status, version, owner, digest) and reviewer checklist.
+
 ## Commands & flags
 
-- `plan` / `publish [--write]` — preview or write team directory (manifest written last; unchanged content writes no diff; `deprecated`/`revoked` states preserved).
+- `plan` / `publish [--write]` — preview or write team directory (manifest written last; unchanged content writes no diff; `deprecated`/`revoked`/`mandatory`/`kind`/`policy`/`extends` states preserved).
+- `revoke --skill <name> --reason <text> [--write]` — revoke a published skill and remove its active body.
+- `rollback --skill <name> [--to <ver|sha256>] --reason <text> [--write]` — restore a skill from a verified `.history/` snapshot.
+- `pr-summary` — render a Markdown PR review summary for GitHub/GitLab PR comments.
 - `status [--from <receipts...>]` — show currently published skills, owners and consumer coverage.
 - `verify [--expect <digest>]` — verify directory integrity and show notices (exits `3` on mismatch).
 - `receipt --consumer <alias>` / `feedback --from <files>` — generate consumer verification receipts and compare rollout freshness.
 
-Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--owner <skill=owner>`, `--resolution <file>`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--version-string <v>`, `--write`, `--json`.
+Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--owner <skill=owner>`, `--resolution <file>`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--skill <name>`, `--to <ver|sha256>`, `--reason <text>`, `--version-string <v>`, `--write`, `--json`.
 
 MIT. See [the main README](../../README.md).

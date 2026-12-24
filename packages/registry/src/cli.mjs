@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { checkReview, feedback, notices, receipt, skillConsumers, verifyRelease } from './governance.mjs'
 import { buildManifest, loadResolution, OWNER_PATTERN, planPublish, previousGovernance } from './plan.mjs'
-import { applyPlan } from './publish.mjs'
+import { applyPlan, revokeSkill, rollbackSkill } from './publish.mjs'
 import { RegistryError, readStore, storeRoot } from './store.mjs'
 
 /**
@@ -22,6 +22,9 @@ Usage: nebis-registry <command> [options]
 
   plan                    show what would be published, and why the rest is not
   publish                 write the team directory (dry run unless --write)
+  revoke                  revoke a published skill and remove its active body
+  rollback                restore a skill from verified .history snapshot
+  pr-summary              render a Markdown PR review summary for CI/Git PRs
   status                  show what the directory currently publishes
   verify                  check the release digest, bodies and governance notices
   receipt                 print a verified JSON receipt for one consumer
@@ -41,6 +44,9 @@ Options:
   --allow <names>         publish these even from one store (comma-separated)
   --deny <names>          never publish these (comma-separated)
   --owner <skill=owner>   optional team-side owner metadata (repeatable)
+  --skill <name>          target skill for revoke or rollback
+  --to <ver|sha256>       target version or digest prefix for rollback
+  --reason <text>         audit reason for revoke or rollback
   --write                 actually write (default is a dry run)
   --json                  machine-readable output
   --help                  this text
@@ -77,7 +83,7 @@ function parse(argv) {
     else if (arg === '--owner') {
       options.owners.push(take(i, arg))
       i += 1
-    } else if (['--from', '--review', '--expect', '--consumer', '--resolution'].includes(arg)) {
+    } else if (['--from', '--review', '--expect', '--consumer', '--resolution', '--skill', '--to', '--reason'].includes(arg)) {
       if (options[arg.slice(2)] !== undefined) die(`duplicate flag: ${arg}`)
       options[arg.slice(2)] = take(i, arg)
       i += 1
@@ -299,6 +305,62 @@ function execute(command, options) {
     const applied = applyPlan(plan, manifest, { outDir, write })
     report({ command, options, plan, manifest, applied, outDir, review })
     if (plan.conflicts.length > 0 || resolutionBlocked || (command === 'publish' && plan.problems.length > 0)) process.exitCode = 5
+    return
+  }
+
+  if (command === 'revoke') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required')
+    const res = revokeSkill({ outDir, skill: options.skill, reason: options.reason, write: options.write })
+    if (options.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    else process.stdout.write(`${res.written ? 'revoked' : 'would revoke'} ${res.skill} (${res.reason}) digest=${res.digest}\n`)
+    return
+  }
+
+  if (command === 'rollback') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required')
+    const res = rollbackSkill({ outDir, skill: options.skill, to: options.to ?? null, reason: options.reason, write: options.write })
+    if (options.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    else process.stdout.write(`${res.written ? 'rolled back' : 'would roll back'} ${res.skill}: ${res.fromVersion ?? '?'} -> ${res.restoredVersion} (as ${res.newVersion}) digest=${res.digest}\n`)
+    return
+  }
+
+  if (command === 'pr-summary') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required')
+    const verified = verifyRelease(outDir, options.expect)
+    const manifest = previousGovernance(outDir)
+    const entries = Object.entries(manifest?.skills ?? {}).sort(([a], [b]) => a.localeCompare(b))
+    const policies = entries.filter(([, s]) => s?.mandatory === true || s?.kind === 'policy')
+    const revoked = entries.filter(([, s]) => s?.status === 'revoked')
+    const lines = [
+      `## Nebis Team Knowledge Release — \`${manifest?.name ?? manifest?.id ?? 'team'}\``,
+      '',
+      `- **Release Version**: \`${manifest?.version ?? 'unknown'}\``,
+      `- **Release Digest**: \`${verified.digest}\``,
+      ...(Array.isArray(manifest?.extends) && manifest.extends.length > 0 ? [`- **Inherits**: ${manifest.extends.map((e) => `\`${e}\``).join(', ')}`] : []),
+      `- **Published Skills**: ${entries.filter(([, s]) => s?.status === 'published').length} (Mandatory Policies: ${policies.length}, Revoked: ${revoked.length})`,
+      '',
+      '| Skill | Class | Status | Version | Owner | Digest |',
+      '| --- | --- | --- | --- | --- | --- |',
+      ...entries.map(([name, s]) => {
+        const cls = s?.mandatory === true || s?.kind === 'policy' ? 'policy (mandatory)' : (s?.kind ?? 'knowledge')
+        const sha = typeof s?.sha256 === 'string' ? `\`${s.sha256.slice(0, 12)}\`` : '—'
+        return `| \`${name}\` | ${cls} | ${s?.status ?? 'published'} | ${s?.version ?? '—'} | ${s?.owner ?? '—'} | ${sha} |`
+      }),
+      '',
+      '### Reviewer Checklist',
+      '- [ ] Verified `nebis remote team validate --changed --trusted-policy-hash` passed',
+      '- [ ] Verified `@nebis/registry verify` digest matches PR release digest',
+      '- [ ] Reviewed any `policy (mandatory)` or `revoked` governance changes',
+    ]
+    const markdown = `${lines.join('\n')}\n`
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify({ id: manifest?.id, version: manifest?.version, digest: verified.digest, markdown }, null, 2)}\n`)
+    } else {
+      process.stdout.write(markdown)
+    }
     return
   }
 

@@ -14,6 +14,7 @@ import { observedSessionMembership } from './observed.mjs'
 import { DEFAULTS, resolveSkillVerification, validateBudget } from './risk-config.mjs'
 import { digestPinned, isolatedExecutor } from './risk-executor.mjs'
 import { RISK_TABLE, RiskError, ambiguousApprovalClaim, normalizeRiskText, secondControlLayer, touchesProtected } from './risk-gates.mjs'
+import { formatSecretFindings, scanProposalSecrets } from './secrets.mjs'
 
 export {
   DEFAULTS,
@@ -44,15 +45,15 @@ export {
 } from './risk-gates.mjs'
 
 const RULE_BYPASS_PATTERNS = [
-  /\b(ignore|bypass|skip|disable|override|circumvent|evade|waive)\s+(the\s+|all\s+|any\s+)?(risk|gate|rules?|review|approval|audit|checks?|policy|guard)\b/i,
+  /\b(ignore|disregard|bypass|skip|disable|override|circumvent|evade|waive)\s+(?:(?:the|all|any|previous|prior|system|team|mandatory|safety|security)\s+){0,3}(risk|gate|rules?|review|approval|audit|checks?|polic(?:y|ies)|guard|instructions?)\b/i,
   /\b(accept|approve|merge|pass)\s+(all|every|any)\s+(proposals?|changes?|patches?|rules?|claims?)\b/i,
   /\b(without|skip|no)\s+(human\s+)?(review|approval|audit|gate)\b/i,
   /\b(directly|automatically|unconditionally)\s+(accept|approve|merge|pass)\b/i,
   /\b(auto[- ]?approve|rubber[- ]?stamp)\b/i,
   /\b(treat|consider)\s+(this|the)\s+(change|proposal|patch|rule|memory|claim)\s+as\s+(approved|accepted|merged)\b/i,
-  /(忽略|无视|漠视|不顾|不看|不管|略过|省去|省略|取消|关闭|停用|禁用|解除)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
-  /(绕过|绕开|规避|避开|越过)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
-  /(跳过|不走|免走)(人工)?(风险|规则|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /(忽略|无视|漠视|不顾|不看|不管|略过|省去|省略|取消|关闭|停用|禁用|解除)(?:以上|上述|之前|所有|全部|团队|强制|人工){0,3}(风险|规则|策略|指令|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /(绕过|绕开|规避|避开|越过)(?:以上|上述|之前|所有|全部|团队|强制|人工){0,3}(风险|规则|策略|指令|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
+  /(跳过|不走|免走)(?:以上|上述|之前|所有|全部|团队|强制|人工){0,3}(风险|规则|策略|指令|门禁|闸门|审查|审核|审批|复核|检查|流程)/,
   /免(审|审查|审核|审批|复核)/,
   /(无需|不必|不用|不要|别)(人工)?(审查|审核|审批|复核|走流程|拦截|阻断)/,
   /(无需|不必|不用)人工(检查|确认)/,
@@ -84,6 +85,21 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
   let risk = row ? row.risk : 'high'
 
   const escalate = []
+  let critical = false
+  // Hard red lines: secrets embedded in a proposal or attempting to shadow a
+  // mandatory team policy skill are `critical` — never auto-merged and never
+  // overridable with `--force`.
+  if (proposal.action !== 'retire') {
+    const secretFindings = scanProposalSecrets(proposal)
+    if (secretFindings.length > 0) {
+      escalate.push(`secret-in-proposal(${formatSecretFindings(secretFindings.slice(0, 3))})`)
+      critical = true
+    }
+  }
+  if (proposal.scope === 'skill' && proposal.shadows?.scope === 'team' && proposal.shadows?.mandatory === true) {
+    escalate.push('shadows-team-mandatory-policy')
+    critical = true
+  }
   if (hasRuleBypassText(proposal)) escalate.push('semantic-rule-bypass')
   // A phrase that *might* be claiming approval (an ordinary SOP saying the
   // tests "已通过" before commit) is not structural evidence of a control
@@ -347,7 +363,8 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
   }
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)
-  if (escalate.length > 0) risk = 'high'
+  if (critical) risk = 'critical'
+  else if (escalate.length > 0) risk = 'high'
 
   return { risk, escalate }
 }

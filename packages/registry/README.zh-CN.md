@@ -41,13 +41,24 @@ nebis skills   # 读取优先级：项目 > 团队 > 个人 > 内置
 - `status --from <receipts...> --json`：在清单字段基础上为每个技能聚合 `consumers: { total, upToDate, outdated[] }`；未传 `--from` 时不输出 `consumers`。
 - `feedback --json` 同时返回 `skillConsumers` 技能级覆盖汇总。
 
+## 版本管理、撤销与回滚
+
+- 每条已发布技能自动维护确定性语义版本号（`skills[name].version`，首次 `1.0.0`，正文 `sha256` 变化自动递增次版本，未变更时严格幂等）与 `history[]` 版本历史。
+- 每次 `--write` 发布将不可变正文快照归档至 `.history/skills/<name>/<sha256>.md`。
+- `revoke --out <dir> --skill <name> --reason <text> [--write]`：将技能标记为 `revoked`，移除磁盘活跃正文（保留 `.history/` 审计快照）并重算 `manifest.digest`。
+- `rollback --out <dir> --skill <name> [--to <ver|sha256>] --reason <text> [--write]`：对 `.history/` 快照执行 SHA-256 完整性校验（篡改即 fail-closed 拒绝），原子恢复正文并递增 patch 版本号。
+- `pr-summary --out <dir>`：校验发布摘要后输出可直接用于 Git PR 评论的 Markdown 评审摘要与 Checklist。
+
 ## 命令与参数
 
-- `plan` / `publish [--write]`：预览或写入团队目录（最后写清单以保证原子性；内容未变时不产生 diff；保留 `deprecated`/`revoked` 治理状态）。
+- `plan` / `publish [--write]`：预览或写入团队目录（最后写清单以保证原子性；内容未变时不产生 diff；保留 `deprecated`/`revoked`/`mandatory`/`kind`/`policy`/`extends` 治理状态）。
+- `revoke --skill <name> --reason <text> [--write]`：撤销已发布技能并移除活跃正文。
+- `rollback --skill <name> [--to <ver|sha256>] --reason <text> [--write]`：从已校验的 `.history/` 快照回滚技能版本。
+- `pr-summary`：生成 Markdown 格式的 PR 评审摘要。
 - `status [--from <receipts...>]`：查看当前已发布的团队技能、owner 与消费覆盖。
 - `verify [--expect <digest>]`：校验磁盘正文与清单摘要，发现篡改或不一致退出 `3`。
 - `receipt --consumer <alias>` / `feedback --from <files>`：签发消费端校验收据并汇总各端版本更新情况。
 
-常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--owner <skill=owner>`、`--resolution <file>`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--version-string <v>`、`--write`、`--json`。
+常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--owner <skill=owner>`、`--resolution <file>`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--skill <name>`、`--to <ver|sha256>`、`--reason <text>`、`--version-string <v>`、`--write`、`--json`。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

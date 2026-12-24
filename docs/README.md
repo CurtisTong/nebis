@@ -5,7 +5,7 @@
 
 ## 使用与试点
 
-- [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、团队策略、发布/回读流程与 CI 校验入口。
+- [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、团队策略、发布/回读流程与 CI 校验入口（含 [PR 门禁模板](./templates/team-repo-pr-gate.yml)）。
 - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式试用反馈与阶段验收门槛。
 - [WorkBuddy 快速开始](./workbuddy-quickstart.zh-CN.md)：MCP 配置、引导 Skill、审阅与导出上传。
 

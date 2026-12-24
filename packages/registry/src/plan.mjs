@@ -631,6 +631,33 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
  * republishing an unchanged set of stores is a no-op in git rather than a diff
  * on every run.
  */
+export function bumpSkillVersion(prevVersion, kind = 'minor') {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(prevVersion ?? ''))
+  if (!m) return '1.0.0'
+  const major = Number(m[1])
+  const minor = Number(m[2])
+  const patch = Number(m[3])
+  if (kind === 'patch') return `${major}.${minor}.${patch + 1}`
+  return `${major}.${minor + 1}.0`
+}
+
+function nextSkillVersion(prior, hash) {
+  const prevHistory = Array.isArray(prior?.history)
+    ? prior.history.filter((h) => h && typeof h.version === 'string' && typeof h.sha256 === 'string')
+    : []
+  if (prior?.sha256 === hash && typeof prior?.version === 'string') {
+    const history = prevHistory.length > 0 ? prevHistory : [{ version: prior.version, sha256: hash }]
+    return { version: prior.version, history }
+  }
+  const version = prior?.version ? bumpSkillVersion(prior.version, 'minor') : '1.0.0'
+  const history = [...prevHistory]
+  if (prior?.sha256 && history.length === 0) {
+    history.push({ version: prior.version ?? '1.0.0', sha256: prior.sha256 })
+  }
+  history.push({ version, sha256: hash })
+  return { version, history }
+}
+
 export function buildManifest({ plan, previous = null, id, name, version, description = null, publishedAt = null, owners = null }) {
   const skills = {}
   const ownerFor = (skillName) => {
@@ -641,14 +668,24 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   for (const item of plan.publish) {
     // A previous decision of `deprecated` is a human's judgement about a skill
     // that still exists; keep it rather than resetting to `published`.
+    const prior = previous?.skills?.[item.name]
     const state = item.previousStatus === 'deprecated'
-      ? previous?.skills?.[item.name] ?? { status: 'deprecated' }
+      ? prior ?? { status: 'deprecated' }
       : {
           status: 'published',
-          ...(previous?.skills?.[item.name]?.mandatory === true ? { mandatory: true } : {}),
+          ...(prior?.mandatory === true ? { mandatory: true } : {}),
+          ...(prior?.kind ? { kind: prior.kind } : {}),
         }
     const owner = ownerFor(item.name)
-    skills[item.name] = { ...governanceState(state), ...(owner ? { owner } : {}), sha256: skillHash(item.text) }
+    const hash = skillHash(item.text)
+    const ver = nextSkillVersion(prior, hash)
+    skills[item.name] = {
+      ...governanceState(state),
+      ...(owner ? { owner } : {}),
+      version: ver.version,
+      sha256: hash,
+      history: ver.history,
+    }
   }
   // A defer is a no-op on the published skill: restore the previous manifest
   // entry exactly (status, sha256, reason, owner) instead of dropping it. This
@@ -695,6 +732,8 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     version: version ?? null,
     description: description ?? null,
     publishedAt: publishedAt ?? null,
+    ...(previous?.policy ? { policy: previous.policy } : {}),
+    ...(Array.isArray(previous?.extends) && previous.extends.length > 0 ? { extends: previous.extends } : {}),
     generatedBy: '@nebis/registry',
     sources: plan.stores,
     skills,
@@ -710,10 +749,13 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   return { ...manifest, digest: releaseDigest(snapshot(manifest)) }
 }
 
-function governanceState({ status, mandatory, reason, since }) {
+function governanceState({ status, mandatory, kind, reason, since, version, history }) {
   return {
     status,
     ...(mandatory === true ? { mandatory: true } : {}),
+    ...(kind === 'policy' || kind === 'knowledge' ? { kind } : {}),
+    ...(typeof version === 'string' ? { version } : {}),
+    ...(Array.isArray(history) && history.length > 0 ? { history } : {}),
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(typeof since === 'string' ? { since } : {}),
   }

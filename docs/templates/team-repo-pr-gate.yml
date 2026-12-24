@@ -1,0 +1,69 @@
+# GitHub Actions PR Gate Template for a Nebis Team Knowledge Repository
+#
+# Copy this file into your team knowledge repository as:
+#   .github/workflows/nebis-team-pr-gate.yml
+#
+# Required repository variable / secret:
+#   vars.NEBIS_TRUSTED_POLICY_HASH  (output of `nebis remote team policy-hash --dir .`)
+
+name: Nebis Team Knowledge PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  validate-and-summarize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Compute changed files
+        id: changed
+        run: |
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | paste -sd ',' -)
+          echo "files=${CHANGED}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate team manifest, policy hash, and changed pages/skills
+        env:
+          NEBIS_TRUSTED_POLICY_HASH: ${{ vars.NEBIS_TRUSTED_POLICY_HASH }}
+        run: |
+          npx nebis remote team validate \
+            --dir . \
+            --changed "${{ steps.changed.outputs.files }}" \
+            --trusted-policy-hash "$NEBIS_TRUSTED_POLICY_HASH"
+
+      - name: Verify registry release digest and skill integrity
+        run: |
+          npx @nebis/registry verify --out .
+
+      - name: Generate PR review summary
+        id: summary
+        run: |
+          npx @nebis/registry pr-summary --out . > pr-summary.md
+          cat pr-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post PR review summary comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs')
+            const body = fs.readFileSync('pr-summary.md', 'utf8')
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            })

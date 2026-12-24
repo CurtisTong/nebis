@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { MANIFEST, ResolutionBlockedError, manifestText } from './plan.mjs'
-import { RegistryError, readSkillText, skillHash } from './store.mjs'
+import { MANIFEST, ResolutionBlockedError, bumpSkillVersion, manifestText, releaseDigest, snapshot } from './plan.mjs'
+import { RegistryError, SKILL_NAME, readSkillText, skillHash } from './store.mjs'
 
 /**
  * Writing the published directory.
@@ -76,9 +76,15 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
   for (const name of wanted.keys()) checkDirectory(path.join(skillsDir, name))
 
   // Bodies first, so the manifest never names a skill whose file is missing.
+  // Also persist an immutable history snapshot under `.history/skills/<name>/<sha256>.md`
+  // so any previously published skill version can be audited or rolled back.
   for (const item of plan.publish) {
     const file = path.join(skillsDir, item.name, 'SKILL.md')
     results.push({ kind: 'skill', name: item.name, ...(write ? writeIfChanged(file, item.text) : preview(file, item.text)) })
+    if (write) {
+      const snapFile = path.join(outDir, '.history', 'skills', item.name, `${skillHash(item.text)}.md`)
+      writeIfChanged(snapFile, item.text)
+    }
   }
 
   // A skill that is no longer published is removed from the directory: leaving
@@ -118,4 +124,151 @@ function preview(file, text) {
   if (!stat) return { file, action: 'create' }
   if (!stat.isFile()) throw new RegistryError(`invalid output file: ${file}`)
   return { file, action: fs.readFileSync(file).equals(Buffer.from(text)) ? 'unchanged' : 'update' }
+}
+
+function readExistingManifest(outDir) {
+  const file = path.join(outDir, MANIFEST)
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile()) throw new RegistryError(`no ${MANIFEST} in ${outDir}`)
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !parsed.skills) {
+      throw new RegistryError(`invalid ${MANIFEST} in ${outDir}`)
+    }
+    return { file, manifest: parsed }
+  } catch (err) {
+    if (err instanceof RegistryError) throw err
+    throw new RegistryError(`invalid ${MANIFEST}: ${err.message}`)
+  }
+}
+
+/**
+ * Revoke a published skill in a team directory: mark it `revoked`, remove its
+ * active body under `skills/<name>` (retaining `.history/` for audit/rollback),
+ * and recompute `manifest.digest`.
+ */
+export function revokeSkill({ outDir, skill, reason, write = false, now = new Date() } = {}) {
+  if (!SKILL_NAME.test(String(skill ?? ''))) throw new RegistryError(`invalid skill name: ${skill}`)
+  if (typeof reason !== 'string' || !reason.trim()) throw new RegistryError('--reason is required for revoke')
+  const { file: manifestFile, manifest } = readExistingManifest(outDir)
+  const prior = manifest.skills?.[skill]
+  if (!prior) throw new RegistryError(`skill not found in manifest: ${skill}`)
+
+  const skillDir = path.join(outDir, 'skills', skill)
+  const skillFile = path.join(skillDir, 'SKILL.md')
+  const since = now.toISOString().slice(0, 10)
+  // Archive current body to .history before removing if not already archived.
+  if (write && fs.lstatSync(skillFile, { throwIfNoEntry: false })?.isFile()) {
+    const body = readSkillText(skillFile)
+    const hash = skillHash(body)
+    writeIfChanged(path.join(outDir, '.history', 'skills', skill, `${hash}.md`), body)
+  }
+
+  const nextSkills = {
+    ...manifest.skills,
+    [skill]: {
+      ...prior,
+      status: 'revoked',
+      reason: reason.trim(),
+      since,
+    },
+  }
+  delete nextSkills[skill].sha256
+  const updated = {
+    ...manifest,
+    publishedAt: now.toISOString(),
+    skills: nextSkills,
+  }
+  updated.digest = releaseDigest(snapshot(updated))
+
+  if (write) {
+    if (fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
+      fs.rmSync(skillDir, { recursive: true, force: true })
+    }
+    writeIfChanged(manifestFile, manifestText(updated))
+  }
+  return {
+    action: 'revoke',
+    skill,
+    reason: reason.trim(),
+    since,
+    previousStatus: prior.status,
+    digest: updated.digest,
+    written: write,
+    outDir,
+  }
+}
+
+/**
+ * Roll back a team skill to a prior historical version stored under
+ * `.history/skills/<name>/<sha256>.md`, verifying SHA-256 integrity fail-closed.
+ */
+export function rollbackSkill({ outDir, skill, to = null, reason, write = false, now = new Date() } = {}) {
+  if (!SKILL_NAME.test(String(skill ?? ''))) throw new RegistryError(`invalid skill name: ${skill}`)
+  if (typeof reason !== 'string' || !reason.trim()) throw new RegistryError('--reason is required for rollback')
+  const { file: manifestFile, manifest } = readExistingManifest(outDir)
+  const prior = manifest.skills?.[skill]
+  if (!prior) throw new RegistryError(`skill not found in manifest: ${skill}`)
+  const history = Array.isArray(prior.history) ? prior.history : []
+  if (history.length === 0) throw new RegistryError(`no version history recorded for skill: ${skill}`)
+
+  let target = null
+  if (to) {
+    const needle = String(to).replace(/^sha256:/, '')
+    target = [...history].reverse().find((h) => h.version === to || h.sha256 === needle || h.sha256.startsWith(needle))
+    if (!target) throw new RegistryError(`version ${JSON.stringify(to)} not found in history for ${skill}`)
+  } else {
+    // Default: most recent historical snapshot differing from current active sha256 (or latest if revoked).
+    target = [...history].reverse().find((h) => prior.status === 'revoked' || h.sha256 !== prior.sha256)
+    if (!target) throw new RegistryError(`no prior distinct version available to roll back ${skill}`)
+  }
+
+  const snapFile = path.join(outDir, '.history', 'skills', skill, `${target.sha256}.md`)
+  if (!fs.lstatSync(snapFile, { throwIfNoEntry: false })?.isFile()) {
+    throw new RegistryError(`history snapshot missing for ${skill}@${target.version} (${target.sha256.slice(0, 12)})`)
+  }
+  const body = readSkillText(snapFile)
+  const actualHash = skillHash(body)
+  if (actualHash !== target.sha256) {
+    throw new RegistryError(`history snapshot digest mismatch for ${skill}@${target.version} (expected ${target.sha256}, got ${actualHash})`)
+  }
+
+  const nextVersion = bumpSkillVersion(prior.version ?? target.version, 'patch')
+  const nextHistory = [...history, { version: nextVersion, sha256: target.sha256, rolledBackFrom: prior.version ?? null, rolledBackTo: target.version }]
+  const nextEntry = {
+    ...prior,
+    status: 'published',
+    version: nextVersion,
+    sha256: target.sha256,
+    history: nextHistory,
+    reason: reason.trim(),
+  }
+  delete nextEntry.since
+
+  const updated = {
+    ...manifest,
+    publishedAt: now.toISOString(),
+    skills: {
+      ...manifest.skills,
+      [skill]: nextEntry,
+    },
+  }
+  updated.digest = releaseDigest(snapshot(updated))
+
+  if (write) {
+    writeIfChanged(path.join(outDir, 'skills', skill, 'SKILL.md'), body)
+    writeIfChanged(manifestFile, manifestText(updated))
+  }
+  return {
+    action: 'rollback',
+    skill,
+    fromVersion: prior.version ?? null,
+    restoredVersion: target.version,
+    newVersion: nextVersion,
+    sha256: target.sha256,
+    reason: reason.trim(),
+    digest: updated.digest,
+    written: write,
+    outDir,
+  }
 }

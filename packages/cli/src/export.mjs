@@ -348,7 +348,8 @@ export function indexSkillText(entries, scope = 'project') {
     const where =
       entry.where ??
       (scope === 'user' ? `~/.nebis/skills/${entry.name}/SKILL.md` : `.nebis/skills/${entry.name}/SKILL.md`)
-    return `- \`${entry.name}\` (${entry.tier}) — ${entry.description} → \`${where}\``
+    const badge = entry.assetClass === 'policy' ? `policy/${entry.tier}` : entry.tier
+    return `- \`${entry.name}\` (${badge}) — ${entry.description} → \`${where}\``
   })
   return `---
 name: ${INDEX_SKILL}
@@ -395,7 +396,7 @@ export function generateIndexSkill(
   const entries = []
   const problems = []
   const mandatoryTeamNames = new Set(
-    teamSkills.filter((skill) => skill.mandatory === true).map((skill) => skill.name),
+    teamSkills.filter((skill) => skill.mandatory === true || skill.kind === 'policy').map((skill) => skill.name),
   )
   for (const name of listSkills(scope, { cwd, home })) {
     if (name === INDEX_SKILL || name === MEMORY_SKILL) continue
@@ -424,6 +425,7 @@ export function generateIndexSkill(
     entries.push({
       name: skill.name,
       tier,
+      ...(skill.mandatory === true || skill.kind === 'policy' ? { assetClass: 'policy' } : {}),
       description: descriptionOf(skill.text) || '(no description)',
       where: `$NEBIS_TEAM_DIR/skills/${skill.name}/SKILL.md`,
     })

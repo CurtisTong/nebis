@@ -124,6 +124,8 @@ function seedProjectStore(corpus) {
       ...(Array.isArray(item.tags) ? { tags: item.tags } : {}),
       ...(Array.isArray(item.aliases) ? { aliases: item.aliases } : {}),
       ...(Array.isArray(item.keywords) ? { keywords: item.keywords } : {}),
+      ...(item.confidence !== undefined ? { confidence: item.confidence } : {}),
+      ...(item.applicability !== undefined ? { applicability: item.applicability } : {}),
       evidence: [{ session: 'bench-seed', step: 1, signal: 'S1' }],
     }),
   )
@@ -157,9 +159,13 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
     const falseRecalls = []
 
     for (const q of queries) {
+      const cliArgs = [CLI_BIN, 'recall', '--scope', 'project', '--limit', String(limit), '--json']
+      if (Array.isArray(q.paths) && q.paths.length > 0) cliArgs.push('--path', q.paths.join(','))
+      else if (typeof q.path === 'string' && q.path.trim()) cliArgs.push('--path', q.path.trim())
+      cliArgs.push('--', q.query)
       const res = spawnSync(
         process.execPath,
-        [CLI_BIN, 'recall', '--scope', 'project', '--limit', String(limit), '--json', '--', q.query],
+        cliArgs,
         { cwd: store.project, env: store.env, encoding: 'utf8', timeout: 15000 },
       )
       if (res.status !== 0) {
@@ -240,6 +246,8 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       negativeQueries: negTotal,
       recallAt1: pct(hitAt1, posTotal),
       [`recallAt${limit}`]: pct(hitAtK, posTotal),
+      hitRateAt1: pct(hitAt1, posTotal),
+      [`hitRateAt${limit}`]: pct(hitAtK, posTotal),
       mrr: round(posTotal ? mrrSum / posTotal : 0),
       precision: pct(relevantReturnedOnPos, totalReturnedOnPos),
       precisionAtReturned: pct(relevantReturnedOnPos, totalReturnedOnPos),

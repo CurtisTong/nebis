@@ -1,5 +1,8 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+
+import { generateMemorySkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure-key.mjs'
@@ -312,11 +315,21 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
     const after = restoring ? sources : [replacement].filter(Boolean)
     const restorableIds = restoring ? [] : change(state, choice, sources, replacement, at)
     if (restoring) undo(entry, choice, at)
-    if (write) writeJsonl(state.paths.memory, state.rows)
+    let exportSync = null
+    if (write) {
+      writeJsonl(state.paths.memory, state.rows)
+      // Refresh exported nebis-memory skill immediately so archived/superseded
+      // claims do not linger in host-linked skill directories.
+      const synced = generateMemorySkill(scope, { cwd, home: os.homedir() })
+      exportSync = synced.error
+        ? { ok: false, error: synced.error }
+        : { ok: true, written: Boolean(synced.written), removed: Boolean(synced.removed) }
+    }
     const describe = (row) => ({ id: version(row), text: row.claim })
     return { scope, action, ids, reason, reviewToken, written: write, newId: replacement && version(replacement),
       restorableIds, restoredIds: restoring ? entry.event.ids : [], before: before.map(describe), after: after.map(describe),
       expiresAt: new Date(issued + lifetime).toISOString(), risk: proposal.risk,
+      ...(exportSync ? { exportSync } : {}),
       ...(reasonCodes === undefined ? {} : { reasonCodes }),
       ...(context === undefined ? {} : { context }),
       escalate: [...new Set(proposal.escalate.map((item) => item.split('(')[0]))] }

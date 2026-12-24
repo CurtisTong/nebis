@@ -15,6 +15,14 @@ import { layout, listSkills, memoryHash, readMemory, readSkill, withStoreLock } 
 import { loadTeam } from './team.mjs'
 import { oneLine } from './text.mjs'
 import { exists, sha256 } from './util.mjs'
+import {
+  confidenceFactor,
+  evaluateApplicability,
+  extractContextPaths,
+  normalizeApplicability,
+  resolveConfidence,
+  scoreHybridDocuments,
+} from './recall-hybrid.mjs'
 
 const common = new Set([
   'the', 'for', 'and', 'with', 'this', 'please', 'to', 'in', 'on', 'of', 'at', 'by', 'as', 'is', 'be',
@@ -196,6 +204,28 @@ function declaredSkillAliases(body) {
     .slice(0, 12)
 }
 
+function declaredSkillApplicability(body) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)
+  if (!match) return normalizeApplicability({})
+  const front = match[1]
+  return normalizeApplicability({
+    paths: frontmatterList(front, 'paths'),
+    taskTypes: frontmatterList(front, 'taskTypes'),
+    os: frontmatterList(front, 'os'),
+    languages: frontmatterList(front, 'languages'),
+  })
+}
+
+function declaredSkillConfidence(body) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)
+  if (!match) return undefined
+  const m = /^confidence:\s*(.+?)\s*$/m.exec(match[1])
+  if (!m) return undefined
+  const raw = m[1].replace(/^['"]|['"]$/g, '').trim()
+  const num = Number(raw)
+  return Number.isFinite(num) ? num : raw
+}
+
 function stackAllowed(activeStacks, declared) {
   if (!activeStacks.size || !declared.length) return true
   return declared.some((stack) => activeStacks.has(stack))
@@ -215,22 +245,25 @@ function historyId(store, scope, id) {
   return store === scope ? id : `${scope}:${id}`
 }
 
-function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, taskType, config, groups } = {}) {
-  const rank = matcher(text, Boolean(documents), groups)
-  if (!rank) return { hits: [], warnings: [] }
+function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, taskType, config, groups = [], paths = null } = {}) {
   const project = findProjectRoot(cwd)
   const activeStacks = new Set(recallStackTags(config?.RECALL_STACK_TAGS) ?? [])
-  const candidates = []
+  const contextPaths = extractContextPaths(text, paths)
+  const effectiveTaskType = taskType ?? classifyTask(text)
+  const appContext = { activeStacks, paths: contextPaths, taskType: effectiveTaskType }
+  const pool = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
   const seenClaims = new Set()
   const knownClaims = new Set()
   const warnings = []
   const weights = new Map()
   const policies = new Map()
-  // Mandatory team skills cannot be shadowed by a project-level skill of the same name.
+  // Mandatory team policies cannot be shadowed by a project-level skill of the same name.
   const preloadedTeam = scopes.includes('team') ? loadTeam({ cwd, config }) : null
   const mandatoryTeamSkills = new Set(
-    (preloadedTeam?.skills ?? []).filter((skill) => skill.mandatory === true && skill.status !== 'deprecated').map((skill) => skill.name),
+    (preloadedTeam?.skills ?? [])
+      .filter((skill) => (skill.mandatory === true || skill.kind === 'policy') && skill.status !== 'deprecated')
+      .map((skill) => skill.name),
   )
   for (const scope of scopes) {
     if (scope === 'project' && !project) continue
@@ -253,16 +286,34 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         if (!claim || !key || seenClaims.has(key)) continue
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
         if (!stackAllowed(activeStacks, declaredMemoryStacks(entry, tags))) continue
+        const applicability = evaluateApplicability(normalizeApplicability(entry), appContext)
+        if (!applicability.applicable) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
         const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
         const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter((a) => typeof a === 'string') : []
-        const relevance = rank([tags.join(' '), when].filter(Boolean).join(' '), claim, aliases)
-        if (relevance.score || (documents && scopes.length > 1)) seenClaims.add(key)
-        if (!relevance.score) continue
-        candidates.push({ kind: 'memory', id: documents ? entry.id : oneLine(entry.id), scope, ...relevance, version: memoryHash(entry),
-          text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim, truncated: claim.length > 500,
-          ...(when ? { when } : {}), ...(notWhen ? { notWhen } : {}) })
+        const confidence = resolveConfidence(entry, { kind: 'memory', scope })
+        const explicitConfidence = entry.confidence !== undefined || ['T2', 'T3'].includes(String(entry.verificationTier ?? '').toUpperCase())
+        pool.push({
+          doc: { title: [tags.join(' '), when].filter(Boolean).join(' '), text: claim, aliases },
+          key,
+          meta: {
+            kind: 'memory',
+            assetClass: 'knowledge',
+            id: documents ? entry.id : oneLine(entry.id),
+            scope,
+            version: memoryHash(entry),
+            text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim,
+            truncated: claim.length > 500,
+            confidence,
+            explicitConfidence,
+            applicabilityBoost: applicability.boost,
+            ...(applicability.matchedPaths ? { matchedPaths: applicability.matchedPaths } : {}),
+            ...(when ? { when } : {}),
+            ...(notWhen ? { notWhen } : {}),
+          },
+        })
+        if (documents && scopes.length > 1) seenClaims.add(key)
       }
     }
     weights.set(scope, rankingFor(scope, cwd, warnings, now, taskType))
@@ -296,14 +347,56 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
       const body = skill.text ?? readSkill(scope, name, { cwd })?.text
       if (!body) continue
-      if (!stackAllowed(activeStacks, declaredSkillStacks(body))) continue
+      const isPolicy = scope === 'team' && (skill.mandatory === true || skill.kind === 'policy')
+      const isMandatory = scope === 'team' && skill.mandatory === true
+      if (!isMandatory && !stackAllowed(activeStacks, declaredSkillStacks(body))) continue
+      const applicability = isMandatory
+        ? { applicable: true, boost: 1 }
+        : evaluateApplicability(declaredSkillApplicability(body), appContext)
+      if (!applicability.applicable) continue
       documents?.push({ kind: 'skill', scope, id: name, text: body })
       const description = descriptionOf(body)
       const skillAliases = declaredSkillAliases(body)
-      const relevance = rank(name, description, skillAliases)
-      if (relevance.score) candidates.push({ kind: 'skill', id: name, scope, tier: tierOf(body), version: sha256(body).slice(0, 12), ...relevance, text: description, file })
+      const rawSkillConf = declaredSkillConfidence(body)
+      const confidence = resolveConfidence({ confidence: rawSkillConf }, { kind: 'skill', scope, mandatory: isMandatory })
+      const explicitConfidence = rawSkillConf !== undefined || isMandatory
+      pool.push({
+        doc: { title: name, text: description, aliases: skillAliases },
+        key: null,
+        meta: {
+          kind: 'skill',
+          assetClass: isPolicy ? 'policy' : 'knowledge',
+          ...(isMandatory ? { mandatory: true } : {}),
+          id: name,
+          scope,
+          tier: tierOf(body),
+          version: sha256(body).slice(0, 12),
+          text: description,
+          file,
+          confidence,
+          explicitConfidence,
+          applicabilityBoost: applicability.boost,
+          ...(applicability.matchedPaths ? { matchedPaths: applicability.matchedPaths } : {}),
+        },
+      })
     }
   }
+
+  // Offline Hybrid Retrieval across the active candidate pool
+  const scores = scoreHybridDocuments(text, pool.map((p) => p.doc), { automatic: Boolean(documents), groups })
+  const candidates = []
+  const matchedClaimKeys = new Set()
+  for (let i = 0; i < pool.length; i += 1) {
+    const { key, meta } = pool[i]
+    const relevance = scores[i]
+    if (!relevance.score && !(documents && meta.mandatory === true)) continue
+    if (key) {
+      if (matchedClaimKeys.has(key)) continue
+      matchedClaimKeys.add(key)
+    }
+    candidates.push({ ...meta, ...relevance })
+  }
+
   for (const hit of candidates) {
     const id = `${hit.kind}:${hit.id}@${hit.version}`
     const prior = weights.get(hit.scope)?.get(id)
@@ -322,9 +415,38 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (prior.manualOnly) hit.ranking.manualOnly = true
     }
   }
-  const weighted = (hit) => hit.score * (hit.ranking?.factor ?? 1)
-  const total = candidates.length
-  return { hits: candidates.sort((a, b) => weighted(b) - weighted(a)).slice(0, limit), total, warnings, knownClaims }
+
+  const weighted = (hit) =>
+    hit.score *
+    (hit.ranking?.factor ?? 1) *
+    confidenceFactor(hit.confidence, { explicit: hit.explicitConfidence === true }) *
+    (hit.applicabilityBoost ?? 1)
+
+  const sorted = candidates.sort((a, b) => {
+    const aMand = a.mandatory === true ? 1 : 0
+    const bMand = b.mandatory === true ? 1 : 0
+    if (aMand !== bMand) return bMand - aMand
+    return weighted(b) - weighted(a)
+  })
+
+  // Mild relative-threshold tail pruning: when a strong primary match exists,
+  // drop weak single-generic-term tail hits to improve returned-item precision
+  // without ever dropping mandatory policies or strong secondary matches.
+  const topNonMandatory = sorted.find((h) => h.mandatory !== true)
+  const topScore = topNonMandatory ? weighted(topNonMandatory) : 0
+  const pruned =
+    topScore >= 3.0
+      ? sorted.filter((hit) => {
+          if (hit.mandatory === true) return true
+          const w = weighted(hit)
+          const weakLexOnly = (hit.match?.lexicalScore ?? 0) <= 1 && (hit.match?.semanticScore ?? 0) === 0 && !(hit.match?.stemScore > 0)
+          if (weakLexOnly && w < topScore * 0.42) return false
+          return true
+        })
+      : sorted
+
+  const total = pruned.length
+  return { hits: pruned.slice(0, limit), total, warnings, knownClaims }
 }
 
 // 只在本轮 additionalContext 中使用固定提示头，诊断、会话和计量信息留在预览中。
@@ -385,7 +507,7 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   }
   const documents = []
   const result = lookup(task, cwd, policy.sources ?? [scope], Infinity, {
-    now, documents, seen: history.seen, taskType: policy.taskType, config, groups,
+    now, documents, seen: history.seen, taskType: policy.taskType, config, groups, paths: flags.path ?? null,
   })
   const blocked = conflictFilter(documents)
   for (const warning of result.warnings) warnings.add(warning)
@@ -394,17 +516,20 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   const headerBytes = Buffer.byteLength(header)
   let bytes = headerBytes
   function skipReason(hit, knowledgeId) {
-    if (blocked(hit)) return 'conflict'
-    if (hit.score < minScore) return 'low-score'
+    const mandatoryPolicy = hit.scope === 'team' && hit.mandatory === true
+    if (!mandatoryPolicy && blocked(hit)) return 'conflict'
+    if (!mandatoryPolicy && hit.score < minScore) return 'low-score'
     if (hit.truncated || !versionedId.test(knowledgeId)) return 'unusable'
     // 技能描述只说明主题，和提问相同也可能需要正文入口。
     if (hit.kind === 'memory' && bare(hit.text)) return 'stated'
     if (history.seen.has(historyId(scope, hit.scope, knowledgeId)) ||
         (hit.kind === 'memory' && result.knownClaims.has(claimKey(hit.text)))) return 'seen'
-    if (hit.ranking?.manualOnly) return 'manual-only'
+    if (!mandatoryPolicy && hit.ranking?.manualOnly) return 'manual-only'
   }
+  let knowledgeCount = 0
   for (const hit of result.hits) {
-    if (chosen.length === limit) break
+    const mandatoryPolicy = hit.scope === 'team' && hit.mandatory === true
+    if (!mandatoryPolicy && knowledgeCount >= limit) break
     const knowledgeId = `${hit.kind}:${hit.id}@${hit.version}`
     const reason = skipReason(hit, knowledgeId)
     if (reason) {
@@ -413,7 +538,14 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
       if (reason === 'conflict') warnings.add('Conflicting guidance withheld. Review nebis conflicts.')
       continue
     }
-    const item = { scope: hit.scope, kind: hit.tier ?? hit.kind, id: hit.id, text: hit.text }
+    const item = {
+      scope: hit.scope,
+      kind: hit.tier ?? hit.kind,
+      ...(hit.assetClass === 'policy' ? { assetClass: 'policy' } : {}),
+      ...(mandatoryPolicy ? { mandatory: true } : {}),
+      id: hit.id,
+      text: hit.text,
+    }
     if (hit.when) item.when = hit.when
     if (hit.notWhen) item.notWhen = hit.notWhen
     if (hit.kind === 'skill') {
@@ -422,14 +554,24 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     }
     const line = JSON.stringify(item)
     const rowBytes = Buffer.byteLength(line) + 1
-    if (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens) {
+    if (!mandatoryPolicy && (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens)) {
       skipped.budget = (skipped.budget ?? 0) + 1
       continue
     }
     bytes += rowBytes
     lines.push(line)
-    chosen.push({ knowledgeId, bytes: rowBytes, estimatedTokens: estimate(rowBytes), score: hit.score, scope: hit.scope,
-      ...(hit.match ? { match: hit.match } : {}), ...(hit.ranking ? { ranking: hit.ranking } : {}) })
+    if (!mandatoryPolicy) knowledgeCount += 1
+    chosen.push({
+      knowledgeId,
+      bytes: rowBytes,
+      estimatedTokens: estimate(rowBytes),
+      score: hit.score,
+      scope: hit.scope,
+      ...(hit.assetClass === 'policy' ? { assetClass: 'policy' } : {}),
+      ...(mandatoryPolicy ? { mandatory: true } : {}),
+      ...(hit.match ? { match: hit.match } : {}),
+      ...(hit.ranking ? { ranking: hit.ranking } : {}),
+    })
   }
   if (!chosen.length) {
     return empty(result.hits.length ? 'filtered' : 'no-match', result.total, result.total > 0)
@@ -546,10 +688,11 @@ export function cmdRecall(flags, args, cwd) {
   const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'team', 'user', 'builtin']
   const config = loadConfig(cwd)
   const groups = semanticGroups(config.RECALL_SEMANTIC_GROUPS) ?? []
-  const { hits, total, warnings } = lookup(text, cwd, scopes, limit, { config, groups })
+  const { hits, total, warnings } = lookup(text, cwd, scopes, limit, { config, groups, paths: flags.path ?? null })
   const lines = hits.map((hit) => {
     const bounds = `${hit.when ? ` [when: ${hit.when}]` : ''}${hit.notWhen ? ` [not: ${hit.notWhen}]` : ''}`
-    return `[${hit.scope}/${hit.tier ?? hit.kind}] ${hit.id} — ${hit.text}${bounds}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`
+    const badge = hit.assetClass === 'policy' ? 'policy' : (hit.tier ?? hit.kind)
+    return `[${hit.scope}/${badge}] ${hit.id} — ${hit.text}${bounds}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`
   })
   if (!hits.length) lines.push('No matching knowledge.')
   out({ hits, limit, total, truncated: total > hits.length, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
