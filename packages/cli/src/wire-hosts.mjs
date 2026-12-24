@@ -406,6 +406,30 @@ export function zcodeOrigin(file, stat) {
   return { key }
 }
 
+/**
+ * Backups this kernel left beside a file, oldest first.
+ *
+ * Named `<file>.nebis-<ts>[-rand].bak`, so they are identifiable without a
+ * manifest — and a user's own `settings.json.bak` is not one of them.
+ */
+export function nebisBackups(file) {
+  try {
+    const dir = path.dirname(file)
+    const prefix = `${path.basename(file)}.nebis-`
+    return fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(prefix) && /^\d+(?:-[a-z0-9]+)?\.bak$/.test(name.slice(prefix.length)))
+      .map((name) => path.join(dir, name))
+      .filter((backup) => {
+        const stat = fs.lstatSync(backup, { throwIfNoEntry: false })
+        return stat?.isFile() && stat.nlink === 1
+      })
+      .sort()
+  } catch {
+    return []
+  }
+}
+
 export function originBackup(file, key) {
   return nebisBackups(file).find((name) => name.endsWith(`${key}.bak`))
 }

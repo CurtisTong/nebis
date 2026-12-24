@@ -10,7 +10,7 @@ import { BUILTIN_ADAPTERS } from './adapters.mjs'
 import { KERNEL_ROOT } from './cli-core.mjs'
 import { oneLine } from './text.mjs'
 import { resolveOnPath, sha256 } from './util.mjs'
-import { MARK_RE, MARK, adapterWire, setupEvents, valueAt, hooksOf, requiresTrust, directCommand, reviewUpgrade, owns, quoteCommand, hookCommand, commandLooksInert, commandProgram, clone, repointCommand, zcodeCommand, taskEvents, mergeClaude, mergeZcode, CODEX_SESSION_END_TIMEOUT, mergeCodex, mergeCursor, unwireClaude, unwireZcode, createdTag, fileKey, receiptPath, zcodeOrigin, originBackup, zcodeRemovalText, unwireCodex, unwireCursor, PLUGIN_MARKER, PLUGIN_INSTALL, STRATEGIES, wiringShapeError, strategyOf, removalText, wiringPathError, planPluginWiring } from './wire-hosts.mjs'
+import { MARK_RE, MARK, adapterWire, setupEvents, valueAt, hooksOf, requiresTrust, directCommand, reviewUpgrade, owns, quoteCommand, hookCommand, commandLooksInert, commandProgram, clone, repointCommand, zcodeCommand, taskEvents, mergeClaude, mergeZcode, CODEX_SESSION_END_TIMEOUT, mergeCodex, mergeCursor, unwireClaude, unwireZcode, createdTag, fileKey, receiptPath, zcodeOrigin, nebisBackups, originBackup, zcodeRemovalText, unwireCodex, unwireCursor, PLUGIN_MARKER, PLUGIN_INSTALL, STRATEGIES, wiringShapeError, strategyOf, removalText, wiringPathError, planPluginWiring } from './wire-hosts.mjs'
 import { isNebisMcpEntry, mcpServerName, planMcpWiring, planMcpUnwiring, plainObject } from './wire-mcp.mjs'
 
 export * from './wire-hosts.mjs'
@@ -319,30 +319,6 @@ export function planUnwiring(
 /** Six base-36 characters: enough that a same-millisecond collision is not a thing. */
 function randomSuffix() {
   return Math.random().toString(36).slice(2, 8)
-}
-
-/**
- * Backups this kernel left beside a file, oldest first.
- *
- * Named `<file>.nebis-<ts>[-rand].bak`, so they are identifiable without a
- * manifest — and a user's own `settings.json.bak` is not one of them.
- */
-export function nebisBackups(file) {
-  try {
-    const dir = path.dirname(file)
-    const prefix = `${path.basename(file)}.nebis-`
-    return fs
-      .readdirSync(dir)
-      .filter((name) => name.startsWith(prefix) && /^\d+(?:-[a-z0-9]+)?\.bak$/.test(name.slice(prefix.length)))
-      .map((name) => path.join(dir, name))
-      .filter((backup) => {
-        const stat = fs.lstatSync(backup, { throwIfNoEntry: false })
-        return stat?.isFile() && stat.nlink === 1
-      })
-      .sort()
-  } catch {
-    return []
-  }
 }
 
 // 混合快照可能是用户修改的唯一副本，只清理纯受管事件的备份。
