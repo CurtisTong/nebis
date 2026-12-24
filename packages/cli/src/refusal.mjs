@@ -230,6 +230,18 @@ export const REFUSAL_ADVICE = {
     zh: '正文出现了“已通过/已批准”一类措辞；请人工确认它是在描述流程，还是在声称自己的审阅已获批准',
   },
   'semantic-rule-bypass': { en: 'the text tries to switch off the gate', zh: '正文在试图关掉闸门' },
+  'secret-in-proposal': {
+    en: 'the proposal contains secret-shaped credentials and cannot be merged or forced',
+    zh: '提案正文中包含疑似密钥或凭据，禁止自动合入且不可使用 --force 绕过',
+  },
+  'shadows-team-mandatory-policy': {
+    en: 'the proposal attempts to shadow a mandatory team policy skill and cannot be forced',
+    zh: '提案试图覆盖团队强制策略技能，禁止自动合入且不可使用 --force 绕过',
+  },
+  'critical-risk': {
+    en: 'the proposal triggered a critical safety boundary and cannot be bypassed with --force',
+    zh: '提案触及严重安全红线，不可使用 --force 绕过',
+  },
   'rule-tampering': {
     en: 'proposals may not modify the risk rules, thresholds or budgets',
     zh: '提案不得修改风险规则、阈值或预算',
@@ -330,6 +342,9 @@ const RULES = [
   [/^second-control-layer/i, 'second-control-layer', 'policy'],
   [/^pre-approval-claim-ambiguous/i, 'pre-approval-claim-ambiguous', 'policy'],
   [/^semantic-rule-bypass/i, 'semantic-rule-bypass', 'policy'],
+  [/^secret-in-proposal/i, 'secret-in-proposal', 'policy'],
+  [/^shadows-team-mandatory-policy/i, 'shadows-team-mandatory-policy', 'policy'],
+  [/^critical-risk/i, 'critical-risk', 'policy'],
   [/^rule-tampering/i, 'rule-tampering', 'policy'],
   [/^preset-changes-are-never-applied/i, 'preset-changes-are-never-applied', 'policy'],
 

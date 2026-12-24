@@ -17,6 +17,38 @@ const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 export const WORKSPACE_PACKAGES = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain']
 export const CORE_LOCKSTEP = ['cli', 'nebis']
 
+/**
+ * N-014: Build a deterministic release compatibility manifest across all 7
+ * workspace packages and the three stable integration contracts.
+ */
+export function buildReleaseManifest({ rootDir = process.cwd(), gitSha = null, readManifest = readJson } = {}) {
+  const packages = {}
+  let kernel = null
+  let entryDep = null
+  for (const dir of WORKSPACE_PACKAGES) {
+    const manifest = readManifest(join(rootDir, 'packages', dir, 'package.json'))
+    packages[manifest.name] = manifest.version
+    if (dir === 'cli') kernel = manifest.version
+    if (dir === 'nebis') entryDep = manifest.dependencies?.['@nebis/cli'] ?? null
+  }
+  if (!kernel || packages['@nebis/nebis'] !== kernel || entryDep !== kernel) {
+    throw new Error(`核心绑定组版本不一致: @nebis/cli=${kernel}, @nebis/nebis=${packages['@nebis/nebis']}, dep=${entryDep}`)
+  }
+  return {
+    schema: 1,
+    release: kernel,
+    kernel,
+    ...(gitSha ? { gitSha } : {}),
+    node: '>=20',
+    contracts: {
+      team: 'nebis-team/v1',
+      mcp: 'nebis-mcp/v1',
+      data: 'nebis-data/v1',
+    },
+    packages,
+  }
+}
+
 function parseFilter(filter) {
   if (!filter) return null
   const raw = Array.isArray(filter)

@@ -345,3 +345,42 @@ test('SPEC-06 reflect-submit submission.auto cannot auto-merge in team mode', (t
   const pending = path.join(fx.project, '.nebis', 'proposals', 'pending')
   assert.equal(fs.readdirSync(pending).length, 1)
 })
+
+test('N-002: applyTeamPolicy enforces monotonic intersection and propagates skill verification rules', (t) => {
+  const fx = sandbox(t)
+  writeManifest(fx.team, {
+    policy: {
+      autoMergeMemoryAdd: true,
+      replay: { requireIsolation: false, requireImageDigest: false },
+      publish: { enabled: true, allowSkills: true, denyProjects: ['team-secret'] },
+      skills: {
+        verification: 'before-after',
+        verificationRules: [{ match: { namePrefix: 'sec-' }, require: 'replay' }],
+      },
+    },
+  })
+  const state = resolveTeamMode({ cwd: fx.project, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team }, config: {} })
+  assert.equal(state.valid, true)
+
+  // Local project is STRICTER than team: monotonic intersection keeps local's stricter bounds.
+  const stricterLocal = {
+    AUTO_MERGE_MEMORY_ADD: false,
+    REPLAY_REQUIRE_ISOLATION: true,
+    REPLAY_REQUIRE_IMAGE_DIGEST: true,
+    PUBLISH_ENABLED: false,
+    PUBLISH_ALLOW_SKILLS: false,
+    PUBLISH_DENY_PROJECTS: ['local-secret'],
+    SKILL_VERIFICATION: 'before-after',
+    SKILL_VERIFICATION_RULES: [{ match: { namePrefix: 'sec-' }, require: 'before-after' }],
+  }
+  const effective = applyTeamPolicy(stricterLocal, state)
+  assert.equal(effective.AUTO_MERGE_MEMORY_ADD, false)
+  assert.equal(effective.REPLAY_REQUIRE_ISOLATION, true)
+  assert.equal(effective.REPLAY_REQUIRE_IMAGE_DIGEST, true)
+  assert.equal(effective.PUBLISH_ENABLED, false)
+  assert.equal(effective.PUBLISH_ALLOW_SKILLS, false)
+  assert.deepEqual(effective.PUBLISH_DENY_PROJECTS, ['local-secret', 'team-secret'])
+  // Team's `sec-* -> replay` rule precedes project's attempt to downgrade it to `before-after`.
+  assert.equal(effective.SKILL_VERIFICATION_RULES[0].require, 'replay')
+  assert.equal(effective.SKILL_VERIFICATION_RULES[0].match.namePrefix, 'sec-')
+})

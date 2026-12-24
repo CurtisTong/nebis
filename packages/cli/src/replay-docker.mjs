@@ -63,12 +63,16 @@ export function resolveExecutor(task = {}, config = {}) {
   if (declared?.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(declared.mount)) {
     throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
   }
-  if (isolated && declared?.mount === 'rw') {
+  if (config.REPLAY_PROJECT_MOUNT !== undefined && config.REPLAY_PROJECT_MOUNT !== null && !['ro', 'snapshot', 'rw'].includes(config.REPLAY_PROJECT_MOUNT)) {
+    throw new ReplayError('REPLAY_PROJECT_MOUNT must be ro, snapshot, rw or null')
+  }
+  const effectiveMount = declared?.mount ?? config.REPLAY_PROJECT_MOUNT ?? (isolated ? 'ro' : 'rw')
+  if (isolated && effectiveMount === 'rw') {
     throw new ReplayError(
-      'task.executor.mount "rw" is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "ro" or "snapshot"',
+      'mount "rw" is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "ro" or "snapshot"',
     )
   }
-  const mount = declared?.mount ?? (isolated ? 'ro' : 'rw')
+  const mount = effectiveMount
   if (isolated && config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !/@sha256:[a-f0-9]{64}$/i.test(image)) {
     throw new ReplayError(
       'REPLAY_REQUIRE_IMAGE_DIGEST requires task.executor.image to pin an @sha256:<64 hex> digest',
@@ -132,8 +136,12 @@ export function dockerArgs({
   stdin = false,
   mount = 'rw',
   mountSource = cwd,
+  containerName = null,
 }) {
   const args = ['run', '--rm']
+  if (typeof containerName === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerName)) {
+    args.push('--name', containerName)
+  }
   if (stdin) args.push('-i')
   // Root-owned files in a mounted repository are a trap: on POSIX, run as the
   // caller. Docker Desktop on macOS ignores the mapping, which is why this is

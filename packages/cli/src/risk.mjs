@@ -160,6 +160,9 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       // The card is the command. A run pins it by hash; if the card was edited
       // afterwards, the numbers belong to a task that no longer exists.
       if (proposal.replay.taskChanged === true) escalate.push('replay-task-changed')
+      if (proposal.replay.contractChanged === true) {
+        escalate.push(proposal.replay.contractReason ?? 'replay-contract-changed')
+      }
       // Same rule one level up: a policy configured in the store must be visible
       // in `proposal list`, not only at accept.
       if (cfg.REPLAY_REQUIRE_ISOLATION === true && !isolatedExecutor(proposal.replay.executor ?? { type: proposal.replay.executorType })) {

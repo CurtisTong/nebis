@@ -65,7 +65,7 @@ function renameIntoPlace(tmp, p) {
     fs.renameSync(tmp, p)
     return
   } catch (err) {
-    if (err.code !== 'EEXIST' && err.code !== 'EPERM') {
+    if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
       cleanup(tmp)
       throw err
     }

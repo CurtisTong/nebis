@@ -26,6 +26,7 @@ const PROTECTED_BASENAMES = new Set([
   'risk-rules.md',
   'config.json',
   'defaults.json',
+  'nebis-team.json',
   'risk.mjs',
   'risk-config.mjs',
   'risk-gates.mjs',
@@ -279,6 +280,9 @@ export function passesGate(proposal, config = {}, replayRun = null) {
     // different measurement, not a stronger one.
     if (proposal.replay?.taskChanged === true) {
       return { pass: false, reason: `replay-task-changed(${proposal.replay.task ?? 'unknown'})` }
+    }
+    if (proposal.replay?.contractChanged === true) {
+      return { pass: false, reason: proposal.replay.contractReason ?? 'replay-contract-changed' }
     }
     // A team that requires isolation does not accept a number measured on the
     // host: the point of the setting is that the two are not interchangeable.

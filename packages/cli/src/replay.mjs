@@ -177,7 +177,124 @@ export function validateReplayTask(task, id) {
       normalizeSnapshotSpec(exec.snapshot)
     }
   }
+  if (task.contract !== undefined) {
+    const c = task.contract
+    if (!c || typeof c !== 'object' || Array.isArray(c)) {
+      throw new ReplayError('task.contract must be an object')
+    }
+    for (const key of Object.keys(c)) {
+      if (!['fixturePaths', 'evaluatorPath', 'evaluatorVersion'].includes(key)) {
+        throw new ReplayError(`task.contract has unknown key ${JSON.stringify(key)}`)
+      }
+    }
+    if (c.fixturePaths !== undefined) {
+      if (!Array.isArray(c.fixturePaths) || c.fixturePaths.length > 32) {
+        throw new ReplayError('task.contract.fixturePaths must be an array of at most 32 relative paths')
+      }
+      for (const rel of c.fixturePaths) {
+        if (typeof rel !== 'string' || !rel.trim() || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+          throw new ReplayError(`task.contract.fixturePaths contains invalid path: ${JSON.stringify(rel)}`)
+        }
+      }
+    }
+    if (c.evaluatorPath !== undefined) {
+      if (
+        typeof c.evaluatorPath !== 'string' ||
+        !c.evaluatorPath.trim() ||
+        path.isAbsolute(c.evaluatorPath) ||
+        c.evaluatorPath.split(/[\\/]/).includes('..')
+      ) {
+        throw new ReplayError(`task.contract.evaluatorPath is invalid: ${JSON.stringify(c.evaluatorPath)}`)
+      }
+    }
+    if (c.evaluatorVersion !== undefined) {
+      if (typeof c.evaluatorVersion !== 'string' || !c.evaluatorVersion.trim() || c.evaluatorVersion.length > 64) {
+        throw new ReplayError('task.contract.evaluatorVersion must be a non-empty string (<= 64 chars)')
+      }
+    }
+  }
   return { ...task, score: { ...(task.score ?? {}), type } }
+}
+
+function hashSafeRelativeFile(baseDir, relPath, label) {
+  const root = path.resolve(baseDir)
+  const resolved = path.resolve(root, relPath)
+  const rel = path.relative(root, resolved)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new ReplayError(`${label} escapes task cwd: ${JSON.stringify(relPath)}`)
+  }
+  let stat
+  try {
+    stat = fs.lstatSync(resolved)
+  } catch {
+    throw new ReplayError(`${label} not found: ${JSON.stringify(relPath)}`)
+  }
+  if (!stat.isFile()) throw new ReplayError(`${label} must be a regular file: ${JSON.stringify(relPath)}`)
+  return fs.readFileSync(resolved)
+}
+
+/**
+ * Compute deterministic SHA-256 digests for a task's declared Verification Contract
+ * (fixtures + evaluator script/command) so post-run tampering is caught by the gate.
+ */
+export function computeContractHashes(contract, taskCwd, task = {}) {
+  if (!contract || typeof contract !== 'object') return null
+  let fixtureHash = null
+  const fixturePaths = Array.isArray(contract.fixturePaths) ? [...new Set(contract.fixturePaths)].sort() : []
+  if (fixturePaths.length > 0) {
+    const chunks = []
+    for (const rel of fixturePaths) {
+      const bytes = hashSafeRelativeFile(taskCwd, rel, 'task.contract.fixturePaths')
+      chunks.push(Buffer.from(`${rel}\0`, 'utf8'), bytes, Buffer.from('\n', 'utf8'))
+    }
+    fixtureHash = sha256Bytes(Buffer.concat(chunks)).slice(0, 16)
+  }
+  let evaluatorHash = null
+  if (typeof contract.evaluatorPath === 'string' && contract.evaluatorPath.trim()) {
+    const bytes = hashSafeRelativeFile(taskCwd, contract.evaluatorPath, 'task.contract.evaluatorPath')
+    evaluatorHash = sha256Bytes(bytes).slice(0, 16)
+  } else {
+    evaluatorHash = sha256Bytes(
+      Buffer.from(
+        canonicalJson({
+          baseline: task.baseline?.cmd ?? null,
+          candidate: task.candidate?.cmd ?? null,
+          score: task.score ?? null,
+        }),
+        'utf8',
+      ),
+    ).slice(0, 16)
+  }
+  return {
+    ...(contract.evaluatorVersion ? { evaluatorVersion: contract.evaluatorVersion } : {}),
+    ...(fixturePaths.length > 0 ? { fixturePaths } : {}),
+    ...(contract.evaluatorPath ? { evaluatorPath: contract.evaluatorPath } : {}),
+    fixtureHash,
+    evaluatorHash,
+  }
+}
+
+/** Re-verify a recorded replay run's contract digests against current files on disk. */
+export function verifyReplayContract(run, task = null, fallbackCwd = process.cwd()) {
+  if (!run?.contract || typeof run.contract !== 'object') return { ok: true, reason: null }
+  const baseCwd = typeof run.cwd === 'string' && run.cwd ? run.cwd : fallbackCwd
+  let current
+  try {
+    current = computeContractHashes(run.contract, baseCwd, task ?? {
+      baseline: { cmd: run.baseline?.cmd },
+      candidate: { cmd: run.candidate?.cmd },
+      score: { type: run.score },
+    })
+  } catch (err) {
+    return { ok: false, reason: `replay-contract-unreadable(${err.message})` }
+  }
+  if (run.contract.fixtureHash && current.fixtureHash !== run.contract.fixtureHash) {
+    return { ok: false, reason: 'replay-fixture-changed' }
+  }
+  if (run.contract.evaluatorHash && current.evaluatorHash !== run.contract.evaluatorHash) {
+    return { ok: false, reason: 'replay-evaluator-changed' }
+  }
+  return { ok: true, reason: null }
 }
 
 /**
@@ -357,6 +474,10 @@ const SHELL =
 export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input }) {
   const started = Date.now()
   let result
+  const containerName =
+    executor.type === 'docker'
+      ? `nebis-replay-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      : null
   const invocation =
     executor.type === 'docker'
       ? {
@@ -370,6 +491,7 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
             stdin: input !== undefined,
             mount: executor.mount ?? 'rw',
             mountSource: executor.mountSource ?? cwd,
+            containerName,
             cmd,
           }),
         }
@@ -405,6 +527,16 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
       ? String(result.stderr).trim().split('\n').slice(-1)[0].slice(0, 300)
       : null
   const errorCode = result.error?.code ?? null
+  // When `docker run` times out, killing the CLI process does NOT stop the
+  // detached container or background child processes inside it. Force-remove
+  // the named container so no orphan process survives the replay run.
+  if (executor.type === 'docker' && containerName && errorCode === 'ETIMEDOUT') {
+    try {
+      spawnSync('docker', ['rm', '-f', containerName], { timeout: 5000, stdio: 'ignore' })
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
   const spawnError =
     (executor.type === 'docker' && errorCode === 'ENOENT' ? 'docker-missing(ENOENT)' : errorCode) ??
     (executor.type === 'docker' && result.status === 125
@@ -581,9 +713,12 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
       : verdictOf(delta, se)
 
+  const contractDigest = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+
   const run = {
     runs: totalRuns,
     score: task.score.type,
+    ...(contractDigest ? { contract: contractDigest } : {}),
     // Carried into the run so the gate compares the gain against the threshold
     // the card declared, even if the card is edited afterwards: the run is the
     // record of the definition that produced the numbers.

@@ -447,6 +447,14 @@ export function scoreHybridDocuments(queryText, docs, { automatic = false, group
 
     return {
       score,
+      breakdown: {
+        lexical: lexicalScore,
+        bm25: bm25Score,
+        stem: stemScore,
+        alias: aliasScore,
+        bilingual: bilingualScore,
+        semantic: semanticScore,
+      },
       match: {
         lexicalScore,
         ...(bm25Score > 0 ? { bm25Score } : {}),
@@ -458,4 +466,25 @@ export function scoreHybridDocuments(queryText, docs, { automatic = false, group
       },
     }
   })
+}
+
+/**
+ * N-008: Pluggable RecallProvider interface.
+ * Default kernel provider is purely offline (zero external dependencies, zero
+ * network/vector DB calls). Custom providers only need `{ id, score(query, docs, opts) }`.
+ */
+export function createHybridRecallProvider() {
+  return {
+    id: 'hybrid-offline',
+    score(query, docs, opts = {}) {
+      return scoreHybridDocuments(query, docs, opts)
+    },
+  }
+}
+
+export function resolveRecallProvider(custom = null) {
+  if (custom && typeof custom.id === 'string' && typeof custom.score === 'function') {
+    return custom
+  }
+  return createHybridRecallProvider()
 }

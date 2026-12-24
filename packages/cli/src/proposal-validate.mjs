@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
-import { replayTaskHash, validateReplayTask } from './replay.mjs'
+import { replayTaskHash, validateReplayTask, verifyReplayContract } from './replay.mjs'
 import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
@@ -17,6 +17,7 @@ import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
+import { loadTeam } from './team.mjs'
 
 
 /**
@@ -26,7 +27,7 @@ import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
  */
 export function verificationStatusOf(proposal) {
   if (proposal?.action === 'retire') {
-    return { status: 'not-applicable', verified: true, label: 'retire' }
+    return { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' }
   }
   if (proposal?.scope === 'skill') {
     const replay = proposal.replay
@@ -42,9 +43,10 @@ export function verificationStatusOf(proposal) {
       replay?.verifiable !== false &&
       replay?.candidateVerified === true &&
       replay?.taskChanged !== true &&
+      replay?.contractChanged !== true &&
       passesGate(proposal, {}, replay).pass
     ) {
-      return { status: 'verified-replay', verified: true, label: 'verified (scripted replay)' }
+      return { status: 'verified-replay', level: 'behavioral', verified: true, label: 'verified (scripted replay)' }
     }
     if (
       !replay &&
@@ -56,16 +58,22 @@ export function verificationStatusOf(proposal) {
     ) {
       return {
         status: 'unverified-before-after',
+        level: 'structural',
         verified: false,
         label: 'unverified (before-after only; no check script)',
       }
     }
-    return { status: 'unverified', verified: false, label: 'unverified (no check script)' }
+    return { status: 'unverified', level: 'unverified', verified: false, label: 'unverified (no check script)' }
   }
   if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r) => String(r).startsWith('evidence-'))) {
-    return { status: 'unverified', verified: false, label: 'unverified (no observed/scripted check)' }
+    return { status: 'unverified', level: 'unverified', verified: false, label: 'unverified (no observed/scripted check)' }
   }
-  return { status: 'unverified-evidence-only', verified: false, label: 'unverified (observed evidence only; no check script)' }
+  return {
+    status: 'unverified-evidence-only',
+    level: 'structural',
+    verified: false,
+    label: 'unverified (observed evidence only; no check script)',
+  }
 }
 
 export const claimWords = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
@@ -306,6 +314,12 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
     applyMemoryHistory(proposal, entries.filter((row) => row !== writes[0]))
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
+  if (proposal.scope === 'skill' && proposal.action !== 'retire' && config?.teamMode === true) {
+    const team = loadTeam({ cwd, config })
+    if (team.usable && team.policies?.includes(proposal.target)) {
+      proposal.shadows = { ...(proposal.shadows ?? {}), scope: 'team', mandatory: true }
+    }
+  }
   const counted = proposalUsage(scope, proposal, cwd, config, usage)
   let risk
   try {
@@ -313,6 +327,19 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
   } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
+  }
+  // 6b. Critical risk is an un-forceable safety boundary (e.g. embedded secrets
+  //     or attempting to shadow a mandatory team policy skill).
+  if (risk.risk === 'critical') {
+    const why = risk.escalate.join(', ') || 'critical-risk'
+    return refuse(
+      'rule',
+      false,
+      why,
+      `${id} is critical risk (${why}) — cannot be auto-merged or bypassed with --force`,
+      3,
+      refusalOf(risk.escalate[0] ?? 'critical-risk'),
+    )
   }
   // 7. The two a human can wave through. Neither settles the proposal.
   const overrode = []
@@ -529,6 +556,8 @@ export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     }
   })()
 
+  const contractCheck = run.contract ? verifyReplayContract(run, null, cwd) : { ok: true, reason: null }
+
   proposal.replay = {
     runId,
     // No `cases` key: the runner executes one baseline/candidate pair, and a
@@ -559,6 +588,7 @@ export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     task: typeof run.task === 'string' ? run.task : null,
     taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
     taskChanged: taskChanged === true,
+    ...(run.contract ? { contract: run.contract, contractChanged: !contractCheck.ok, contractReason: contractCheck.reason } : {}),
     // Which attempt of this measurement this run was. Derived here, from the
     // runs the store still holds, so `accept` sees a proposal waiting while more
     // runs appeared; `classify` reads it and never touches the filesystem.

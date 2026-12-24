@@ -14,7 +14,7 @@ import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
@@ -311,6 +311,31 @@ export function cmdProposal(flags, args, cwd) {
   const release = acquireStoreLock(scope, { cwd })
   try {
     if (action === 'accept') {
+    // Auto-recover any incomplete multi-file accept left by a prior crash.
+    recoverStoreTx(scope, {
+      cwd,
+      handlers: {
+        rollback(tx) {
+          if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
+            if (tx.previousSkillText === null) {
+              if (readSkill(scope, tx.target, { cwd }) !== null) {
+                removeSkill(scope, tx.target, { reason: 'tx:crash-rollback' }, { cwd })
+              }
+            } else if (typeof tx.previousSkillText === 'string') {
+              writeSkill(scope, tx.target, tx.previousSkillText, { reason: 'tx:crash-rollback' }, { cwd })
+            }
+          }
+        },
+        rollForward(tx) {
+          if (tx?.op === 'proposal.accept' && typeof tx.proposalId === 'string') {
+            const already = settledCopy(scope, tx.proposalId, cwd)
+            if (!already) {
+              moveProposal(scope, tx.proposalId, 'pending', 'merged', tx.settleMeta ?? { reason: 'accepted' }, { cwd })
+            }
+          }
+        },
+      },
+    })
     const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
     if (!proposal) {
       // "Already merged" is the settled case the exit-code table reserves `4`
@@ -361,6 +386,17 @@ export function cmdProposal(flags, args, cwd) {
       // of the previous body that does not depend on the version snapshot landing,
       // and it is what an interrupted apply has to put back.
       previousSkill = readSkill(scope, proposal.target, { cwd })
+      beginStoreTx(
+        scope,
+        {
+          op: 'proposal.accept',
+          proposalId: id,
+          proposalScope: 'skill',
+          target: proposal.target,
+          previousSkillText: previousSkill ? previousSkill.text : null,
+        },
+        { cwd },
+      )
       try {
         if (previousSkill !== null && previousSkill.text === text) {
           // This proposal's own body is already on disk: finish it with the hashes
@@ -378,6 +414,7 @@ export function cmdProposal(flags, args, cwd) {
           wroteSkill = true
         }
       } catch (err) {
+        finishStoreTx(scope, { cwd })
         if (err instanceof ValidationError) {
           // Defence in depth: the judge already refuses an unusable body, so
           // nothing reaches here today. It stays because `writeSkill` guards
@@ -421,33 +458,41 @@ export function cmdProposal(flags, args, cwd) {
       }
     }
 
+    const settleMeta = {
+      reason: 'accepted',
+      risk: risk.risk,
+      beforeHash,
+      afterHash,
+      memoryId,
+      // 合并后的 memoryId 指向生效行，另存原提案的目标以便核验修订来源。
+      ...(proposal.scope === 'memory' && proposal.action === 'amend' ? { sourceMemoryId: proposal.memoryId } : {}),
+      // `--force` is a human override, not a pass. Record which rule was
+      // overridden, or a forced merge is indistinguishable afterwards from
+      // one that cleared the gate on its own evidence.
+      forced: Boolean(flags.force),
+      overrode: overrideReason,
+    }
+    commitStoreTx(
+      scope,
+      {
+        op: 'proposal.accept',
+        proposalId: id,
+        proposalScope: proposal.scope,
+        target: proposal.target,
+        settleMeta,
+      },
+      { cwd },
+    )
     try {
-      moveProposal(
-        scope,
-        id,
-        'pending',
-        'merged',
-        {
-          reason: 'accepted',
-          risk: risk.risk,
-          beforeHash,
-          afterHash,
-          memoryId,
-          // 合并后的 memoryId 指向生效行，另存原提案的目标以便核验修订来源。
-          ...(proposal.scope === 'memory' && proposal.action === 'amend' ? { sourceMemoryId: proposal.memoryId } : {}),
-          // `--force` is a human override, not a pass. Record which rule was
-          // overridden, or a forced merge is indistinguishable afterwards from
-          // one that cleared the gate on its own evidence.
-          forced: Boolean(flags.force),
-          overrode: overrideReason,
-        },
-        { cwd },
-      )
+      moveProposal(scope, id, 'pending', 'merged', settleMeta, { cwd })
+      finishStoreTx(scope, { cwd })
     } catch (err) {
       // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文。
       if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
+        finishStoreTx(scope, { cwd })
         die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Inspect the proposal buckets and ledger.`, 2)
       }
+      finishStoreTx(scope, { cwd })
       // The change is already in the store and the proposal is not settled. Left
       // there, it is live but the record says it never happened: the next `accept`
       // refuses it as `add-over-existing` and files it under `rejected/`, and a

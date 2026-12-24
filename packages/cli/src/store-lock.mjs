@@ -104,6 +104,7 @@ publish/
 usage.jsonl
 .lock
 .lock.steal
+.tx/
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */
@@ -159,6 +160,79 @@ export function acquireStoreLock(scope, opts = {}) {
   const paths = layout(scope, opts)
   ensureStoreRoot(scope, paths.root)
   return acquireFileLock(path.join(paths.root, '.lock'), opts)
+}
+
+/* ----------------------------------------------------- store tx journal */
+
+export function txJournalPath(scope, opts = {}) {
+  return path.join(layout(scope, opts).root, '.tx', 'active.json')
+}
+
+export function readPendingStoreTx(scope, opts = {}) {
+  const file = txJournalPath(scope, opts)
+  if (!exists(file)) return null
+  try {
+    const parsed = readJson(file)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function beginStoreTx(scope, record, opts = {}) {
+  const file = txJournalPath(scope, opts)
+  const tx = {
+    txId: `tx-${Date.now().toString(36)}-${process.pid}`,
+    phase: 'prepared',
+    startedAt: nowIso(),
+    ...record,
+  }
+  writeJsonAtomic(file, tx, writeMode(scope))
+  return tx
+}
+
+export function commitStoreTx(scope, patch = {}, opts = {}) {
+  const file = txJournalPath(scope, opts)
+  const current = readPendingStoreTx(scope, opts) ?? {}
+  const updated = {
+    ...current,
+    ...patch,
+    phase: 'committed',
+    committedAt: nowIso(),
+  }
+  writeJsonAtomic(file, updated, writeMode(scope))
+  return updated
+}
+
+export function finishStoreTx(scope, opts = {}) {
+  const file = txJournalPath(scope, opts)
+  try {
+    if (exists(file)) fs.unlinkSync(file)
+  } catch {
+    /* already cleaned */
+  }
+}
+
+/**
+ * Recover a store transaction left behind by a crashed writer (SIGKILL / power
+ * loss). Callers must hold the store lock before invoking this.
+ *
+ *   - `prepared`: main artifact write may be partial or uncommitted -> run
+ *     `rollback(tx)` to restore the prior state, then clear the journal.
+ *   - `committed`: main artifact landed, settle (moveProposal/ledger) may be
+ *     incomplete -> run `rollForward(tx)` idempotently, then clear the journal.
+ */
+export function recoverStoreTx(scope, { cwd, home, handlers = {} } = {}) {
+  const tx = readPendingStoreTx(scope, { cwd, home })
+  if (!tx) return { recovered: false, action: null, txId: null }
+  if (tx.phase === 'committed') {
+    if (typeof handlers.rollForward === 'function') handlers.rollForward(tx)
+    finishStoreTx(scope, { cwd, home })
+    return { recovered: true, action: 'rolled_forward', txId: tx.txId ?? null }
+  }
+  if (typeof handlers.rollback === 'function') handlers.rollback(tx)
+  finishStoreTx(scope, { cwd, home })
+  return { recovered: true, action: 'rolled_back', txId: tx.txId ?? null }
 }
 
 /**

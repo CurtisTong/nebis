@@ -60,6 +60,16 @@ escalation from a serious one without opening the file.
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
 - `replay-task-changed`: the task card was edited after the run.
+- `replay-fixture-changed` / `replay-evaluator-changed` / `replay-contract-changed`:
+  a fixture file or evaluator script locked by the task's `contract` changed on
+  disk after the replay run completed; re-run the replay task against the
+  current contract files.
+- `secret-in-proposal(<findings>)`: **critical** — the proposal contains
+  secret-shaped credentials; never auto-merged and cannot be bypassed with
+  `--force`.
+- `shadows-team-mandatory-policy`: **critical** — the proposal attempts to shadow
+  a mandatory team policy skill; never auto-merged and cannot be bypassed with
+  `--force`.
 - `run-selected(k/n)`: this run is the k-th usable measurement of the same
   measurement (n in total), identified by the card's id, the candidate body and
   the baseline body. Editing a card keeps the count; a *new* card starts one — so

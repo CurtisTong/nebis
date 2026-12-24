@@ -58,6 +58,7 @@ export const DEFAULTS = {
   // accident is still a fallback that will disagree the moment a default moves.
   REPLAY_EXECUTOR: 'local',
   REPLAY_IMAGE: null,
+  REPLAY_PROJECT_MOUNT: null,
   REPLAY_REQUIRE_ISOLATION: false,
   REPLAY_REQUIRE_IMAGE_DIGEST: false,
   // Default is `before-after` so non-scripted playbooks/SOPs can pass the gate
@@ -193,7 +194,7 @@ export function resolveSkillVerification(proposal, cfg = {}) {
   }
 }
 
-function skillVerificationRulesError(value) {
+export function skillVerificationRulesError(value) {
   if (!Array.isArray(value)) return 'must be an array of verification rules'
   if (value.length > 32) return 'may contain at most 32 rules'
   for (let index = 0; index < value.length; index += 1) {
@@ -350,6 +351,9 @@ export function checkConfigValues(raw = {}) {
   }
   if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
     bad('REPLAY_IMAGE', 'must be an image reference or null')
+  }
+  if ('REPLAY_PROJECT_MOUNT' in raw && raw.REPLAY_PROJECT_MOUNT !== null && !['ro', 'snapshot', 'rw'].includes(raw.REPLAY_PROJECT_MOUNT)) {
+    bad('REPLAY_PROJECT_MOUNT', 'must be ro, snapshot, rw or null')
   }
   // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
   // broken entry rather than a typo the tool can absorb. `schedule` prints them
