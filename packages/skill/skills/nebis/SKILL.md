@@ -41,7 +41,7 @@ license: MIT
                                        │ 新会话：nebis reflect --compact --json
                                        ▼
                            nebis propose --file proposal.json（0..N）
-                                       │ nebis reflect --done（低风险新增记忆默认自动合入并安全导出 nebis-memory）
+                                       │ nebis reflect --done（默认关闭自动合入，提案留待人工审阅；显式开启 AUTO_MERGE_MEMORY_ADD 时自动合入低风险新增记忆）
                                        ▼
                            其余提案人工审阅：nebis proposal accept / reject <id>
                                        │ nebis export --write

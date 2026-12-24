@@ -229,6 +229,7 @@ nebis remote provider doctor
 | `MAX_PROPOSALS_PER_BATCH` | 每个作用域的待审提案上限（默认 `3`） |
 | `MAX_SKILLS`、`SKILL_DESC_BUDGET_PCT`、`BUDGET_RATIO`、`CONTEXT_TOKENS` | 技能数量与上下文预算上限（`CONTEXT_TOKENS` 默认 `200000`） |
 | `AUTO_MERGE_MEMORY_ADD`、`AUTO_MERGE_ROLLBACK_DAYS` | 自动合入开关（默认 `false`，按需开启 `true`）与 T+7 审计窗口（`7` 天） |
+| `KNOWLEDGE_EXPIRY_WINDOW_DAYS` | `7` —— 即将过期预警窗口（`1`–`365` 天），在 `knowledge` 与 `today` 中标出 `expiring-soon` 记忆 |
 | `DAILY_BATCH`、`WEEKLY_REPLAY` | `nebis schedule` 输出的计划时间 |
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
@@ -380,7 +381,7 @@ nebis remote provider doctor
 - **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已在 macOS 下完成测试覆盖，尚未在 Windows 实机运行。
 - **Cursor**：配置结构仅依据厂商文档编写，本地无实机安装包对照。
 - **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）。
-- **ZCode**：桌面回归测试（`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2 与卸载流程。
+- **ZCode**：可选的桌面真机测试（不计入 `npm test`；`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2、复发证据、健康度与卸载流程。
 - **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
 ### npm：作用域与七个受信任发布者
@@ -429,7 +430,7 @@ nebis remote provider doctor
 
 ## 开发
 
-需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
+需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。离线效果基准跑 `npm run eval:offline`，汇总质量报告跑 `npm run quality`。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
 
 ## 许可
 

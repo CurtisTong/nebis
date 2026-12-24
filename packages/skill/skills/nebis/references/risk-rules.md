@@ -312,11 +312,11 @@ than in the tables above, so they are named here. Every one of them moves the pr
 skill bodies, so a memory change is governed by the risk table (an `add` is low, an
 amend or retire is high) rather than by a noise floor.
 
-## Auto-merge (on by default)
+## Auto-merge (off by default)
 
-通用 CLI（`reflect --done`）与 DSH（`reflect-submit`）共用同一套默认开启的全自动边界：
+通用 CLI（`reflect --done`）默认关闭自动合入，提案保留在待审队列；显式启用时与 DSH（`reflect-submit`）共用同一套全自动边界：
 
-- 通用 CLI 由 `AUTO_MERGE_MEMORY_ADD` 控制（默认 `true`，设为 `false` 可关闭）；DSH 的 `reflect-submit` 按本次提交的 `auto` 授权判断（DSH 默认开启全自动，`auto: false` 仅提交待审项）。
+- 通用 CLI 由 `AUTO_MERGE_MEMORY_ADD` 控制（默认 `false`，显式设为 `true` 后启用）；DSH 的 `reflect-submit` 按本次提交的 `auto` 授权判断（团队模式下由 `nebis-team.json` 的 `policy.autoMergeMemoryAdd` 强制覆盖，默认 `false` 且本地配置或 `submission.auto: true` 均不可绕过）；
 - 仅限 `scope: memory`、`action: add`（绝不自动合入 `amend`、`retire` 或任何技能变更）；
 - 声明且内核推导的置信度至少为 `medium`（机械信号 S1 或至少两条独立会话证据；声明 `high` 仍须推导也为 `high`，仅自报高置信度会被跳过，原因 `confidence-not-earned`）；
 - `classify` 返回 `low` 风险且无任何升级项（无重复、无复活退役项、无遮蔽、无超预算或夸大证据）；

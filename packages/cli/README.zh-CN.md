@@ -51,9 +51,9 @@ hook / record / reflect / reflect-submit / propose / proposal  采集、复盘�
 today / knowledge / corrections / recurrence / patterns / stale  今日待办、知识治理与重复纠正
 recall / gaps / health / conflicts / improve                召回、健康度、冲突与草稿
 ui                                                          汇总或导出离线 AI 资产库页面（nebis-ui 启动本机写回桥接）
-add <text…>                                                 一步记录、采纳并导出规则或技能（记忆支持 --when、--not-when、--tags、--valid-until；另支持 --skill、--draft、--no-export）
+add <text…>                                                 一步记录、采纳并导出规则或技能（记忆支持 --when、--not-when、--tags、--aliases、--valid-until；另支持 --skill、--draft、--no-export）
 import [--file <path>]                                      导入 JSON/文本或对话片段（--draft、--write）
-mcp [--scope project|user] [--host <id>] [--list|--examples]  启动 stdio MCP 服务（recall、capture [when/notWhen/tags/validUntil]、list_assets）
+mcp [--scope project|user] [--host <id>] [--list|--examples]  启动 stdio MCP 服务（recall、capture [when/notWhen/tags/aliases/validUntil]、list_assets）
 export --pack workbuddy [--skill <name>] [--out <dir>] [--write]  生成 WorkBuddy 技能上传 zip
 asset / remote / ops                                        分组命名空间（资产、远端、运维）
 replay / skills / versions / usage / promote / gc / audit   回放、技能版本、清理与审计

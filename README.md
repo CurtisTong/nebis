@@ -227,6 +227,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `MAX_PROPOSALS_PER_BATCH` | Pending proposals ceiling per scope (`3` by default) |
 | `MAX_SKILLS`, `SKILL_DESC_BUDGET_PCT`, `BUDGET_RATIO`, `CONTEXT_TOKENS` | Skill count and context budget ceilings (`CONTEXT_TOKENS`: `200000`) |
 | `AUTO_MERGE_MEMORY_ADD`, `AUTO_MERGE_ROLLBACK_DAYS` | Auto-merge switch (`false` by default; opt-in `true`) and T+7 audit window (`7` days) |
+| `KNOWLEDGE_EXPIRY_WINDOW_DAYS` | `7` — days ahead (`1`–`365`) to flag active memory as `expiring-soon` in `knowledge` / `today` |
 | `DAILY_BATCH`, `WEEKLY_REPLAY` | Times printed by `nebis schedule` |
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
@@ -379,7 +380,7 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is implemented and smoke-tested on macOS, not yet executed on Windows.
 - **Cursor**: `Cursor: nothing to diff against` — hook wiring is `schema documented, not run here`.
 - **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store).
-- **ZCode**: Desktop test (`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, and uninstall with a loopback model stub.
+- **ZCode**: The optional desktop test (not part of `npm test`; `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, recurrence, health, and uninstall with a loopback model stub.
 - **WorkBuddy desktop**: Verified on WorkBuddy 5.13.2 (macOS): `~/.workbuddy/mcp.json` accepted, first connection trusted in MCP 服务管理, 3/3 tools enabled (`recall`, `capture`, `list_assets`), a real model `capture(write:true)` recorded `tool=workbuddy, source=agent`, and after `proposal accept` + `export --pack workbuddy --write` both zips uploaded via 上传技能 (security scan: no risk) and the next task loaded `nebis-memory` and `recall` hit the new claim. See [the quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 ### npm: a scope and seven trusted publishers
@@ -428,7 +429,7 @@ The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled)
 
 ## Development
 
-Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core/doc checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
+Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-scope-team`, `smoke-contracts-cli`, `smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Run `npm run eval:offline` for offline quality benchmarks and `npm run quality` for the consolidated quality report. Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
 
 ## License
 

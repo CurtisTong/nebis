@@ -317,6 +317,9 @@ test('D1 removal: eval group, removed commands, removed source modules, analytic
     assert.equal(res.status, 2, `removed command '${cmd}' must fail as unknown`)
     assert.match(res.stderr, /unknown command/i, `removed command '${cmd}' reports unknown command`)
   }
+  const desktopTest = fs.readFileSync(path.join(cliRoot, 'test', 'zcode-desktop.mjs'), 'utf8')
+  const staleCalls = REMOVED_COMMANDS.filter((cmd) => new RegExp(`nebis\\(['"]${cmd}['"]`).test(desktopTest))
+  assert.deepEqual(staleCalls, [], 'optional ZCode desktop test must not call removed commands')
 })
 
 test('D2 slim today: core L1 command returns actionable summary without BI/feedback dependencies', (t) => {
