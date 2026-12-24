@@ -137,7 +137,7 @@
 {"id":"c137","text":"Use sha256 instead of md5 for the content fingerprint.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
 {"id":"c138","text":"Log to stderr instead of stdout so --json stays clean.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
 {"id":"c139","text":"Use BigInt instead of Number for 64-bit snowflake IDs.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
-{"id":"c140","text":"Change the retry delay to exponential backoff.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
+{"id":"c140","text":"Change the retry delay to exponential backoff.","isCorrection":false,"category":null,"temporary":false,"slice":"instruction_en"}
 {"id":"c141","text":"Split this helper into its own module instead.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
 {"id":"c142","text":"Use spawnSync with an argv array instead of a shell string.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
 {"id":"c143","text":"Rename the flag to --dry-run instead of --preview.","isCorrection":true,"category":"instruction","temporary":false,"slice":"instruction_en"}
@@ -158,21 +158,21 @@
 {"id":"c158","text":"不，先回滚刚才那次编辑。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
 {"id":"c159","text":"别加外部包，原生实现就行。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
 {"id":"c160","text":"不要自动格式化整个文件。","isCorrection":true,"category":"negation","temporary":false,"slice":"negation_mixed"}
-{"id":"c161","text":"这次先跳过 lint，我本地调试完再开。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c161","text":"这次先跳过 lint，我本地调试完再开。","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
 {"id":"c162","text":"临时把超时改成 60 秒，跑完这批就改回去。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
-{"id":"c163","text":"这轮先不用跑全量测试，只跑 smoke。","isCorrection":true,"category":"negation","temporary":true,"slice":"temporary_mixed"}
-{"id":"c164","text":"仅限当前任务，把日志级别调成 debug。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c163","text":"这轮先不用跑全量测试，只跑 smoke。","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
+{"id":"c164","text":"仅限当前任务，把日志级别调成 debug。","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
 {"id":"c165","text":"暂时先用 mock 数据代替真实接口。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
 {"id":"c166","text":"这一次不对也没关系，先把脚本跑通再改。","isCorrection":true,"category":"explicit","temporary":true,"slice":"temporary_mixed"}
 {"id":"c167","text":"本次发布先手动改一下版本号。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
 {"id":"c168","text":"这回先改成单线程跑，方便看堆栈。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
-{"id":"c169","text":"Just once, disable strict mode for this migration.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c169","text":"Just once, disable strict mode for this migration.","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
 {"id":"c170","text":"For now, use a hardcoded fixture instead of the live API.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
-{"id":"c171","text":"This time, skip the Docker build step.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
-{"id":"c172","text":"Temporarily bump the limit to 100 for this debug session.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c171","text":"This time, skip the Docker build step.","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
+{"id":"c172","text":"Temporarily bump the limit to 100 for this debug session.","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
 {"id":"c173","text":"One-off request: output CSV instead of JSON for this report.","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
 {"id":"c174","text":"Don't run the full suite this turn, just the parser test.","isCorrection":true,"category":"negation","temporary":true,"slice":"temporary_mixed"}
-{"id":"c175","text":"只限当前脚本，允许读本地 /tmp 目录。","isCorrection":true,"category":"instruction","temporary":true,"slice":"temporary_mixed"}
+{"id":"c175","text":"只限当前脚本，允许读本地 /tmp 目录。","isCorrection":false,"category":null,"temporary":true,"slice":"temporary_mixed"}
 {"id":"c176","text":"What is wrong with this build?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
 {"id":"c177","text":"Why did the CI pipeline fail on macOS?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}
 {"id":"c178","text":"How do we redo the index if it gets corrupted?","isCorrection":false,"category":null,"temporary":false,"slice":"negative_questions"}

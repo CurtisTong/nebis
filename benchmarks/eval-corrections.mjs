@@ -68,7 +68,8 @@ export function evaluateCorrections(rows) {
     if (row.isCorrection && strictPred) strictTp += 1
     if (!row.isCorrection && strictPred) strictFp += 1
     if (row.isCorrection && pred && predCat === 'candidate') candidateCaptured += 1
-    const predTemp = isTemporaryCorrection(row.text)
+    const predTemp = pred && isTemporaryCorrection(row.text)
+    const isTempCorrection = Boolean(row.isCorrection && row.temporary)
     const slice = row.slice ?? 'default'
     if (!bySlice.has(slice)) {
       bySlice.set(slice, { total: 0, tp: 0, fp: 0, fn: 0, tn: 0 })
@@ -96,9 +97,9 @@ export function evaluateCorrections(rows) {
       bucket.tn += 1
     }
 
-    if (row.temporary && predTemp) tempTp += 1
-    else if (!row.temporary && predTemp) tempFp += 1
-    else if (row.temporary && !predTemp) tempFn += 1
+    if (isTempCorrection && predTemp) tempTp += 1
+    else if (!isTempCorrection && predTemp) tempFp += 1
+    else if (isTempCorrection && !predTemp) tempFn += 1
   }
 
   const precision = pct(tp, tp + fp)
@@ -165,7 +166,7 @@ function formatReport(report, showErrors = 10) {
     `  Confusion: TP=${report.confusion.tp}  FP=${report.confusion.fp}  FN=${report.confusion.fn}  TN=${report.confusion.tn}`,
     `  Category accuracy (on TP): ${report.categoryAccuracyOnTp.rate}% (${report.categoryAccuracyOnTp.correct}/${report.categoryAccuracyOnTp.total})`,
     `  Layered capture: strict P=${report.layered.strictPrecision}% R=${report.layered.strictRecall}% (TP=${report.layered.strictTp}) + candidate captured=${report.layered.candidateCaptured}`,
-    `  Temporary flag: P=${report.temporary.precision}%  R=${report.temporary.recall}%  F1=${report.temporary.f1}%`,
+    `  Temporary flag (on detected corrections): P=${report.temporary.precision}%  R=${report.temporary.recall}%  F1=${report.temporary.f1}%`,
     '',
     'By slice:',
   ]

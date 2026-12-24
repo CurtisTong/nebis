@@ -2,8 +2,9 @@
 /**
  * Offline evaluation for `nebis recall` over a synthetic bilingual corpus.
  *
- * Measures Recall@1, Recall@3, MRR on positive queries (`lexical`, `synonym`,
- * `bilingual`) and Precision@3 / False-Recall Rate on `negative` queries.
+ * Measures Recall@1, Recall@3, MRR, and returned-item precision
+ * (`relevantReturned / totalReturned`) on positive queries (`lexical`,
+ * `synonym`, `bilingual`), plus False-Recall Rate on `negative` queries.
  *
  * Usage:
  *   node benchmarks/eval-recall.mjs [--corpus <path>] [--queries <path>] [--limit 3] [--json] [--show-errors <n>]
@@ -18,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const CLI_BIN = path.join(REPO_ROOT, 'packages', 'cli', 'bin', 'nebis.mjs')
-const DEFAULT_CORPUS = path.join(__dirname, 'recall', 'corpus-aliases.json')
+const DEFAULT_CORPUS = path.join(__dirname, 'recall', 'corpus.json')
 const DEFAULT_QUERIES = path.join(__dirname, 'recall', 'queries.jsonl')
 
 function pct(num, den) {
@@ -188,6 +189,7 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       [`recallAt${limit}`]: pct(hitAtK, posTotal),
       mrr: round(posTotal ? mrrSum / posTotal : 0),
       precisionAtReturned: pct(relevantReturnedOnPos, totalReturnedOnPos),
+      avgReturnedOnPos: round(posTotal ? totalReturnedOnPos / posTotal : 0, 2),
       falseRecallRate: pct(negFalseRecall, negTotal),
       avgRecalledBytes: round(queries.length ? totalBytes / queries.length : 0, 1),
       avgRecalledEstTokens: round(queries.length ? totalEstTokens / queries.length : 0, 1),
@@ -205,7 +207,7 @@ function formatReport(report, showErrors = 10) {
   const lines = [
     `Recall Baseline (${report.totalQueries} queries: ${report.positiveQueries} pos / ${report.negativeQueries} neg, limit=${k})`,
     `  Recall@1: ${report.recallAt1}%   Recall@${k}: ${report[`recallAt${k}`]}%   MRR: ${report.mrr}`,
-    `  Precision (on pos returned): ${report.precisionAtReturned}%   False-Recall Rate (on neg): ${report.falseRecallRate}%`,
+    `  Precision (on pos returned): ${report.precisionAtReturned}% (avgReturned=${report.avgReturnedOnPos})   False-Recall Rate (on neg): ${report.falseRecallRate}%`,
     `  Avg recalled payload: ${report.avgRecalledBytes} bytes (~${report.avgRecalledEstTokens} est tokens)`,
     '',
     'By slice:',

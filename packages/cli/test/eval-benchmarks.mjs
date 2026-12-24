@@ -32,11 +32,13 @@ test('eval-corrections: 240-row dataset is valid, secret-free, and produces metr
   const report = evaluateCorrections(rows)
   assert.equal(report.total, rows.length)
   assert.equal(report.confusion.tp + report.confusion.fp + report.confusion.fn + report.confusion.tn, rows.length)
-  assert.ok(report.precision >= 0 && report.precision <= 100)
-  assert.ok(report.recall >= 0 && report.recall <= 100)
+  assert.ok(report.precision >= 95, `expected precision >= 95, got ${report.precision}`)
+  assert.ok(report.recall >= 90, `expected recall >= 90, got ${report.recall}`)
+  assert.ok(report.f1 >= 92, `expected f1 >= 92, got ${report.f1}`)
   assert.ok(report.layered && typeof report.layered.strictTp === 'number')
-  assert.ok(typeof report.layered.strictPrecision === 'number')
+  assert.ok(report.layered.strictPrecision >= 95, `expected strict precision >= 95, got ${report.layered.strictPrecision}`)
   assert.ok(typeof report.layered.candidateCaptured === 'number')
+  assert.ok(report.temporary.f1 >= 85, `expected temporary F1 >= 85, got ${report.temporary.f1}`)
 })
 
 test('eval-recall: bilingual + synonym + negative corpus runs cleanly', () => {
@@ -47,19 +49,31 @@ test('eval-recall: bilingual + synonym + negative corpus runs cleanly', () => {
   for (const q of queries) {
     assert.deepEqual(findSecrets(q.query), [], `secret found in query ${q.id}`)
   }
-  const report = evaluateRecall({ corpus, queries, limit: 3 })
-  assert.equal(report.totalQueries, queries.length)
-  assert.ok(report.slices.lexical && report.slices.synonym && report.slices.bilingual && report.slices.negative)
-  assert.ok(report.recallAt3 >= 95, `expected alias corpus Recall@3 >= 95, got ${report.recallAt3}`)
-  assert.ok(report.slices.synonym.recallAt3 >= 95, `expected synonym Recall@3 >= 95, got ${report.slices.synonym.recallAt3}`)
-  assert.ok(report.slices.bilingual.recallAt3 >= 95, `expected bilingual Recall@3 >= 95, got ${report.slices.bilingual.recallAt3}`)
-  assert.ok(report.falseRecallRate <= 10, `expected false recall <= 10%, got ${report.falseRecallRate}`)
-  const aliasCorpus = JSON.parse(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'recall', 'corpus-aliases.json'), 'utf8'))
-  assert.ok(aliasCorpus.memory.some((item) => Array.isArray(item.aliases) && item.aliases.length > 0))
+  const baselineReport = evaluateRecall({ corpus, queries, limit: 3 })
+  assert.equal(baselineReport.totalQueries, queries.length)
+  assert.ok(
+    baselineReport.slices.lexical &&
+      baselineReport.slices.synonym &&
+      baselineReport.slices.bilingual &&
+      baselineReport.slices.negative,
+  )
+  assert.ok(baselineReport.recallAt3 >= 60, `expected baseline Recall@3 >= 60, got ${baselineReport.recallAt3}`)
+  assert.ok(
+    baselineReport.slices.lexical.recallAt3 >= 95,
+    `expected baseline lexical Recall@3 >= 95, got ${baselineReport.slices.lexical.recallAt3}`,
+  )
+  assert.ok(baselineReport.falseRecallRate <= 10, `expected baseline false recall <= 10%, got ${baselineReport.falseRecallRate}`)
+  assert.ok(typeof baselineReport.avgReturnedOnPos === 'number' && baselineReport.avgReturnedOnPos > 0)
 
-  const baseline = JSON.parse(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'recall', 'corpus.json'), 'utf8'))
-  const baselineReport = evaluateRecall({ corpus: baseline, queries, limit: 3 })
-  assert.ok(baselineReport.recallAt3 >= 50 && baselineReport.recallAt3 < report.recallAt3, 'alias corpus should improve over baseline')
+  const aliasCorpusPath = path.join(repoRoot, 'benchmarks', 'recall', 'corpus-aliases.json')
+  const { corpus: aliasCorpus } = loadRecallBenchmark({ corpusPath: aliasCorpusPath })
+  assert.ok(aliasCorpus.memory.some((item) => Array.isArray(item.aliases) && item.aliases.length > 0))
+  const aliasReport = evaluateRecall({ corpus: aliasCorpus, queries, limit: 3 })
+  assert.ok(aliasReport.recallAt3 >= 95, `expected alias corpus Recall@3 >= 95, got ${aliasReport.recallAt3}`)
+  assert.ok(aliasReport.slices.synonym.recallAt3 >= 95, `expected synonym Recall@3 >= 95, got ${aliasReport.slices.synonym.recallAt3}`)
+  assert.ok(aliasReport.slices.bilingual.recallAt3 >= 95, `expected bilingual Recall@3 >= 95, got ${aliasReport.slices.bilingual.recallAt3}`)
+  assert.ok(aliasReport.falseRecallRate <= 10, `expected alias false recall <= 10%, got ${aliasReport.falseRecallRate}`)
+  assert.ok(baselineReport.recallAt3 < aliasReport.recallAt3, 'alias corpus should improve over baseline')
 })
 
 test('eval-recall: --queries overrides the default query fixture', () => {
@@ -92,9 +106,15 @@ test('eval-e2e: mock driver produces OFF vs ON comparison metrics', () => {
   assert.equal(report.runsPerTask, 2)
   assert.equal(report.off.totalRuns, 20)
   assert.equal(report.on.totalRuns, 20)
-  // With nebis ON, recurrence rate must drop relative to OFF in the mock baseline
+  // With nebis ON, recurrence rate must drop relative to OFF and meet baseline quality floors
   assert.ok(report.on.recurrenceRate < report.off.recurrenceRate)
   assert.ok(report.on.passRate > report.off.passRate)
+  assert.ok(
+    report.on.expectedRuleRecallRate >= 85,
+    `expected E2E baseline expectedRuleRecallRate >= 85, got ${report.on.expectedRuleRecallRate}`,
+  )
+  assert.ok(report.on.passRate >= 85, `expected E2E baseline passRate >= 85, got ${report.on.passRate}`)
+  assert.ok(report.on.recurrenceRate <= 15, `expected E2E baseline recurrenceRate <= 15, got ${report.on.recurrenceRate}`)
 })
 
 test('eval-e2e: external driver gets redacted task payload and seeded skills', () => {
