@@ -20,11 +20,12 @@ import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
-import { acceptAllInteractively, acceptProposal, rejectPendingProposal, rollbackProposal } from './proposal-apply.mjs'
+import { acceptAllInteractively, refreshMemorySkill, rejectPendingProposal, rollbackProposal, undoSkillWrite } from './proposal-apply.mjs'
 import {
   PATCH_PREVIEW_CHARS,
   PATCH_PREVIEW_LINES,
   applyMemoryHistory,
+  judgeProposal,
   applyRejectionHistory,
   checkProposalLimit,
   hydrateReplay,
@@ -309,7 +310,237 @@ export function cmdProposal(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
-    if (action === 'accept') return acceptProposal(scope, id, flags, cwd, config)
+    if (action === 'accept') {
+    const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
+    if (!proposal) {
+      // "Already merged" is the settled case the exit-code table reserves `4`
+      // for; an id that exists nowhere is a bad invocation (`2`). Both used to
+      // be a plain `die`, which reported `1` and told the caller nothing.
+      const done = settledCopy(scope, id, cwd)
+      if (done) die(`${id} is already ${done.bucket}; nothing to accept`, 4)
+      die(noProposalHere(id, scope, cwd), 2)
+    }
+    if (flags['review-token'] !== undefined && flags['review-token'] !== sha256(JSON.stringify(proposal))) {
+      die(`${id} changed after review. Review the pending proposal again.`, 3)
+    }
+    if (proposal.id !== id) die(`proposal ${id} is stored under a different id (${proposal.id})`, 3)
+    const settled = settledCopy(scope, id, cwd)
+    if (settled) {
+      die(
+        `${id} is already ${settled.bucket}; the pending copy is a duplicate (an interrupted move). ` +
+          `Inspect ${id}.json in both directories before deleting either`,
+        4,
+      )
+    }
+
+    // One definition of "what would accept do with this", shared with `report`
+    // and `explain`: the preview cannot drift from the command it previews,
+    // because there is no second copy of the order for it to drift into.
+    const decision = judgeProposal(scope, proposal, { cwd, config, force: Boolean(flags.force) })
+    if (!decision.merge) {
+      // A refusal that settles frees the pending slot with the kernel's own
+      // sentence; one that does not leaves the proposal waiting for a human.
+      if (decision.settle) moveProposal(scope, id, 'pending', 'rejected', { reason: decision.reason }, { cwd })
+      die(decision.message, decision.exit)
+    }
+    const { risk, overrode: overrideReason } = decision
+
+    let beforeHash = null
+    let afterHash = null
+    let memoryId = null
+    // The body `accept` replaced, kept so a settle that fails can put it back.
+    let previousSkill = null
+    // False when the target already held this patch: an apply that died between the
+    // write and the settle. There is then nothing to put back, and saying so is the
+    // difference between a rollback and a claim of one.
+    let wroteSkill = false
+    if (proposal.scope === 'skill') {
+      const text = proposal.patch?.after
+      if (!text) die(`${id} has no patch.after to apply`)
+      // What the target holds now, captured before the write: it is the only copy
+      // of the previous body that does not depend on the version snapshot landing,
+      // and it is what an interrupted apply has to put back.
+      previousSkill = readSkill(scope, proposal.target, { cwd })
+      try {
+        if (previousSkill !== null && previousSkill.text === text) {
+          // This proposal's own body is already on disk: finish it with the hashes
+          // apply would have recorded, without writing again. For `add` there is no
+          // prior body, so a rollback still removes the skill instead of restoring
+          // an identical one; for `amend` the prior body is the one the proposal
+          // recorded, and the interrupted write already stored it as a version — so
+          // a rollback restores that instead of rewriting what it means to undo.
+          afterHash = previousSkill.hash.slice(0, 12)
+          beforeHash = proposal.action === 'amend' ? (proposal.baseHash ?? null) : null
+        } else {
+          const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+          beforeHash = written.before
+          afterHash = written.after
+          wroteSkill = true
+        }
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          // Defence in depth: the judge already refuses an unusable body, so
+          // nothing reaches here today. It stays because `writeSkill` guards
+          // every writer, and a body that can never be applied must not keep a
+          // pending slot — the same reason a refusal the judge settles moves the
+          // proposal to `rejected/` before it dies.
+          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          die(`${id} rejected: ${err.message}`, 3)
+        }
+        // A read-only or full store is a normal failure, not a bug: print the
+        // cause instead of a stack trace, and say where the proposal stands.
+        die(
+          `${id} not applied: could not write skill ${proposal.target} (${err.code ?? err.message}). ` +
+            `The proposal is still pending; fix the store and re-run.`,
+          2,
+        )
+      }
+    } else if (decision.appliedId) {
+      memoryId = decision.appliedId
+    } else if (proposal.scope === 'memory') {
+      if (proposal.action === 'add') {
+        const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
+        const entry = appendProposalMemory(scope, proposal, project, { cwd })
+        memoryId = entry.id
+      } else if (proposal.action === 'amend') {
+        const amended = amendMemory(scope, proposal, { cwd })
+        if (amended.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
+          die(`${id} rejected: ${amended.error}`, 3)
+        }
+        memoryId = amended.id
+      } else if (proposal.action === 'retire') {
+        const retired = retireMemory(scope, proposal, { cwd })
+        if (retired.error) {
+          moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
+          die(`${id} rejected: ${retired.error}`, 3)
+        }
+        memoryId = retired.id
+      } else {
+        die(`${id}: unknown memory action: ${proposal.action}`, 3)
+      }
+    }
+
+    try {
+      moveProposal(
+        scope,
+        id,
+        'pending',
+        'merged',
+        {
+          reason: 'accepted',
+          risk: risk.risk,
+          beforeHash,
+          afterHash,
+          memoryId,
+          // 合并后的 memoryId 指向生效行，另存原提案的目标以便核验修订来源。
+          ...(proposal.scope === 'memory' && proposal.action === 'amend' ? { sourceMemoryId: proposal.memoryId } : {}),
+          // `--force` is a human override, not a pass. Record which rule was
+          // overridden, or a forced merge is indistinguishable afterwards from
+          // one that cleared the gate on its own evidence.
+          forced: Boolean(flags.force),
+          overrode: overrideReason,
+        },
+        { cwd },
+      )
+    } catch (err) {
+      // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文。
+      if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
+        die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Inspect the proposal buckets and ledger.`, 2)
+      }
+      // The change is already in the store and the proposal is not settled. Left
+      // there, it is live but the record says it never happened: the next `accept`
+      // refuses it as `add-over-existing` and files it under `rejected/`, and a
+      // rollback that only looks at `merged/` will never find it. Put the target
+      // back so the retry starts from the store the proposal was reviewed against.
+      //
+      // Only a skill has a good inverse here. A memory entry is append-only, so it
+      // is left in place and named instead — claiming a rollback that did not
+      // happen would be worse than the failure.
+      const left = proposal.scope !== 'skill' ? 'not-undoable'
+        : wroteSkill ? undoSkillWrite(scope, proposal.target, previousSkill, cwd) : 'nothing-to-undo'
+      const where = `${id} not settled: the store could not record the merge (${err.code ?? err.message}). `
+      die(
+        where +
+          (proposal.scope !== 'skill'
+            ? `The ${proposal.scope} change was written but the proposal is still pending; ` +
+              `fix the store and retry accept to verify and settle the existing change.`
+            : left === 'nothing-to-undo'
+              ? `Skill ${proposal.target} already carried this patch before this run; the proposal is still ` +
+                `pending. Fix the store and re-run to settle it.`
+              : left === null
+                ? `Skill ${proposal.target} was put back; the proposal is still pending. Fix the store and re-run.`
+                : `Skill ${proposal.target} could not be put back either (${left}) — it now carries this patch ` +
+                  `while the proposal is still pending. Inspect it before re-running.`),
+        2,
+      )
+    }
+    // Accepting over a body that cannot be restored creates a merge that can
+    // never be undone. Nothing said so at write time, and `doctor` only found it
+    // afterwards — an operator should hear it while the change is in front of
+    // them, not in a later report.
+    const rollbackNote = (() => {
+      if (proposal.scope !== 'skill' || typeof beforeHash !== 'string') return null
+      let shown = null
+      try {
+        shown = showVersion(scope, proposal.target, beforeHash, { cwd })
+      } catch {
+        shown = null
+      }
+      if (shown === null) {
+        return `this merge unpins ${beforeHash}, which is no longer stored — it cannot be rolled back`
+      }
+      if (!shown.restorable) {
+        // The version is already named in this sentence; the problem detail
+        // starts by naming it again, so drop that prefix.
+        const detail = String(shown.problems[0] ?? 'unusable').replace(
+          new RegExp(`^version ${beforeHash} of ${proposal.target}\\s*`),
+          '',
+        )
+        return `this merge cannot be rolled back: version ${beforeHash} of ${proposal.target} is unrestorable (${detail})`
+      }
+      return null
+    })()
+    // A skill accepted into a scope that the *current* repository shadows is dead
+    // on arrival here. Propose-time recording cannot know: the shadowing copy may
+    // have appeared while the proposal waited. Same warning `export` gives, at the
+    // moment it matters.
+    const shadowNote = (() => {
+      if (proposal.scope !== 'skill') return null
+      // NOTE: `proposal.scope` is the *kind* of change (skill/memory), not the
+      // store scope, which is the outer `scope`. Mixing the two made every
+      // comparison against it meaningless.
+      //
+      // Resolution order is project -> user -> builtin, most specific first, so
+      // the first scope in that list holding the name is the copy that loads.
+      const order = ['project', 'user', 'builtin']
+      const winner = order.find((other) => readSkill(other, proposal.target, { cwd }))
+      if (!winner || winner === scope) return null
+      if (order.indexOf(winner) > order.indexOf(scope)) return null
+      return (
+        `${proposal.target} is stored in ${scope} scope, but ${winner} also has it and ` +
+        'loads first, so this copy is not read in this repository'
+      )
+    })()
+    const memoryRefreshed = proposal.scope === 'memory' && !flags['no-export'] ? refreshMemorySkill(scope, cwd) : undefined
+    out(
+      {
+        id,
+        applied: true,
+        risk: risk.risk,
+        ...(memoryRefreshed !== undefined ? { memoryRefreshed } : {}),
+        ...(rollbackNote ? { rollbackWarning: rollbackNote } : {}),
+        ...(shadowNote ? { shadowWarning: shadowNote } : {}),
+      },
+      flags.json,
+      `${id} applied (${risk.risk})` +
+        (memoryRefreshed?.written ? '\nExported nebis-memory.' : '') +
+        (memoryRefreshed === null ? '\nRun `nebis export --write` once to expose it to hosts.' : '') +
+        (rollbackNote ? `\nWARNING: ${rollbackNote}` : '') +
+        (shadowNote ? `\nWARNING: ${shadowNote}` : ''),
+    )
+    return
+    }
     if (action === 'reject') return rejectPendingProposal(scope, id, flags, cwd)
     if (action === 'rollback') return rollbackProposal(scope, id, flags, cwd)
     die(`unknown proposal action: ${action}`, 2)
