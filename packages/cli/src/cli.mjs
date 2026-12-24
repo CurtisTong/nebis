@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
-import { BATCH_ID } from './store.mjs'
 import { oneLine } from './util.mjs'
+import { commandFlagError } from './cli-flags.mjs'
 import { VERSION, die, dieBlock, out, reportCrash, resolvedScope, setJsonRequested } from './cli-core.mjs'
 import { cmdProposal, cmdPropose } from './proposal.mjs'
 import { LOCALES, normalizeLocale } from './locale.mjs'
@@ -217,7 +217,7 @@ Options:
   --cancel                with reflect: discard the open batch
   --file <path>           read local input for propose, import, add or stale
   --force                 override risk and the replay gate, or single-item publish drift/personal-scope (never hash fences or rule-tampering)
-  --reason <text>         with proposal reject/rollback and audit --rollback: recorded on the record
+  --reason <text>         with proposal reject/rollback, audit --rollback or knowledge govern: recorded on the record
   --no-export             with add or proposal accept: skip refreshing exported nebis-memory/links
   --title <text>          with add: optional human-readable title for a skill
   --before <text>         with add --skill: original undesired output example (T2 before-after)
@@ -226,7 +226,10 @@ Options:
   --not-when <text>       with add (memory): counter-example or where it does not apply
   --tags <a,b>            with add (memory): comma-separated short lowercase tags
   --aliases <a,b>         with add (memory): comma-separated keywords, synonyms, or bilingual aliases
-  --valid-until <date>    with add (memory): expiry date YYYY-MM-DD
+  --valid-until <date>    with add (memory) or knowledge govern --action revise: expiry date YYYY-MM-DD
+  --action <action>       with knowledge govern: merge, revise, archive, restore, pause, demote or resume
+  --id <knowledgeId>      with knowledge govern: target knowledge version (repeatable)
+  --text <body>           with knowledge govern --action revise: revised memory or skill body
   --json                  machine-readable output
   -h, --help
   -v, --version
@@ -244,7 +247,7 @@ function assertNoRepeatedFlags(argv) {
     const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
-    if (seen.has(name) && name !== '--changed') {
+    if (seen.has(name) && name !== '--changed' && name !== '--id') {
       throw new Error(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`)
     }
     seen.set(name, value)
@@ -317,6 +320,9 @@ export async function main(argv = process.argv.slice(2)) {
         tags: { type: 'string' },
         aliases: { type: 'string' },
         'valid-until': { type: 'string' },
+        action: { type: 'string' },
+        id: { type: 'string', multiple: true },
+        text: { type: 'string' },
         'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
         'expect-batch': { type: 'string' },
@@ -387,79 +393,6 @@ export async function main(argv = process.argv.slice(2)) {
     await dispatch(command, flags, args, cwd)
   } catch (err) {
     reportCrash(err)
-  }
-}
-function commandFlagError(command, flags, args) {
-  const owners = {
-    delivery: 'usage', check: 'reflect-submit',
-    title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add', 'valid-until': 'add',
-    runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
-    'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish', 'trusted-policy-hash': 'team', changed: 'team',
-    compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
-    'task-type': 'recall', 'auto-recall': 'adapters', command: 'adapters',
-    reason: 'proposal', html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
-  }
-  // Boolean parser options default to false, so "set" is `=== true` for them;
-  // string options are unset only when undefined.
-  const active = (flag) => (typeof flags[flag] === 'boolean' ? flags[flag] : flags[flag] !== undefined)
-  for (const [flag, owner] of Object.entries(owners)) {
-    if (active(flag) && command !== owner) return `--${flag} is only for ${owner}`
-  }
-  if (active('dir') && command !== 'skills' && command !== 'team') return '--dir is only for skills or remote team'
-  // Flags several commands share. A flag nobody consumes on this command used
-  // to be accepted silently (`status --runs 5`, `gc --days 7`), so a typo or a
-  // wrong command looked like it had taken effect.
-  const shared = {
-    show: ['versions', 'gaps'],
-    session: ['usage', 'recall'],
-    limit: ['gaps', 'pull', 'recall'],
-    list: ['mcp', 'pull', 'recall'],
-    examples: ['ui', 'replay', 'mcp'],
-    kind: ['add', 'import', 'trace'],
-    days: ['ui', 'explain', 'gaps', 'health', 'improve', 'knowledge', 'patterns', 'recurrence', 'report', 'skills', 'stale'],
-    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge'],
-    tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
-    source: ['hook', 'record', 'usage', 'import'],
-    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report'],
-    force: ['proposal', 'publish', 'promote', 'knowledge'],
-    all: ['export', 'proposal', 'publish'],
-    rollback: ['audit', 'schedule', 'knowledge'],
-    uninstall: ['adapters', 'export', 'setup'],
-    apply: ['adapters', 'knowledge'],
-  }
-  for (const [flag, allowed] of Object.entries(shared)) {
-    if (active(flag) && !allowed.includes(command)) return `--${flag} is not for ${command} (only for ${allowed.join(', ')})`
-  }
-  if (flags.host !== undefined && command !== 'mcp') return '--host is only for mcp'
-  if (flags.pack !== undefined && command !== 'export') return '--pack is only for export'
-  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined)) {
-    return '--out requires export --pack'
-  }
-  if (flags.skill !== undefined && command !== 'improve' && command !== 'add' && !(command === 'export' && flags.pack !== undefined)) {
-    return '--skill is only for improve, add or export --pack'
-  }
-  if (flags.draft !== undefined && command !== 'improve' && command !== 'import' && command !== 'add') {
-    return '--draft is only for improve, import or add'
-  }
-  if (flags['no-export'] && command !== 'add' && command !== 'proposal') {
-    return '--no-export is only for add or proposal accept'
-  }
-  if (flags['review-token'] !== undefined &&
-      !(command === 'proposal' && args[0] === 'accept' && args.length === 2 && !flags.all)) {
-    return '--review-token requires proposal accept <id>'
-  }
-  if (flags.html && command !== 'ui') return '--html is only for ui'
-  if (flags['task-type'] !== undefined && (command !== 'recall' || !flags.preview)) return '--task-type requires recall --preview'
-  if (flags.preview && command !== 'recall') return '--preview is only for recall'
-  if (flags['auto-recall'] && command !== 'adapters') return '--auto-recall is for adapters --apply'
-  if (flags.compact && (command !== 'reflect' || flags.done || flags.cancel)) {
-    return '--compact is only for opening or reading a reflection batch'
-  }
-  if (flags['expect-batch'] !== undefined && (!flags.compact || !BATCH_ID.test(flags['expect-batch']))) {
-    return '--expect-batch requires reflect --compact and a batch id'
-  }
-  if (flags['expect-attempt'] !== undefined && (!flags['expect-batch'] || !/^\d+$/.test(flags['expect-attempt']))) {
-    return '--expect-attempt requires --expect-batch and a nonnegative integer'
   }
 }
 async function dispatch(command, flags, args, cwd) {

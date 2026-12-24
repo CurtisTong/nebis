@@ -1,0 +1,10 @@
+{"id":"bq01","query":"列表接口深分页 OFFSET 怎么改","expected":["memory:m-api-cursor"],"slice":"lexical"}
+{"id":"bq02","query":"支付回调如何保证幂等","expected":["memory:m-api-idempotent"],"slice":"lexical"}
+{"id":"bq03","query":"调用外部 HTTP 接口设置 timeout 超时","expected":["memory:m-api-timeout"],"slice":"lexical"}
+{"id":"bq04","query":"日志打印 token 密钥怎么脱敏","expected":["memory:m-api-secret-log"],"slice":"lexical"}
+{"id":"bq05","query":"大列表接口分页性能差 cursor pagination","expected":["memory:m-api-cursor"],"slice":"synonym"}
+{"id":"bq06","query":"支付回调重复通知 idempotent 去重","expected":["memory:m-api-idempotent"],"slice":"synonym"}
+{"id":"bq07","query":"external HTTP timeout backoff retry 5xx","expected":["memory:m-api-timeout"],"slice":"bilingual"}
+{"id":"bq08","query":"request log secret token redaction 脱敏","expected":["memory:m-api-secret-log"],"slice":"bilingual"}
+{"id":"bq09","query":"推荐一本适合初学者的摄影入门书","expected":[],"slice":"negative"}
+{"id":"bq10","query":"写一首关于秋天的七言绝句","expected":[],"slice":"negative"}

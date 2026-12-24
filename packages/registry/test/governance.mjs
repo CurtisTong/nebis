@@ -178,3 +178,44 @@ test('收据按消费者去重，旧版本列出撤销、弃用、移除与正�
   save('web2.json', receipt('web'))
   run([...feedback, 'web.json,web2.json'], 3)
 })
+
+
+test('SPEC-13: owner metadata is validated/preserved and status/feedback aggregate skill consumers', (t) => {
+  const { run, save, file, skill } = fixture(t)
+  for (const name of ['second']) skill(name)
+  const publish = ['publish', ...release, '--write']
+  run(['publish', ...release, '--write', '--owner', 'shared=platform-eng'])
+  let manifest = JSON.parse(fs.readFileSync(file('team/nebis-team.json'), 'utf8'))
+  assert.equal(manifest.skills.shared.owner, 'platform-eng')
+  // Republish without --owner preserves the existing owner.
+  run(['publish', ...release, '--write'])
+  manifest = JSON.parse(fs.readFileSync(file('team/nebis-team.json'), 'utf8'))
+  assert.equal(manifest.skills.shared.owner, 'platform-eng')
+  // Invalid shape or unknown skill fails with usage exit 2.
+  const raw = (args) => spawnSync(process.execPath, [bin, ...args], { cwd: path.dirname(file('x')), encoding: 'utf8' })
+  for (const bad of [['shared=bad owner'], ['ghost=platform-eng']]) {
+    const rejected = raw(['plan', ...release, '--owner', ...bad, '--json'])
+    assert.equal(rejected.status, 2, rejected.stderr)
+  }
+
+  const oldWeb = run(['receipt', '--out', 'team', '--consumer', 'web'])
+  save('web-old.json', oldWeb)
+  skill('shared', 'changed body')
+  run(publish)
+  const newApi = run(['receipt', '--out', 'team', '--consumer', 'api'])
+  save('api-new.json', newApi)
+  // A deprecated skill never counts as up to date.
+  const report = run(['feedback', '--out', 'team', '--from', 'api-new.json,web-old.json'])
+  assert.deepEqual(report.skillConsumers.shared, { total: 2, upToDate: 1, outdated: ['web'] })
+  const status = run(['status', '--out', 'team', '--json', '--from', 'api-new.json,web-old.json'])
+  assert.equal(status.skills.shared.owner, 'platform-eng')
+  assert.deepEqual(status.skills.shared.consumers, { total: 2, upToDate: 1, outdated: ['web'] })
+  assert.ok('schema' in status && 'provenance' in status && 'sources' in status)
+  const bare = run(['status', '--out', 'team', '--json'])
+  assert.equal('consumers' in bare.skills.shared, false)
+  assert.equal(bare.skills.shared.owner, 'platform-eng')
+  // owner changes are part of release metadata/digest
+  run(['publish', ...release, '--write', '--owner', 'shared=ops-team'])
+  const ownerManifest = JSON.parse(fs.readFileSync(file('team/nebis-team.json'), 'utf8'))
+  assert.notEqual(ownerManifest.digest, manifest.digest)
+})

@@ -1,0 +1,42 @@
+{
+  "memory": [
+    {
+      "id": "m-ui-aria",
+      "kind": "rule",
+      "claim": "表单按钮必须提供 aria-label 与键盘可访问 keyboard navigation 支持。",
+      "when": "实现表单与交互按钮时",
+      "tags": ["accessibility", "react"],
+      "aliases": ["无障碍", "键盘操作", "按钮标签"]
+    },
+    {
+      "id": "m-ui-effect-cleanup",
+      "kind": "rule",
+      "claim": "useEffect 订阅必须返回 cleanup 清理函数，避免内存泄漏 memory leak。",
+      "when": "编写 React 副作用与订阅时",
+      "tags": ["react", "hooks"],
+      "aliases": ["副作用清理", "取消订阅", "泄漏"]
+    },
+    {
+      "id": "m-ui-no-innerhtml",
+      "kind": "gotcha",
+      "claim": "渲染用户输入禁止使用 dangerouslySetInnerHTML 或 innerHTML，必须转义 textContent。",
+      "when": "渲染用户提供的内容时",
+      "tags": ["security", "xss"],
+      "aliases": ["XSS", "转义输出", "安全渲染"]
+    },
+    {
+      "id": "m-ui-css-token",
+      "kind": "rule",
+      "claim": "颜色与间距必须复用 CSS variable 设计令牌，禁止硬编码十六进制色值。",
+      "when": "编写组件样式时",
+      "tags": ["css", "design-system"],
+      "aliases": ["样式变量", "设计令牌", "色值"]
+    }
+  ],
+  "skills": [
+    {
+      "name": "ui-review-sop",
+      "body": "---\nname: ui-review-sop\ndescription: 前端界面评审清单：检查无障碍、副作用清理、XSS 与样式令牌。\n---\n\n逐项核对可访问性与安全性。\n"
+    }
+  ]
+}

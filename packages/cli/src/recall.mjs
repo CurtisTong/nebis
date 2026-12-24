@@ -160,7 +160,7 @@ function frontmatterList(front, key) {
   return items
 }
 
-function stackValues(values) {
+export function stackValues(values) {
   const stacks = new Set()
   for (const raw of values) {
     const value = String(raw ?? '').trim().toLowerCase()
@@ -171,7 +171,7 @@ function stackValues(values) {
   return [...stacks]
 }
 
-function declaredMemoryStacks(entry, tags) {
+export function declaredMemoryStacks(entry, tags) {
   const stacks = new Set(stackValues(tags))
   if (Array.isArray(entry?.stack)) {
     for (const item of entry.stack) if (typeof item === 'string' && item.trim()) stacks.add(item.trim().toLowerCase())
@@ -179,7 +179,7 @@ function declaredMemoryStacks(entry, tags) {
   return [...stacks]
 }
 
-function declaredSkillStacks(body) {
+export function declaredSkillStacks(body) {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(body ?? ''))?.[1] ?? ''
   if (!front) return []
   const stacks = new Set(frontmatterList(front, 'stack').map((item) => item.trim().toLowerCase()).filter(Boolean))

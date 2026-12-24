@@ -15,7 +15,7 @@ license: MIT
 | 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
 | 查看今日待办 / 审阅 | `nebis today`（汇总待审提案、重复纠正与知识复核优先动作）。 |
 | 任务开始前查经验 | `nebis recall --json -- "任务关键词"`（默认 3 条）。不触发复盘批次；无命中直接继续任务。 |
-| 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」只读面板）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，待审提案原文只读；先看「预览导出」计划，确认后才执行 `export --write`）。 |
+| 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」、版本 Diff 与「审计与退场」只读视图）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，支持两步确认的导出、知识治理与审计回滚，永不 `--force`）。 |
 | 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次。 |
 | 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`，提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（`AUTO_MERGE_MEMORY_ADD` 默认关闭，提案保留在待审队列；显式设为 `true` 时，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
@@ -66,7 +66,7 @@ license: MIT
 
 - **读取顺序**：`project`（`<repo>/.nebis`）> `team`（`TEAM_DIR` / `NEBIS_TEAM_DIR`，只读）> `user`（`~/.nebis`）> `builtin`。
 - **配置优先级**：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`；进入团队模式（存在 `nebis-team.json`）时，清单 `policy` 块覆盖本机同名安全与发布开关（fail-closed，本地改动无效）。
-- **跨项目提升**：`nebis promote --projects <a,b> --write`（机械比对完全相同主张，不调用模型）。
+- **跨项目提升**：`nebis promote --projects <a,b> --write`（按归一化主张聚合并评估就绪度，过期来源条目自动阻断不写入，不调用模型）。
 - **切勿写到存储之外**：宿主目录（`.claude`、`.codex` 等）仅通过 `export` 与 `adapters` 管理。
 
 ## 按需参考文档

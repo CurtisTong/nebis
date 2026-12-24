@@ -5,6 +5,7 @@ import { projectDigest, versionedId } from './exposure-key.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { layout, memoryHash, protectStats, readMemory, readSkill, withStoreLock } from './store.mjs'
+import { validDecayContext, validReasonCodes } from './validate.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
 
 const format = 'nebis.govern-policy.v1'
@@ -16,10 +17,11 @@ function verify(condition) {
   if (!condition) throw new Error('Invalid or stale policy review. Verify the scope, versions and current policy.')
 }
 
-function validChoice({ action, ids, reason }) {
+function validChoice({ action, ids, reason, reasonCodes, context }) {
   return ['demote', 'pause', 'resume'].includes(action) && Array.isArray(ids) && ids.length > 0 &&
     new Set(ids).size === ids.length && ids.every((id) => typeof id === 'string' && versionedId.test(id)) &&
-    typeof reason === 'string' && reason.trim().length > 0 && reason.length <= 300 && !/[\x00-\x1f\x7f]/.test(reason)
+    typeof reason === 'string' && reason.trim().length > 0 && reason.length <= 300 && !/[\x00-\x1f\x7f]/.test(reason) &&
+    validReasonCodes(reasonCodes) && validDecayContext(context)
 }
 
 export function versionLookup(scope, cwd, now = Date.now()) {
@@ -56,10 +58,12 @@ function snapshot(scope, cwd) {
   verify(data?.format === format && data.scope === scope && Array.isArray(history) && data.hash === digest([format, scope, history]))
   for (const row of history) {
     verify(row && validChoice(row) && typeof row.at === 'string' && Number.isFinite(Date.parse(row.at)))
-    const { action, reason, at } = row
+    const { action, reason, at, reasonCodes, context } = row
     for (const id of row.ids) {
       if (action === 'resume') verify(current.delete(id))
-      else current.set(id, { id, action, reason, at, scope })
+      else current.set(id, { id, action, reason, at, scope,
+        ...(reasonCodes === undefined ? {} : { reasonCodes }),
+        ...(context === undefined ? {} : { context }) })
     }
   }
   return { file, stats, history, current }
@@ -80,9 +84,15 @@ export function manualPolicies(scope, cwd) {
 export function governPolicy(scope, cwd, input, { write = false, now = Date.now() } = {}) {
   verify(['project', 'user'].includes(scope) && typeof write === 'boolean' && Number.isSafeInteger(now) && now >= 0)
   verify(input && typeof input === 'object' && !Array.isArray(input) && validChoice(input) &&
-    Object.keys(input).every((key) => ['action', 'ids', 'reason', 'reviewToken'].includes(key)))
+    Object.keys(input).every((key) => ['action', 'ids', 'reason', 'reviewToken', 'reasonCodes', 'context'].includes(key)))
   verify(write ? typeof input.reviewToken === 'string' && /^[a-f0-9]{64}$/.test(input.reviewToken) : input.reviewToken === undefined)
-  const choice = { action: input.action, ids: input.ids, reason: input.reason.trim() }
+  const choice = {
+    action: input.action,
+    ids: input.ids,
+    reason: input.reason.trim(),
+    ...(input.reasonCodes === undefined ? {} : { reasonCodes: input.reasonCodes }),
+    ...(input.context === undefined ? {} : { context: input.context }),
+  }
   const root = layout(scope, { cwd }).root
   verify(info(root)?.isDirectory() && (scope !== 'project' || root !== layout('user', { cwd }).root))
   const apply = () => {

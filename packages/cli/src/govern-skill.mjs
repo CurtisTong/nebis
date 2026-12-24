@@ -7,7 +7,7 @@ import { applyRejectionHistory, hydrateReplay } from './proposal.mjs'
 import { classify, DEFAULTS, passesGate } from './risk.mjs'
 import { layout, listProposals, listReplayRuns, readSkill, showVersion, withStoreLock, writeProposal } from './store.mjs'
 import { readJson, sha256, today } from './util.mjs'
-import { assertProposalShape, assertProposalSkillName, assertSkillBody, assertSkillFrontmatter, REPLAY_RUN_ID, ValidationError } from './validate.mjs'
+import { assertProposalShape, assertProposalSkillName, assertSkillBody, assertSkillFrontmatter, REPLAY_RUN_ID, validDecayContext, validReasonCodes, ValidationError } from './validate.mjs'
 import { observedSessions, skillDescriptionUsage } from './views.mjs'
 
 function check(condition, message) {
@@ -79,12 +79,13 @@ function attachReplay(scope, cwd, proposal, config) {
 }
 
 export function governSkill(scope, cwd, input, { write = false, now = Date.now() } = {}) {
-  const { action, ids, text, reason, reviewToken } = input ?? {}
+  const { action, ids, text, reason, reviewToken, reasonCodes, context } = input ?? {}
   check(['project', 'user'].includes(scope) && ['merge', 'revise'].includes(action) &&
-    Object.keys(input).every((key) => ['action', 'ids', 'text', 'reason', 'reviewToken'].includes(key)) &&
+    Object.keys(input).every((key) => ['action', 'ids', 'text', 'reason', 'reviewToken', 'reasonCodes', 'context'].includes(key)) &&
     Array.isArray(ids) && ids.length === (action === 'merge' ? 2 : 1) && new Set(ids).size === ids.length &&
     typeof text === 'string' && text.trim() && text.isWellFormed() && !text.includes('\0') &&
-    typeof reason === 'string' && reason.trim() && reason.length <= 300 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(reason),
+    typeof reason === 'string' && reason.trim() && reason.length <= 300 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(reason) &&
+    validReasonCodes(reasonCodes) && validDecayContext(context),
     '请核对作用域、操作、版本、技能全文和原因。')
   check(typeof write === 'boolean' && (write ? typeof reviewToken === 'string' && /^[a-f0-9]{64}$/.test(reviewToken) : reviewToken === undefined),
     '写入需要预览返回的 reviewToken。')
@@ -121,7 +122,9 @@ export function governSkill(scope, cwd, input, { write = false, now = Date.now()
     const proposal = {
       id: proposalId(paths, date), scope: 'skill', action: 'amend', target: primary.name, baseHash: primary.hash,
       claim: reason, patch: { after: text }, evidence: origin.evidence, confidence: confidenceWordOf(origin),
-      governance: { action, ids, reason, sources: origin.sources },
+      governance: { action, ids, reason, sources: origin.sources,
+        ...(reasonCodes === undefined ? {} : { reasonCodes }),
+        ...(context === undefined ? {} : { context }) },
     }
     assertProposalShape(proposal)
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))

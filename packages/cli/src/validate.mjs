@@ -413,3 +413,58 @@ export function assertProposalShape(proposal) {
 
   return proposal
 }
+
+/** True for a real calendar date shaped YYYY-MM-DD (rejects 2026-02-31). */
+export function isCalendarDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value
+}
+
+/** Canonical priority order for knowledge decay/retirement reason codes (SPEC-10). */
+export const DECAY_REASON_CODES = [
+  'expired',
+  'post-read-failing',
+  'conflicting',
+  'scope-mismatch',
+  'unused-stale',
+  'expiring-soon',
+]
+
+/** Deterministic, de-duplicated ordering for reason codes. */
+export function normalizeReasonCodes(value) {
+  if (!Array.isArray(value)) return []
+  const seen = new Set(value.filter((code) => DECAY_REASON_CODES.includes(code)))
+  return DECAY_REASON_CODES.filter((code) => seen.has(code))
+}
+
+export function validReasonCodes(value) {
+  if (value === undefined) return true
+  if (!Array.isArray(value) || value.length > DECAY_REASON_CODES.length) return false
+  if (new Set(value).size !== value.length) return false
+  return value.every((code) => typeof code === 'string' && DECAY_REASON_CODES.includes(code))
+}
+
+const CONTEXT_COUNTS = new Set(['exposures', 'readSessions', 'flaggedSessions'])
+const CONTEXT_WINDOWS = new Set(['windowDays', 'expiryWindowDays'])
+
+export function validDecayContext(value) {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0 || keys.length > 8) return false
+  for (const key of keys) {
+    const item = value[key]
+    if (CONTEXT_COUNTS.has(key)) {
+      if (!Number.isSafeInteger(item) || item < 0 || item > 1_000_000_000) return false
+    } else if (CONTEXT_WINDOWS.has(key)) {
+      if (!Number.isSafeInteger(item) || item < 1 || item > 3650) return false
+    } else if (key === 'asOf') {
+      if (typeof item !== 'string' || item.length > 40 || !/^\d{4}-\d{2}-\d{2}/.test(item)) return false
+    } else if (key === 'projectStackTags') {
+      if (!Array.isArray(item) || item.length > 16) return false
+      if (!item.every((tag) => typeof tag === 'string' && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(tag))) return false
+    } else return false
+  }
+  return true
+}

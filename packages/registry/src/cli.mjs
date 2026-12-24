@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { checkReview, feedback, notices, receipt, verifyRelease } from './governance.mjs'
-import { buildManifest, planPublish, previousGovernance } from './plan.mjs'
+import { checkReview, feedback, notices, receipt, skillConsumers, verifyRelease } from './governance.mjs'
+import { buildManifest, loadResolution, OWNER_PATTERN, planPublish, previousGovernance } from './plan.mjs'
 import { applyPlan } from './publish.mjs'
 import { RegistryError, readStore, storeRoot } from './store.mjs'
 
@@ -30,6 +30,7 @@ Usage: nebis-registry <command> [options]
 Options:
   --from <paths>          comma-separated stores, or receipt files for feedback
   --review <file>         require an approved JSON decision for this plan digest
+  --resolution <file>     explicit conflict decisions for plan/publish (schema: 1)
   --expect <digest>       pin verify, receipt or feedback to a trusted SHA-256
   --consumer <alias>      consumer alias for a receipt
   --out <dir>             the team directory to write
@@ -39,6 +40,7 @@ Options:
   --min-stores <n>        how many stores must carry the same body (default 2)
   --allow <names>         publish these even from one store (comma-separated)
   --deny <names>          never publish these (comma-separated)
+  --owner <skill=owner>   optional team-side owner metadata (repeatable)
   --write                 actually write (default is a dry run)
   --json                  machine-readable output
   --help                  this text
@@ -59,7 +61,7 @@ function die(message, code = 2) {
 }
 
 function parse(argv) {
-  const options = { write: false, json: false, help: false, version: false }
+  const options = { write: false, json: false, help: false, version: false, owners: [] }
   const positional = []
   const take = (index, flag) => {
     const value = argv[index + 1]
@@ -72,7 +74,10 @@ function parse(argv) {
     else if (arg === '--json') options.json = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--version' || arg === '-v') options.version = true
-    else if (['--from', '--review', '--expect', '--consumer'].includes(arg)) {
+    else if (arg === '--owner') {
+      options.owners.push(take(i, arg))
+      i += 1
+    } else if (['--from', '--review', '--expect', '--consumer', '--resolution'].includes(arg)) {
       if (options[arg.slice(2)] !== undefined) die(`duplicate flag: ${arg}`)
       options[arg.slice(2)] = take(i, arg)
       i += 1
@@ -158,15 +163,18 @@ function main(argv = process.argv.slice(2)) {
   const command = positional[0] ?? 'plan'
   if (positional.length > 1) die(`unexpected argument: ${positional[1]}`)
   if (options.review !== undefined && !['plan', 'publish'].includes(command)) die('--review requires plan or publish')
+  if (options.resolution !== undefined && !['plan', 'publish'].includes(command)) die('--resolution requires plan or publish')
+  if (options.owners.length > 0 && !['plan', 'publish'].includes(command)) die('--owner requires plan or publish')
   if (options.expect !== undefined && !['verify', 'receipt', 'feedback'].includes(command)) die('--expect requires verify, receipt or feedback')
   if (options.consumer !== undefined && command !== 'receipt') die('--consumer requires receipt')
   try {
     execute(command, options)
   } catch (err) {
     if (!(err instanceof RegistryError)) throw err
-    if (!options.json) die(err.message, 3)
-    process.stdout.write(`${JSON.stringify({ command, ok: false, error: err.message })}\n`)
-    process.exitCode = 3
+    const code = Number.isInteger(err.code) ? err.code : 3
+    if (!options.json) die(err.message, code)
+    process.stdout.write(`${JSON.stringify({ command, ok: false, error: err.message, ...(err.code ? { code } : {}) })}\n`)
+    process.exitCode = code
   }
 }
 
@@ -216,13 +224,32 @@ function execute(command, options) {
       Number.isInteger(options.minStores) && options.minStores > 0
         ? options.minStores
         : 2
+    const owners = {}
+    for (const raw of options.owners) {
+      const index = raw.indexOf('=')
+      const skill = index > 0 ? raw.slice(0, index).trim() : ''
+      const owner = index > 0 ? raw.slice(index + 1).trim() : ''
+      if (!skill || !owner || !OWNER_PATTERN.test(owner)) die(`invalid --owner ${raw} (expected <skill>=<owner>)`)
+      if (Object.hasOwn(owners, skill)) die(`duplicate --owner for ${skill}`)
+      owners[skill] = owner
+    }
+    const resolution = options.resolution !== undefined
+      ? loadResolution(options.resolution, { cwd })
+      : null
     const plan = planPublish({
       stores,
       previous,
       allow: names(options.allow),
       deny: names(options.deny),
       minStores,
+      resolution,
+      outDir,
     })
+    if (plan.resolution && resolution) plan.resolution.file = resolution.file
+    const storeSkillNames = new Set(plan.promotions.filter((item) => item.kind === 'skill').map((item) => item.id))
+    for (const skill of Object.keys(owners)) {
+      if (!storeSkillNames.has(skill)) die(`--owner references a skill not found in the given stores: ${skill}`)
+    }
 
     // The version is derived from what is published unless the operator names
     // one: the same set of bodies then keeps the same version, which is what
@@ -236,6 +263,7 @@ function execute(command, options) {
       name: options.name ?? previous.name,
       version: options.versionString ?? derived,
       description: previous?.description ?? null,
+      owners: Object.keys(owners).length > 0 ? owners : null,
     }
 
     // `publishedAt` is stamped only when the content actually changes, so a
@@ -249,7 +277,9 @@ function execute(command, options) {
     // 冲突或读错误让整次发布停下：出问题的技能不在 plan.publish 里，若继续
     // 应用，清理步骤会删掉已上线的那个技能，退出码 5 也救不回缺页。审批模式
     // 同样不能把未冲突的部分当成已审版本。
-    const blocked = plan.conflicts.length > 0 || plan.problems.length > 0
+    const resolutionBlocked = Boolean(plan.resolution &&
+      (plan.resolution.errors.length > 0 || plan.resolution.unresolved.length > 0))
+    const blocked = plan.conflicts.length > 0 || plan.problems.length > 0 || resolutionBlocked
     const review = options.review !== undefined && !blocked
       ? checkReview(options.review, withPreviousStamp.digest)
       : undefined
@@ -260,7 +290,7 @@ function execute(command, options) {
       : { ...withPreviousStamp, publishedAt: new Date().toISOString() }
     const applied = applyPlan(plan, manifest, { outDir, write })
     report({ command, options, plan, manifest, applied, outDir, review })
-    if (plan.conflicts.length > 0 || (command === 'publish' && plan.problems.length > 0)) process.exitCode = 5
+    if (plan.conflicts.length > 0 || resolutionBlocked || (command === 'publish' && plan.problems.length > 0)) process.exitCode = 5
     return
   }
 
@@ -269,6 +299,16 @@ function execute(command, options) {
     if (outDir === null) die('--out is required')
     const previous = previousGovernance(outDir)
     if (previous === null) die(`no ${'nebis-team.json'} in ${outDir}`)
+    const receiptFiles = names(options.from)
+    let consumers = null
+    if (receiptFiles.length > 0) {
+      consumers = skillConsumers(verifyRelease(outDir), receiptFiles)
+    }
+    const skills = Object.fromEntries(Object.entries(previous.skills ?? {}).map(([name, state]) => [
+      name,
+      consumers ? { ...state, consumers: consumers[name] ?? { total: 0, upToDate: 0, outdated: [] } } : state,
+    ]))
+    const enriched = { ...previous, skills }
     const skillsDir = path.join(outDir, 'skills')
     const present = fs.existsSync(skillsDir)
       ? fs.readdirSync(skillsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
@@ -277,13 +317,16 @@ function execute(command, options) {
       `team: ${previous.name ?? '(unnamed)'}${previous.version ? ` ${previous.version}` : ''}`,
       `id: ${previous.id ?? '(none)'}`,
       `skills on disk: ${present.length ? present.join(', ') : '(none)'}`,
-      ...Object.entries(previous.skills ?? {})
+      ...Object.entries(skills)
         .filter(([, state]) => state?.status && state.status !== 'published')
         .map(([skill, state]) => `  ${skill}: ${state.status}${state.reason ? ` — ${state.reason}` : ''}`),
+      ...Object.entries(skills)
+        .filter(([, state]) => state?.owner || state?.consumers)
+        .map(([skill, state]) => `  ${skill}: owner=${state.owner ?? '—'}${state.consumers ? ` consumers=${state.consumers.total} upToDate=${state.consumers.upToDate} outdated=${state.consumers.outdated.join(',') || '—'}` : ''}`),
     ].join('\n')
     if (options.json) {
       process.stdout.write(
-        `${JSON.stringify({ ...previous, present, outDir }, null, 2)}\n`,
+        `${JSON.stringify({ ...enriched, present, outDir }, null, 2)}\n`,
       )
     } else {
       process.stdout.write(`${text}\n`)
@@ -331,8 +374,27 @@ function report({ command, options, plan, manifest, applied, outDir, review }) {
           `conflicts (${plan.conflicts.length}) — the stores disagree; a human has to pick:`,
           ...plan.conflicts.flatMap((item) => [
             `  ${item.name}`,
-            ...item.groups.map((group) => `    ${group.hash}  ${group.stores.join(', ')}`),
+            ...item.groups.flatMap((group) => [
+              `    ${group.hash}  ${group.digest ?? ''}  ${group.stores.join(', ')}`,
+              ...(group.copies ?? []).map((copy) => `      ${copy.alias ?? ''}  ${copy.store}  ${copy.digest}`),
+            ]),
+            ...(item.diffs ?? []).map((diff) => `    diff ${diff.from.store} -> ${diff.to.store}: +${diff.added} -${diff.removed}${diff.truncated ? ' (truncated)' : ''}`),
           ]),
+        ]
+      : []),
+    ...(plan.resolution
+      ? [
+          '',
+          `resolution: ${plan.resolution.decisions} decision(s), ${plan.resolution.applied.length} applied, ${plan.resolution.unresolved.length} unresolved`,
+          ...plan.resolution.applied.map((item) => `  ${item.action.padEnd(9)} ${item.name}${item.winnerStore ? `  ${item.winnerStore}` : ''}  ${item.reason ?? ''}`),
+          ...plan.resolution.errors.map((item) => `  BLOCKED   ${item.name}  ${item.code}`),
+        ]
+      : []),
+    ...(plan.promotions?.length > 0
+      ? [
+          '',
+          `promotions (${plan.promotions.length}):`,
+          ...plan.promotions.map((item) => `  ${item.kind.padEnd(6)} ${item.id.padEnd(28)} ${item.readiness.padEnd(12)} ${item.verificationTier} ${item.decayStatus}${item.blockers.length ? `  blockers=${item.blockers.join(',')}` : ''}`),
         ]
       : []),
     ...(plan.claims.length > 0
@@ -365,6 +427,8 @@ function report({ command, options, plan, manifest, applied, outDir, review }) {
           skipped: plan.skipped,
           conflicts: plan.conflicts,
           claims: plan.claims,
+          promotions: plan.promotions,
+          resolution: plan.resolution ?? null,
           problems: plan.problems,
           stores: plan.stores,
           manifest,

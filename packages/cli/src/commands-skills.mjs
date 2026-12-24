@@ -224,6 +224,10 @@ export function cmdPromote(flags, cwd) {
     die('promote needs at least two project roots (--projects a,b, or run inside one of them)', 2)
   }
 
+  const claimKey = (text) => String(text ?? '').trim().normalize('NFKC').replace(/\s+/gu, ' ').replace(/[。.!?]+$/u, '').toLowerCase()
+  const expiredCopies = new Map()
+  const today = new Date().toISOString().slice(0, 10)
+
   const groups = new Map()
   for (const root of uniqueRoots) {
     const file = path.join(root, '.nebis', 'memory.jsonl')
@@ -242,14 +246,21 @@ export function cmdPromote(flags, cwd) {
       )
     }
     for (const entry of rows) {
-      // Only what still applies is evidence for a wider rule. An expired claim
-      // seen in two repositories is still an expired claim; promoting it would
-      // carry the rule into every repository and leave its expiry behind.
-      if (!entry || entry.status !== 'merged' || lifecycleOf(entry) !== 'active') continue
+      if (!entry || entry.status !== 'merged') continue
       if (typeof entry.claim !== 'string' || entry.claim.trim() === '') continue
       const claim = entry.claim.trim()
-      if (!groups.has(claim)) groups.set(claim, { claim, kind: entry.kind ?? 'fact', entries: [] })
-      groups.get(claim).entries.push({ ...entry, project: root })
+      const key = claimKey(claim)
+      const lifecycle = lifecycleOf(entry)
+      if (lifecycle === 'expired') {
+        if (!expiredCopies.has(key)) expiredCopies.set(key, [])
+        expiredCopies.get(key).push({ project: root, entry })
+        continue
+      }
+      // Only what still applies is evidence for a wider rule. An expired claim
+      // seen in two repositories is still an expired claim.
+      if (lifecycle !== 'active') continue
+      if (!groups.has(key)) groups.set(key, { key, claim, kind: entry.kind ?? 'fact', entries: [] })
+      groups.get(key).entries.push({ ...entry, project: root })
     }
   }
 
@@ -265,6 +276,23 @@ export function cmdPromote(flags, cwd) {
     const claim = String(entry.claim ?? '').trim()
     if (!claim || entry.status === 'merged') continue
     if (!decided.has(claim)) decided.set(claim, entry.status)
+  }
+  const evidenceKeys = (entries) => {
+    const keys = new Set()
+    for (const entry of entries) {
+      for (const item of Array.isArray(entry?.evidence) ? entry.evidence : []) {
+        if (item && typeof item === 'object' && typeof item.session === 'string') {
+          keys.add(JSON.stringify([item.session, item.step ?? null, item.signal ?? null]))
+        }
+      }
+    }
+    return keys.size
+  }
+  const expiringSoon = (validUntil) => {
+    if (typeof validUntil !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(validUntil)) return false
+    const end = Date.parse(`${validUntil}T00:00:00Z`)
+    const now = Date.parse(`${today}T00:00:00Z`)
+    return Number.isFinite(end) && Number.isFinite(now) && end >= now && end - now <= 7 * 86400000
   }
   const promotions = []
   const skipped = []
@@ -303,20 +331,63 @@ export function cmdPromote(flags, cwd) {
     const earliest = (values) => values.slice().sort()[0]
     const latest = (values) => values.slice().sort().slice(-1)[0]
     const tags = [...new Set(group.entries.flatMap((entry) => (Array.isArray(entry.tags) ? entry.tags : [])))]
-    promotions.push({
+    const activeByProject = new Map()
+    for (const entry of group.entries) {
+      if (!activeByProject.has(entry.project)) activeByProject.set(entry.project, [])
+      activeByProject.get(entry.project).push(entry)
+    }
+    const sources = [...activeByProject.entries()].map(([project, entries]) => {
+      const evidenceCount = evidenceKeys(entries)
+      const ends = entries.map((entry) => entry.validUntil).filter((value) => typeof value === 'string').sort()
+      const validUntil = ends[0] ?? null
+      const decayStatus = evidenceCount === 0 || expiringSoon(validUntil) ? 'warning' : 'healthy'
+      return {
+        project,
+        evidenceCount,
+        verificationTier: evidenceCount > 0 ? 'T1' : 'T0',
+        decayStatus,
+        ...(validUntil ? { validUntil } : {}),
+      }
+    }).sort((a, b) => a.project.localeCompare(b.project))
+    const expired = (expiredCopies.get(group.key) ?? []).map(({ project, entry }) => ({
+      project,
+      evidenceCount: 0,
+      verificationTier: 'T0',
+      decayStatus: 'expired',
+      ...(typeof entry.validUntil === 'string' ? { validUntil: entry.validUntil } : {}),
+    }))
+    const blockers = expired.length > 0 ? ['expired-in-source'] : []
+    const evidenceCount = evidenceKeys(group.entries)
+    const verificationTier = evidenceCount > 0 ? 'T1' : 'T0'
+    const decayStatus = expired.length > 0 ? 'expired'
+      : sources.some((source) => source.decayStatus !== 'healthy') ? 'warning' : 'healthy'
+    const readiness = blockers.length > 0 ? 'blocked'
+      : projects.length >= 2 && sources.every((source) => source.decayStatus === 'healthy') && verificationTier !== 'T0'
+        ? 'ready' : 'needs-review'
+    const promotion = {
       claim: group.claim,
       kind: group.kind,
-      projects: [...new Set(group.entries.map((entry) => entry.project))],
+      projects,
       evidence: group.entries.flatMap((entry) => entry.evidence ?? []).slice(0, 10),
+      readiness,
+      blockers,
+      sources: [...sources, ...expired].sort((a, b) => a.project.localeCompare(b.project)),
+      evidenceCount,
+      verificationTier,
+      decayStatus,
       ...(tags.length > 0 ? { tags } : {}),
       ...(bounds('validFrom', latest) === undefined ? {} : { validFrom: bounds('validFrom', latest) }),
       ...(bounds('validUntil', earliest) === undefined ? {} : { validUntil: bounds('validUntil', earliest) }),
-    })
+    }
+    promotions.push(promotion)
+    if (readiness === 'blocked') {
+      skipped.push({ claim: group.claim, reason: 'blocked-by-expired-source' })
+    }
   }
 
   // Two sessions may promote at once. Re-check the user store inside the lock:
   // the `userClaims` snapshot above was taken before the write.
-  if (flags.write && promotions.length > 0) {
+  if (flags.write && promotions.some((promotion) => promotion.readiness !== 'blocked')) {
     initScope('user', { cwd, home })
     withStoreLock(
       'user',
@@ -327,6 +398,7 @@ export function cmdPromote(flags, cwd) {
             .map((entry) => String(entry.claim ?? '').trim()),
         )
         for (const promotion of promotions) {
+          if (promotion.readiness === 'blocked') continue
           if (written.has(promotion.claim)) continue
           written.add(promotion.claim)
           const entry = appendMemory(
@@ -362,13 +434,14 @@ export function cmdPromote(flags, cwd) {
     )
   }
 
+  const promotableCount = promotions.filter((p) => p.readiness !== 'blocked').length
   const text = [
     flags.write ? 'promotion (files written)' : 'promotion plan (dry run — add --write to apply)',
     `roots: ${uniqueRoots.join(', ')}`,
     '',
-    ...promotions.map((p) => `  ${oneLine(p.claim)}\n    from ${p.projects.join(', ')}`),
+    ...promotions.map((p) => `  ${oneLine(p.claim)}\n    from ${p.projects.join(', ')}  [${p.readiness}${p.blockers.length ? `: ${p.blockers.join(',')}` : ''}]`),
     '',
-    promotions.length === 0 ? 'nothing to promote.' : `${promotions.length} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
+    promotableCount === 0 ? 'nothing to promote.' : `${promotableCount} claim(s) ${flags.write ? 'promoted' : 'would be promoted'}.`,
   ].join('\n')
   out(
     { dryRun: !flags.write, roots: uniqueRoots, promotions, skipped },

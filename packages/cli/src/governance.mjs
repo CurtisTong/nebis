@@ -9,6 +9,7 @@ import { isFixture, lifecycleOf } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { buildSkillAudit } from './skill-audit.mjs'
 import { memoryHash, readMemory, readSkill } from './store.mjs'
+import { validDecayContext, validReasonCodes } from './validate.mjs'
 
 const policyActions = ['pause', 'demote', 'resume']
 const priority = ['negative', 'conflict', 'expired', 'duplicate', 'stale', 'uncertain']
@@ -88,8 +89,16 @@ export function governanceReview(scope, cwd, { current, versions, tasks, groups,
   let history = []
   let policies = []
   try {
-    history = memoryHistory(scope, cwd).map(({ id, action, at, canRestore }) => ({ id, action, at, canRestore }))
-    policies = policyHistory(scope, cwd).map(({ id, action, at }) => ({ id, action, at }))
+    history = memoryHistory(scope, cwd).map(({ id, ids, action, at, reason, newId, canRestore, restoredAt, restoreReason, reasonCodes, context }) => ({
+      id, ids, action, at, reason, newId, canRestore, restoredAt, restoreReason,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }),
+    }))
+    policies = policyHistory(scope, cwd).map(({ id, action, at, reason, reasonCodes, context }) => ({
+      id, action, at, reason,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }),
+    }))
   } catch { warnings.add('Cannot verify governance history.') }
   return { first: items[0] ?? null, items, history, policies }
 }
@@ -114,26 +123,60 @@ function inspect(scope, cwd, ids) {
 }
 
 export async function cmdGovern(flags, args, cwd, readStdin) {
-  if (args.length !== 1 || !['inspect', 'govern'].includes(args[0]) || (flags.write && args[0] === 'inspect') ||
-      Object.entries(flags).some(([key, value]) => value !== false && value !== undefined && !['json', 'scope', 'write'].includes(key))) {
-    die('Use knowledge inspect or knowledge govern with JSON on stdin.', 2)
+  const subcommand = args[0]
+  const flagInput = ['action', 'id', 'reason', 'text', 'valid-until'].some((key) =>
+    flags[key] !== undefined && flags[key] !== false)
+  const allowed = subcommand === 'govern'
+    ? ['json', 'scope', 'write', 'review-token', 'action', 'id', 'reason', 'text', 'valid-until']
+    : ['json', 'scope']
+  if (args.length !== 1 || !['inspect', 'govern'].includes(subcommand) || (flags.write && subcommand === 'inspect') ||
+      (subcommand === 'inspect' && flagInput) ||
+      Object.entries(flags).some(([key, value]) => value !== false && value !== undefined && !allowed.includes(key))) {
+    die('Use knowledge inspect or knowledge govern with JSON on stdin, or knowledge govern --action <action> --id <id> --reason <reason>.', 2)
   }
   const scope = resolvedScope(flags, cwd)
   let result
   try {
-    const input = JSON.parse(await readStdin({ maxBytes: 256 * 1024 }))
-    const { ids, action } = input
-    if (!Array.isArray(ids) || !ids.length || ids.length > 2 || new Set(ids).size !== ids.length || !ids.every(validId)) throw new Error()
-    if (args[0] === 'inspect') {
+    let input
+    if (subcommand === 'govern' && flagInput) {
+      const ids = Array.isArray(flags.id) ? flags.id : flags.id === undefined ? [] : [flags.id]
+      if (!flags.action) {
+        die('knowledge govern --action <merge|revise|archive|restore|pause|demote|resume> is required with flags.', 2)
+      }
+      if (!ids.length) die('knowledge govern requires at least one --id <knowledgeId> with flags.', 2)
+      if (flags.reason === undefined) die('knowledge govern requires --reason <text> with flags.', 2)
+      input = {
+        action: flags.action,
+        ids,
+        reason: flags.reason,
+        ...(flags.text === undefined ? {} : { text: flags.text }),
+        ...(flags['valid-until'] === undefined ? {} : { validUntil: flags['valid-until'] }),
+        ...(flags['review-token'] === undefined ? {} : { reviewToken: flags['review-token'] }),
+      }
+    } else {
+      input = JSON.parse(await readStdin({ maxBytes: 256 * 1024 }))
+    }
+    const { ids, action } = input ?? {}
+    if (!input || typeof input !== 'object' || !Array.isArray(ids) || !ids.length || ids.length > 2 ||
+        new Set(ids).size !== ids.length || !ids.every(validId)) throw new Error()
+    if (subcommand === 'inspect') {
       if (Object.keys(input).length !== 1) throw new Error()
       result = inspect(scope, cwd, ids)
     } else {
       if (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 300 ||
-          Object.keys(input).some((key) => !['action', 'ids', 'reason', 'text', 'reviewToken'].includes(key)) ||
+          Object.keys(input).some((key) => !['action', 'ids', 'reason', 'text', 'reviewToken', 'validUntil', 'reasonCodes', 'context'].includes(key)) ||
+          !validReasonCodes(input.reasonCodes) || !validDecayContext(input.context) ||
           (flags.write && !/^[a-f0-9]{64}$/.test(input.reviewToken))) throw new Error()
+      if (action === 'archive' && ids[0].startsWith('skill:')) {
+        const err = new Error('Skills cannot be archived; use pause, demote, or skill revise.')
+        err.userMessage = err.message
+        throw err
+      }
       const handler = policyActions.includes(action) ? governPolicy : ids[0].startsWith('skill:') ? governSkill : governMemory
       result = handler(scope, cwd, input, { write: !!flags.write })
     }
-  } catch { die('Cannot verify versions, scope, review or local history. Refresh knowledge before retrying.', 3) }
+  } catch (err) {
+    die(err?.userMessage ?? 'Cannot verify versions, scope, review or local history. Refresh knowledge before retrying.', 3)
+  }
   out(result, flags.json, JSON.stringify(result, null, 2))
 }

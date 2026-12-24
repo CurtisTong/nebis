@@ -8,6 +8,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { createExternalProvider } from '../src/remote-provider.mjs'
+import { memoryHash } from '../src/store.mjs'
 import { createUiServer } from '../ui/server.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -317,6 +318,124 @@ test('local UI write-back bridge server enforces origin/header checks and writes
     })
     assert.equal(rejRes.status, 200)
     assert.equal(fs.readdirSync(path.join(project, '.nebis', 'proposals', 'pending')).length, 0)
+  } finally {
+    await ui.close()
+    process.env.HOME = prevHome
+    process.env.USERPROFILE = prevUserProfile
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('SPEC-14: UI bridge govern and audit rollback enforce two-step preview/apply with reviewToken and snapshot checks', async (t) => {
+  const { root, project, env } = makeTempEnv()
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  process.env.HOME = env.HOME
+  process.env.USERPROFILE = env.USERPROFILE
+  runCli(['init', '--scope', 'project'], { cwd: project, env })
+  const store = path.join(project, '.nebis')
+  const nowIso = new Date().toISOString()
+  const oldIso = new Date(Date.now() - 10 * 86400000).toISOString()
+  const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)
+  const governRow = { id: 'm-govern', scope: 'project', status: 'merged', kind: 'rule', claim: 'Governed rule.', ts: nowIso,
+    evidence: [{ session: 's-g', step: 1, signal: 'S1' }] }
+  const oldRow = { id: 'm-old', scope: 'project', status: 'merged', kind: 'rule', claim: 'Old audit rule.', ts: oldIso, evidence: [] }
+  fs.writeFileSync(path.join(store, 'memory.jsonl'), [governRow, oldRow].map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const governId = `memory:m-govern@${memoryHash(governRow)}`
+  const memoryFile = path.join(store, 'memory.jsonl')
+
+  const ui = createUiServer({ cwd: project, scope: 'project', locale: 'zh' })
+  let info
+  try {
+    info = await ui.listen(0)
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      t.skip(`loopback listen restricted in this environment (${err.code})`)
+      process.env.HOME = prevHome
+      process.env.USERPROFILE = prevUserProfile
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    throw err
+  }
+  try {
+    const bridgeJs = await (await fetch(`${info.url}/bridge.js`)).text()
+    for (const method of ['governPreview', 'governApply', 'rollbackPreview', 'rollbackApply']) {
+      assert.match(bridgeJs, new RegExp(method + ': function'))
+    }
+    const token = /var token = "([a-f0-9]+)"/.exec(bridgeJs)[1]
+    const headers = { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token }
+    const post = async (url, body, override = headers) => fetch(`${info.url}${url}`, { method: 'POST', headers: override, body: JSON.stringify(body) })
+    const lines = () => fs.readFileSync(memoryFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+
+    // Reject malformed inputs and unknown fields (including force) before invoking the CLI.
+    for (const bad of [
+      { id: 'memory:x@aaaa', action: 'pause', reason: 'bad' },
+      { id: governId, action: 'restore', reason: 'not in whitelist' },
+      { id: governId, action: 'pause', reason: 'force attempt', force: true },
+      { id: governId, action: 'pause', reason: '' },
+      { id: governId, action: 'revise', reason: 'missing text' },
+      { id: governId, action: 'pause', reason: 'unknown', text: 'x' },
+      { id: 'memory:x@' + 'a'.repeat(12) + '; rm -rf /', action: 'pause', reason: 'inject' },
+    ]) {
+      const res = await post('/api/knowledge/govern/preview', bad)
+      assert.equal(res.status, 400, JSON.stringify(bad))
+    }
+    const crossOrigin = await post('/api/knowledge/govern/preview', { id: governId, action: 'pause', reason: 'x' },
+      { ...headers, origin: 'http://evil.example' })
+    assert.equal(crossOrigin.status, 403)
+
+    // Govern preview does not write; apply requires the issued reviewToken.
+    const before = fs.readFileSync(memoryFile, 'utf8')
+    const previewRes = await post('/api/knowledge/govern/preview', { id: governId, action: 'pause', reason: 'temporary pause' })
+    assert.equal(previewRes.status, 200)
+    const preview = await previewRes.json()
+    assert.equal(preview.written, false)
+    assert.match(preview.reviewToken, /^[a-f0-9]{64}$/)
+    assert.equal(fs.readFileSync(memoryFile, 'utf8'), before)
+    assert.equal((await post('/api/knowledge/govern/apply', { id: governId, action: 'pause', reason: 'temporary pause' })).status, 400)
+    assert.equal((await post('/api/knowledge/govern/apply', { id: governId, action: 'pause', reason: 'temporary pause', reviewToken: '0'.repeat(64) })).status, 400)
+    const applyRes = await post('/api/knowledge/govern/apply', { id: governId, action: 'pause', reason: 'temporary pause', reviewToken: preview.reviewToken })
+    assert.equal(applyRes.status, 200)
+    assert.equal((await applyRes.json()).written, true)
+    const knowledge = JSON.parse(runCli(['knowledge', '--scope', 'project', '--json'], { cwd: project, env }).stdout)
+    assert.ok(knowledge.governance.policies.some((item) => item.id === governId))
+
+    // Revise expiry only via preview/apply.
+    const reviseRes = await post('/api/knowledge/govern/preview', { id: governId, action: 'revise', reason: 'extend expiry', validUntil: future })
+    assert.equal(reviseRes.status, 200)
+    const revisePreview = await reviseRes.json()
+    const reviseApply = await post('/api/knowledge/govern/apply', { id: governId, action: 'revise', reason: 'extend expiry', validUntil: future, reviewToken: revisePreview.reviewToken })
+    assert.equal(reviseApply.status, 200)
+    assert.ok(lines().some((row) => row.claim === 'Governed rule.' && row.validUntil === future))
+
+    // Audit rollback preview returns candidates + snapshot hash + one-time token.
+    const rbPreviewRes = await post('/api/audit/rollback/preview', {})
+    assert.equal(rbPreviewRes.status, 200)
+    const rbPreview = await rbPreviewRes.json()
+    assert.ok(rbPreview.candidates.some((row) => row.id === 'm-old'))
+    assert.match(rbPreview.reviewToken, /^[a-f0-9]{64}$/)
+    assert.match(rbPreview.snapshotHash, /^[a-f0-9]{64}$/)
+    assert.equal(lines().find((row) => row.id === 'm-old').status, 'merged')
+    assert.equal((await post('/api/audit/rollback/apply', {})).status, 400)
+    assert.equal((await post('/api/audit/rollback/apply', { reviewToken: rbPreview.reviewToken, force: true })).status, 400)
+    assert.equal((await post('/api/audit/rollback/apply', { reviewToken: '0'.repeat(64) })).status, 400)
+
+    // Snapshot drift rejects with 409 and does not write.
+    const extraOld = { id: 'm-old-2', scope: 'project', status: 'merged', kind: 'rule', claim: 'Another old rule.',
+      ts: new Date(Date.now() - 12 * 86400000).toISOString(), evidence: [] }
+    fs.appendFileSync(memoryFile, JSON.stringify(extraOld) + '\n')
+    const drifted = await post('/api/audit/rollback/apply', { reviewToken: rbPreview.reviewToken })
+    assert.equal(drifted.status, 409)
+    assert.equal(lines().find((row) => row.id === 'm-old').status, 'merged')
+
+    // Fresh preview then apply succeeds and the token cannot be replayed.
+    const rbPreview2 = await (await post('/api/audit/rollback/preview', {})).json()
+    const rbApply = await post('/api/audit/rollback/apply', { reviewToken: rbPreview2.reviewToken })
+    assert.equal(rbApply.status, 200)
+    assert.notEqual(lines().find((row) => row.id === 'm-old').status, 'merged')
+    assert.equal((await post('/api/audit/rollback/apply', { reviewToken: rbPreview2.reviewToken })).status, 400)
   } finally {
     await ui.close()
     process.env.HOME = prevHome

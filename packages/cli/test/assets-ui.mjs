@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { buildAssetView, exampleAssetView, isExpiredOn, parseTagInputValue, renderAssetsHtml } from '../src/assets-ui.mjs'
+import { memoryHash } from '../src/store.mjs'
+import { sha256 } from '../src/util.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -301,6 +303,112 @@ test('nebis ui CLI supports --json, --html, --examples, --write and rejects bad 
     assert.equal(bad2.status, 2)
     const bad3 = runCli(['ui', 'extra-arg'], { cwd: project, env })
     assert.equal(bad3.status, 2)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('SPEC-14: version history, line diffs, audit entries and decay suggestions render offline with copyable commands', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+    assert.equal(init.status, 0, init.stderr)
+    const store = path.join(project, '.nebis')
+    const today = new Date().toISOString().slice(0, 10)
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+    const nowIso = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString()
+
+    const oldMemory = { id: 'm-old-v1', scope: 'project', status: 'superseded', kind: 'rule', claim: 'Old revision rule.',
+      ts: nowIso(20), evidence: [] }
+    const newMemory = { id: 'm-v2', scope: 'project', status: 'merged', kind: 'rule', claim: 'New revision rule.',
+      sourceIds: [`memory:m-old-v1@${memoryHash(oldMemory)}`], supersedes: 'm-old-v1', ts: nowIso(5),
+      evidence: [{ session: 's-mem', step: 1, signal: 'S1' }] }
+    const expiredMemory = { id: 'm-expired', scope: 'project', status: 'merged', kind: 'rule',
+      claim: 'Expired rule for audit.', validUntil: yesterday, ts: nowIso(40),
+      evidence: [{ session: 's-old', step: 1, signal: 'S1' }] }
+    fs.writeFileSync(path.join(store, 'memory.jsonl'), [oldMemory, newMemory, expiredMemory].map((row) => JSON.stringify(row)).join('\n') + '\n')
+
+    const oldBody = '---\nname: weekly-check\ndescription: old weekly checklist\n---\nOld step: collect notes.\\n'
+    const newBody = '---\nname: weekly-check\ndescription: new weekly checklist\n---\nNew step: collect blockers.\\n'
+    const oldHash = sha256(oldBody).slice(0, 12)
+    const newHash = sha256(newBody).slice(0, 12)
+    fs.mkdirSync(path.join(store, 'skills', 'weekly-check'), { recursive: true })
+    fs.writeFileSync(path.join(store, 'skills', 'weekly-check', 'SKILL.md'), newBody)
+    fs.mkdirSync(path.join(store, 'versions', 'weekly-check'), { recursive: true })
+    fs.writeFileSync(path.join(store, 'versions', 'weekly-check', `${oldHash}.md`), oldBody)
+    fs.mkdirSync(path.join(store, 'proposals', 'merged'), { recursive: true })
+    fs.writeFileSync(path.join(store, 'proposals', 'merged', 'p-20261201-001.json'), JSON.stringify({
+      id: 'p-20261201-001', scope: 'skill', action: 'amend', target: 'weekly-check', status: 'merged',
+      baseHash: '000000000000', afterHash: oldHash, patch: { after: oldBody }, ts: nowIso(20), appliedAt: nowIso(20),
+      beforeAfter: { before: 'Old before sample', after: 'Old after sample' },
+      evidence: [{ session: 's-old', step: 1, signal: 'S1' }],
+    }))
+    fs.writeFileSync(path.join(store, 'proposals', 'merged', 'p-20261224-001.json'), JSON.stringify({
+      id: 'p-20261224-001', scope: 'skill', action: 'amend', target: 'weekly-check', status: 'merged',
+      baseHash: oldHash, afterHash: newHash, patch: { after: newBody }, ts: nowIso(2), appliedAt: nowIso(2),
+      replay: { runId: 'r-20261224-001', passed: true },
+      evidence: [{ session: 's-new', step: 1, signal: 'S1' }, { session: 's-new-2', step: 2, signal: 'S2' }],
+    }))
+    fs.writeFileSync(path.join(store, 'proposals', 'merged', 'p-20261201-002.json'), JSON.stringify({
+      id: 'p-20261201-002', scope: 'memory', action: 'add', target: 'memory.jsonl', memoryId: 'm-expired',
+      status: 'merged', ts: nowIso(10), appliedAt: nowIso(10), claim: 'Expired rule for audit.',
+      evidence: [{ session: 's-old', step: 1, signal: 'S1' }],
+    }))
+
+    const view = buildAssetView('project', project, { home, env, locale: 'zh' })
+    const skill = view.assets.find((asset) => asset.id === 'skill:weekly-check')
+    assert.ok(skill && Array.isArray(skill.versions))
+    assert.equal(skill.versions.length, 2)
+    const [oldVersion, currentVersion] = skill.versions
+    assert.equal(oldVersion.current, false)
+    assert.equal(oldVersion.hash, oldHash)
+    assert.equal(oldVersion.tier, 'T2')
+    assert.equal(oldVersion.beforeAfter.before, 'Old before sample')
+    assert.equal(oldVersion.diffFromPrevious, null)
+    assert.equal(currentVersion.current, true)
+    assert.equal(currentVersion.hash, newHash)
+    assert.equal(currentVersion.tier, 'T3')
+    assert.equal(currentVersion.replay.runId, 'r-20261224-001')
+    assert.equal(currentVersion.evidenceCount, 2)
+    assert.ok(currentVersion.diffFromPrevious.added > 0 && currentVersion.diffFromPrevious.removed > 0)
+    assert.ok(currentVersion.diffFromPrevious.lines.some((line) => line.type === 'add'))
+    assert.ok(currentVersion.diffFromPrevious.lines.some((line) => line.type === 'del'))
+
+    const memory = view.assets.find((asset) => asset.id === 'm-v2')
+    assert.ok(memory && Array.isArray(memory.versions))
+    assert.equal(memory.versions.length, 2)
+    assert.equal(memory.versions[0].text, 'Old revision rule.')
+    assert.equal(memory.versions[1].current, true)
+    assert.equal(memory.versions[1].text, 'New revision rule.')
+    assert.ok(memory.versions[1].diffFromPrevious.added > 0)
+    assert.ok(memory.versions[1].diffFromPrevious.removed > 0)
+
+    assert.ok(Array.isArray(view.auditEntries))
+    assert.ok(view.auditEntries.some((row) => row.id === 'p-20261201-002' && row.stale && row.lifecycle === 'expired'),
+      JSON.stringify({ auditEntries: view.auditEntries, warnings: view.warnings }))
+    assert.ok(Array.isArray(view.decaySuggestions))
+    const expired = view.decaySuggestions.find((item) => item.knowledgeId.startsWith('memory:m-expired@'))
+    assert.ok(expired, `decode suggestions=${JSON.stringify(view.decaySuggestions)}`)
+    assert.equal(expired.recommendedAction, 'archive')
+    assert.ok(expired.reasonCodes.includes('expired'))
+    assert.match(expired.nextCommand, /^nebis knowledge govern /)
+    assert.ok(view.governanceHistory && Array.isArray(view.governanceHistory.memory) && Array.isArray(view.governanceHistory.policies))
+
+    const html = renderAssetsHtml(view)
+    assert.ok(!html.includes('/bridge.js'), 'offline page must not mount the local bridge')
+    const dataMatch = /<script type="application\/json" id="nebis-data">([\s\S]*?)<\/script>/.exec(html)
+    assert.ok(dataMatch)
+    const bundle = JSON.parse(dataMatch[1])
+    assert.equal(bundle.real.decaySuggestions[0].nextCommand, expired.nextCommand)
+    assert.equal(bundle.real.assets.find((a) => a.id === 'skill:weekly-check').versions.length, 2)
+    assert.equal(bundle.real.auditEntries.length, view.auditEntries.length)
+    const jsMatch = /<\/script>\s*<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(html)
+    assert.ok(jsMatch)
+    assert.doesNotThrow(() => new vm.Script(jsMatch[1]))
+    assert.ok(jsMatch[1].includes('renderVersionPanel'))
+    assert.ok(jsMatch[1].includes('renderAuditCell'))
+    assert.ok(jsMatch[1].includes('governPreview'))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

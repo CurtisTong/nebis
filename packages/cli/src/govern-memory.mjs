@@ -9,7 +9,7 @@ import { scanProposalSecrets } from './secrets.mjs'
 import { findProjectRoot, resolveConfig } from './scope.mjs'
 import { layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
-import { assertMemoryLifecycle, assertProposalId, ValidationError } from './validate.mjs'
+import { assertMemoryLifecycle, assertProposalId, isCalendarDay, validDecayContext, validReasonCodes, ValidationError } from './validate.mjs'
 import { observedSessions } from './views.mjs'
 
 const digest = (value) => sha256(JSON.stringify(value))
@@ -26,14 +26,27 @@ function check(condition, message = '记忆版本或历史记录损坏，请先�
 }
 
 function decision(input, write) {
-  const { action, ids, reason, text, reviewToken } = input ?? {}
-  check(actions.includes(action) && Object.keys(input).every((key) => ['action', 'ids', 'text', 'reason', 'reviewToken'].includes(key)) &&
+  const { action, ids, reason, text, reviewToken, validUntil, reasonCodes, context } = input ?? {}
+  check(actions.includes(action) &&
+    Object.keys(input).every((key) => ['action', 'ids', 'text', 'reason', 'reviewToken', 'validUntil', 'reasonCodes', 'context'].includes(key)) &&
     Array.isArray(ids) && ids.length === (action === 'merge' ? 2 : 1) && new Set(ids).size === ids.length &&
     [...ids].every(validId) && validText(reason) && reason.length <= 300, '请指定操作、完整的记忆版本和非空原因。')
-  check(text === undefined ? action !== 'revise' : ['merge', 'revise'].includes(action) && validText(text) && text.length <= 300,
-    '修订需要非空正文，只有合并和修订可编辑正文，最多 300 字。')
+  check(text === undefined ? action !== 'revise' || validUntil !== undefined
+    : ['merge', 'revise'].includes(action) && validText(text) && text.length <= 300,
+  '修订需要非空正文，只有合并和修订可编辑正文，最多 300 字。')
+  check(validUntil === undefined || (action === 'revise' && isCalendarDay(validUntil)),
+    'validUntil 只适用于记忆修订，格式须为真实日期 YYYY-MM-DD。')
+  check(validReasonCodes(reasonCodes) && validDecayContext(context), '治理原因码或触发窗口快照无效。')
   check(write ? validToken(reviewToken) : reviewToken === undefined, '请先预览并人工确认记忆变更。')
-  return { action, ids, reason: reason.trim(), text: text?.trim() }
+  return {
+    action,
+    ids,
+    reason: reason.trim(),
+    ...(text === undefined ? {} : { text: text.trim() }),
+    ...(validUntil === undefined ? {} : { validUntil }),
+    ...(reasonCodes === undefined ? {} : { reasonCodes }),
+    ...(context === undefined ? {} : { context }),
+  }
 }
 
 function storePaths(scope, cwd) {
@@ -102,7 +115,8 @@ function historyEvents({ rows, byVersion }) {
     for (const event of row.governance) {
       check(event && ['merge', 'revise', 'archive'].includes(event.action) && validText(event.reason) &&
         Array.isArray(event.ids) && event.ids[0] === version(row) && event.ids.length === (event.action === 'merge' ? 2 : 1) &&
-        new Set(event.ids).size === event.ids.length && (event.action === 'archive' ? event.newId === null : validId(event.newId)))
+        new Set(event.ids).size === event.ids.length && (event.action === 'archive' ? event.newId === null : validId(event.newId)) &&
+        validReasonCodes(event.reasonCodes) && validDecayContext(event.context))
       const sources = event.ids.map((id) => byVersion.get(id))
       const replacement = event.newId && byVersion.get(event.newId)
       check(sources.every(Boolean) && (!event.newId || replacement) && seal(event, sources, replacement) === event.hash)
@@ -136,17 +150,21 @@ function evidenceOf(sources) {
   return [...evidence.values()]
 }
 
-function combine(state, sources, text, token, at, evidence) {
+function combine(state, sources, text, token, at, evidence, overrides = {}) {
   const [first, second] = sources
   const kind = first.kind ?? 'fact'
   if (second) {
     check((second.kind ?? 'fact') === kind && ['project', 'validFrom', 'validUntil'].every((key) => (first[key] ?? null) === (second[key] ?? null)) &&
       digest(first.promotedFrom ?? null) === digest(second.promotedFrom ?? null), '不同项目、来源范围、类型或有效期的记忆不能合并。')
     check(text || claimKey(first.claim) === claimKey(second.claim), '合并不同正文时请提供审阅后的正文。')
-  } else check(text !== first.claim, '修订后的正文没有变化。')
+  } else {
+    check(text !== undefined ? text !== first.claim : overrides.validUntil !== undefined && overrides.validUntil !== first.validUntil,
+      '修订后的正文没有变化。')
+  }
   const row = { id: `m-${token.slice(-24)}`, scope: state.scope, status: 'merged', ts: at, hashVersion: 2, claim: text ?? first.claim,
     kind, project: first.project ?? null, evidence, supersedes: first.id, sourceIds: sources.map(version) }
   for (const field of ['validFrom', 'validUntil', 'promotedFrom']) if (field in first) row[field] = first[field]
+  if (overrides.validUntil !== undefined) row.validUntil = overrides.validUntil
   for (const field of ['when', 'notWhen']) {
     const values = sources.map((source) => typeof source[field] === 'string' && source[field].trim() ? source[field] : null).filter(Boolean)
     const unique = [...new Set(values)]
@@ -218,16 +236,20 @@ function restorable(state, entry) {
 export function memoryHistory(scope, cwd) {
   const state = snapshot(scope, cwd)
   return state.events.filter(({ sources }) => sources.every(state.visible)).flatMap((entry) => {
-    const { ids, action, at, reason, newId, restored } = entry.event
+    const { ids, action, at, reason, newId, restored, reasonCodes, context } = entry.event
     const canRestore = restorable(state, entry)
     return ids.map((id) => ({ id, ids, action, at, reason, newId, canRestore,
-      restoredAt: restored?.at ?? null, restoreReason: restored?.reason ?? null }))
+      restoredAt: restored?.at ?? null, restoreReason: restored?.reason ?? null,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }) }))
   }).sort((a, b) => b.at.localeCompare(a.at))
 }
 
 function change(state, choice, sources, replacement, at) {
-  const { action, reason, ids } = choice
-  const event = { action, reason, ids, at, newId: replacement && version(replacement) }
+  const { action, reason, ids, reasonCodes, context } = choice
+  const event = { action, reason, ids, at, newId: replacement && version(replacement),
+    ...(reasonCodes === undefined ? {} : { reasonCodes }),
+    ...(context === undefined ? {} : { context }) }
   event.hash = seal(event, sources, replacement)
   ;(sources[0].governance ??= []).push(event)
   for (const row of sources) {
@@ -254,7 +276,7 @@ function undo({ event, sources, replacement }, choice, at) {
 export function governMemory(scope, cwd, input, { write = false, now = Date.now() } = {}) {
   check(typeof write === 'boolean' && Number.isSafeInteger(now) && now >= 0 && now < 2 ** 48, '无效的审阅参数。')
   const choice = decision(input, write)
-  const { action, ids, reason, text } = choice
+  const { action, ids, reason, text, validUntil, reasonCodes, context } = choice
   const issued = write ? Number.parseInt(input.reviewToken.slice(0, 12), 16) : now
   check(now >= issued && now - issued < lifetime, '确认已过期，请重新预览。')
   const at = new Date(now).toISOString()
@@ -283,7 +305,9 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
       sources.map((row) => lifecycleOf({ ...row, status: 'merged' }, at.slice(0, 10)))]
     const reviewToken = issued.toString(16).padStart(12, '0') + digest(binding).slice(12)
     check(!write || reviewToken === input.reviewToken, '确认内容或存储已变化，请重新预览。')
-    const replacement = ['revise', 'merge'].includes(action) ? combine(state, sources, text, reviewToken, at, proposal.evidence) : null
+    const replacement = ['revise', 'merge'].includes(action)
+      ? combine(state, sources, text, reviewToken, at, proposal.evidence, validUntil === undefined ? {} : { validUntil })
+      : null
     if (replacement) checkActivation(state, sources, [replacement])
     const after = restoring ? sources : [replacement].filter(Boolean)
     const restorableIds = restoring ? [] : change(state, choice, sources, replacement, at)
@@ -293,6 +317,8 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
     return { scope, action, ids, reason, reviewToken, written: write, newId: replacement && version(replacement),
       restorableIds, restoredIds: restoring ? entry.event.ids : [], before: before.map(describe), after: after.map(describe),
       expiresAt: new Date(issued + lifetime).toISOString(), risk: proposal.risk,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }),
       escalate: [...new Set(proposal.escalate.map((item) => item.split('(')[0]))] }
   }
   if (!write) return apply()

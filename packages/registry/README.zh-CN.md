@@ -29,13 +29,25 @@ nebis skills   # 读取优先级：项目 > 团队 > 个人 > 内置
 | 已被人工撤销或所有 store 均已移除 | 保持 `revoked` 状态或从发布目录移除 |
 | 2 个以上 store 出现相同记忆主张 | 仅报告为晋升候选，不直接作为团队技能发布 |
 
+## 晋级评估与冲突裁决（SPEC-11）
+
+- `plan --json` / `publish --json` 输出 `promotions[]`：`kind`（`skill` / `memory`）、`stores`、`sources[]`（证据数、T0–T3 档位、衰减状态）、`evidenceCount`、`verificationTier`、`decayStatus`、`readiness`（`ready` / `needs-review` / `blocked`）与 `blockers[]`（`expired-in-source`、`post-read-failing-in-source`、`unresolved-conflict`、`unreadable-source`）。过期副本与读后失败来源会阻断晋级。
+- 多仓同名技能正文冲突时输出完整 `sha256:` digest、来源别名 `copies[]` 与行级 `diffs[]`，不传 `--resolution` 仍退出 `5` 且不改动已发布目录。
+- `--resolution <file>`（`schema: 1`）支持显式裁决：`pick`（强校验 `winnerStore` + `winnerDigest`，磁盘漂移 fail-closed，退出码 `5`）、`defer`（保留已发布旧版本）、`deprecate`（移除正文并标记 deprecated）；未覆盖冲突继续阻断，非法文件退出 `2`；裁决写入 `manifest.resolutions` 与 JSON 报告。
+
+## 团队侧元数据（SPEC-13）
+
+- `--owner <skill=owner>`（可重复，`plan`/`publish`）：写入 `skills[name].owner`，未指定时沿用旧清单；格式非法或未知技能退出 `2`；进入 release 摘要。
+- `status --from <receipts...> --json`：在清单字段基础上为每个技能聚合 `consumers: { total, upToDate, outdated[] }`；未传 `--from` 时不输出 `consumers`。
+- `feedback --json` 同时返回 `skillConsumers` 技能级覆盖汇总。
+
 ## 命令与参数
 
 - `plan` / `publish [--write]`：预览或写入团队目录（最后写清单以保证原子性；内容未变时不产生 diff；保留 `deprecated`/`revoked` 治理状态）。
-- `status`：查看当前已发布的团队技能。
+- `status [--from <receipts...>]`：查看当前已发布的团队技能、owner 与消费覆盖。
 - `verify [--expect <digest>]`：校验磁盘正文与清单摘要，发现篡改或不一致退出 `3`。
 - `receipt --consumer <alias>` / `feedback --from <files>`：签发消费端校验收据并汇总各端版本更新情况。
 
-常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--version-string <v>`、`--write`、`--json`。
+常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--owner <skill=owner>`、`--resolution <file>`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--version-string <v>`、`--write`、`--json`。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

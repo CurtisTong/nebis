@@ -136,7 +136,7 @@ nebis improve --days 30            # Draft skill fixes for repeated post-read si
 
 - **Automatic recall**: Preview budget and matches before wiring with `nebis recall --preview --task-type bugfix -- "query"`. Enable optional sources (`RECALL_SOURCES`) or local synonyms (`RECALL_SEMANTIC_GROUPS`) in `.nebis/config.json`.
 - **Filter recall by tech stack**: Set `RECALL_STACK_TAGS` in `.nebis/config.json` (e.g. `["react", "typescript"]`) to keep out memory and skills that explicitly belong to other stacks; general knowledge with no stack label still recalls.
-- **See health and conflicts in the UI**: The offline page from `nebis ui --write` and the local `nebis-ui` page both have a "Health & conflicts" tab. It lists skills still failing or being corrected after being read, rules that contradict each other, and commands you can copy to investigate.
+- **Inspect health, version diffs, and audit in the UI**: Both the offline `nebis ui --write` page and local `nebis-ui` include "Health & conflicts", inline version diffs (with evidence/replay summaries), and "Audit & retirement" views. `nebis-ui` supports two-step preview/apply write-back (`reviewToken`, never `--force`) for knowledge governance and audit rollback.
 - **Repeated corrections**: Inspect cross-session correction patterns with `nebis corrections --json`, review decisions via `nebis corrections review --json`, and check follow-up recurrence with `nebis recurrence <id>`.
 
 ### Knowledge governance and audit
@@ -146,8 +146,9 @@ nebis knowledge --days 30 --json   # Versions, recurring issues, governance sugg
 nebis audit                        # Inspect T+7 stale merges and forced merges
 ```
 
-- Use `nebis knowledge inspect` and `nebis knowledge govern` (preview first, confirm with `reviewToken` + `--write`) to revise, merge, demote, pause, resume, or archive knowledge versions.
+- Use `nebis knowledge inspect` and `nebis knowledge govern` (via flags `--action`/`--id`/`--reason` or JSON stdin; preview first, confirm with `reviewToken` + `--write`) to revise, merge, demote, pause, resume, or archive decaying/expired knowledge versions.
 - Run `nebis audit --rollback` to explicitly roll back stale items.
+- For embedding nebis as the Knowledge Governance subsystem of an AI Coding Platform (Git+CI gates, MCP/host distribution, and JSON/registry data contracts), see [Platform Integration Contract v1](docs/platform-integration.zh-CN.md).
 - Legacy evaluation/BI commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md).
 
 ## Adoption paths

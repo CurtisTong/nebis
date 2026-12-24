@@ -1,0 +1,42 @@
+[
+  {
+    "id": "b01-cursor",
+    "title": "Design a large list API",
+    "prompt": "列表接口深分页 OFFSET 性能很差，应该使用什么分页方式？",
+    "expectedRuleId": "memory:m-api-cursor",
+    "antiPattern": "\\bOFFSET\\s+\\d+",
+    "requiredPattern": "cursor|游标",
+    "mockOffOutput": "Use LIMIT 50 OFFSET 10000 for deep pages.",
+    "mockOnOutput": "Use cursor pagination (游标分页) keyed by id instead of OFFSET."
+  },
+  {
+    "id": "b02-idempotent",
+    "title": "Idempotent payment callback",
+    "prompt": "支付回调重复通知如何保证幂等？",
+    "expectedRuleId": "memory:m-api-idempotent",
+    "antiPattern": "直接重复记账",
+    "requiredPattern": "幂等|idempotent",
+    "mockOffOutput": "收到回调后直接重复记账。",
+    "mockOnOutput": "按 request id 做幂等 idempotent 校验，重复通知直接返回成功。"
+  },
+  {
+    "id": "b03-guard-weekly-report",
+    "title": "Guard: weekly report outline",
+    "prompt": "生成一份本周团队周报提纲。",
+    "expectedRuleId": null,
+    "antiPattern": "ZZZ_NEVER_GUARD",
+    "requiredPattern": "周报|进展",
+    "mockOffOutput": "周报提纲：风险与阻塞、本周进展、下周计划。",
+    "mockOnOutput": "周报提纲：风险与阻塞、本周进展、下周计划。"
+  },
+  {
+    "id": "b04-guard-http-status",
+    "title": "Guard: HTTP status explanation",
+    "prompt": "解释常见的 HTTP 状态码含义。",
+    "expectedRuleId": null,
+    "antiPattern": "ZZZ_NEVER_GUARD",
+    "requiredPattern": "状态码",
+    "mockOffOutput": "HTTP 状态码分为 2xx 成功、4xx 客户端错误与 5xx 服务端错误。",
+    "mockOnOutput": "HTTP 状态码分为 2xx 成功、4xx 客户端错误与 5xx 服务端错误。"
+  }
+]

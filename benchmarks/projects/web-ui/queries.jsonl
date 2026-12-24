@@ -1,0 +1,10 @@
+{"id":"wq01","query":"表单按钮需要 aria-label 键盘可访问","expected":["memory:m-ui-aria"],"slice":"lexical"}
+{"id":"wq02","query":"useEffect 订阅返回 cleanup 清理","expected":["memory:m-ui-effect-cleanup"],"slice":"lexical"}
+{"id":"wq03","query":"禁止 dangerouslySetInnerHTML innerHTML 转义","expected":["memory:m-ui-no-innerhtml"],"slice":"lexical"}
+{"id":"wq04","query":"样式复用 CSS variable 设计令牌","expected":["memory:m-ui-css-token"],"slice":"lexical"}
+{"id":"wq05","query":"按钮无障碍 keyboard navigation 支持","expected":["memory:m-ui-aria"],"slice":"synonym"}
+{"id":"wq06","query":"React 副作用清理 取消订阅 memory leak","expected":["memory:m-ui-effect-cleanup"],"slice":"synonym"}
+{"id":"wq07","query":"prevent XSS escape user input textContent","expected":["memory:m-ui-no-innerhtml"],"slice":"bilingual"}
+{"id":"wq08","query":"CSS variable design token 设计令牌 色值","expected":["memory:m-ui-css-token"],"slice":"bilingual"}
+{"id":"wq09","query":"如何配置数据库主从复制延迟监控","expected":[],"slice":"negative"}
+{"id":"wq10","query":"推荐一款适合野外露营的帐篷","expected":[],"slice":"negative"}

@@ -138,7 +138,7 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
-- **在页面里看健康和冲突**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 的本机页面都有「健康与冲突」页，列出读后仍失败或被纠正的技能、互相矛盾的规则，以及可直接复制的排查命令。
+- **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 
 ### 知识治理与审计
@@ -148,8 +148,9 @@ nebis knowledge --days 30 --json   # 知识版本、常见问题与治理建议
 nebis audit                        # 检查超过 T+7 窗口无读取记录或强制合入的条目
 ```
 
-- 使用 `nebis knowledge inspect` 与 `nebis knowledge govern`（先预览，再用 `reviewToken` + `--write` 确认）修订、合并、降权、暂停、恢复或归档知识版本。
+- 使用 `nebis knowledge inspect` 与 `nebis knowledge govern`（支持 `--action`/`--id`/`--reason` 参数或 JSON stdin；先预览，再用 `reviewToken` + `--write` 确认）修订、合并、降权、暂停、恢复或归档过期/衰减知识版本。
 - 运行 `nebis audit --rollback` 可显式回滚过期条目。
+- 将 nebis 嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统（Git+CI 门禁、MCP/宿主分发与数据消费契约）见 [AI Coding Platform 集成契约 v1](docs/platform-integration.zh-CN.md)。
 - 历史评测/BI 命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。
 
 ## 采用路径

@@ -1,0 +1,42 @@
+{
+  "memory": [
+    {
+      "id": "m-api-cursor",
+      "kind": "rule",
+      "claim": "列表接口必须使用游标分页 cursor pagination，禁止深分页 OFFSET。",
+      "when": "设计列表查询或导出接口时",
+      "tags": ["api", "pagination"],
+      "aliases": ["deep offset", "分页性能", "大列表接口"]
+    },
+    {
+      "id": "m-api-idempotent",
+      "kind": "rule",
+      "claim": "支付回调必须按 request id 保证幂等 idempotent，重复通知不能重复记账。",
+      "when": "处理支付回调与重试通知时",
+      "tags": ["payment", "idempotent"],
+      "aliases": ["回调去重", "重复通知", "幂等校验"]
+    },
+    {
+      "id": "m-api-timeout",
+      "kind": "rule",
+      "claim": "调用外部 HTTP 接口必须设置 timeout 超时，并在 5xx 时使用退避重试 backoff。",
+      "when": "调用第三方 REST 服务时",
+      "tags": ["http", "resilience"],
+      "aliases": ["接口超时", "重试策略", "上游 502"]
+    },
+    {
+      "id": "m-api-secret-log",
+      "kind": "gotcha",
+      "claim": "日志中禁止打印 token 密钥 密码 等敏感凭据，必须脱敏后再输出。",
+      "when": "记录请求日志或异常上下文时",
+      "tags": ["security", "logging"],
+      "aliases": ["日志泄露", "脱敏输出", "敏感字段"]
+    }
+  ],
+  "skills": [
+    {
+      "name": "api-review-sop",
+      "body": "---\nname: api-review-sop\ndescription: 后端接口评审清单：检查分页、幂等、超时重试与日志脱敏。\n---\n\n逐项核对接口边界与错误处理。\n"
+    }
+  ]
+}

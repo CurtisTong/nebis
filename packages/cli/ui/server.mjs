@@ -19,7 +19,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -28,7 +28,70 @@ import { parseArgs } from 'node:util'
 
 const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'nebis.mjs')
 const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
+const GOVERN_ID = /^(?:memory:[A-Za-z0-9][A-Za-z0-9_-]*|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
+const GOVERN_ACTIONS = new Set(['revise', 'pause', 'demote', 'archive', 'resume'])
+const REVIEW_TOKEN = /^[a-f0-9]{64}$/
+const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/
 const MAX_BODY = 256 * 1024
+
+function calendarDay(value) {
+  if (typeof value !== 'string' || !CALENDAR_DAY.test(value)) return false
+  const parsed = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value
+}
+
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validateGovernInput(raw) {
+  if (!plainObject(raw)) throw new Error('request body must be a JSON object')
+  const allowed = new Set(['id', 'action', 'reason', 'text', 'validUntil', 'reviewToken'])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new Error(`unknown field: ${key}`)
+  }
+  if (typeof raw.id !== 'string' || !GOVERN_ID.test(raw.id)) throw new Error('invalid knowledge id')
+  if (!GOVERN_ACTIONS.has(raw.action)) throw new Error('invalid action')
+  if (typeof raw.reason !== 'string' || !raw.reason.trim() || raw.reason.length > 300 ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw.reason)) {
+    throw new Error('reason is required (max 300 chars, no control characters)')
+  }
+  if (raw.action !== 'revise' && (raw.text !== undefined || raw.validUntil !== undefined)) {
+    throw new Error('text and validUntil are only allowed with action revise')
+  }
+  if (raw.action === 'revise') {
+    const isMemory = raw.id.startsWith('memory:')
+    if (raw.text !== undefined && (typeof raw.text !== 'string' || !raw.text.trim() || raw.text.length > 256 * 1024)) {
+      throw new Error('invalid revised text')
+    }
+    if (raw.validUntil !== undefined && (!isMemory || !calendarDay(raw.validUntil))) {
+      throw new Error('validUntil must be a real YYYY-MM-DD date and is only valid for memory revisions')
+    }
+    if (!raw.text && !raw.validUntil) throw new Error('revise requires text or validUntil')
+  }
+  if (raw.reviewToken !== undefined && (typeof raw.reviewToken !== 'string' || !REVIEW_TOKEN.test(raw.reviewToken))) {
+    throw new Error('invalid reviewToken')
+  }
+  return raw
+}
+
+function auditSnapshot(report) {
+  const rows = Array.isArray(report?.rows) ? report.rows : []
+  const candidates = rows.filter((row) => row && row.stale === true)
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+  const stable = candidates.map((row) => ({
+    id: row.id ?? null,
+    scope: row.scope ?? null,
+    target: row.target ?? null,
+    appliedAt: row.appliedAt ?? null,
+    forced: row.forced === true,
+    stale: row.stale === true,
+    liveState: row.liveState ?? null,
+    lifecycle: row.lifecycle ?? null,
+  }))
+  const snapshotHash = createHash('sha256').update(JSON.stringify(stable)).digest('hex')
+  return { candidates, snapshotHash }
+}
 
 function runCli(args, { cwd, input } = {}) {
   return spawnSync(process.execPath, [CLI_BIN, ...args], {
@@ -112,6 +175,10 @@ function bridgeJs(token) {
     reject: function (id, reason) { return post('/api/reject', { id: id, reason: reason || 'dismissed in UI' }); },
     exportPlan: function () { return post('/api/export', {}); },
     exportNow: function () { return post('/api/export', { write: true }); },
+    governPreview: function (input) { return post('/api/knowledge/govern/preview', input); },
+    governApply: function (input) { return post('/api/knowledge/govern/apply', input); },
+    rollbackPreview: function () { return post('/api/audit/rollback/preview', {}); },
+    rollbackApply: function (input) { return post('/api/audit/rollback/apply', input); },
   };
   window.dispatchEvent(new Event('nebis-bridge-ready'));
 })();
@@ -125,6 +192,8 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     if (locale === 'zh' || locale === 'en') a.push('--locale', locale)
     return a
   }
+  const scopeArgs = () => (scope === 'project' || scope === 'user' ? ['--scope', scope] : [])
+  const rollbackTokens = new Map()
 
   let boundPort = 0
   // Per-server secret injected into the bridge script. Host validation is the
@@ -254,6 +323,102 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
           : `nebis export exited with ${cliRes.status ?? 1}`
       }
       return sendJson(res, out.status, out.data)
+    }
+
+    if (method === 'POST' && url === '/api/knowledge/govern/preview') {
+      try {
+        const input = validateGovernInput(JSON.parse((await readBody(req)) || '{}'))
+        const payload = {
+          action: input.action,
+          ids: [input.id],
+          reason: input.reason,
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.validUntil === undefined ? {} : { validUntil: input.validUntil }),
+        }
+        const out = parseJsonResult(
+          runCli(['knowledge', 'govern', ...scopeArgs(), '--json'], { cwd, input: JSON.stringify(payload) }),
+        )
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/knowledge/govern/apply') {
+      try {
+        const input = validateGovernInput(JSON.parse((await readBody(req)) || '{}'))
+        if (!input.reviewToken) return sendJson(res, 400, { error: 'reviewToken is required' })
+        const payload = {
+          action: input.action,
+          ids: [input.id],
+          reason: input.reason,
+          reviewToken: input.reviewToken,
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.validUntil === undefined ? {} : { validUntil: input.validUntil }),
+        }
+        const out = parseJsonResult(
+          runCli(['knowledge', 'govern', ...scopeArgs(), '--write', '--json'], { cwd, input: JSON.stringify(payload) }),
+        )
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/audit/rollback/preview') {
+      try {
+        const request = JSON.parse((await readBody(req)) || '{}')
+        if (!plainObject(request) || Object.keys(request).length > 0) {
+          return sendJson(res, 400, { error: 'rollback preview takes an empty JSON object' })
+        }
+        const out = parseJsonResult(runCli(['audit', ...scopeArgs(), '--json'], { cwd }))
+        if (!out.ok) return sendJson(res, out.status, out.data)
+        const { candidates, snapshotHash } = auditSnapshot(out.data)
+        const now = Date.now()
+        for (const [token, entry] of rollbackTokens) {
+          if (Date.parse(entry.expiresAt) <= now) rollbackTokens.delete(token)
+        }
+        while (rollbackTokens.size >= 100) {
+          const oldest = rollbackTokens.keys().next().value
+          if (oldest === undefined) break
+          rollbackTokens.delete(oldest)
+        }
+        const reviewToken = randomBytes(32).toString('hex')
+        const expiresAt = new Date(now + 15 * 60 * 1000).toISOString()
+        rollbackTokens.set(reviewToken, { snapshotHash, expiresAt })
+        return sendJson(res, 200, { candidates, snapshotHash, reviewToken, expiresAt })
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/audit/rollback/apply') {
+      try {
+        const request = JSON.parse((await readBody(req)) || '{}')
+        if (!plainObject(request) || Object.keys(request).some((key) => key !== 'reviewToken')) {
+          return sendJson(res, 400, { error: 'rollback apply accepts only reviewToken' })
+        }
+        if (typeof request.reviewToken !== 'string' || !REVIEW_TOKEN.test(request.reviewToken)) {
+          return sendJson(res, 400, { error: 'invalid reviewToken' })
+        }
+        const issued = rollbackTokens.get(request.reviewToken)
+        if (!issued || Date.parse(issued.expiresAt) <= Date.now()) {
+          rollbackTokens.delete(request.reviewToken)
+          return sendJson(res, 400, { error: 'invalid or expired reviewToken' })
+        }
+        const preview = parseJsonResult(runCli(['audit', ...scopeArgs(), '--json'], { cwd }))
+        if (!preview.ok) return sendJson(res, preview.status, preview.data)
+        const current = auditSnapshot(preview.data)
+        if (current.snapshotHash !== issued.snapshotHash) {
+          rollbackTokens.delete(request.reviewToken)
+          return sendJson(res, 409, { error: 'stale audit snapshot; preview again', code: 409 })
+        }
+        rollbackTokens.delete(request.reviewToken)
+        const out = parseJsonResult(runCli(['audit', ...scopeArgs(), '--rollback', '--json'], { cwd }))
+        return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
     }
 
     sendJson(res, 404, { error: 'not found' })

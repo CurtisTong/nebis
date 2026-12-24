@@ -126,7 +126,7 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
 
       const slice = q.slice ?? 'default'
       if (!bySlice.has(slice)) {
-        bySlice.set(slice, { total: 0, hitAt1: 0, hitAtK: 0, mrrSum: 0, falseRecalls: 0 })
+        bySlice.set(slice, { total: 0, hitAt1: 0, hitAtK: 0, mrrSum: 0, falseRecalls: 0, returned: 0, relevantReturned: 0 })
       }
       const bucket = bySlice.get(slice)
       bucket.total += 1
@@ -142,8 +142,12 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       } else {
         posTotal += 1
         totalReturnedOnPos += hitKeys.length
+        bucket.returned += hitKeys.length
         for (const key of hitKeys) {
-          if (expected.has(key)) relevantReturnedOnPos += 1
+          if (expected.has(key)) {
+            relevantReturnedOnPos += 1
+            bucket.relevantReturned += 1
+          }
         }
         const firstRank = hitKeys.findIndex((k) => expected.has(k))
         if (firstRank === 0) {
@@ -175,6 +179,7 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
               total: s.total,
               recallAt1: pct(s.hitAt1, s.total),
               [`recallAt${limit}`]: pct(s.hitAtK, s.total),
+              precision: pct(s.relevantReturned, s.returned),
               mrr: round(s.total ? s.mrrSum / s.total : 0),
             },
       ]),
@@ -188,6 +193,7 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       recallAt1: pct(hitAt1, posTotal),
       [`recallAt${limit}`]: pct(hitAtK, posTotal),
       mrr: round(posTotal ? mrrSum / posTotal : 0),
+      precision: pct(relevantReturnedOnPos, totalReturnedOnPos),
       precisionAtReturned: pct(relevantReturnedOnPos, totalReturnedOnPos),
       avgReturnedOnPos: round(posTotal ? totalReturnedOnPos / posTotal : 0, 2),
       falseRecallRate: pct(negFalseRecall, negTotal),

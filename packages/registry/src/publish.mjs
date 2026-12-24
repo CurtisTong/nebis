@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { MANIFEST, manifestText } from './plan.mjs'
-import { RegistryError } from './store.mjs'
+import { RegistryError, readSkillText, skillHash } from './store.mjs'
 
 /**
  * Writing the published directory.
@@ -44,6 +44,24 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
     // plan.publish), turning a refused publish into a missing page. Refuse the
     // whole write; the caller can still preview.
     throw new RegistryError('refusing to apply a plan with conflicts')
+  }
+  if (write && plan.resolutions) {
+    // SPEC-11 §3.4: recompute the winner skill's on-disk digest right before writing
+    // so any modification after planning fails closed instead of publishing stale bytes.
+    for (const [name, decision] of Object.entries(plan.resolutions)) {
+      if (decision?.action !== 'pick') continue
+      const sourceFile = path.join(decision.winnerStore, 'skills', name, 'SKILL.md')
+      let currentText
+      try {
+        currentText = readSkillText(sourceFile)
+      } catch {
+        throw new RegistryError(`resolution-digest-mismatch: ${name}`)
+      }
+      const currentDigest = `sha256:${skillHash(currentText)}`
+      if (currentDigest !== decision.winnerDigest) {
+        throw new RegistryError(`resolution-digest-mismatch: ${name}`)
+      }
+    }
   }
   const results = []
   const skillsDir = path.join(outDir, 'skills')

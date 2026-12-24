@@ -52,7 +52,9 @@ export const JSON_CONTRACT = {
   knowledge: {
     required: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
     allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
-    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['retireSuggestions', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean']],
+    probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['retireSuggestions', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean'],
+      ['versions[].decay', 'object'], ['versions[].decay.status', 'enum:healthy|warning|retire-recommended'],
+      ['versions[].decay.reasonCodes', 'string[]'], ['versions[].decay.scopeWarnings', 'string[]']],
   },
   stale: {
     required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
@@ -371,8 +373,9 @@ export const JSON_CONTRACT = {
     ],
   },
   audit: {
-    required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
-    allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays'],
+    required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays', 'governance'],
+    allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays', 'governance'],
+    probes: [['governance', 'object'], ['governance.memory', 'array'], ['governance.policies', 'array']],
   },
   // `retentionDays` here is the usage-log retention; `audit` reports its own
   // window as `windowDays` and the same retention as `usageRetentionDays`. One
@@ -429,9 +432,9 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['total', 'number']],
   },
   ui: {
-    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts'],
-    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts'],
-    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array']],
+    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
+    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
+    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array'], ['auditEntries', 'array'], ['decaySuggestions', 'array'], ['governanceHistory', 'object']],
   },
   add: {
     required: ['scope', 'id', 'kind', 'target', 'claim', 'applied', 'exported'],

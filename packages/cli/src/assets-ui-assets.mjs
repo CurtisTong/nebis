@@ -305,12 +305,78 @@ footer.foot {
   padding: 8px 12px; font-size: 12px; color: #7c4a03; margin-bottom: 14px;
 }
 
+.version-panel { margin: 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.version-item { padding: 8px 0; border-top: 1px solid var(--border); }
+.version-item:first-child { border-top: 0; }
+.version-item.current .meta-row { font-weight: 600; }
+.version-diff { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; }
+.diff-line { white-space: pre; padding: 1px 4px; }
+.diff-line.add { background: #ecfdf5; color: #0f7b6c; }
+.diff-line.del { background: #fef2f2; color: #b91c1c; }
+.diff-line.equal { color: var(--muted); }
+
 @media print {
   body { background: #fff; }
   .banner, .top-actions, .tabs-bar, .toolbar, .card-actions, footer.foot, .toast { display: none !important; }
   .card { break-inside: avoid; box-shadow: none; }
 }
 `
+
+/** Deterministic line-level LCS diff for version history (pure, zero deps). */
+export function lineDiff(fromText, toText, maxLines = 200) {
+  const a = String(fromText ?? '').split('\n')
+  const b = String(toText ?? '').split('\n')
+  let pre = 0
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre += 1
+  let suf = 0
+  while (suf < a.length - pre && suf < b.length - pre &&
+    a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1
+  const midA = a.slice(pre, a.length - suf)
+  const midB = b.slice(pre, b.length - suf)
+  const ops = []
+  for (let i = 0; i < pre; i += 1) ops.push({ type: 'equal', text: a[i], oldLine: i + 1, newLine: i + 1 })
+  if (midA.length * midB.length > 4_000_000) {
+    for (let i = 0; i < midA.length; i += 1) ops.push({ type: 'del', text: midA[i], oldLine: pre + i + 1, newLine: null })
+    for (let j = 0; j < midB.length; j += 1) ops.push({ type: 'add', text: midB[j], oldLine: null, newLine: pre + j + 1 })
+  } else {
+    const m = midA.length
+    const n = midB.length
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1))
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+      }
+    }
+    let i = 0
+    let j = 0
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        ops.push({ type: 'equal', text: midA[i], oldLine: pre + i + 1, newLine: pre + j + 1 })
+        i += 1
+        j += 1
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: 'del', text: midA[i], oldLine: pre + i + 1, newLine: null })
+        i += 1
+      } else {
+        ops.push({ type: 'add', text: midB[j], oldLine: null, newLine: pre + j + 1 })
+        j += 1
+      }
+    }
+    while (i < m) { ops.push({ type: 'del', text: midA[i], oldLine: pre + i + 1, newLine: null }); i += 1 }
+    while (j < n) { ops.push({ type: 'add', text: midB[j], oldLine: null, newLine: pre + j + 1 }); j += 1 }
+  }
+  for (let k = 0; k < suf; k += 1) {
+    const oldIndex = a.length - suf + k
+    const newIndex = b.length - suf + k
+    ops.push({ type: 'equal', text: a[oldIndex], oldLine: oldIndex + 1, newLine: newIndex + 1 })
+  }
+  return {
+    added: ops.filter((op) => op.type === 'add').length,
+    removed: ops.filter((op) => op.type === 'del').length,
+    truncated: ops.length > maxLines,
+    lines: ops.slice(0, maxLines),
+  }
+}
 
 export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpiredOn }) {
   return `
@@ -451,6 +517,24 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     exportNoChange: '导出无变更（已是最新）',
     invalidTag: function (tag) { return '标签格式无效（仅支持英文小写、数字和连字符，1-24 位）：' + tag; },
     tooManyTags: '标签最多 8 个',
+    tabAudit: '审计与退场',
+    versionsTitle: '版本历史与 Diff',
+    versionCurrent: '当前版本',
+    versionRecorded: function (tier, n) { return tier + ' · 证据 ' + n; },
+    versionReplay: function (id, verdict) { return 'Replay ' + (id || '—') + ' · ' + (verdict || 'n/a'); },
+    noVersions: '暂无历史版本',
+    auditHistoryTitle: '审计与回滚候选',
+    auditEmpty: '当前没有审计条目或退场建议',
+    auditStale: 'STALE',
+    auditForced: 'FORCED',
+    auditCandidateCount: function (n) { return '可回滚候选 ' + n + ' 条'; },
+    previewRollback: '预览回滚',
+    confirmRollback: '确认回滚',
+    previewGovern: '预览治理',
+    confirmGovern: '确认写回',
+    governPreviewTitle: '治理变更预览',
+    governReason: '原因',
+    governanceHistoryTitle: '治理历史',
   } : {
     title: 'AI Asset Library',
     realBadge: 'Local store',
@@ -580,6 +664,24 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     exportNoChange: 'Export unchanged (already up to date)',
     invalidTag: function (tag) { return 'Invalid tag (lowercase letters, digits, hyphens, 1-24 chars): ' + tag; },
     tooManyTags: 'At most 8 tags are allowed',
+    tabAudit: 'Audit & retirement',
+    versionsTitle: 'Version history & diff',
+    versionCurrent: 'Current version',
+    versionRecorded: function (tier, n) { return tier + ' · ' + n + ' evidence'; },
+    versionReplay: function (id, verdict) { return 'Replay ' + (id || '—') + ' · ' + (verdict || 'n/a'); },
+    noVersions: 'No version history yet',
+    auditHistoryTitle: 'Audit & rollback candidates',
+    auditEmpty: 'No audit entries or retirement suggestions',
+    auditStale: 'STALE',
+    auditForced: 'FORCED',
+    auditCandidateCount: function (n) { return n + ' rollback candidate(s)'; },
+    previewRollback: 'Preview rollback',
+    confirmRollback: 'Confirm rollback',
+    previewGovern: 'Preview governance',
+    confirmGovern: 'Confirm write',
+    governPreviewTitle: 'Governance change preview',
+    governReason: 'Reason',
+    governanceHistoryTitle: 'Governance history',
   };
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -601,6 +703,9 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     exportPlan: null,
     exportPreparing: false,
     exporting: false,
+    governPreview: null,
+    rollbackPreview: null,
+    busy: false,
   };
 
   function todayIso() {
@@ -901,6 +1006,35 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     ]);
   }
 
+  function renderVersionPanel(asset) {
+    var versions = Array.isArray(asset.versions) ? asset.versions : [];
+    if (!versions.length) return null;
+    var container = el('div', { class: 'version-panel' });
+    container.appendChild(el('div', { class: 'section-title', style: 'font-size: 13px;', text: T.versionsTitle + ' (' + versions.length + ')' }));
+    versions.slice().reverse().forEach(function (v) {
+      var meta = [
+        v.versionId,
+        v.current ? T.versionCurrent : '',
+        v.at ? String(v.at).slice(0, 10) : '—',
+        T.versionRecorded(v.tier || '—', v.evidenceCount || 0),
+      ];
+      if (v.replay) meta.push(T.versionReplay(v.replay.runId, v.replay.verdict));
+      var diff = null;
+      if (v.diffFromPrevious && Array.isArray(v.diffFromPrevious.lines)) {
+        diff = el('div', { class: 'version-diff' }, v.diffFromPrevious.lines.map(function (line) {
+          var prefix = line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  ';
+          return el('div', { class: 'diff-line ' + line.type, text: prefix + line.text });
+        }));
+      }
+      container.appendChild(el('div', { class: 'version-item' + (v.current ? ' current' : '') }, [
+        el('div', { class: 'meta-row' }, meta.filter(Boolean).map(function (s) { return el('span', { text: s }); })),
+        v.beforeAfter ? renderBeforeAfter(v.beforeAfter) : null,
+        diff,
+      ]));
+    });
+    return container;
+  }
+
   function renderAssetCard(asset) {
     var isOpen = Boolean(state.openIds[asset.id]);
     var card = el('article', { class: 'card' + (isOpen ? ' open' : '') });
@@ -980,6 +1114,7 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     var detail = el('div', { class: 'card-detail' }, [
       el('div', { class: 'body-box', text: asset.body }),
       renderBeforeAfter(asset.beforeAfter),
+      renderVersionPanel(asset),
       el('div', { class: 'meta-row', style: 'margin-bottom: 10px;' }, [
         el('strong', { text: T.evidenceTitle + '：', style: 'color: var(--muted);' }),
         el('span', { text: evText }),
@@ -1311,6 +1446,171 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
     return container;
   }
 
+  function renderAuditCell(d) {
+    var container = el('div');
+    var suggestions = Array.isArray(d.decaySuggestions) ? d.decaySuggestions : [];
+    var entries = Array.isArray(d.auditEntries) ? d.auditEntries : [];
+    var history = d.governanceHistory || { memory: [], policies: [] };
+    var count = suggestions.length + entries.length;
+    container.appendChild(el('h2', { class: 'section-title' }, [
+      T.auditHistoryTitle,
+      el('span', { class: 'count-dot' + (count ? ' alert' : ''), text: count }),
+    ]));
+    if (!count && !(history.memory || []).length && !(history.policies || []).length) {
+      container.appendChild(el('p', { class: 'card-summary', text: T.auditEmpty }));
+    }
+    suggestions.forEach(function (s) {
+      var actions = [
+        el('button', { class: 'sm', text: T.copyCmd, onClick: function () { copyText(s.nextCommand || 'nebis knowledge'); } }),
+      ];
+      var b = bridge();
+      if (b && b.governPreview && ['revise', 'pause', 'demote', 'archive', 'resume'].indexOf(s.recommendedAction) >= 0) {
+        actions.push(el('button', { class: 'soft sm', text: T.previewGovern, onClick: function () {
+          var input = { id: s.knowledgeId, action: s.recommendedAction, reason: 'decay: ' + (s.reasonCodes || []).join('+') };
+          if (s.recommendedAction === 'revise') {
+            var body = window.prompt(locale === 'zh' ? '请输入修订后的正文（记忆可留空并仅更新有效期）' : 'Enter revised body (memory may be blank to extend expiry)', '');
+            if (body === null) return;
+            if (body.trim()) input.text = body.trim();
+            if (s.knowledgeId.indexOf('memory:') === 0) {
+              var until = window.prompt(locale === 'zh' ? '有效至 YYYY-MM-DD（可留空）' : 'Valid until YYYY-MM-DD (optional)', '');
+              if (until && until.trim()) input.validUntil = until.trim();
+              if (!input.text && !input.validUntil) return;
+            } else if (!input.text) return;
+          }
+          b.governPreview(input).then(function (preview) {
+            state.governPreview = { input: input, preview: preview };
+            render();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '预览失败：' : 'Preview failed: ') + err.message);
+          });
+        } }));
+      }
+      container.appendChild(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: s.knowledgeId }),
+            el('p', { class: 'card-summary', text: (s.reasonCodes || []).join(', ') + ((s.scopeWarnings || []).length ? ' · ' + s.scopeWarnings.join(', ') : '') }),
+            el('div', { class: 'meta-row' }, [
+              el('span', { class: 'badge T0', text: s.status || '—' }),
+              el('span', { text: s.recommendedAction || '—' }),
+            ]),
+          ]),
+          el('div', { class: 'card-actions' }, actions),
+        ]),
+      ]));
+    });
+    if (state.governPreview) {
+      var gp = state.governPreview;
+      var base = gp.preview || {};
+      var lines = [];
+      if (base.before) lines.push(T.beforeLabel + ': ' + (base.before[0] && base.before[0].text ? base.before[0].text : ''));
+      if (base.after) lines.push(T.afterLabel + ': ' + (base.after[0] && base.after[0].text ? base.after[0].text : '—'));
+      if (base.risk) lines.push('risk: ' + base.risk);
+      if (base.next) lines.push(String(base.next));
+      lines.push('reviewToken: ' + (base.reviewToken || '—'));
+      var confirmBtn = el('button', { class: 'primary sm', text: T.confirmGovern, disabled: state.busy ? 'disabled' : null, onClick: function () {
+        var b = bridge();
+        if (!b || !b.governApply || state.busy) return;
+        state.busy = true;
+        render();
+        var payload = clone(gp.input);
+        payload.reviewToken = gp.preview.reviewToken;
+        b.governApply(payload).then(function () {
+          state.busy = false;
+          state.governPreview = null;
+          showToast(locale === 'zh' ? '治理变更已写入' : 'Governance change written');
+          syncFromBridge();
+        }).catch(function (err) {
+          state.busy = false;
+          render();
+          showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+        });
+      } });
+      container.appendChild(el('article', { class: 'card' }, [
+        el('h3', { class: 'card-title', text: T.governPreviewTitle }),
+        el('div', { class: 'card-summary' }, lines.map(function (line) { return el('div', { text: line }); })),
+        el('div', { class: 'card-actions' }, [
+          confirmBtn,
+          el('button', { class: 'sm ghost', text: T.cancel, onClick: function () { state.governPreview = null; render(); } }),
+        ]),
+      ]));
+    }
+    entries.forEach(function (row) {
+      var auditCmd = 'nebis audit' + (d.scope ? ' --scope ' + d.scope : '') + ' --json';
+      var actions = [
+        el('button', { class: 'sm', text: T.copyCmd, onClick: function () { copyText(auditCmd); } }),
+      ];
+      if (bridge() && bridge().rollbackPreview) {
+        actions.push(el('button', { class: 'soft sm', text: T.previewRollback, onClick: function () {
+          var b = bridge();
+          b.rollbackPreview().then(function (preview) {
+            state.rollbackPreview = preview;
+            render();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '预览失败：' : 'Preview failed: ') + err.message);
+          });
+        } }));
+      }
+      container.appendChild(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: row.id }),
+            el('p', { class: 'card-summary', text: row.scope + ' / ' + row.target + (row.stale ? ' · ' + T.auditStale : '') + (row.forced ? ' · ' + T.auditForced : '') }),
+            el('div', { class: 'meta-row' }, [
+              el('span', { text: 'used=' + String(row.used) }),
+              el('span', { text: row.ageDays === null || row.ageDays === undefined ? 'age=unknown' : 'age=' + Number(row.ageDays).toFixed(1) + 'd' }),
+              el('span', { text: 'lifecycle=' + (row.lifecycle || row.liveState || '—') }),
+            ]),
+          ]),
+          el('div', { class: 'card-actions' }, actions),
+        ]),
+      ]));
+    });
+    if (state.rollbackPreview) {
+      var rp = state.rollbackPreview;
+      var candidates = Array.isArray(rp.candidates) ? rp.candidates : [];
+      var rbConfirm = el('button', { class: 'primary sm', text: T.confirmRollback, disabled: state.busy ? 'disabled' : null, onClick: function () {
+        var b = bridge();
+        if (!b || !b.rollbackApply || state.busy) return;
+        state.busy = true;
+        render();
+        b.rollbackApply({ reviewToken: rp.reviewToken }).then(function () {
+          state.busy = false;
+          state.rollbackPreview = null;
+          showToast(locale === 'zh' ? '已执行回滚' : 'Rollback applied');
+          syncFromBridge();
+        }).catch(function (err) {
+          state.busy = false;
+          render();
+          showToast((locale === 'zh' ? '回滚失败：' : 'Rollback failed: ') + err.message);
+        });
+      } });
+      container.appendChild(el('article', { class: 'card' }, [
+        el('h3', { class: 'card-title', text: T.auditCandidateCount(candidates.length) }),
+        el('div', { class: 'card-summary' }, [
+          el('div', { text: 'snapshotHash: ' + rp.snapshotHash }),
+          el('div', { text: 'reviewToken: ' + rp.reviewToken }),
+          el('div', { text: 'expiresAt: ' + rp.expiresAt }),
+          ...candidates.slice(0, 10).map(function (candidate) { return el('div', { text: candidate.id + ' · ' + candidate.scope + '/' + candidate.target }); }),
+        ]),
+        el('div', { class: 'card-actions' }, [
+          rbConfirm,
+          el('button', { class: 'sm ghost', text: T.cancel, onClick: function () { state.rollbackPreview = null; render(); } }),
+        ]),
+      ]));
+    }
+    var histRows = [];
+    (history.memory || []).forEach(function (item) { histRows.push('memory: ' + item.action + ' ' + item.id + (item.reasonCodes ? ' [' + item.reasonCodes.join(',') + ']' : '') + (item.canRestore ? ' (restorable)' : '')); });
+    (history.policies || []).forEach(function (item) { histRows.push('policy: ' + item.action + ' ' + item.id + (item.reasonCodes ? ' [' + item.reasonCodes.join(',') + ']' : '')); });
+    if (histRows.length) {
+      container.appendChild(el('h2', { class: 'section-title', style: 'margin-top: 20px;', text: T.governanceHistoryTitle }));
+      container.appendChild(el('div', { class: 'list' }, histRows.map(function (line) {
+        return el('article', { class: 'card' }, [el('p', { class: 'card-summary', text: line })]);
+      })));
+    }
+    return container;
+  }
+
   function renderTeamTab(d) {
     var container = el('div');
     var shareable = d.assets.filter(function (a) { return a.shareReady; });
@@ -1557,12 +1857,17 @@ export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpired
           T.tabHealth,
           el('span', { class: 'count-dot' + (((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) ? ' alert' : ''), text: ((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) }),
         ]),
+        el('button', { class: 'tab' + (state.tab === 'audit' ? ' active' : ''), onClick: function () { state.tab = 'audit'; render(); } }, [
+          T.tabAudit,
+          el('span', { class: 'count-dot' + (((d.auditEntries && d.auditEntries.length) || 0) + ((d.decaySuggestions && d.decaySuggestions.length) || 0) ? ' alert' : ''), text: ((d.auditEntries && d.auditEntries.length) || 0) + ((d.decaySuggestions && d.decaySuggestions.length) || 0) }),
+        ]),
       ]),
     ]));
 
     if (state.tab === 'assets') app.appendChild(renderAssetsTab(d));
     else if (state.tab === 'pending') app.appendChild(renderPendingTab(d));
     else if (state.tab === 'health') app.appendChild(renderHealthTab(d));
+    else if (state.tab === 'audit') app.appendChild(renderAuditCell(d));
     else app.appendChild(renderTeamTab(d));
 
     app.appendChild(el('footer', { class: 'foot' }, [

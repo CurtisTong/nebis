@@ -152,6 +152,7 @@ function runMode({ tasks, corpus, nebisEnabled, runs, driver, limit, isolatePerT
   let totalHits = 0
   let irrelevantHits = 0
   const details = []
+  const pairs = []
   const sharedStore = isolatePerTask ? null : seedProjectStore(corpus)
 
   try {
@@ -188,6 +189,7 @@ function runMode({ tasks, corpus, nebisEnabled, runs, driver, limit, isolatePerT
           const isPass = !isRecurrence && reqRe.test(result.output)
           if (isRecurrence) recurred += 1
           if (isPass) passed += 1
+          pairs.push({ taskId: task.id, runIndex, passed: isPass, recurred: isRecurrence })
           totalInputTokens += result.inputTokens
           totalOutputTokens += result.outputTokens
 
@@ -225,6 +227,31 @@ function runMode({ tasks, corpus, nebisEnabled, runs, driver, limit, isolatePerT
     expectedRuleRecallRate: nebisEnabled ? pct(expectedRecalled, totalRuns) : 0,
     irrelevantHitRate: nebisEnabled ? pct(irrelevantHits, totalHits) : 0,
     sampleRun1: details,
+    pairs,
+  }
+}
+
+function pairedMetrics(offPairs, onPairs) {
+  const onByKey = new Map(onPairs.map((pair) => [`${pair.taskId}\u0000${pair.runIndex}`, pair]))
+  let offFailing = 0
+  let fixedOn = 0
+  let offPassing = 0
+  let regressedOn = 0
+  for (const off of offPairs) {
+    const on = onByKey.get(`${off.taskId}\u0000${off.runIndex}`)
+    if (!on) continue
+    if (!off.passed) {
+      offFailing += 1
+      if (on.passed) fixedOn += 1
+    } else {
+      offPassing += 1
+      if (!on.passed) regressedOn += 1
+    }
+  }
+  return {
+    knowledgeFixRate: offFailing === 0 ? null : pct(fixedOn, offFailing),
+    regressionRate: offPassing === 0 ? 0 : pct(regressedOn, offPassing),
+    counts: { offFailing, fixedOn, offPassing, regressedOn },
   }
 }
 
@@ -238,8 +265,11 @@ export function evaluateE2E({
 } = {}) {
   const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
-  const off = runMode({ tasks, corpus, nebisEnabled: false, runs, driver, limit, isolatePerTask })
-  const on = runMode({ tasks, corpus, nebisEnabled: true, runs, driver, limit, isolatePerTask })
+  const offRun = runMode({ tasks, corpus, nebisEnabled: false, runs, driver, limit, isolatePerTask })
+  const onRun = runMode({ tasks, corpus, nebisEnabled: true, runs, driver, limit, isolatePerTask })
+  const { pairs: offPairs, ...off } = offRun
+  const { pairs: onPairs, ...on } = onRun
+  const paired = pairedMetrics(offPairs, onPairs)
   const warnings = []
   if (driver === 'mock') {
     warnings.push(
@@ -260,6 +290,9 @@ export function evaluateE2E({
     tasks: tasks.length,
     off,
     on,
+    knowledgeFixRate: paired.knowledgeFixRate,
+    regressionRate: paired.regressionRate,
+    counts: paired.counts,
     delta: {
       passRatePp: round(on.passRate - off.passRate, 2),
       recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),

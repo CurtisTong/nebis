@@ -23,6 +23,13 @@
 - [SPEC-07：发布与技能门禁接入团队策略](./spec-07-team-publish-and-skill-gates.zh-CN.md)
 - [SPEC-08：团队仓库通用 CI 校验入口](./spec-08-team-repo-ci-validation.zh-CN.md)
 - [SPEC-09：通用团队仓库文档与 RFC-0002 修订](./spec-09-team-docs-and-rfc-amendment.zh-CN.md)
+- [SPEC-PLAN-2026-12-24-ROADMAP](./spec-plan-2026-12-24-roadmap.zh-CN.md)：知识治理深化与平台集成路线计划（SPEC-10 至 SPEC-14）。
+- [SPEC-10：知识衰减检测、适用范围校验与退场闭环](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md)
+- [SPEC-11：跨项目晋级评估与多仓冲突裁决](./spec-11-cross-project-promotion-and-conflict-resolution.zh-CN.md)
+- [SPEC-12：离线知识效果基准套件深化](./spec-12-offline-knowledge-effect-benchmarks.zh-CN.md)
+- [SPEC-13：AI Coding Platform 三大集成契约（v1）与 Registry 团队侧元数据](./spec-13-platform-integration-contracts-and-registry-metadata.zh-CN.md)
+- [SPEC-14：`nebis-ui` 版本 Diff、审计与回滚可视化](./spec-14-ui-version-diff-audit-and-rollback.zh-CN.md)
+- [nebis 平台集成契约（v1）](./platform-integration.zh-CN.md)：Git+CI 门禁、MCP/宿主分发与数据消费三大集成面契约。
 
 ## 历史记录
 

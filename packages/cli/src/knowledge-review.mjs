@@ -11,9 +11,14 @@ import { fingerprintsFor, origin, projectOf } from './observations.mjs'
 import { buildPatterns, genericFailure } from './patterns.mjs'
 import { judgeProposal } from './proposal.mjs'
 import { rankingFor } from './ranking-policy.mjs'
+import { buildHealth } from './health.mjs'
+import { buildEffects } from './exposure.mjs'
+import { buildTasks } from './tasks.mjs'
+import { declaredMemoryStacks, declaredSkillStacks } from './recall.mjs'
 import { buildRecurrence, readRecurrenceSnapshot } from './recurrence.mjs'
 import { assertDays } from './days.mjs'
-import { recallTaskTypes } from './risk.mjs'
+import { recallStackTags, recallTaskTypes } from './risk.mjs'
+import { oneLine } from './text.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { buildStale } from './stale.mjs'
 import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, readReplayRun, readSkill, readUsage } from './store.mjs'
@@ -237,7 +242,7 @@ function adoption(tasks, groups, storeScope) {
 }
 
 // 仅同一任务恰好关联一个版本时，才汇总该任务的验收和采用凭证。
-async function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
+function versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings) {
   const singles = new Map()
   const mixed = new Map()
   for (const task of measured.tasks) {
@@ -381,6 +386,158 @@ function workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, wa
   return [...flows.values()]
 }
 
+const DECAY_ORDER = ['expired', 'post-read-failing', 'conflicting', 'scope-mismatch', 'unused-stale', 'expiring-soon']
+const DAY_MS = 86400000
+
+function strictDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value
+}
+
+function dayDelta(from, to) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS)
+}
+
+function scopeTokens(text) {
+  if (typeof text !== 'string') return new Set()
+  return new Set(oneLine(text).normalize('NFKC').trim().toLowerCase()
+    .split(/[\s,，;；、/|]+/u).filter(Boolean))
+}
+
+function whenNotWhenOverlap(when, notWhen) {
+  if (typeof when !== 'string' || typeof notWhen !== 'string') return false
+  const a = oneLine(when).normalize('NFKC').trim().toLowerCase()
+  const b = oneLine(notWhen).normalize('NFKC').trim().toLowerCase()
+  if (!a || !b) return false
+  if (a === b) return true
+  const tokensA = scopeTokens(when)
+  const tokensB = scopeTokens(notWhen)
+  for (const token of tokensA) if (tokensB.has(token)) return true
+  const shorter = a.length <= b.length ? a : b
+  const longer = shorter === a ? b : a
+  return shorter.length >= 2 && longer.includes(shorter)
+}
+
+function decayCommand(scope, action, knowledgeId, reasonCodes, validUntil) {
+  const reason = validUntil && reasonCodes.includes('expiring-soon')
+    ? `${reasonCodes.join('+')}: validUntil ${validUntil}`
+    : reasonCodes.join('+')
+  const base = `nebis knowledge govern --scope ${scope} --action ${action} --id ${knowledgeId} --reason "${reason}"`
+  if (action === 'revise') return `${base} --text "<revised body>" --json`
+  return `${base} --json`
+}
+
+function buildDecay({ scope, cwd, now, days, versions, current, issues, governance, health, config }) {
+  const today = new Date(now).toISOString().slice(0, 10)
+  const expiryDays = Number.isSafeInteger(config.KNOWLEDGE_EXPIRY_WINDOW_DAYS) &&
+    config.KNOWLEDGE_EXPIRY_WINDOW_DAYS >= 1 && config.KNOWLEDGE_EXPIRY_WINDOW_DAYS <= 365
+    ? config.KNOWLEDGE_EXPIRY_WINDOW_DAYS
+    : 7
+  const projectStacks = new Set(recallStackTags(config.RECALL_STACK_TAGS) ?? [])
+  const healthByName = new Map((health?.skills ?? []).map((item) => [item.name, item]))
+  const issueFlags = new Map()
+  for (const issue of issues) {
+    const candidates = Array.isArray(issue.candidates) && issue.candidates.length
+      ? issue.candidates.filter((item) => item.diagnosis === 'post-read-failure')
+      : issue.diagnosis === 'post-read-failure' && issue.knowledgeId
+        ? [{ knowledgeId: issue.knowledgeId, matchedSessions: issue.matchedSessions ?? 0 }]
+        : []
+    for (const item of candidates) {
+      if (!item?.knowledgeId) continue
+      issueFlags.set(item.knowledgeId, Math.max(issueFlags.get(item.knowledgeId) ?? 0, Number(item.matchedSessions) || 0))
+    }
+  }
+  const conflictIds = new Set()
+  for (const item of governance?.items ?? []) {
+    if (item?.kind !== 'conflict') continue
+    for (const id of item.ids ?? []) conflictIds.add(id)
+  }
+  const skills = new Map()
+  const skillText = (name) => {
+    if (!skills.has(name)) {
+      try { skills.set(name, readSkill(scope, name, { cwd })?.text ?? '') } catch { skills.set(name, '') }
+    }
+    return skills.get(name)
+  }
+  return versions.map((version) => {
+    const id = version.knowledgeId
+    const isMemory = id.startsWith('memory:')
+    const item = current.get(id)
+    const memory = isMemory ? item?.memory : null
+    const name = isMemory ? null : id.slice(6).split('@')[0]
+    const scopeWarnings = new Set()
+    const reasonCodes = []
+    let validUntil = null
+    let hasScope = false
+    if (memory) {
+      validUntil = typeof memory.validUntil === 'string' ? memory.validUntil : null
+      const from = memory.validFrom
+      if ((validUntil !== null && !strictDay(validUntil)) || (from !== undefined && from !== null && !strictDay(from)) ||
+          (validUntil !== null && from && strictDay(from) && strictDay(validUntil) && validUntil < from)) {
+        scopeWarnings.add('invalid-valid-until')
+      }
+      if (validUntil !== null && strictDay(validUntil) && (!from || strictDay(from)) && !(scopeWarnings.has('invalid-valid-until'))) {
+        const delta = dayDelta(today, validUntil)
+        if (delta < 0 || version.state === 'expired') reasonCodes.push('expired')
+        else if (delta <= expiryDays && version.state === 'active') reasonCodes.push('expiring-soon')
+        hasScope = true
+      }
+      if (whenNotWhenOverlap(memory.when, memory.notWhen)) scopeWarnings.add('when-notwhen-overlap')
+      if (memory.when || memory.notWhen) hasScope = true
+      const declared = declaredMemoryStacks(memory, Array.isArray(memory.tags) ? memory.tags : [])
+      if (declared.length) hasScope = true
+      if (projectStacks.size && declared.length && !declared.some((tag) => projectStacks.has(tag))) {
+        scopeWarnings.add('stack-tag-disjoint')
+      }
+    } else if (!isMemory) {
+      const declared = declaredSkillStacks(skillText(name))
+      if (declared.length) hasScope = true
+      if (projectStacks.size && declared.length && !declared.some((tag) => projectStacks.has(tag))) {
+        scopeWarnings.add('stack-tag-disjoint')
+      }
+    }
+    const taskTypes = new Set((version.ranking ?? []).map((row) => row.taskType ?? 'global'))
+    if (!hasScope && taskTypes.size >= 2) scopeWarnings.add('unbounded-scope')
+
+    const healthItem = name ? healthByName.get(name) : null
+    const flagged = Math.max(healthItem?.flaggedSessions ?? 0, issueFlags.get(id) ?? 0)
+    if ((healthItem && healthItem.priority === 'review') || flagged >= 2 || (issueFlags.get(id) ?? 0) > 0) {
+      reasonCodes.push('post-read-failing')
+    }
+    if (conflictIds.has(id)) reasonCodes.push('conflicting')
+    if (scopeWarnings.has('when-notwhen-overlap') || scopeWarnings.has('stack-tag-disjoint')) reasonCodes.push('scope-mismatch')
+    const staleReasons = Array.isArray(version.staleReasons) ? version.staleReasons : []
+    if (staleReasons.includes('inactive') && (version.effects?.exposures ?? 0) === 0) reasonCodes.push('unused-stale')
+
+    const ordered = DECAY_ORDER.filter((code) => reasonCodes.includes(code))
+    let recommendedAction = null
+    if (ordered.includes('expired')) recommendedAction = 'archive'
+    else if (ordered.includes('post-read-failing')) recommendedAction = flagged >= 3 ? 'demote' : 'revise'
+    else if (ordered.includes('conflicting')) recommendedAction = 'revise'
+    else if (ordered.includes('scope-mismatch')) recommendedAction = scopeWarnings.has('stack-tag-disjoint') ? 'pause' : 'revise'
+    else if (ordered.includes('unused-stale')) recommendedAction = 'pause'
+    else if (ordered.includes('expiring-soon')) recommendedAction = 'revise'
+    const status = ordered.length === 0 ? 'healthy'
+      : ordered.some((code) => ['expired', 'post-read-failing', 'unused-stale'].includes(code))
+        ? 'retire-recommended' : 'warning'
+    const nextCommand = recommendedAction
+      ? decayCommand(scope, recommendedAction, id, ordered, validUntil)
+      : null
+    return {
+      ...version,
+      decay: {
+        status,
+        reasonCodes: ordered,
+        validUntil,
+        scopeWarnings: [...scopeWarnings].sort(),
+        recommendedAction,
+        nextCommand,
+      },
+    }
+  })
+}
+
 function buildRetireSuggestions(scope, days, versions) {
   const suggestions = []
   for (const v of versions) {
@@ -397,6 +554,8 @@ function buildRetireSuggestions(scope, days, versions) {
       reason = 'inactive-zero-recall'
     }
     if (!reason) continue
+    const reasonCodes = reason === 'expired' ? ['expired']
+      : reason === 'inactive-zero-recall' ? ['unused-stale'] : []
     suggestions.push({
       knowledgeId: v.knowledgeId,
       kind: v.knowledgeId.startsWith('memory:') ? 'memory' : 'skill',
@@ -406,6 +565,8 @@ function buildRetireSuggestions(scope, days, versions) {
       recurrences,
       recurrenceRate,
       staleReasons,
+      reasonCodes,
+      recommendedAction: v.decay?.recommendedAction ?? null,
       command: `nebis knowledge --scope ${scope} --days ${days}`,
     })
   }
@@ -413,22 +574,50 @@ function buildRetireSuggestions(scope, days, versions) {
 }
 
 function priorityItems(scope, days, issues, versions, workflows, retireSuggestions = []) {
-  const items = []
   const coveredIds = new Set()
+  const decayItems = []
+  for (const v of versions) {
+    const codes = v.decay?.reasonCodes ?? []
+    if (!codes.length) continue
+    coveredIds.add(v.knowledgeId)
+    const action = codes.includes('expired') ? 'review-expiry'
+      : codes.includes('post-read-failing') ? 'review-draft'
+        : codes.includes('conflicting') ? 'review-quality'
+          : codes.includes('scope-mismatch') ? 'review-scope'
+            : codes.includes('unused-stale') ? 'suggest-retire'
+              : 'review-expiry'
+    const why = codes.includes('expired') ? guidance.expired[1]
+      : codes.includes('unused-stale') ? 'Long-inactive with zero recalls in the window; consider pausing or retiring.'
+        : `Knowledge decay signals: ${codes.join(', ')}.`
+    decayItems.push({
+      kind: 'decay',
+      id: v.knowledgeId,
+      action,
+      why,
+      evidence: { reasonCodes: codes, scopeWarnings: v.decay.scopeWarnings, recommendedAction: v.decay.recommendedAction },
+      command: v.decay.nextCommand,
+      nextCommand: v.decay.nextCommand,
+      recommendedAction: v.decay.recommendedAction,
+      reasonCodes: codes,
+      _rank: DECAY_ORDER.indexOf(codes[0]),
+    })
+  }
+  decayItems.sort((a, b) => a._rank - b._rank || a.id.localeCompare(b.id))
+  for (const item of decayItems) delete item._rank
+
+  const items = []
   for (const f of workflows) {
     if (!f.draft && !f.proposals.some((p) => p.recurrence?.status === 'observed')) continue
+    if (coveredIds.has(f.knowledgeId)) continue
     coveredIds.add(f.knowledgeId)
     items.push({ kind: 'skill', id: f.id, action: f.next, command: f.command,
       why: f.draft ? 'Review the repeated post-read signal and candidate checks.' : 'A cited signal recurred after merge.',
       evidence: { knowledgeId: f.knowledgeId, fingerprint: f.fingerprint, proposals: f.proposals.map((p) => p.id) } })
   }
   for (const v of versions) {
+    if (coveredIds.has(v.knowledgeId)) continue
     const ranking = v.ranking.find((r) => r.reason === 'regressed') ?? v.ranking.find((r) => r.reason === 'higher-cost')
-    if (v.action === 'review-expiry') {
-      coveredIds.add(v.knowledgeId)
-      items.push({ kind: 'stale', id: v.knowledgeId, action: v.action, why: guidance.expired[1],
-        command: `nebis stale --scope ${scope} --days ${days}`, evidence: { reasons: v.staleReasons } })
-    } else if (v.action === 'check-recurrence') {
+    if (v.action === 'check-recurrence') {
       coveredIds.add(v.knowledgeId)
       items.push({ kind: 'adoption', id: v.knowledgeId, action: v.action,
         why: 'A signal recurred after verified adoption.', evidence: v.adoption, command: `nebis knowledge --scope ${scope} --days ${days}` })
@@ -441,6 +630,7 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
   }
   for (const s of retireSuggestions) {
     if (coveredIds.has(s.knowledgeId)) continue
+    coveredIds.add(s.knowledgeId)
     items.push({
       kind: 'retire',
       id: s.knowledgeId,
@@ -450,6 +640,9 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
         : 'Long-inactive with zero recalls in the window; consider retiring.',
       evidence: { reason: s.reason, exposures: s.exposures, reads: s.reads, recurrences: s.recurrences, staleReasons: s.staleReasons },
       command: s.command,
+      nextCommand: null,
+      recommendedAction: s.recommendedAction ?? null,
+      reasonCodes: s.reasonCodes ?? [],
     })
   }
   for (const i of issues) {
@@ -461,19 +654,18 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
   const order = ['review-quality', 'check-recurrence', 'review-expiry', 'suggest-retire', 'inspect-blocker', 'review-proposal', 'inspect-replay',
     'prepare-replay', 'review-decision', 'review-cost', 'check-recall', 'review-description', 'draft-knowledge', 'check-coverage']
   const sorted = items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
-  return { items: sorted.slice(0, 3), total: sorted.length }
+  const merged = [...decayItems, ...sorted]
+  return { items: merged.slice(0, 3), total: merged.length }
 }
 
-export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() } = {}) {
+export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() } = {}) {
   const snapshot = readRecurrenceSnapshot(scope, cwd)
   const { rows } = snapshot
   const groups = new Map()
-  const { buildTasks } = await import('./tasks.mjs')
   const measured = buildTasks(scope, cwd, { days, now, rows, onTask: (task, group) => groups.set(task.id, group) })
   const gaps = buildGaps(scope, cwd, { days, now, limit: Infinity })
   const patterns = buildPatterns(scope, cwd, { days, now })
   const improve = buildImprove(scope, cwd, { days, now, draft: true })
-  const { buildEffects } = await import('./exposure.mjs')
   const effects = buildEffects(scope, cwd, { days, now, rows })
   const stale = buildStale(scope, cwd, { days, now })
   const warnings = new Set([...measured.warnings, ...gaps.warnings, ...patterns.warnings, ...effects.warnings, ...stale.warnings])
@@ -492,17 +684,22 @@ export async function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.n
   }
   const drafts = improve.suggestions.filter((s) => issues.some((i) => i.fingerprint === s.fingerprint &&
     i.candidates.some((m) => m.diagnosis === 'post-read-failure' && m.knowledgeId === skillId(s.skill, s.version))))
-  const versions = await versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
+  const measuredVersions = versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
+  const governance = governanceReview(scope, cwd, { current, versions: measuredVersions, tasks: measured.tasks, groups, warnings, now, days })
+  let health = { skills: [] }
+  try { health = buildHealth(scope, cwd, { days, now }) }
+  catch { warnings.add('Unable to verify skill health.') }
+  const config = loadConfig(cwd)
+  const versions = buildDecay({ scope, cwd, now, days, versions: measuredVersions, current, issues, governance, health, config })
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const retireSuggestions = buildRetireSuggestions(scope, days, versions)
   const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions)
-  const governance = governanceReview(scope, cwd, { current, versions, tasks: measured.tasks, groups, warnings, now, days })
   return { scope, window: gaps.window, issues, versions, workflows: flows, retireSuggestions, priority: priority.items,
     priorityTotal: priority.total, truncated: priority.total > priority.items.length, governance, warnings: [...warnings],
     note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
 }
 
-export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'suggest-retire': '建议下线长期无效规则', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
+export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-scope': '核查适用范围', 'suggest-retire': '建议下线长期无效规则', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
   'review-cost': '核查成本上升', 'review-draft': '复核改进草稿', 'check-coverage': '补充观测证据', 'review-description': '检查技能描述和读取记录',
   'keep-monitoring': '继续观察', 'verify-version': '确认历史版本', 'collect-more-data': '补充独立样本', 'check-recall': '核查召回条件',
   'draft-knowledge': '核实问题并起草知识', 'inspect-blocker': '核实阻塞原因', 'review-proposal': '人工审阅提案', 'review-decision': '复核处理结果',
@@ -518,7 +715,7 @@ export async function cmdKnowledgeReview(flags, args, cwd) {
   assertDays(days, 'knowledge')
   const zh = resolveLocale(flags.locale) === 'zh'
   let result
-  try { result = await buildKnowledgeReview(scope, cwd, { days }) }
+  try { result = buildKnowledgeReview(scope, cwd, { days }) }
   catch { die(zh ? '无法读取知识复核数据，请检查本地存储。' : 'Cannot read knowledge review data. Check local history.', 2) }
   if (flags.json) return out(result, true)
   const label = (action) => zh ? knowledgeActionsZh[action] ?? action : action

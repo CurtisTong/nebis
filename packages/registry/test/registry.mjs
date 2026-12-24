@@ -7,6 +7,7 @@
  * the test builds that format by hand rather than through the kernel.
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -395,6 +396,133 @@ check('the kernel reads what this package publishes', () => {
   if (report.defects.teamKnowledge.length !== 0) {
     throw new Error(`the kernel found problems in it: ${JSON.stringify(report.defects.teamKnowledge)}`)
   }
+})
+
+
+check('SPEC-11: promotions aggregate evidence, tiers, decay and readiness, and block expired memory copies', () => {
+  const a = makeStore('promo-a', { shared: undefined })
+  const b = makeStore('promo-b', { shared: undefined })
+  const body = skillBody('shared', 'shared description')
+  const afterHash = createHash('sha256').update(body).digest('hex').slice(0, 12)
+  for (const [root, id, ev] of [
+    [a, 'p-20261224-001', [{ session: 's1', step: 1, signal: 'S2' }]],
+    [b, 'p-20261224-002', [{ session: 's1', step: 1, signal: 'S2' }, { session: 's2', step: 1, signal: 'S2' }]],
+  ]) {
+    const dir = path.join(root, '.nebis', 'proposals', 'merged')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({
+      id, scope: 'skill', action: 'amend', target: 'shared', ts: '2026-12-20T00:00:00.000Z',
+      appliedAt: '2026-12-20T00:00:00.000Z', afterHash, patch: { after: body },
+      evidence: ev,
+    }))
+  }
+  const writeMemory = (root, rows) =>
+    fs.writeFileSync(path.join(root, '.nebis', 'memory.jsonl'), rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  writeMemory(a, [
+    { id: 'a1', status: 'merged', claim: 'shared rule', kind: 'rule', evidence: [{ session: 's1', step: 1, signal: 'S1' }] },
+    { id: 'a2', status: 'merged', claim: 'partly expired rule', kind: 'rule', evidence: [{ session: 's2', step: 1, signal: 'S1' }] },
+  ])
+  writeMemory(b, [
+    { id: 'b1', status: 'merged', claim: 'shared rule', kind: 'rule', evidence: [{ session: 's3', step: 1, signal: 'S1' }] },
+    { id: 'b2', status: 'merged', claim: 'partly expired rule', kind: 'rule', validUntil: '2020-01-01', evidence: [] },
+  ])
+  const stores = [readStore(path.join(a, '.nebis')), readStore(path.join(b, '.nebis'))]
+  const plan = planPublish({ stores, minStores: 2 })
+  const skill = plan.promotions.find((item) => item.kind === 'skill' && item.id === 'shared')
+  if (!skill) throw new Error(`missing skill promotion: ${JSON.stringify(plan.promotions)}`)
+  if (skill.readiness !== 'ready' || skill.verificationTier !== 'T1' || skill.evidenceCount !== 2 || skill.decayStatus !== 'healthy') {
+    throw new Error(`unexpected skill promotion: ${JSON.stringify(skill)}`)
+  }
+  if (skill.sources.length !== 2 || !skill.stores.every((store) => store.endsWith('.nebis'))) {
+    throw new Error(`sources=${JSON.stringify(skill.sources)}`)
+  }
+  const memory = plan.promotions.find((item) => item.kind === 'memory' && item.claim === 'shared rule')
+  if (!memory || memory.readiness !== 'ready' || memory.verificationTier !== 'T1' || memory.evidenceCount !== 2) {
+    throw new Error(`unexpected memory promotion: ${JSON.stringify(memory)}`)
+  }
+  const blocked = plan.promotions.find((item) => item.kind === 'memory' && item.claim === 'partly expired rule')
+  if (!blocked || blocked.readiness !== 'blocked' || !blocked.blockers.includes('expired-in-source') || blocked.stores.length !== 1) {
+    throw new Error(`unexpected blocked promotion: ${JSON.stringify(blocked)}`)
+  }
+  const cli = runJson(['plan', '--from', `${a},${b}`, '--out', path.join(sandbox, 'promo-team'), '--id', 't', '--name', 'T'])
+  if (!Array.isArray(cli.promotions) || cli.promotions.length < 3) throw new Error('plan --json lost promotions')
+})
+
+check('SPEC-11: conflicts expose digests and line diffs and resolution pick/defer/deprecate blocks drift', () => {
+  const a = makeStore('resolve-a', { rule: skillBody('rule', 'version one') })
+  const b = makeStore('resolve-b', { rule: skillBody('rule', 'version two') })
+  const out = path.join(sandbox, 'resolve-team')
+  const base = ['plan', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T']
+  const planned = runJson(base, { expectExit: 5 })
+  const conflict = planned.conflicts[0]
+  if (!conflict || conflict.groups.flatMap((g) => g.copies).length !== 2) throw new Error(`conflict=${JSON.stringify(conflict)}`)
+  for (const group of conflict.groups) {
+    for (const copy of group.copies) {
+      if (!/^sha256:[a-f0-9]{64}$/.test(copy.digest)) throw new Error(`bad digest: ${JSON.stringify(copy)}`)
+      if (!copy.alias) throw new Error(`missing alias: ${JSON.stringify(copy)}`)
+    }
+  }
+  if (!conflict.diffs.length || !conflict.diffs[0].lines.some((line) => line.type === 'add') ||
+      !conflict.diffs[0].lines.some((line) => line.type === 'del')) {
+    throw new Error(`missing line diff: ${JSON.stringify(conflict.diffs)}`)
+  }
+  const winnerCopy = conflict.groups[1].copies[0]
+  const resolutionFile = path.join(sandbox, 'resolution.json')
+  const save = (data) => fs.writeFileSync(resolutionFile, typeof data === 'string' ? data : JSON.stringify(data))
+  // Malformed / unexpected decisions fail closed with usage exit 2.
+  save('{')
+  run([...base, '--resolution', resolutionFile], { expectExit: 2 })
+  save({ schema: 2, decisions: {} })
+  run([...base, '--resolution', resolutionFile], { expectExit: 2 })
+  save({ schema: 1, decisions: { ghost: { action: 'defer', reason: 'no conflict' } } })
+  run([...base, '--resolution', resolutionFile], { expectExit: 2 })
+  save({ schema: 1, decisions: { rule: { action: 'pick', winnerStore: 'resolve-b', reason: 'missing digest' } } })
+  run([...base, '--resolution', resolutionFile], { expectExit: 2 })
+
+  // Uncovered conflict remains blocking and touches nothing.
+  save({ schema: 1, decisions: {} })
+  const uncovered = runJson([...base, '--resolution', resolutionFile], { expectExit: 5 })
+  if (uncovered.resolution.unresolved.join(',') !== 'rule') throw new Error(`unresolved=${JSON.stringify(uncovered.resolution)}`)
+  if (fs.existsSync(out)) throw new Error('blocked plan created the team directory')
+
+  // Digest drift fails closed without writing.
+  save({ schema: 1, decisions: { rule: { action: 'pick', winnerStore: winnerCopy.alias, winnerDigest: `sha256:${'0'.repeat(64)}`, reason: 'stale digest' } } })
+  const drift = runJson([...base, '--resolution', resolutionFile], { expectExit: 5 })
+  if (!drift.resolution.errors.some((item) => item.code === 'resolution-digest-mismatch')) throw new Error(`errors=${JSON.stringify(drift.resolution.errors)}`)
+  if (fs.existsSync(out)) throw new Error('digest drift created the team directory')
+
+  // Valid pick publishes the chosen body and records audit metadata.
+  save({ schema: 1, decisions: { rule: { action: 'pick', winnerStore: winnerCopy.alias, winnerDigest: winnerCopy.digest, reason: 'stricter verification' } } })
+  const picked = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--resolution', resolutionFile, '--write'])
+  const manifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (manifest.resolutions.rule.action !== 'pick' || manifest.resolutions.rule.winnerDigest !== winnerCopy.digest) {
+    throw new Error(`manifest resolutions=${JSON.stringify(manifest.resolutions)}`)
+  }
+  if (!picked.resolution || picked.resolution.applied.length !== 1) throw new Error(`resolution=${JSON.stringify(picked.resolution)}`)
+  if (fs.readFileSync(path.join(out, 'skills', 'rule', 'SKILL.md'), 'utf8') !== skillBody('rule', 'version two')) {
+    throw new Error('pick did not publish the winning body')
+  }
+
+  // Defer keeps the previously published body on a new conflict.
+  fs.writeFileSync(path.join(a, '.nebis', 'skills', 'rule', 'SKILL.md'), skillBody('rule', 'version three'))
+  save({ schema: 1, decisions: { rule: { action: 'defer', reason: 'decide later' } } })
+  const deferred = runJson(['publish', '--from', `${a},${b}`, '--out', out, '--resolution', resolutionFile, '--write'])
+  if (deferred.resolution.applied[0].action !== 'defer') throw new Error('defer not recorded')
+  if (fs.readFileSync(path.join(out, 'skills', 'rule', 'SKILL.md'), 'utf8') !== skillBody('rule', 'version two')) {
+    throw new Error('defer did not preserve the published body')
+  }
+  // Deprecate removes the body and marks the manifest.
+  save({ schema: 1, decisions: { rule: { action: 'deprecate', reason: 'replaced by policy' } } })
+  runJson(['publish', '--from', `${a},${b}`, '--out', out, '--resolution', resolutionFile, '--write'])
+  const deprecatedManifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (deprecatedManifest.skills.rule.status !== 'deprecated' || deprecatedManifest.skills.rule.reason !== 'replaced by policy') {
+    throw new Error(`deprecated manifest=${JSON.stringify(deprecatedManifest.skills.rule)}`)
+  }
+  if (fs.existsSync(path.join(out, 'skills', 'rule', 'SKILL.md'))) throw new Error('deprecate left the body on disk')
+  if (deprecatedManifest.resolutions.rule.action !== 'deprecate') throw new Error('deprecate not in manifest resolutions')
+  // Verify the release directory stays valid after a deprecate resolution removes SKILL.md.
+  const verified = runJson(['verify', '--out', out])
+  if (verified.digest !== deprecatedManifest.digest) throw new Error(`verify mismatch after deprecate: ${JSON.stringify(verified)}`)
 })
 
 fs.rmSync(sandbox, { recursive: true, force: true })

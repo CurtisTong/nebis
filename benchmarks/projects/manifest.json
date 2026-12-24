@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "projects": [
+    {
+      "id": "backend-api",
+      "stack": ["java", "spring-boot"],
+      "tasks": "backend-api/tasks.json",
+      "corpus": "backend-api/corpus.json",
+      "queries": "backend-api/queries.jsonl"
+    },
+    {
+      "id": "web-ui",
+      "stack": ["react", "typescript"],
+      "tasks": "web-ui/tasks.json",
+      "corpus": "web-ui/corpus.json",
+      "queries": "web-ui/queries.jsonl"
+    }
+  ]
+}

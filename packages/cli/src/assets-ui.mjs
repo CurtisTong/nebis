@@ -17,9 +17,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { VERSION, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
-import { ASSETS_CSS, buildAssetsClientJs } from './assets-ui-assets.mjs'
+import { ASSETS_CSS, buildAssetsClientJs, lineDiff } from './assets-ui-assets.mjs'
 import { conflictsSummary } from './conflicts.mjs'
 import { healthSummary } from './health.mjs'
+import { buildAuditReport } from './inspect-audit.mjs'
+import { buildKnowledgeReview } from './knowledge-review.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { activeMemory } from './lifecycle.mjs'
 import { resolveLocale } from './locale.mjs'
@@ -36,6 +38,8 @@ import {
   readQueueSince,
   readSkill,
   readUsage,
+  showVersion,
+  skillVersions,
 } from './store.mjs'
 import { loadTeam } from './team.mjs'
 import { oneLine } from './text.mjs'
@@ -281,6 +285,110 @@ export function isExpiredOn(validUntil, today = new Date().toISOString().slice(0
   return Boolean(match && match[1] < today)
 }
 
+/** Attach adjacent-version line diffs (oldest → newest order). */
+export function versionsWithDiffs(items) {
+  return items.map((item, index) => ({
+    ...item,
+    diffFromPrevious: index === 0 ? null : {
+      fromVersionId: items[index - 1].versionId,
+      toVersionId: item.versionId,
+      ...lineDiff(items[index - 1].text, item.text),
+    },
+  }))
+}
+
+function skillVersionHistory(scope, name, currentSkill, mergedProposals, currentProposal, opts) {
+  const currentHash = currentSkill.hash.slice(0, 12)
+  const entries = []
+  const seen = new Set()
+  for (const { hash } of skillVersions(scope, name, opts)) {
+    if (seen.has(hash)) continue
+    seen.add(hash)
+    const stored = showVersion(scope, name, hash, opts)
+    if (!stored || !stored.restorable) continue
+    entries.push({ hash, text: stored.text, file: stored.file })
+  }
+  if (!seen.has(currentHash)) entries.push({ hash: currentHash, text: currentSkill.text, file: currentSkill.file })
+  const proposals = mergedProposals.filter((proposal) => proposal?.scope === 'skill' && proposal.target === name)
+  const versions = entries.map((entry) => {
+    const matching = proposals.filter((proposal) => proposal.afterHash === entry.hash)
+      .sort((a, b) => String(b.appliedAt ?? b.ts ?? '').localeCompare(String(a.appliedAt ?? a.ts ?? '')))
+    const proposal = matching[0] ?? (entry.hash === currentHash ? currentProposal : null)
+    const evidence = safeEvidence(proposal?.evidence)
+    const tier = proposal?.replay
+      ? 'T3'
+      : proposal?.beforeAfter?.before && proposal?.beforeAfter?.after
+        ? 'T2' : evidence.length > 0 ? 'T1' : 'T0'
+    const mtime = entry.file && fs.existsSync(entry.file) ? fs.statSync(entry.file).mtime.toISOString() : null
+    return {
+      versionId: `skill:${name}@${entry.hash}`,
+      hash: entry.hash,
+      at: proposal?.appliedAt ?? proposal?.ts ?? mtime,
+      current: entry.hash === currentHash,
+      text: entry.text,
+      source: 'skill',
+      proposalId: proposal?.id ?? null,
+      tier,
+      evidenceCount: evidence.length,
+      beforeAfter: normalizeBeforeAfter(proposal?.beforeAfter),
+      replay: proposal?.replay
+        ? {
+            runId: proposal.replay.runId ?? null,
+            verdict: proposal.replay.verdict ?? null,
+            passed: typeof proposal.replay.passed === 'boolean'
+              ? proposal.replay.passed
+              : proposal.replay.verdict === 'improved',
+          }
+        : null,
+    }
+  }).sort((a, b) =>
+    Number(a.current) - Number(b.current) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.hash.localeCompare(b.hash))
+  return versionsWithDiffs(versions)
+}
+
+function memoryVersionHistory(entry, rawMemory) {
+  const chain = []
+  const seen = new Set()
+  const byId = new Map(rawMemory.filter((row) => row && typeof row.id === 'string').map((row) => [row.id, row]))
+  let current = entry
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    chain.unshift(current)
+    let previous = null
+    if (Array.isArray(current.sourceIds)) {
+      for (const row of rawMemory) {
+        if (!row || typeof row.id !== 'string') continue
+        if (current.sourceIds.includes(`memory:${row.id}@${memoryHash(row)}`)) {
+          previous = row
+          break
+        }
+      }
+    }
+    if (!previous && typeof current.supersedes === 'string') {
+      previous = byId.get(current.supersedes) ?? rawMemory.find((row) => row?.id === current.supersedes) ?? null
+    }
+    current = previous
+  }
+  const versions = chain.map((row) => {
+    const hash = memoryHash(row)
+    const evidence = safeEvidence(row.evidence)
+    return {
+      versionId: `memory:${row.id}@${hash}`,
+      hash: hash.slice(0, 12),
+      at: typeof row.ts === 'string' ? row.ts : null,
+      current: row === entry,
+      text: typeof row.claim === 'string' ? row.claim : '',
+      source: 'memory',
+      proposalId: row.proposal ?? null,
+      tier: evidence.length > 0 ? 'T1' : 'T0',
+      evidenceCount: evidence.length,
+      beforeAfter: normalizeBeforeAfter(row.beforeAfter),
+      replay: null,
+    }
+  })
+  return versionsWithDiffs(versions)
+}
+
 /** Build a read-only asset-centric payload from a local nebis store. */
 export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale = 'zh', home, env } = {}) {
   const zh = locale === 'zh'
@@ -367,6 +475,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
         ? (zh ? '已有来源记录且不含本机路径，可推荐给团队' : 'Backed by evidence with no local path; ready to share')
         : (zh ? '建议先补充来源或移除本机路径后再分享' : 'Add evidence and strip local paths before sharing'),
       copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: bounds.when ?? '', notWhen: bounds.notWhen ?? '' }),
+      versions: memoryVersionHistory(entry, rawMemory),
       audit: {
         storageKind: 'memory',
         rawKind: entry.kind ?? 'memory',
@@ -418,6 +527,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
         ? (zh ? (tier === 'T3' ? '已通过实测核验，适合共享' : '已有复核或多次复用记录，可推荐给团队') : 'Verified or reused multiple times; ready to share')
         : (zh ? '建议先补充前后对比案例或通过实测后再分享' : 'Add a before/after example or replay check before sharing'),
       copyPrompt: buildCopyPrompt(name, body || skill.text, 'playbook', locale),
+      versions: skillVersionHistory(scope, name, skill, mergedProposals, latestMergedBySkill.get(name) ?? null, opts),
       audit: {
         storageKind: 'skill',
         rawKind: meta.tier ?? 'skill',
@@ -578,6 +688,37 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     warnings.push(oneLine(`conflicts: ${err.message}`))
   }
 
+  let auditEntries = []
+  try {
+    auditEntries = buildAuditReport(scope, cwd, { now, ...(home !== undefined ? { home } : {}) }).rows
+  } catch (err) {
+    warnings.push(oneLine(`audit: ${err.message}`))
+  }
+  let decaySuggestions = []
+  let governanceHistory = { memory: [], policies: [] }
+  try {
+    const review = buildKnowledgeReview(scope, cwd, { days, now })
+    const order = ['expired', 'post-read-failing', 'conflicting', 'scope-mismatch', 'unused-stale', 'expiring-soon']
+    decaySuggestions = review.versions
+      .filter((item) => item.decay?.reasonCodes?.length)
+      .map((item) => ({
+        knowledgeId: item.knowledgeId,
+        kind: item.knowledgeId.startsWith('memory:') ? 'memory' : 'skill',
+        status: item.decay.status,
+        reasonCodes: item.decay.reasonCodes,
+        scopeWarnings: item.decay.scopeWarnings,
+        recommendedAction: item.decay.recommendedAction,
+        nextCommand: item.decay.nextCommand,
+      }))
+      .sort((a, b) => order.indexOf(a.reasonCodes[0]) - order.indexOf(b.reasonCodes[0]) || a.knowledgeId.localeCompare(b.knowledgeId))
+    governanceHistory = {
+      memory: review.governance?.history ?? [],
+      policies: review.governance?.policies ?? [],
+    }
+  } catch (err) {
+    warnings.push(oneLine(`decay: ${err.message}`))
+  }
+
   return {
     scope,
     locale,
@@ -601,6 +742,9 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     team,
     health,
     conflicts,
+    auditEntries,
+    decaySuggestions,
+    governanceHistory,
     audit: {
       version: VERSION,
       storePath: paths.root,
@@ -1020,6 +1164,9 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
       queueRecords: 18,
       mergedProposals: 5,
     },
+    auditEntries: [],
+    decaySuggestions: [],
+    governanceHistory: { memory: [], policies: [] },
     warnings: [],
     note: zh
       ? '当前展示的是内置示例数据（非真实存储），用于演示研发与职能部门的资产库体验。'
@@ -1041,7 +1188,7 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
   const locale = view.locale === 'zh' ? 'zh' : 'en'
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
-  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
+  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, auditEntries: [], decaySuggestions: [], governanceHistory: { memory: [], policies: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
   // `--examples` renders a shareable page. Embedding the real store in it (the
   // old behaviour, via `realView`) leaked real claims, pending proposals and
   // internal paths into the HTML even though the initial tab was the example.

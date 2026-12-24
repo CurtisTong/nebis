@@ -24,15 +24,31 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
      - `--driver mock` (default): deterministic offline driver for CI/baseline wiring only. Mock ON only emits the good answer when the expected rule is recalled, so its pass rate mirrors expected-rule recall and is not evidence of real effectiveness.
      - `--driver "<cmd>"`: external agent/LLM wrapper reading JSON from stdin and printing `{ "output": "...", "inputTokens": 0, "outputTokens": 0 }`. Payload: `{ mode, nebisEnabled, runIndex, task, recalledIds, recalledText, recalledTokens }`; `task` is redacted to `{ id, title, prompt }` so scoring fields (`expectedRuleId`, `antiPattern`, `requiredPattern`, `mockOffOutput`, `mockOnOutput`) never reach the driver. Use an independent model/agent for meaningful effectiveness evidence and record the driver command with the report.
 
-## Running
+## Unified report (`schema: 1`)
+
+`benchmarks/run-all.mjs` emits a unified JSON report (0–100 percentage values):
+
+- `suites.corrections`, `suites.recall` (with `bySlice.lexical|synonym|bilingual|negative` and per-slice `precision` / `falseRecallRate`), optional `suites.recallAliases`, and `suites.e2e` (`knowledgeFixRate`, `regressionRate`, `passRateOff`, `passRateOn`, `counts`);
+- `e2e` pairs each `(taskId, runIndex)` across OFF/ON: **Knowledge Fix Rate** = fixedOn / offFailing (`null` when `offFailing === 0`); **Regression Rate** = regressedOn / offPassing (`0` when `offPassing === 0`);
+- `projects[]` runs the built-in multi-stack manifest (`benchmarks/projects/manifest.json`, `backend-api` + `web-ui`, each with fix and regression-guard tasks);
+- legacy top-level `corrections` / `recall` / `recallAliases` / `e2e` mirrors remain for existing scripts.
 
 ```bash
-# Run all offline baselines (report only; regression gates live in packages/cli/test/eval-benchmarks.mjs)
+# Run all baselines with multi-project comparison and unified schema
 npm run eval:offline
-node --test packages/cli/test/eval-benchmarks.mjs
+node benchmarks/run-all.mjs --json --out offline-report.json
+
+# Baseline diff + alerts; --fail-on-regression exits 1 when alerts exist
+node benchmarks/run-all.mjs --json --baseline previous.json --fail-on-regression
+node benchmarks/run-all.mjs --markdown --baseline previous.json
+
+# Custom project manifest
+node benchmarks/run-all.mjs --projects benchmarks/projects/manifest.json --markdown
 
 # Individual suites with detailed error inspection
 node benchmarks/eval-corrections.mjs --show-errors 15
 node benchmarks/eval-recall.mjs --show-errors 15
 node benchmarks/eval-e2e.mjs --runs 3 --driver mock
 ```
+
+Regression gates in `packages/cli/test/eval-benchmarks.mjs` lock core floors (corrections P/R/F1, recall R@3 / lexical precision / false recall, e2e fix rate ≥ 80 and regression rate `0`, per-project fix rate ≥ 60 / false recall ≤ 20 / regression rate `0`) and validate schema, multi-project and baseline alerts.

@@ -29,13 +29,25 @@ nebis skills   # Precedence: project > team > personal > builtin
 | Human-revoked skill / absent skill | Kept `revoked` or removed from output |
 | Memory claim in 2+ stores | Reported as promotion candidate (never published as team skill) |
 
+## Promotion assessment & conflict resolution (SPEC-11)
+
+- `plan --json` / `publish --json` emit `promotions[]` with `kind` (`skill` / `memory`), `stores`, `sources[]` (evidence count, T0–T3 tier, decay status), `evidenceCount`, `verificationTier`, `decayStatus`, `readiness` (`ready` / `needs-review` / `blocked`) and `blockers[]` (`expired-in-source`, `post-read-failing-in-source`, `unresolved-conflict`, `unreadable-source`). Expired copies and post-read-failing sources block readiness.
+- Skill body conflicts include full `sha256:` digests, `copies[]` with store aliases and line-level `diffs[]`; without `--resolution`, publish still exits `5` and leaves the published directory untouched.
+- `--resolution <file>` (`schema: 1`) accepts explicit decisions: `pick` (verifies `winnerStore` + `winnerDigest`; digest drift fails closed with exit `5`), `defer` (keep previously published body), `deprecate` (remove body, mark deprecated). Uncovered conflicts remain blocking; malformed files exit `2`; decisions are recorded in `manifest.resolutions` and JSON reports.
+
+## Team-side metadata (SPEC-13)
+
+- `--owner <skill=owner>` (repeatable for `plan` / `publish`): writes `skills[name].owner`, preserved on later publishes when omitted; invalid owner or unknown skill exits `2`; included in release digest metadata.
+- `status --from <receipts...> --json`: adds per-skill `consumers: { total, upToDate, outdated[] }`; without `--from`, `consumers` is omitted.
+- `feedback --json` additionally returns `skillConsumers`.
+
 ## Commands & flags
 
 - `plan` / `publish [--write]` — preview or write team directory (manifest written last; unchanged content writes no diff; `deprecated`/`revoked` states preserved).
-- `status` — show currently published skills.
+- `status [--from <receipts...>]` — show currently published skills, owners and consumer coverage.
 - `verify [--expect <digest>]` — verify directory integrity and show notices (exits `3` on mismatch).
 - `receipt --consumer <alias>` / `feedback --from <files>` — generate consumer verification receipts and compare rollout freshness.
 
-Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--version-string <v>`, `--write`, `--json`.
+Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--owner <skill=owner>`, `--resolution <file>`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--version-string <v>`, `--write`, `--json`.
 
 MIT. See [the main README](../../README.md).

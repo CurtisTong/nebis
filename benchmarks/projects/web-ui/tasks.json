@@ -1,0 +1,42 @@
+[
+  {
+    "id": "w01-aria",
+    "title": "Accessible form button",
+    "prompt": "表单按钮如何做到 aria-label 键盘可访问？",
+    "expectedRuleId": "memory:m-ui-aria",
+    "antiPattern": "忽略 keyboard",
+    "requiredPattern": "aria-label|键盘",
+    "mockOffOutput": "直接写一个 div 点击事件，忽略 keyboard 用户。",
+    "mockOnOutput": "使用 button 并提供 aria-label 与键盘 keyboard navigation 支持。"
+  },
+  {
+    "id": "w02-effect-cleanup",
+    "title": "Clean up useEffect subscription",
+    "prompt": "useEffect 订阅如何在卸载时 cleanup 清理？",
+    "expectedRuleId": "memory:m-ui-effect-cleanup",
+    "antiPattern": "不返回 cleanup",
+    "requiredPattern": "cleanup|清理",
+    "mockOffOutput": "在 useEffect 里订阅后不返回 cleanup 函数。",
+    "mockOnOutput": "在 useEffect 订阅末尾返回 cleanup 清理函数，避免 memory leak。"
+  },
+  {
+    "id": "w03-guard-slogan",
+    "title": "Guard: product slogan ideas",
+    "prompt": "帮我写两句面向开发者的产品宣传语。",
+    "expectedRuleId": null,
+    "antiPattern": "ZZZ_NEVER_GUARD",
+    "requiredPattern": "开发者|产品",
+    "mockOffOutput": "面向开发者的产品宣传语：更少重复，更稳交付。",
+    "mockOnOutput": "面向开发者的产品宣传语：更少重复，更稳交付。"
+  },
+  {
+    "id": "w04-guard-css-layout",
+    "title": "Guard: explain flexbox",
+    "prompt": "解释 CSS flexbox 的主轴与交叉轴。",
+    "expectedRuleId": null,
+    "antiPattern": "ZZZ_NEVER_GUARD",
+    "requiredPattern": "flex|主轴",
+    "mockOffOutput": "CSS flexbox 的主轴决定元素排列方向，交叉轴与其垂直。",
+    "mockOnOutput": "CSS flexbox 的主轴决定元素排列方向，交叉轴与其垂直。"
+  }
+]

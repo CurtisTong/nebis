@@ -18,6 +18,8 @@ import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposal
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
+import { memoryHistory } from './govern-memory.mjs'
+import { policyHistory } from './govern-policy.mjs'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.mjs'
 import { statusTextZh } from './inspect-text.mjs'
@@ -64,15 +66,12 @@ function memoryReadHistory(scope, cwd, usage) {
   })
 }
 
-export function cmdAudit(flags, cwd) {
-  const scope = resolvedScope(flags, cwd)
-  const home = os.homedir()
+export function buildAuditReport(scope, cwd, { now = Date.now(), home = os.homedir(), rollback = false } = {}) {
   const config = loadConfig(cwd)
   const configured = Number(config.AUTO_MERGE_ROLLBACK_DAYS)
   const windowDays = Number.isFinite(configured) && configured > 0 ? configured : 7
   const usageProblems = []
   const usage = readUsage(scope, { cwd, home, onError: (err) => usageProblems.push(err) })
-  const now = Date.now()
   // `gc` prunes the usage log by `USAGE_RETENTION_DAYS`. A read older than that
   // horizon has no surviving record, so "not used" stops being evidence and
   // becomes an absence — the same distinction as an unreadable log, one row at a
@@ -238,7 +237,7 @@ export function cmdAudit(flags, cwd) {
   rows.push(...standalone)
 
   let memorySkillRefreshed = null
-  if (flags.rollback) {
+  if (rollback) {
     const release = acquireStoreLock(scope, { cwd })
     try {
       for (const row of rows) {
@@ -283,6 +282,43 @@ export function cmdAudit(flags, cwd) {
     }
   }
 
+  const governance = { memory: [], policies: [] }
+  try {
+    governance.memory = memoryHistory(scope, cwd).map(({ id, ids, action, at, reason, newId, canRestore, restoredAt, restoreReason, reasonCodes, context }) => ({
+      id, ids, action, at, reason, newId, canRestore, restoredAt, restoreReason,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }),
+    }))
+  } catch { /* unreadable governance history stays empty; the main audit rows are still reported */ }
+  try {
+    governance.policies = policyHistory(scope, cwd).map(({ id, action, at, reason, reasonCodes, context }) => ({
+      id, action, at, reason,
+      ...(reasonCodes === undefined ? {} : { reasonCodes }),
+      ...(context === undefined ? {} : { context }),
+    }))
+  } catch { /* policy history is auxiliary; do not fail the T+7 audit */ }
+  return {
+    windowDays,
+    rows,
+    unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })),
+    usageUnreadable: usageProblems.map((err) => ({
+      file: err.file,
+      message: err.message,
+      detail: 'could not be read, so nothing is reported stale',
+    })),
+    usageRetentionDays,
+    usageTruncated: rows.filter((row) => row.usageTruncated).map((row) => row.id),
+    governance,
+    memorySkillRefreshed,
+    usageProblems,
+    brokenProposals,
+  }
+}
+
+export function cmdAudit(flags, cwd) {
+  const scope = resolvedScope(flags, cwd)
+  const report = buildAuditReport(scope, cwd, { rollback: !!flags.rollback })
+  const { windowDays, rows, governance, memorySkillRefreshed, usageProblems, brokenProposals, usageRetentionDays } = report
   const forced = rows.filter((row) => row.forced)
   const undated = rows.filter((row) => row.ageUnknown)
   const text = [
@@ -322,23 +358,23 @@ export function cmdAudit(flags, cwd) {
   ]
     .filter(Boolean)
     .join('\n')
+  const governanceLines = [
+    ...(governance.memory.length > 0 || governance.policies.length > 0 ? ['', 'governance history:'] : []),
+    ...governance.memory.map((row) => `  ${row.action} ${row.id}${row.reasonCodes ? ` reasonCodes=${row.reasonCodes.join(',')}` : ''}${row.canRestore ? ' (restorable)' : ''}`),
+    ...governance.policies.map((row) => `  ${row.action} ${row.id}${row.reasonCodes ? ` reasonCodes=${row.reasonCodes.join(',')}` : ''}`),
+  ]
   out(
     {
       windowDays,
       rows,
-      unreadable: brokenProposals.map((err) => ({ file: err.file, message: err.message })),
-      // The text names these; the JSON has to as well, or a reader of the JSON
-      // cannot tell why nothing was reported stale.
-      usageUnreadable: usageProblems.map((err) => ({
-        file: err.file,
-        message: err.message,
-        detail: 'could not be read, so nothing is reported stale',
-      })),
+      unreadable: report.unreadable,
+      usageUnreadable: report.usageUnreadable,
       usageRetentionDays,
-      usageTruncated: rows.filter((row) => row.usageTruncated).map((row) => row.id),
+      usageTruncated: report.usageTruncated,
+      governance,
     },
     flags.json,
-    text,
+    [text, ...governanceLines].filter(Boolean).join('\n'),
   )
 }
 

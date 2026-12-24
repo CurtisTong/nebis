@@ -31,7 +31,7 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
 
   let knowledge = { priority: [], warnings: [] }
   try {
-    knowledge = await buildKnowledgeReview(scope, cwd, { now, days })
+    knowledge = buildKnowledgeReview(scope, cwd, { now, days })
     for (const warning of knowledge.warnings) warnings.add(warning)
   } catch {
     warnings.add('Unable to verify knowledge review.')
@@ -54,7 +54,14 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
   }
   for (const item of knowledge.priority) {
     if (actions.length >= 5) break
-    actions.push({ action: item.action, id: item.id, command: item.command })
+    actions.push({
+      action: item.action,
+      id: item.id,
+      command: item.command,
+      ...(item.reasonCodes ? { reasonCodes: item.reasonCodes } : {}),
+      ...(item.recommendedAction !== undefined ? { recommendedAction: item.recommendedAction } : {}),
+      ...(item.nextCommand !== undefined ? { nextCommand: item.nextCommand } : {}),
+    })
   }
 
   return {

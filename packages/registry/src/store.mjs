@@ -113,6 +113,80 @@ function fromOf(entry) {
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null
 }
 
+function evidenceKeysOf(evidence) {
+  if (!Array.isArray(evidence)) return []
+  const keys = new Set()
+  for (const item of evidence) {
+    if (!item || typeof item !== 'object' || typeof item.session !== 'string') continue
+    keys.add(JSON.stringify([item.session, item.step ?? null, item.signal ?? null]))
+  }
+  return [...keys]
+}
+
+function readMergedProposals(root) {
+  const dir = path.join(root, 'proposals', 'merged')
+  const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+  if (!stat?.isDirectory()) return []
+  const proposals = []
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue
+    const file = path.join(dir, name)
+    try {
+      if (!fs.lstatSync(file).isFile()) continue
+      const proposal = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (proposal?.scope !== 'skill' || typeof proposal.target !== 'string') continue
+      const after = typeof proposal.patch?.after === 'string' ? sha256(proposal.patch.after).slice(0, 12) : null
+      const afterHash = typeof proposal.afterHash === 'string' && /^[a-f0-9]{12}$/.test(proposal.afterHash)
+        ? proposal.afterHash : after
+      if (!afterHash) continue
+      proposals.push({ ...proposal, afterHash })
+    } catch {
+      // Metadata is advisory; unreadable proposal history must not break store reads.
+    }
+  }
+  return proposals.sort((a, b) =>
+    String(b.appliedAt ?? b.ts ?? '').localeCompare(String(a.appliedAt ?? a.ts ?? '')) ||
+    String(b.id ?? '').localeCompare(String(a.id ?? '')))
+}
+
+function replayVerdict(root, proposal) {
+  if (proposal?.replay?.passed === true) return { passed: true, verdict: 'improved' }
+  const runId = proposal?.replay?.runId
+  if (typeof runId !== 'string' || !/^r-[a-z0-9][a-z0-9-]{0,63}$/.test(runId)) return null
+  const file = path.join(root, 'replay', 'runs', `${runId}.json`)
+  try {
+    if (!fs.lstatSync(file).isFile()) return null
+    const run = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const verdict = ['improved', 'tie', 'regressed'].includes(run?.verdict) ? run.verdict : null
+    return { passed: run?.passed === true || verdict === 'improved', verdict }
+  } catch {
+    return null
+  }
+}
+
+function skillMeta(root, skill, proposals) {
+  const match = proposals.find((proposal) => proposal.target === skill.name && proposal.afterHash === skill.hash.slice(0, 12))
+  if (!match) {
+    return { proposalId: null, appliedAt: null, evidenceCount: 0, evidenceKeys: [], verificationTier: 'T0', decayStatus: 'warning' }
+  }
+  const evidenceKeys = evidenceKeysOf(match.evidence)
+  const evidenceCount = evidenceKeys.length
+  const replay = replayVerdict(root, match)
+  const hasBeforeAfter = Boolean(match.beforeAfter?.before && match.beforeAfter?.after)
+  const verificationTier = replay && (replay.passed || replay.verdict === 'improved')
+    ? 'T3' : hasBeforeAfter ? 'T2' : evidenceCount > 0 ? 'T1' : 'T0'
+  const decayStatus = replay?.verdict === 'regressed'
+    ? 'post-read-failing' : verificationTier === 'T0' || evidenceCount === 0 ? 'warning' : 'healthy'
+  return {
+    proposalId: match.id ?? null,
+    appliedAt: match.appliedAt ?? match.ts ?? null,
+    evidenceCount,
+    evidenceKeys,
+    verificationTier,
+    decayStatus,
+  }
+}
+
 /**
  * Read one store.
  *
@@ -123,6 +197,7 @@ function fromOf(entry) {
 export function readStore(root, { today = new Date().toISOString().slice(0, 10) } = {}) {
   const skills = new Map()
   const problems = []
+  const proposals = readMergedProposals(root)
   const skillsDir = path.join(root, 'skills')
   if (fs.existsSync(skillsDir)) {
     for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
@@ -141,11 +216,14 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
         problems.push({ kind: 'unusable-skill', name: entry.name, detail: problem })
         continue
       }
-      skills.set(entry.name, { name: entry.name, text, hash: sha256(text) })
+      const skill = { name: entry.name, text, hash: sha256(text) }
+      skill.meta = skillMeta(root, skill, proposals)
+      skills.set(entry.name, skill)
     }
   }
 
   const memory = []
+  const memoryAll = []
   const memoryFile = path.join(root, 'memory.jsonl')
   if (fs.existsSync(memoryFile)) {
     let lines
@@ -166,17 +244,30 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
         continue
       }
       if (!entry || entry.status !== 'merged') continue
-      const from = fromOf(entry)
-      const until = untilOf(entry)
-      // Only what still applies is evidence for a wider rule, which is the same
-      // judgement `promote` makes inside the kernel.
-      if (from && from > today) continue
-      if (until && until < today) continue
       const claim = typeof entry.claim === 'string' ? entry.claim.trim() : ''
       if (!claim) continue
-      memory.push({ id: entry.id ?? null, claim, kind: entry.kind ?? 'fact' })
+      const from = fromOf(entry)
+      const until = untilOf(entry)
+      const lifecycle = until && until < today ? 'expired' : from && from > today ? 'scheduled' : 'active'
+      const record = {
+        id: entry.id ?? null, claim, kind: entry.kind ?? 'fact',
+        evidence: Array.isArray(entry.evidence) ? entry.evidence : [],
+        ...(Array.isArray(entry.tags) ? { tags: entry.tags } : {}),
+        ...(typeof entry.when === 'string' ? { when: entry.when } : {}),
+        ...(typeof entry.notWhen === 'string' ? { notWhen: entry.notWhen } : {}),
+        ...(typeof entry.validFrom === 'string' ? { validFrom: entry.validFrom } : {}),
+        ...(typeof entry.validUntil === 'string' ? { validUntil: entry.validUntil } : {}),
+        ...(typeof entry.ts === 'string' ? { ts: entry.ts } : {}),
+      }
+      memoryAll.push({ ...record, lifecycle })
+      // Only what still applies is evidence for a wider rule, which is the same
+      // judgement `promote` makes inside the kernel.
+      if (lifecycle !== 'active') continue
+      memory.push({ id: record.id, claim, kind: record.kind, evidence: record.evidence,
+        ...(record.tags ? { tags: record.tags } : {}), ...(record.when ? { when: record.when } : {}),
+        ...(record.notWhen ? { notWhen: record.notWhen } : {}), ...(record.validUntil ? { validUntil: record.validUntil } : {}) })
     }
   }
 
-  return { root, skills, memory, problems }
+  return { root, skills, memory, memoryAll, problems }
 }

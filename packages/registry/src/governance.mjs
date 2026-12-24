@@ -57,6 +57,10 @@ export function verifyRelease(outDir, expected) {
       if (present.has(skill)) throw new RegistryError(`revoked skill still present: ${skill}`)
       continue
     }
+    if (state.status === 'deprecated' && state.sha256 === undefined) {
+      if (present.has(skill)) throw new RegistryError(`deprecated skill body still present: ${skill}`)
+      continue
+    }
     const file = path.join(dir, skill, 'SKILL.md')
     if (!present.has(skill) || !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
       throw new RegistryError(`missing or invalid skill: ${skill}`)
@@ -91,7 +95,7 @@ export function notices(release, previous) {
   return rows
 }
 
-export function feedback(release, files) {
+function readReceipts(release, files) {
   const byConsumer = new Map()
   for (const file of files) {
     const data = document(file, 'receipt')
@@ -99,15 +103,49 @@ export function feedback(release, files) {
     if (!alias(consumer) || id !== release.id || !text(version) || !digest(data.metadataHash) ||
         !object(skills) || Object.entries(skills).some(([key, hash]) => !SKILL_NAME.test(key) || !digest(hash)) ||
         releaseDigest(data) !== data.digest) throw new RegistryError('invalid or unrelated receipt')
-    if (byConsumer.has(consumer) && byConsumer.get(consumer).digest !== data.digest) {
+    if (byConsumer.has(consumer) && byConsumer.get(consumer).data.digest !== data.digest) {
       throw new RegistryError(`conflicting receipts for ${consumer}`)
     }
-    byConsumer.set(consumer, {
-      consumer, version, digest: data.digest, current: data.digest === release.digest,
-      notices: notices(release, skills),
-    })
+    byConsumer.set(consumer, { data, skills })
   }
-  const consumers = [...byConsumer.values()]
+  return byConsumer
+}
+
+function skillConsumerMap(release, byConsumer) {
+  const result = {}
+  for (const [name, state] of Object.entries(release.governance ?? {})) {
+    let total = 0
+    let upToDate = 0
+    const outdated = []
+    for (const { data, skills } of byConsumer.values()) {
+      if (!Object.hasOwn(skills, name)) continue
+      total += 1
+      if ((state.status === 'published' || state.status === 'deprecated') && typeof state.sha256 === 'string' && skills[name] === state.sha256) upToDate += 1
+      else outdated.push(data.consumer)
+    }
+    result[name] = { total, upToDate, outdated: outdated.sort() }
+  }
+  return result
+}
+
+export function skillConsumers(release, files) {
+  return skillConsumerMap(release, readReceipts(release, files))
+}
+
+export function feedback(release, files) {
+  const byConsumer = readReceipts(release, files)
+  const consumers = [...byConsumer.values()].map(({ data }) => ({
+    consumer: data.consumer,
+    version: data.version,
+    digest: data.digest,
+    current: data.digest === release.digest,
+    notices: notices(release, data.skills),
+  }))
   const current = consumers.filter((item) => item.current).length
-  return { current, outdated: consumers.length - current, consumers }
+  return {
+    current,
+    outdated: consumers.length - current,
+    consumers,
+    skillConsumers: skillConsumerMap(release, byConsumer),
+  }
 }

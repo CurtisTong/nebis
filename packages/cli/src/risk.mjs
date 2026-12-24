@@ -21,6 +21,7 @@ export const DEFAULTS = {
   WEEKLY_REPLAY: 'SUN 21:00',
   MAX_PROPOSALS_PER_BATCH: 3,
   AUTO_MERGE_ROLLBACK_DAYS: 7,
+  KNOWLEDGE_EXPIRY_WINDOW_DAYS: 7,
   // B1: off by default (safe-by-default). Set to `true` to let `reflect --done`
   // adopt low-risk memory `add` proposals whose declared and derived confidence
   // reach at least `medium` and whose cited sessions are independent and from
@@ -1257,6 +1258,10 @@ export function checkConfigValues(raw = {}) {
   }
   if ('RECALL_STACK_TAGS' in raw && !recallStackTags(raw.RECALL_STACK_TAGS)) {
     bad('RECALL_STACK_TAGS', 'expected up to 16 unique lowercase stack slugs (e.g. java, spring-boot)')
+  }
+  if ('KNOWLEDGE_EXPIRY_WINDOW_DAYS' in raw &&
+      (!Number.isSafeInteger(raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS) || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS < 1 || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS > 365)) {
+    bad('KNOWLEDGE_EXPIRY_WINDOW_DAYS', 'must be an integer from 1 to 365')
   }
   if ('VERSION_RETENTION' in raw) {
     const value = Number(raw.VERSION_RETENTION)
