@@ -1,0 +1,400 @@
+/**
+ * Risk defaults, recall configuration and config validation rules.
+ */
+import { oneLine } from './text.mjs'
+
+export const DEFAULTS = {
+  N_TASKS: 5,
+  DAILY_BATCH: '22:00',
+  WEEKLY_REPLAY: 'SUN 21:00',
+  MAX_PROPOSALS_PER_BATCH: 3,
+  AUTO_MERGE_ROLLBACK_DAYS: 7,
+  KNOWLEDGE_EXPIRY_WINDOW_DAYS: 7,
+  // B1: off by default (safe-by-default). Set to `true` to let `reflect --done`
+  // adopt low-risk memory `add` proposals whose declared and derived confidence
+  // reach at least `medium` and whose cited sessions are independent and from
+  // trusted (`native-hook`/`plugin`) sources. When `false`, every proposal
+  // stays pending for explicit human review.
+  AUTO_MERGE_MEMORY_ADD: false,
+  MIN_CONFIDENCE: 'medium',
+  MAX_SKILLS: 15,
+  RECALL_LIMIT: 3,
+  RECALL_MAX_BYTES: 1024,
+  RECALL_MAX_TOKENS: 320,
+  RECALL_SESSION_BYTES: 2048,
+  RECALL_MIN_SCORE: 2,
+  RECALL_TASK_TYPE: 'auto',
+  RECALL_SOURCES: [],
+  RECALL_SEMANTIC_GROUPS: [],
+  // Optional project tech-stack tags. Only candidates that explicitly declare
+  // stack tags are filtered; untagged knowledge stays general-purpose.
+  RECALL_STACK_TAGS: [],
+  RECALL_TASK_BUDGETS: {
+    'simple-qa': { limit: 1, maxBytes: 384, maxTokens: 96 },
+    bugfix: { limit: 3, maxBytes: 768, maxTokens: 192 },
+    'complex-dev': {},
+    default: {},
+  },
+  CONTEXT_TOKENS: 200000,
+  SKILL_DESC_BUDGET_PCT: 1,
+  // 5%, not 10%. The renderer caps `nebis-memory` at MAX_MEMORY_ENTRIES x
+  // MAX_CLAIM_CHARS (100 x 500 characters), which is 6.25% of a 200k context, so
+  // a 10% default could never be reached and `doctor` printed the budget as
+  // `unreachable` on every default install — a threshold that cannot fire is
+  // worse than none. `checkConfigValues` warns when a configured value is set
+  // above that ceiling for the context it is running in.
+  BUDGET_RATIO: 0.05,
+  SIGMA_MULTIPLIER: 2.0,
+  QUEUE_RETENTION_DAYS: 90,
+  VERSION_RETENTION: 50,
+  REPLAY_RETENTION_DAYS: 90,
+  BATCH_RETENTION_DAYS: 90,
+  REPORT_RETENTION_DAYS: 90,
+  USAGE_RETENTION_DAYS: 180,
+  // These three were in `builtin/defaults.json` and missing here, so an install
+  // that resolved no builtin file fell back to `undefined` for them and
+  // `classify` read `undefined === true` as false. That happened to match the
+  // shipped value, which is exactly why it survived — a fallback that agrees by
+  // accident is still a fallback that will disagree the moment a default moves.
+  REPLAY_EXECUTOR: 'local',
+  REPLAY_IMAGE: null,
+  REPLAY_REQUIRE_ISOLATION: false,
+  REPLAY_REQUIRE_IMAGE_DIGEST: false,
+  // Default is `before-after` so non-scripted playbooks/SOPs can pass the gate
+  // with a distinct before/after pair. Set `replay` to require scripted runs.
+  SKILL_VERIFICATION: 'before-after',
+  // Per-asset overrides, evaluated in order; the first matching rule wins.
+  SKILL_VERIFICATION_RULES: [],
+  // Publishing to a hosted team knowledge base is the one path that leaves the
+  // machine, so every default here is the conservative side of the switch.
+  // Publishing itself is allowed (it is always an explicit `publish <id> --write`
+  // on a proposal a human already accepted), but skills are not: a skill changes
+  // what every member's agent does, which is a wider blast radius than one claim.
+  PUBLISH_ENABLED: true,
+  PUBLISH_ALLOW_SKILLS: false,
+  PUBLISH_DENY_PROJECTS: [],
+  PUBLISH_SLUG_PREFIX: 'nebis',
+  REMOTE_PROVIDER: null,
+}
+
+export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
+
+// 配置只决定启用哪些来源，同名技能始终按固定优先级遮蔽。
+export function recallSources(value) {
+  const order = ['team', 'user', 'builtin']
+  if (!Array.isArray(value) || value.length > order.length) return null
+  const sources = order.filter((scope) => value.includes(scope))
+  return sources.length === value.length ? sources : null
+}
+
+export function semanticGroups(value) {
+  if (!Array.isArray(value) || value.length > 64) return null
+  const groups = []
+  const seen = new Set()
+  for (const group of value) {
+    if (!Array.isArray(group) || group.length < 2 || group.length > 12) return null
+    const phrases = []
+    for (const term of group) {
+      if (typeof term !== 'string' || term.length > 64 || /[\p{Cc}\p{Cf}]/u.test(term)) return null
+      const phrase = oneLine(term.normalize('NFKC')).toLowerCase()
+      if (phrase.length < 2 || phrase.length > 64 || !/[\p{L}\p{N}]/u.test(phrase) || seen.has(phrase)) return null
+      seen.add(phrase)
+      phrases.push(phrase)
+    }
+    groups.push(phrases)
+  }
+  return groups
+}
+
+const RECALL_STACK_SLUG = /^[a-z][a-z0-9-]{0,23}$/
+
+/** Up to 16 unique lowercase stack slugs, or null when the value is invalid. */
+export function recallStackTags(value) {
+  if (!Array.isArray(value) || value.length > 16) return null
+  const seen = new Set()
+  const tags = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !RECALL_STACK_SLUG.test(item) || seen.has(item)) return null
+    seen.add(item)
+    tags.push(item)
+  }
+  return tags
+}
+
+export const SKILL_VERIFICATION_CATEGORIES = ['dev', 'doc', 'review', 'comms', 'general']
+
+function skillFrontmatter(text) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
+  return match ? match[1] : ''
+}
+
+function frontmatterList(front, key) {
+  const inline = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)
+  if (!inline) return []
+  const raw = inline[1].trim()
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    return raw.slice(1, -1).split(',').map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  }
+  if (raw !== '') return raw.split(/[,\s]+/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  // YAML block list:
+  // tags:
+  //   - payment
+  const lines = front.split(/\r?\n/)
+  const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*$`).test(line.trim()))
+  if (start < 0) return []
+  const items = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const item = /^\s*-\s*(.+?)\s*$/.exec(lines[i])
+    if (!item) break
+    items.push(item[1].replace(/^['"]|['"]$/g, ''))
+  }
+  return items
+}
+
+function proposalCategory(proposal) {
+  if (typeof proposal?.category === 'string' && proposal.category.trim()) return proposal.category.trim().toLowerCase()
+  const front = skillFrontmatter(proposal?.patch?.after)
+  const declared = /^category:\s*(\S.*?)\s*$/m.exec(front)?.[1]?.trim().replace(/^['"]|['"]$/g, '').toLowerCase()
+  return declared || null
+}
+
+function proposalTags(proposal) {
+  const tags = new Set()
+  if (Array.isArray(proposal?.tags)) {
+    for (const tag of proposal.tags) if (typeof tag === 'string' && tag.trim()) tags.add(tag.trim().toLowerCase())
+  }
+  const front = skillFrontmatter(proposal?.patch?.after)
+  for (const tag of frontmatterList(front, 'tags')) tags.add(tag.toLowerCase())
+  return [...tags]
+}
+
+/**
+ * The verification level a skill proposal must satisfy.
+ *
+ * Rules are checked in order and the first match wins; `match` fields are ANDed.
+ * An unmatched proposal falls back to the store-wide `SKILL_VERIFICATION`.
+ */
+export function resolveSkillVerification(proposal, cfg = {}) {
+  const config = { ...DEFAULTS, ...cfg }
+  const rules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+  for (let index = 0; index < rules.length; index += 1) {
+    const rule = rules[index]
+    const match = rule?.match
+    if (!match || typeof match !== 'object' || Array.isArray(match)) continue
+    if (match.namePrefix !== undefined &&
+        (typeof proposal?.target !== 'string' || !proposal.target.startsWith(match.namePrefix))) continue
+    if (match.category !== undefined && proposalCategory(proposal) !== match.category) continue
+    if (match.tag !== undefined && !proposalTags(proposal).includes(String(match.tag).toLowerCase())) continue
+    return { required: rule.require === 'replay' ? 'replay' : 'before-after', ruleIndex: index + 1 }
+  }
+  return {
+    required: config.SKILL_VERIFICATION === 'replay' ? 'replay' : 'before-after',
+    ruleIndex: null,
+  }
+}
+
+function skillVerificationRulesError(value) {
+  if (!Array.isArray(value)) return 'must be an array of verification rules'
+  if (value.length > 32) return 'may contain at most 32 rules'
+  for (let index = 0; index < value.length; index += 1) {
+    const rule = value[index]
+    const label = `rule #${index + 1}`
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return `${label} must be an object`
+    for (const key of Object.keys(rule)) {
+      if (!['match', 'require'].includes(key)) return `${label} has unknown key ${JSON.stringify(key)}`
+    }
+    if (!rule.match || typeof rule.match !== 'object' || Array.isArray(rule.match)) {
+      return `${label} needs a non-empty match object`
+    }
+    const matchKeys = Object.keys(rule.match)
+    if (matchKeys.length === 0) return `${label} match must not be empty`
+    for (const key of matchKeys) {
+      if (!['namePrefix', 'category', 'tag'].includes(key)) {
+        return `${label} match has unknown key ${JSON.stringify(key)}`
+      }
+      const value = rule.match[key]
+      if (typeof value !== 'string' || value === '') return `${label} match.${key} must be a non-empty string`
+      if (value.length > 64) return `${label} match.${key} is longer than 64 characters`
+      if (/[\p{Cc}\p{Cf}]/u.test(value)) return `${label} match.${key} contains control characters`
+      if (key === 'category' && !SKILL_VERIFICATION_CATEGORIES.includes(value)) {
+        return `${label} match.category must be one of ${SKILL_VERIFICATION_CATEGORIES.join(', ')}`
+      }
+    }
+    if (!['before-after', 'replay'].includes(rule.require)) {
+      return `${label} require must be before-after or replay`
+    }
+  }
+  return null
+}
+
+function validRecallBudgets(budgets) {
+  const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  return object(budgets) && Object.entries(budgets).every(([type, budget]) =>
+    Object.hasOwn(DEFAULTS.RECALL_TASK_BUDGETS, type) && object(budget) &&
+    Object.entries(budget).every(([key, value]) => ['limit', 'maxBytes', 'maxTokens'].includes(key) &&
+      Number.isSafeInteger(value) && value >= 0 && (key !== 'limit' || value <= 50)))
+}
+
+/** Weekday tokens a crontab and a launchd plist both understand. */
+const SCHEDULE_DAYS = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
+
+/**
+ * Parse a schedule value (`22:00`, `SUN 21:00`) into the parts a unit needs.
+ *
+ * One parser for both sides: `checkConfigValues` decides whether a value may
+ * stay in the merged config, and `schedule --emit` turns it into a crontab line
+ * or a plist. A value one accepted and the other refused would be a unit with a
+ * clean bill of health that schedules nothing.
+ */
+export function parseSchedule(value) {
+  const text = String(value ?? '').trim().toUpperCase()
+  const match = /^(?:([A-Z]{3})\s+)?(\d{1,2}):(\d{2})$/.exec(text)
+  if (!match) return null
+  const hour = Number(match[2])
+  const minute = Number(match[3])
+  if (hour > 23 || minute > 59) return null
+  const day = match[1] ?? null
+  if (day !== null && !(day in SCHEDULE_DAYS)) return null
+  return { hour, minute, day, weekday: day === null ? null : SCHEDULE_DAYS[day] }
+}
+
+
+/**
+ * Values that parse but cannot mean what the operator wrote.
+ *
+ * `resolveConfig` reports a file that does not parse; this reports a file that
+ * parses into nonsense, e.g. `N_TASKS: 0` or `MIN_CONFIDENCE: "HIGH"`, which
+ * silently fall back to the default and change behaviour with no signal.
+ */
+export function checkConfigValues(raw = {}) {
+  const problems = []
+  const bad = (key, why) => problems.push({ key, value: raw[key], problem: why })
+
+  const atLeastOne = (key) => {
+    if (!(key in raw)) return
+    const value = Number(raw[key])
+    if (!Number.isInteger(value) || value < 1) bad(key, 'must be an integer of at least 1')
+  }
+  for (const key of [
+    'N_TASKS',
+    'MAX_PROPOSALS_PER_BATCH',
+    'MAX_SKILLS',
+    'CONTEXT_TOKENS',
+    'QUEUE_RETENTION_DAYS',
+    'REPLAY_RETENTION_DAYS',
+    'BATCH_RETENTION_DAYS',
+    'REPORT_RETENTION_DAYS',
+    'USAGE_RETENTION_DAYS',
+    'AUTO_MERGE_ROLLBACK_DAYS',
+  ]) {
+    atLeastOne(key)
+  }
+  for (const key of ['RECALL_MAX_BYTES', 'RECALL_MAX_TOKENS', 'RECALL_SESSION_BYTES', 'RECALL_MIN_SCORE']) {
+    if (key in raw && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) bad(key, 'must be a non-negative integer')
+  }
+  if ('RECALL_LIMIT' in raw && (!Number.isSafeInteger(raw.RECALL_LIMIT) || raw.RECALL_LIMIT < 1 || raw.RECALL_LIMIT > 50)) {
+    bad('RECALL_LIMIT', 'must be an integer from 1 to 50')
+  }
+  if ('RECALL_TASK_TYPE' in raw && !recallTaskTypes.includes(raw.RECALL_TASK_TYPE)) {
+    bad('RECALL_TASK_TYPE', `must be one of ${recallTaskTypes.join(', ')}`)
+  }
+  if ('RECALL_SOURCES' in raw && !recallSources(raw.RECALL_SOURCES)) {
+    bad('RECALL_SOURCES', 'expected an array of distinct team, user or builtin sources')
+  }
+  if ('RECALL_SEMANTIC_GROUPS' in raw && !semanticGroups(raw.RECALL_SEMANTIC_GROUPS)) {
+    bad('RECALL_SEMANTIC_GROUPS', 'expected up to 64 groups of 2–12 unique phrases (2–64 characters each)')
+  }
+  if ('RECALL_TASK_BUDGETS' in raw && !validRecallBudgets(raw.RECALL_TASK_BUDGETS)) {
+    bad('RECALL_TASK_BUDGETS', 'expected task types with non-negative integer limit (0–50), maxBytes or maxTokens')
+  }
+  if ('RECALL_STACK_TAGS' in raw && !recallStackTags(raw.RECALL_STACK_TAGS)) {
+    bad('RECALL_STACK_TAGS', 'expected up to 16 unique lowercase stack slugs (e.g. java, spring-boot)')
+  }
+  if ('KNOWLEDGE_EXPIRY_WINDOW_DAYS' in raw &&
+      (!Number.isSafeInteger(raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS) || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS < 1 || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS > 365)) {
+    bad('KNOWLEDGE_EXPIRY_WINDOW_DAYS', 'must be an integer from 1 to 365')
+  }
+  if ('VERSION_RETENTION' in raw) {
+    const value = Number(raw.VERSION_RETENTION)
+    if (!Number.isInteger(value) || value < 0) bad('VERSION_RETENTION', 'must be an integer of at least 0')
+  }
+  if ('MIN_CONFIDENCE' in raw && !(raw.MIN_CONFIDENCE in { low: 1, medium: 1, high: 1 })) {
+    bad('MIN_CONFIDENCE', 'must be low, medium or high')
+  }
+  // A boolean knob read as `raw[key] === true`: a JSON string "false" would be
+  // truthy in a careless check, and "true" would be falsy here. Reject anything
+  // that is not a real boolean so the merge cannot be enabled by a typo.
+  if ('AUTO_MERGE_MEMORY_ADD' in raw && typeof raw.AUTO_MERGE_MEMORY_ADD !== 'boolean') {
+    bad('AUTO_MERGE_MEMORY_ADD', 'must be true or false')
+  }
+  if ('REPLAY_REQUIRE_ISOLATION' in raw && typeof raw.REPLAY_REQUIRE_ISOLATION !== 'boolean') {
+    bad('REPLAY_REQUIRE_ISOLATION', 'must be true or false')
+  }
+  if ('REPLAY_REQUIRE_IMAGE_DIGEST' in raw && typeof raw.REPLAY_REQUIRE_IMAGE_DIGEST !== 'boolean') {
+    bad('REPLAY_REQUIRE_IMAGE_DIGEST', 'must be true or false')
+  }
+  // A typo here would silently fall back to `local`, which is the one value a
+  // team that asked for isolation must not get by accident.
+  if ('REPLAY_EXECUTOR' in raw && !['local', 'docker'].includes(raw.REPLAY_EXECUTOR)) {
+    bad('REPLAY_EXECUTOR', 'must be local or docker')
+  }
+  if ('SKILL_VERIFICATION' in raw && !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION)) {
+    bad('SKILL_VERIFICATION', 'must be replay or before-after')
+  }
+  if ('SKILL_VERIFICATION_RULES' in raw) {
+    const problem = skillVerificationRulesError(raw.SKILL_VERIFICATION_RULES)
+    if (problem) bad('SKILL_VERIFICATION_RULES', problem)
+  }
+  if ('REMOTE_PROVIDER' in raw && raw.REMOTE_PROVIDER !== null && (typeof raw.REMOTE_PROVIDER !== 'string' || !raw.REMOTE_PROVIDER.trim())) {
+    bad('REMOTE_PROVIDER', 'must be a non-empty command/path string or null')
+  }
+  if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
+    bad('REPLAY_IMAGE', 'must be an image reference or null')
+  }
+  // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
+  // broken entry rather than a typo the tool can absorb. `schedule` prints them
+  // verbatim, so they have to be validated here like any other enforced value.
+  for (const key of ['DAILY_BATCH', 'WEEKLY_REPLAY']) {
+    if (!(key in raw)) continue
+    if (!parseSchedule(raw[key])) {
+      bad(key, 'must be a time like 22:00 (optionally prefixed with a day, e.g. SUN 21:00)')
+    }
+  }
+
+  for (const key of ['SIGMA_MULTIPLIER', 'SKILL_DESC_BUDGET_PCT', 'BUDGET_RATIO']) {
+    if (!(key in raw)) continue
+    const value = Number(raw[key])
+    if (!Number.isFinite(value) || value <= 0) bad(key, 'must be a positive number')
+    else if (key === 'BUDGET_RATIO' && value > 1) bad(key, 'must be at most 1')
+  }
+  // The publish policy decides what may leave the machine. A typo must not turn
+  // a switch on: `"false"` is truthy to a careless reader, and `"true"` is falsy
+  // to `=== true`, so both are refused rather than interpreted.
+  for (const key of ['PUBLISH_ENABLED', 'PUBLISH_ALLOW_SKILLS']) {
+    if (key in raw && typeof raw[key] !== 'boolean') bad(key, 'must be true or false')
+  }
+  if ('PUBLISH_DENY_PROJECTS' in raw) {
+    const value = raw.PUBLISH_DENY_PROJECTS
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+      bad('PUBLISH_DENY_PROJECTS', 'must be an array of non-empty project names')
+    }
+  }
+  // The prefix becomes a remote slug component. Anything that is not a slug
+  // makes every publish fail at the platform instead of here.
+  if ('PUBLISH_SLUG_PREFIX' in raw && !/^[a-z0-9][a-z0-9-]*$/.test(String(raw.PUBLISH_SLUG_PREFIX))) {
+    bad('PUBLISH_SLUG_PREFIX', 'must be lowercase letters, digits and dashes (e.g. nebis)')
+  }
+  return problems
+}
+
+export function validateBudget(scopeUsage, config = {}) {
+  const cfg = { ...DEFAULTS, ...config }
+  if ((scopeUsage.skills ?? 0) > cfg.MAX_SKILLS) {
+    return { ok: false, reason: `skill-count-exceeds-max(${scopeUsage.skills}/${cfg.MAX_SKILLS})` }
+  }
+  if ((scopeUsage.descPct ?? 0) > cfg.SKILL_DESC_BUDGET_PCT) {
+    return { ok: false, reason: `description-budget-exceeded(${scopeUsage.descPct}% > ${cfg.SKILL_DESC_BUDGET_PCT}%)` }
+  }
+  return { ok: true }
+}
+
