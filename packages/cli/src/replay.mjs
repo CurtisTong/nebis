@@ -1,12 +1,3 @@
-import { spawnSync } from 'node:child_process'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-
-import { dockerExtraArgError, isBaselineUnscored } from './risk.mjs'
-import { sha256Bytes } from './util.mjs'
-import { assertSkillName } from './validate.mjs'
-
 /**
  * Replay runner.
  *
@@ -30,7 +21,22 @@ import { assertSkillName } from './validate.mjs'
  * `nebis replay run` prints that warning before it executes anything.
  */
 
-export class ReplayError extends Error {}
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { dockerExtraArgError, isBaselineUnscored } from './risk.mjs'
+import { sha256Bytes } from './util.mjs'
+import { assertSkillName } from './validate.mjs'
+import { ReplayError } from './replay-error.mjs'
+import { copySnapshot, normalizeSnapshotSpec } from './replay-snapshot.mjs'
+import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, resolveExecutor } from './replay-docker.mjs'
+import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf } from './replay-stats.mjs'
+
+export { ReplayError } from './replay-error.mjs'
+export * from './replay-docker.mjs'
+export * from './replay-stats.mjs'
 
 export function validateReplayTask(task, id) {
   if (!task || typeof task !== 'object' || Array.isArray(task)) {
@@ -174,205 +180,6 @@ export function validateReplayTask(task, id) {
   return { ...task, score: { ...(task.score ?? {}), type } }
 }
 
-function snapshotPatternList(value, label) {
-  if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > 64) {
-    throw new ReplayError(`${label} must be an array of at most 64 patterns`)
-  }
-  return value.map((raw) => {
-    if (typeof raw !== 'string' || raw.trim() === '' || raw.length > 256) {
-      throw new ReplayError(`${label} must contain non-empty path/glob strings`)
-    }
-    const pattern = raw.replace(/\\/g, '/').replace(/^\.\//, '')
-    if (/[\0\r\n]/.test(pattern)) throw new ReplayError(`${label} contains control characters`)
-    if (pattern.startsWith('/') || /^[A-Za-z]:\//.test(pattern) || pattern.split('/').includes('..')) {
-      throw new ReplayError(`${label} must stay inside the workspace: ${JSON.stringify(raw)}`)
-    }
-    return pattern
-  })
-}
-
-function normalizeSnapshotSpec(value) {
-  if (value === undefined) return { include: [], exclude: [] }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new ReplayError('task.executor.snapshot must be an object with optional include/exclude arrays')
-  }
-  for (const key of Object.keys(value)) {
-    if (!['include', 'exclude'].includes(key)) {
-      throw new ReplayError(`task.executor.snapshot has unknown key ${JSON.stringify(key)}`)
-    }
-  }
-  return {
-    include: snapshotPatternList(value.include, 'task.executor.snapshot.include'),
-    exclude: snapshotPatternList(value.exclude, 'task.executor.snapshot.exclude'),
-  }
-}
-
-/**
- * A container image reference.
- *
- * Deliberately narrow: this string reaches `docker run` as an argument (never
- * through a shell), and a reference with whitespace or a leading `-` is either a
- * mistake or an attempt to smuggle an option where the image belongs.
- */
-const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/-]*(:[\w.-]+)?(@sha256:[a-f0-9]{64})?$/i
-
-/**
- * Extra `docker run` flags are allowlisted in `risk.mjs` (`dockerExtraArgError`)
- * so both task validation and gate isolation checks enforce the exact same set.
- */
-
-/**
- * Which executor a run uses.
- *
- * The card decides; the config sets the default for cards that do not. A team
- * can therefore require isolation in `config.json` (`REPLAY_EXECUTOR: "docker"`,
- * `REPLAY_IMAGE`) without editing every card, and a single card can opt into a
- * toolchain image without changing the store's policy.
- */
-export function resolveExecutor(task = {}, config = {}) {
-  const declared = task.executor ?? null
-  const type = declared?.type ?? (config.REPLAY_EXECUTOR === 'docker' ? 'docker' : 'local')
-  if (type !== 'docker') {
-    // The gate refuses an unisolated run as evidence, but refusing it there was
-    // too late: `replay run` had already executed the command on the host. The
-    // policy is a precondition of execution, so it fails before any spawn.
-    if (config.REPLAY_REQUIRE_ISOLATION === true) {
-      throw new ReplayError(
-        'REPLAY_REQUIRE_ISOLATION is set: isolated execution is required, but the task resolved to the local shell',
-      )
-    }
-    return { type: 'local' }
-  }
-  const image = declared?.image ?? (typeof config.REPLAY_IMAGE === 'string' ? config.REPLAY_IMAGE : null)
-  if (!image) {
-    throw new ReplayError(
-      'executor docker needs an image: set task.executor.image, or REPLAY_IMAGE in config.json',
-    )
-  }
-  if (!DOCKER_IMAGE.test(image)) throw new ReplayError(`unusable image reference: ${JSON.stringify(image)}`)
-  const extraArgs = Array.isArray(declared?.args) ? declared.args : []
-  const argErr = dockerExtraArgError(extraArgs)
-  if (argErr) throw new ReplayError(argErr)
-  const network = declared?.network ?? 'none'
-  const isolated = config.REPLAY_REQUIRE_ISOLATION === true
-  if (isolated && network !== 'none') {
-    throw new ReplayError(
-      `task.executor.network ${JSON.stringify(network)} is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "none"`,
-    )
-  }
-  if (declared?.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(declared.mount)) {
-    throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
-  }
-  if (isolated && declared?.mount === 'rw') {
-    throw new ReplayError(
-      'task.executor.mount "rw" is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "ro" or "snapshot"',
-    )
-  }
-  const mount = declared?.mount ?? (isolated ? 'ro' : 'rw')
-  if (isolated && config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !/@sha256:[a-f0-9]{64}$/i.test(image)) {
-    throw new ReplayError(
-      'REPLAY_REQUIRE_IMAGE_DIGEST requires task.executor.image to pin an @sha256:<64 hex> digest',
-    )
-  }
-  return {
-    type: 'docker',
-    image,
-    network,
-    mount,
-    args: extraArgs,
-    snapshot: normalizeSnapshotSpec(declared?.snapshot),
-  }
-}
-
-/** Value of an allowlisted docker flag in `extraArgs`, or undefined when absent. */
-function dockerArgValue(extraArgs, name) {
-  for (let index = 0; index < extraArgs.length; index += 1) {
-    const raw = extraArgs[index]
-    if (raw === name) return extraArgs[index + 1]
-    if (raw.startsWith(`${name}=`)) return raw.slice(name.length + 1)
-  }
-  return undefined
-}
-
-/** The effective container security baseline for a docker run. */
-export function dockerSecurityBaseline(extraArgs = []) {
-  return {
-    // Dropping ALL capabilities is kernel-owned; extraArgs cannot relax it.
-    capDrop: 'ALL',
-    noNewPrivileges: true,
-    pidsLimit: dockerArgValue(extraArgs, '--pids-limit') ?? '256',
-    memory: dockerArgValue(extraArgs, '--memory') ?? '1g',
-  }
-}
-
-/**
- * The `docker run` argument list for one execution.
- *
- * Exported because it is the part that can be wrong without a daemon: the
- * mounting, the working directory and the environment the container is given are
- * the whole security story of this backend, and they are worth asserting on a
- * machine that has no docker at all.
- *
- *   - the project is mounted at the same absolute path it has on the host, so a
- *     card's relative paths and the run's recorded `cwd` mean the same thing;
- *   - `--network none` by default: a measurement does not need to reach anything;
- *   - the environment is passed by *name* (`-e NAME`) and read from the docker
- *     CLI's own environment, so no value appears in the process table;
- *   - `HOME` and `TMPDIR` point at `/tmp` inside the container, because the host
- *     home is not mounted and a build that cannot write its cache fails for a
- *     reason that has nothing to do with the change under test.
- */
-export function dockerArgs({
-  cwd,
-  image,
-  network = 'none',
-  envNames = [],
-  extraArgs = [],
-  cmd,
-  stdin = false,
-  mount = 'rw',
-  mountSource = cwd,
-}) {
-  const args = ['run', '--rm']
-  if (stdin) args.push('-i')
-  // Root-owned files in a mounted repository are a trap: on POSIX, run as the
-  // caller. Docker Desktop on macOS ignores the mapping, which is why this is
-  // not a correctness requirement.
-  if (process.platform !== 'win32' && typeof process.getuid === 'function') {
-    args.push('--user', `${process.getuid()}:${process.getgid()}`)
-  }
-  const source = mount === 'snapshot' ? mountSource : cwd
-  const volume = mount === 'ro' ? `${source}:${cwd}:ro` : `${source}:${cwd}`
-  args.push('--network', network, '-v', volume, '-w', cwd)
-  // Fixed security baseline. A card may override resource caps with allowlisted
-  // extraArgs, but capability dropping and `no-new-privileges` are kernel-owned
-  // and cannot be removed or relaxed. Even if a caller bypasses validation, any
-  // `--cap-drop` in extraArgs is stripped so it cannot land after the baseline.
-  const safeExtraArgs = []
-  for (let index = 0; index < extraArgs.length; index += 1) {
-    const raw = extraArgs[index]
-    if (raw === '--cap-drop') {
-      index += 1
-      continue
-    }
-    if (raw.startsWith('--cap-drop=')) continue
-    safeExtraArgs.push(raw)
-  }
-  args.push('--cap-drop', 'ALL')
-  args.push('--security-opt', 'no-new-privileges')
-  if (dockerArgValue(safeExtraArgs, '--pids-limit') === undefined) args.push('--pids-limit', '256')
-  if (dockerArgValue(safeExtraArgs, '--memory') === undefined) args.push('--memory', '1g')
-  for (const name of envNames) {
-    if (name === 'HOME' || name === 'TMPDIR') continue
-    args.push('-e', name)
-  }
-  args.push('-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp')
-  args.push(...safeExtraArgs)
-  args.push(image, 'sh', '-c', cmd)
-  return args
-}
-
 /**
  * The environment a replay command runs in.
  *
@@ -477,88 +284,6 @@ export function environmentDigest(env = process.env, executor = { type: 'local' 
 /** A single value to compare: the digest of the fingerprint's own fields. */
 export function environmentHash(fingerprint) {
   return sha256Bytes(Buffer.from(canonicalJson(fingerprint), 'utf8')).slice(0, 12)
-}
-
-export function stats(scores) {
-  const values = scores.filter((value) => Number.isFinite(value))
-  const n = values.length
-  if (n === 0) return { n: 0, mean: 0, sigma: 0 }
-  const mean = values.reduce((sum, value) => sum + value, 0) / n
-  if (n < 2) return { n, mean, sigma: 0 }
-  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (n - 1)
-  return { n, mean, sigma: Math.sqrt(variance) }
-}
-
-/**
- * Noise floor for a two-sample comparison.
- *
- * Only the baseline sigma used to be measured, which let a wildly unstable
- * candidate pass on its mean alone: with `number` scoring, baseline
- * [1,2,3] (sigma 1) and candidate [100,0,0] (sigma 57.7) showed delta 31,
- * cleared 2 x 1, and were written down as `improved`. The candidate is the
- * change under test, so its variance belongs in the noise floor. Pooling the
- * two sample variances is the standard estimator for a difference of means.
- */
-export function combinedSigma(baselineSigma, candidateSigma) {
-  const b = Number(baselineSigma) || 0
-  const c = Number(candidateSigma) || 0
-  if (!(b > 0) && !(c > 0)) return 0
-  return Math.sqrt((b ** 2 + c ** 2) / 2)
-}
-
-export function verdictOf(delta, sigma, multiplier = 2) {
-  // A deterministic binary task has zero measured noise, so it cannot show a
-  // gain: sigma=0 is a tie, never "improved".
-  if (!(sigma > 0)) return 'tie'
-  if (delta > multiplier * sigma) return 'improved'
-  if (delta < -multiplier * sigma) return 'regressed'
-  return 'tie'
-}
-
-/**
- * Verdict for a pass/fail task.
- *
- * A 2σ rule cannot judge a binary task: three passes are 100% with no variance,
- * so a clean sweep measured sigma 0 and was recorded as a `tie` — the one result
- * that proves the change worked (0/3 → 3/3 was a tie). Pass counts are exact, so
- * the rule is too: the candidate sweeping every run against a baseline that did
- * not is an improvement; the mirror is a regression; anything in between stays a
- * tie, because with three runs 1/3 → 2/3 is not evidence either way.
- */
-export function exitVerdict(baselinePasses, candidatePasses, runs) {
-  const total = Number.isInteger(runs) && runs > 0 ? runs : 0
-  if (total === 0) return 'tie'
-  if (candidatePasses === total && baselinePasses !== total) return 'improved'
-  if (baselinePasses === total && candidatePasses !== total) return 'regressed'
-  return 'tie'
-}
-
-/**
- * Standard error of the difference of two means (Welch).
- *
- * The 2σ rule compared the difference against a *pooled standard deviation*,
- * which has no term for how many samples produced it: three runs and ten runs
- * were judged by the same threshold, so more evidence did not make the same gain
- * more convincing. The standard error divides each variance by its own sample
- * size, which is the quantity a difference of means actually has.
- *
- * `0` means "cannot be estimated" (fewer than two samples on a side), not
- * "exactly zero": the caller treats both as "no measured noise".
- */
-export function standardError(baselineSigma, candidateSigma, baselineN, candidateN) {
-  const b = Number(baselineSigma) || 0
-  const c = Number(candidateSigma) || 0
-  const nb = Number(baselineN) || 0
-  const nc = Number(candidateN) || 0
-  if (!(nb >= 2) || !(nc >= 2)) return 0
-  return Math.sqrt((b * b) / nb + (c * c) / nc)
-}
-
-/** The interval `multiplier` standard errors either side of the difference. */
-export function intervalOf(delta, se, multiplier = 2) {
-  const spread = Math.abs(Number(multiplier) || 0) * (Number(se) || 0)
-  const middle = Number(delta) || 0
-  return { low: middle - spread, high: middle + spread }
 }
 
 function scoreOf(task, result, inputDigest) {
@@ -700,158 +425,6 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
   }
 }
 
-const SNAPSHOT_SKIP_NAMES = new Set([
-  '.git', '.env', '.npmrc', '.netrc', '.ssh', '.aws', '.DS_Store',
-])
-const SNAPSHOT_SKIP_PATTERNS = [
-  /^\.env\./i,
-  /\.(?:pem|key)$/i,
-  /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i,
-]
-
-function snapshotGlob(pattern) {
-  let source = pattern.endsWith('/') ? `${pattern}**` : pattern
-  let regex = '^'
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index]
-    if (char === '*') {
-      if (source[index + 1] === '*') {
-        index += 1
-        if (source[index + 1] === '/') {
-          index += 1
-          regex += '(?:.*/)?'
-        } else {
-          regex += '.*'
-        }
-      } else {
-        regex += '[^/]*'
-      }
-    } else if (char === '?') {
-      regex += '[^/]'
-    } else if ('\\^$+?.()|{}[]'.includes(char)) {
-      regex += `\\${char}`
-    } else {
-      regex += char
-    }
-  }
-  return new RegExp(`${regex}$`)
-}
-
-function snapshotPatternMatches(relative, pattern, cache = new Map()) {
-  const normalized = relative.split(path.sep).join('/')
-  let regex = cache.get(pattern)
-  if (!regex) {
-    regex = snapshotGlob(pattern)
-    cache.set(pattern, regex)
-  }
-  if (regex.test(normalized)) return true
-  // A bare basename pattern such as `*.local` applies at any depth.
-  return !pattern.includes('/') && regex.test(path.posix.basename(normalized))
-}
-
-function snapshotSensitive(relative) {
-  const normalized = relative.split(path.sep).join('/')
-  return normalized.split('/').some(
-    (segment) => SNAPSHOT_SKIP_NAMES.has(segment) || SNAPSHOT_SKIP_PATTERNS.some((pattern) => pattern.test(segment)),
-  )
-}
-
-function walkSnapshotFiles(root, dir = root, found = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) continue
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      if (entry.name === '.git') continue
-      walkSnapshotFiles(root, full, found)
-    } else if (entry.isFile()) {
-      found.push(path.relative(root, full).split(path.sep).join('/'))
-    }
-  }
-  return found
-}
-
-function gitTrackedSnapshotFiles(root) {
-  const probe = spawnSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
-    encoding: 'utf8',
-    timeout: 10000,
-  })
-  if (probe.status !== 0 || probe.stdout.trim() !== 'true') return null
-  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached'], {
-    encoding: 'utf8',
-    timeout: 10000,
-    maxBuffer: 8 * 1024 * 1024,
-  })
-  if (listed.status !== 0) {
-    throw new ReplayError(`could not list Git-tracked files for snapshot: ${(listed.stderr || '').trim().slice(0, 200)}`)
-  }
-  return listed.stdout.split('\0').filter(Boolean).map((entry) => entry.split(path.sep).join('/'))
-}
-
-/**
- * Copy the controlled workspace files into a fresh snapshot directory.
- *
- * In a Git work tree the copy set is the tracked files (`git ls-files`), so an
- * untracked custom credential file cannot be pulled into a container. Outside
- * Git the caller must say which files to copy with `executor.snapshot.include`;
- * a non-Git directory with no include list fails closed. The built-in sensitive
- * names and `executor.snapshot.exclude` are applied on top in both modes.
- */
-function copySnapshot(src, dest, spec = { include: [], exclude: [] }) {
-  const include = Array.isArray(spec.include) ? spec.include : []
-  const exclude = Array.isArray(spec.exclude) ? spec.exclude : []
-  let candidates
-  if (include.length > 0) {
-    candidates = walkSnapshotFiles(src)
-  } else {
-    candidates = gitTrackedSnapshotFiles(src)
-    if (candidates === null) {
-      throw new ReplayError(
-        'snapshot in a non-Git directory requires task.executor.snapshot.include; refusing to copy the whole workspace',
-      )
-    }
-  }
-  const cache = new Map()
-  const selected = candidates.filter((relative) => {
-    if (relative.split('/').some((part) => part === '' || part === '.' || part === '..')) return false
-    if (snapshotSensitive(relative)) return false
-    if (include.length > 0 && !include.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
-    if (exclude.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
-    return true
-  })
-  fs.mkdirSync(dest, { recursive: true })
-  for (const relative of selected) {
-    const parts = relative.split('/')
-    let from = src
-    let safe = true
-    for (let index = 0; index < parts.length; index += 1) {
-      from = path.join(from, parts[index])
-      let stat
-      try {
-        stat = fs.lstatSync(from)
-      } catch {
-        safe = false
-        break
-      }
-      if (stat.isSymbolicLink()) {
-        safe = false
-        break
-      }
-      if (index < parts.length - 1 && !stat.isDirectory()) {
-        safe = false
-        break
-      }
-      if (index === parts.length - 1 && !stat.isFile()) {
-        safe = false
-        break
-      }
-    }
-    if (!safe) continue
-    const to = path.join(dest, ...parts)
-    fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.copyFileSync(from, to)
-    try { fs.chmodSync(to, fs.statSync(from).mode) } catch { /* best-effort mode copy */ }
-  }
-}
 
 export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {} }) {
   const base = path.resolve(cwd)
@@ -1104,3 +677,4 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   if (isBaselineUnscored(run)) run.baselineUnscored = true
   return run
 }
+
