@@ -163,13 +163,24 @@ export function skillVersionHistory(scope, name, currentSkill, mergedProposals, 
   return versionsWithDiffs(versions)
 }
 
+function isRedirectedDirectory(dir) {
+  try {
+    const stat = fs.lstatSync(dir)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return true
+    // A directory junction can be reported as a plain directory on Windows;
+    // resolving its parent distinguishes that redirect from a normal child.
+    return fs.realpathSync(dir) !== path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir))
+  } catch {
+    return true
+  }
+}
+
 function isLocalVersionFile(file) {
   try {
     const stat = fs.lstatSync(file)
     if (!stat.isFile() || stat.isSymbolicLink()) return false
     for (const dir of [path.dirname(file), path.dirname(path.dirname(file))]) {
-      const dirStat = fs.lstatSync(dir)
-      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false
+      if (isRedirectedDirectory(dir)) return false
     }
     return true
   } catch {

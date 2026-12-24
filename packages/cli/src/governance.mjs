@@ -145,14 +145,24 @@ export async function cmdGovern(flags, args, cwd, readStdin) {
       }
       if (!ids.length) die('knowledge govern requires at least one --id <knowledgeId> with flags.', 2)
       if (flags.reason === undefined) die('knowledge govern requires --reason <text> with flags.', 2)
+      let context
+      if (flags.context !== undefined) {
+        try {
+          context = JSON.parse(flags.context)
+        } catch {
+          die('--context must be valid JSON.', 2)
+        }
+      }
       input = {
         action: flags.action,
         ids,
         reason: flags.reason,
         ...(flags.text === undefined ? {} : { text: flags.text }),
         ...(flags['valid-until'] === undefined ? {} : { validUntil: flags['valid-until'] }),
-        ...(flags['reason-codes'] === undefined ? {} : { reasonCodes: flags['reason-codes'].split(',').filter(Boolean) }),
-        ...(flags.context === undefined ? {} : { context: JSON.parse(flags.context) }),
+        ...(flags['reason-codes'] === undefined ? {} : {
+          reasonCodes: flags['reason-codes'].split(',').map((code) => code.trim()).filter(Boolean),
+        }),
+        ...(context === undefined ? {} : { context }),
         ...(flags['review-token'] === undefined ? {} : { reviewToken: flags['review-token'] }),
       }
     } else {

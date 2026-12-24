@@ -178,7 +178,12 @@ function bestTier(tiers) {
 }
 
 function worstDecay(statuses) {
-  return statuses.reduce((worst, status) => (DECAY_RANK[status] ?? 0) > (DECAY_RANK[worst] ?? 0) ? status : worst, 'healthy')
+  // `unknown` is the lowest severity in DECAY_RANK, so the fold must start
+  // there; starting at `healthy` would make an all-unknown set report healthy.
+  return statuses.reduce(
+    (worst, status) => (DECAY_RANK[status] ?? 0) > (DECAY_RANK[worst] ?? 0) ? status : worst,
+    'unknown',
+  )
 }
 
 function readinessOf({ sources, blockers, storeCount, minStores, verificationTier }) {

@@ -633,6 +633,11 @@ check('SPEC-11: unreadable proposal metadata is reported and decays to unknown',
   }
   const meta = read.skills.get('shared').meta
   if (meta.decayStatus !== 'unknown') throw new Error(`expected unknown decay, got ${JSON.stringify(meta)}`)
+  const plan = planPublish({ stores: [read], minStores: 1 })
+  const promotion = plan.promotions.find((item) => item.kind === 'skill' && item.id === 'shared')
+  if (promotion?.decayStatus !== 'unknown') {
+    throw new Error(`an all-unknown source must not be aggregated as healthy: ${JSON.stringify(promotion)}`)
+  }
 })
 
 fs.rmSync(sandbox, { recursive: true, force: true })

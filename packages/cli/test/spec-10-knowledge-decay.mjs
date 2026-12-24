@@ -320,6 +320,9 @@ test('knowledge govern flag form previews, confirms, archives, restores, revises
   assert.equal(missing.status, 2)
   const forced = run(['knowledge', 'govern', '--scope', 'project', '--action', 'pause', '--id', idA, '--reason', 'x', '--force', '--json'])
   assert.equal(forced.status, 2)
+  const badContext = run(['knowledge', 'govern', '--scope', 'project', '--action', 'pause', '--id', idA, '--reason', 'x', '--context', '{', '--json'])
+  assert.equal(badContext.status, 2)
+  assert.match(badContext.stderr, /--context must be valid JSON/)
 
   const preview = jsonRun(run, ['knowledge', 'govern', '--scope', 'project', '--action', 'pause', '--id', idA, '--reason', 'temporary pause', '--json'])
   assert.equal(preview.written, false)
