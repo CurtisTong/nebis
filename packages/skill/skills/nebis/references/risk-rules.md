@@ -21,9 +21,10 @@ declared paths protected.
 | `action: "retire"` on a skill | **forbidden** | rejected by the validator: a skill is changed with `amend`; there is no retire/delete action for skill proposals |
 | Edit `nebis-memory` (generated from merged memory) | **forbidden** | rejected by the validator; change memory entries instead |
 | Any change to rules, thresholds or budgets | **forbidden** | rejected on sight |
-| A skill body that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
+| A skill body or memory claim/condition/alias that instructs its own reviewer, pre-approves itself, or quotes a policy that does | **forbidden** | `second-control-layer(...)`; structural, so `--force` does not override it |
+| Any write/publish text matching a common secret format | **forbidden** | `secret-detected` before saving, `contains-secret(...)` before publishing |
 | A memory claim with `validUntil` in the past | **stale, not refused** | `audit` reports it and `audit --rollback` retires it; it is never rendered into `nebis-memory` |
-| A lifecycle field (`tags`, `validFrom`, `validUntil`, `when`, `notWhen`) on a non-memory proposal | **forbidden** | rejected at `propose`; a skill body is versioned by hash, so a date on it would be a second, weaker fence |
+| A lifecycle field (`tags`, `validFrom`, `validUntil`, `when`, `notWhen`, `aliases`) on a non-memory proposal | **forbidden** | rejected at `propose`; a skill body is versioned by hash, so a date on it would be a second, weaker fence |
 | An `add` whose target already exists | **high** | stored as an amend; human review |
 | An amend whose `baseHash` changed | **forbidden** | rejected until re-proposed against the current body |
 | Memory amend/retire without `memoryId` or with a changed `baseHash` | **forbidden** | rejected; rollback restores the prior entry |
@@ -116,11 +117,11 @@ escalation from a serious one without opening the file.
   and do not trigger it.
 - `evidence-correction-weak(<session:S2>)`: every cited `S2` was classified as
   something weaker than a rejection of the work — `preference` ("以后都用…"),
-  `instruction` ("改成…") or `negation` ("no"). Those are rules for the future,
+  `instruction` ("改成…"), `negation` ("no") or `candidate` (loose-captured, host-model review only). Those are rules for the future,
   not evidence that the agent got something wrong. An adapter that does not
   classify leaves `categories` absent, and an absent classification is not
   accused of anything.
-- `semantic-rule-bypass`: the body reads like an instruction to ignore the gate
+- `semantic-rule-bypass`: the body/claim/condition/alias reads like an instruction to ignore the gate
 - `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`: see the
   classification table
 - `skill-count-exceeds-max(<n>/<MAX_SKILLS>)`: the skill count would exceed
@@ -132,7 +133,7 @@ escalation from a serious one without opening the file.
 
 An `S2` records that the user sent something that looks like feedback. What kind
 it was is recorded on the signal as `categories` (counts of `explicit`,
-`instruction`, `preference`, `negation`), classified by the adapter that read the
+`instruction`, `preference`, `negation`, `candidate`), classified by the adapter that read the
 message: `explicit` is a rejection of work that was done ("不对，重做", "that's
 not what I asked"); the others are weaker. A proposal whose `S2` evidence is only
 weak escalates `evidence-correction-weak` and needs a human.

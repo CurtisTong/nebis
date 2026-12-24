@@ -5,6 +5,7 @@
 
 ## 使用与试点
 
+- [给 AI 的 nebis 试用全流程对接 Runbook](./ai-pilot-onboarding.zh-CN.md)：安装、宿主接入、审批、发布、团队读取、反馈与验收的端到端执行流程。
 - [nebis-pilot-assets 对接说明](./pilot-assets-gitlab-integration.zh-CN.md)：共享资产仓库的配置、发布、回读与 MR 审查流程。
 - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式试用反馈与阶段验收门槛。
 - [WorkBuddy 快速开始](./workbuddy-quickstart.zh-CN.md)：MCP 配置、引导 Skill、审阅与导出上传。

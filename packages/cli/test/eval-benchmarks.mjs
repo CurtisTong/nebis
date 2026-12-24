@@ -50,10 +50,16 @@ test('eval-recall: bilingual + synonym + negative corpus runs cleanly', () => {
   const report = evaluateRecall({ corpus, queries, limit: 3 })
   assert.equal(report.totalQueries, queries.length)
   assert.ok(report.slices.lexical && report.slices.synonym && report.slices.bilingual && report.slices.negative)
-  assert.ok(report.recallAt3 >= 0 && report.recallAt3 <= 100)
-  assert.ok(report.falseRecallRate >= 0 && report.falseRecallRate <= 100)
+  assert.ok(report.recallAt3 >= 95, `expected alias corpus Recall@3 >= 95, got ${report.recallAt3}`)
+  assert.ok(report.slices.synonym.recallAt3 >= 95, `expected synonym Recall@3 >= 95, got ${report.slices.synonym.recallAt3}`)
+  assert.ok(report.slices.bilingual.recallAt3 >= 95, `expected bilingual Recall@3 >= 95, got ${report.slices.bilingual.recallAt3}`)
+  assert.ok(report.falseRecallRate <= 10, `expected false recall <= 10%, got ${report.falseRecallRate}`)
   const aliasCorpus = JSON.parse(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'recall', 'corpus-aliases.json'), 'utf8'))
   assert.ok(aliasCorpus.memory.some((item) => Array.isArray(item.aliases) && item.aliases.length > 0))
+
+  const baseline = JSON.parse(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'recall', 'corpus.json'), 'utf8'))
+  const baselineReport = evaluateRecall({ corpus: baseline, queries, limit: 3 })
+  assert.ok(baselineReport.recallAt3 >= 50 && baselineReport.recallAt3 < report.recallAt3, 'alias corpus should improve over baseline')
 })
 
 test('eval-recall: --queries overrides the default query fixture', () => {

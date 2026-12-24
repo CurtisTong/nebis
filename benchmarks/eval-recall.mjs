@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const CLI_BIN = path.join(REPO_ROOT, 'packages', 'cli', 'bin', 'nebis.mjs')
-const DEFAULT_CORPUS = path.join(__dirname, 'recall', 'corpus.json')
+const DEFAULT_CORPUS = path.join(__dirname, 'recall', 'corpus-aliases.json')
 const DEFAULT_QUERIES = path.join(__dirname, 'recall', 'queries.jsonl')
 
 function pct(num, den) {

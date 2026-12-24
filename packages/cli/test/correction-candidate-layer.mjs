@@ -67,6 +67,11 @@ test('hook: indirect CN/EN rejections classify as candidate, not explicit', () =
   // Negated utterances remain non-corrections
   assert.equal(looksLikeCorrection('不需要重新来，继续往下做。'), false)
   assert.equal(looksLikeCorrection('Nothing is wrong with that implementation.'), false)
+
+  // Ordinary new instructions are not loose-captured as candidate corrections
+  for (const text of ['switch port to 8080', 'change the timeout to 30s', 'for now use the staging config']) {
+    assert.equal(correctionCategory(text) === 'candidate', false, `should not be candidate: ${text}`)
+  }
 })
 
 test('hook + reflect: candidate S2 enters reflection batch and is never auto-merged', (t) => {

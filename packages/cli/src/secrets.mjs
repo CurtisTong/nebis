@@ -7,7 +7,7 @@
  * credential back to the terminal or store.
  */
 
-const PLACEHOLDER_RE = /^(?:\[redacted\]|<[^>\s]+>|\$\{[^}\s]+\}|\$[A-Z_][A-Z0-9_]*|\{\{[^}\s]+\}\}|(?:your|my|example|dummy|fake|test|sample|mock|placeholder|changeme|replace|insert|todo|none|null|empty|secret|password|passwd|token|apikey|api_key)(?:[_-][a-z0-9_-]*)?|\*{3,}|\.{3,}|x{4,}|0{4,})$/i
+const PLACEHOLDER_RE = /^(?:\[redacted\]|<[^>\s]+>|\$\{[^}\s]+\}|\$[A-Z_][A-Z0-9_]*|\{\{[^}\s]+\}\}|(?:your|my|example|dummy|fake|test|sample|mock|placeholder|changeme|replace|insert|todo|none|null|empty|secret|password|passwd|token|apikey|api_key|optional|required|boolean|true|false|enabled|disabled|auto|manual)(?:[_-][a-z0-9_-]*)?|\*{3,}|\.{3,}|x{4,}|0{4,})$/i
 const CODE_EXPR_RE = /^(?:process\.env\.[A-Za-z0-9_]+|os\.environ(?:\[[^\]]+\]|\.get\([^)]+\))|env\.[A-Za-z0-9_]+|string|number|boolean)$/i
 
 function isLowEntropyPlaceholder(value) {
@@ -87,8 +87,10 @@ const SECRET_RULES = [
   },
   {
     kind: 'secret-assignment',
-    re: /(?<![A-Za-z0-9_])([A-Za-z0-9_]*(?:API_?KEY|ACCESS_?KEY|SECRET_?KEY|PRIVATE_?KEY|CLIENT_?SECRET|AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|PASSWORD|PASSWD|DB_PASS|CREDENTIALS?))\s*[:=]\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|([^\s,;'"`]{8,}))/gi,
+    re: /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{1,120})\s*[:=]\s*(?:\"([^\"\r\n]{8,})\"|'([^'\r\n]{8,})'|([^\s,;'\"`]{8,}))/g,
     check: (match) => {
+      const key = match[1].toLowerCase().replace(/-/g, '_')
+      if (!/(?:api_?key|access_?key|secret_?key|private_?key|client_?secret|auth_?token|access_?token|refresh_?token|password|passwd|db_pass|credentials?|token|secret)$/.test(key)) return false
       const value = match[2] ?? match[3] ?? match[4] ?? ''
       return !isLowEntropyPlaceholder(value)
     },

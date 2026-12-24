@@ -32,14 +32,25 @@ export function verificationStatusOf(proposal) {
     return { status: 'not-applicable', verified: true, label: 'retire' }
   }
   if (proposal?.scope === 'skill') {
+    const replay = proposal.replay
+    const selection = replay?.selection
+    const selected =
+      Number(selection?.attempt) > 1 ||
+      Number(selection?.unreadable) > 0 ||
+      (Array.isArray(selection?.copies) && selection.copies.length > 0)
     if (
-      proposal.replay?.verdict === 'improved' &&
-      proposal.replay?.stale !== true &&
-      proposal.replay?.candidateVerified === true
+      !selected &&
+      replay?.verdict === 'improved' &&
+      replay?.stale !== true &&
+      replay?.verifiable !== false &&
+      replay?.candidateVerified === true &&
+      replay?.taskChanged !== true &&
+      passesGate(proposal, {}, replay).pass
     ) {
       return { status: 'verified-replay', verified: true, label: 'verified (scripted replay)' }
     }
     if (
+      !replay &&
       proposal.verification === 'before-after' &&
       typeof proposal.beforeAfter?.before === 'string' &&
       typeof proposal.beforeAfter?.after === 'string' &&
@@ -258,11 +269,10 @@ export function cmdProposal(flags, args, cwd) {
           const vStatus = p.scope === 'skill' ? verificationStatusOf(p) : null
           const tags = [
             ...(Array.isArray(p.escalate) ? p.escalate : []),
-            ...(vStatus && !vStatus.verified && !(Array.isArray(p.escalate) && p.escalate.some((r) => String(r).startsWith('replay-')))
-              ? ['unverified']
-              : []),
             ...(measured > 1 ? [`measured-by-${measured}-cards`] : []),
           ]
+          const replayTag = tags.some((tag) => /^(?:measured-by-|replay-|run-selected|run-history|card-copy)/.test(String(tag)))
+          if (vStatus && !vStatus.verified && !replayTag) tags.push('unverified')
           const why = tags.length > 0 ? `  [${tags.join(' ')}]` : ''
           // `claim` is agent-written and can carry a newline; `proposal list` is the
           // human gate's index, where a forged line reads as kernel output.
@@ -1381,6 +1391,19 @@ export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     candidate: run.candidate?.mean ?? 0,
     sigma: run.sigma ?? 0,
     verdict: run.verdict ?? 'not_run',
+    // Enough of the run's gate inputs for read-only views (`proposal list/show`)
+    // to report the same verified/unverified conclusion as `accept`.
+    target: run.target ?? null,
+    score: run.score ?? null,
+    delta: Number.isFinite(run.delta) ? run.delta : (run.candidate?.mean ?? 0) - (run.baseline?.mean ?? 0),
+    ...(Number.isFinite(run.se) ? { se: run.se } : {}),
+    ...(Number.isFinite(run.minEffect) ? { minEffect: run.minEffect } : {}),
+    warnings: Array.isArray(run.warnings) ? run.warnings : [],
+    parseErrors: Number(run.parseErrors ?? 0),
+    baselineUnscored: run.baselineUnscored === true,
+    ...(run.passes ? { passes: run.passes } : {}),
+    ...(typeof run.input === 'string' ? { input: run.input } : {}),
+    ...(typeof run.baselineHash === 'string' ? { baselineHash: run.baselineHash } : {}),
     // Which card produced the numbers, and whether it still says the same thing.
     task: typeof run.task === 'string' ? run.task : null,
     taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,

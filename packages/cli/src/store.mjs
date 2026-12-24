@@ -332,6 +332,7 @@ export function appendMemory(scope, entry, opts = {}) {
     id: entry.id ?? newMemoryId(),
     ts: entry.ts ?? nowIso(),
     scope,
+    hashVersion: 2,
     kind: entry.kind ?? 'fact',
     claim: entry.claim,
     project: entry.project ?? null,
@@ -384,13 +385,18 @@ export function memoryHash(entry) {
   // Lifecycle fields are part of what an amend fences, but only when they are
   // set: an entry written before they existed must keep hashing to the value a
   // pending proposal already recorded, or every in-flight amend would fail the
-  // fence for a reason the reader cannot see.
+  // fence for a reason the reader cannot see. `aliases` entered the hash in
+  // hashVersion 2; unmarked rows keep their historical hash so existing
+  // governance IDs and usage records stay valid.
   const payload = {
     claim: entry.claim ?? '',
     kind: entry.kind ?? 'fact',
     evidence: entry.evidence ?? [],
   };
-  for (const field of ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']) {
+  const fields = entry.hashVersion === 2
+    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases']
+    : ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']
+  for (const field of fields) {
     if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]
   }
   return sha256(JSON.stringify(payload)).slice(0, 12)
@@ -458,6 +464,7 @@ export function appliedMemory(scope, proposal, entries, writes, { allowLegacy = 
         memoryHash(previous) !== proposal.baseHash) return null
   } else if (proposal.action !== 'add' || row.supersedes) return null
   const expected = {
+    hashVersion: 2,
     claim: proposal.claim, kind: proposal.kind ?? previous?.kind ?? 'fact', evidence: proposal.evidence,
     ...inheritedLifecycle(proposal, previous ?? {}),
   }
@@ -481,6 +488,7 @@ export function amendMemory(scope, proposal, opts = {}) {
     id: newId,
     ts: now,
     scope,
+    hashVersion: 2,
     kind: proposal.kind ?? target.kind ?? 'fact',
     claim: proposal.claim,
     project: proposal.project ?? target.project ?? null,

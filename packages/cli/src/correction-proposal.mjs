@@ -120,7 +120,7 @@ export function resolveCorrectionBinding(scope, cwd, proposalId) {
     const entries = readMemory(scope, { cwd }).filter((entry) => entry?.id === proposal.memoryId)
     const [entry] = entries
     if (entries.length !== 1 || entry.scope !== scope || entry.proposal !== proposalId || lifecycleOf(entry) !== 'active' ||
-        (scope === 'user' && entry.project && entry.project !== findProjectRoot(cwd)) || memoryHash(entry) !== memoryHash(proposal)) return null
+        (scope === 'user' && entry.project && entry.project !== findProjectRoot(cwd)) || memoryHash(entry) !== memoryHash({ ...proposal, ...(entry.hashVersion !== undefined ? { hashVersion: entry.hashVersion } : {}) })) return null
     const id = `memory:${entry.id}@${memoryHash(entry)}`
     return versionedId.test(id) ? { knowledgeId: id, appliedAt: proposal.appliedAt } : null
   } catch {

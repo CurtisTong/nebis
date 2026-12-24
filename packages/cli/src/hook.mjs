@@ -69,7 +69,7 @@ const BARE_NEGATION = /^(?:no|nope|nah)\b|^不[，,。！!]|^(?:别|不要)(?:�
 
 // 宽松捕获层：覆盖口语化/间接纠正与一次性临时调整，仅标记为 `candidate` 以进入复盘批次，
 // 交由宿主模型结合上下文判断，绝不作为 `explicit` 走无人自动合并。
-const CANDIDATE_CORRECTION = /逻辑反了|顺序反了|理解偏了|漏掉了|吞掉了|跑不通|没生效|不生效|不行[，,。！!]|还是报错|改坏了|覆盖掉了|不符合.{0,8}规范|不对劲|有\s*bug|别瞎改|(?:这次|这回|这轮|本次|临时|暂时|仅限当前|只限当前).{0,10}(?:先|把|用|跳过|调|允许)|\byou (?:broke|missed|forgot|overwrote|changed)\b|\bthat(?:'s| is)? (?:backwards|incorrect|not right|off by one|broke)\b|\bstill (?:failing|broken)\b|\bdoesn'?t work\b|\breturns NaN\b|\bwe cannot\b|\b(?:switch|change|rename)\b.{1,36}\bto\b|\bkeep\b.{1,24}\bpure\b|\b(?:just once|for now|this time|temporarily|one[- ]off)\b/i
+const CANDIDATE_CORRECTION = /逻辑反了|顺序反了|理解偏了|漏掉了|吞掉了|跑不通|没生效|不生效|不行[，,。！!]|还是报错|改坏了|覆盖掉了|不符合.{0,8}规范|不对劲|有\s*bug|别瞎改|(?:这次|这回|这轮|本次|临时|暂时|仅限当前|只限当前).{0,10}(?:先|把|用|跳过|调|允许)|\byou (?:broke|missed|forgot|overwrote|changed)\b|\bthat(?:'s| is)? (?:backwards|incorrect|not right|off by one|broke)\b|\bstill (?:failing|broken)\b|\bdoesn'?t work\b|\breturns NaN\b|\bwe cannot\b|\bkeep\b.{1,24}\bpure\b/i
 
 export const CORRECTION_PATTERNS = [
   EXPLICIT_CORRECTION,

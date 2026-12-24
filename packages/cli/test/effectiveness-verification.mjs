@@ -47,13 +47,48 @@ function makeFixture(t) {
 }
 
 test('verificationStatusOf: distinguishes verified scripted replay from unverified before-after', () => {
+  const verifiedReplay = {
+    runId: 'r-ok',
+    target: 'demo',
+    runs: 3,
+    runsRequested: 3,
+    runsOverridden: false,
+    baseline: 0,
+    candidate: 1,
+    sigma: 0,
+    score: 'exit',
+    delta: 1,
+    verdict: 'improved',
+    stale: false,
+    verifiable: true,
+    candidateVerified: true,
+    taskChanged: false,
+    selection: { attempt: 1, total: 1, copies: [] },
+    warnings: [],
+    parseErrors: 0,
+    baselineUnscored: false,
+  }
   const verifiedSkill = verificationStatusOf({
     scope: 'skill',
     action: 'add',
-    replay: { verdict: 'improved', stale: false, candidateVerified: true },
+    target: 'demo',
+    replay: verifiedReplay,
   })
   assert.equal(verifiedSkill.status, 'verified-replay')
   assert.equal(verifiedSkill.verified, true)
+
+  for (const replay of [
+    { ...verifiedReplay, verifiable: false },
+    { ...verifiedReplay, taskChanged: true },
+    { ...verifiedReplay, selection: { attempt: 2, total: 2 } },
+    { ...verifiedReplay, selection: { attempt: 1, total: 1, copies: ['other-card'] } },
+    { ...verifiedReplay, runs: 1 },
+    { ...verifiedReplay, warnings: ['command-failed(candidate)'] },
+    { ...verifiedReplay, score: 'number', sigma: 0 },
+  ]) {
+    const status = verificationStatusOf({ scope: 'skill', action: 'add', target: 'demo', replay })
+    assert.equal(status.verified, false, `expected unverified for ${JSON.stringify(replay)}`)
+  }
 
   const beforeAfterOnly = verificationStatusOf({
     scope: 'skill',

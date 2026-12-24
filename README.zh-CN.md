@@ -22,8 +22,8 @@ npx @nebis/nebis demo --locale zh
 
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
 2. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-3. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--valid-until YYYY-MM-DD` 适用边界与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动，`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
-4. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
+3. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+4. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -326,7 +326,7 @@ nebis remote provider doctor
 
 | 分类 | 核心命令 |
 |---|---|
-| 资产库与通用捕获 | `add`（`--when`、`--not-when`、`--tags`、`--valid-until`）、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`、`--scope`、`--host`；`capture` 支持 `when`、`notWhen`、`tags`、`validUntil`）、`recall` |
+| 资产库与通用捕获 | `add`（`--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`）、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`、`--scope`、`--host`；`capture` 支持 `when`、`notWhen`、`tags`、`aliases`、`validUntil`）、`recall` |
 | 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export`（`--write`、`--pack workbuddy`） |
 | 采集与复盘 | `hook`、`record`、`reflect`、`reflect-submit`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
 | 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |

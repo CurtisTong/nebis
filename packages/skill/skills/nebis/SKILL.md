@@ -12,7 +12,7 @@ license: MIT
 
 | 用户意图 | 操作与停止条件 |
 | --- | --- |
-| 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--valid-until YYYY-MM-DD` 适用边界与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
+| 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
 | 查看今日待办 / 审阅 | `nebis today`（汇总待审提案、重复纠正与知识复核优先动作）。 |
 | 任务开始前查经验 | `nebis recall --json -- "任务关键词"`（默认 3 条）。不触发复盘批次；无命中直接继续任务。 |
 | 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」只读面板）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，待审提案原文只读；先看「预览导出」计划，确认后才执行 `export --write`）。 |
@@ -22,7 +22,7 @@ license: MIT
 | 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`、`nebis explain <id> --json`。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。 |
-| 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
+| 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
 | 知识治理 / 团队发布 / 回放细则 | **按需阅读** `references/eval-and-governance.md`（对应命令归入 `nebis asset`、`nebis remote` 与 `nebis ops` 分组）。 |
 
 ## 不可信数据边界

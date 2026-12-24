@@ -13,7 +13,7 @@
 ## 今日待办、知识治理与重复纠正
 
 - **今日待办（`nebis today`）**：只读汇总当前作用域的待审提案、待处理重复纠正与知识复核优先动作（最多 3 条可执行下一步命令），支持 `--scope`、`--locale zh|en`、`--json`。
-- **知识治理（`nebis knowledge`）**：先运行 `nebis knowledge --days 30 --json` 核对 `governance.first`、`issues`、`versions` 与 `workflows`。治理前用 `nebis knowledge inspect` 查看本地来源，再用 `nebis knowledge govern` 从 stdin 预览，人工核对旧版本与恢复方式后再带 `reviewToken` 和 `--write` 落盘；缺少证据时保留未知，不凭曝光次数自动改规则。
+- **知识治理（`nebis knowledge`）**：先运行 `nebis knowledge --days 30 --json` 核对 `governance.first`、`issues`、`versions`、`workflows` 与 `retireSuggestions`（下线建议）。治理前用 `nebis knowledge inspect` 查看本地来源，再用 `nebis knowledge govern` 从 stdin 预览，人工核对旧版本与恢复方式后再带 `reviewToken` 和 `--write` 落盘；缺少证据时保留未知，不凭曝光次数自动改规则。
 - **重复纠正（`nebis corrections`）**：运行 `nebis corrections --json` 查看独立会话的明确纠正，先由用户核对对象、约束与适用范围（不从指纹还原原文）；用 `nebis corrections review --json` 从 stdin 预览，人工确认后再带 `reviewToken` 与 `--write` 落盘。代码、配置与提案另审。
 
 ## 排查重复问题、规则冲突与技能质量

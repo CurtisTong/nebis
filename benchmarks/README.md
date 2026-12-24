@@ -1,6 +1,6 @@
 # nebis Offline Evaluation Benchmarks
 
-Dev-time evaluation datasets and scripts for measuring core quality before and after changes (kept outside `packages/cli/src/` per RFC-0002).
+Dev-time evaluation datasets and scripts for measuring core quality before and after changes. They are not a CLI command or package (kept outside `packages/cli/src/` per RFC-0002); the default E2E driver is a deterministic mock with no model or network calls.
 
 ## Suites
 

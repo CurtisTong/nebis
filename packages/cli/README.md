@@ -54,7 +54,7 @@ setup [--tool <id>]      preview host wiring and local versions, add --write to 
 setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
 demo                     try the full workflow in a temporary store
 today                     show pending proposals, repeated corrections and knowledge review actions
-knowledge [--days <n>]    review guidance versions, recurring issues and skill changes
+knowledge [--days <n>]    review guidance versions, recurring issues, retire suggestions and skill changes
 stale [--file baseline.json] [--days 30]  flag guidance for review
 knowledge inspect        inspect local version IDs supplied on stdin
 knowledge govern         preview a governance decision, confirm with reviewToken and --write
@@ -69,9 +69,9 @@ recall <text…>          search local memory and skill descriptions (default 3 
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
-add <text…>             record a rule or skill (--skill), accept and export it (--when, --not-when, --tags, --valid-until for memory; --draft, --no-export)
+add <text…>             record a rule or skill (--skill), accept and export it (--when, --not-when, --tags, --aliases, --valid-until for memory; --draft, --no-export)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
-mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture [when/notWhen/tags/validUntil], list_assets)
+mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture [when/notWhen/tags/aliases/validUntil], list_assets)
 asset <cmd>             command group: skills, knowledge, proposal, replay, quality checks
 remote <cmd>            command group: provider, publish, pull, promote
 ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, report, hook
@@ -108,7 +108,7 @@ schedule                print the external daily/weekly/audit scheduler plan
 schedule --emit cron    print a crontab block to stdout (--emit launchd --job <id> for a plist)
 propose --file <json>   submit a proposal (evidence required)
 proposal list           pending, merged, rejected and rolled-back proposals
-proposal show <id>      full proposal for review
+proposal show <id>      full proposal for review (verificationStatus + related hints)
 proposal accept|reject|rollback
 skills                  list skills across scopes
 skills audit|overlap|optimize [--dir <path>]  inspect skills and suggest changes without writing

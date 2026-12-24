@@ -5,7 +5,7 @@ import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, isFixture, lifecycleOf } from './lifecycle.mjs'
 import { classify, hasRuleBypassText, passesGate, secondControlLayer } from './risk.mjs'
-import { findSecrets } from './secrets.mjs'
+import { scanProposalSecrets } from './secrets.mjs'
 import { findProjectRoot, resolveConfig } from './scope.mjs'
 import { layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
@@ -144,10 +144,24 @@ function combine(state, sources, text, token, at, evidence) {
       digest(first.promotedFrom ?? null) === digest(second.promotedFrom ?? null), '不同项目、来源范围、类型或有效期的记忆不能合并。')
     check(text || claimKey(first.claim) === claimKey(second.claim), '合并不同正文时请提供审阅后的正文。')
   } else check(text !== first.claim, '修订后的正文没有变化。')
-  const row = { id: `m-${token.slice(-24)}`, scope: state.scope, status: 'merged', ts: at, claim: text ?? first.claim,
+  const row = { id: `m-${token.slice(-24)}`, scope: state.scope, status: 'merged', ts: at, hashVersion: 2, claim: text ?? first.claim,
     kind, project: first.project ?? null, evidence, supersedes: first.id, sourceIds: sources.map(version) }
   for (const field of ['validFrom', 'validUntil', 'promotedFrom']) if (field in first) row[field] = first[field]
+  for (const field of ['when', 'notWhen']) {
+    const values = sources.map((source) => typeof source[field] === 'string' && source[field].trim() ? source[field] : null).filter(Boolean)
+    const unique = [...new Set(values)]
+    check(unique.length <= 1, '不同适用条件的记忆不能直接合并，请先修订或归档其中一条。')
+    if (unique.length === 1) row[field] = unique[0]
+  }
   if (sources.some((row) => row.tags)) row.tags = [...new Set(sources.flatMap((row) => row.tags ?? []))]
+  const aliases = new Map()
+  for (const source of sources) {
+    for (const alias of source.aliases ?? []) {
+      const key = oneLine(alias).normalize('NFKC').toLowerCase()
+      if (key && !aliases.has(key)) aliases.set(key, oneLine(alias).trim())
+    }
+  }
+  if (aliases.size > 0) row.aliases = [...aliases.values()].slice(0, 12)
   assertMemoryLifecycle({ ...row, scope: 'memory' })
   check(!state.names.has(row.id), '新记忆编号冲突，请重新预览。')
   return row
@@ -157,9 +171,9 @@ function combine(state, sources, text, token, at, evidence) {
 function checkActivation(state, before, after) {
   for (const row of after) {
     const claim = oneLine(row.claim).normalize('NFKC')
-    check(validText(row.claim) && row.claim.length <= 300 && claimKey(claim) && !hasRuleBypassText({ claim }) &&
-      !secondControlLayer({ scope: 'memory', claim }), '正文不符合记忆审阅规则。')
-    check(findSecrets(row.claim).length === 0, '正文包含疑似密钥或凭据，请先脱敏后再保存。')
+    check(validText(row.claim) && row.claim.length <= 300 && claimKey(claim) && !hasRuleBypassText(row) &&
+      !secondControlLayer({ ...row, scope: 'memory' }), '正文不符合记忆审阅规则。')
+    check(scanProposalSecrets(row).length === 0, '正文包含疑似密钥或凭据，请先脱敏后再保存。')
   }
   const overlaps = (a, b) => !(a.validUntil && b.validFrom && a.validUntil < b.validFrom || b.validUntil && a.validFrom && b.validUntil < a.validFrom)
   const others = state.rows.filter((row) => row.status === 'merged' && state.visible(row) && !before.includes(row) && overlaps(row, after[0]))

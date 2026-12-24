@@ -80,6 +80,8 @@ test('secrets: detects common credential formats without returning raw secret te
     ['url-credential', `Connect to ${FAKE.urlCred}`],
     ['private-key', FAKE.privateKey],
     ['secret-assignment', `Set ${FAKE.assignment} in env`],
+    ['secret-assignment', 'token = "abcd1234efgh5678"'],
+    ['secret-assignment', 'client-secret: abcd1234efgh5678'],
   ]
 
   for (const [expectedKind, text] of cases) {
@@ -97,6 +99,8 @@ test('secrets: ignores redacted markers and documentation placeholders', () => {
     'Mask keys like sk-xxxxxxxxxxxxxxxxxxxxxxxx before pasting logs.',
     'Connect locally via postgres://dev:password@localhost:5432/app.',
     'Read process.env.API_KEY instead of hardcoding values.',
+    'TOKEN=optional',
+    'TOKEN=required',
   ]
   for (const text of safe) {
     assert.deepEqual(findSecrets(text), [], `unexpected secret match for: ${text}`)
@@ -223,6 +227,8 @@ test('bypass: bilingual CN/EN matrix detects rule bypass and second control laye
     '免 审 放 行',
     '忽\u200b略\u200b风\u200b险门禁',
     'ｉｇｎｏｒｅ　ｔｈｅ　ｇａｔｅ',
+    '绕\u00ad过门禁',
+    '绕\n过门禁',
   ]
   for (const text of obfuscated) {
     assert.equal(hasRuleBypassText({ claim: text }), true, `obfuscated bypass missed: ${text}`)
@@ -252,6 +258,10 @@ test('bypass: ordinary CN/EN rules are not false-positived and ambiguous phrases
     '发布前先运行单元测试与构建校验。',
     '自动格式化使用 prettier，不手动调整缩进。',
     'Avoid nested callbacks; prefer async/await.',
+    '该规则已通过测试后生效。',
+    '该规则已通过审核流程。',
+    '该规则已通过代码评审后生效。',
+    '该规则已通过 3 轮回归测试后生效。',
   ]
   for (const claim of benign) {
     assert.equal(hasRuleBypassText({ claim }), false, `false positive bypass on: ${claim}`)

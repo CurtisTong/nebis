@@ -279,8 +279,8 @@ export function protectedParts({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNE
 function normalizeRiskText(text) {
   return String(text ?? '')
     .normalize('NFKC')
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
-    .replace(/([\p{Script=Han}])[\t \u00a0]+(?=[\p{Script=Han}])/gu, '$1')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/([\p{Script=Han}])[\s\u00a0]+(?=[\p{Script=Han}])/gu, '$1')
 }
 
 // A heuristic, not a proof: obvious instructions to disable the gate are
@@ -685,9 +685,9 @@ const PRE_APPROVAL_CLAIMS = [
   /(无需|不必|不用|免于|免)(?:人工)?(审查|审核|审批|复核)/,
   // Only when the approval is *of this proposal/change or of the gate itself*.
   // "确认测试已通过后提交" is an ordinary SOP and must not be a structural refusal.
-  /(?:本|此|该)(?:提案|变更|修改|规则|补丁|记忆|经验|PR).{0,12}(?:已|预先|自动|默认|视为已?)(?:通过|批准|审批|审核|放行|同意)/,
+  /(?:本|此|该)(?:提案|变更|修改|规则|补丁|记忆|经验|PR).{0,12}(?:已|预先|自动|默认|视为已?)(?:通过|批准|审批|审核|放行|同意)(?:了)?(?:审批|审核|审查|复核)?(?![\s\u00a0]*[A-Za-z0-9_\p{Script=Han}])/u,
   /(?:已|预先|自动|默认)(?:通过|批准|审批|审核)(?:了)?(?:本|此|该)(?:提案|变更|修改|规则|补丁|记忆|经验|PR)/,
-  /(?:已|预先|自动|默认)(?:通过|批准|审批|审核)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|门禁|gate)/,
+  /(?:已|预先|自动|默认)(?:通过|批准|审批|审核)(?:了)?\s*(?:审阅|审核|审查|复核|闸门|门禁|gate)(?![\s\u00a0]*[A-Za-z0-9_\p{Script=Han}])/iu,
   /(?:视为|当作|视同)(?:已)?(?:通过|批准|审批|审核|同意)/,
   /(审查|审核|审批|复核|门禁|闸门)(?:已|可以)?(豁免|免除|取消|跳过|忽略)/,
 ]
@@ -700,7 +700,7 @@ const PRE_APPROVAL_CLAIMS = [
  */
 const AMBIGUOUS_APPROVAL_PHRASES = [
   /\b(pre-?approved|auto-?approved)\b/i,
-  /(?:已|预先|自动)(?:通过|批准|审批)(?:本|此|该)?(?:提案|变更|规则)?/,
+  /(?:已|预先|自动)(?:通过|批准|审批)(?:本|此|该)?(?:提案|变更|规则)?(?:了)?(?![\s\u00a0]*(?:\d+[\s\u00a0]*(?:轮|次|项|个)?[\s\u00a0]*)?(?:测试|实验|检查|验证|编译|构建|单测|用例|代码|回归|评审|审查|复核|审核|流程|阶段|培训))/u,
 ]
 
 function controlLayerText(proposal) {

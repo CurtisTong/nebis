@@ -243,12 +243,32 @@
     "aliases": {
       "type": "array",
       "maxItems": 12,
+      "uniqueItems": true,
       "items": {
         "type": "string",
         "minLength": 2,
         "maxLength": 48
       },
-      "description": "memory only; up to 12 unique keywords, synonyms, or bilingual aliases for local recall matching"
+      "description": "memory only; up to 12 NFKC-normalized, case-insensitively unique keywords/synonyms/bilingual aliases, each containing at least one letter or digit and no control/format characters"
+    },
+    "related": {
+      "type": "array",
+      "maxItems": 3,
+      "description": "kernel-written similar-asset hints for conflict review; not authored by the proposer",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "scope", "id", "score", "text"],
+        "properties": {
+          "kind": { "enum": ["memory", "skill"] },
+          "scope": { "enum": ["project", "user"] },
+          "id": { "type": "string" },
+          "score": { "type": "number" },
+          "text": { "type": "string" },
+          "when": { "type": "string" },
+          "notWhen": { "type": "string" }
+        }
+      }
     }
   }
 }

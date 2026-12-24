@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { callMcpTool } from '../src/mcp.mjs'
+import { memoryHash } from '../src/store.mjs'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -155,4 +156,13 @@ test('conflicts: propose and proposal show surface similar existing rules as rel
   const showJson = f.run(['proposal', 'show', 'p-20261223-050', '--scope', 'project', '--json'])
   assert.equal(showJson.status, 0, showJson.stderr)
   assert.ok(JSON.parse(showJson.stdout).related.length >= 1)
+})
+
+test('aliases: memoryHash fences lifecycle aliases so amend metadata cannot drift', () => {
+  const base = { claim: '本仓库统一使用 pnpm。', kind: 'rule', evidence: [], hashVersion: 2 }
+  assert.notEqual(memoryHash({ ...base, aliases: ['package manager'] }), memoryHash(base))
+  const legacy = { claim: '本仓库统一使用 pnpm。', kind: 'rule', evidence: [] }
+  assert.equal(memoryHash({ ...legacy, aliases: ['package manager'] }), memoryHash(legacy))
+  assert.notEqual(memoryHash({ ...base, aliases: ['package manager'] }), memoryHash({ ...base, aliases: ['包管理工具'] }))
+  assert.equal(memoryHash({ ...base, aliases: ['package manager'] }), memoryHash({ ...base, aliases: ['package manager'] }))
 })
