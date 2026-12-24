@@ -179,6 +179,38 @@ function summarize({ name, sessions, failed, corrected, flagged, last, since }, 
     correctionRate: rate(corrected), lastReadAt, status, priority, reasons }
 }
 
+/**
+ * N-011: Negative-feedback effectiveness penalties for recall ranking.
+ * Skills that are read in >= 2 sessions and still suffer S1/explicit-S2 in
+ * >= 50% of those sessions are demoted (`factor < 1`) instead of boosted.
+ */
+export function effectivenessPenalties(scope, cwd, { days = 30, now = Date.now(), home } = {}) {
+  if (!['project', 'user'].includes(scope)) return new Map()
+  const penalties = new Map()
+  try {
+    const paths = layout(scope, home ? { cwd, home } : { cwd })
+    if (!fs.existsSync(paths.usage) && !fs.existsSync(paths.queue)) return penalties
+    const report = buildHealth(scope, cwd, { days, now, home })
+    for (const s of report.skills) {
+      if (s.sessions >= 2 && s.flaggedSessions >= 2) {
+        const flaggedRate = Number((s.flaggedSessions / s.sessions).toFixed(4))
+        if (flaggedRate >= 0.5) {
+          penalties.set(s.name, {
+            factor: flaggedRate >= 0.75 ? 0.6 : 0.75,
+            effectiveness: 'ineffective',
+            sessions: s.sessions,
+            flaggedSessions: s.flaggedSessions,
+            flaggedRate,
+          })
+        }
+      }
+    }
+  } catch {
+    /* read-only best effort: never break recall if health logs are unreadable */
+  }
+  return penalties
+}
+
 export function buildHealth(scope, cwd, { days = 30, now = Date.now(), home } = {}) {
   const start = now - days * day
   const window = { days, start: iso(start), end: iso(now) }

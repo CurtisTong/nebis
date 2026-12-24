@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -119,6 +120,10 @@ export function canonicalTeamPolicy(policy = {}) {
       : 'nebis'
   const requireDigest = skills.requireDigest === true
   const requireMandatoryDigest = skills.requireMandatoryDigest === true
+  const requireSignature = skills.requireSignature === true
+  const trustedPublicKeys = Array.isArray(skills.trustedPublicKeys)
+    ? [...new Set(skills.trustedPublicKeys.filter((k) => typeof k === 'string' && k.includes('BEGIN PUBLIC KEY')).map((k) => k.trim()))].sort()
+    : undefined
   const verification = ['before-after', 'replay'].includes(skills.verification) ? skills.verification : undefined
   const verificationRules =
     Array.isArray(skills.verificationRules) && skills.verificationRules.length > 0 && !skillVerificationRulesError(skills.verificationRules)
@@ -140,10 +145,19 @@ export function canonicalTeamPolicy(policy = {}) {
       requireIsolation: replay.requireIsolation !== false,
     },
   }
-  if (requireDigest || requireMandatoryDigest || verification !== undefined || verificationRules !== undefined) {
+  if (
+    requireDigest ||
+    requireMandatoryDigest ||
+    requireSignature ||
+    (trustedPublicKeys && trustedPublicKeys.length > 0) ||
+    verification !== undefined ||
+    verificationRules !== undefined
+  ) {
     canonical.skills = {
       requireDigest,
       requireMandatoryDigest,
+      ...(requireSignature ? { requireSignature: true } : {}),
+      ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules !== undefined ? { verificationRules } : {}),
     }
@@ -237,14 +251,28 @@ function normalizePolicy(raw, file) {
     if (!plainObject(raw.skills)) {
       problems.push(problem('manifest-policy', file, 'policy.skills must be a JSON object'))
     } else {
-      checkKeys(raw.skills, ['requireDigest', 'requireMandatoryDigest', 'verification', 'verificationRules'], 'policy.skills')
+      checkKeys(
+        raw.skills,
+        ['requireDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys', 'verification', 'verificationRules'],
+        'policy.skills',
+      )
       const skillsPolicy = { requireDigest: false, requireMandatoryDigest: false }
-      for (const key of ['requireDigest', 'requireMandatoryDigest']) {
+      for (const key of ['requireDigest', 'requireMandatoryDigest', 'requireSignature']) {
         if (raw.skills[key] === undefined) continue
         if (typeof raw.skills[key] !== 'boolean') {
           problems.push(problem('manifest-policy', file, `policy.skills.${key} must be true or false`))
-        } else {
+        } else if (key !== 'requireSignature' || raw.skills[key] === true) {
           skillsPolicy[key] = raw.skills[key]
+        }
+      }
+      if (raw.skills.trustedPublicKeys !== undefined) {
+        if (
+          !Array.isArray(raw.skills.trustedPublicKeys) ||
+          raw.skills.trustedPublicKeys.some((k) => typeof k !== 'string' || !k.includes('BEGIN PUBLIC KEY'))
+        ) {
+          problems.push(problem('manifest-policy', file, 'policy.skills.trustedPublicKeys must be an array of PEM public keys'))
+        } else if (raw.skills.trustedPublicKeys.length > 0) {
+          skillsPolicy.trustedPublicKeys = [...new Set(raw.skills.trustedPublicKeys.map((k) => k.trim()))].sort()
         }
       }
       if (raw.skills.verification !== undefined) {
@@ -265,6 +293,8 @@ function normalizePolicy(raw, file) {
       if (
         skillsPolicy.requireDigest ||
         skillsPolicy.requireMandatoryDigest ||
+        skillsPolicy.requireSignature ||
+        (skillsPolicy.trustedPublicKeys && skillsPolicy.trustedPublicKeys.length > 0) ||
         skillsPolicy.verification !== undefined ||
         skillsPolicy.verificationRules !== undefined
       ) {
@@ -755,6 +785,13 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
   }
   const reqDigest = Boolean(p.skills?.requireDigest || c.skills?.requireDigest)
   const reqMandatoryDigest = Boolean(p.skills?.requireMandatoryDigest || c.skills?.requireMandatoryDigest)
+  const reqSignature = Boolean(p.skills?.requireSignature || c.skills?.requireSignature)
+  const trustedPublicKeys = [
+    ...new Set([
+      ...(Array.isArray(p.skills?.trustedPublicKeys) ? p.skills.trustedPublicKeys : []),
+      ...(Array.isArray(c.skills?.trustedPublicKeys) ? c.skills.trustedPublicKeys : []),
+    ]),
+  ].sort()
   const verification =
     p.skills?.verification === 'replay' || c.skills?.verification === 'replay'
       ? 'replay'
@@ -763,10 +800,19 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
     ...(Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []),
     ...(Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []),
   ].slice(0, 32)
-  if (reqDigest || reqMandatoryDigest || verification !== undefined || verificationRules.length > 0) {
+  if (
+    reqDigest ||
+    reqMandatoryDigest ||
+    reqSignature ||
+    trustedPublicKeys.length > 0 ||
+    verification !== undefined ||
+    verificationRules.length > 0
+  ) {
     merged.skills = {
       requireDigest: reqDigest,
       requireMandatoryDigest: reqMandatoryDigest,
+      ...(reqSignature ? { requireSignature: true } : {}),
+      ...(trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules.length > 0 ? { verificationRules } : {}),
     }
@@ -776,7 +822,53 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
 
 const MAX_INHERIT_DEPTH = 4
 
-function loadTeamNode(root, { home = os.homedir(), visited = new Set(), depth = 0 } = {}) {
+function verifyTeamNodeSignature(root, manifest, effectivePolicy, env = process.env) {
+  if (effectivePolicy?.skills?.requireSignature !== true) return null
+  const sigFile = path.join(root, 'nebis-team.sig')
+  if (!fs.existsSync(sigFile)) {
+    return problem('signature-missing', sigFile, 'team policy requires a verified nebis-team.sig release signature')
+  }
+  let envelope
+  try {
+    envelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'))
+  } catch {
+    return problem('signature-invalid', sigFile, 'nebis-team.sig is not valid JSON')
+  }
+  const expectedDigest = typeof manifest.digest === 'string' ? manifest.digest : null
+  if (
+    !envelope ||
+    envelope.schema !== 1 ||
+    envelope.algorithm !== 'ed25519' ||
+    typeof envelope.signature !== 'string' ||
+    envelope.id !== manifest.id ||
+    envelope.version !== manifest.version ||
+    (expectedDigest && envelope.digest !== expectedDigest)
+  ) {
+    return problem('signature-invalid', sigFile, 'nebis-team.sig envelope does not match nebis-team.json')
+  }
+  const keys = [
+    ...(Array.isArray(effectivePolicy?.skills?.trustedPublicKeys) ? effectivePolicy.skills.trustedPublicKeys : []),
+    ...(typeof env?.NEBIS_TEAM_PUBLIC_KEY === 'string' && env.NEBIS_TEAM_PUBLIC_KEY.includes('BEGIN PUBLIC KEY')
+      ? [env.NEBIS_TEAM_PUBLIC_KEY]
+      : []),
+  ]
+  if (keys.length === 0) {
+    return problem('signature-untrusted', sigFile, 'no trusted public keys configured to verify nebis-team.sig')
+  }
+  const payload = Buffer.from(`nebis-team/v1:${envelope.id}:${envelope.version}:${envelope.digest}`, 'utf8')
+  const sigBytes = Buffer.from(envelope.signature, 'base64')
+  for (const pem of keys) {
+    try {
+      const pubKey = crypto.createPublicKey(pem)
+      if (crypto.verify(null, payload, pubKey, sigBytes)) return null
+    } catch {
+      /* try next key */
+    }
+  }
+  return problem('signature-invalid', sigFile, 'nebis-team.sig failed Ed25519 verification against trusted public keys')
+}
+
+function loadTeamNode(root, { home = os.homedir(), env = process.env, visited = new Set(), depth = 0 } = {}) {
   let canonicalRoot = root
   try {
     canonicalRoot = fs.realpathSync(root)
@@ -846,7 +938,7 @@ function loadTeamNode(root, { home = os.homedir(), visited = new Set(), depth = 
 
   for (const rel of manifest.extends ?? []) {
     const parentRoot = resolveConfiguredPath(rel, root, home)
-    const parent = loadTeamNode(parentRoot, { home, visited: nextVisited, depth: depth + 1 })
+    const parent = loadTeamNode(parentRoot, { home, env, visited: nextVisited, depth: depth + 1 })
     problems.push(...parent.problems)
     if (!parent.usable) continue
     chain.push(...parent.chain)
@@ -863,6 +955,21 @@ function loadTeamNode(root, { home = os.homedir(), visited = new Set(), depth = 
         if (!parentMandatory.has(skill.name)) parentMandatory.set(skill.name, inherited)
       }
       if (!parentSkills.has(skill.name)) parentSkills.set(skill.name, inherited)
+    }
+  }
+
+  const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy, env)
+  if (sigProblem) {
+    problems.push(sigProblem)
+    return {
+      usable: false,
+      manifest: null,
+      skills: [],
+      problems,
+      revoked: [...parentRevoked.values()],
+      blocked: [...parentBlocked],
+      effectivePolicy,
+      chain,
     }
   }
 
@@ -923,7 +1030,7 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
   if (root === null) {
     return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
   }
-  const node = loadTeamNode(root, { home })
+  const node = loadTeamNode(root, { home, env })
   if (!node.usable) {
     return {
       configured: true,

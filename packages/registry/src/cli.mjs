@@ -4,6 +4,7 @@ import path from 'node:path'
 import { checkReview, feedback, notices, receipt, skillConsumers, verifyRelease } from './governance.mjs'
 import { buildManifest, loadResolution, OWNER_PATTERN, planPublish, previousGovernance } from './plan.mjs'
 import { applyPlan, revokeSkill, rollbackSkill } from './publish.mjs'
+import { generateSigningKeyPair, signRelease, verifyReleaseSignature } from './sign.mjs'
 import { RegistryError, readStore, storeRoot } from './store.mjs'
 
 /**
@@ -25,8 +26,10 @@ Usage: nebis-registry <command> [options]
   revoke                  revoke a published skill and remove its active body
   rollback                restore a skill from verified .history snapshot
   pr-summary              render a Markdown PR review summary for CI/Git PRs
+  keygen                  generate an offline Ed25519 signing keypair (PEM)
+  sign                    sign a verified team release manifest (nebis-team.sig)
   status                  show what the directory currently publishes
-  verify                  check the release digest, bodies and governance notices
+  verify                  check the release digest, bodies, governance notices (and --public-key sig)
   receipt                 print a verified JSON receipt for one consumer
   feedback                compare local receipts against the verified directory
 
@@ -47,6 +50,10 @@ Options:
   --skill <name>          target skill for revoke or rollback
   --to <ver|sha256>       target version or digest prefix for rollback
   --reason <text>         audit reason for revoke or rollback
+  --key <path>            PEM private key file for sign
+  --public-key <path>     PEM public key file for verify signature check
+  --publisher <name>      optional publisher identity for sign provenance
+  --approver <name>       optional approver identity for sign provenance
   --write                 actually write (default is a dry run)
   --json                  machine-readable output
   --help                  this text
@@ -83,9 +90,10 @@ function parse(argv) {
     else if (arg === '--owner') {
       options.owners.push(take(i, arg))
       i += 1
-    } else if (['--from', '--review', '--expect', '--consumer', '--resolution', '--skill', '--to', '--reason'].includes(arg)) {
-      if (options[arg.slice(2)] !== undefined) die(`duplicate flag: ${arg}`)
-      options[arg.slice(2)] = take(i, arg)
+    } else if (['--from', '--review', '--expect', '--consumer', '--resolution', '--skill', '--to', '--reason', '--key', '--public-key', '--publisher', '--approver'].includes(arg)) {
+      const key = arg === '--public-key' ? 'publicKey' : arg.slice(2)
+      if (options[key] !== undefined) die(`duplicate flag: ${arg}`)
+      options[key] = take(i, arg)
       i += 1
     } else if (arg === '--out') {
       options.out = take(i, '--out')
@@ -191,7 +199,13 @@ function execute(command, options) {
     if (command === 'receipt' && !options.consumer) die('--consumer is required')
     const files = names(options.from)
     if (command === 'feedback' && !files.length) die('--from requires receipt files')
-    const release = verifyRelease(path.resolve(cwd, options.out), options.expect)
+    const outDir = path.resolve(cwd, options.out)
+    const release = verifyRelease(outDir, options.expect)
+    let signatureResult = null
+    if (command === 'verify' && options.publicKey) {
+      const pubPem = fs.readFileSync(path.resolve(cwd, options.publicKey), 'utf8')
+      signatureResult = verifyReleaseSignature(outDir, { publicKeys: [pubPem] })
+    }
     if (command === 'receipt') {
       process.stdout.write(`${JSON.stringify(receipt(release, options.consumer), null, 2)}\n`)
       return
@@ -199,6 +213,7 @@ function execute(command, options) {
     const { id, version, digest } = release
     const result = {
       command, ok: true, id, version, digest, notices: notices(release),
+      ...(signatureResult ? { signature: { verified: true, keyId: signatureResult.keyId, provenance: signatureResult.provenance } } : {}),
       ...(command === 'feedback' ? feedback(release, files) : {}),
     }
     if (options.json) {
@@ -323,6 +338,32 @@ function execute(command, options) {
     const res = rollbackSkill({ outDir, skill: options.skill, to: options.to ?? null, reason: options.reason, write: options.write })
     if (options.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
     else process.stdout.write(`${res.written ? 'rolled back' : 'would roll back'} ${res.skill}: ${res.fromVersion ?? '?'} -> ${res.restoredVersion} (as ${res.newVersion}) digest=${res.digest}\n`)
+    return
+  }
+
+  if (command === 'keygen') {
+    const kp = generateSigningKeyPair()
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(kp, null, 2)}\n`)
+    } else {
+      process.stdout.write(`keyId: ${kp.keyId}\n${kp.publicKeyPem}\n${kp.privateKeyPem}\n`)
+    }
+    return
+  }
+
+  if (command === 'sign') {
+    const outDir = options.out ? path.resolve(cwd, options.out) : null
+    if (outDir === null) die('--out is required')
+    if (!options.key) die('--key <private-key-pem> is required')
+    const privateKeyPem = fs.readFileSync(path.resolve(cwd, options.key), 'utf8')
+    const res = signRelease(outDir, {
+      privateKeyPem,
+      publisher: options.publisher ?? null,
+      approver: options.approver ?? null,
+      write: options.write,
+    })
+    if (options.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    else process.stdout.write(`${res.written ? 'signed' : 'would sign'} ${res.file} keyId=${res.envelope.keyId} digest=${res.envelope.digest}\n`)
     return
   }
 

@@ -96,7 +96,33 @@ export function cmdStatus(flags, cwd) {
         const when = Date.parse(drop?.ts)
         return Number.isFinite(when) && (max === null || when > max) ? when : max
       }, null)
+      const usageRows = readUsage(scope, { cwd, onError: () => {} })
+      const captureTotal = records.length + drops.length
+      const capturedSessions = new Set(records.map((r) => r?.session).filter((s) => typeof s === 'string' && s !== ''))
+      const recalledSessions = new Set([
+        ...usageRows.map((u) => u?.session),
+        ...records
+          .filter((r) => Array.isArray(r?.artifacts?.skills_used) && r.artifacts.skills_used.length > 0)
+          .map((r) => r?.session),
+      ].filter((s) => typeof s === 'string' && s !== ''))
       return {
+        channels: {
+          capture: {
+            captured: records.length,
+            dropped: drops.length,
+            total: captureTotal,
+            successRate: captureTotal > 0 ? Number((records.length / captureTotal).toFixed(4)) : null,
+          },
+          recall: {
+            sessionsWithCapture: capturedSessions.size,
+            sessionsWithRecall: recalledSessions.size,
+            usageEvents: usageRows.length,
+            injectionRate:
+              capturedSessions.size > 0
+                ? Number(Math.min(1, recalledSessions.size / capturedSessions.size).toFixed(4))
+                : null,
+          },
+        },
         tokens: {
           in: records.reduce((sum, record) => sum + (Number(record?.tokens?.in) || 0), 0),
           out: records.reduce((sum, record) => sum + (Number(record?.tokens?.out) || 0), 0),
