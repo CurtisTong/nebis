@@ -26,6 +26,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { validateCorpus } from './eval-recall.mjs'
+import { evaluateKnowledgeAB } from '../packages/cli/src/experiment-ab.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -290,11 +291,28 @@ function pairedMetrics(offPairs, onPairs) {
       regressionRate: k.offPassing === 0 ? 0 : pct(k.regressedOn, k.offPassing),
       regressedRuns: k.regressedOn,
     }))
+  const abTrials = []
+  for (let i = 0; i < Math.min(offPairs.length, onPairs.length); i += 1) {
+    const o = offPairs[i]
+    const n = onPairs[i]
+    abTrials.push({
+      taskId: `${o.taskId}#${o.run ?? i + 1}`,
+      control: { passed: o.passed === true, reworkCount: o.recurred ? 1 : 0, tokens: o.totalTokens ?? 0 },
+      treatment: {
+        passed: n.passed === true,
+        reworkCount: n.recurred ? 1 : 0,
+        tokens: n.totalTokens ?? 0,
+        knowledgeUsed: Array.isArray(n.recalledIds) ? n.recalledIds : [],
+      },
+    })
+  }
+  const abAttribution = evaluateKnowledgeAB(abTrials)
   return {
     knowledgeFixRate: offFailing === 0 ? null : pct(fixedOn, offFailing),
     regressionRate: offPassing === 0 ? 0 : pct(regressedOn, offPassing),
     counts: { offFailing, fixedOn, offPassing, regressedOn },
     knowledgeTracking,
+    abAttribution,
   }
 }
 

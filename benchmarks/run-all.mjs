@@ -424,6 +424,7 @@ export function buildReport(options = {}) {
       },
       e2e: {
         knowledgeTracking: e2e.knowledgeTracking,
+        abAttribution: e2e.abAttribution,
         driver: e2e.driver,
         causalValidity: e2e.causalValidity ?? 'mock-non-causal',
         knowledgeFixRate: e2e.knowledgeFixRate,

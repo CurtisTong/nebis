@@ -226,3 +226,69 @@ test('P2: evaluateKnowledgeAB quantifies rework savings and per-knowledge effect
   assert.equal(bad.verdict, 'harmful')
   assert.equal(bad.reworkSaved, -2)
 })
+
+test('N-015: four-eyes approval and authorized approvers RBAC block self-approval and unauthorized reviewers', async (t) => {
+  const { checkReview } = await import('../../registry/src/governance.mjs')
+  const { generateSigningKeyPair, signRelease } = await import('../../registry/src/sign.mjs')
+  const fx = makeSandbox(t)
+  const digest = 'a'.repeat(64)
+  const reviewFile = path.join(fx.root, 'review.json')
+  fs.writeFileSync(
+    reviewFile,
+    JSON.stringify({ schema: 1, digest, decision: 'approved', reviewer: 'alice' }),
+    'utf8',
+  )
+
+  // Authorized distinct approver succeeds
+  const ok = checkReview(reviewFile, digest, { approvers: ['alice', 'bob'], publisher: 'charlie' })
+  assert.equal(ok.reviewer, 'alice')
+
+  // Unauthorized reviewer blocked
+  assert.throws(
+    () => checkReview(reviewFile, digest, { approvers: ['bob', 'dave'], publisher: 'charlie' }),
+    /authorized approvers/,
+  )
+
+  // Four-eyes self-approval blocked
+  assert.throws(
+    () => checkReview(reviewFile, digest, { approvers: ['alice'], publisher: 'alice' }),
+    /four-eyes violation/,
+  )
+
+  // signRelease enforces four-eyes when publisher === approver
+  const kp = generateSigningKeyPair()
+  assert.throws(
+    () =>
+      signRelease(fx.root, {
+        privateKeyPem: kp.privateKeyPem,
+        publisher: 'alice',
+        approver: 'Alice',
+        write: false,
+      }),
+    /four-eyes violation/,
+  )
+})
+
+test('N-020: @nebis/cli public SDK api.mjs exports governance, recall, verification, and A/B primitives', async () => {
+  const api = await import('../src/api.mjs')
+  for (const fn of [
+    'main',
+    'allAdapters',
+    'classify',
+    'passesGate',
+    'applyTeamPolicy',
+    'loadTeam',
+    'mergeStrictTeamPolicy',
+    'resolveTeamMode',
+    'createHybridRecallProvider',
+    'resolveRecallProvider',
+    'computeContractHashes',
+    'verifyReplayContract',
+    'buildHealth',
+    'effectivenessPenalties',
+    'evaluateKnowledgeAB',
+    'verificationStatusOf',
+  ]) {
+    assert.equal(typeof api[fn], 'function', `api.mjs missing export ${fn}`)
+  }
+})
