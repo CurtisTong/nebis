@@ -1009,7 +1009,7 @@ export function dockerExtraArgError(args) {
  * the old card could set `network: host` and the run did not record it, so they
  * are not isolated until re-run with a current kernel.
  */
-function isolatedExecutor(executor) {
+export function isolatedExecutor(executor) {
   if (executor?.type !== 'docker') return false
   if (executor.network !== 'none') return false
   if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) return false
@@ -1017,7 +1017,7 @@ function isolatedExecutor(executor) {
   return true
 }
 
-function digestPinned(executor) {
+export function digestPinned(executor) {
   return executor?.type === 'docker' &&
     typeof executor.image === 'string' && /@sha256:[a-f0-9]{64}$/i.test(executor.image)
 }

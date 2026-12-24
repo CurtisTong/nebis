@@ -247,7 +247,15 @@ function autoExportMemory(scope, config, cwd) {
 }
 
 export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
-  const enabled = submission ? submission.auto : config.AUTO_MERGE_MEMORY_ADD === true
+  const teamMode = config?.teamMode === true || config?.teamPolicyInvalid === true
+  // Team policy wins over both local config and a plugin's `submission.auto`:
+  // an invalid or disallowed team policy always disables auto-merge.
+  const enabled =
+    teamMode && config.AUTO_MERGE_MEMORY_ADD !== true
+      ? false
+      : submission
+        ? submission.auto
+        : config.AUTO_MERGE_MEMORY_ADD === true
   const result = { enabled, merged: [], skipped: [] }
   if (!result.enabled) return result
   const openedAt = Date.parse(batch?.created ?? '')

@@ -65,7 +65,7 @@ license: MIT
 ## 作用域与优先级
 
 - **读取顺序**：`project`（`<repo>/.nebis`）> `team`（`TEAM_DIR` / `NEBIS_TEAM_DIR`，只读）> `user`（`~/.nebis`）> `builtin`。
-- **配置优先级**：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`。
+- **配置优先级**：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`；进入团队模式（存在 `nebis-team.json`）时，清单 `policy` 块覆盖本机同名安全与发布开关（fail-closed，本地改动无效）。
 - **跨项目提升**：`nebis promote --projects <a,b> --write`（机械比对完全相同主张，不调用模型）。
 - **切勿写到存储之外**：宿主目录（`.claude`、`.codex` 等）仅通过 `export` 与 `adapters` 管理。
 

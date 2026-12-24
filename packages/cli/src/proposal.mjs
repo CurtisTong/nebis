@@ -1107,6 +1107,14 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
     if (!(err instanceof ValidationError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
   }
+  if (config?.teamPolicyInvalid === true) {
+    return refuse(
+      'policy',
+      false,
+      'team-manifest-invalid(the configured team manifest is invalid)',
+      `${id} refused: team-manifest-invalid(the configured team manifest is invalid)`,
+    )
+  }
   // 2. Hydrate the cited replay run before anything reads `proposal.replay`:
   //    `classify` reads `proposal.replay.verdict`, which only exists after
   //    hydration. Classifying first reported `replay-run-missing` for a proposal

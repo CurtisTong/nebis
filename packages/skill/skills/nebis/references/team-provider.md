@@ -15,7 +15,8 @@ uses:
 
 ```text
 <team dir>/
-  nebis-team.json           # required; marks the directory as a team source
+  nebis-team.json           # required; marks the directory as a team source (+ optional policy)
+  assets/                   # published memory/skill pages + index.json (managed by directory provider)
   skills/
     <name>/
       SKILL.md              # required for each skill
@@ -31,6 +32,7 @@ rule should publish it as a skill.
 |---|---|---|
 | `NEBIS_TEAM_DIR` (environment) | first | `/srv/nebis/team` |
 | `TEAM_DIR` (project or user `config.json`) | second | `~/team-knowledge` |
+| `NEBIS_REMOTE_DIR` (environment, if root or parent of `assets/` has `nebis-team.json`) | third | `/srv/nebis/team` |
 
 `~/` is expanded; a relative path resolves against the working directory. With
 neither set, the team level does not exist and every command behaves exactly as
@@ -60,10 +62,13 @@ before.
 | `provider` | no | where the directory comes from, for a human reading `doctor` |
 | `description` | no | one line, informational |
 | `skills` | no | per-skill governance: `{ "<name>": { "status": "published" \| "deprecated" \| "revoked", "reason": "…", "since": "…" } }` |
+| `policy` | no | team security & publish policy (`replay.requireIsolation`, `replay.requireImageDigest`, `autoMergeMemoryAdd`, `publish.{enabled,allowSkills,denyProjects,slugPrefix}`). When omitted in team mode, strict defaults apply (fail-closed); unknown or invalid keys inside `policy` invalidate the manifest and override/block local `config.json` switches. |
 
-Unknown fields are ignored, so a provider can add its own without breaking older
-kernels. A directory without the manifest is **not** a team source — otherwise
-pointing `TEAM_DIR` at the wrong checkout would silently promote scratch work.
+Unknown top-level fields outside `policy` are ignored so providers can add their
+own metadata without breaking older kernels; inside `policy`, unknown or invalid
+fields fail closed. A directory without the manifest is **not** a team source —
+otherwise pointing `TEAM_DIR` at the wrong checkout would silently promote
+scratch work.
 
 ## What each skill must satisfy
 

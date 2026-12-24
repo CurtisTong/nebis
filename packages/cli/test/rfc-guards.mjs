@@ -464,7 +464,7 @@ test('cli split: 3 active command groups live in modules and cli.mjs stays a thi
   assert.ok(groupBlock, 'cli.mjs declares COMMAND_GROUPS')
   const declaredGroups = [...groupBlock[1].matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1])
   assert.deepEqual(declaredGroups, ['asset', 'remote', 'ops'], 'COMMAND_GROUPS has exactly the 3 active groups')
-  for (const [group, expectedCount] of [['asset', 14], ['remote', 4], ['ops', 13]]) {
+  for (const [group, expectedCount] of [['asset', 14], ['remote', 5], ['ops', 13]]) {
     const res = runCli([group, '--json'], root)
     assert.equal(res.status, 0, res.stderr)
     const payload = JSON.parse(res.stdout)

@@ -18,6 +18,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const dir = process.env.NEBIS_REMOTE_DIR ? path.resolve(process.env.NEBIS_REMOTE_DIR) : ''
+const teamRepoRoot =
+  dir && fs.existsSync(path.join(dir, 'nebis-team.json'))
+    ? dir
+    : dir && path.basename(dir) === 'assets' && fs.existsSync(path.join(path.dirname(dir), 'nebis-team.json'))
+      ? path.dirname(dir)
+      : null
+const assetsDir = teamRepoRoot ? path.join(teamRepoRoot, 'assets') : dir
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -29,11 +36,11 @@ function readStdin() {
 }
 
 function indexPath() {
-  return path.join(dir, 'index.json')
+  return path.join(assetsDir, 'index.json')
 }
 
 function loadIndex() {
-  if (!dir || !fs.existsSync(indexPath())) return { pages: {} }
+  if (!assetsDir || !fs.existsSync(indexPath())) return { pages: {} }
   try {
     const parsed = JSON.parse(fs.readFileSync(indexPath(), 'utf8'))
     return parsed && typeof parsed === 'object' && parsed.pages ? parsed : { pages: {} }
@@ -43,15 +50,15 @@ function loadIndex() {
 }
 
 function saveIndex(idx) {
-  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(assetsDir, { recursive: true })
   fs.writeFileSync(indexPath(), JSON.stringify(idx, null, 2) + '\n')
 }
 
 function safeSlugPath(slug) {
   const clean = String(slug ?? 'page').replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/^\/+|\/+$/g, '')
   const rel = `${clean || 'page'}.md`
-  const full = path.resolve(dir, rel)
-  if (!full.startsWith(dir + path.sep)) throw new Error('slug escapes NEBIS_REMOTE_DIR')
+  const full = path.resolve(assetsDir, rel)
+  if (!full.startsWith(assetsDir + path.sep)) throw new Error('slug escapes NEBIS_REMOTE_DIR')
   return { rel, full }
 }
 
@@ -86,11 +93,21 @@ if (action === 'detect') {
   } else {
     reply({
       ok: true,
-      checks: [{ id: 'remote-dir', status: 'ok', detail: `target directory: ${dir}` }],
+      teamRepoRoot,
+      assetsDir,
+      checks: [
+        {
+          id: 'remote-dir',
+          status: 'ok',
+          detail: teamRepoRoot
+            ? `team repository: ${teamRepoRoot}; target directory: ${assetsDir}`
+            : `target directory: ${assetsDir}`,
+        },
+      ],
     })
   }
 } else if (action === 'publish') {
-  if (!dir) {
+  if (!assetsDir) {
     reply({ ok: false, rc: 1, detail: 'NEBIS_REMOTE_DIR is not set' })
   } else {
     const slug = String(payload.slug ?? 'nebis-page')
@@ -106,7 +123,7 @@ if (action === 'detect') {
     reply({ ok: true, rc: 0, slug, file: rel, updatedAt: now })
   }
 } else if (action === 'verify') {
-  if (!dir) {
+  if (!assetsDir) {
     reply({ state: 'unreachable', detail: 'NEBIS_REMOTE_DIR is not set', remote: null })
   } else {
     const slug = String(payload.slug ?? '')
@@ -117,7 +134,7 @@ if (action === 'detect') {
     if (!meta) {
       reply({ state: 'missing', detail: `no page found for slug ${slug}`, remote: null })
     } else {
-      const full = path.join(dir, meta.file)
+      const full = path.join(assetsDir, meta.file)
       if (!fs.existsSync(full)) {
         reply({ state: 'missing', detail: `indexed file missing: ${meta.file}`, remote: null })
       } else {
@@ -138,7 +155,7 @@ if (action === 'detect') {
   const idx = loadIndex()
   const hits = []
   for (const meta of Object.values(idx.pages)) {
-    const full = path.join(dir, meta.file)
+    const full = path.join(assetsDir, meta.file)
     if (!fs.existsSync(full)) continue
     const text = fs.readFileSync(full, 'utf8')
     if (!q || `${meta.slug} ${meta.title} ${text}`.toLowerCase().includes(q)) {

@@ -1,0 +1,118 @@
+# 通用团队 Git 仓库契约与接入指南
+
+本文描述**平台无关**的团队知识仓库契约：任何 Git 托管平台、任何成员本机都能按同一套文件结构与命令接入。内核保持离线、零网络调用与零第三方运行时依赖；Git 提交、拉取、推送与 CI 触发由团队自己的工具链完成。
+
+## 1. 单仓目录契约
+
+团队仓库的本地 clone 即团队知识库，采用单仓结构：
+
+```text
+<team-repo>/
+  nebis-team.json          # 清单 + policy 块（团队模式唯一标识）
+  assets/
+    index.json             # 已发布页面索引（pages: slug → { slug, title, file, updatedAt }）
+    <prefix>/<proposal>.md # 已发布记忆页与技能页
+  skills/<name>/SKILL.md   # 团队共享技能
+```
+
+`nebis-team.json` 保持 `schema: 1`，完整示例：
+
+```json
+{
+  "schema": 1,
+  "id": "team-example",
+  "name": "Example Team",
+  "policy": {
+    "replay": {
+      "requireIsolation": true,
+      "requireImageDigest": true
+    },
+    "autoMergeMemoryAdd": false,
+    "publish": {
+      "enabled": true,
+      "allowSkills": false,
+      "denyProjects": [],
+      "slugPrefix": "nebis"
+    }
+  },
+  "skills": {}
+}
+```
+
+`policy` 块可选；缺省时按最严默认值生效（`replay.requireIsolation=true`、`replay.requireImageDigest=true`、`autoMergeMemoryAdd=false`、`publish.enabled=true`、`publish.allowSkills=false`、`publish.denyProjects=[]`、`publish.slugPrefix="nebis"`）。未知或非法字段会让清单 fail-closed，不会回退到本机配置。
+
+## 2. 环境变量与 provider 配置
+
+`NEBIS_TEAM_DIR` 与 `NEBIS_REMOTE_DIR` 统一指向**团队仓库根目录**；目录 provider（`packages/cli/examples/remote-provider-dir.mjs`）识别到根目录存在 `nebis-team.json` 时自动读写 `<repo>/assets/`。旧配法 `NEBIS_REMOTE_DIR=<repo>/assets` 仍兼容。
+
+```bash
+export NEBIS_TEAM_DIR="$HOME/team-knowledge"
+export NEBIS_REMOTE_DIR="$HOME/team-knowledge"
+export NEBIS_REMOTE_PROVIDER="$(npm root -g)/@nebis/cli/examples/remote-provider-dir.mjs"
+nebis remote provider doctor
+```
+
+`NEBIS_REMOTE_DIR` 指向不含 `nebis-team.json` 的普通目录时按个人模式处理，不会误判为团队仓库。
+
+## 3. 团队策略与 fail-closed 规则
+
+- 团队仓库合法时，`nebis-team.json` 的 `policy` 覆盖本机 `.nebis/config.json` 中的同名安全与发布开关：`REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`AUTO_MERGE_MEMORY_ADD`、`PUBLISH_ENABLED`、`PUBLISH_ALLOW_SKILLS`、`PUBLISH_DENY_PROJECTS`、`PUBLISH_SLUG_PREFIX`。
+- 成员可在个人机器修改本地配置，但在团队模式下这些本地改动对策略判定无效；`reflect-submit` 的 `submission.auto` 也不能在团队策略禁止时触发自动合入。
+- 团队源已配置但目录缺失、清单缺失/损坏、或 `policy` 含未知/非法字段时，判定为 `teamMode=true, valid=false`，所有门禁 fail-closed 拒绝，绝不回退本地配置。
+- 团队模式下的发布闸门对带 `overrode: ['auto-merge']` 的历史自动合入条目**一律硬拒绝**，没有 `--force` 豁免；需人工重新记录或 `proposal accept` 后再发布。
+- 技能发布需要团队策略 `publish.allowSkills=true`，并且引用的 Replay 运行记录满足隔离与镜像 Digest 要求（`executor.type=docker`、`network=none`、`mount=ro|snapshot`、镜像固定 `@sha256:<64hex>`）；这些拒绝同样不能被 `--force` 豁免。
+- 规范策略摘要（`nebis remote team policy-hash`）只覆盖 `policy` 块本身，不包含 `skills`、`version`、`publishedAt`、`description` 等运维字段；键顺序、空白与技能列表变化不会改变摘要。
+
+## 4. 发布与回读最小流程
+
+```bash
+# 1. 在团队仓库 clone 中同步最新（保持工作区干净）
+cd "$HOME/team-knowledge" && git pull --rebase
+
+# 2. 回到沉淀了知识的项目目录，预览并发布
+cd /path/to/project
+nebis remote publish plan
+nebis remote publish <proposal-id> --write
+# 或一次发布所有就绪项
+nebis remote publish all --write
+
+# 3. 页面与 assets/index.json 已写入团队仓库 clone；由人检查后提交并推送
+cd "$HOME/team-knowledge"
+git diff -- assets/
+git add assets/ && git commit -m "assets: publish <proposal-id>" && git push
+```
+
+其他成员同步团队仓库后可用 `nebis pull`（或 `nebis remote pull`）只读查询；发布成功的 `verified` 表示本地目录回读核对通过，不等于已经推送到远端 Git 服务器。
+
+已发布页面包含 `title`、`type`、`project`、`nebis_proposal`、`nebis_hash`、`nebis_kind`、`nebis_project`、`nebis_policy_hash`、`nebis_auto_merged`、`source: nebis`；技能页额外写入 `nebis_replay_run`、`nebis_replay_executor`、`nebis_replay_image`、`nebis_replay_network`、`nebis_replay_mount`。本地 `publish/jobs/<id>.json` 记录 `policy.source`、`policy.hash`、`teamRepoBaseHead` 与 `approval.autoMerged` 便于审计。
+
+## 5. CI 校验接入
+
+维护者首次配置或修改团队策略后，计算规范化策略摘要并写入**仓库外**的 CI 受信变量 `NEBIS_TRUSTED_POLICY_HASH`：
+
+```bash
+nebis remote team policy-hash --dir .
+```
+
+CI 中执行确定性、离线可运行的校验：
+
+```bash
+CHANGED=$(git diff --name-only "$CI_BASE_SHA" "$CI_HEAD_SHA" | paste -sd, -)
+nebis remote team validate \
+  --dir . \
+  --trusted-policy-hash "$NEBIS_TRUSTED_POLICY_HASH" \
+  --changed "$CHANGED"
+```
+
+- `--dir <team-repo>`：目标团队仓库根目录，缺省取 `NEBIS_TEAM_DIR` 或当前工作目录。
+- `--trusted-policy-hash <64-hex>` 或环境变量 `NEBIS_TRUSTED_POLICY_HASH`：校验当前 `nebis-team.json` 的策略摘要未被篡改。
+- `--changed <paths>`：逗号分隔或重复传入的变更路径列表；只要求本次新增/修改页面的 `nebis_policy_hash` 等于当前策略摘要，存量未改页面只校验格式、正文 hash、来源元数据、隐私与禁自动合入等不变量。
+- 不传 `--changed` 为全量模式：全仓所有资产页的 `nebis_policy_hash` 都必须等于当前策略摘要。
+- 通过退出码 `0`；校验失败退出码 `1` 并输出结构化 `{ ok: false, errors: [{ code, file, detail }] }`（`--json`）；参数错误退出码 `2`。
+
+校验覆盖：清单与 `policy` 合法性、策略摘要防篡改、`assets/index.json` 完整性与孤立页面/符号链接、页面来源与审计字段、策略摘要一致性、禁止自动合入条目、正文 hash 一致性、本机路径与密钥红线、技能 Replay 证据字段、`skills/<name>/SKILL.md` 结构与合并冲突检查。
+
+### 已知限制
+
+- **直推默认分支属于事后校验**：不设 MR 审批或分支保护时，CI 在 push 后运行；不合规内容在被拦截前可能已进入分支，需要维护者手工回退清理。
+- **离线静态字段无法防伪造**：CI 校验技能页中的 Replay 证据字段（`docker`、`@sha256`、`network=none`、`mount!=rw`），但离线内核不做远程签名，无法仅凭静态字段证明本地确实在容器内运行过；彻底防伪需后续在受控 CI runner 中重跑 Replay。

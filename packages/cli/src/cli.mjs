@@ -32,7 +32,6 @@ import { cmdReplay } from './commands-replay.mjs'
 import { cmdSchedule } from './commands-schedule.mjs'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.mjs'
 import { cmdUsage } from './commands-usage.mjs'
-
 const HELP_SHORT = `nebis ${VERSION}: a local, auditable asset layer for AI collaboration
 
 Usage: nebis <command> [options]
@@ -58,7 +57,6 @@ Command groups:
 
 Run \`nebis --help --all\` to list all top-level commands and every flag.
 `
-
 const COMMAND_GROUPS = {
   asset: {
     status: 'active',
@@ -68,7 +66,7 @@ const COMMAND_GROUPS = {
   remote: {
     status: 'active',
     description: 'Team and remote knowledge provider operations.',
-    commands: ['provider', 'publish', 'pull', 'promote'],
+    commands: ['provider', 'publish', 'pull', 'promote', 'team'],
   },
   ops: {
     status: 'active',
@@ -82,7 +80,7 @@ const HELP = `nebis ${VERSION}: a local, auditable asset layer for AI collaborat
 Usage: nebis <command> [options]
 
   asset <cmd>             group: skills, knowledge, proposal, replay, quality checks
-  remote <cmd>            group: provider, publish, pull, promote
+  remote <cmd>            group: provider, publish, pull, promote, team
   ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, report, hook
 
   init                    create the store for a scope (default: project)
@@ -162,6 +160,7 @@ Usage: nebis <command> [options]
   publish status [--verify]  local publish jobs; --verify re-reads the team brain
   publish retry [--all]   retry jobs whose failure was believed temporary
   publish withdraw <id>   mark a page for removal; the platform has no delete path
+  remote team policy-hash|validate  canonical policy SHA-256 / CI validation of a team repo
 
 Options:
   --scope <project|user>  which state root to act on
@@ -192,7 +191,10 @@ Options:
                           pass --tool and --source so the row can count as host evidence
   --list                  with pull or mcp: list recent remote pages or MCP tools
   --review-token <hash>   require an unchanged proposal accept <id> snapshot
-  --dir <path>            additional skills directory for a read-only skill audit
+  --dir <path>            with skills: extra audit dir; with remote team: team repo root (default NEBIS_TEAM_DIR/cwd)
+  --trusted-policy-hash <hex>  with remote team validate: expected policy SHA-256 (or NEBIS_TRUSTED_POLICY_HASH)
+  --changed <paths>       with remote team validate: comma-separated or repeated changed paths
+  --allow-unsafe-local    with replay run: permit an unisolated local shell
   --skill <name>          select a skill for improve, add or export --pack
   --draft                 request a change draft (improve, import, add)
   --task-type <type>      with recall --preview: simple-qa, bugfix, complex-dev, default or auto
@@ -229,9 +231,7 @@ Options:
   -h, --help
   -v, --version
 `
-
 /* ------------------------------------------------------------------ main */
-
 function assertNoRepeatedFlags(argv) {
   const seen = new Map()
   for (let i = 0; i < argv.length; i += 1) {
@@ -244,13 +244,12 @@ function assertNoRepeatedFlags(argv) {
     const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
-    if (seen.has(name)) {
+    if (seen.has(name) && name !== '--changed') {
       throw new Error(`${name} was given twice (${seen.get(name)}, ${value}); pass it once`)
     }
     seen.set(name, value)
   }
 }
-
 /** The command a group path ends at (`ops hook` → `hook`). */
 function leafCommand(command, args) {
   let current = command
@@ -275,7 +274,6 @@ function rawFlagValue(argv, name) {
   }
   return undefined
 }
-
 export async function main(argv = process.argv.slice(2)) {
   function parse(strict) {
     return parseArgs({
@@ -300,11 +298,14 @@ export async function main(argv = process.argv.slice(2)) {
         uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
-        'auto-recall': { type: 'boolean', default: false }, 'allow-unsafe-local': { type: 'boolean', default: false },
+        'auto-recall': { type: 'boolean', default: false },
+        'allow-unsafe-local': { type: 'boolean', default: false },
         preview: { type: 'boolean', default: false },
         html: { type: 'boolean', default: false },
         'review-token': { type: 'string' },
         dir: { type: 'string' },
+        'trusted-policy-hash': { type: 'string' },
+        changed: { type: 'string', multiple: true },
         skill: { type: 'string' },
         draft: { type: 'boolean' },
         'no-export': { type: 'boolean', default: false },
@@ -388,13 +389,12 @@ export async function main(argv = process.argv.slice(2)) {
     reportCrash(err)
   }
 }
-
 function commandFlagError(command, flags, args) {
   const owners = {
-    delivery: 'usage', check: 'reflect-submit', dir: 'skills',
+    delivery: 'usage', check: 'reflect-submit',
     title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add', 'valid-until': 'add',
     runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
-    'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish',
+    'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish', 'trusted-policy-hash': 'team', changed: 'team',
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
     'task-type': 'recall', 'auto-recall': 'adapters', command: 'adapters',
     reason: 'proposal', html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
@@ -405,6 +405,7 @@ function commandFlagError(command, flags, args) {
   for (const [flag, owner] of Object.entries(owners)) {
     if (active(flag) && command !== owner) return `--${flag} is only for ${owner}`
   }
+  if (active('dir') && command !== 'skills' && command !== 'team') return '--dir is only for skills or remote team'
   // Flags several commands share. A flag nobody consumes on this command used
   // to be accepted silently (`status --runs 5`, `gc --days 7`), so a typo or a
   // wrong command looked like it had taken effect.
@@ -461,7 +462,6 @@ function commandFlagError(command, flags, args) {
     return '--expect-attempt requires --expect-batch and a nonnegative integer'
   }
 }
-
 async function dispatch(command, flags, args, cwd) {
   if (Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, command)) {
     const group = COMMAND_GROUPS[command]
@@ -479,6 +479,7 @@ async function dispatch(command, flags, args, cwd) {
     if (!group.commands.includes(sub)) {
       die(`unknown ${command} subcommand: ${oneLine(sub)} (known: ${group.commands.join(', ')})`, 2)
     }
+    if (command === 'remote' && sub === 'team') return (await import('./team-validate.mjs')).cmdRemoteTeam(flags, rest, cwd)
     return dispatch(sub, flags, rest, cwd)
   }
   const error = commandFlagError(command, flags, args)

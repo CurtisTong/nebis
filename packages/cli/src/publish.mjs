@@ -32,6 +32,8 @@ import { die, loadConfig, out, resolveContext, warn } from './cli-core.mjs'
 import { layout, listProposals, readMemory, readReplayRun } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
 import { findSecrets, scanProposalSecrets } from './secrets.mjs'
+import { digestPinned, isolatedExecutor } from './risk.mjs'
+import { canonicalTeamPolicy, teamPolicyHash } from './team.mjs'
 import { acquireFileLock, appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.mjs'
 import { findProjectRoot } from './scope.mjs'
 
@@ -104,7 +106,51 @@ const RETRYABLE = new Set(['retryable-failure', 'sending'])
  * policy hash it was published under, so "which rules allowed this" is
  * answerable from the job itself even after the config changes.
  */
-export function readPolicy(config = {}) {
+export function readPolicy(config = {}, teamState = null) {
+  const state = teamState ?? config?.__teamState ?? null
+  if (state?.teamMode === true) {
+    if (state.valid !== true) {
+      const result = {
+        enabled: false,
+        allowSkills: false,
+        denyProjects: [],
+        prefix: 'nebis',
+        type: 'convention',
+        hash: null,
+        policyHash: null,
+        requireIsolation: true,
+        requireImageDigest: true,
+        autoMergeMemoryAdd: false,
+        source: 'team',
+        teamInvalid: true,
+        teamProblems: Array.isArray(state.problems) ? state.problems : [],
+        teamInvalidReason: `team-manifest-invalid(${teamProblemText(state.problems)})`,
+      }
+      if (typeof state.root === 'string' && state.root !== '') {
+        Object.defineProperty(result, 'teamRoot', { value: state.root, enumerable: false })
+      }
+      return result
+    }
+    const policy = canonicalTeamPolicy(state.policy ?? {})
+    const hash = state.policyHash ?? teamPolicyHash(policy)
+    const result = {
+      enabled: policy.publish.enabled,
+      allowSkills: policy.publish.allowSkills,
+      denyProjects: [...policy.publish.denyProjects],
+      prefix: policy.publish.slugPrefix,
+      type: 'convention',
+      hash,
+      policyHash: hash,
+      requireIsolation: policy.replay.requireIsolation,
+      requireImageDigest: policy.replay.requireImageDigest,
+      autoMergeMemoryAdd: policy.autoMergeMemoryAdd,
+      source: 'team',
+    }
+    if (typeof state.root === 'string' && state.root !== '') {
+      Object.defineProperty(result, 'teamRoot', { value: state.root, enumerable: false })
+    }
+    return result
+  }
   const enabled = config.PUBLISH_ENABLED !== false
   const allowSkills = config.PUBLISH_ALLOW_SKILLS === true
   const denyProjects = Array.isArray(config.PUBLISH_DENY_PROJECTS)
@@ -115,7 +161,33 @@ export function readPolicy(config = {}) {
     : 'nebis'
   const type = 'convention'
   const hash = sha256(JSON.stringify({ enabled, allowSkills, denyProjects: [...denyProjects].sort(), prefix })).slice(0, 12)
-  return { enabled, allowSkills, denyProjects, prefix, type, hash }
+  const requireIsolation = config.REPLAY_REQUIRE_ISOLATION === true
+  const requireImageDigest = config.REPLAY_REQUIRE_IMAGE_DIGEST === true
+  const autoMergeMemoryAdd = config.AUTO_MERGE_MEMORY_ADD === true
+  const policyHash = sha256(
+    JSON.stringify({
+      enabled,
+      allowSkills,
+      denyProjects: [...denyProjects].sort(),
+      prefix,
+      requireIsolation,
+      requireImageDigest,
+      autoMergeMemoryAdd,
+    }),
+  )
+  return {
+    enabled,
+    allowSkills,
+    denyProjects,
+    prefix,
+    type,
+    hash,
+    policyHash,
+    requireIsolation,
+    requireImageDigest,
+    autoMergeMemoryAdd,
+    source: 'local',
+  }
 }
 
 /* ------------------------------------------------------- project identity */
@@ -173,6 +245,77 @@ function gitRemote(root) {
     const text = fs.readFileSync(path.join(root, '.git', 'config'), 'utf8')
     const match = /\[remote "origin"\][^\[]*?url\s*=\s*(\S+)/.exec(text)
     return match ? match[1].trim() : null
+  } catch {
+    return null
+  }
+}
+
+function hexHead(value) {
+  const text = String(value ?? '').trim()
+  return /^[0-9a-f]{40}$/i.test(text) ? text.toLowerCase() : null
+}
+
+function gitCommonDir(gitDir) {
+  try {
+    const text = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()
+    if (!text) return gitDir
+    return path.resolve(gitDir, text)
+  } catch {
+    return gitDir
+  }
+}
+
+/**
+ * Read the HEAD commit without spawning git.
+ *
+ * Handles a normal `.git` directory, detached HEAD, loose refs, packed refs,
+ * and `.git` files written by worktrees/submodules. Returns null for anything
+ * that is not a readable Git checkout rather than making publish fail.
+ */
+export function readGitHead(repoRoot) {
+  if (typeof repoRoot !== 'string' || repoRoot === '') return null
+  try {
+    const dotgit = path.join(repoRoot, '.git')
+    let gitDir = dotgit
+    const stat = fs.lstatSync(dotgit)
+    if (stat.isFile()) {
+      const text = fs.readFileSync(dotgit, 'utf8')
+      const match = /^gitdir:\s*(.+)$/m.exec(text)
+      if (!match) return null
+      gitDir = path.resolve(repoRoot, match[1].trim())
+    } else if (!stat.isDirectory()) {
+      return null
+    }
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim()
+    const detached = hexHead(head)
+    if (detached) return detached
+    const ref = /^ref:\s*(.+)$/.exec(head)
+    if (!ref) return null
+    const refName = ref[1].trim()
+    if (!refName || refName.includes('..') || path.isAbsolute(refName)) return null
+    const common = gitCommonDir(gitDir)
+    for (const base of gitDir === common ? [gitDir] : [gitDir, common]) {
+      try {
+        const loose = hexHead(fs.readFileSync(path.join(base, refName), 'utf8'))
+        if (loose) return loose
+      } catch {
+        /* try packed-refs */
+      }
+    }
+    try {
+      const packed = fs.readFileSync(path.join(common, 'packed-refs'), 'utf8')
+      for (const line of packed.split(/\r?\n/)) {
+        if (!line || line.startsWith('#') || line.startsWith('^')) continue
+        const [sha, name] = line.trim().split(/\s+/, 2)
+        if (name === refName) {
+          const value = hexHead(sha)
+          if (value) return value
+        }
+      }
+    } catch {
+      /* no packed refs */
+    }
+    return null
   } catch {
     return null
   }
@@ -238,6 +381,24 @@ export function renderBody({ proposal, item, policy, publishedAt }) {
   }
   const skillBody =
     proposal.scope === 'skill' ? ['## Skill body', '', `${fenceFor(text)}markdown`, text, fenceFor(text)].join('\n') : text
+  const scalar = (value, fallback = 'unknown') => oneLine(String(value ?? fallback))
+  const policyHash = String(
+    policy?.policyHash ??
+      (typeof policy?.hash === 'string' && /^[a-f0-9]{64}$/.test(policy.hash) ? policy.hash : sha256(JSON.stringify(policy ?? {}))),
+  )
+  const autoMerged = isAutoMergedProposal(proposal)
+  const replay = item.replay ?? proposal.replay ?? {}
+  const executor = replay.executor && typeof replay.executor === 'object' ? replay.executor : {}
+  const replayLines =
+    item.kind === 'skill'
+      ? [
+          `nebis_replay_run: ${scalar(replay.runId ?? proposal.replay?.runId)}`,
+          `nebis_replay_executor: ${scalar(replay.executorType ?? executor.type)}`,
+          `nebis_replay_image: ${scalar(replay.image ?? executor.image)}`,
+          `nebis_replay_network: ${scalar(replay.network ?? executor.network)}`,
+          `nebis_replay_mount: ${scalar(replay.mount ?? executor.mount)}`,
+        ]
+      : []
   return [
     '---',
     `title: ${yamlString(item.title)}`,
@@ -247,6 +408,9 @@ export function renderBody({ proposal, item, policy, publishedAt }) {
     `nebis_hash: ${item.bodyHash}`,
     `nebis_kind: ${item.kind}`,
     `nebis_project: ${item.project.id}`,
+    `nebis_policy_hash: ${policyHash}`,
+    `nebis_auto_merged: ${autoMerged}`,
+    ...replayLines,
     'source: nebis',
     '---',
     '',
@@ -255,7 +419,7 @@ export function renderBody({ proposal, item, policy, publishedAt }) {
     skillBody,
     '',
     '---',
-    `来源：Nebis 提案 \`${item.proposalId}\` · 类型 ${item.kind} · 项目 ${item.project.id} · 正文 sha256:${item.bodyHash} · 批准于 ${date}`,
+    `来源：Nebis 提案 \`${item.proposalId}\` · 类型 ${item.kind} · 项目 ${item.project.id} · 正文 sha256:${item.bodyHash} · 策略 sha256:${policyHash.slice(0, 12)} · 批准于 ${date}`,
     '',
     '这条知识由成员在 Nebis 中批准后，经平台团队写入 wrapper 发布。它只包含知识正文，不包含原始会话记录。',
     '',
@@ -270,6 +434,38 @@ export function renderBody({ proposal, item, policy, publishedAt }) {
  * The reasons are returned even when one is enough to refuse: a member reading
  * `publish plan` sees the whole list rather than fixing one and meeting the next.
  */
+export function isAutoMergedProposal(proposal) {
+  return Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge')
+}
+
+function teamProblemText(problems) {
+  const list = (Array.isArray(problems) ? problems : []).map((entry) =>
+    oneLine(String(entry?.detail ?? entry?.kind ?? entry ?? 'invalid team manifest')),
+  )
+  return list.length > 0 ? list.join('; ') : 'invalid team manifest'
+}
+
+function replayExecutorOf(replay) {
+  if (replay?.executor && typeof replay.executor === 'object' && !Array.isArray(replay.executor)) {
+    return replay.executor
+  }
+  if (replay && (replay.executorType !== undefined || replay.image !== undefined)) {
+    return {
+      type: replay.executorType,
+      ...(replay.image !== undefined ? { image: replay.image } : {}),
+      ...(replay.network !== undefined ? { network: replay.network } : {}),
+      ...(replay.mount !== undefined ? { mount: replay.mount } : {}),
+      args: Array.isArray(replay.args) ? replay.args : [],
+    }
+  }
+  return null
+}
+
+function executorSummary(executor) {
+  if (!executor || typeof executor !== 'object') return 'executor=unrecorded'
+  return `executor=${oneLine(executor.type ?? 'unrecorded')}, network=${oneLine(executor.network ?? 'unrecorded')}, mount=${oneLine(executor.mount ?? 'unrecorded')}`
+}
+
 export function eligibilityOf({
   proposal,
   policy,
@@ -279,7 +475,11 @@ export function eligibilityOf({
   replay = null,
 }) {
   const reasons = []
+  if (policy.teamInvalid) reasons.push(`team-manifest-invalid(${teamProblemText(policy.teamProblems)})`)
   if (!policy.enabled) reasons.push('publishing-disabled(PUBLISH_ENABLED=false)')
+  if (policy.source === 'team' && isAutoMergedProposal(proposal)) {
+    reasons.push('auto-merged-not-human-approved(re-record or accept manually before publishing to team)')
+  }
   if (proposal?.scope === 'skill') {
     if (!policy.allowSkills) reasons.push('skills-not-enabled(PUBLISH_ALLOW_SKILLS=false)')
     if (!proposal.replay || typeof proposal.replay !== 'object') reasons.push('skill-without-replay-gate')
@@ -301,6 +501,25 @@ export function eligibilityOf({
         reasons.push(
           `skill-replay-expired(${Math.floor(replay.ageDays)}d > REPLAY_RETENTION_DAYS ${replay.retentionDays}d)`,
         )
+      } else {
+        const executor = replayExecutorOf(replay)
+        if (
+          policy.source === 'team'
+            ? replay.verdict !== 'improved'
+            : typeof replay.verdict === 'string' && replay.verdict !== 'improved'
+        ) {
+          reasons.push(`skill-replay-not-improved(verdict=${oneLine(replay.verdict ?? 'missing')})`)
+        }
+        if (policy.requireIsolation === true && !isolatedExecutor(executor)) {
+          reasons.push(`skill-replay-not-isolated(${executorSummary(executor)})`)
+        }
+        if (
+          policy.requireIsolation === true &&
+          policy.requireImageDigest === true &&
+          !digestPinned(executor)
+        ) {
+          reasons.push(`skill-replay-no-image-digest(image=${oneLine(executor?.image ?? 'none')})`)
+        }
       }
     }
   } else if (proposal?.scope !== 'memory') {
@@ -331,7 +550,7 @@ export function eligibilityOf({
 }
 
 /** A path that names this machine is not knowledge the team can use. */
-function localPathIn(text) {
+export function localPathIn(text) {
   const value = String(text ?? '')
   const home = os.homedir()
   if (home && home.length > 1 && value.includes(home)) return home
@@ -375,10 +594,19 @@ export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }) {
     }
   }
   const when = run === null ? NaN : Date.parse(run.finished ?? run.started ?? '')
+  const executor =
+    run && run.executor && typeof run.executor === 'object' && !Array.isArray(run.executor) ? run.executor : null
   return {
     found: run !== null,
     ageDays: Number.isFinite(when) ? Math.max(0, (Date.now() - when) / 86400000) : null,
     retentionDays,
+    runId: run?.id ?? (typeof runId === 'string' ? runId : null),
+    verdict: typeof run?.verdict === 'string' ? run.verdict : null,
+    executor,
+    executorType: typeof executor?.type === 'string' ? executor.type : null,
+    image: typeof executor?.image === 'string' ? executor.image : null,
+    network: typeof executor?.network === 'string' ? executor.network : null,
+    mount: typeof executor?.mount === 'string' ? executor.mount : null,
   }
 }
 
@@ -397,13 +625,14 @@ export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.
   })
   const text = knowledgeText(proposal)
   const bodyHash = bodyHashOf({ kind: proposal.scope, text, projectId: project.id })
+  const replay = proposal.scope === 'skill' ? replayEvidenceOf({ proposal, storeScope, cwd, config }) : null
   const reasons = eligibilityOf({
     proposal,
     policy,
     project,
     storeScope,
     text,
-    replay: proposal.scope === 'skill' ? replayEvidenceOf({ proposal, storeScope, cwd, config }) : null,
+    replay,
   })
   const approved = bucket === 'merged'
   if (!approved) reasons.unshift(`not-approved(${bucket === 'pending' ? 'pending' : String(bucket)})`)
@@ -424,6 +653,7 @@ export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.
     project: { name: project.name, id: project.id },
     risk: proposal.risk ?? null,
     storeScope,
+    ...(proposal.scope === 'skill' ? { replay } : {}),
   }
 }
 
@@ -742,6 +972,19 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
   const existing = readJob(scope, item.proposalId, { cwd })
   // `readJson` can return an array or a string; only a plain object is a job.
   const usable = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null
+  const baseHead = policy.source === 'team' && typeof policy.teamRoot === 'string' ? readGitHead(policy.teamRoot) : null
+  const autoMerged = policy.source === 'team' ? false : isAutoMergedProposal(proposal)
+  const policyRecord = {
+    hash: policy.hash,
+    source: policy.source ?? 'local',
+    enabled: policy.enabled,
+    allowSkills: policy.allowSkills,
+    denyProjects: policy.denyProjects,
+    prefix: policy.prefix,
+    requireIsolation: policy.requireIsolation === true,
+    requireImageDigest: policy.requireImageDigest === true,
+    autoMergeMemoryAdd: policy.autoMergeMemoryAdd === true,
+  }
   let job = usable ?? {
     schema: SCHEMA,
     proposalId: item.proposalId,
@@ -754,8 +997,9 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
     idempotencyKey: item.idempotencyKey,
     type: policy.type,
     project: item.project,
-    policy: { hash: policy.hash, enabled: policy.enabled, allowSkills: policy.allowSkills, denyProjects: policy.denyProjects, prefix: policy.prefix },
-    approval: { bucket: 'merged', appliedAt: proposal.appliedAt ?? null },
+    policy: policyRecord,
+    approval: { bucket: 'merged', appliedAt: proposal.appliedAt ?? null, autoMerged },
+    teamRepoBaseHead: baseHead,
     state: 'approved',
     reason: null,
     createdAt: nowIso(),
@@ -785,6 +1029,9 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
         idempotencyKey: item.idempotencyKey,
         type: policy.type,
         project: item.project,
+        policy: policyRecord,
+        approval: { bucket: 'merged', appliedAt: proposal.appliedAt ?? null, autoMerged },
+        teamRepoBaseHead: baseHead,
         state: 'needs-review',
         reason: `job-inconsistent: ${integrity.reason}`,
         detail: 'the local job file could not be trusted; inspect or delete it before publishing',
@@ -798,6 +1045,16 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
       { cwd },
     )
     return { job, item, write: false, result: null, verified: null, refused: integrity.reason }
+  }
+  job = {
+    ...job,
+    policy: { ...(job.policy ?? {}), ...policyRecord },
+    approval: {
+      ...(job.approval ?? { bucket: 'merged' }),
+      appliedAt: job.approval?.appliedAt ?? proposal.appliedAt ?? null,
+      autoMerged,
+    },
+    teamRepoBaseHead: baseHead,
   }
 
   // A page a team admin has been asked to remove must not be quietly re-published
@@ -983,7 +1240,8 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
 /* ------------------------------------------------------------------ output */
 
 function policyLine(policy) {
-  return `policy: enabled=${policy.enabled} allowSkills=${policy.allowSkills} denyProjects=[${policy.denyProjects.join(', ')}] prefix=${policy.prefix} (${policy.hash})`
+  const base = `policy: enabled=${policy.enabled} allowSkills=${policy.allowSkills} denyProjects=[${policy.denyProjects.join(', ')}] prefix=${policy.prefix} (${policy.hash})`
+  return policy.teamInvalid ? `${base}\nteam-manifest-invalid(${teamProblemText(policy.teamProblems)})` : base
 }
 
 function itemLine(item, job) {
@@ -1111,8 +1369,8 @@ export function cmdProvider(flags, args, cwd) {
 }
 
 export function cmdPublish(flags, args, cwd) {
-  const { scope, config } = resolveContext({ flags, cwd })
-  const policy = readPolicy(config)
+  const { scope, config, teamState } = resolveContext({ flags, cwd })
+  const policy = readPolicy(config, teamState)
   const activeProvider = resolveRemoteProvider({ config, env: process.env })
   // The resolved provider is the only source of provider identity in payloads
   // and job records; with none configured it is `null` (and the actions that
@@ -1237,6 +1495,10 @@ export function cmdPublish(flags, args, cwd) {
       'this is a plan: nothing was written. Add --write to `nebis publish <id>` to publish one.',
     ].join('\n')
     out(payload, flags.json, text)
+    if (policy.teamInvalid) {
+      warn(`team-manifest-invalid(${teamProblemText(policy.teamProblems)})`)
+      process.exitCode = 3
+    }
     return
   }
 
@@ -1341,6 +1603,10 @@ export function cmdPublish(flags, args, cwd) {
         'this is a plan: nothing was written. Add --write to publish them, one at a time, each under its own lock.',
       ].join('\n')
       out(payload, flags.json, text)
+      if (policy.teamInvalid) {
+        warn(`team-manifest-invalid(${teamProblemText(policy.teamProblems)})`)
+        process.exitCode = 3
+      }
       return
     }
 
@@ -1397,6 +1663,7 @@ export function cmdPublish(flags, args, cwd) {
     // Nothing attempted and something a person has to look at is not a clean
     // sweep; something attempted and verified is, even if another item waits.
     const waitingOnPerson =
+      policy.teamInvalid ||
       unreadable.length > 0 ||
       skipped.some(
         (entry) =>
@@ -1559,6 +1826,10 @@ export function cmdPublish(flags, args, cwd) {
           : 'this proposal cannot be published as it stands',
     ].join('\n')
     out(payload, flags.json, text)
+    if (policy.teamInvalid) {
+      warn(`team-manifest-invalid(${teamProblemText(policy.teamProblems)})`)
+      process.exitCode = 3
+    }
     return
   }
 

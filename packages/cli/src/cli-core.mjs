@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { oneLine, readJson } from './util.mjs'
 import { chineseError, chineseText } from './locale.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, scopeRoot } from './scope.mjs'
+import { applyTeamPolicy, resolveTeamMode } from './team.mjs'
 
 export const KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const KERNEL_PKG = readJson(path.join(KERNEL_ROOT, 'package.json'), {})
@@ -163,9 +164,14 @@ export function out(value, asJson, raw) {
   else process.stdout.write((raw ?? JSON.stringify(value, null, 2)) + '\n')
 }
 
-export function loadConfig(cwd, home = os.homedir()) {
-  const { __sources, ...config } = resolveConfig({ cwd, home })
-  return config
+function loadConfigWithTeam(cwd, home, env) {
+  const { __sources, ...raw } = resolveConfig({ cwd, home })
+  const teamState = resolveTeamMode({ cwd, home, env, config: raw })
+  return { config: applyTeamPolicy(raw, teamState), teamState }
+}
+
+export function loadConfig(cwd, home = os.homedir(), env = process.env) {
+  return loadConfigWithTeam(cwd, home, env).config
 }
 
 /**
@@ -175,10 +181,10 @@ export function loadConfig(cwd, home = os.homedir()) {
  * in different orders; one helper keeps the project/home guard and config
  * precedence identical everywhere.
  */
-export function resolveContext({ flags = {}, cwd = process.cwd(), home = os.homedir() } = {}) {
+export function resolveContext({ flags = {}, cwd = process.cwd(), home = os.homedir(), env = process.env } = {}) {
   const scope = resolvedScope(flags, cwd)
-  const config = loadConfig(cwd, home)
-  return { scope, root: scopeRoot(scope, { cwd, home }), config, cwd, home }
+  const { config, teamState } = loadConfigWithTeam(cwd, home, env)
+  return { scope, root: scopeRoot(scope, { cwd, home }), config, teamState, cwd, home }
 }
 
 /** Process exit codes shared by commands that report a partial failure. */

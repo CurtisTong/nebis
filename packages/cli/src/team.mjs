@@ -44,10 +44,43 @@ const MAX_SKILL_BYTES = 256 * 1024
  * kernel takes from config.
  */
 export function teamRoot({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
-  const configured = env.NEBIS_TEAM_DIR ?? config.TEAM_DIR
-  if (typeof configured !== 'string' || configured.trim() === '') return null
-  const expanded = configured.startsWith('~/') ? path.join(home, configured.slice(2)) : configured
+  const configured =
+    typeof env.NEBIS_TEAM_DIR === 'string' && env.NEBIS_TEAM_DIR.trim() !== ''
+      ? env.NEBIS_TEAM_DIR
+      : config.TEAM_DIR
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    return resolveConfiguredPath(configured, cwd, home)
+  }
+  // The directory provider can share the repository root with the manifest;
+  // the old `NEBIS_REMOTE_DIR=<repo>/assets` layout is recognised by looking
+  // one level up. An ordinary directory without a manifest is not a team source.
+  if (typeof env.NEBIS_REMOTE_DIR === 'string' && env.NEBIS_REMOTE_DIR.trim() !== '') {
+    return remoteTeamRoot(env.NEBIS_REMOTE_DIR, cwd, home)
+  }
+  return null
+}
+
+function resolveConfiguredPath(value, cwd, home) {
+  const expanded = value.startsWith('~/') ? path.join(home, value.slice(2)) : value
   return path.resolve(cwd, expanded)
+}
+
+function hasManifest(dir) {
+  try {
+    return fs.statSync(path.join(dir, TEAM_MANIFEST)).isFile()
+  } catch {
+    return false
+  }
+}
+
+function remoteTeamRoot(value, cwd, home) {
+  const dir = resolveConfiguredPath(value, cwd, home)
+  if (hasManifest(dir)) return dir
+  if (path.basename(dir) === 'assets') {
+    const parent = path.dirname(dir)
+    if (hasManifest(parent)) return parent
+  }
+  return null
 }
 
 function isDirectory(p) {
@@ -62,8 +95,128 @@ function problem(kind, file, detail) {
   return { kind, file, detail }
 }
 
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * The normalised policy block: defaults filled, key order fixed, deny list
+ * trimmed/deduplicated/sorted. The hash covers this structure only, never
+ * operational fields such as `skills`, `version` or `publishedAt`.
+ */
+export function canonicalTeamPolicy(policy = {}) {
+  const source = plainObject(policy) ? policy : {}
+  const replay = plainObject(source.replay) ? source.replay : {}
+  const publish = plainObject(source.publish) ? source.publish : {}
+  const denyProjects = Array.isArray(publish.denyProjects)
+    ? [...new Set(publish.denyProjects.map((name) => String(name).trim()).filter(Boolean))].sort()
+    : []
+  const slugPrefix =
+    typeof publish.slugPrefix === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(publish.slugPrefix)
+      ? publish.slugPrefix
+      : 'nebis'
+  return {
+    autoMergeMemoryAdd: source.autoMergeMemoryAdd === true,
+    publish: {
+      allowSkills: publish.allowSkills === true,
+      denyProjects,
+      enabled: publish.enabled !== false,
+      slugPrefix,
+    },
+    replay: {
+      requireImageDigest: replay.requireImageDigest !== false,
+      requireIsolation: replay.requireIsolation !== false,
+    },
+  }
+}
+
+/** The 64-hex SHA-256 of the canonical policy block. */
+export function teamPolicyHash(policy) {
+  return sha256(JSON.stringify(canonicalTeamPolicy(policy)))
+}
+
+function normalizePolicy(raw, file) {
+  const problems = []
+  const policy = canonicalTeamPolicy({})
+  if (raw === undefined) return { policy, problems }
+  if (!plainObject(raw)) {
+    problems.push(problem('manifest-policy', file, 'the team manifest "policy" must be a JSON object'))
+    return { policy: null, problems }
+  }
+  const checkKeys = (object, allowed, label) => {
+    for (const key of Object.keys(object)) {
+      if (!allowed.includes(key)) {
+        problems.push(problem('manifest-policy', file, `${label} has an unknown field ${JSON.stringify(key)}`))
+      }
+    }
+  }
+  checkKeys(raw, ['replay', 'autoMergeMemoryAdd', 'publish'], 'policy')
+  if (raw.autoMergeMemoryAdd !== undefined) {
+    if (typeof raw.autoMergeMemoryAdd !== 'boolean') {
+      problems.push(problem('manifest-policy', file, 'policy.autoMergeMemoryAdd must be true or false'))
+    } else {
+      policy.autoMergeMemoryAdd = raw.autoMergeMemoryAdd
+    }
+  }
+  if (raw.replay !== undefined) {
+    if (!plainObject(raw.replay)) {
+      problems.push(problem('manifest-policy', file, 'policy.replay must be a JSON object'))
+    } else {
+      checkKeys(raw.replay, ['requireIsolation', 'requireImageDigest'], 'policy.replay')
+      for (const key of ['requireIsolation', 'requireImageDigest']) {
+        if (raw.replay[key] === undefined) continue
+        if (typeof raw.replay[key] !== 'boolean') {
+          problems.push(problem('manifest-policy', file, `policy.replay.${key} must be true or false`))
+        } else {
+          policy.replay[key] = raw.replay[key]
+        }
+      }
+    }
+  }
+  if (raw.publish !== undefined) {
+    if (!plainObject(raw.publish)) {
+      problems.push(problem('manifest-policy', file, 'policy.publish must be a JSON object'))
+    } else {
+      checkKeys(raw.publish, ['enabled', 'allowSkills', 'denyProjects', 'slugPrefix'], 'policy.publish')
+      for (const key of ['enabled', 'allowSkills']) {
+        if (raw.publish[key] === undefined) continue
+        if (typeof raw.publish[key] !== 'boolean') {
+          problems.push(problem('manifest-policy', file, `policy.publish.${key} must be true or false`))
+        } else {
+          policy.publish[key] = raw.publish[key]
+        }
+      }
+      if (raw.publish.denyProjects !== undefined) {
+        if (!Array.isArray(raw.publish.denyProjects)) {
+          problems.push(problem('manifest-policy', file, 'policy.publish.denyProjects must be an array of project names'))
+        } else {
+          const names = []
+          for (const entry of raw.publish.denyProjects) {
+            if (typeof entry !== 'string' || entry.trim() === '') {
+              problems.push(problem('manifest-policy', file, 'policy.publish.denyProjects must contain non-empty strings'))
+              break
+            }
+            names.push(entry.trim())
+          }
+          policy.publish.denyProjects = [...new Set(names)].sort()
+        }
+      }
+      if (raw.publish.slugPrefix !== undefined) {
+        if (typeof raw.publish.slugPrefix !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(raw.publish.slugPrefix)) {
+          problems.push(
+            problem('manifest-policy', file, 'policy.publish.slugPrefix must match /^[a-z0-9][a-z0-9-]*$/'),
+          )
+        } else {
+          policy.publish.slugPrefix = raw.publish.slugPrefix
+        }
+      }
+    }
+  }
+  return { policy: problems.length > 0 ? null : policy, problems }
+}
+
 /** The manifest fields the kernel reads; anything else is the provider's. */
-function readManifest(root) {
+export function readManifest(root) {
   const file = path.join(root, TEAM_MANIFEST)
   let text
   try {
@@ -149,6 +302,8 @@ function readManifest(root) {
       }
     }
   }
+  const normalizedPolicy = normalizePolicy(parsed.policy, file)
+  problems.push(...normalizedPolicy.problems)
   if (problems.length > 0) return { file, manifest: null, problems }
   return {
     file,
@@ -161,9 +316,115 @@ function readManifest(root) {
       provider: typeof parsed.provider === 'string' ? parsed.provider : null,
       description: typeof parsed.description === 'string' ? parsed.description : null,
       governed,
+      policy: normalizedPolicy.policy,
     },
     problems,
   }
+}
+
+/**
+ * Unified team-mode detection.
+ *
+ * Explicit team sources (`NEBIS_TEAM_DIR`, `config.TEAM_DIR`) that are missing
+ * or malformed stay `teamMode: true, valid: false` so downstream gates fail
+ * closed instead of silently falling back to local config. An ordinary
+ * `NEBIS_REMOTE_DIR` without a manifest is not a team source at all.
+ */
+export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
+  const explicit =
+    typeof env.NEBIS_TEAM_DIR === 'string' && env.NEBIS_TEAM_DIR.trim() !== ''
+      ? { source: 'env', value: env.NEBIS_TEAM_DIR }
+      : typeof config.TEAM_DIR === 'string' && config.TEAM_DIR.trim() !== ''
+        ? { source: 'config', value: config.TEAM_DIR }
+        : null
+  let root = null
+  let source = null
+  if (explicit) {
+    root = resolveConfiguredPath(explicit.value, cwd, home)
+    source = explicit.source
+  } else if (typeof env.NEBIS_REMOTE_DIR === 'string' && env.NEBIS_REMOTE_DIR.trim() !== '') {
+    root = remoteTeamRoot(env.NEBIS_REMOTE_DIR, cwd, home)
+    source = root === null ? null : 'remote'
+  }
+  if (root === null) {
+    return {
+      teamMode: false,
+      valid: false,
+      root: null,
+      manifest: null,
+      policy: null,
+      policyHash: null,
+      problems: [],
+      source: null,
+    }
+  }
+  if (!isDirectory(root)) {
+    return {
+      teamMode: true,
+      valid: false,
+      root,
+      manifest: null,
+      policy: null,
+      policyHash: null,
+      problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
+      source,
+    }
+  }
+  const { manifest, problems } = readManifest(root)
+  if (manifest === null) {
+    return { teamMode: true, valid: false, root, manifest: null, policy: null, policyHash: null, problems, source }
+  }
+  const policy = manifest.policy
+  return {
+    teamMode: true,
+    valid: true,
+    root,
+    manifest,
+    policy,
+    policyHash: teamPolicyHash(policy),
+    problems: [],
+    source,
+  }
+}
+
+/**
+ * Apply the team policy over a locally merged config.
+ *
+ * Personal mode returns the input untouched. A valid team source overrides the
+ * security and publishing switches (local edits to `config.json` are ignored).
+ * An invalid team source forces the strictest values and marks the config so
+ * callers can name the manifest failure instead of falling back to local rules.
+ */
+export function applyTeamPolicy(config = {}, teamState = null) {
+  if (!teamState || teamState.teamMode !== true) return config
+  const attach = (result) => {
+    Object.defineProperty(result, '__teamState', { value: teamState, enumerable: false })
+    return result
+  }
+  if (teamState.valid === true && teamState.policy) {
+    const policy = canonicalTeamPolicy(teamState.policy)
+    return attach({
+      ...config,
+      teamMode: true,
+      REPLAY_REQUIRE_ISOLATION: policy.replay.requireIsolation,
+      REPLAY_REQUIRE_IMAGE_DIGEST: policy.replay.requireImageDigest,
+      AUTO_MERGE_MEMORY_ADD: policy.autoMergeMemoryAdd,
+      PUBLISH_ENABLED: policy.publish.enabled,
+      PUBLISH_ALLOW_SKILLS: policy.publish.allowSkills,
+      PUBLISH_DENY_PROJECTS: [...policy.publish.denyProjects],
+      PUBLISH_SLUG_PREFIX: policy.publish.slugPrefix,
+    })
+  }
+  return attach({
+    ...config,
+    teamMode: true,
+    teamPolicyInvalid: true,
+    REPLAY_REQUIRE_ISOLATION: true,
+    REPLAY_REQUIRE_IMAGE_DIGEST: true,
+    AUTO_MERGE_MEMORY_ADD: false,
+    PUBLISH_ENABLED: false,
+    PUBLISH_ALLOW_SKILLS: false,
+  })
 }
 
 /**
@@ -174,7 +435,7 @@ function readManifest(root) {
  * frontmatter, and no unresolved merge. A bad skill is skipped and named; it
  * does not take the rest of the source down.
  */
-function readTeamSkills(root, problems, governed = {}) {
+export function readTeamSkills(root, problems, governed = {}) {
   const dir = path.join(root, 'skills')
   if (!isDirectory(dir)) return []
   const skills = []

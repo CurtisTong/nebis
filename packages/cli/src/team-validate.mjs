@@ -1,0 +1,513 @@
+/**
+ * Generic, offline CI validation for a team knowledge repository.
+ *
+ * The kernel cannot stop a member from editing files and pushing directly;
+ * this module is the deterministic check a CI job runs on the resulting repo.
+ * It reads only files under the target directory and never calls git, Docker
+ * or the network.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { die, out } from './cli-core.mjs'
+import { bodyHashOf, localPathIn } from './publish.mjs'
+import { findSecrets } from './secrets.mjs'
+import { readManifest, readTeamSkills, teamPolicyHash } from './team.mjs'
+import { oneLine } from './util.mjs'
+
+function isDirectory(value) {
+  try {
+    return fs.statSync(value).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function isFile(value) {
+  try {
+    return fs.statSync(value).isFile()
+  } catch {
+    return false
+  }
+}
+
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function expandHome(value, home = os.homedir()) {
+  return value.startsWith('~/') ? path.join(home, value.slice(2)) : value
+}
+
+function teamDirFromFlags(flags, cwd, env, home = os.homedir()) {
+  const raw =
+    typeof flags.dir === 'string' && flags.dir.trim() !== ''
+      ? flags.dir
+      : typeof env.NEBIS_TEAM_DIR === 'string' && env.NEBIS_TEAM_DIR.trim() !== ''
+        ? env.NEBIS_TEAM_DIR
+        : cwd
+  return path.resolve(cwd, expandHome(raw, home))
+}
+
+function relFile(root, file) {
+  if (typeof file !== 'string' || file === '') return file
+  const rel = path.relative(root, file)
+  return rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? file : rel.split(path.sep).join('/')
+}
+
+function err(code, file, detail) {
+  return { code, file, detail }
+}
+
+function normalizeRel(value) {
+  return String(value ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/')
+}
+
+function parseFrontmatter(text) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
+  if (!match) return null
+  const meta = {}
+  for (const line of match[1].split(/\r?\n/)) {
+    const pair = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line)
+    if (!pair) continue
+    const key = pair[1]
+    let value = pair[2].trim()
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      try {
+        value = value.startsWith('"') ? JSON.parse(value) : value.slice(1, -1)
+      } catch {
+        /* keep raw value so validation reports the field */
+      }
+    }
+    meta[key] = value
+  }
+  return { meta, body: String(text).slice(match[0].length) }
+}
+
+/** Extract the knowledge body `renderBody` wrapped, for body hash recomputation. */
+export function extractKnowledgeText(pageText, kind) {
+  const parsed = parseFrontmatter(pageText)
+  if (!parsed) return null
+  let body = parsed.body.replace(/^\r?\n+/, '')
+  let cut = body.lastIndexOf('\n---\n来源：')
+  if (cut < 0) cut = body.lastIndexOf('\n---\n')
+  if (cut >= 0) body = body.slice(0, cut)
+  body = body.replace(/\r?\n+$/, '')
+  const lines = body.split(/\r?\n/)
+  if (lines[0]?.startsWith('# ')) lines.shift()
+  if (kind === 'skill') {
+    const heading = lines.findIndex((line) => line.trim() === '## Skill body')
+    if (heading < 0) return null
+    let index = heading + 1
+    while (index < lines.length && lines[index].trim() === '') index += 1
+    const fenceMatch = /^(`{3,})markdown$/.exec(lines[index] ?? '')
+    if (!fenceMatch) return null
+    const fence = fenceMatch[1]
+    const content = []
+    for (index += 1; index < lines.length; index += 1) {
+      if (lines[index] === fence) return content.join('\n')
+      content.push(lines[index])
+    }
+    return null
+  }
+  while (lines[0] === '') lines.shift()
+  return lines.join('\n')
+}
+
+function safeAssetTarget(assetsDir, rel) {
+  if (!rel || rel.includes('\0') || path.posix.isAbsolute(rel)) return { ok: false, reason: 'escapes assets/' }
+  const parts = rel.split('/')
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
+    return { ok: false, reason: 'escapes assets/' }
+  }
+  let current = assetsDir
+  for (let index = 0; index < parts.length; index += 1) {
+    current = path.join(current, parts[index])
+    let stat
+    try {
+      stat = fs.lstatSync(current)
+    } catch {
+      return { ok: false, missing: true, full: current }
+    }
+    if (stat.isSymbolicLink()) return { ok: false, symlink: true, full: current }
+    if (index < parts.length - 1 && !stat.isDirectory()) return { ok: false, missing: true, full: current }
+    if (index === parts.length - 1 && !stat.isFile()) return { ok: false, missing: true, full: current }
+  }
+  const full = path.resolve(assetsDir, ...parts)
+  if (full !== assetsDir && !full.startsWith(path.resolve(assetsDir) + path.sep)) {
+    return { ok: false, reason: 'escapes assets/' }
+  }
+  return { ok: true, full }
+}
+
+function walkAssetMarkdown(assetsDir, current = assetsDir, found = { pages: [], symlinks: [] }) {
+  if (!isDirectory(current)) return found
+  for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    const full = path.join(current, entry.name)
+    if (entry.isSymbolicLink()) {
+      if (entry.name.endsWith('.md')) {
+        found.symlinks.push(path.relative(assetsDir, full).split(path.sep).join('/'))
+      }
+      continue
+    }
+    if (entry.isDirectory()) {
+      walkAssetMarkdown(assetsDir, full, found)
+    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      found.pages.push(path.relative(assetsDir, full).split(path.sep).join('/'))
+    }
+  }
+  return found
+}
+
+const FIELD_RULES = [
+  ['title', (value) => typeof value === 'string' && value.trim() !== ''],
+  ['type', (value) => typeof value === 'string' && value.trim() !== ''],
+  ['project', (value) => typeof value === 'string' && value.trim() !== ''],
+  ['nebis_proposal', (value) => /^p-\d{8}-\d{3}$/.test(value)],
+  ['nebis_hash', (value) => /^[a-f0-9]{12}$/.test(value)],
+  ['nebis_kind', (value) => value === 'memory' || value === 'skill'],
+  ['nebis_project', (value) => /^[a-f0-9]{12}$/.test(value)],
+  ['nebis_policy_hash', (value) => /^[a-f0-9]{64}$/.test(value)],
+  ['nebis_auto_merged', (value) => value === 'true' || value === 'false'],
+  ['source', (value) => value === 'nebis'],
+]
+
+function validatePage({ page, dir, assetsDir, manifest, currentPolicyHash, scoped, fullText }) {
+  const errors = []
+  const file = `assets/${page.rel}`
+  const parsed = parseFrontmatter(fullText)
+  if (!parsed) {
+    errors.push(err('frontmatter-missing', file, 'the asset page has no YAML frontmatter'))
+    return errors
+  }
+  const meta = parsed.meta
+  for (const [key, valid] of FIELD_RULES) {
+    if (!(key in meta) || meta[key] === '') {
+      errors.push(err('frontmatter-field-missing', file, `frontmatter is missing required field "${key}"`))
+      continue
+    }
+    if (!valid(meta[key])) {
+      errors.push(
+        err(
+          key === 'source' ? 'page-source-invalid' : 'frontmatter-field-invalid',
+          file,
+          `frontmatter field "${key}" has an invalid value`,
+        ),
+      )
+    }
+  }
+  if (meta.nebis_auto_merged !== undefined && meta.nebis_auto_merged !== 'false') {
+    errors.push(err('auto-merged-not-allowed', file, 'auto-merged entries may not be published to a team repository'))
+  }
+  if (scoped && /^[a-f0-9]{64}$/.test(meta.nebis_policy_hash ?? '') && meta.nebis_policy_hash !== currentPolicyHash) {
+    errors.push(
+      err(
+        'page-policy-hash-mismatch',
+        file,
+        `page policy hash ${meta.nebis_policy_hash} does not match current ${currentPolicyHash}`,
+      ),
+    )
+  }
+  const kind = meta.nebis_kind
+  if ((kind === 'memory' || kind === 'skill') && /^[a-f0-9]{12}$/.test(meta.nebis_project ?? '')) {
+    const text = extractKnowledgeText(fullText, kind)
+    if (text === null) {
+      errors.push(err('body-hash-mismatch', file, 'the knowledge body could not be extracted for hashing'))
+    } else {
+      const expected = bodyHashOf({ kind, text, projectId: meta.nebis_project })
+      if (/^[a-f0-9]{12}$/.test(meta.nebis_hash ?? '') && expected !== meta.nebis_hash) {
+        errors.push(err('body-hash-mismatch', file, `recorded hash ${meta.nebis_hash} does not match body ${expected}`))
+      }
+    }
+  }
+  const localPath = localPathIn(fullText)
+  if (localPath) errors.push(err('local-path', file, `page contains a local path: ${oneLine(localPath)}`))
+  const secretKinds = findSecrets(fullText)
+  if (secretKinds.length > 0) {
+    errors.push(err('secret', file, `page contains secret-like content: ${secretKinds.join(', ')}`))
+  }
+  if (kind === 'skill') {
+    if (manifest.policy.publish.allowSkills !== true) {
+      errors.push(err('skill-publish-disabled', file, 'team policy does not allow publishing skills'))
+    }
+    if (manifest.policy.replay.requireIsolation === true) {
+      if (!meta.nebis_replay_run) {
+        errors.push(err('skill-replay-missing', file, 'skill page is missing nebis_replay_run'))
+      }
+      if (meta.nebis_replay_executor !== 'docker') {
+        errors.push(err('skill-replay-not-isolated', file, 'skill replay executor must be docker'))
+      }
+      if (meta.nebis_replay_network !== 'none') {
+        errors.push(err('skill-replay-not-isolated', file, 'skill replay network must be none'))
+      }
+      if (!['ro', 'snapshot'].includes(meta.nebis_replay_mount)) {
+        errors.push(err('skill-replay-not-isolated', file, 'skill replay mount must be ro or snapshot'))
+      }
+    }
+    if (manifest.policy.replay.requireImageDigest === true) {
+      if (!/@sha256:[a-f0-9]{64}$/i.test(meta.nebis_replay_image ?? '')) {
+        errors.push(err('skill-replay-no-image-digest', file, 'skill replay image must be pinned with @sha256:<64hex>'))
+      }
+    }
+  }
+  return errors
+}
+
+export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null, cwd = process.cwd() } = {}) {
+  const root = path.resolve(cwd, dir ?? '.')
+  const errors = []
+  const hasTrusted = trustedPolicyHash !== null && trustedPolicyHash !== undefined
+  const rawTrusted = hasTrusted ? String(trustedPolicyHash).trim() : null
+  let normalizedTrusted = null
+  if (hasTrusted) {
+    if (!/^[a-f0-9]{64}$/.test(rawTrusted)) {
+      errors.push(
+        err('trusted-policy-hash-invalid', '(trusted-policy-hash)', 'trusted policy hash must be 64 lowercase hex characters'),
+      )
+    } else {
+      normalizedTrusted = rawTrusted
+    }
+  }
+  if (!isDirectory(root)) {
+    errors.push(err('root-missing', root, `the team repository directory does not exist (${root})`))
+    return {
+      ok: false,
+      payload: {
+        ok: false,
+        dir: root,
+        policyHash: null,
+        trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+        checked: { pages: 0, skills: 0 },
+        errors,
+      },
+    }
+  }
+  const { manifest, problems } = readManifest(root)
+  if (manifest === null) {
+    for (const item of problems) {
+      errors.push(err(item.kind, relFile(root, item.file), item.detail))
+    }
+    return {
+      ok: false,
+      payload: {
+        ok: false,
+        dir: root,
+        policyHash: null,
+        trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+        checked: { pages: 0, skills: 0 },
+        errors,
+      },
+    }
+  }
+  const currentPolicyHash = teamPolicyHash(manifest.policy)
+  if (normalizedTrusted !== null && normalizedTrusted !== currentPolicyHash) {
+    errors.push(
+      err(
+        'policy-hash-mismatch',
+        'nebis-team.json',
+        `policy hash ${currentPolicyHash} does not match trusted ${normalizedTrusted}`,
+      ),
+    )
+  }
+
+  const assetsDir = path.join(root, 'assets')
+  const changedSet =
+    Array.isArray(changed) && changed !== null
+      ? new Set(changed.map((entry) => normalizeRel(String(entry).trim())).filter(Boolean))
+      : null
+  const indexed = []
+  const registered = new Set()
+  const indexFile = path.join(assetsDir, 'index.json')
+  if (fs.existsSync(assetsDir) && fs.lstatSync(assetsDir).isSymbolicLink()) {
+    errors.push(err('index-symlink', 'assets', 'the assets directory may not be a symbolic link'))
+  } else if (fs.existsSync(indexFile) && fs.lstatSync(indexFile).isSymbolicLink()) {
+    errors.push(err('index-symlink', 'assets/index.json', 'assets/index.json may not be a symbolic link'))
+  } else if (!isFile(indexFile)) {
+    errors.push(err('index-missing', 'assets/index.json', 'the team repository has no assets/index.json'))
+  } else {
+    let parsed = null
+    try {
+      parsed = JSON.parse(fs.readFileSync(indexFile, 'utf8'))
+    } catch (readErr) {
+      errors.push(err('index-invalid', 'assets/index.json', `assets/index.json is not valid JSON (${readErr.message})`))
+    }
+    if (parsed !== null) {
+      if (!plainObject(parsed) || !plainObject(parsed.pages)) {
+        errors.push(err('index-invalid', 'assets/index.json', 'assets/index.json must contain a "pages" object'))
+      } else {
+        for (const [slug, meta] of Object.entries(parsed.pages)) {
+          if (!plainObject(meta) || typeof meta.file !== 'string' || meta.file.trim() === '') {
+            errors.push(err('index-entry-invalid', 'assets/index.json', `page "${oneLine(slug)}" has no valid file entry`))
+            continue
+          }
+          const rel = normalizeRel(meta.file)
+          if (!rel.endsWith('.md')) {
+            errors.push(err('index-entry-invalid', 'assets/index.json', `page "${oneLine(slug)}" does not point to a .md file`))
+            continue
+          }
+          const target = safeAssetTarget(assetsDir, rel)
+          if (!target.ok) {
+            if (target.symlink) {
+              errors.push(err('index-symlink', `assets/${rel}`, 'asset pages may not be symbolic links'))
+            } else if (target.reason) {
+              errors.push(err('index-path-escape', `assets/${rel}`, `indexed file ${target.reason}`))
+            } else {
+              errors.push(err('index-target-missing', `assets/${rel}`, 'the indexed asset page does not exist'))
+            }
+            registered.add(rel)
+            continue
+          }
+          registered.add(rel)
+          indexed.push({ slug, meta, rel })
+        }
+      }
+    }
+  }
+  const walked = walkAssetMarkdown(assetsDir)
+  for (const rel of walked.symlinks) {
+    errors.push(err('index-symlink', `assets/${rel}`, 'asset pages may not be symbolic links'))
+  }
+  for (const rel of walked.pages) {
+    if (!registered.has(rel)) {
+      errors.push(err('orphan-page', `assets/${rel}`, 'page is not registered in assets/index.json'))
+    }
+  }
+
+  let checkedPages = 0
+  for (const page of indexed) {
+    checkedPages += 1
+    const file = `assets/${page.rel}`
+    let text
+    try {
+      text = fs.readFileSync(path.join(assetsDir, ...page.rel.split('/')), 'utf8')
+    } catch (readErr) {
+      errors.push(err('index-target-missing', file, `the indexed asset page could not be read (${readErr.code ?? readErr.message})`))
+      continue
+    }
+    const scoped = changedSet === null || changedSet.has(file) || changedSet.has(page.rel)
+    errors.push(
+      ...validatePage({
+        page,
+        dir: root,
+        assetsDir,
+        manifest,
+        currentPolicyHash,
+        scoped,
+        fullText: text,
+      }),
+    )
+  }
+
+  const skillProblems = []
+  const skillsDir = path.join(root, 'skills')
+  if (isDirectory(skillsDir)) {
+    try {
+      readTeamSkills(root, skillProblems, manifest.governed ?? {})
+    } catch (skillErr) {
+      errors.push(err('skill-unreadable', 'skills', `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`))
+    }
+  } else if (fs.existsSync(skillsDir)) {
+    errors.push(err('skill-unreadable', 'skills', 'skills is not a directory'))
+  }
+  for (const item of skillProblems) {
+    errors.push(err(item.kind, relFile(root, item.file), item.detail))
+  }
+
+  let checkedSkills = 0
+  if (isDirectory(skillsDir)) {
+    for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue
+      checkedSkills += 1
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+      const skillFile = path.join(skillsDir, entry.name, 'SKILL.md')
+      try {
+        const stat = fs.lstatSync(skillFile)
+        if (stat.isSymbolicLink() || !stat.isFile()) continue
+        const text = fs.readFileSync(skillFile, 'utf8')
+        const localPath = localPathIn(text)
+        if (localPath) {
+          errors.push(err('local-path', `skills/${entry.name}/SKILL.md`, `skill contains a local path: ${oneLine(localPath)}`))
+        }
+        const secretKinds = findSecrets(text)
+        if (secretKinds.length > 0) {
+          errors.push(
+            err('secret', `skills/${entry.name}/SKILL.md`, `skill contains secret-like content: ${secretKinds.join(', ')}`),
+          )
+        }
+      } catch {
+        /* readTeamSkills reports missing or unreadable SKILL.md files */
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    payload: {
+      ok: errors.length === 0,
+      dir: root,
+      policyHash: currentPolicyHash,
+      trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+      checked: { pages: checkedPages, skills: checkedSkills },
+      errors,
+    },
+  }
+}
+
+const TEAM_FLAGS = new Set(['dir', 'json', 'locale', 'scope', 'trusted-policy-hash', 'changed', 'help', 'version'])
+
+export function cmdRemoteTeam(flags, args, cwd, env = process.env) {
+  for (const [key, value] of Object.entries(flags)) {
+    if (!TEAM_FLAGS.has(key) && value !== undefined && value !== false) {
+      die(`--${key} is not for remote team`, 2)
+    }
+  }
+  const action = args[0]
+  if (action === 'policy-hash') {
+    if (args.length > 1) die('remote team policy-hash takes no positional arguments', 2)
+    if (flags.changed !== undefined || flags['trusted-policy-hash'] !== undefined) {
+      die('--changed and --trusted-policy-hash are only for remote team validate', 2)
+    }
+    const dir = teamDirFromFlags(flags, cwd, env)
+    if (!isDirectory(dir)) die(`team repository directory does not exist: ${dir}`, 1)
+    const { manifest, problems } = readManifest(dir)
+    if (manifest === null) {
+      die(`invalid team manifest: ${problems.map((item) => oneLine(item.detail)).join('; ')}`, 1)
+    }
+    const policyHash = teamPolicyHash(manifest.policy)
+    out({ dir, policyHash }, flags.json, policyHash)
+    return
+  }
+  if (action === 'validate') {
+    if (args.length > 1) die('remote team validate takes no positional arguments', 2)
+    const dir = teamDirFromFlags(flags, cwd, env)
+    const trusted =
+      flags['trusted-policy-hash'] !== undefined ? flags['trusted-policy-hash'] : env.NEBIS_TRUSTED_POLICY_HASH
+    const changedRaw = flags.changed
+    const changed =
+      changedRaw === undefined
+        ? null
+        : (Array.isArray(changedRaw) ? changedRaw : [changedRaw])
+            .flatMap((value) => String(value).split(','))
+            .map((value) => value.trim())
+            .filter(Boolean)
+    const result = validateTeamRepo({ dir, trustedPolicyHash: trusted, changed })
+    const { payload } = result
+    const text = payload.ok
+      ? `team repository valid: ${payload.dir} (${payload.checked.pages} page(s), ${payload.checked.skills} skill(s)) policy=${payload.policyHash}`
+      : [
+          `team repository invalid: ${payload.dir} (${payload.errors.length} error(s))`,
+          ...payload.errors.map(
+            (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
+          ),
+        ].join('\n')
+    out(payload, flags.json, text)
+    if (!payload.ok) process.exitCode = 1
+    return
+  }
+  die(`unknown remote team subcommand: ${oneLine(action ?? '(none)')} (use policy-hash or validate)`, 2)
+}

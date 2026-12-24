@@ -128,6 +128,9 @@ export function cmdReplay(flags, args, cwd) {
   if (action === 'run') {
     const id = args[1]
     if (!id) die('replay run <task-id>', 2)
+    if (config.teamPolicyInvalid) {
+      die('team-manifest-invalid(the configured team manifest is invalid; fix nebis-team.json before replay)', 3)
+    }
 
     let task
     try {

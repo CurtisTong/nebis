@@ -5,8 +5,7 @@
 
 ## 使用与试点
 
-- [给 AI 的 nebis 试用全流程对接 Runbook](./ai-pilot-onboarding.zh-CN.md)：安装、宿主接入、审批、发布、团队读取、反馈与验收的端到端执行流程。
-- [nebis-pilot-assets 对接说明](./pilot-assets-gitlab-integration.zh-CN.md)：共享资产仓库的配置、发布、回读与 MR 审查流程。
+- [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、团队策略、发布/回读流程与 CI 校验入口。
 - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式试用反馈与阶段验收门槛。
 - [WorkBuddy 快速开始](./workbuddy-quickstart.zh-CN.md)：MCP 配置、引导 Skill、审阅与导出上传。
 
@@ -19,6 +18,11 @@
 - [SPEC-03：观测级证据追溯与 opencode 注入过滤](./spec-03-evidence-v2-and-opencode-filter.zh-CN.md)
 - [SPEC-04：Replay 容器隔离加固与真实 Docker Daemon 集成测试](./spec-04-replay-docker-isolation.zh-CN.md)
 - [SPEC-05：轻量 UI 健康/冲突视图与 Recall 技术栈过滤](./spec-05-ui-health-and-recall-stack-filter.zh-CN.md)
+- [SPEC-PLAN-2026-12-24](./spec-plan-2026-12-24.zh-CN.md)：团队基础设施加固计划（SPEC-06 至 SPEC-09）。
+- [SPEC-06：团队清单与策略契约](./spec-06-team-manifest-and-policy.zh-CN.md)
+- [SPEC-07：发布与技能门禁接入团队策略](./spec-07-team-publish-and-skill-gates.zh-CN.md)
+- [SPEC-08：团队仓库通用 CI 校验入口](./spec-08-team-repo-ci-validation.zh-CN.md)
+- [SPEC-09：通用团队仓库文档与 RFC-0002 修订](./spec-09-team-docs-and-rfc-amendment.zh-CN.md)
 
 ## 历史记录
 

@@ -17,7 +17,7 @@
 
 | 编号 | 议题 | 最终拍板 | 关键影响与边界 |
 | --- | --- | --- | --- |
-| **P0** | 长期产品定位 | **本地、可审计、可核验的人机协作资产层**（双轨分层：通用资产底座 + 研发增强闭环） | 卖可信、可审计、跨宿主携带，不做黑盒自动改写，不做企业 BI/ROI/费用平台 |
+| **P0** | 长期产品定位 | **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**——位于编码 Agent 之上的知识治理与效果验证基础设施，亦可嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统 | 聚焦 AI Coding 可验证闭环（卖可信、可审计、可验证、跨宿主携带）；不替代 Agent 运行时，不承担整个 AI Coding Platform 职责，不做黑盒自动改写与企业 BI/ROI/费用平台；轻量直录/MCP 能力自然延伸至非研发场景 |
 | **D1** | `nebis eval` 与 `@nebis/ledger` | **删除并归档**（不拆 `@nebis/eval`）；`@nebis/ledger` 与 `analytics.schema.json` 一并归档移除 | 删除 18 个纯 `eval` 命令 + `reflection-usage` + `eval` 命令分组 + 25 个评测/BI 源码文件；经依赖审计确认，`report` 属零 BI 依赖的本地漏斗/闸门诊断（`explain` 与 `@nebis/dsh` 消费），重归类至 `ops`；`boundaries.mjs`、`tasks.mjs`（去掉 CLI 与 `sync`/`test-results`）、`exposure.mjs`（仅内部 `buildEffects`）收敛为活跃 L1 内部原语 |
 | **D2** | `today` 与 `feedback` 归属 | **拆分处置**：删除 `feedback`；保留 **精简版 L1 `today`** 作为核心入口 | `today` 剥离 `roi`、`experiment`、`feedback`、`--review` 与 `--prices`，仅汇报待审提案、重复纠正与知识复核优先动作；`@nebis/dsh` 同步移除 `feedback`/`reflection-usage` 链路并适配精简版 `today` |
 | **D3** | 低层机器命令顶层别名 | **长期保留顶层别名**（`hook`、`record`、`usage`、`reflect-submit`、`propose`） | 作为稳定机器契约（类比 Git plumbing），永久不放入默认 12 命令 `--help`，避免破坏存量 Hook、Codex 命令哈希、插件与 Skill |
@@ -30,21 +30,33 @@
 
 ### 1.1 正式定位声明
 
-> **nebis 是本地、可审计、可核验的人机协作资产层（a local, auditable asset layer for AI collaboration）。**
+> **nebis 是本地、可审计的 AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）。**
 
-它将个人与团队在 AI 协作中沉淀下来的经验、口径、模板、SOP 与技能，统一纳入本地可审计文件存储，经由分级核验闸门（T0–T3）确认后，跨宿主复用。
+它不需要替代 Claude Code、Codex、Cursor、ZCode、opencode 等 Agent，而是位于这些 Agent 之上的**知识治理与效果验证基础设施**；在团队级 AI Coding Platform 架构中，nebis 明确作为其中的 **Knowledge Governance 子系统**，而不直接承担整个 AI Coding Platform 的职责。
 
-### 1.2 双轨分层模型
+它将个人与团队在 AI 研发中沉淀下来的经验、规则、SOP 与技能统一纳入本地可审计文件存储，经由分级核验闸门（T0–T3）与离线回放/基准验证确认后，跨宿主复用。
 
-| 轨道 | 目标受众 | 核心入口 | 核验档位 |
+### 1.2 核心主线与通用延伸
+
+| 层次 | 定位 | 核心入口 | 核验档位 |
 | --- | --- | --- | --- |
-| **通用资产底座（默认）** | 研发 + 职能（产品、运营、法务、HR、财务等） | `add`、`ui` / `nebis-ui`、`import`、`mcp`、`recall`、`export`、`proposal`、`today` | T0（人工直录 / 跨宿主导入）+ T2（前后对比 `before-after`） |
-| **研发可信闭环（增强）** | 使用 CLI / IDE 宿主的研发团队 | `setup`、Hook / 插件自动采集 S1/S2、`reflect`、`replay`、`knowledge`、`corrections` | T1（真实会话证据绑定）+ T3（离线交错回放实测） |
+| **AI Coding 治理主线（核心）** | 使用 CLI / IDE 编码宿主的个人与研发团队 | `setup`、Hook / 插件采集 S1/S2、`reflect`、`replay`、`knowledge`、`conflicts`、`health`、`corrections`、`remote team` | T1（真实会话证据绑定）+ T2（前后对比 `before-after`）+ T3（离线容器回放实测）+ 团队策略/CI 门禁 |
+| **轻量录入与跨宿主底座（通用延伸）** | 降低研发冷启动门槛，同时自然延伸至非研发/职能协作场景 | `add`、`ui` / `nebis-ui`、`import`、`mcp`、`recall`、`export`、`proposal`、`today` | T0（人工直录 / 跨宿主导入）+ T2（前后对比 `before-after`） |
 
-### 1.3 长期 Anti-Goals（明确不做）
+### 1.3 与团队级 AI Coding Platform 的边界与三大集成面
 
-1. 不做模型代理、Prompt 托管 SaaS 或 Agent 运行时。
-2. 不做企业级 AI 费用记账、Token 账单、价格表、ROI 敏感性、A/B 抽样实验或跨机 BI 报表平台。
+nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系统** 通过三条稳定契约嵌入上层 AI Coding Platform：
+
+| 集成面 | Nebis 提供的契约与能力 | 上层 AI Coding Platform 承担的职责 |
+| --- | --- | --- |
+| **1. Git 仓库 + CI 门禁面** | 单仓契约（`nebis-team.json`）、策略 canonical hash、`nebis remote team validate` 离线确定性校验与技能回放/隔离硬门禁 | 仓库托管与分支策略、审批工作流（MR/PR）、身份与 RBAC、CI 调度编排 |
+| **2. MCP / 宿主分发面** | `nebis mcp`（`recall` / `capture` / `list_assets`）、`nebis export`、`nebis adapters` 跨宿主统一分发与按技术栈/适用范围召回 | 统一研发入口、多 Agent 宿主管理、模型路由与配额 |
+| **3. 数据消费面** | CLI `--json` 契约、`@nebis/registry` 资产索引、健康度/冲突/审计/离线基准测评（Recall Precision、Fix Rate、Regression Rate）输出 | 组织级集中看板、跨项目资产目录、Owner/权限治理、研发效能与成本度量 |
+
+### 1.4 长期 Anti-Goals（明确不做）
+
+1. 不做 Agent 运行时、模型代理、Prompt 托管 SaaS，也不承担整个 AI Coding Platform 的职责（账号/RBAC、模型网关、多仓编排、管控台服务）。
+2. 不做在线 A/B 实验平台、企业级 AI 费用/Token 计费统计、价格表、ROI 敏感性或跨机 BI 报表平台，仅保留离线基准测评。
 3. 不做无证据、无审阅、不可回滚的静默“自动记忆”。
 4. 内核（`packages/cli/src/` 与 `packages/cli/bin/`）永久保持 **零运行时依赖、零网络调用、零模型调用、零常驻后台进程**。
 
@@ -135,12 +147,12 @@
 
 ---
 
-## 4. 命令面终态（42 个叶子命令 · 12 核心 + 3 分组）
+## 4. 命令面终态（43 个叶子命令 · 12 核心 + 3 分组）
 
 - **12 个核心命令（`nebis --help`）**：`add`、`today`、`recall`、`status`、`ui`、`import`、`reflect`、`proposal`、`export`、`setup`、`mcp`、`demo`。
 - **3 个命令分组**：
   - `asset`（14）：`skills`、`knowledge`、`propose`、`proposal`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence`
-  - `remote`（4）：`provider`、`publish`、`pull`、`promote`
+  - `remote`（5）：`provider`、`publish`、`pull`、`promote`、`team`
   - `ops`（13）：`init`、`adapters`、`doctor`、`gc`、`audit`、`schedule`、`trace`、`explain`、`report`、`usage`、`hook`、`record`、`reflect-submit`
 - **独立 UI 启动命令**：`nebis-ui`（指向 `packages/cli/ui/server.mjs`）。
 - **已移除**：`eval` 分组、18 个原 `eval` 命令、`reflection-usage`、`@nebis/ledger`。
@@ -156,3 +168,11 @@
   4. `cli.mjs` 保持薄分发器与 3 分组结构；
   5. 5 个低层机器命令（`hook`、`record`、`usage`、`reflect-submit`、`propose`）顶层别名保持可用。
 - 全量 `npm test`（含更新后的 `.github/scripts/release.test.mjs`）0 失败，且离线 `npm pack --workspaces --offline --dry-run` 覆盖全部 7 个包。
+
+---
+
+## 修订记录
+
+- **2026-12-24 Amendment**：修订 Anti-Goal 第 2 条，明确离线基准测评（Recall Precision、Knowledge Fix Rate、Regression Rate 与多项目离线对比）不在禁止范围内；仅禁止在线 A/B 实验平台、费用/Token 计费统计与跨机 BI 报表平台。历史 `Implemented` 状态不变。
+- **2026-12-24 Positioning Convergence Amendment**：将 P0 主定位收敛为 **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**，明确其作为编码 Agent 之上的知识治理与效果验证基础设施，以及团队级 AI Coding Platform 中的 **Knowledge Governance 子系统**（不承担整个平台职责），并固化 Git+CI 门禁、MCP/宿主分发与数据消费三大集成契约面；非研发/职能场景调整为轻量通用能力的自然延伸。
+- **2026-12-24 Team CI Amendment（SPEC-08）**：在既有 `remote` 分组下新增 `team`（`policy-hash` / `validate`）作为通用团队仓库 CI 校验入口，`remote` 分组由 4 项增至 5 项（总叶子命令 43 个），默认 12 核心命令与 3 分组结构不变。

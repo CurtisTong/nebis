@@ -42,7 +42,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 ## Commands
 
-Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`. Run `nebis --help` for all flags.
+Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json` (in team mode, `nebis-team.json` `policy` overrides local security and publish switches, fail-closed). Run `nebis --help` for all flags.
 
 > Legacy BI/evaluation commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md). Low-level machine aliases (`hook`, `record`, `usage`, `reflect-submit`, `propose`) remain permanently supported at the top level while staying hidden from default `--help`.
 
@@ -73,7 +73,7 @@ add <text…>             record a rule or skill (--skill), accept and export it
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
 mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture [when/notWhen/tags/aliases/validUntil], list_assets)
 asset <cmd>             command group: skills, knowledge, proposal, replay, quality checks
-remote <cmd>            command group: provider, publish, pull, promote
+remote <cmd>            command group: provider, publish, pull, promote, team (policy-hash, validate)
 ops <cmd>               command group: init, adapters, doctor, gc, audit, schedule, report, hook
 recurrence <id>         compare matching failures and corrections around a merge
 reflect --compact       show learnable records once and summarize the batch

@@ -41,7 +41,7 @@ nebis demo --locale zh
 
 ## 命令列表
 
-配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`。完整参数见 `nebis --help`。
+配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块覆盖本机同名安全与发布开关，fail-closed）。完整参数见 `nebis --help`。
 
 > 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。
 
@@ -58,7 +58,7 @@ export --pack workbuddy [--skill <name>] [--out <dir>] [--write]  生成 WorkBud
 asset / remote / ops                                        分组命名空间（资产、远端、运维）
 replay / skills / versions / usage / promote / gc / audit   回放、技能版本、清理与审计
 report / trace / explain / schedule                         本地漏斗、追踪、拒绝解释与计划模板
-provider / publish / pull                                   托管团队库检查、发布与回读
+provider / publish / pull / remote team                     托管团队库检查、发布、回读与 CI 校验（policy-hash / validate）
 ```
 
 完整英文命令对照表见 [packages/cli/README.md](README.md#commands)，均含 `versions <skill> --show <hash>` 等全量子命令。

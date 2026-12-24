@@ -6,7 +6,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-nebis is a local, auditable asset layer for AI collaboration (both engineering and non-engineering teams). It captures recurring failures and user corrections, and turns them into verifiable rules, playbooks, and skills. The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
+nebis is a local, auditable **AI Coding Knowledge Governance Layer** — the knowledge governance and effect verification infrastructure sitting above coding agents (Claude Code, Codex, Cursor, ZCode, opencode, etc.), designed to run standalone or embed as the Knowledge Governance subsystem of a team AI Coding Platform. It captures recurring failures and user corrections, verifies them through evidence and replay gates, and distributes reusable rules, playbooks, and skills across hosts (its lightweight manual/MCP workflows also extend naturally to non-engineering teams). The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
 
 ## Quick start
 
@@ -204,6 +204,8 @@ A team directory holds `nebis-team.json` and `skills/<name>/SKILL.md` (see [refe
 
 The kernel has **no built-in remote backend**: point `NEBIS_REMOTE_PROVIDER` (environment) or `REMOTE_PROVIDER` (config) at any executable that speaks the `remote-provider/v1` stdin/stdout JSON protocol ([contract](packages/skill/skills/nebis/references/team-provider.md)). With neither set, `nebis remote provider list` is empty and `nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` say “no remote provider configured”.
 
+A team Git repository is the shared knowledge base. Point `NEBIS_TEAM_DIR` / `NEBIS_REMOTE_DIR` at its root; when `nebis-team.json` is present, team mode applies the manifest's `policy` over local `.nebis/config.json`, the directory provider writes pages under `<repo>/assets/`, and `nebis remote team policy-hash` / `nebis remote team validate` provide offline CI validation. See [the team Git repository contract](docs/team-git-repo.zh-CN.md) for the full manifest, publish flow and fail-closed rules.
+
 The former built-in gbrain wrappers (`gbrain-put-smart` / `gbrain-query-smart`) are now the separate package [@nebis/provider-gbrain](packages/provider-gbrain/README.md), configured like any other provider:
 
 ```bash
@@ -328,7 +330,7 @@ See [packages/cli/README.md](packages/cli/README.md) for the complete command ta
 | Setup & status | `init`, `setup`, `demo`, `status`, `doctor`, `adapters`, `export` (`--write`, `--pack workbuddy`) |
 | Capture & reflect | `hook`, `record`, `reflect`, `reflect-submit`, `propose`, `proposal` (`list`/`show`/`accept`/`reject`/`rollback`) |
 | Asset quality & governance | `skills`, `knowledge`, `replay`, `versions`, `gaps`, `health`, `conflicts`, `stale`, `corrections`, `improve`, `patterns`, `recurrence` |
-| Operations & remote | `usage`, `promote`, `gc`, `audit`, `report`, `trace`, `explain`, `schedule`, `provider`, `publish`, `pull` |
+| Operations & remote | `usage`, `promote`, `gc`, `audit`, `report`, `trace`, `explain`, `schedule`, `provider`, `publish`, `pull`, `remote team` (`policy-hash`/`validate`) |
 
 Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal, `4` duplicate/settled proposal, `5` partial failure.
 

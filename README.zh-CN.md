@@ -6,7 +6,7 @@
 
 [English](README.md) | **简体中文**
 
-nebis 是一个本地、可审计的人机协作资产层（同时服务研发与职能团队）。它记录使用 AI 过程中反复出现的失败与纠正，并将其沉淀为可核验的经验、模板/SOP 与技能。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
+nebis 是一个本地、可审计的 **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**——位于 Claude Code、Codex、Cursor、ZCode、opencode 等编码智能体之上的知识治理与效果验证基础设施，既可独立运行，也可嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统。它记录 AI 研发中反复出现的失败与纠正，经由证据与回放闸门核验，并跨宿主分发可复用的规则、SOP 与技能（轻量直录与 MCP 能力也可自然延伸至非研发协作场景）。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
 
 ## 快速上手
 
@@ -206,6 +206,8 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 内核**没有内置远端后端**：把 `NEBIS_REMOTE_PROVIDER`（环境变量）或 `REMOTE_PROVIDER`（配置）指向任意实现 `remote-provider/v1` stdin/stdout JSON 协议的可执行文件即可（[协议](packages/skill/skills/nebis/references/team-provider.md)）。两者都未设置时，`nebis remote provider list` 为空，`nebis pull` / `nebis publish all --write` / `nebis publish <id> --write` / `nebis remote provider doctor` 会提示“未配置远端 provider”。
 
+团队 Git 仓库即共享知识库。将 `NEBIS_TEAM_DIR` / `NEBIS_REMOTE_DIR` 指向仓库根目录；当存在 `nebis-team.json` 时，团队模式用清单中的 `policy` 覆盖本机 `.nebis/config.json`，目录 provider 自动写入 `<repo>/assets/`，并可通过 `nebis remote team policy-hash` 与 `nebis remote team validate` 在 CI 中离线校验。完整清单、发布流程与 fail-closed 规则见[通用团队 Git 仓库契约](docs/team-git-repo.zh-CN.md)。
+
 原内置的 gbrain 包装脚本（`gbrain-put-smart` / `gbrain-query-smart`）已迁出为独立包 [@nebis/provider-gbrain](packages/provider-gbrain/README.zh-CN.md)，配置方式与其他 provider 相同：
 
 ```bash
@@ -330,7 +332,7 @@ nebis remote provider doctor
 | 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export`（`--write`、`--pack workbuddy`） |
 | 采集与复盘 | `hook`、`record`、`reflect`、`reflect-submit`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
 | 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |
-| 运维与远端 | `usage`、`promote`、`gc`、`audit`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull` |
+| 运维与远端 | `usage`、`promote`、`gc`、`audit`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull`、`remote team`（`policy-hash`/`validate`） |
 
 退出码：`0` 成功、`1` 运行错误、`2` 参数或用法错误、`3` 规则拒绝、`4` 重复或已终结提案、`5` 部分目标失败。
 
