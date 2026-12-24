@@ -379,12 +379,86 @@ export const ASSETS_CLIENT_TABS = `
     return container;
   }
 
+  function renderGovernanceSection(d) {
+    var gov = d.governance || null;
+    if (!gov) return null;
+    var team = gov.team || {};
+    var ch = gov.channels || {};
+    var cap = ch.capture || {};
+    var rec = ch.recall || {};
+    var ineff = Array.isArray(gov.ineffectiveSkills) ? gov.ineffectiveSkills : [];
+    var pct = function (v) { return typeof v === 'number' ? Math.round(v * 100) + '%' : '—'; };
+
+    var cards = [];
+    var teamBadges = [];
+    if (team.requireIsolation) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? '隔离强制' : 'isolation' }));
+    if (team.requireDigest) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? '摘要锁定' : 'digest' }));
+    if (team.requireSignature) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? 'Ed25519 验签' : 'signature' }));
+    var chainText = Array.isArray(team.chain) && team.chain.length
+      ? team.chain.join(' → ')
+      : (team.configured ? (team.usable ? 'configured' : 'unusable') : (locale === 'zh' ? '未配置团队源（个人/项目模式）' : 'No team source (local mode)'));
+    cards.push(el('article', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('div', { class: 'card-main' }, [
+          el('h3', { class: 'card-title', text: locale === 'zh' ? '团队策略与供应链状态' : 'Team Policy & Supply Chain' }),
+          el('p', { class: 'card-summary', text: chainText }),
+          el('div', { class: 'meta-row' }, teamBadges.concat([
+            el('span', { text: (locale === 'zh' ? '强制策略 ' : 'mandatory ') + (team.mandatoryCount || 0) }),
+            el('span', { text: (locale === 'zh' ? '已撤销 ' : 'revoked ') + (team.revokedCount || 0) }),
+          ])),
+        ]),
+      ]),
+    ]));
+
+    cards.push(el('article', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('div', { class: 'card-main' }, [
+          el('h3', { class: 'card-title', text: locale === 'zh' ? '采集与召回双通道健康度' : 'Capture vs Recall Channels' }),
+          el('p', {
+            class: 'card-summary',
+            text: (locale === 'zh' ? '采集成功率 ' : 'Capture ') + pct(cap.successRate) +
+              ' (' + (cap.captured || 0) + '/' + (cap.total || 0) + ', ' + (locale === 'zh' ? '丢弃 ' : 'dropped ') + (cap.dropped || 0) + ') · ' +
+              (locale === 'zh' ? '召回注入率 ' : 'Recall injection ') + pct(rec.injectionRate) +
+              ' (' + (rec.sessionsWithRecall || 0) + '/' + (rec.sessionsWithCapture || 0) + ' ' + (locale === 'zh' ? '会话' : 'sessions') + ')',
+          }),
+        ]),
+      ]),
+    ]));
+
+    if (ineff.length) {
+      cards.push(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: locale === 'zh' ? '负反馈降权技能（待复查）' : 'Negative-Feedback Demoted Skills' }),
+            el('p', {
+              class: 'card-summary',
+              text: ineff.map(function (item) {
+                return item.name + ' (×' + item.factor + ', ' + (item.flaggedSessions || 0) + '/' + (item.sessions || 0) + ')';
+              }).join(' · '),
+            }),
+          ]),
+        ]),
+      ]));
+    }
+
+    return el('section', { style: 'margin-bottom: 24px;' }, [
+      el('h2', { class: 'section-title' }, [
+        locale === 'zh' ? '治理与通道概览' : 'Governance & Channels',
+        el('span', { class: 'count-dot' + (ineff.length ? ' alert' : ''), text: ineff.length }),
+      ]),
+      el('div', { class: 'list' }, cards),
+    ]);
+  }
+
   function renderHealthTab(d) {
     var health = d.health || { issues: [], issueCount: 0 };
     var conflicts = d.conflicts || { items: [], total: 0 };
     var issues = health.issues || [];
     var items = conflicts.items || [];
     var container = el('div');
+
+    var govSection = renderGovernanceSection(d);
+    if (govSection) container.appendChild(govSection);
 
     if (!issues.length && !items.length) {
       container.appendChild(el('div', { class: 'empty' }, [

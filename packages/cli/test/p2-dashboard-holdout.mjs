@@ -79,6 +79,7 @@ test('N-018: offline Dashboard buildAssetView and renderAssetsHtml expose govern
 
   const html = renderAssetsHtml(view)
   assert.ok(html.includes('"governance":'), 'rendered offline HTML must embed governance payload')
+  assert.ok(html.includes('renderGovernanceSection'), 'rendered offline HTML must include Governance UI renderer')
   assert.ok(html.includes('flaky-rule'))
 })
 
