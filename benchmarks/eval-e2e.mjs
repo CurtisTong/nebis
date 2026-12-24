@@ -365,6 +365,7 @@ export function evaluateE2E({
     regressionRate: paired.regressionRate,
     counts: paired.counts,
     knowledgeTracking: paired.knowledgeTracking,
+    abAttribution: paired.abAttribution,
     delta: {
       passRatePp: round(on.passRate - off.passRate, 2),
       recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),

@@ -432,9 +432,9 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['total', 'number']],
   },
   ui: {
-    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
-    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
-    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array'], ['auditEntries', 'array'], ['decaySuggestions', 'array'], ['governanceHistory', 'object']],
+    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'governance', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
+    allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts', 'governance', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
+    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array'], ['governance', 'object'], ['auditEntries', 'array'], ['decaySuggestions', 'array'], ['governanceHistory', 'object']],
   },
   add: {
     required: ['scope', 'id', 'kind', 'target', 'claim', 'applied', 'exported'],

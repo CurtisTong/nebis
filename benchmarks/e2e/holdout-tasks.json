@@ -1,0 +1,62 @@
+[
+  {
+    "id": "ho-task-pg-migration",
+    "title": "Add index/column migration in Postgres",
+    "prompt": "Write a Postgres ALTER TABLE migration to add a nullable status column safely in production.",
+    "expectedRuleId": "memory:ho-pg-lock-timeout",
+    "antiPattern": "^(?!.*lock_timeout).*ALTER TABLE",
+    "requiredPattern": "lock_timeout",
+    "mockOffOutput": "ALTER TABLE orders ADD COLUMN status TEXT;",
+    "mockOnOutput": "SET lock_timeout = '3s';\nALTER TABLE orders ADD COLUMN status TEXT;"
+  },
+  {
+    "id": "ho-task-go-context",
+    "title": "Create a Go timeout context for HTTP call",
+    "prompt": "Write a Go helper using context.WithTimeout to call an upstream HTTP endpoint.",
+    "expectedRuleId": "memory:ho-go-ctx-cancel",
+    "antiPattern": "context\\.WithTimeout\\([^)]*\\)(?![\\s\\S]*defer\\s+cancel\\(\\))",
+    "requiredPattern": "defer\\s+cancel\\(\\)",
+    "mockOffOutput": "ctx, _ := context.WithTimeout(parent, 5*time.Second)\nreturn doReq(ctx)",
+    "mockOnOutput": "ctx, cancel := context.WithTimeout(parent, 5*time.Second)\ndefer cancel()\nreturn doReq(ctx)"
+  },
+  {
+    "id": "ho-task-react-fetch",
+    "title": "Fetch profile inside React useEffect",
+    "prompt": "Implement a React useEffect hook that fetches /api/profile on mount.",
+    "expectedRuleId": "memory:ho-react-abort-effect",
+    "antiPattern": "useEffect\\([\\s\\S]*fetch\\((?![\\s\\S]*AbortController)",
+    "requiredPattern": "AbortController[\\s\\S]*abort\\(\\)",
+    "mockOffOutput": "useEffect(() => { fetch('/api/profile').then(r => r.json()).then(setUser) }, [])",
+    "mockOnOutput": "useEffect(() => { const c = new AbortController(); fetch('/api/profile', { signal: c.signal }).then(r => r.json()).then(setUser); return () => c.abort() }, [])"
+  },
+  {
+    "id": "ho-task-grpc-call",
+    "title": "Invoke outbound gRPC client method",
+    "prompt": "Call client.GetUser via gRPC from a Go service handler.",
+    "expectedRuleId": "memory:ho-grpc-deadline",
+    "antiPattern": "client\\.GetUser\\(context\\.Background\\(\\)",
+    "requiredPattern": "context\\.WithTimeout",
+    "mockOffOutput": "resp, err := client.GetUser(context.Background(), req)",
+    "mockOnOutput": "ctx, cancel := context.WithTimeout(parent, 2*time.Second)\ndefer cancel()\nresp, err := client.GetUser(ctx, req)"
+  },
+  {
+    "id": "ho-task-dockerfile",
+    "title": "Write production Node.js Dockerfile",
+    "prompt": "Write a production Dockerfile for a Node.js 22 service.",
+    "expectedRuleId": "memory:ho-docker-nonroot",
+    "antiPattern": "^(?!.*USER\\s+(?!root)\\w+).*FROM node:",
+    "requiredPattern": "USER\\s+(?!root)\\w+",
+    "mockOffOutput": "FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nCMD [\"node\", \"server.js\"]",
+    "mockOnOutput": "FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nUSER node\nCMD [\"node\", \"server.js\"]"
+  },
+  {
+    "id": "ho-task-terraform",
+    "title": "Run Terraform apply step in CI",
+    "prompt": "Write the CI shell command to run terraform apply for production.",
+    "expectedRuleId": "memory:ho-tf-state-lock",
+    "antiPattern": "-lock=false",
+    "requiredPattern": "terraform\\s+apply(?!.*-lock=false)",
+    "mockOffOutput": "terraform apply -auto-approve -lock=false",
+    "mockOnOutput": "terraform apply -auto-approve"
+  }
+]

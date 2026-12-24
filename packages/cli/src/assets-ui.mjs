@@ -420,6 +420,23 @@ export function exampleAssetView(locale = 'zh', now = Date.now()) {
       warnings: [],
       note: zh ? '示例数据无已知冲突。' : 'Sample data has no known conflicts.',
     },
+    governance: {
+      team: {
+        configured: true,
+        usable: true,
+        chain: ['example-team'],
+        mandatoryCount: 1,
+        revokedCount: 0,
+        requireDigest: true,
+        requireSignature: false,
+        requireIsolation: true,
+      },
+      channels: {
+        capture: { captured: 18, dropped: 0, total: 18, successRate: 1 },
+        recall: { sessionsWithCapture: 12, sessionsWithRecall: 10, usageEvents: 55, injectionRate: 0.8333 },
+      },
+      ineffectiveSkills: [],
+    },
     audit: {
       version: VERSION,
       storePath: '(example preview)',
@@ -456,7 +473,7 @@ export function renderAssetsHtml(view, { exampleView = null, realView = null } =
   const locale = view.locale === 'zh' ? 'zh' : 'en'
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
-  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, auditEntries: [], decaySuggestions: [], governanceHistory: { memory: [], policies: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
+  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, governance: { team: { configured: false, usable: false, chain: [], mandatoryCount: 0, revokedCount: 0, requireDigest: false, requireSignature: false, requireIsolation: false }, channels: { capture: { captured: 0, dropped: 0, total: 0, successRate: null }, recall: { sessionsWithCapture: 0, sessionsWithRecall: 0, usageEvents: 0, injectionRate: null } }, ineffectiveSkills: [] }, auditEntries: [], decaySuggestions: [], governanceHistory: { memory: [], policies: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
   // `--examples` renders a shareable page. Embedding the real store in it (the
   // old behaviour, via `realView`) leaked real claims, pending proposals and
   // internal paths into the HTML even though the initial tab was the example.

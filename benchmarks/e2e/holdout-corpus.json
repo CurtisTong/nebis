@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "description": "Independent held-out engineering knowledge corpus for non-mock causal A/B evaluation.",
+  "memory": [
+    {
+      "id": "ho-pg-lock-timeout",
+      "kind": "rule",
+      "claim": "Always set lock_timeout = '3s' before ALTER TABLE migrations in Postgres to avoid blocking production traffic.",
+      "when": "Writing Postgres schema migrations",
+      "tags": ["postgres", "migration", "database"],
+      "aliases": ["pg lock timeout", "alter table lock"]
+    },
+    {
+      "id": "ho-go-ctx-cancel",
+      "kind": "rule",
+      "claim": "Always defer cancel() immediately after context.WithTimeout or context.WithCancel in Go to prevent context leaks.",
+      "when": "Creating derived contexts in Go",
+      "tags": ["go", "context", "concurrency"],
+      "aliases": ["context.WithTimeout leak", "defer cancel"]
+    },
+    {
+      "id": "ho-react-abort-effect",
+      "kind": "rule",
+      "claim": "Always pass an AbortController signal to fetch inside React useEffect and call controller.abort() in the cleanup function.",
+      "when": "Fetching data inside React useEffect",
+      "tags": ["react", "frontend", "hooks"],
+      "aliases": ["useEffect fetch cleanup", "AbortController"]
+    },
+    {
+      "id": "ho-grpc-deadline",
+      "kind": "rule",
+      "claim": "Always attach an explicit deadline (context.WithTimeout) to outbound gRPC client calls instead of using context.Background().",
+      "when": "Making outbound gRPC RPC calls",
+      "tags": ["grpc", "rpc", "timeout"],
+      "aliases": ["grpc deadline", "outbound rpc timeout"]
+    },
+    {
+      "id": "ho-docker-nonroot",
+      "kind": "rule",
+      "claim": "Always switch to a non-root USER in production Dockerfiles after installing packages.",
+      "when": "Authoring production Dockerfiles",
+      "tags": ["docker", "security", "container"],
+      "aliases": ["dockerfile root user", "non-root container"]
+    },
+    {
+      "id": "ho-tf-state-lock",
+      "kind": "rule",
+      "claim": "Never pass -lock=false to terraform apply in CI pipelines; resolve stale locks explicitly with force-unlock after verification.",
+      "when": "Running Terraform apply in CI",
+      "tags": ["terraform", "iac", "ci"],
+      "aliases": ["terraform lock false", "state corruption"]
+    }
+  ],
+  "skills": []
+}

@@ -7,13 +7,14 @@ import { VERSION, loadConfig } from './cli-core.mjs'
 import { normalizeBeforeAfter, safeEvidence, skillVersionHistory, memoryVersionHistory } from './assets-ui-diff.mjs'
 import { conflictsSummary } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
-import { healthSummary } from './health.mjs'
+import { effectivenessPenalties, healthSummary } from './health.mjs'
 import { buildAuditReport } from './inspect-audit.mjs'
 import { buildKnowledgeReview } from './knowledge-review.mjs'
 import { activeMemory } from './lifecycle.mjs'
 import { isLearnable } from './record.mjs'
 import {
   batchAge,
+  droppedTurns,
   layout,
   listProposals,
   listSkills,
@@ -555,6 +556,55 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     warnings.push(oneLine(`decay: ${err.message}`))
   }
 
+  let loadedTeam = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null }
+  try {
+    loadedTeam = loadTeam({ cwd, home, config })
+  } catch {
+    /* already reported via team block */
+  }
+  const dropRows = (() => {
+    try { return droppedTurns(scope, storeOpts) } catch { return [] }
+  })()
+  const captureTotal = queueRows.length + dropRows.length
+  const capturedSessions = new Set(queueRows.map((r) => r?.session).filter((s) => typeof s === 'string' && s !== ''))
+  const recalledSessions = new Set([
+    ...usageRows.map((u) => u?.session),
+    ...queueRows
+      .filter((r) => Array.isArray(r?.artifacts?.skills_used) && r.artifacts.skills_used.length > 0)
+      .map((r) => r?.session),
+  ].filter((s) => typeof s === 'string' && s !== ''))
+  const penalties = effectivenessPenalties(scope, cwd, { days, now, home })
+  const governance = {
+    team: {
+      configured: Boolean(loadedTeam.configured),
+      usable: Boolean(loadedTeam.usable),
+      chain: Array.isArray(loadedTeam.chain) ? loadedTeam.chain : [],
+      mandatoryCount: (loadedTeam.mandatory ?? []).length,
+      revokedCount: (loadedTeam.revoked ?? []).length,
+      requireDigest: Boolean(loadedTeam.policy?.skills?.requireDigest),
+      requireSignature: Boolean(loadedTeam.policy?.skills?.requireSignature),
+      requireIsolation: Boolean(loadedTeam.policy?.replay?.requireIsolation),
+    },
+    channels: {
+      capture: {
+        captured: queueRows.length,
+        dropped: dropRows.length,
+        total: captureTotal,
+        successRate: captureTotal > 0 ? Number((queueRows.length / captureTotal).toFixed(4)) : null,
+      },
+      recall: {
+        sessionsWithCapture: capturedSessions.size,
+        sessionsWithRecall: recalledSessions.size,
+        usageEvents: usageRows.length,
+        injectionRate:
+          capturedSessions.size > 0
+            ? Number(Math.min(1, recalledSessions.size / capturedSessions.size).toFixed(4))
+            : null,
+      },
+    },
+    ineffectiveSkills: [...penalties.entries()].map(([name, info]) => ({ name, ...info })),
+  }
+
   return {
     scope,
     locale,
@@ -578,6 +628,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     team,
     health,
     conflicts,
+    governance,
     auditEntries,
     decaySuggestions,
     governanceHistory,
