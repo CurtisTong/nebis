@@ -131,7 +131,7 @@ console.log(createHash('sha256').update(bytes).digest('hex'))
   const cmd = 'node check.mjs'
   put('replay/tasks/rt-check.json', { id: 'rt-check', target: 'check', input: 'artifact-stdin', score: { type: 'exit' },
     baseline: { cmd, artifact: '.nebis/skills/check/SKILL.md' }, candidate: { cmd, artifact: 'candidate.md' } })
-  const run = invoke(['replay', 'run', 'rt-check'])
+  const run = invoke(['replay', 'run', 'rt-check', '--allow-unsafe-local'])
   assert.equal(run.verdict, 'improved')
   assert.throws(() => write(merge, unmeasured.reviewToken), /预览已过期/)
   assert.match(preview({ ...merge, text: text + '\n' }).next, /replay-run-missing/)

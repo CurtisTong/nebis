@@ -481,7 +481,7 @@ test('C7: running more samples than the card asks is not a weakened run', (t) =>
     baseline: { cmd: 'echo 1' }, candidate: { cmd: 'echo 2' },
   }
   fs.writeFileSync(path.join(f.project, '.nebis', 'replay', 'tasks', 'rt-oversample.json'), JSON.stringify(task))
-  const res = f.run(['replay', 'run', 'rt-oversample', '--runs', '5', '--json'])
+  const res = f.run(['replay', 'run', 'rt-oversample', '--runs', '5', '--allow-unsafe-local', '--json'])
   assert.equal(res.status, 0, res.stderr)
   const record = JSON.parse(res.stdout)
   assert.equal(record.runs, 5)
@@ -510,7 +510,7 @@ test('C8: a target rewritten during replay is flagged and the pre-run hash is re
     baseline: { cmd: 'echo 1' }, candidate: { cmd: `${writeCmd}; echo 2` },
   }
   fs.writeFileSync(path.join(f.project, '.nebis', 'replay', 'tasks', 'rt-mutate.json'), JSON.stringify(task))
-  const res = f.run(['replay', 'run', 'rt-mutate', '--json'])
+  const res = f.run(['replay', 'run', 'rt-mutate', '--allow-unsafe-local', '--json'])
   assert.equal(res.status, 0, res.stderr)
   const record = JSON.parse(res.stdout)
   const beforeHash = createHash('sha256').update(beforeBody).digest('hex').slice(0, 12)

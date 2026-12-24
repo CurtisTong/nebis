@@ -47,10 +47,10 @@ check('a repeated replay run is escalated as selected evidence', () => {
     candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/selected.md' },
   })
 
-  const first = JSON.parse(run(['replay', 'run', 'rt-sel', '--json'], { cwd: dir }).stdout)
+  const first = JSON.parse(run(['replay', 'run', 'rt-sel', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   // No `--json` here: the attempt line is for the agent reading the run, and a
   // machine-readable payload keeps the shape it always had.
-  const again = run(['replay', 'run', 'rt-sel'], { cwd: dir })
+  const again = run(['replay', 'run', 'rt-sel', '--allow-unsafe-local'], { cwd: dir })
   if (!/attempt 2 of 2/.test(again.stdout)) throw new Error(`no attempt line: ${again.stdout}`)
   const secondId = /"runId": "(r-[a-z0-9-]+)"/.exec(again.stdout)?.[1]
   if (!secondId) throw new Error(`no run id in: ${again.stdout}`)
@@ -92,11 +92,11 @@ check('a run that never ran is not counted as an attempt', () => {
     baseline: { cmd: 'echo 10' },
     candidate: { cmd: 'if [ -f flag.txt ]; then echo 12; else touch flag.txt; exit 2; fi' },
   })
-  const bad = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  const bad = JSON.parse(run(['replay', 'run', 'rt-fail', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!(bad.warnings ?? []).some((warning) => warning.startsWith('command-failed'))) {
     throw new Error(`the broken run is not named: ${JSON.stringify(bad.warnings)}`)
   }
-  const good = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  const good = JSON.parse(run(['replay', 'run', 'rt-fail', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   const body = '---\nname: failedprobe\ndescription: x\n---\nb\n'
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-902', 'failedprobe', body, good.id)))
@@ -120,10 +120,10 @@ check('a new candidate body starts a new measurement group', () => {
     baseline: { cmd: 'false' },
     candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/regroup.md' },
   })
-  run(['replay', 'run', 'rt-regroup', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-regroup', '--json', '--allow-unsafe-local'], { cwd: dir })
   const secondBody = '---\nname: regroup\ndescription: x\n---\nsecond body\n'
   fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'regroup.md'), secondBody)
-  const second = JSON.parse(run(['replay', 'run', 'rt-regroup', '--json'], { cwd: dir }).stdout)
+  const second = JSON.parse(run(['replay', 'run', 'rt-regroup', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-903', 'regroup', secondBody, second.id)))
   const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
@@ -147,16 +147,16 @@ check('editing the card does not start a new measurement', () => {
     candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/rotated.md' },
   }
   writeTask(dir, card)
-  run(['replay', 'run', 'rt-rot', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-rot', '--json', '--allow-unsafe-local'], { cwd: dir })
 
   // `taskHash` was the group key first, and it is not an identity: adding a
   // field that does not change what runs (a note for humans) produced a new hash
   // and reset the count to one, so a one-field edit walked past the guard.
   writeTask(dir, { ...card, description: 'notes for humans' })
-  const again = run(['replay', 'run', 'rt-rot'], { cwd: dir })
+  const again = run(['replay', 'run', 'rt-rot', '--allow-unsafe-local'], { cwd: dir })
   if (!/attempt 2 of 2/.test(again.stdout)) throw new Error(`an edited card restarted the count: ${again.stdout}`)
 
-  const cited = JSON.parse(run(['replay', 'run', 'rt-rot', '--json'], { cwd: dir }).stdout)
+  const cited = JSON.parse(run(['replay', 'run', 'rt-rot', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-950', 'rotated', body, cited.id)))
   const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
@@ -178,7 +178,7 @@ check('unreadable run history is named instead of assumed', () => {
     baseline: { cmd: 'false' },
     candidate: { cmd: 'true', artifact: '.nebis/replay/candidates/unreadable.md' },
   })
-  const only = JSON.parse(run(['replay', 'run', 'rt-unreadable', '--json'], { cwd: dir }).stdout)
+  const only = JSON.parse(run(['replay', 'run', 'rt-unreadable', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'runs', 'r-broken.json'), '{ not json\n')
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-904', 'unreadable', body, only.id)))
@@ -203,14 +203,14 @@ check('a second card on the same body is reported, not escalated', () => {
     candidate: { cmd: candidate, artifact: '.nebis/replay/candidates/twocards.md' },
   })
   writeTask(dir, card('rt-c1', 'true'))
-  run(['replay', 'run', 'rt-c1', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-c1', '--json', '--allow-unsafe-local'], { cwd: dir })
 
   // Two cards for one body is how a team measures two *aspects* of the same
   // change — which means different commands. That is a new measurement, not a
   // repeat, so it is reported and not escalated. (A copy of the card, i.e. the
   // same commands under a second name, is the `card-copy` case and does escalate.)
   writeTask(dir, card('rt-c2', 'true # second aspect'))
-  const second = JSON.parse(run(['replay', 'run', 'rt-c2', '--json'], { cwd: dir }).stdout)
+  const second = JSON.parse(run(['replay', 'run', 'rt-c2', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (second.runs !== 3) throw new Error(`runs=${second.runs}`)
 
   const file = path.join(dir, 'p.json')
@@ -253,7 +253,7 @@ check('the cross-card note names each card, and caps the list', () => {
   let cited = null
   for (const id of ['rt-n1', 'rt-n2', 'rt-n3', 'rt-n4', 'rt-n5']) {
     writeTask(dir, card(id))
-    cited = JSON.parse(run(['replay', 'run', id, '--json'], { cwd: dir }).stdout)
+    cited = JSON.parse(run(['replay', 'run', id, '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   }
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-952', 'manycards', body, cited.id)))
@@ -285,7 +285,7 @@ check('a copied card running the same commands is the same measurement', () => {
   let cited = null
   for (const id of ['rt-cp1', 'rt-cp2', 'rt-cp3']) {
     writeTask(dir, card(id))
-    cited = JSON.parse(run(['replay', 'run', id, '--json'], { cwd: dir }).stdout)
+    cited = JSON.parse(run(['replay', 'run', id, '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   }
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-953', 'copied', body, cited.id)))
@@ -328,8 +328,8 @@ check('two cards measuring different things are not copies', () => {
     baseline: { cmd: 'false' },
     candidate: { cmd: 'true # second aspect', artifact: '.nebis/replay/candidates/aspects.md' },
   })
-  run(['replay', 'run', 'rt-aspect-one', '--json'], { cwd: dir })
-  const second = JSON.parse(run(['replay', 'run', 'rt-aspect-two', '--json'], { cwd: dir }).stdout)
+  run(['replay', 'run', 'rt-aspect-one', '--json', '--allow-unsafe-local'], { cwd: dir })
+  const second = JSON.parse(run(['replay', 'run', 'rt-aspect-two', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
 
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-954', 'aspects', body, second.id)))
@@ -442,7 +442,7 @@ check('replay --examples prints starter cards and writes nothing', () => {
     path.join(REPO, 'packages', 'cli', 'builtin', 'replay-tasks', exitCard.file),
     path.join(tasks, exitCard.file),
   )
-  const ran = JSON.parse(run(['replay', 'run', exitCard.task.id, '--json'], { cwd: dir }).stdout)
+  const ran = JSON.parse(run(['replay', 'run', exitCard.task.id, '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (ran.verdict !== 'improved') throw new Error(`the exit template ran as ${ran.verdict}`)
   if (ran.runs !== exitCard.task.runs) throw new Error(`runs=${ran.runs}`)
 })
@@ -464,7 +464,7 @@ check('min_effect is refused where it cannot mean anything', () => {
     baseline: { cmd: 'echo 1' },
     candidate: { cmd: 'echo 2' },
   })
-  const zero = run(['replay', 'run', 'rt-zero'], { cwd: dir, expectExit: 2 })
+  const zero = run(['replay', 'run', 'rt-zero', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
   if (!/min_effect must be a positive number/.test(zero.stderr)) throw new Error(`zero: ${zero.stderr}`)
   // The same rule for the other two ways to write a threshold that is not one:
   // a negative gain and a string the gate would have to coerce.
@@ -481,7 +481,7 @@ check('min_effect is refused where it cannot mean anything', () => {
     const card = JSON.parse(fs.readFileSync(file, 'utf8'))
     card.min_effect = value === '"5"' ? '5' : value
     fs.writeFileSync(file, JSON.stringify(card))
-    const refused = run(['replay', 'run', `rt-${label}`], { cwd: dir, expectExit: 2 })
+    const refused = run(['replay', 'run', `rt-${label}`, '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
     if (!/min_effect must be a positive number/.test(refused.stderr)) {
       throw new Error(`${label}: ${refused.stderr}`)
     }
@@ -498,7 +498,7 @@ check('min_effect is refused where it cannot mean anything', () => {
     baseline: { cmd: 'false' },
     candidate: { cmd: 'true' },
   })
-  const exitiv = run(['replay', 'run', 'rt-exitmin'], { cwd: dir, expectExit: 2 })
+  const exitiv = run(['replay', 'run', 'rt-exitmin', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
   if (!/only applies to a number card/.test(exitiv.stderr)) throw new Error(`exit card: ${exitiv.stderr}`)
   if (!fs.existsSync(tasks)) throw new Error('the task directory vanished')
 })
@@ -601,7 +601,7 @@ check('a card that asks for a smallest effect is held to it', () => {
       artifact: '.nebis/replay/candidates/mineff.md',
     },
   })
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-mineff', '--json'], { cwd: dir }).stdout)
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-mineff', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (recorded.verdict !== 'improved') throw new Error(`fixture is not improved: ${recorded.verdict}`)
   if (recorded.minEffect !== 5) throw new Error(`minEffect=${recorded.minEffect}`)
   const file = path.join(dir, 'p.json')
@@ -727,7 +727,7 @@ check('a card whose baseline never scored does not pass the gate', () => {
     baseline: { cmd: 'node check.mjs .nebis/skills/vacuous-probe/SKILL.md' },
     candidate: { cmd: 'node check.mjs .nebis/replay/candidates/vacuous-probe.md', artifact: '.nebis/replay/candidates/vacuous-probe.md' },
   })
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json'], { cwd: dir }).stdout)
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (recorded.verdict !== 'improved') throw new Error(`verdict=${recorded.verdict}`)
   if (recorded.baselineUnscored !== true) throw new Error(`baselineUnscored not recorded: ${JSON.stringify(recorded)}`)
 
@@ -776,7 +776,7 @@ check('proposal show says a card measures nothing when both commands are the sam
     baseline: { cmd: 'echo 10' },
     candidate: { cmd: 'echo 10', artifact: '.nebis/replay/candidates/sameprobe.md' },
   })
-  const refused = run(['replay', 'run', 'rt-same', '--json'], { cwd: dir, expectExit: 2 })
+  const refused = run(['replay', 'run', 'rt-same', '--json', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
   if (!/same command/.test(refused.stderr)) throw new Error(`a tautological card was not refused: ${refused.stderr}`)
   // A card with no artifact is not claiming to measure a body, so it still runs;
   // `proposal show` keeps the shape hint for the runs an older kernel recorded.

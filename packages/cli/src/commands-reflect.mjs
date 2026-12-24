@@ -43,8 +43,8 @@ export function newBatchId() {
  * B1: adopt a memory `add` without a human only when the kernel can vouch for
  * the evidence itself.
  *
- * Both callers share the same default-on full-auto bar:
- * - `reflect --done` (when `AUTO_MERGE_MEMORY_ADD` is `true`, the default)
+ * Both callers share the same narrow auto-merge bar:
+ * - `reflect --done` (when `AUTO_MERGE_MEMORY_ADD` is explicitly set to `true`; defaults to `false`)
  * - DSH's automatic `reflect-submit` (`submission.auto`)
  *
  * Both require:

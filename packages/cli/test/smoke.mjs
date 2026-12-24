@@ -713,11 +713,12 @@ check('reflect --done closes the batch', () => {
   if (status.reflectionDue) throw new Error('reflectionDue should be false')
 })
 
-check('auto-merge is on by default (aligned with DSH), skips unqualified items, and auto-exports safely', () => {
+check('auto-merge is off by default, and when opted in skips unqualified items and auto-exports safely', () => {
   const dir = path.join(sandbox, 'automerge')
   fs.mkdirSync(dir)
   fs.mkdirSync(path.join(dir, '.claude'), { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   const record = (session, extra = {}) =>
     run(['record', '--json', '--source', extra.source ?? 'plugin'], {
       cwd: dir,
@@ -773,7 +774,7 @@ check('auto-merge is on by default (aligned with DSH), skips unqualified items, 
   ], { cwd: dir })
 
   const closed = JSON.parse(run(['reflect', '--done', '--json'], { cwd: dir }).stdout)
-  if (closed.autoMerge.enabled !== true) throw new Error('auto-merge should be enabled by default')
+  if (closed.autoMerge.enabled !== true) throw new Error('auto-merge should be enabled when configured true')
   const mergedIds = closed.autoMerge.merged.map((entry) => entry.id)
   if (mergedIds.join(',') !== 'p-20261221-001,p-20261221-002') throw new Error(`auto-merged ${mergedIds.join(',')}`)
   const skipped = Object.fromEntries(closed.autoMerge.skipped.map((entry) => [entry.id, entry.reason]))
@@ -795,6 +796,7 @@ check('auto-merge is on by default (aligned with DSH), skips unqualified items, 
   fs.mkdirSync(path.join(earnedDir, '.claude', 'skills', 'nebis-memory'), { recursive: true })
   fs.writeFileSync(path.join(earnedDir, '.claude', 'skills', 'nebis-memory', 'SKILL.md'), '# user file\n')
   run(['init', '--json'], { cwd: earnedDir })
+  fs.writeFileSync(path.join(earnedDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   for (const session of ['e1', 'e2', 'e3', 'e4']) {
     run(['record', '--json', '--source', 'plugin'], {
       cwd: earnedDir,
@@ -905,6 +907,7 @@ check('auto-merge is on by default (aligned with DSH), skips unqualified items, 
   const textDir = path.join(sandbox, 'automerge-text')
   fs.mkdirSync(textDir)
   run(['init', '--json'], { cwd: textDir })
+  fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   run(['record', '--json', '--source', 'plugin'], { cwd: textDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
     run(['record', '--json', '--source', 'plugin'], {
@@ -934,12 +937,11 @@ check('auto-merge is on by default (aligned with DSH), skips unqualified items, 
   if (!/\n {2}\+ p-20261221-010 {2}memory m-/.test(text)) throw new Error(`the text view does not name it: ${text}`)
   if (!/auto-export \(nebis-memory\):/.test(text)) throw new Error(`the text view does not report auto-export: ${text}`)
 
-  // Opt-out: setting AUTO_MERGE_MEMORY_ADD: false merges nothing and leaves the
-  // proposal pending for a human.
+  // Default (safe-by-default): AUTO_MERGE_MEMORY_ADD is false, so nothing is
+  // auto-merged and proposals stay pending for a human.
   const offDir = path.join(sandbox, 'automerge-off')
   fs.mkdirSync(offDir)
   run(['init', '--json'], { cwd: offDir })
-  fs.writeFileSync(path.join(offDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: false }))
   run(['record', '--json', '--source', 'plugin'], { cwd: offDir, input: rec([{ type: 'S1', name: 'x', count: 1 }]) })
   for (const session of ['smoke-2', 'smoke-3', 'smoke-4']) {
     run(['record', '--json', '--source', 'plugin'], {
@@ -970,13 +972,13 @@ check('auto-merge is on by default (aligned with DSH), skips unqualified items, 
     throw new Error('the proposal was adopted with the knob off')
   }
 
-  // A value that is not a boolean falls back to the default (true) *and* is reported.
+  // A value that is not a boolean falls back to the default (false) *and* is reported.
   fs.writeFileSync(path.join(textDir, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: 'yes' }))
   const status = JSON.parse(run(['status', '--json'], { cwd: textDir }).stdout)
   if (!status.configWarnings.some((warning) => warning.key === 'AUTO_MERGE_MEMORY_ADD')) {
     throw new Error('an unusable AUTO_MERGE_MEMORY_ADD value was not reported')
   }
-  if (status.config.AUTO_MERGE_MEMORY_ADD !== true) throw new Error('an unusable value did not fall back to default true')
+  if (status.config.AUTO_MERGE_MEMORY_ADD !== false) throw new Error('an unusable value did not fall back to default false')
 })
 
 check('an open batch suppresses a second trigger without losing records', () => {
@@ -2265,14 +2267,14 @@ check('a replay run records whether it beat the card on evidence size', () => {
     }),
   )
 
-  const asWritten = JSON.parse(run(['replay', 'run', 'rt-size', '--json'], { cwd: dir }).stdout)
+  const asWritten = JSON.parse(run(['replay', 'run', 'rt-size', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (asWritten.runs !== 5) throw new Error(`runs=${asWritten.runs}`)
   if (asWritten.runsRequested !== 5) throw new Error(`runsRequested=${asWritten.runsRequested}`)
   if (asWritten.runsOverridden !== false) throw new Error('an unmodified run claimed an override')
 
   // Lowering the sample size used to be silent, so a weaker run was
   // indistinguishable from the one the card asked for.
-  const lowered = run(['replay', 'run', 'rt-size', '--runs', '3', '--json'], { cwd: dir })
+  const lowered = run(['replay', 'run', 'rt-size', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir })
   const record = JSON.parse(lowered.stdout)
   if (record.runs !== 3) throw new Error(`runs=${record.runs}`)
   if (record.runsRequested !== 5) throw new Error(`runsRequested=${record.runsRequested}`)
@@ -2306,7 +2308,7 @@ check('a run that lowered the card\'s sample size is blocked at accept', () => {
   )
 
   // The card asks for 8 runs; this executes 3 and still calls itself improved.
-  const runOut = JSON.parse(run(['replay', 'run', 'rt-w', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-w', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (runOut.verdict !== 'improved') throw new Error(`fixture is not improved: ${runOut.verdict}`)
   if (runOut.runsOverridden !== true) throw new Error('fixture is not weakened')
 
@@ -2432,7 +2434,7 @@ check('a rejected proposal does not pin its replay run forever', () => {
       candidate: { cmd: 'true' },
     }),
   )
-  const runOut = JSON.parse(run(['replay', 'run', 'rt-rej', '--json'], { cwd: dir }).stdout)
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-rej', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(
     file,
@@ -2463,7 +2465,7 @@ check('a rejected proposal does not pin its replay run forever', () => {
   if (!planned.includes(runOut.id)) throw new Error('a rejected proposal still pins its run')
 
   // The pending/merged case keeps working: that run is the live justification.
-  const keep = JSON.parse(run(['replay', 'run', 'rt-rej', '--json'], { cwd: dir }).stdout)
+  const keep = JSON.parse(run(['replay', 'run', 'rt-rej', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   fs.writeFileSync(
     file,
     JSON.stringify({
@@ -2490,7 +2492,7 @@ check('a rejected proposal does not pin its replay run forever', () => {
       candidate: { cmd: 'true' },
     }),
   )
-  const kept = JSON.parse(run(['replay', 'run', 'rt-keep', '--json'], { cwd: dir }).stdout)
+  const kept = JSON.parse(run(['replay', 'run', 'rt-keep', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   fs.writeFileSync(
     file,
     JSON.stringify({
@@ -2533,8 +2535,8 @@ check('gc keeps the replay run a proposal cites, and prunes the rest', () => {
       }),
     )
   }
-  const cited = JSON.parse(run(['replay', 'run', 'rt-cited', '--json'], { cwd: dir }).stdout)
-  const unused = JSON.parse(run(['replay', 'run', 'rt-unused', '--json'], { cwd: dir }).stdout)
+  const cited = JSON.parse(run(['replay', 'run', 'rt-cited', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
+  const unused = JSON.parse(run(['replay', 'run', 'rt-unused', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
 
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(
@@ -2903,7 +2905,7 @@ check('a proposal records when it was created, and no phantom fields', () => {
       candidate: { cmd: 'true' },
     }),
   )
-  const runOut = JSON.parse(run(['replay', 'run', 'rt-case', '--json'], { cwd: dir }).stdout)
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-case', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   fs.writeFileSync(
     file,
     JSON.stringify({
@@ -3191,7 +3193,7 @@ check('a broken replay task file does not hide the readable ones', () => {
   if (!text.includes('could not be read')) throw new Error('the text view hides the torn task')
 
   // A run of the readable task still works.
-  run(['replay', 'run', 'rt-good', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-good', '--json', '--allow-unsafe-local'], { cwd: dir })
 })
 
 check('a torn usage log does not disable audit, usage or gc', () => {
@@ -3375,7 +3377,7 @@ check('a replay command that never ran is not scored as a measurement', () => {
       candidate: { cmd: 'echo 1' },
     }),
   )
-  const out = JSON.parse(run(['replay', 'run', 'rt-overrun', '--json'], { cwd: dir }).stdout)
+  const out = JSON.parse(run(['replay', 'run', 'rt-overrun', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!out.warnings?.some((warning) => /command-did-not-run.*capture limit/.test(warning))) {
     throw new Error(`no overrun warning: ${JSON.stringify(out.warnings)}`)
   }
@@ -4765,7 +4767,7 @@ check('a timed-out run is reported as a timeout, not as an execution failure', (
       candidate: { cmd: 'true' },
     }),
   )
-  const out = JSON.parse(run(['replay', 'run', 'rt-timeout', '--json'], { cwd: dir }).stdout)
+  const out = JSON.parse(run(['replay', 'run', 'rt-timeout', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (out.baseline.results[0].timedOut !== true) throw new Error('the timeout was not recorded')
   if (!out.warnings.some((warning) => /command-did-not-run.*timed out/.test(warning))) {
     throw new Error(`the timeout is described wrongly: ${JSON.stringify(out.warnings)}`)
@@ -6322,7 +6324,7 @@ check('replay runs its command through a shell that exists on this platform', ()
       candidate: { cmd: 'true' },
     }),
   )
-  const out = JSON.parse(run(['replay', 'run', 'rt-shell', '--json'], { cwd: dir }).stdout)
+  const out = JSON.parse(run(['replay', 'run', 'rt-shell', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   // `/bin/sh` is hard-coded nowhere: on Windows it does not exist, and the run
   // failed with ENOENT before the command started.
   if (out.warnings.some((warning) => /could not be executed/.test(warning))) {
@@ -6358,8 +6360,8 @@ check('the ledger remembers a run whose file retention deleted, and what it meas
       candidate: { cmd: 'true' },
     }),
   )
-  run(['replay', 'run', 'rt-ledger', '--json'], { cwd: dir })
-  run(['replay', 'run', 'rt-ledger', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-ledger', '--json', '--allow-unsafe-local'], { cwd: dir })
+  run(['replay', 'run', 'rt-ledger', '--json', '--allow-unsafe-local'], { cwd: dir })
 
   const ledgerFile = path.join(dir, '.nebis', 'ledger.jsonl')
   const rows = fs
@@ -8513,7 +8515,7 @@ check('every --json shape matches the documented contract', () => {
     trace: () => run(['trace', 'p-20261205-400', '--json'], { cwd: dir }),
     explain: () => run(['explain', 'manual', '--json'], { cwd: dir }),
     replay: () => run(['replay', '--json'], { cwd: dir }),
-    'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json'], { cwd: dir }),
+    'replay run': () => run(['replay', 'run', 'rt-contract', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }),
     'replay --examples': () => run(['replay', '--examples', '--json'], { cwd: dir }),
     gc: () => run(['gc', '--json'], { cwd: dir }),
     audit: () => run(['audit', '--json'], { cwd: dir }),
@@ -8797,7 +8799,7 @@ check('a replay run is evidence about a body, not about a name', () => {
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
 
-  const runId = JSON.parse(run(['replay', 'run', 'rt-stale', '--runs', '3', '--json'], { cwd: dir }).stdout).id
+  const runId = JSON.parse(run(['replay', 'run', 'rt-stale', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout).id
   const runFile = path.join(dir, '.nebis', 'replay', 'runs', `${runId}.json`)
   const recorded = JSON.parse(fs.readFileSync(runFile, 'utf8'))
   // The run has to say which body it measured, or nothing can tell later.
@@ -9801,7 +9803,7 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
       },
     }),
   )
-  const replayed = JSON.parse(step('replay', ['replay', 'run', 'rt-first', '--runs', '3', '--json']).stdout)
+  const replayed = JSON.parse(step('replay', ['replay', 'run', 'rt-first', '--runs', '3', '--json', '--allow-unsafe-local']).stdout)
   if (replayed.verdict !== 'improved') throw new Error(`verdict=${replayed.verdict}`)
 
   const proposal = path.join(repo, 'tip.json')
@@ -9980,19 +9982,19 @@ check('a command that never ran is diagnosed, and cannot be evidence', () => {
   // is not a spawn error. It used to be reported as `score-unparsed`, which sends
   // the reader to their parsing when the command is what is missing.
   writeTask('rt-dead', 'no-such-binary-nebis-test', 'echo 1')
-  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!dead.warnings.some((warning) => /command-did-not-run/.test(warning) && /could not find the command/.test(warning))) {
     throw new Error(`warnings=${JSON.stringify(dead.warnings)}`)
   }
   if (dead.warnings.some((warning) => /score-unparsed/.test(warning))) {
     throw new Error('a missing command was reported as a parsing problem')
   }
-  const deadText = run(['replay', 'run', 'rt-dead', '--runs', '3'], { cwd: dir }).stdout
+  const deadText = run(['replay', 'run', 'rt-dead', '--runs', '3', '--allow-unsafe-local'], { cwd: dir }).stdout
   if (!/the shell could not find the command \(exit 127\)/.test(deadText)) throw new Error('the text view hides it')
 
   // A command that ran and printed nothing is still a parsing problem.
   writeTask('rt-quiet', 'false', 'true')
-  const quiet = JSON.parse(run(['replay', 'run', 'rt-quiet', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  const quiet = JSON.parse(run(['replay', 'run', 'rt-quiet', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!quiet.warnings.some((warning) => /score-unparsed/.test(warning))) {
     throw new Error('a real run with no output was called "did not run"')
   }
@@ -10000,7 +10002,7 @@ check('a command that never ran is diagnosed, and cannot be evidence', () => {
   // Half the samples never executing is not a measurement, whatever the verdict
   // came out as: the surviving samples were compared against zeros.
   writeTask('rt-half', 'echo 0.5', 'no-such-binary-nebis-test')
-  const half = JSON.parse(run(['replay', 'run', 'rt-half', '--runs', '3', '--json'], { cwd: dir }).stdout)
+  const half = JSON.parse(run(['replay', 'run', 'rt-half', '--runs', '3', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!half.warnings.some((warning) => /command-did-not-run\(3\/6 runs\)/.test(warning))) {
     throw new Error(`half-dead warnings=${JSON.stringify(half.warnings)}`)
   }
@@ -10730,7 +10732,7 @@ check('the open-decision papers describe the behaviour that exists', () => {
   const saysOptIn = /AUTO_MERGE_MEMORY_ADD/.test(section)
   if (callsAutoMerge !== saysOptIn) throw new Error('B1 and cmdReflect disagree about auto-merge')
   if (callsAutoMerge) {
-    if (!/on by default/i.test(section) || !/medium/i.test(section) || !/observed/.test(section)) {
+    if (!/off by default/i.test(section) || !/medium/i.test(section) || !/observed/.test(section)) {
       throw new Error('B1 does not state the auto-merge conditions and its default')
     }
   } else if (!/Every merge goes through `proposal accept`/.test(section)) {
@@ -11148,7 +11150,7 @@ check('a replay task produces a kernel-written run with a measured noise floor',
     path.join(work, '.nebis', 'replay', 'tasks', 'rt-maven.json'),
     JSON.stringify(task, null, 2),
   )
-  const replayRun = JSON.parse(run(['replay', 'run', 'rt-maven', '--json'], { cwd: work }).stdout)
+  const replayRun = JSON.parse(run(['replay', 'run', 'rt-maven', '--json', '--allow-unsafe-local'], { cwd: work }).stdout)
   if (replayRun.verdict !== 'improved') throw new Error(`verdict=${replayRun.verdict}`)
   if (replayRun.target !== 'maven-jdk8') throw new Error(`target=${replayRun.target}`)
   if (replayRun.runs !== 3) throw new Error(`runs=${replayRun.runs}`)
@@ -11193,7 +11195,7 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
       candidate: { cmd: 'exit 0', artifact: '.nebis/replay/candidates/fix-build.md' },
     }),
   )
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-exit', '--json'], { cwd: dir }).stdout)
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-exit', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (recorded.verdict !== 'improved') throw new Error(`verdict=${recorded.verdict} (the old rule said tie)`)
   if (recorded.sigma !== 0) throw new Error(`sigma=${recorded.sigma}`)
   if (recorded.passes?.baseline !== 0 || recorded.passes?.candidate !== 3) {
@@ -11271,7 +11273,7 @@ check('a replay command sees an allowlisted environment, not the caller\'s', () 
 
   // Default: neither variable is passed, and PATH still is (a build needs it).
   card('rt-env')
-  const plain = JSON.parse(run(['replay', 'run', 'rt-env', '--json'], { cwd: dir, env }).stdout)
+  const plain = JSON.parse(run(['replay', 'run', 'rt-env', '--json', '--allow-unsafe-local'], { cwd: dir, env }).stdout)
   if (seenAfter() !== 'missing|missing|missing') throw new Error(`plain env saw ${seenAfter()}`)
   if (!plain.env.passed.includes('PATH')) throw new Error(`PATH not passed: ${JSON.stringify(plain.env)}`)
   if (plain.env.passed.includes('NEBIS_TEST_SECRET')) throw new Error('a secret-shaped name was passed')
@@ -11284,7 +11286,7 @@ check('a replay command sees an allowlisted environment, not the caller\'s', () 
     env_allow: ['NEBIS_TEST_VISIBLE', 'NEBIS_TEST_SECRET'],
     env: { NEBIS_TEST_EXPLICIT: 'from-card' },
   })
-  const opted = JSON.parse(run(['replay', 'run', 'rt-env2', '--json'], { cwd: dir, env }).stdout)
+  const opted = JSON.parse(run(['replay', 'run', 'rt-env2', '--json', '--allow-unsafe-local'], { cwd: dir, env }).stdout)
   // An explicit opt-in is honoured even for a credential-shaped name: the
   // operator wrote it down. The default list is what refuses silently.
   if (seenAfter() !== 's3cr3t|visible|from-card') throw new Error(`opted-in env saw ${seenAfter()}`)
@@ -11295,9 +11297,9 @@ check('a replay command sees an allowlisted environment, not the caller\'s', () 
 
   // The two widening fields are validated like everything else on the card.
   card('rt-env3', { env: { 'BAD-NAME': 'x' } })
-  run(['replay', 'run', 'rt-env3'], { cwd: dir, expectExit: 2 })
+  run(['replay', 'run', 'rt-env3', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
   card('rt-env4', { env_allow: 'NEBIS_TEST_VISIBLE' })
-  run(['replay', 'run', 'rt-env4'], { cwd: dir, expectExit: 2 })
+  run(['replay', 'run', 'rt-env4', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
 })
 
 check('a replay card can run in a container, with the argv the backend promises', () => {
@@ -11346,7 +11348,7 @@ process.exit(r.status ?? 1)
       executor: { type: 'docker', image: 'node:22-alpine' },
     }),
   )
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-docker', '--json'], { cwd: dir, env }).stdout)
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-docker', '--json', '--allow-unsafe-local'], { cwd: dir, env }).stdout)
   if (recorded.executor?.type !== 'docker' || recorded.executor?.image !== 'node:22-alpine') {
     throw new Error(`executor=${JSON.stringify(recorded.executor)}`)
   }
@@ -11392,7 +11394,7 @@ process.exit(r.status ?? 1)
       executor: { type: 'docker', image: 'node:22-alpine-fail' },
     }),
   )
-  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--json'], { cwd: dir, env }).stdout)
+  const dead = JSON.parse(run(['replay', 'run', 'rt-dead', '--json', '--allow-unsafe-local'], { cwd: dir, env }).stdout)
   if (!dead.warnings.some((warning) => /command-did-not-run/.test(warning))) {
     throw new Error(`dead container warnings=${JSON.stringify(dead.warnings)}`)
   }
@@ -11415,7 +11417,7 @@ process.exit(r.status ?? 1)
       executor: { type: 'docker' },
     }),
   )
-  const noImage = run(['replay', 'run', 'rt-noimage'], { cwd: dir, env, expectExit: 2 })
+  const noImage = run(['replay', 'run', 'rt-noimage', '--allow-unsafe-local'], { cwd: dir, env, expectExit: 2 })
   if (!/needs an image/.test(noImage.stderr)) throw new Error(`no image said: ${noImage.stderr}`)
 })
 
@@ -11442,7 +11444,7 @@ check('a store can require isolation, and then a host run is refused', () => {
       candidate: { cmd: varyingScore(9), artifact: '.nebis/replay/candidates/isolated.md' },
     }),
   )
-  const hostRun = JSON.parse(run(['replay', 'run', 'rt-host', '--json'], { cwd: dir }).stdout)
+  const hostRun = JSON.parse(run(['replay', 'run', 'rt-host', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (hostRun.executor?.type !== 'local') throw new Error(`executor=${JSON.stringify(hostRun.executor)}`)
 
   run(['record', '--json', '--source', 'plugin'], {
@@ -11516,13 +11518,13 @@ check('a run pins the task card it executed', () => {
       }),
     )
   card()
-  const recorded = JSON.parse(run(['replay', 'run', 'rt-pin', '--json'], { cwd: dir }).stdout)
+  const recorded = JSON.parse(run(['replay', 'run', 'rt-pin', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (typeof recorded.taskHash !== 'string' || recorded.taskHash.length !== 12) {
     throw new Error(`taskHash=${recorded.taskHash}`)
   }
   // The same card hashes the same way: whitespace in the file is not content.
   const before = recorded.taskHash
-  run(['replay', 'run', 'rt-pin', '--json'], { cwd: dir })
+  run(['replay', 'run', 'rt-pin', '--json', '--allow-unsafe-local'], { cwd: dir })
   const again = JSON.parse(fs.readFileSync(path.join(dir, '.nebis', 'replay', 'runs', fs.readdirSync(path.join(dir, '.nebis', 'replay', 'runs')).sort().pop()), 'utf8'))
   if (again.taskHash !== before) throw new Error(`the same card hashed differently: ${before} vs ${again.taskHash}`)
 
@@ -11586,7 +11588,7 @@ check('a run cannot carry a body it did not measure', () => {
       candidate: { cmd: varyingScore(9), artifact: '.nebis/replay/candidates/measured.md' },
     }),
   )
-  const mismatchRun = JSON.parse(run(['replay', 'run', 'rt-mm', '--json'], { cwd: dir }).stdout)
+  const mismatchRun = JSON.parse(run(['replay', 'run', 'rt-mm', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (mismatchRun.verdict !== 'improved') throw new Error(`fixture verdict=${mismatchRun.verdict}`)
   run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
@@ -11627,7 +11629,7 @@ check('a run cannot carry a body it did not measure', () => {
       candidate: { cmd: 'echo 9' },
     }),
   )
-  const unbound = JSON.parse(run(['replay', 'run', 'rt-unbound', '--json'], { cwd: dir }).stdout)
+  const unbound = JSON.parse(run(['replay', 'run', 'rt-unbound', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   fs.writeFileSync(file, JSON.stringify({
     id: 'p-20261226-302',
     scope: 'skill',
@@ -11657,7 +11659,7 @@ check('a run cannot carry a body it did not measure', () => {
       candidate: { cmd: 'echo 9', artifact: 'missing-candidate.md' },
     }),
   )
-  const missing = run(['replay', 'run', 'rt-noartifact'], { cwd: dir, expectExit: 2 })
+  const missing = run(['replay', 'run', 'rt-noartifact', '--allow-unsafe-local'], { cwd: dir, expectExit: 2 })
   if (!/candidate artifact could not be read: .*missing-candidate\.md/.test(missing.stderr)) {
     throw new Error(`missing artifact said: ${missing.stderr}`)
   }
@@ -11685,7 +11687,7 @@ check('proposal show names the commands a run executed', () => {
       candidate: { cmd: 'true', artifact: 'candidate.md' },
     }),
   )
-  const vacuous = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json'], { cwd: dir }).stdout)
+  const vacuous = JSON.parse(run(['replay', 'run', 'rt-vacuous', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (vacuous.verdict !== 'improved') throw new Error(`fixture verdict=${vacuous.verdict}`)
   run(['record', '--json', '--source', 'plugin'], {
     cwd: dir,
@@ -11757,7 +11759,7 @@ check('a number printed by a failing command is not a measurement', () => {
       }),
     )
   task('rt-fail', {})
-  const refused = JSON.parse(run(['replay', 'run', 'rt-fail', '--json'], { cwd: dir }).stdout)
+  const refused = JSON.parse(run(['replay', 'run', 'rt-fail', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (!refused.warnings.some((warning) => /command-failed\(3\/6 runs\)/.test(warning))) {
     throw new Error(`warnings=${JSON.stringify(refused.warnings)}`)
   }
@@ -11768,7 +11770,7 @@ check('a number printed by a failing command is not a measurement', () => {
 
   // The card can say the metric survives a non-zero exit; then the number counts.
   task('rt-allow', { allow_nonzero_exit: true })
-  const allowed = JSON.parse(run(['replay', 'run', 'rt-allow', '--json'], { cwd: dir }).stdout)
+  const allowed = JSON.parse(run(['replay', 'run', 'rt-allow', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (allowed.verdict !== 'improved') throw new Error(`opt-in verdict=${allowed.verdict}`)
   if (allowed.candidate.mean !== 101) throw new Error(`opt-in mean=${allowed.candidate.mean}`)
 })
@@ -11788,14 +11790,14 @@ check('a number task that never prints a number is flagged, not silently tied', 
       candidate: { cmd: 'echo still-not-a-number' },
     }),
   )
-  const runOut = JSON.parse(run(['replay', 'run', 'rt-parse', '--json'], { cwd: dir }).stdout)
+  const runOut = JSON.parse(run(['replay', 'run', 'rt-parse', '--json', '--allow-unsafe-local'], { cwd: dir }).stdout)
   if (runOut.verdict !== 'tie') throw new Error(`verdict=${runOut.verdict}`)
   if (!runOut.warnings?.some((warning) => warning.includes('score-unparsed'))) {
     throw new Error(`no warning recorded: ${JSON.stringify(runOut.warnings)}`)
   }
   if (runOut.parseErrors !== 6) throw new Error(`parseErrors=${runOut.parseErrors}, expected 6`)
 
-  const text = run(['replay', 'run', 'rt-parse'], { cwd: dir }).stdout
+  const text = run(['replay', 'run', 'rt-parse', '--allow-unsafe-local'], { cwd: dir }).stdout
   if (!text.includes('WARNING: score-unparsed')) throw new Error('the CLI hides the parse failure')
 })
 

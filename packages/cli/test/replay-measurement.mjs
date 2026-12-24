@@ -56,7 +56,7 @@ try {
     baseline: { artifact: task.baseline.artifact, cmd: `node -e "require('fs').readFileSync('missing.md')"` },
     candidate: { ...task.candidate, cmd: 'node -e "process.exit(0)"' },
   })
-  const legacy = invoke(['replay', 'run', 'rt-legacy'])
+  const legacy = invoke(['replay', 'run', 'rt-legacy', '--allow-unsafe-local'])
   assert.equal(legacy.verdict, 'improved')
   assert.equal(legacy.baselineUnscored, true)
   assert.match(passesGate(proposal, {}, { ...legacy, baselineMeasured: true }).reason, /replay-baseline-unmeasured/)
@@ -77,11 +77,11 @@ try {
   // 真实 0/3 → 3/3 可以通过。运行文件和正式合并都应绑定同一份候选正文。
   writeTask(task)
   put('check.mjs', check.replace('console.log', "if (process.exitCode) throw new Error('检查器异常')\nconsole.log"))
-  const broken = invoke(['replay', 'run', task.id])
+  const broken = invoke(['replay', 'run', task.id, '--allow-unsafe-local'])
   assert.equal(broken.baseline.results[0].exit, 1)
   assert.equal(runBlocker(broken)?.label, 'replay-command-failed')
   put('check.mjs', check)
-  const measured = invoke(['replay', 'run', task.id])
+  const measured = invoke(['replay', 'run', task.id, '--allow-unsafe-local'])
   assert.deepEqual(measured.passes, { baseline: 0, candidate: 3 })
   assert.equal(measured.input, task.input)
   assert.ok(!measured.baselineUnscored)
@@ -154,7 +154,7 @@ try {
   assert.match(invoke(['proposal', 'accept', oldId], { status: 3 }), /replay-baseline-unmeasured\(0\/3 passes\)/)
   assert.ok(!fs.existsSync(file('.nebis/skills/probe/SKILL.md')))
   assert.deepEqual(invoke(['replay', 'show', historical.id]), historical)
-  const second = invoke(['replay', 'run', task.id])
+  const second = invoke(['replay', 'run', task.id, '--allow-unsafe-local'])
   const repeated = propose('p-20261201-001', second.id)
   assert.ok(repeated.escalate.includes('run-selected(2/2)'))
   const id = 'p-20261201-002'
@@ -168,7 +168,7 @@ try {
   writeTask(task)
   invoke(['proposal', 'accept', id])
   assert.equal(fs.readFileSync(file('.nebis/skills/probe/SKILL.md'), 'utf8'), after)
-  const stale = invoke(['replay', 'run', task.id])
+  const stale = invoke(['replay', 'run', task.id, '--allow-unsafe-local'])
   assert.equal(stale.targetHash, hash(after))
   assert.match(runBlocker(stale).warning, /targetHash/)
 

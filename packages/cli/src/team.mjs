@@ -130,8 +130,19 @@ function readManifest(root) {
           )
           continue
         }
+        if (value && typeof value === 'object' && value.mandatory !== undefined && typeof value.mandatory !== 'boolean') {
+          problems.push(
+            problem(
+              'manifest-field',
+              file,
+              `skills.${oneLine(name)}.mandatory must be true or false`,
+            ),
+          )
+          continue
+        }
         governed[name] = {
           status,
+          mandatory: Boolean(value && typeof value === 'object' && value.mandatory === true),
           reason: value && typeof value === 'object' && typeof value.reason === 'string' ? oneLine(value.reason, 200) : null,
           since: value && typeof value === 'object' && typeof value.since === 'string' ? value.since : null,
         }
@@ -251,6 +262,7 @@ function readTeamSkills(root, problems, governed = {}) {
       hash: sha256(text),
       bytes: bytes.length,
       status: state.status,
+      mandatory: Boolean(state.mandatory),
       reason: state.reason,
     })
   }
@@ -268,7 +280,7 @@ function readTeamSkills(root, problems, governed = {}) {
 export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
-    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], deprecated: [] }
+    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], deprecated: [], mandatory: [] }
   }
   if (!isDirectory(root)) {
     return {
@@ -280,6 +292,7 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
       problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
       revoked: [],
       deprecated: [],
+      mandatory: [],
     }
   }
   const { manifest, problems: manifestProblems } = readManifest(root)
@@ -293,6 +306,7 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
       problems: manifestProblems,
       revoked: [],
       deprecated: [],
+      mandatory: [],
     }
   }
   const problems = [...manifestProblems]
@@ -306,5 +320,8 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
   const deprecated = skills
     .filter((skill) => skill.status === 'deprecated')
     .map((skill) => ({ name: skill.name, reason: skill.reason }))
-  return { configured: true, usable: true, root, manifest, skills, problems, revoked, deprecated }
+  const mandatory = skills
+    .filter((skill) => skill.mandatory === true)
+    .map((skill) => skill.name)
+  return { configured: true, usable: true, root, manifest, skills, problems, revoked, deprecated, mandatory }
 }

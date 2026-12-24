@@ -21,12 +21,12 @@ export const DEFAULTS = {
   WEEKLY_REPLAY: 'SUN 21:00',
   MAX_PROPOSALS_PER_BATCH: 3,
   AUTO_MERGE_ROLLBACK_DAYS: 7,
-  // B1: on by default, aligned with DSH full-auto. When true, `reflect --done`
-  // adopts low-risk memory `add` proposals whose declared and derived
-  // confidence reach at least `medium` and whose cited sessions are independent
-  // and from trusted (`native-hook`/`plugin`) sources. Set to `false` to keep
-  // every proposal pending for manual review.
-  AUTO_MERGE_MEMORY_ADD: true,
+  // B1: off by default (safe-by-default). Set to `true` to let `reflect --done`
+  // adopt low-risk memory `add` proposals whose declared and derived confidence
+  // reach at least `medium` and whose cited sessions are independent and from
+  // trusted (`native-hook`/`plugin`) sources. When `false`, every proposal
+  // stays pending for explicit human review.
+  AUTO_MERGE_MEMORY_ADD: false,
   MIN_CONFIDENCE: 'medium',
   MAX_SKILLS: 15,
   RECALL_LIMIT: 3,

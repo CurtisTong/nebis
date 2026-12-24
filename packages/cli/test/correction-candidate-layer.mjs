@@ -140,7 +140,8 @@ test('hook + reflect: candidate S2 enters reflection batch and is never auto-mer
   assert.equal(saved.risk, 'high')
   assert.ok(saved.escalate.some((r) => r.startsWith('evidence-correction-weak')), JSON.stringify(saved.escalate))
 
-  // Closing the batch with default AUTO_MERGE_MEMORY_ADD=true skips auto-merge
+  // Closing the batch with AUTO_MERGE_MEMORY_ADD=true still skips auto-merge for weak candidate S2
+  fs.writeFileSync(path.join(f.project, '.nebis', 'config.json'), JSON.stringify({ AUTO_MERGE_MEMORY_ADD: true }))
   const doneRes = f.run(['reflect', '--done', '--scope', 'project', '--json'])
   assert.equal(doneRes.status, 0, doneRes.stderr)
   const done = JSON.parse(doneRes.stdout)

@@ -178,7 +178,7 @@ Options:
   --source <id>           with record: native-hook, plugin or agent (default: agent);
                           with usage: plugin or agent, and only beside --session
   --all                   with export: every known skill target, not just detected ones
-  --runs <n>              with replay run: executions per variant (3..10, default 3)
+  --runs <n>              with replay run: executions per variant (3..10, default 3); --allow-unsafe-local permits unisolated host shell
   --examples              with replay, ui or mcp: print examples without writing files
   --restore <hash>        with versions: restore a 12-char version hash
   --no-probe              with provider doctor: read local files, skip the team query
@@ -241,7 +241,7 @@ function assertNoRepeatedFlags(argv) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--any-scope', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name)) {
@@ -300,7 +300,7 @@ export async function main(argv = process.argv.slice(2)) {
         uninstall: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
-        'auto-recall': { type: 'boolean', default: false },
+        'auto-recall': { type: 'boolean', default: false }, 'allow-unsafe-local': { type: 'boolean', default: false },
         preview: { type: 'boolean', default: false },
         html: { type: 'boolean', default: false },
         'review-token': { type: 'string' },

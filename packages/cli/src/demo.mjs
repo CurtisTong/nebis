@@ -56,7 +56,7 @@ function example(root, locale) {
     id, target, input: 'artifact-stdin', score: { type: 'exit' }, runs: 3,
     baseline: { cmd, artifact: 'before.md' }, candidate: { cmd, artifact: 'after.md' },
   })
-  const run = invoke(['replay', 'run', id])
+  const run = invoke(['replay', 'run', id, '--allow-unsafe-local'])
   const claim = zh ? '构建后运行 npm test' : 'Run npm test after building'
   put('proposal.json', {
     id: 'p-20260101-001', kind: 'example', scope: 'skill', action: 'amend', target, claim, confidence: 'high',

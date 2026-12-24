@@ -18,7 +18,7 @@ license: MIT
 | 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」只读面板）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，待审提案原文只读；先看「预览导出」计划，确认后才执行 `export --write`）。 |
 | 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次。 |
-| 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`，提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（默认开启 `AUTO_MERGE_MEMORY_ADD: true`，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`，其余提案留在待审）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
+| 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`，提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（`AUTO_MERGE_MEMORY_ADD` 默认关闭，提案保留在待审队列；显式设为 `true` 时，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
 | 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`、`nebis explain <id> --json`。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。 |

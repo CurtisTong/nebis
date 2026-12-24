@@ -201,7 +201,10 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     // that still exists; keep it rather than resetting to `published`.
     const state = item.previousStatus === 'deprecated'
       ? previous?.skills?.[item.name] ?? { status: 'deprecated' }
-      : { status: 'published' }
+      : {
+          status: 'published',
+          ...(previous?.skills?.[item.name]?.mandatory === true ? { mandatory: true } : {}),
+        }
     skills[item.name] = { ...governanceState(state), sha256: skillHash(item.text) }
   }
   // Revocations outlive the skill. If a revoked name is still in some store the
@@ -231,9 +234,10 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   return { ...manifest, digest: releaseDigest(snapshot(manifest)) }
 }
 
-function governanceState({ status, reason, since }) {
+function governanceState({ status, mandatory, reason, since }) {
   return {
     status,
+    ...(mandatory === true ? { mandatory: true } : {}),
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(typeof since === 'string' ? { since } : {}),
   }

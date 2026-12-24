@@ -175,6 +175,13 @@ export function cmdReplay(flags, args, cwd) {
       if (err instanceof ReplayError) die(err.message, 2)
       throw err
     }
+    if (executor.type === 'local' && !flags['allow-unsafe-local']) {
+      die(
+        'replay run resolved to the unisolated local shell; pass --allow-unsafe-local to run on this host, ' +
+          'or configure REPLAY_EXECUTOR: "docker" with REPLAY_IMAGE (and REPLAY_REQUIRE_ISOLATION: true)',
+        2,
+      )
+    }
     process.stderr.write(
       'nebis: replay executes user-defined commands (baseline and candidate); ' +
         `they run ${executor.type === 'docker' ? `in ${executor.image} with no network by default` : 'on this host'}, ` +

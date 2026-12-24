@@ -48,6 +48,18 @@ export function cmdDoctor(flags, cwd) {
     }
     return found
   })()
+  const mandatoryTeamOverrides = (() => {
+    if (!team.configured || !team.usable) return []
+    const mandatoryNames = new Set((team.skills ?? []).filter((skill) => skill.mandatory === true).map((skill) => skill.name))
+    if (mandatoryNames.size === 0) return []
+    const projectSkills = listSkills('project', { cwd })
+    return projectSkills
+      .filter((name) => mandatoryNames.has(name))
+      .map((name) => ({
+        skill: name,
+        reason: 'project skill shares a name with a mandatory team skill; the mandatory team skill takes precedence',
+      }))
+  })()
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
   const queueByTool = Object.create(null)
   const observedByTool = new Map()
@@ -455,6 +467,7 @@ export function cmdDoctor(flags, cwd) {
     scheduledClaims,
     teamKnowledge: team.problems,
     danglingTeamLinks: danglingTeam,
+    mandatoryTeamOverrides,
     ignoreDrift: ignoreDriftEntries,
     unreadableBatch,
     unparsableConfig: brokenConfig,
@@ -588,6 +601,13 @@ export function cmdDoctor(flags, cwd) {
           // word by word against --json, and this is guidance, not data.
           'WARNING — team links that point at a skill the source no longer publishes (run `nebis export --write` to prune them):',
           ...danglingTeam.map((item) => `  ${oneLine(item.skill)}  ${oneLine(item.dest)}`),
+          '',
+        ]
+      : []),
+    ...(mandatoryTeamOverrides.length > 0
+      ? [
+          'WARNING — project skill(s) shadowed by mandatory team skill(s) (rename or remove the project copy):',
+          ...mandatoryTeamOverrides.map((item) => `  ${oneLine(item.skill)}  ${item.reason}`),
           '',
         ]
       : []),

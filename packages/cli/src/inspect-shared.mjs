@@ -177,6 +177,7 @@ export const PROBLEM_GROUPS = [
   ['expiredClaims', 'expired memory claim still merged'],
   ['teamKnowledge', 'team knowledge problem'],
   ['danglingTeamLinks', 'team link that points at nothing'],
+  ['mandatoryTeamOverrides', 'project skill shadowed by a mandatory team skill'],
   ['unreadableBatch', 'unreadable batch file'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],

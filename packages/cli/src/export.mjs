@@ -376,17 +376,29 @@ export function planExport(
   } = {},
 ) {
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
-  // 先按名称决定来源，再看层级。项目的按需技能也会遮蔽同名团队技能。
+  // 先按名称决定来源，再看层级。普通团队技能可被项目同名技能遮蔽，
+  // 但声明了 `mandatory: true` 的团队强制技能不可被项目覆盖。
   const owned = new Set(listSkills(scope, { cwd, home }))
   const teamByName = new Map(teamSkills.map((skill) => [skill.name, skill]))
+  const mandatoryTeamNames = new Set(
+    teamSkills.filter((skill) => skill.mandatory === true).map((skill) => skill.name),
+  )
   const entries = [
-    ...[...owned].map((skill) => ({
-      skill, source: path.join(storeSkills, skill), level: scope,
-      tier: Object.hasOwn(tiers, skill) ? tiers[skill] : tierOf(readSkill(scope, skill, { cwd, home })?.text),
-    })),
+    ...[...owned]
+      .filter((skill) => !mandatoryTeamNames.has(skill))
+      .map((skill) => ({
+        skill, source: path.join(storeSkills, skill), level: scope,
+        tier: Object.hasOwn(tiers, skill) ? tiers[skill] : tierOf(readSkill(scope, skill, { cwd, home })?.text),
+      })),
     ...teamSkills
-      .filter((skill) => !owned.has(skill.name))
-      .map((skill) => ({ skill: skill.name, source: skill.dir, level: 'team', tier: tierOf(skill.text) })),
+      .filter((skill) => skill.mandatory === true || !owned.has(skill.name))
+      .map((skill) => ({
+        skill: skill.name,
+        source: skill.dir,
+        level: 'team',
+        tier: tierOf(skill.text),
+        ...(skill.mandatory === true ? { mandatory: true } : {}),
+      })),
   ]
   const prunable = [{ root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' }]
   if (teamRoot) {
@@ -847,8 +859,12 @@ export function generateIndexSkill(
   }
   const entries = []
   const problems = []
+  const mandatoryTeamNames = new Set(
+    teamSkills.filter((skill) => skill.mandatory === true).map((skill) => skill.name),
+  )
   for (const name of listSkills(scope, { cwd, home })) {
     if (name === INDEX_SKILL || name === MEMORY_SKILL) continue
+    if (mandatoryTeamNames.has(name)) continue
     const tier = tiers[name] ?? 'core'
     if (tier === 'core') continue
     const skill = readSkill(scope, name, { cwd, home })

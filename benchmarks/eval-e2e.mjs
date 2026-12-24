@@ -141,7 +141,7 @@ function invokeDriver(driver, payload) {
   }
 }
 
-function runMode({ tasks, store, nebisEnabled, runs, driver, limit }) {
+function runMode({ tasks, corpus, nebisEnabled, runs, driver, limit, isolatePerTask = false }) {
   let totalRuns = 0
   let passed = 0
   let recurred = 0
@@ -152,53 +152,63 @@ function runMode({ tasks, store, nebisEnabled, runs, driver, limit }) {
   let totalHits = 0
   let irrelevantHits = 0
   const details = []
+  const sharedStore = isolatePerTask ? null : seedProjectStore(corpus)
 
-  for (const task of tasks) {
-    const antiRe = new RegExp(task.antiPattern, 'i')
-    const reqRe = new RegExp(task.requiredPattern, 'i')
-    for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
-      totalRuns += 1
-      const recall = nebisEnabled
-        ? runRecall(store, task.prompt, limit)
-        : { hits: [], hitIds: [], recalledText: '', recalledTokens: 0 }
+  try {
+    for (const task of tasks) {
+      const antiRe = new RegExp(task.antiPattern, 'i')
+      const reqRe = new RegExp(task.requiredPattern, 'i')
+      for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
+        totalRuns += 1
+        const store = isolatePerTask ? seedProjectStore(corpus) : sharedStore
+        try {
+          const recall = nebisEnabled
+            ? runRecall(store, task.prompt, limit)
+            : { hits: [], hitIds: [], recalledText: '', recalledTokens: 0 }
 
-      const hitExpected = recall.hitIds.includes(task.expectedRuleId)
-      if (nebisEnabled) {
-        if (hitExpected) expectedRecalled += 1
-        totalHits += recall.hitIds.length
-        irrelevantHits += recall.hitIds.filter((id) => id !== task.expectedRuleId).length
-        totalRecalledTokens += recall.recalledTokens
-      }
+          const hitExpected = recall.hitIds.includes(task.expectedRuleId)
+          if (nebisEnabled) {
+            if (hitExpected) expectedRecalled += 1
+            totalHits += recall.hitIds.length
+            irrelevantHits += recall.hitIds.filter((id) => id !== task.expectedRuleId).length
+            totalRecalledTokens += recall.recalledTokens
+          }
 
-      const result = invokeDriver(driver, {
-        mode: nebisEnabled ? 'on' : 'off',
-        nebisEnabled,
-        runIndex,
-        task,
-        recalledIds: recall.hitIds,
-        recalledText: recall.recalledText,
-        recalledTokens: recall.recalledTokens,
-      })
+          const result = invokeDriver(driver, {
+            mode: nebisEnabled ? 'on' : 'off',
+            nebisEnabled,
+            runIndex,
+            task,
+            recalledIds: recall.hitIds,
+            recalledText: recall.recalledText,
+            recalledTokens: recall.recalledTokens,
+          })
 
-      const isRecurrence = antiRe.test(result.output)
-      const isPass = !isRecurrence && reqRe.test(result.output)
-      if (isRecurrence) recurred += 1
-      if (isPass) passed += 1
-      totalInputTokens += result.inputTokens
-      totalOutputTokens += result.outputTokens
+          const isRecurrence = antiRe.test(result.output)
+          const isPass = !isRecurrence && reqRe.test(result.output)
+          if (isRecurrence) recurred += 1
+          if (isPass) passed += 1
+          totalInputTokens += result.inputTokens
+          totalOutputTokens += result.outputTokens
 
-      if (runIndex === 1) {
-        details.push({
-          taskId: task.id,
-          expectedRuleId: task.expectedRuleId,
-          recalledIds: recall.hitIds,
-          hitExpected,
-          recurred: isRecurrence,
-          passed: isPass,
-          recalledTokens: recall.recalledTokens,
-        })
+          if (runIndex === 1) {
+            details.push({
+              taskId: task.id,
+              expectedRuleId: task.expectedRuleId,
+              recalledIds: recall.hitIds,
+              hitExpected,
+              recurred: isRecurrence,
+              passed: isPass,
+              recalledTokens: recall.recalledTokens,
+            })
+          }
+        } finally {
+          if (isolatePerTask) store.cleanup()
+        }
       }
     }
+  } finally {
+    if (sharedStore) sharedStore.cleanup()
   }
 
   return {
@@ -224,34 +234,45 @@ export function evaluateE2E({
   runs = 3,
   driver = 'mock',
   limit = 3,
+  isolatePerTask = driver !== 'mock',
 } = {}) {
   const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
-  const store = seedProjectStore(corpus)
-  try {
-    const off = runMode({ tasks, store, nebisEnabled: false, runs, driver, limit })
-    const on = runMode({ tasks, store, nebisEnabled: true, runs, driver, limit })
-    return {
-      driver,
-      runsPerTask: runs,
-      tasks: tasks.length,
-      off,
-      on,
-      delta: {
-        passRatePp: round(on.passRate - off.passRate, 2),
-        recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),
-        avgTokenOverhead: round(on.avgTotalTokens - off.avgTotalTokens, 1),
-      },
-    }
-  } finally {
-    store.cleanup()
+  const off = runMode({ tasks, corpus, nebisEnabled: false, runs, driver, limit, isolatePerTask })
+  const on = runMode({ tasks, corpus, nebisEnabled: true, runs, driver, limit, isolatePerTask })
+  const warnings = []
+  if (driver === 'mock') {
+    warnings.push(
+      'mock-non-causal: mock driver mirrors expected-rule recall and is NOT causal effectiveness evidence; use --driver "<cmd>" with held-out tasks.',
+    )
+  }
+  if (path.resolve(tasksPath) === path.resolve(DEFAULT_TASKS) && path.resolve(corpusPath) === path.resolve(DEFAULT_CORPUS)) {
+    warnings.push(
+      'paired-fixture: default tasks were constructed alongside default corpus; pass --tasks <holdout.json> for held-out evaluation.',
+    )
+  }
+  return {
+    driver,
+    causalValidity: driver === 'mock' ? 'mock-non-causal' : 'external-driver',
+    storeIsolation: isolatePerTask ? 'per-task' : 'per-mode',
+    warnings,
+    runsPerTask: runs,
+    tasks: tasks.length,
+    off,
+    on,
+    delta: {
+      passRatePp: round(on.passRate - off.passRate, 2),
+      recurrenceRatePp: round(on.recurrenceRate - off.recurrenceRate, 2),
+      avgTokenOverhead: round(on.avgTotalTokens - off.avgTotalTokens, 1),
+    },
   }
 }
 
 function formatReport(report) {
   const { off, on, delta } = report
   const lines = [
-    `E2E Comparison (${report.tasks} tasks x ${report.runsPerTask} runs, driver=${report.driver})`,
+    `E2E Comparison (${report.tasks} tasks x ${report.runsPerTask} runs, driver=${report.driver}, validity=${report.causalValidity}, isolation=${report.storeIsolation})`,
+    ...(report.warnings?.length ? report.warnings.map((w) => `  WARNING: ${w}`) : []),
     `  Mode  | Pass Rate | Recurrence Rate | Avg Tokens (Recalled) | Rule Recall | Irrelevant Hits`,
     `  ------+-----------+-----------------+-----------------------+-------------+----------------`,
     `  OFF   | ${String(off.passRate).padStart(8)}% | ${String(off.recurrenceRate).padStart(14)}% | ${String(off.avgTotalTokens).padStart(10)} (${String(off.avgRecalledTokens).padStart(6)}) |         n/a |             n/a`,
@@ -277,12 +298,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const runs = runsIdx >= 0 && args[runsIdx + 1] ? Number(args[runsIdx + 1]) : 3
   const drvIdx = args.indexOf('--driver')
   const driver = drvIdx >= 0 && args[drvIdx + 1] ? args[drvIdx + 1] : 'mock'
+  const tasksIdx = args.indexOf('--tasks')
+  const tasksPath = tasksIdx >= 0 && args[tasksIdx + 1] ? path.resolve(args[tasksIdx + 1]) : DEFAULT_TASKS
   const corpusIdx = args.indexOf('--corpus')
   const corpusPath = corpusIdx >= 0 && args[corpusIdx + 1] ? path.resolve(args[corpusIdx + 1]) : DEFAULT_CORPUS
   const outIdx = args.indexOf('--out')
   const outFile = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1]) : null
 
-  const report = evaluateE2E({ runs, driver, corpusPath })
+  const report = evaluateE2E({ runs, driver, tasksPath, corpusPath })
   if (outFile) {
     fs.mkdirSync(path.dirname(outFile), { recursive: true })
     fs.writeFileSync(outFile, `${JSON.stringify(report, null, 2)}\n`)

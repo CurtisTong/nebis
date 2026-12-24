@@ -489,20 +489,20 @@ export function cmdExport(flags, cwd) {
     if (skill) tiers[name] = tierOf(skill.text)
   }
   for (const skill of team.skills ?? []) {
-    if (tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
+    if (skill.mandatory === true || tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
   }
 
   let index
   if (flags.uninstall) {
     index = { name: INDEX_SKILL, entries: 0, retained: true }
   } else {
-    // A team skill the project does not shadow can be on demand too.
+    // A team skill the project does not shadow — or a mandatory team skill — can be on demand too.
     const ownNames = new Set(listSkills(scope, { cwd: base, home }))
     index = generateIndexSkill(scope, {
       cwd: base,
       home,
       tiers,
-      teamSkills: (team.skills ?? []).filter((skill) => !ownNames.has(skill.name)),
+      teamSkills: (team.skills ?? []).filter((skill) => skill.mandatory === true || !ownNames.has(skill.name)),
       dryRun: !flags.write,
     })
     if (index.error) die(index.error, 3)

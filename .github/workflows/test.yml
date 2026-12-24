@@ -19,6 +19,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: smoke + adapter summarisers
         run: npm test
+      - name: code quality report
+        run: npm run quality
       - name: kernel stays offline
         # A gate on the letters "http" is not a gate on the network. The launchd
         # plist `schedule --emit` prints carries Apple's DTD URL, and the inline

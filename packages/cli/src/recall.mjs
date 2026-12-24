@@ -227,6 +227,11 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const warnings = []
   const weights = new Map()
   const policies = new Map()
+  // Mandatory team skills cannot be shadowed by a project-level skill of the same name.
+  const preloadedTeam = scopes.includes('team') ? loadTeam({ cwd, config }) : null
+  const mandatoryTeamSkills = new Set(
+    (preloadedTeam?.skills ?? []).filter((skill) => skill.mandatory === true && skill.status !== 'deprecated').map((skill) => skill.name),
+  )
   for (const scope of scopes) {
     if (scope === 'project' && !project) continue
     const promotedOnly = documents && scopes[0] === 'project' && scope === 'user'
@@ -269,13 +274,14 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
     }
     if (promotedOnly) continue
-    const team = scope === 'team' ? loadTeam({ cwd, config }) : null
+    const team = scope === 'team' ? preloadedTeam ?? loadTeam({ cwd, config }) : null
     if (team?.problems.length) warnings.push(`team: ${team.problems.length} problem(s), check nebis doctor`)
     const skills = team?.skills ?? listSkills(scope, { cwd }).map((name) => ({
       name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
     }))
     for (const skill of skills) {
       const { name, file } = skill
+      if (scope === 'project' && mandatoryTeamSkills.has(name)) continue
       if (seenSkills.has(name)) continue
       // 先确定同名技能的来源，不能因某个旧版本更匹配就绕过覆盖关系。
       seenSkills.add(name)
