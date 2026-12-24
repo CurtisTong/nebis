@@ -1,0 +1,580 @@
+/**
+ * Client-side tab renderers for the offline asset library.
+ */
+export const ASSETS_CLIENT_TABS = `
+  function renderAssetCard(asset) {
+    var isOpen = Boolean(state.openIds[asset.id]);
+    var card = el('article', { class: 'card' + (isOpen ? ' open' : '') });
+
+    var badges = [
+      el('span', { class: 'badge kind-' + asset.kind, text: asset.kind === 'playbook' ? T.kindPlaybook : T.kindRule }),
+      el('span', { class: 'badge ' + asset.tier, text: (T.tiers[asset.tier] || asset.tier) + (asset.tierDetail && asset.tierDetail !== T.tiers[asset.tier] ? ' · ' + asset.tierDetail : '') }),
+      asset.isPreviewDraft ? el('span', { class: 'badge draft', text: T.previewDraft }) : null,
+      el('span', { text: T.cats[asset.category] || asset.category }),
+      el('span', { text: T.reuseFmt(asset.reusesTotal, relDate(asset.lastUsedAt)) }),
+    ];
+
+    var head = el('div', { class: 'card-head' }, [
+      el('div', { class: 'card-main' }, [
+        el('h3', { class: 'card-title', text: asset.title }),
+        asset.summary && asset.summary !== asset.title ? el('p', { class: 'card-summary', text: asset.summary }) : null,
+        el('div', { class: 'meta-row' }, badges),
+        renderBounds(asset),
+      ]),
+      el('div', { class: 'card-actions' }, [
+        el('button', { class: 'soft sm', text: T.copyAi, onClick: function () { copyText(asset.copyPrompt || makeCopyPrompt(asset.title, asset.body, asset.kind, asset)); } }),
+        el('button', { class: 'sm', text: isOpen ? T.collapse + ' ▴' : T.details + ' ▾', onClick: function () { state.openIds[asset.id] = !isOpen; render(); } }),
+      ]),
+    ]);
+
+    var evText = asset.evidence && asset.evidence.length
+      ? asset.evidence.map(function (e) { return (e.signal || 'S?') + ' · ' + (e.session || 'unknown'); }).join(', ')
+      : T.noEvidence;
+
+    var auditItems = [
+      'id: ' + asset.id,
+      'tier: ' + asset.tier,
+      'kind: ' + (asset.audit ? asset.audit.storageKind : asset.kind),
+      'hash: ' + (asset.audit && asset.audit.hash ? asset.audit.hash : '—'),
+      'proposal: ' + (asset.audit && asset.audit.proposalId ? asset.audit.proposalId : '—'),
+      'updated: ' + (asset.updatedAt ? asset.updatedAt.slice(0, 10) : '—'),
+    ];
+
+    var detailActions = [
+      el('button', { class: 'sm', text: T.teamCopyCard, onClick: function () { copyText(makeShareMarkdown(asset)); } }),
+      el('button', { class: 'sm', text: T.downloadDraft, onClick: function () {
+        var fname = (asset.id || 'asset').replace(/[^a-zA-Z0-9_-]/g, '_') + '.json';
+        var payload = {
+          scope: asset.kind === 'playbook' ? 'skill' : 'memory',
+          kind: asset.kind === 'playbook' ? 'playbook' : (asset.subkind || 'rule'),
+          title: asset.title,
+          claim: asset.body,
+          body: asset.body,
+          tool: 'ui-manual',
+        };
+        if (asset.kind !== 'playbook') {
+          if (asset.when) payload.when = asset.when;
+          if (asset.notWhen) payload.notWhen = asset.notWhen;
+          if (asset.tags && asset.tags.length) payload.tags = asset.tags;
+          if (asset.validUntil) payload.validUntil = asset.validUntil;
+        }
+        if (asset.beforeAfter) {
+          payload.beforeAfter = asset.beforeAfter;
+          if (asset.kind === 'playbook') payload.verification = 'before-after';
+        }
+        downloadJson(fname, payload);
+        showToast(locale === 'zh' ? '已下载 ' + fname + '，可用 nebis import --file ' + fname + ' --draft --write 落盘' : 'Downloaded ' + fname + ' — run: nebis import --file ' + fname + ' --draft --write');
+      } }),
+    ];
+    if (asset.isPreviewDraft) {
+      detailActions.push(el('button', { class: 'sm ghost', text: T.removeDraft, onClick: function () {
+        var d = cur();
+        var idx = d.assets.indexOf(asset);
+        if (idx >= 0) {
+          d.assets.splice(idx, 1);
+          render();
+          showToast(T.toastRemoved, function () { d.assets.splice(idx, 0, asset); render(); });
+        }
+      } }));
+    }
+
+    var detail = el('div', { class: 'card-detail' }, [
+      el('div', { class: 'body-box', text: asset.body }),
+      renderBeforeAfter(asset.beforeAfter),
+      renderVersionPanel(asset),
+      el('div', { class: 'meta-row', style: 'margin-bottom: 10px;' }, [
+        el('strong', { text: T.evidenceTitle + '：', style: 'color: var(--muted);' }),
+        el('span', { text: evText }),
+      ]),
+      el('div', { class: 'card-actions', style: 'margin-bottom: 8px;' }, detailActions),
+      el('details', { class: 'audit-drawer' }, [
+        el('summary', { text: T.auditSummary }),
+        el('div', { class: 'audit-grid' }, auditItems.map(function (s) { return el('div', { text: s }); })),
+      ]),
+    ]);
+
+    card.appendChild(head);
+    card.appendChild(detail);
+    return card;
+  }
+
+  function renderAssetsTab(d) {
+    var container = el('div');
+    var catKeys = ['all', 'dev', 'doc', 'review', 'comms', 'general'];
+    var pills = el('div', { class: 'pills' }, catKeys.map(function (c) {
+      return el('button', {
+        class: 'pill' + (state.cat === c ? ' active' : ''),
+        text: T.cats[c],
+        onClick: function () { state.cat = c; render(); },
+      });
+    }));
+
+    var kindSel = el('select', { class: 'select-sm', onChange: function (e) { state.kind = e.target.value; render(); } },
+      ['all', 'rule', 'playbook'].map(function (k) {
+        var opt = el('option', { value: k, text: T.kinds[k] });
+        if (state.kind === k) opt.selected = true;
+        return opt;
+      })
+    );
+
+    var search = el('input', {
+      id: 'asset-search',
+      class: 'search-input',
+      type: 'search',
+      placeholder: T.searchPh,
+      value: state.query,
+      onInput: function (e) { state.query = e.target.value; render(); },
+    });
+
+    container.appendChild(el('div', { class: 'toolbar' }, [
+      pills,
+      el('div', { class: 'search-wrap' }, [kindSel, search]),
+    ]));
+
+    var q = state.query.trim().toLowerCase();
+    var filtered = d.assets.filter(function (a) {
+      if (state.cat !== 'all' && a.category !== state.cat) return false;
+      if (state.kind !== 'all' && a.kind !== state.kind) return false;
+      if (q && (a.title + ' ' + a.body + ' ' + (a.summary || '') + ' ' + (a.when || '') + ' ' + (a.notWhen || '') + ' ' + (a.validUntil || '') + ' ' + (a.tags ? a.tags.join(' ') : '')).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      container.appendChild(el('div', { class: 'empty' }, [
+        el('h3', { text: T.emptyAssetsTitle }),
+        el('p', { text: T.emptyAssetsDesc }),
+        mode === 'real' ? el('button', { class: 'soft', text: T.switchToExample, onClick: function () { mode = 'example'; render(); } }) : null,
+      ]));
+      return container;
+    }
+
+    var list = el('div', { class: 'list' }, filtered.map(renderAssetCard));
+    container.appendChild(list);
+    return container;
+  }
+
+  function renderPendingTab(d) {
+    var container = el('div');
+    var topBar = el('div', { class: 'toolbar' }, [
+      el('div', { class: 'meta-row', text: T.statPendingSub }),
+      el('div', { class: 'card-actions' }, [
+        el('button', { class: 'sm', text: T.importBtn, onClick: function () { openModal('modal-import'); } }),
+        el('button', { class: 'primary sm', text: T.addManual, onClick: function () { openModal('modal-manual'); } }),
+      ]),
+    ]);
+    container.appendChild(topBar);
+
+    var items = d.pending.filter(function (p) { return !state.deferredIds[p.id]; });
+    var deferred = d.pending.filter(function (p) { return state.deferredIds[p.id]; });
+    var ordered = items.concat(deferred);
+
+    if (!ordered.length) {
+      container.appendChild(el('div', { class: 'empty' }, [
+        el('h3', { text: T.emptyPendingTitle }),
+        el('p', { text: T.emptyPendingDesc }),
+      ]));
+      return container;
+    }
+
+    var list = el('div', { class: 'list' }, ordered.map(function (item) {
+      var isLockedProposal = Boolean(bridge() && item.sourceType === 'proposal');
+      var titleInput = el('input', { value: item.title, readonly: isLockedProposal ? 'readonly' : null });
+      var bodyInput = el('textarea', { readonly: isLockedProposal ? 'readonly' : null });
+      bodyInput.value = item.body;
+      if (!isLockedProposal) {
+        titleInput.addEventListener('input', function () { item.title = titleInput.value; });
+        bodyInput.addEventListener('input', function () { item.body = bodyInput.value; });
+      }
+
+      var isDeferred = Boolean(state.deferredIds[item.id]);
+      var meta = [
+        el('span', { class: 'badge kind-' + item.kind, text: item.kind === 'playbook' ? T.kindPlaybook : T.kindRule }),
+        el('span', { class: 'badge ' + item.tier, text: T.tiers[item.tier] || item.tier }),
+        item.tool ? el('span', { text: item.tool }) : null,
+        item.signalType ? el('span', { text: item.signalType }) : null,
+        item.createdAt ? el('span', { text: relDate(item.createdAt) }) : null,
+      ];
+
+      var acceptBtn = null;
+      var dismissBtn = null;
+      var accept = function () {
+        var b = bridge();
+        if (b && item.sourceType === 'proposal') {
+          if (acceptBtn) acceptBtn.disabled = true;
+          b.accept(item.id).then(function (res) {
+            var refreshed = Boolean(res && res.memoryRefreshed && res.memoryRefreshed.written);
+            showToast(refreshed ? T.acceptRefreshed : T.acceptNoExport);
+            syncFromBridge();
+          }).catch(function (err) {
+            if (acceptBtn) acceptBtn.disabled = false;
+            showToast((locale === 'zh' ? '采纳失败：' : 'Accept failed: ') + err.message);
+          });
+          return;
+        }
+        if (b && item.sourceType === 'signal') {
+          if (acceptBtn) acceptBtn.disabled = true;
+          var sigPayload = {
+            scope: item.kind === 'playbook' ? 'skill' : 'memory',
+            kind: item.kind === 'playbook' ? 'playbook' : 'rule',
+            title: item.title,
+            claim: item.body,
+            body: item.body,
+            tool: item.tool || 'ui-bridge',
+            beforeAfter: item.beforeAfter || undefined,
+          };
+          if (item.kind !== 'playbook') {
+            if (item.when) sigPayload.when = item.when;
+            if (item.notWhen) sigPayload.notWhen = item.notWhen;
+            if (item.tags && item.tags.length) sigPayload.tags = item.tags;
+            if (item.validUntil) sigPayload.validUntil = item.validUntil;
+          }
+          b.capture(sigPayload).then(function () {
+            showToast(locale === 'zh' ? '已生成待审提案并写入 .nebis/' : 'Saved as pending proposal in .nebis/');
+            syncFromBridge();
+          }).catch(function (err) {
+            if (acceptBtn) acceptBtn.disabled = false;
+            showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+          });
+          return;
+        }
+        var idx = d.pending.indexOf(item);
+        if (idx < 0) return;
+        d.pending.splice(idx, 1);
+        var newAsset = {
+          id: 'preview-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          kind: item.kind,
+          subkind: 'rule',
+          title: item.title.trim() || item.body.slice(0, 48),
+          summary: item.body.trim().slice(0, 140),
+          body: item.body.trim(),
+          category: item.category || 'general',
+          tier: item.beforeAfter ? 'T2' : item.tier,
+          tierDetail: item.beforeAfter ? T.tiers.T2 : (T.tiers[item.tier] || item.tier),
+          reuses: 0,
+          reusesTotal: 0,
+          lastUsedAt: null,
+          updatedAt: new Date().toISOString(),
+          evidenceCount: (item.evidence || []).length,
+          evidence: item.evidence || [],
+          beforeAfter: item.beforeAfter || null,
+          shareReady: false,
+          shareReason: '',
+          copyPrompt: makeCopyPrompt(item.title, item.body, item.kind, item),
+          isPreviewDraft: true,
+          audit: { storageKind: item.kind === 'playbook' ? 'skill' : 'memory', scope: d.scope, proposalId: item.id, hash: 'preview' },
+        };
+        if (item.when) newAsset.when = item.when;
+        if (item.notWhen) newAsset.notWhen = item.notWhen;
+        if (item.tags && item.tags.length) newAsset.tags = item.tags;
+        if (item.validUntil) newAsset.validUntil = item.validUntil;
+        d.assets.unshift(newAsset);
+        render();
+        showToast(T.toastAdded, function () {
+          var aIdx = d.assets.indexOf(newAsset);
+          if (aIdx >= 0) d.assets.splice(aIdx, 1);
+          d.pending.splice(idx, 0, item);
+          render();
+          showToast(T.toastUndone);
+        });
+      };
+
+      var dismiss = function () {
+        var b = bridge();
+        if (b && item.sourceType === 'proposal') {
+          if (dismissBtn) dismissBtn.disabled = true;
+          b.reject(item.id, 'dismissed in UI').then(function () {
+            showToast(T.toastRemoved);
+            syncFromBridge();
+          }).catch(function (err) {
+            if (dismissBtn) dismissBtn.disabled = false;
+            showToast((locale === 'zh' ? '拒绝失败：' : 'Reject failed: ') + err.message);
+          });
+          return;
+        }
+        var idx = d.pending.indexOf(item);
+        if (idx < 0) return;
+        d.pending.splice(idx, 1);
+        render();
+        showToast(T.toastRemoved, function () {
+          d.pending.splice(idx, 0, item);
+          render();
+          showToast(T.toastUndone);
+        });
+      };
+
+      var leftBtns = [
+        item.sourceType === 'signal' ? el('button', { class: 'sm', text: T.askAiRefine, onClick: function () { copyText(makeRefinePrompt(item)); } }) : null,
+        item.commandHint ? el('button', { class: 'sm ghost', text: T.copyCmd, onClick: function () { copyText(item.commandHint); } }) : null,
+        el('button', { class: 'sm ghost', text: T.downloadDraft, onClick: function () {
+          var draft = clone(item.draftProposal || { id: item.id, scope: 'memory', action: 'add', target: 'memory.jsonl' });
+          draft.claim = item.body;
+          if (item.kind !== 'playbook') {
+            if (item.when) draft.when = item.when;
+            if (item.notWhen) draft.notWhen = item.notWhen;
+            if (item.tags && item.tags.length) draft.tags = item.tags;
+            if (item.validUntil) draft.validUntil = item.validUntil;
+          }
+          downloadJson((item.id || 'proposal').replace(/[^a-zA-Z0-9_-]/g, '_') + '.json', draft);
+        } }),
+      ];
+
+      dismissBtn = el('button', { class: 'sm ghost', text: T.dismissBtn, onClick: dismiss });
+      acceptBtn = el('button', { class: 'primary sm', text: T.acceptBtn, onClick: accept });
+      var rightBtns = [
+        dismissBtn,
+        !isDeferred ? el('button', { class: 'sm', text: T.deferBtn, onClick: function () { state.deferredIds[item.id] = true; render(); } }) : null,
+        acceptBtn,
+      ];
+
+      var boundsEl = renderBounds(item);
+      return el('article', { class: 'card', style: isDeferred ? 'opacity: 0.7;' : '' }, [
+        el('div', { class: 'reason-bar', text: item.reason }),
+        el('div', { class: 'meta-row', style: 'margin-bottom: 10px;' }, meta),
+        boundsEl,
+        isLockedProposal ? el('div', { class: 'readonly-note', style: 'margin-top: 8px;', text: T.proposalLockedNote }) : null,
+        el('div', { class: 'field', style: boundsEl && !isLockedProposal ? 'margin-top: 10px;' : '' }, [el('label', { text: T.titleLabel }), titleInput]),
+        el('div', { class: 'field' }, [el('label', { text: T.bodyLabel }), bodyInput]),
+        renderBeforeAfter(item.beforeAfter),
+        el('div', { class: 'pending-footer' }, [
+          el('div', { class: 'card-actions' }, leftBtns),
+          el('div', { class: 'card-actions' }, rightBtns),
+        ]),
+      ]);
+    }));
+
+    container.appendChild(list);
+    return container;
+  }
+
+  function renderHealthTab(d) {
+    var health = d.health || { issues: [], issueCount: 0 };
+    var conflicts = d.conflicts || { items: [], total: 0 };
+    var issues = health.issues || [];
+    var items = conflicts.items || [];
+    var container = el('div');
+
+    if (!issues.length && !items.length) {
+      container.appendChild(el('div', { class: 'empty' }, [
+        el('h3', { text: T.healthEmpty }),
+      ]));
+      return container;
+    }
+
+    container.appendChild(el('h2', { class: 'section-title' }, [
+      T.healthTitle,
+      el('span', { class: 'count-dot' + (issues.length ? ' alert' : ''), text: issues.length }),
+    ]));
+    if (issues.length) {
+      container.appendChild(el('div', { class: 'list' }, issues.map(function (issue) {
+        return el('article', { class: 'card' }, [
+          el('div', { class: 'card-head' }, [
+            el('div', { class: 'card-main' }, [
+              el('h3', { class: 'card-title', text: issue.name }),
+              el('p', { class: 'card-summary', text: (issue.reasons || []).join(' ') }),
+              el('div', { class: 'meta-row' }, [
+                el('span', { class: 'badge T0', text: issue.priority + ' / ' + issue.status }),
+                el('span', { text: T.healthReads(issue.sessions || 0, issue.failedSessions || 0, issue.correctedSessions || 0) }),
+              ]),
+            ]),
+            el('div', { class: 'card-actions' }, [
+              el('button', { class: 'sm', text: T.copyGovernance, onClick: function () { copyText(issue.command || ('nebis asset improve ' + issue.name)); } }),
+            ]),
+          ]),
+        ]);
+      })));
+    } else {
+      container.appendChild(el('p', { class: 'card-summary', text: T.healthEmpty }));
+    }
+
+    container.appendChild(el('h2', { class: 'section-title', style: 'margin-top: 24px;' }, [
+      T.conflictsTitle,
+      el('span', { class: 'count-dot' + (items.length ? ' alert' : ''), text: items.length }),
+    ]));
+    if (items.length) {
+      container.appendChild(el('div', { class: 'list' }, items.map(function (item) {
+        var sources = (item.sources || []).map(function (source) {
+          return '[' + source.scope + '/' + source.kind + '] ' + source.id + (source.line ? ':' + source.line : '');
+        }).join(' · ');
+        return el('article', { class: 'card' }, [
+          el('div', { class: 'card-head' }, [
+            el('div', { class: 'card-main' }, [
+              el('h3', { class: 'card-title', text: item.key + ' · ' + T.conflictsSummaryLabel(item.reason) }),
+              el('p', { class: 'card-summary', text: sources }),
+            ]),
+            el('div', { class: 'card-actions' }, [
+              el('button', { class: 'sm', text: T.copyGovernance, onClick: function () { copyText(item.command || 'nebis conflicts'); } }),
+            ]),
+          ]),
+        ]);
+      })));
+    } else {
+      container.appendChild(el('p', { class: 'card-summary', text: locale === 'zh' ? '当前无已知规则冲突。' : 'No known rule conflicts.' }));
+    }
+    return container;
+  }
+
+  function renderAuditCell(d) {
+    var container = el('div');
+    var suggestions = Array.isArray(d.decaySuggestions) ? d.decaySuggestions : [];
+    var entries = Array.isArray(d.auditEntries) ? d.auditEntries : [];
+    var history = d.governanceHistory || { memory: [], policies: [] };
+    var count = suggestions.length + entries.length;
+    container.appendChild(el('h2', { class: 'section-title' }, [
+      T.auditHistoryTitle,
+      el('span', { class: 'count-dot' + (count ? ' alert' : ''), text: count }),
+    ]));
+    if (!count && !(history.memory || []).length && !(history.policies || []).length) {
+      container.appendChild(el('p', { class: 'card-summary', text: T.auditEmpty }));
+    }
+    suggestions.forEach(function (s) {
+      var actions = [
+        el('button', { class: 'sm', text: T.copyCmd, onClick: function () { copyText(s.nextCommand || 'nebis knowledge'); } }),
+      ];
+      var b = bridge();
+      if (b && b.governPreview && ['revise', 'pause', 'demote', 'archive', 'resume'].indexOf(s.recommendedAction) >= 0) {
+        actions.push(el('button', { class: 'soft sm', text: T.previewGovern, onClick: function () {
+          var input = { id: s.knowledgeId, action: s.recommendedAction, reason: 'decay: ' + (s.reasonCodes || []).join('+') };
+          if (s.recommendedAction === 'revise') {
+            var body = window.prompt(locale === 'zh' ? '请输入修订后的正文（记忆可留空并仅更新有效期）' : 'Enter revised body (memory may be blank to extend expiry)', '');
+            if (body === null) return;
+            if (body.trim()) input.text = body.trim();
+            if (s.knowledgeId.indexOf('memory:') === 0) {
+              var until = window.prompt(locale === 'zh' ? '有效至 YYYY-MM-DD（可留空）' : 'Valid until YYYY-MM-DD (optional)', '');
+              if (until && until.trim()) input.validUntil = until.trim();
+              if (!input.text && !input.validUntil) return;
+            } else if (!input.text) return;
+          }
+          b.governPreview(input).then(function (preview) {
+            state.governPreview = { input: input, preview: preview };
+            render();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '预览失败：' : 'Preview failed: ') + err.message);
+          });
+        } }));
+      }
+      container.appendChild(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: s.knowledgeId }),
+            el('p', { class: 'card-summary', text: (s.reasonCodes || []).join(', ') + ((s.scopeWarnings || []).length ? ' · ' + s.scopeWarnings.join(', ') : '') }),
+            el('div', { class: 'meta-row' }, [
+              el('span', { class: 'badge T0', text: s.status || '—' }),
+              el('span', { text: s.recommendedAction || '—' }),
+            ]),
+          ]),
+          el('div', { class: 'card-actions' }, actions),
+        ]),
+      ]));
+    });
+    if (state.governPreview) {
+      var gp = state.governPreview;
+      var base = gp.preview || {};
+      var lines = [];
+      if (base.before) lines.push(T.beforeLabel + ': ' + (base.before[0] && base.before[0].text ? base.before[0].text : ''));
+      if (base.after) lines.push(T.afterLabel + ': ' + (base.after[0] && base.after[0].text ? base.after[0].text : '—'));
+      if (base.risk) lines.push('risk: ' + base.risk);
+      if (base.next) lines.push(String(base.next));
+      lines.push('reviewToken: ' + (base.reviewToken || '—'));
+      var confirmBtn = el('button', { class: 'primary sm', text: T.confirmGovern, disabled: state.busy ? 'disabled' : null, onClick: function () {
+        var b = bridge();
+        if (!b || !b.governApply || state.busy) return;
+        state.busy = true;
+        render();
+        var payload = clone(gp.input);
+        payload.reviewToken = gp.preview.reviewToken;
+        b.governApply(payload).then(function () {
+          state.busy = false;
+          state.governPreview = null;
+          showToast(locale === 'zh' ? '治理变更已写入' : 'Governance change written');
+          syncFromBridge();
+        }).catch(function (err) {
+          state.busy = false;
+          render();
+          showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+        });
+      } });
+      container.appendChild(el('article', { class: 'card' }, [
+        el('h3', { class: 'card-title', text: T.governPreviewTitle }),
+        el('div', { class: 'card-summary' }, lines.map(function (line) { return el('div', { text: line }); })),
+        el('div', { class: 'card-actions' }, [
+          confirmBtn,
+          el('button', { class: 'sm ghost', text: T.cancel, onClick: function () { state.governPreview = null; render(); } }),
+        ]),
+      ]));
+    }
+    entries.forEach(function (row) {
+      var auditCmd = 'nebis audit' + (d.scope ? ' --scope ' + d.scope : '') + ' --json';
+      var actions = [
+        el('button', { class: 'sm', text: T.copyCmd, onClick: function () { copyText(auditCmd); } }),
+      ];
+      if (bridge() && bridge().rollbackPreview) {
+        actions.push(el('button', { class: 'soft sm', text: T.previewRollback, onClick: function () {
+          var b = bridge();
+          b.rollbackPreview().then(function (preview) {
+            state.rollbackPreview = preview;
+            render();
+          }).catch(function (err) {
+            showToast((locale === 'zh' ? '预览失败：' : 'Preview failed: ') + err.message);
+          });
+        } }));
+      }
+      container.appendChild(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: row.id }),
+            el('p', { class: 'card-summary', text: row.scope + ' / ' + row.target + (row.stale ? ' · ' + T.auditStale : '') + (row.forced ? ' · ' + T.auditForced : '') }),
+            el('div', { class: 'meta-row' }, [
+              el('span', { text: 'used=' + String(row.used) }),
+              el('span', { text: row.ageDays === null || row.ageDays === undefined ? 'age=unknown' : 'age=' + Number(row.ageDays).toFixed(1) + 'd' }),
+              el('span', { text: 'lifecycle=' + (row.lifecycle || row.liveState || '—') }),
+            ]),
+          ]),
+          el('div', { class: 'card-actions' }, actions),
+        ]),
+      ]));
+    });
+    if (state.rollbackPreview) {
+      var rp = state.rollbackPreview;
+      var candidates = Array.isArray(rp.candidates) ? rp.candidates : [];
+      var rbConfirm = el('button', { class: 'primary sm', text: T.confirmRollback, disabled: state.busy ? 'disabled' : null, onClick: function () {
+        var b = bridge();
+        if (!b || !b.rollbackApply || state.busy) return;
+        state.busy = true;
+        render();
+        b.rollbackApply({ reviewToken: rp.reviewToken }).then(function () {
+          state.busy = false;
+          state.rollbackPreview = null;
+          showToast(locale === 'zh' ? '已执行回滚' : 'Rollback applied');
+          syncFromBridge();
+        }).catch(function (err) {
+          state.busy = false;
+          render();
+          showToast((locale === 'zh' ? '回滚失败：' : 'Rollback failed: ') + err.message);
+        });
+      } });
+      container.appendChild(el('article', { class: 'card' }, [
+        el('h3', { class: 'card-title', text: T.auditCandidateCount(candidates.length) }),
+        el('div', { class: 'card-summary' }, [
+          el('div', { text: 'snapshotHash: ' + rp.snapshotHash }),
+          el('div', { text: 'reviewToken: ' + rp.reviewToken }),
+          el('div', { text: 'expiresAt: ' + rp.expiresAt }),
+          ...candidates.slice(0, 10).map(function (candidate) { return el('div', { text: candidate.id + ' · ' + candidate.scope + '/' + candidate.target }); }),
+        ]),
+        el('div', { class: 'card-actions' }, [
+          rbConfirm,
+          el('button', { class: 'sm ghost', text: T.cancel, onClick: function () { state.rollbackPreview = null; render(); } }),
+        ]),
+      ]));
+    }
+    var histRows = [];
+    (history.memory || []).forEach(function (item) { histRows.push('memory: ' + item.action + ' ' + item.id + (item.reasonCodes ? ' [' + item.reasonCodes.join(',') + ']' : '') + (item.canRestore ? ' (restorable)' : '')); });
+    (history.policies || []).forEach(function (item) { histRows.push('policy: ' + item.action + ' ' + item.id + (item.reasonCodes ? ' [' + item.reasonCodes.join(',') + ']' : '')); });
+    if (histRows.length) {
+      container.appendChild(el('h2', { class: 'section-title', style: 'margin-top: 20px;', text: T.governanceHistoryTitle }));
+      container.appendChild(el('div', { class: 'list' }, histRows.map(function (line) {
+        return el('article', { class: 'card' }, [el('p', { class: 'card-summary', text: line })]);
+      })));
+    }
+    return container;
+  }
+`
