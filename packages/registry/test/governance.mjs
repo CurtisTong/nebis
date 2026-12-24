@@ -19,6 +19,7 @@ function fixture(t) {
   const file = (name) => path.join(root, name)
   const env = { ...process.env, HOME: file('home'), USERPROFILE: file('home') }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   fs.mkdirSync(env.HOME)
   function run(args, code = 0) {
@@ -218,4 +219,17 @@ test('SPEC-13: owner metadata is validated/preserved and status/feedback aggrega
   run(['publish', ...release, '--write', '--owner', 'shared=ops-team'])
   const ownerManifest = JSON.parse(fs.readFileSync(file('team/nebis-team.json'), 'utf8'))
   assert.notEqual(ownerManifest.digest, manifest.digest)
+})
+
+test('SPEC-13: status --json without --from never echoes consumers written into the manifest', (t) => {
+  const { run, file } = fixture(t)
+  run(['publish', ...release, '--write'])
+  const manifestFile = file('team/nebis-team.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  // Forged metadata: no receipt exists to support these counts.
+  manifest.skills.shared.consumers = { total: 9, upToDate: 9, outdated: [] }
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + '\n')
+
+  const bare = run(['status', '--out', 'team'])
+  assert.equal('consumers' in bare.skills.shared, false)
 })

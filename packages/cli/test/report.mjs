@@ -37,6 +37,7 @@ const home = path.join(sandbox, 'home')
 fs.mkdirSync(home, { recursive: true })
 const env = { ...process.env, HOME: home, USERPROFILE: home }
 delete env.DSH_PROFILE_DIR
+delete env.NEBIS_REMOTE_DIR
 
 let passed = 0
 let failed = 0

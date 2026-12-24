@@ -30,6 +30,53 @@ function round(num, digits = 3) {
   return Number(num.toFixed(digits))
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function validateCorpus(corpus, label = 'corpus') {
+  if (!isPlainObject(corpus)) throw new Error(`${label} must be an object`)
+  if (!Array.isArray(corpus.memory)) throw new Error(`${label}.memory must be an array`)
+  if (!Array.isArray(corpus.skills)) throw new Error(`${label}.skills must be an array`)
+  const memoryIds = new Set()
+  for (const [index, item] of corpus.memory.entries()) {
+    if (!isPlainObject(item)) throw new Error(`${label}.memory[${index}] must be an object`)
+    if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`${label}.memory[${index}].id must be a non-empty string`)
+    if (memoryIds.has(item.id)) throw new Error(`${label}.memory has duplicate id: ${item.id}`)
+    memoryIds.add(item.id)
+    if (typeof item.claim !== 'string' || !item.claim.trim()) throw new Error(`${label}.memory[${index}].claim must be a non-empty string`)
+    if (item.kind !== undefined && (typeof item.kind !== 'string' || !item.kind.trim())) {
+      throw new Error(`${label}.memory[${index}].kind must be a non-empty string`)
+    }
+    for (const field of ['when', 'notWhen']) {
+      if (item[field] !== undefined && typeof item[field] !== 'string') {
+        throw new Error(`${label}.memory[${index}].${field} must be a string`)
+      }
+    }
+    for (const field of ['tags', 'aliases', 'keywords']) {
+      if (item[field] !== undefined && (!Array.isArray(item[field]) || !item[field].every((value) => typeof value === 'string'))) {
+        throw new Error(`${label}.memory[${index}].${field} must be an array of strings`)
+      }
+    }
+  }
+  const skillNames = new Set()
+  for (const [index, skill] of corpus.skills.entries()) {
+    if (!isPlainObject(skill)) throw new Error(`${label}.skills[${index}] must be an object`)
+    if (typeof skill.name !== 'string' || !skill.name.trim()) {
+      throw new Error(`${label}.skills[${index}].name must be a non-empty string`)
+    }
+    if (skill.name === '.' || skill.name === '..' || /[/\\\0]/.test(skill.name)) {
+      throw new Error(`${label}.skills[${index}].name must be a safe directory name`)
+    }
+    if (skillNames.has(skill.name)) throw new Error(`${label}.skills has duplicate name: ${skill.name}`)
+    skillNames.add(skill.name)
+    if (typeof skill.body !== 'string' || !skill.body.trim()) {
+      throw new Error(`${label}.skills[${index}].body must be a non-empty string`)
+    }
+  }
+  return corpus
+}
+
 export function loadRecallBenchmark({ corpusPath = DEFAULT_CORPUS, queriesPath = DEFAULT_QUERIES } = {}) {
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
   const queries = fs
@@ -38,7 +85,7 @@ export function loadRecallBenchmark({ corpusPath = DEFAULT_CORPUS, queriesPath =
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => JSON.parse(line))
-  return { corpus, queries }
+  return { corpus: validateCorpus(corpus, corpusPath), queries }
 }
 
 function seedProjectStore(corpus) {
@@ -92,6 +139,7 @@ function seedProjectStore(corpus) {
 }
 
 export function evaluateRecall({ corpus, queries, limit = 3 }) {
+  validateCorpus(corpus)
   const store = seedProjectStore(corpus)
   try {
     let posTotal = 0

@@ -4,17 +4,22 @@ import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure-key.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
-import { layout, memoryHash, protectStats, readMemory, readSkill, withStoreLock } from './store.mjs'
+import { layout, memoryHash, protectStats, readMemory, readSkill, showVersion, withStoreLock } from './store.mjs'
 import { validDecayContext, validReasonCodes } from './validate.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
 
 const format = 'nebis.govern-policy.v1'
 const lifetime = 30 * 60 * 1000
+const INVALID_POLICY = 'Invalid or stale policy review. Verify the scope, versions and current policy.'
 const digest = (value) => sha256(JSON.stringify(value))
 const info = (file) => fs.lstatSync(file, { throwIfNoEntry: false })
 
-function verify(condition) {
-  if (!condition) throw new Error('Invalid or stale policy review. Verify the scope, versions and current policy.')
+function verify(condition, message = INVALID_POLICY) {
+  if (!condition) {
+    const error = new Error(message)
+    if (message !== INVALID_POLICY) error.userMessage = message
+    throw error
+  }
 }
 
 function validChoice({ action, ids, reason, reasonCodes, context }) {
@@ -41,6 +46,13 @@ export function versionLookup(scope, cwd, now = Date.now()) {
     const skill = readSkill(scope, id, { cwd })
     return skill?.hash.slice(0, 12) === hash && !unusableSkill(skill.file)
   }
+}
+
+function historicalSkill(scope, cwd, id) {
+  if (!id.startsWith('skill:')) return false
+  const [name, hash] = id.slice(6).split('@')
+  if (readSkill(scope, name, { cwd })?.hash.slice(0, 12) === hash) return false
+  return showVersion(scope, name, hash, { cwd }) !== null
 }
 
 // 原始决策按批次保留。恢复只撤销手工覆盖，不改写全局和场景的实测快照。
@@ -99,6 +111,8 @@ export function governPolicy(scope, cwd, input, { write = false, now = Date.now(
     const { file, stats, history, current } = snapshot(scope, cwd)
     const matches = versionLookup(scope, cwd, now)
     for (const id of choice.ids) {
+      verify(!historicalSkill(scope, cwd, id),
+        `Historical skill version ${id} is read-only; only its current version can be paused, demoted, or resumed.`)
       verify(matches(id) && current.get(id)?.action !== choice.action)
       if (choice.action === 'resume') verify(current.has(id))
     }

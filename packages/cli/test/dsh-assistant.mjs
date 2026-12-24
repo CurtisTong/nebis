@@ -410,6 +410,7 @@ test('通过真实内核完成开启、独立复盘、采纳、DSH 导出、撤�
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   const run = runKernelJson({ command: process.execPath, commandArgs: [cli], scope: 'user', cwd: home, env })
   const call = async (args, input) => {
     const answer = await run(args, input)

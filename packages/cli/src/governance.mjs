@@ -124,10 +124,10 @@ function inspect(scope, cwd, ids) {
 
 export async function cmdGovern(flags, args, cwd, readStdin) {
   const subcommand = args[0]
-  const flagInput = ['action', 'id', 'reason', 'text', 'valid-until'].some((key) =>
+  const flagInput = ['action', 'id', 'reason', 'text', 'valid-until', 'reason-codes', 'context'].some((key) =>
     flags[key] !== undefined && flags[key] !== false)
   const allowed = subcommand === 'govern'
-    ? ['json', 'scope', 'write', 'review-token', 'action', 'id', 'reason', 'text', 'valid-until']
+    ? ['json', 'scope', 'write', 'review-token', 'action', 'id', 'reason', 'text', 'valid-until', 'reason-codes', 'context']
     : ['json', 'scope']
   if (args.length !== 1 || !['inspect', 'govern'].includes(subcommand) || (flags.write && subcommand === 'inspect') ||
       (subcommand === 'inspect' && flagInput) ||
@@ -151,13 +151,16 @@ export async function cmdGovern(flags, args, cwd, readStdin) {
         reason: flags.reason,
         ...(flags.text === undefined ? {} : { text: flags.text }),
         ...(flags['valid-until'] === undefined ? {} : { validUntil: flags['valid-until'] }),
+        ...(flags['reason-codes'] === undefined ? {} : { reasonCodes: flags['reason-codes'].split(',').filter(Boolean) }),
+        ...(flags.context === undefined ? {} : { context: JSON.parse(flags.context) }),
         ...(flags['review-token'] === undefined ? {} : { reviewToken: flags['review-token'] }),
       }
     } else {
       input = JSON.parse(await readStdin({ maxBytes: 256 * 1024 }))
     }
     const { ids, action } = input ?? {}
-    if (!input || typeof input !== 'object' || !Array.isArray(ids) || !ids.length || ids.length > 2 ||
+    if (!input || typeof input !== 'object' || !Array.isArray(ids) || !ids.length ||
+        (subcommand === 'inspect' && ids.length > 2) ||
         new Set(ids).size !== ids.length || !ids.every(validId)) throw new Error()
     if (subcommand === 'inspect') {
       if (Object.keys(input).length !== 1) throw new Error()

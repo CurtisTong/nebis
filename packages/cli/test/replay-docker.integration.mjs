@@ -15,6 +15,8 @@ import { test } from 'node:test'
 import { dockerArgs, runReplay, validateReplayTask } from '../src/replay.mjs'
 import { passesGate, runBlocker } from '../src/risk.mjs'
 
+delete process.env.NEBIS_REMOTE_DIR
+
 const enabled = process.env.NEBIS_TEST_DOCKER === '1'
 let daemonReady = false
 if (enabled) {

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createExternalProvider } from '../src/remote-provider.mjs'
 import { memoryHash } from '../src/store.mjs'
+import { sha256 } from '../src/util.mjs'
 import { createUiServer } from '../ui/server.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -436,6 +437,212 @@ test('SPEC-14: UI bridge govern and audit rollback enforce two-step preview/appl
     assert.equal(rbApply.status, 200)
     assert.notEqual(lines().find((row) => row.id === 'm-old').status, 'merged')
     assert.equal((await post('/api/audit/rollback/apply', { reviewToken: rbPreview2.reviewToken })).status, 400)
+  } finally {
+    await ui.close()
+    process.env.HOME = prevHome
+    process.env.USERPROFILE = prevUserProfile
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('SPEC-14: audit rollback snapshot covers audited claim and usage changes', async (t) => {
+  const { root, project, env } = makeTempEnv()
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  process.env.HOME = env.HOME
+  process.env.USERPROFILE = env.USERPROFILE
+  const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+  assert.equal(init.status, 0, init.stderr)
+  const store = path.join(project, '.nebis')
+  const memoryFile = path.join(store, 'memory.jsonl')
+  const entry = {
+    id: 'm-snapshot', scope: 'project', status: 'merged', kind: 'rule', claim: 'REVIEWED CLAIM',
+    ts: new Date(Date.now() - 40 * 86400000).toISOString(),
+    validUntil: new Date(Date.now() - 86400000).toISOString().slice(0, 10),
+    evidence: [],
+  }
+  fs.writeFileSync(memoryFile, JSON.stringify(entry) + '\n')
+
+  const ui = createUiServer({ cwd: project, scope: 'project', locale: 'zh' })
+  let info
+  try {
+    info = await ui.listen(0)
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      t.skip(`loopback listen restricted in this environment (${err.code})`)
+      process.env.HOME = prevHome
+      process.env.USERPROFILE = prevUserProfile
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    throw err
+  }
+  try {
+    const bridgeJs = await (await fetch(`${info.url}/bridge.js`)).text()
+    const token = /var token = "([a-f0-9]+)"/.exec(bridgeJs)[1]
+    const headers = { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token }
+    const post = async (url, body) => fetch(`${info.url}${url}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const row = () => JSON.parse(fs.readFileSync(memoryFile, 'utf8').trim())
+
+    const first = await (await post('/api/audit/rollback/preview', {})).json()
+    assert.ok(first.candidates.some((item) => item.id === 'm-snapshot' && item.claim === 'REVIEWED CLAIM' && item.used === false))
+
+    // The reviewer approved the old claim. Moving the expiry to the same
+    // lifecycle while replacing that claim must invalidate the token.
+    fs.writeFileSync(memoryFile, JSON.stringify({ ...entry, claim: 'UNREVIEWED NEW CLAIM' }) + '\n')
+    const changedClaim = await post('/api/audit/rollback/apply', { reviewToken: first.reviewToken })
+    assert.equal(changedClaim.status, 409)
+    assert.equal(row().status, 'merged')
+
+    const second = await (await post('/api/audit/rollback/preview', {})).json()
+    assert.ok(second.candidates.some((item) => item.id === 'm-snapshot' && item.claim === 'UNREVIEWED NEW CLAIM' && item.used === false))
+    fs.appendFileSync(path.join(store, 'usage.jsonl'), JSON.stringify({
+      ts: new Date().toISOString(), scope: 'project', kind: 'memory', name: 'm-snapshot',
+    }) + '\n')
+    const changedUse = await post('/api/audit/rollback/apply', { reviewToken: second.reviewToken })
+    assert.equal(changedUse.status, 409)
+    assert.equal(row().status, 'merged')
+  } finally {
+    await ui.close()
+    process.env.HOME = prevHome
+    process.env.USERPROFILE = prevUserProfile
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('SPEC-14: audit rollback reviewToken stays bound to the resolved scope and root', async (t) => {
+  const { root, home, env } = makeTempEnv()
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  process.env.HOME = env.HOME
+  process.env.USERPROFILE = env.USERPROFILE
+  const work = path.join(home, 'work')
+  fs.mkdirSync(work, { recursive: true })
+  const init = runCli(['init', '--scope', 'user'], { cwd: work, env })
+  assert.equal(init.status, 0, init.stderr)
+  const old = 40 * 86400000
+  const entry = {
+    id: 'm-scope', scope: 'user', status: 'merged', kind: 'rule', claim: 'Scoped rule.',
+    ts: new Date(Date.now() - old).toISOString(),
+    validUntil: new Date(Date.now() - 86400000).toISOString().slice(0, 10),
+    evidence: [],
+  }
+  const userFile = path.join(home, '.nebis', 'memory.jsonl')
+  fs.writeFileSync(userFile, JSON.stringify(entry) + '\n')
+  const ui = createUiServer({ cwd: work, scope: null, locale: 'zh' })
+  let info
+  try {
+    info = await ui.listen(0)
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      t.skip(`loopback listen restricted in this environment (${err.code})`)
+      process.env.HOME = prevHome
+      process.env.USERPROFILE = prevUserProfile
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    throw err
+  }
+  try {
+    const bridgeJs = await (await fetch(`${info.url}/bridge.js`)).text()
+    const token = /var token = "([a-f0-9]+)"/.exec(bridgeJs)[1]
+    const headers = { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token }
+    const post = async (url, body) => fetch(`${info.url}${url}`, { method: 'POST', headers, body: JSON.stringify(body) })
+
+    const preview = await (await post('/api/audit/rollback/preview', {})).json()
+    assert.ok(preview.candidates.some((item) => item.id === 'm-scope'))
+
+    // The default scope was user when the preview was taken. Creating the
+    // project store changes the default to project; the old token must not be
+    // usable against that other store, even when its rows look identical.
+    fs.mkdirSync(path.join(work, '.nebis'), { recursive: true })
+    const projectFile = path.join(work, '.nebis', 'memory.jsonl')
+    fs.writeFileSync(projectFile, JSON.stringify({ ...entry, scope: 'project' }) + '\n')
+    const applied = await post('/api/audit/rollback/apply', { reviewToken: preview.reviewToken })
+    assert.equal(applied.status, 409)
+    assert.equal(JSON.parse(fs.readFileSync(userFile, 'utf8')).status, 'merged')
+    assert.equal(JSON.parse(fs.readFileSync(projectFile, 'utf8')).status, 'merged')
+    fs.rmSync(path.join(work, '.nebis'), { recursive: true, force: true })
+
+    // Also bind the resolved root when scope stays user. Moving HOME changes
+    // which user store the CLI would read, so a preview from the old root
+    // cannot apply to the new one.
+    const otherHome = path.join(root, 'other-home')
+    fs.mkdirSync(otherHome, { recursive: true })
+    const secondPreview = await (await post('/api/audit/rollback/preview', {})).json()
+    assert.ok(secondPreview.candidates.some((item) => item.id === 'm-scope'))
+    process.env.HOME = otherHome
+    process.env.USERPROFILE = otherHome
+    const movedHome = await post('/api/audit/rollback/apply', { reviewToken: secondPreview.reviewToken })
+    assert.equal(movedHome.status, 409)
+    assert.equal(JSON.parse(fs.readFileSync(userFile, 'utf8')).status, 'merged')
+  } finally {
+    await ui.close()
+    process.env.HOME = prevHome
+    process.env.USERPROFILE = prevUserProfile
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('SPEC-14: partial audit rollback failures exit nonzero and reach the bridge', async (t) => {
+  const { root, project, env } = makeTempEnv()
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  process.env.HOME = env.HOME
+  process.env.USERPROFILE = env.USERPROFILE
+  const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+  assert.equal(init.status, 0, init.stderr)
+  const store = path.join(project, '.nebis')
+  const skillDir = path.join(store, 'skills', 'stale-skill')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const body = '---\nname: stale-skill\ndescription: stale\n---\nCurrent body.\n'
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), body)
+  fs.mkdirSync(path.join(store, 'proposals', 'merged'), { recursive: true })
+  fs.writeFileSync(path.join(store, 'proposals', 'merged', 'p-20261201-001.json'), JSON.stringify({
+    id: 'p-20261201-001', scope: 'skill', action: 'amend', target: 'stale-skill', status: 'merged',
+    afterHash: sha256(body).slice(0, 12), patch: { after: body }, evidence: [],
+    ts: new Date(Date.now() - 40 * 86400000).toISOString(),
+    appliedAt: new Date(Date.now() - 40 * 86400000).toISOString(),
+  }))
+
+  const direct = runCli(['audit', '--scope', 'project', '--rollback', '--json'], { cwd: project, env })
+  assert.equal(direct.status, 5)
+  const directData = JSON.parse(direct.stdout)
+  assert.equal(directData.code, 5)
+  assert.match(directData.error, /rollback failed for 1 item/)
+  const failed = directData.rows.find((row) => row.id === 'p-20261201-001')
+  assert.equal(failed.rolledBack, false)
+  assert.match(failed.rollbackError, /no prior version link/)
+  assert.equal(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'), body)
+
+  const ui = createUiServer({ cwd: project, scope: 'project', locale: 'zh' })
+  let info
+  try {
+    info = await ui.listen(0)
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      t.skip(`loopback listen restricted in this environment (${err.code})`)
+      process.env.HOME = prevHome
+      process.env.USERPROFILE = prevUserProfile
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    throw err
+  }
+  try {
+    const bridgeJs = await (await fetch(`${info.url}/bridge.js`)).text()
+    const token = /var token = "([a-f0-9]+)"/.exec(bridgeJs)[1]
+    const headers = { origin: info.url, 'content-type': 'application/json', 'x-nebis-ui': '1', 'x-nebis-ui-token': token }
+    const post = async (url, body) => fetch(`${info.url}${url}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const preview = await (await post('/api/audit/rollback/preview', {})).json()
+    assert.ok(preview.candidates.some((row) => row.id === 'p-20261201-001'))
+    const applied = await post('/api/audit/rollback/apply', { reviewToken: preview.reviewToken })
+    assert.equal(applied.status, 400)
+    const data = await applied.json()
+    assert.equal(data.code, 5)
+    assert.match(data.error, /rollback failed for 1 item/)
+    assert.equal(data.rows.find((row) => row.id === 'p-20261201-001').rolledBack, false)
+    assert.equal(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'), body)
   } finally {
     await ui.close()
     process.env.HOME = prevHome

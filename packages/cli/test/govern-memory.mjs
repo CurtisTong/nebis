@@ -27,9 +27,10 @@ function store(t, scope = 'project') {
   const saved = { ...process.env }
   process.env.HOME = process.env.USERPROFILE = home
   delete process.env.DSH_PROFILE_DIR
+  delete process.env.NEBIS_REMOTE_DIR
   delete process.env.NEBIS_TEAM_DIR
   t.after(() => {
-    for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR']) {
+    for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR']) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]
     }

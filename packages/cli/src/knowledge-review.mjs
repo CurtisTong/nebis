@@ -21,7 +21,7 @@ import { recallStackTags, recallTaskTypes } from './risk.mjs'
 import { oneLine } from './text.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { buildStale } from './stale.mjs'
-import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, readReplayRun, readSkill, readUsage } from './store.mjs'
+import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, readReplayRun, readSkill, readUsage, showVersion } from './store.mjs'
 import { summarize } from './task-summary.mjs'
 import { sha256, shortSessionId } from './util.mjs'
 import { PROPOSAL_ID, REPLAY_RUN_ID, REPLAY_TASK_ID, SKILL_NAME } from './validate.mjs'
@@ -419,16 +419,21 @@ function whenNotWhenOverlap(when, notWhen) {
   return shorter.length >= 2 && longer.includes(shorter)
 }
 
-function decayCommand(scope, action, knowledgeId, reasonCodes, validUntil) {
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`
+}
+
+function decayCommand(scope, action, knowledgeId, reasonCodes, validUntil, context) {
   const reason = validUntil && reasonCodes.includes('expiring-soon')
     ? `${reasonCodes.join('+')}: validUntil ${validUntil}`
     : reasonCodes.join('+')
-  const base = `nebis knowledge govern --scope ${scope} --action ${action} --id ${knowledgeId} --reason "${reason}"`
-  if (action === 'revise') return `${base} --text "<revised body>" --json`
+  const base = `nebis knowledge govern --scope ${scope} --action ${action} --id ${knowledgeId} --reason "${reason}" ` +
+    `--reason-codes ${shellQuote(reasonCodes.join(','))} --context ${shellQuote(JSON.stringify(context))}`
+  if (action === 'revise') return `${base} --text="<revised-body>" --json`
   return `${base} --json`
 }
 
-function buildDecay({ scope, cwd, now, days, versions, current, issues, governance, health, config }) {
+function buildDecay({ scope, cwd, now, days, versions, current, issues, governance, health, config, warnings }) {
   const today = new Date(now).toISOString().slice(0, 10)
   const expiryDays = Number.isSafeInteger(config.KNOWLEDGE_EXPIRY_WINDOW_DAYS) &&
     config.KNOWLEDGE_EXPIRY_WINDOW_DAYS >= 1 && config.KNOWLEDGE_EXPIRY_WINDOW_DAYS <= 365
@@ -464,25 +469,31 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     const id = version.knowledgeId
     const isMemory = id.startsWith('memory:')
     const item = current.get(id)
+    const readOnly = !isMemory && !item
     const memory = isMemory ? item?.memory : null
     const name = isMemory ? null : id.slice(6).split('@')[0]
+    const skillHash = isMemory ? null : id.slice(6).split('@')[1]
     const scopeWarnings = new Set()
     const reasonCodes = []
     let validUntil = null
     let hasScope = false
+    let scopeKnown = false
     if (memory) {
+      scopeKnown = true
       validUntil = typeof memory.validUntil === 'string' ? memory.validUntil : null
       const from = memory.validFrom
-      if ((validUntil !== null && !strictDay(validUntil)) || (from !== undefined && from !== null && !strictDay(from)) ||
+      const until = memory.validUntil
+      const untilPresent = until !== undefined && until !== null
+      if ((untilPresent && !strictDay(until)) || (from !== undefined && from !== null && !strictDay(from)) ||
           (validUntil !== null && from && strictDay(from) && strictDay(validUntil) && validUntil < from)) {
         scopeWarnings.add('invalid-valid-until')
       }
-      if (validUntil !== null && strictDay(validUntil) && (!from || strictDay(from)) && !(scopeWarnings.has('invalid-valid-until'))) {
+      if (strictDay(until)) {
         const delta = dayDelta(today, validUntil)
-        if (delta < 0 || version.state === 'expired') reasonCodes.push('expired')
-        else if (delta <= expiryDays && version.state === 'active') reasonCodes.push('expiring-soon')
-        hasScope = true
+        if (version.state === 'expired') reasonCodes.push('expired')
+        else if (delta >= 0 && delta <= expiryDays && version.state === 'active') reasonCodes.push('expiring-soon')
       }
+      if (untilPresent) hasScope = true
       if (whenNotWhenOverlap(memory.when, memory.notWhen)) scopeWarnings.add('when-notwhen-overlap')
       if (memory.when || memory.notWhen) hasScope = true
       const declared = declaredMemoryStacks(memory, Array.isArray(memory.tags) ? memory.tags : [])
@@ -491,17 +502,23 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
         scopeWarnings.add('stack-tag-disjoint')
       }
     } else if (!isMemory) {
-      const declared = declaredSkillStacks(skillText(name))
+      const stored = item ? null : showVersion(scope, name, skillHash, { cwd })
+      const versionBody = item ? skillText(name) : (stored?.restorable ? stored.text : '')
+      scopeKnown = Boolean(item) || Boolean(stored?.restorable)
+      const declared = versionBody ? declaredSkillStacks(versionBody) : []
       if (declared.length) hasScope = true
       if (projectStacks.size && declared.length && !declared.some((tag) => projectStacks.has(tag))) {
         scopeWarnings.add('stack-tag-disjoint')
       }
     }
     const taskTypes = new Set((version.ranking ?? []).map((row) => row.taskType ?? 'global'))
-    if (!hasScope && taskTypes.size >= 2) scopeWarnings.add('unbounded-scope')
+    if (scopeKnown && !hasScope && taskTypes.size >= 2) scopeWarnings.add('unbounded-scope')
 
-    const healthItem = name ? healthByName.get(name) : null
-    const flagged = Math.max(healthItem?.flaggedSessions ?? 0, issueFlags.get(id) ?? 0)
+    // buildHealth 按名字汇总并只覆盖当前版本；历史版本只能用自己的版本证据，
+    // 否则旧版会继承当前正文的失败会话并把可执行动作指向另一个版本。
+    const healthItem = name && item ? healthByName.get(name) : null
+    const versionFlagged = !isMemory && !item ? Number(version.effects?.postReadFlaggedSessions) || 0 : 0
+    const flagged = Math.max(healthItem?.flaggedSessions ?? 0, issueFlags.get(id) ?? 0, versionFlagged)
     if ((healthItem && healthItem.priority === 'review') || flagged >= 2 || (issueFlags.get(id) ?? 0) > 0) {
       reasonCodes.push('post-read-failing')
     }
@@ -518,11 +535,24 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     else if (ordered.includes('scope-mismatch')) recommendedAction = scopeWarnings.has('stack-tag-disjoint') ? 'pause' : 'revise'
     else if (ordered.includes('unused-stale')) recommendedAction = 'pause'
     else if (ordered.includes('expiring-soon')) recommendedAction = 'revise'
+    if (readOnly) recommendedAction = null
     const status = ordered.length === 0 ? 'healthy'
       : ordered.some((code) => ['expired', 'post-read-failing', 'unused-stale'].includes(code))
         ? 'retire-recommended' : 'warning'
+    if (readOnly && (ordered.length || scopeWarnings.size)) {
+      warnings.add(`Historical skill version ${id} is read-only; only the current version can be governed.`)
+    }
+    const context = {
+      windowDays: days,
+      asOf: today,
+      exposures: version.effects?.exposures ?? 0,
+      readSessions: version.readSessions ?? 0,
+      flaggedSessions: flagged,
+      expiryWindowDays: expiryDays,
+      projectStackTags: [...projectStacks].sort(),
+    }
     const nextCommand = recommendedAction
-      ? decayCommand(scope, recommendedAction, id, ordered, validUntil)
+      ? decayCommand(scope, recommendedAction, id, ordered, validUntil, context)
       : null
     return {
       ...version,
@@ -578,7 +608,7 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
   const decayItems = []
   for (const v of versions) {
     const codes = v.decay?.reasonCodes ?? []
-    if (!codes.length) continue
+    if (!codes.length || !v.decay?.nextCommand) continue
     coveredIds.add(v.knowledgeId)
     const action = codes.includes('expired') ? 'review-expiry'
       : codes.includes('post-read-failing') ? 'review-draft'
@@ -690,7 +720,7 @@ export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() }
   try { health = buildHealth(scope, cwd, { days, now }) }
   catch { warnings.add('Unable to verify skill health.') }
   const config = loadConfig(cwd)
-  const versions = buildDecay({ scope, cwd, now, days, versions: measuredVersions, current, issues, governance, health, config })
+  const versions = buildDecay({ scope, cwd, now, days, versions: measuredVersions, current, issues, governance, health, config, warnings })
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const retireSuggestions = buildRetireSuggestions(scope, days, versions)
   const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions)

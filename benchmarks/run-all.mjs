@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 import { evaluateCorrections, loadCorrectionDataset } from './eval-corrections.mjs'
 import { evaluateE2E } from './eval-e2e.mjs'
-import { evaluateRecall, loadRecallBenchmark } from './eval-recall.mjs'
+import { evaluateRecall, loadRecallBenchmark, validateCorpus } from './eval-recall.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ALIAS_CORPUS = path.join(__dirname, 'recall', 'corpus-aliases.json')
@@ -105,11 +105,15 @@ export function loadProjects(manifestPath) {
     const queriesPath = path.resolve(base, project.queries)
     const tasks = readJsonFile(tasksPath, `${project.id} tasks`)
     if (!Array.isArray(tasks) || tasks.length === 0) fail(`project ${project.id} tasks must be a non-empty array`)
+    const taskIds = new Set()
     for (const [taskIndex, task] of tasks.entries()) {
       if (!task || typeof task !== 'object' || typeof task.id !== 'string' || typeof task.prompt !== 'string' ||
           typeof task.antiPattern !== 'string' || typeof task.requiredPattern !== 'string') {
         fail(`project ${project.id} tasks[${taskIndex}] is invalid`)
       }
+      if (!task.id.trim()) fail(`project ${project.id} tasks[${taskIndex}].id must be a non-empty string`)
+      if (taskIds.has(task.id)) fail(`project ${project.id} has duplicate task id: ${task.id}`)
+      taskIds.add(task.id)
       for (const field of ['antiPattern', 'requiredPattern']) {
         try { new RegExp(task[field], 'i') } catch { fail(`project ${project.id} tasks[${taskIndex}].${field} is not a valid regex`) }
       }
@@ -118,9 +122,7 @@ export function loadProjects(manifestPath) {
       }
     }
     const corpus = readJsonFile(corpusPath, `${project.id} corpus`)
-    if (!corpus || typeof corpus !== 'object' || Array.isArray(corpus) || !Array.isArray(corpus.memory) || !Array.isArray(corpus.skills)) {
-      fail(`project ${project.id} corpus must contain memory[] and skills[]`)
-    }
+    try { validateCorpus(corpus, `project ${project.id} corpus`) } catch (error) { fail(String(error.message)) }
     const queries = readQueries(queriesPath)
     return { id: project.id, stack: [...project.stack], tasksPath, corpusPath, queriesPath, tasks, corpus, queries }
   })
@@ -150,6 +152,31 @@ function num(value) {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function projectIds(report) {
+  if (!Array.isArray(report?.projects)) return []
+  return report.projects.map((project) => project?.id).filter((id) => typeof id === 'string')
+}
+
+function validateBaselineShape(baseline) {
+  if (!isPlainObject(baseline) || baseline.schema !== 1) fail('baseline report must be schema: 1 JSON')
+  if (baseline.suites !== undefined && !isPlainObject(baseline.suites)) fail('baseline report suites must be an object')
+  if (baseline.projects !== undefined) {
+    if (!Array.isArray(baseline.projects)) fail('baseline report projects must be an array')
+    const ids = new Set()
+    for (const [index, project] of baseline.projects.entries()) {
+      if (!isPlainObject(project) || typeof project.id !== 'string' || !PROJECT_ID.test(project.id)) {
+        fail(`baseline report projects[${index}] must be an object with a valid string id`)
+      }
+      if (ids.has(project.id)) fail(`baseline report has duplicate project id: ${project.id}`)
+      ids.add(project.id)
+    }
+  }
+}
+
 function metricValue(report, metric) {
   const parts = metric.split('.')
   if (parts[0] === 'suites') {
@@ -158,12 +185,13 @@ function metricValue(report, metric) {
     return cursor
   }
   if (parts[0] === 'projects' && parts.length === 3) {
-    return report.projects?.find((project) => project.id === parts[1])?.[parts[2]]
+    if (!Array.isArray(report?.projects)) return undefined
+    return report.projects.find((project) => project?.id === parts[1])?.[parts[2]]
   }
   return undefined
 }
 
-function availableMetrics(report) {
+function availableMetrics(...reports) {
   const keys = [
     'suites.recall.recallAt3',
     'suites.recall.precision',
@@ -172,9 +200,13 @@ function availableMetrics(report) {
     'suites.e2e.regressionRate',
     'suites.e2e.passRateOn',
   ]
-  for (const project of report.projects ?? []) {
+  const ids = new Set()
+  for (const report of reports) {
+    for (const id of projectIds(report)) ids.add(id)
+  }
+  for (const id of ids) {
     for (const field of ['recallPrecision', 'falseRecallRate', 'knowledgeFixRate', 'regressionRate']) {
-      keys.push(`projects.${project.id}.${field}`)
+      keys.push(`projects.${id}.${field}`)
     }
   }
   return keys
@@ -188,19 +220,35 @@ const QUALITY_METRICS = new Set([
 ])
 
 export function baselineDiff(current, baseline) {
-  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline) || baseline.schema !== 1) {
-    fail('baseline report must be schema: 1 JSON')
-  }
+  validateBaselineShape(baseline)
   const metrics = {}
   const missing = []
   const alerts = []
-  const keys = availableMetrics(current)
+  const keys = availableMetrics(current, baseline)
+  const currentProjects = new Set(projectIds(current))
+  const baselineProjects = new Set(projectIds(baseline))
+  const alertedMissingProjects = new Set()
   for (const key of keys) {
     const b = metricValue(baseline, key)
     const c = metricValue(current, key)
     const projectId = key.startsWith('projects.') ? key.split('.')[1] : null
     const scope = projectId ?? 'global'
     const isRegression = key.endsWith('.regressionRate') || key === 'suites.e2e.regressionRate'
+    if (projectId && baselineProjects.has(projectId) && !currentProjects.has(projectId)) {
+      missing.push(key)
+      if (!alertedMissingProjects.has(projectId)) {
+        alertedMissingProjects.add(projectId)
+        alerts.push({
+          metric: `projects.${projectId}`,
+          scope: projectId,
+          baseline: null,
+          current: null,
+          deltaPp: null,
+          reason: 'baseline-project-missing',
+        })
+      }
+      continue
+    }
     if (!num(b) || !num(c)) {
       missing.push(key)
       if (isRegression && num(c) && c > 0) {
@@ -232,11 +280,20 @@ export function baselineDiff(current, baseline) {
 }
 
 export function buildReport(options = {}) {
+  const projectInputs = loadProjects(options.projects ?? DEFAULT_PROJECTS)
+  let baseline = null
+  if (options.baseline) {
+    baseline = readJsonFile(options.baseline, 'baseline report')
+    validateBaselineShape(baseline)
+    if (!availableMetrics({ projects: projectInputs }).some((key) => num(metricValue(baseline, key)))) {
+      fail('baseline report has no comparable numeric metrics')
+    }
+  }
   const corrections = evaluateCorrections(loadCorrectionDataset())
   const recall = evaluateRecall({ ...loadRecallBenchmark(), limit: 3 })
   const recallAliases = evaluateRecall({ ...loadRecallBenchmark({ corpusPath: ALIAS_CORPUS }), limit: 3 })
   const e2e = evaluateE2E({ runs: 3, driver: 'mock', limit: 3 })
-  const projects = loadProjects(options.projects ?? DEFAULT_PROJECTS).map(projectMetrics)
+  const projects = projectInputs.map(projectMetrics)
 
   const correctionsSummary = {
     total: corrections.total,
@@ -344,9 +401,7 @@ export function buildReport(options = {}) {
     recallAliases: recallAliasSummary,
     e2e: e2eSummary,
   }
-  if (options.baseline) {
-    report.baselineDiff = baselineDiff(report, readJsonFile(options.baseline, 'baseline report'))
-  }
+  if (baseline) report.baselineDiff = baselineDiff(report, baseline)
   return report
 }
 
@@ -374,11 +429,25 @@ function formatMarkdown(report) {
       `| ${project.id} | ${project.stack.join(', ')} | ${project.recallPrecision} | ${project.falseRecallRate} | ${project.knowledgeFixRate ?? 'n/a'} | ${project.regressionRate} | ${project.passRateOn} |`),
   ]
   if (report.baselineDiff) {
+    const { metrics, missing, alerts } = report.baselineDiff
     lines.push('', '## Baseline Diff', '')
-    if (report.baselineDiff.alerts.length === 0) lines.push('- No regression alerts.')
+    const metricRows = Object.entries(metrics)
+    if (metricRows.length === 0) {
+      lines.push('- No comparable metrics.')
+    } else {
+      lines.push('| Metric | Baseline | Current | Delta (pp) |', '| --- | ---: | ---: | ---: |')
+      for (const [metric, row] of metricRows) {
+        lines.push(`| ${metric} | ${row.baseline} | ${row.current} | ${row.deltaPp >= 0 ? '+' : ''}${row.deltaPp} |`)
+      }
+    }
+    if (missing.length > 0) {
+      lines.push('', `Missing metrics (${missing.length}):`, ...missing.map((metric) => `- ${metric}`))
+    }
+    lines.push('', `### Alerts (${alerts.length})`, '')
+    if (alerts.length === 0) lines.push('- No regression alerts.')
     else {
       lines.push('| Metric | Scope | Baseline | Current | Delta (pp) | Alert |', '| --- | --- | ---: | ---: | ---: | --- |')
-      for (const alert of report.baselineDiff.alerts) {
+      for (const alert of alerts) {
         lines.push(`| ${alert.metric} | ${alert.scope} | ${alert.baseline} | ${alert.current} | ${alert.deltaPp} | ${alert.reason} |`)
       }
     }

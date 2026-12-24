@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { RegistryError, SKILL_NAME, readSkillText, skillHash, unusable } from './store.mjs'
+import { RegistryError, SKILL_NAME, skillHash, unusable } from './store.mjs'
 
 /**
  * What a registry publishes, and why it refuses to publish the rest.
@@ -40,7 +40,8 @@ export class ResolutionBlockedError extends RegistryError {
 const DIGEST = /^sha256:[a-f0-9]{64}$/
 const RESOLUTION_ACTIONS = new Set(['pick', 'defer', 'deprecate'])
 const TIER_RANK = { T0: 0, T1: 1, T2: 2, T3: 3 }
-const DECAY_RANK = { healthy: 0, unknown: 1, warning: 2, conflicting: 3, expired: 4, 'post-read-failing': 5 }
+// SPEC-11 §3.2: post-read-failing / expired > conflicting > warning > healthy > unknown.
+const DECAY_RANK = { unknown: 0, healthy: 1, warning: 2, conflicting: 3, expired: 4, 'post-read-failing': 5 }
 
 export function storeAlias(store) {
   const base = path.basename(store)
@@ -299,6 +300,23 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
   const publish = []
   const skipped = []
   const conflicts = []
+  const deferred = []
+  const keep = []
+
+  // A skill that one store could not read is still part of the evidence. Without
+  // this map the blockers entry `unreadable-source` was unreachable: a failed
+  // read never produced a copy, so `sources` only ever held healthy readers.
+  const unreadableSkills = new Map()
+  for (const store of stores) {
+    const root = canonical(store.root)
+    for (const problem of store.problems ?? []) {
+      if (problem.kind !== 'unreadable-skill' && problem.kind !== 'unusable-skill') continue
+      if (typeof problem.name !== 'string' || !SKILL_NAME.test(problem.name)) continue
+      const byRoot = unreadableSkills.get(problem.name) ?? new Map()
+      if (!byRoot.has(root)) byRoot.set(root, problem)
+      unreadableSkills.set(problem.name, byRoot)
+    }
+  }
 
   for (const name of [...byName.keys()].sort()) {
     const entry = byName.get(name)
@@ -449,28 +467,12 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
         resolutions[conflict.name] = { action: 'defer', reason: decision.reason }
         resolutionInfo.applied.push({ name: conflict.name, action: 'defer', reason: decision.reason })
         const prior = governed[conflict.name]
-        let preserved = null
-        if (prior && prior.status !== 'revoked' && outDir) {
-          try {
-            const file = path.join(outDir, 'skills', conflict.name, 'SKILL.md')
-            if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-              const text = readSkillText(file)
-              const digest = skillHash(text)
-              if (!unusable(text, conflict.name) && (!prior.sha256 || prior.sha256 === digest)) preserved = text
-            }
-          } catch { /* missing or unreadable prior body cannot be preserved */ }
-        }
-        if (preserved) {
-          publish.push({
-            name: conflict.name,
-            text: preserved,
-            hash: skillHash(preserved).slice(0, 12),
-            stores: [],
-            evidence: 0,
-            previousStatus: prior.status ?? null,
-            resolution: 'defer',
-          })
-        }
+        // SPEC-11 §3.4: defer must not publish, update OR delete the skill. Keep
+        // the currently published body untouched (neither rewritten nor removed)
+        // and carry the previous manifest state forward verbatim, even when that
+        // state is `deprecated` and has no body left on disk.
+        keep.push(conflict.name)
+        if (prior && prior.status !== 'revoked') deferred.push({ name: conflict.name })
       } else {
         conflicts.splice(conflicts.indexOf(conflict), 1)
         resolutions[conflict.name] = { action: 'deprecate', reason: decision.reason }
@@ -498,6 +500,11 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
         validUntil: null,
       }
     }).sort((a, b) => a.store.localeCompare(b.store))
+    for (const root of [...(unreadableSkills.get(name)?.keys() ?? [])].sort()) {
+      if (sources.some((source) => source.store === root)) continue
+      sources.push({ store: root, evidenceCount: 0, verificationTier: 'T0', decayStatus: 'unknown', validUntil: null })
+    }
+    sources.sort((a, b) => a.store.localeCompare(b.store))
     const blockers = new Set()
     if (conflictSet.has(name)) blockers.add('unresolved-conflict')
     if (sources.some((source) => source.decayStatus === 'post-read-failing')) blockers.add('post-read-failing-in-source')
@@ -605,6 +612,8 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
     problems,
     deprecated,
     resolutions,
+    deferred,
+    keep,
     ...(resolutionInfo ? { resolution: resolutionInfo } : {}),
     stores: [...new Set(stores.map((store) => canonical(store.root)))].sort(),
   }
@@ -636,6 +645,19 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     const owner = ownerFor(item.name)
     skills[item.name] = { ...governanceState(state), ...(owner ? { owner } : {}), sha256: skillHash(item.text) }
   }
+  // A defer is a no-op on the published skill: restore the previous manifest
+  // entry exactly (status, sha256, reason, owner) instead of dropping it. This
+  // matters when the prior state was `deprecated` with no body left on disk.
+  for (const item of plan.deferred ?? []) {
+    const prior = previous?.skills?.[item.name]
+    if (!prior || prior.status === 'revoked') continue
+    const owner = ownerFor(item.name)
+    skills[item.name] = {
+      ...governanceState({ status: 'published', ...prior }),
+      ...(typeof prior.sha256 === 'string' ? { sha256: prior.sha256 } : {}),
+      ...(owner ? { owner } : {}),
+    }
+  }
   // Resolution deprecations: mark deprecated and let applyPlan remove the body.
   for (const item of plan.deprecated ?? []) {
     if (Object.hasOwn(skills, item.name)) continue
@@ -654,6 +676,13 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     const owner = ownerFor(skillName)
     skills[skillName] = { ...governanceState(state), ...(owner ? { owner } : {}) }
   }
+  const provenance = Object.fromEntries(
+    plan.publish.map((item) => [item.name, { stores: item.stores, evidence: item.evidence }]),
+  )
+  for (const item of plan.deferred ?? []) {
+    const prior = previous?.provenance?.[item.name]
+    if (prior !== undefined && !Object.hasOwn(provenance, item.name)) provenance[item.name] = prior
+  }
   const manifest = {
     schema: SCHEMA,
     id,
@@ -665,9 +694,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     sources: plan.stores,
     skills,
     // Provenance per published skill: how many stores arrived at this body.
-    provenance: Object.fromEntries(
-      plan.publish.map((item) => [item.name, { stores: item.stores, evidence: item.evidence }]),
-    ),
+    provenance,
   }
   const resolutions = { ...(previous?.resolutions ?? {}), ...(plan.resolutions ?? {}) }
   if (Object.keys(resolutions).length > 0) {

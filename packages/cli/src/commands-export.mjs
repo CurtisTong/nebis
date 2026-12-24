@@ -19,6 +19,9 @@ import { layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } fr
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { cmdExportPack } from './export-pack.mjs'
+
+export { cmdExportPack } from './export-pack.mjs'
 
 /**
  * Say what the renderer left out. A skill that claims to be project memory but
@@ -35,10 +38,6 @@ function memoryNoteSuffix(memory) {
   if (memory.truncated > 0) parts.push(`${memory.truncated} claim(s) cut at ${MAX_CLAIM_CHARS} chars`)
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
-
-import { cmdExportPack } from './export-pack.mjs'
-
-export { cmdExportPack } from './export-pack.mjs'
 
 export function cmdExport(flags, cwd) {
   if (flags.pack !== undefined) return cmdExportPack(flags, cwd)

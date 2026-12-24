@@ -37,6 +37,8 @@ process.env.USERPROFILE = sandboxHome
 // suite starts with no extra adapter roots. Checks that care set them explicitly.
 delete process.env.DSH_PROFILE_DIR
 delete process.env.NEBIS_ADAPTER_PATHS
+delete process.env.NEBIS_TEAM_DIR
+delete process.env.NEBIS_REMOTE_DIR
 
 let passed = 0
 let failed = 0

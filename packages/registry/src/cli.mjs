@@ -254,7 +254,15 @@ function execute(command, options) {
     // The version is derived from what is published unless the operator names
     // one: the same set of bodies then keeps the same version, which is what
     // makes a republish a no-op instead of a diff.
-    const digest = plan.publish.map((item) => `${item.name}@${item.hash}`).join(',')
+    // `defer` keeps the old published version, so its body still belongs in the
+    // derived version label: a defer must not churn the manifest version.
+    const digest = [
+      ...plan.publish.map((item) => `${item.name}@${item.hash}`),
+      ...(plan.deferred ?? []).flatMap((item) => {
+        const sha = previous?.skills?.[item.name]?.sha256
+        return typeof sha === 'string' ? [`${item.name}@${sha.slice(0, 12)}`] : []
+      }),
+    ].join(',')
     const derived = digest === '' ? 'empty' : simpleHash(digest)
     const identity = {
       plan,
@@ -304,10 +312,14 @@ function execute(command, options) {
     if (receiptFiles.length > 0) {
       consumers = skillConsumers(verifyRelease(outDir), receiptFiles)
     }
-    const skills = Object.fromEntries(Object.entries(previous.skills ?? {}).map(([name, state]) => [
-      name,
-      consumers ? { ...state, consumers: consumers[name] ?? { total: 0, upToDate: 0, outdated: [] } } : state,
-    ]))
+    const skills = Object.fromEntries(Object.entries(previous.skills ?? {}).map(([name, state]) => {
+      if (consumers) return [name, { ...state, consumers: consumers[name] ?? { total: 0, upToDate: 0, outdated: [] } }]
+      // SPEC-13 §3.2: consumers come only from receipts. A hand-written
+      // manifest field must not leak into `status --json` without `--from`.
+      const clean = { ...(state ?? {}) }
+      delete clean.consumers
+      return [name, clean]
+    }))
     const enriched = { ...previous, skills }
     const skillsDir = path.join(outDir, 'skills')
     const present = fs.existsSync(skillsDir)

@@ -24,6 +24,7 @@ function lab(t, builtin = false) {
   for (const dir of [project, user, team]) fs.mkdirSync(dir, { recursive: true })
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   // 使用临时 CLI 副本构造内置技能，不修改仓库中的只读来源。
   const kernel = builtin ? path.join(root, 'cli') : cli

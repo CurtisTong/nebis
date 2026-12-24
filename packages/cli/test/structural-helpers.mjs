@@ -120,3 +120,16 @@ test('finish leaves success payloads untouched and clears no prior state', () =>
     process.exitCode = previousExit
   }
 })
+
+test('export facade keeps the primitive API after its module split', async () => {
+  const facade = await import('../src/export.mjs')
+  const primitives = await import('../src/export-primitives.mjs')
+  for (const name of [
+    'DEFAULT_KERNEL_ROOT', 'realOrSelf', 'sameTarget', 'linkTarget', 'directPath',
+    'linksToSource', 'isLink', 'isDir', 'lstat',
+  ]) {
+    assert.ok(name in facade, `export.mjs re-exports ${name}`)
+  }
+  assert.equal(facade.isLink, primitives.isLink)
+  assert.equal(facade.DEFAULT_KERNEL_ROOT, primitives.DEFAULT_KERNEL_ROOT)
+})

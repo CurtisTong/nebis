@@ -25,6 +25,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { validateCorpus } from './eval-recall.mjs'
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const CLI_BIN = path.join(REPO_ROOT, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -265,6 +267,16 @@ export function evaluateE2E({
 } = {}) {
   const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
+  if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`tasks must be a non-empty array: ${tasksPath}`)
+  const taskIds = new Set()
+  for (const [index, task] of tasks.entries()) {
+    if (!task || typeof task !== 'object' || Array.isArray(task) || typeof task.id !== 'string' || !task.id.trim()) {
+      throw new Error(`invalid task at ${tasksPath} index ${index}: id must be a non-empty string`)
+    }
+    if (taskIds.has(task.id)) throw new Error(`duplicate task id ${task.id} in ${tasksPath}`)
+    taskIds.add(task.id)
+  }
+  validateCorpus(corpus, corpusPath)
   const offRun = runMode({ tasks, corpus, nebisEnabled: false, runs, driver, limit, isolatePerTask })
   const onRun = runMode({ tasks, corpus, nebisEnabled: true, runs, driver, limit, isolatePerTask })
   const { pairs: offPairs, ...off } = offRun

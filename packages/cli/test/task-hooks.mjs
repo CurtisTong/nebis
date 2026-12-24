@@ -21,6 +21,7 @@ function sandbox(t) {
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   function run(args, input, status = 0) {
     const result = spawnSync(process.execPath, [bin, ...args], { cwd, env, encoding: 'utf8', input: JSON.stringify(input) })
     assert.equal(result.status, status, `${args.join(' ')} ${result.stderr}`)

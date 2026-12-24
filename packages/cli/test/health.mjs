@@ -20,6 +20,7 @@ function sandbox(t, scope = 'project') {
   for (const dir of [home, path.join(cwd, '.git'), path.join(store, 'queue')]) fs.mkdirSync(dir, { recursive: true })
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   function skill(name, body = `---\nname: ${name}\ndescription: private-description\n---\nprivate-body`) {
     const dir = path.join(store, 'skills', name)

@@ -28,6 +28,8 @@ test('promote reports readiness, sources and blocks claims with expired copies',
       evidence: [{ session: 'a-session', step: 1, signal: 'S1' }] },
     { id: 'a2', status: 'merged', kind: 'rule', claim: 'Blocked expired rule.', ts: '2026-12-20T00:00:00.000Z',
       evidence: [{ session: 'a-session-2', step: 1, signal: 'S1' }] },
+    { id: 'a3', status: 'merged', kind: 'rule', claim: 'Half active rule.', ts: '2026-12-20T00:00:00.000Z',
+      evidence: [{ session: 'a-session-3', step: 1, signal: 'S1' }] },
   ])
   writeMemory(b, [
     { id: 'b1', status: 'merged', kind: 'rule', claim: 'Shared ready rule.', ts: '2026-12-20T00:00:00.000Z',
@@ -35,6 +37,8 @@ test('promote reports readiness, sources and blocks claims with expired copies',
     { id: 'b2', status: 'merged', kind: 'rule', claim: 'Blocked expired rule.', ts: '2026-12-20T00:00:00.000Z',
       evidence: [{ session: 'b-session-2', step: 1, signal: 'S1' }] },
     { id: 'b3', status: 'merged', kind: 'rule', claim: 'Blocked expired rule.', ts: '2020-01-01T00:00:00.000Z',
+      validUntil: '2020-01-02', evidence: [] },
+    { id: 'b4', status: 'merged', kind: 'rule', claim: 'Half active rule.', ts: '2020-01-01T00:00:00.000Z',
       validUntil: '2020-01-02', evidence: [] },
   ])
   const env = { ...process.env, HOME: home, USERPROFILE: home }
@@ -59,10 +63,19 @@ test('promote reports readiness, sources and blocks claims with expired copies',
   assert.ok(blocked.sources.some((source) => source.decayStatus === 'expired'))
   assert.ok(plan.skipped.some((item) => item.claim === 'Blocked expired rule.' && item.reason === 'blocked-by-expired-source'))
 
+  // Active in one project, expired in another: still a candidate, but blocked.
+  const half = plan.promotions.find((item) => item.claim === 'Half active rule.')
+  assert.ok(half, JSON.stringify(plan.promotions))
+  assert.equal(half.readiness, 'blocked')
+  assert.deepEqual(half.blockers, ['expired-in-source'])
+  assert.ok(half.sources.some((source) => source.decayStatus === 'expired'))
+  assert.ok(plan.skipped.some((item) => item.claim === 'Half active rule.' && item.reason === 'blocked-by-expired-source'))
+
   const written = run(['promote', '--projects', `${a},${b}`, '--write', '--json'])
   assert.equal(written.status, 0, written.stderr)
   const userRows = fs.readFileSync(path.join(home, '.nebis', 'memory.jsonl'), 'utf8')
     .split('\n').filter(Boolean).map((line) => JSON.parse(line))
   assert.ok(userRows.some((row) => row.claim === 'Shared ready rule.'))
   assert.ok(!userRows.some((row) => row.claim === 'Blocked expired rule.'))
+  assert.ok(!userRows.some((row) => row.claim === 'Half active rule.'))
 })

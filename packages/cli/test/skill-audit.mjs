@@ -23,6 +23,7 @@ function sandbox(t) {
   t.mock.method(os, 'homedir', () => home)
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   function add(base, name, description, tier = 'core') {
     const text = `---\nname: ${name}\ndescription: ${description}\ntier: ${tier}\n---\nprivate-body\n`

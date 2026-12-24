@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { VERSION, die, out, resolvedScope } from './cli-core.mjs'
+import { layout } from './store.mjs'
 import { ASSETS_CSS, buildAssetsClientJs } from './assets-ui-assets.mjs'
 import { isExpiredOn, parseTagInputValue, versionsWithDiffs } from './assets-ui-diff.mjs'
 import { renderAssetsModals } from './assets-ui-templates.mjs'

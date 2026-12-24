@@ -302,7 +302,11 @@ export function cmdPromote(flags, cwd) {
     // reads as "there is nothing to look at" rather than "one project is not
     // enough". Reported as a skip with the counts that decided it.
     const projects = [...new Set(group.entries.map((entry) => entry.project))]
-    if (!shouldPromote(group.entries, 2)) {
+    const expiredHere = expiredCopies.get(group.key) ?? []
+    // SPEC-11 §3.5: read the same candidate rule as §3.2. A claim active in one
+    // project and expired in another is still reported (as blocked), not
+    // dropped for "only one project"; the expired copy is the whole point.
+    if (!shouldPromote(group.entries, 2) && expiredHere.length === 0) {
       skipped.push({
         claim: group.claim,
         reason: `seen-in-${projects.length}-project(s), needs 2`,

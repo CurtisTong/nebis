@@ -20,7 +20,7 @@ function sandbox(t) {
   const cwd = path.join(root, 'repo')
   for (const dir of [home, cwd]) fs.mkdirSync(dir)
   // 插件的实际子进程继承测试进程环境。隔离宿主目录、命令覆盖与插件发现。
-  const keys = ['HOME', 'USERPROFILE', 'NEBIS_CMD', 'NEBIS_CMD_ARGS', 'NEBIS_OPENCODE_AUTO_RECALL', 'NEBIS_ADAPTERS', 'NEBIS_ADAPTER_PATHS', 'NEBIS_TEAM_DIR', 'DSH_PROFILE_DIR']
+  const keys = ['HOME', 'USERPROFILE', 'NEBIS_CMD', 'NEBIS_CMD_ARGS', 'NEBIS_OPENCODE_AUTO_RECALL', 'NEBIS_ADAPTERS', 'NEBIS_ADAPTER_PATHS', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR', 'DSH_PROFILE_DIR']
   const env = { ...process.env }
   for (const key of keys) delete process.env[key]
   Object.assign(process.env, { HOME: home, USERPROFILE: home })

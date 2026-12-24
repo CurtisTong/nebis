@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { buildAssetView, exampleAssetView, isExpiredOn, parseTagInputValue, renderAssetsHtml } from '../src/assets-ui.mjs'
+import { governPreviewLines } from '../src/assets-ui-script-tabs.mjs'
 import { memoryHash } from '../src/store.mjs'
 import { sha256 } from '../src/util.mjs'
 
@@ -23,6 +24,7 @@ function makeTempEnv() {
   const env = { ...process.env, HOME: home, USERPROFILE: home, NEBIS_TEAM_DIR: '', DSH_PROFILE_DIR: '' }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   return { root, home, project, env }
 }
 
@@ -291,6 +293,13 @@ test('nebis ui CLI supports --json, --html, --examples, --write and rejects bad 
     assert.equal(written.path, outFile)
     assert.ok(fs.existsSync(outFile))
     assert.ok(fs.readFileSync(outFile, 'utf8').includes('<!doctype html>'))
+    // Without --file the report belongs in the store's own reports directory.
+    // This branch used to call a layout() that the module split forgot to import.
+    const defaultWrite = runCli(['ui', '--scope', 'project', '--write', '--json'], { cwd: project, env })
+    assert.equal(defaultWrite.status, 0, defaultWrite.stderr)
+    const defaultWritten = JSON.parse(defaultWrite.stdout).written
+    assert.equal(fs.realpathSync(path.dirname(defaultWritten.path)), fs.realpathSync(path.join(project, '.nebis', 'reports')))
+    assert.ok(fs.existsSync(defaultWritten.path))
 
     // Default store memory untouched
     const memBefore = fs.readFileSync(path.join(project, '.nebis', 'memory.jsonl'), 'utf8')
@@ -412,4 +421,76 @@ test('SPEC-14: version history, line diffs, audit entries and decay suggestions 
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('SPEC-14: version history skips symlinked skill snapshots', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+    assert.equal(init.status, 0, init.stderr)
+    const store = path.join(project, '.nebis')
+    const now = new Date().toISOString()
+
+    const currentBody = (name) => `---\nname: ${name}\ndescription: current\n---\nCurrent body.\n`
+    const oldBody = (name) => `---\nname: ${name}\ndescription: old\n---\nOUTSIDE SECRET\n`
+    const addSkill = (name) => {
+      fs.mkdirSync(path.join(store, 'skills', name), { recursive: true })
+      fs.writeFileSync(path.join(store, 'skills', name, 'SKILL.md'), currentBody(name))
+    }
+
+    // A regular file reached through a symlinked name in versions/ is also not
+    // a local snapshot. Both a file link and a directory link must be skipped.
+    addSkill('linked-file')
+    const fileBody = oldBody('linked-file')
+    const fileHash = sha256(fileBody).slice(0, 12)
+    fs.writeFileSync(path.join(root, 'outside.md'), fileBody)
+    fs.mkdirSync(path.join(store, 'versions', 'linked-file'), { recursive: true })
+    fs.symlinkSync(path.join(root, 'outside.md'), path.join(store, 'versions', 'linked-file', `${fileHash}.md`))
+
+    addSkill('linked-dir')
+    const dirBody = oldBody('linked-dir')
+    const dirHash = sha256(dirBody).slice(0, 12)
+    fs.mkdirSync(path.join(root, 'outside-versions'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'outside-versions', `${dirHash}.md`), dirBody)
+    fs.mkdirSync(path.join(store, 'versions'), { recursive: true })
+    fs.symlinkSync(path.join(root, 'outside-versions'), path.join(store, 'versions', 'linked-dir'), 'dir')
+
+    const view = buildAssetView('project', project, { home, env, locale: 'zh', now: Date.parse(now) })
+    for (const name of ['linked-file', 'linked-dir']) {
+      const asset = view.assets.find((item) => item.id === `skill:${name}`)
+      assert.ok(asset, `missing ${name} asset`)
+      assert.equal(asset.versions.length, 1, `${name} must only expose its real current version`)
+      assert.equal(asset.versions[0].current, true)
+      assert.ok(!JSON.stringify(asset.versions).includes('OUTSIDE SECRET'), `${name} leaked external content`)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('SPEC-14: governance preview renders the previous policy impact', () => {
+  const T = { beforeLabel: '之前', afterLabel: '之后', governReason: '原因' }
+  const previousId = `memory:m-policy@${'a'.repeat(12)}`
+  const lines = governPreviewLines({
+    previous: [{
+      id: previousId,
+      action: 'demote',
+      reason: 'stale rule',
+      at: '2026-12-20T00:00:00.000Z',
+      reasonCodes: ['unused-stale'],
+    }],
+    reviewToken: 'f'.repeat(64),
+  }, { id: previousId, action: 'resume', reason: 'reviewed' }, T, 'zh')
+  assert.ok(lines.some((line) => line.includes('当前策略：') && line.includes('demote') &&
+    line.includes('stale rule') && line.includes('unused-stale')), JSON.stringify(lines))
+  assert.ok(lines.some((line) => line.includes('操作：resume') && line.includes(previousId)))
+
+  const firstPause = governPreviewLines({
+    previous: [null],
+    reviewToken: 'e'.repeat(64),
+  }, { id: `memory:m-new@${'b'.repeat(12)}`, action: 'pause', reason: 'decay: unused-stale' }, T, 'zh')
+  assert.ok(firstPause.some((line) => line.includes('当前策略：无（写入后生效）')), JSON.stringify(firstPause))
+
+  const english = governPreviewLines({ previous: [null] }, { action: 'pause' }, T, 'en')
+  assert.ok(english.some((line) => line.includes('Previous policy: none')), JSON.stringify(english))
 })

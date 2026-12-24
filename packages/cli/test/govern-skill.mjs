@@ -49,6 +49,7 @@ try {
   fs.mkdirSync(cwd)
   process.env.HOME = process.env.USERPROFILE = home
   delete process.env.DSH_PROFILE_DIR
+  delete process.env.NEBIS_REMOTE_DIR
   delete process.env.NEBIS_TEAM_DIR
   invoke(['init'])
   const first = seed('check', 1)
@@ -213,7 +214,7 @@ console.log(createHash('sha256').update(bytes).digest('hex'))
   assert.ok(!fs.existsSync(path.join(home, '.nebis')))
   console.log('govern skill ok')
 } finally {
-  for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR']) {
+  for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR']) {
     if (env[key] === undefined) delete process.env[key]
     else process.env[key] = env[key]
   }

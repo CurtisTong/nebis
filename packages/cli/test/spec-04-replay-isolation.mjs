@@ -14,6 +14,8 @@ import {
 } from '../src/replay.mjs'
 import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
 
+delete process.env.NEBIS_REMOTE_DIR
+
 const DIGEST = `node:22@sha256:${'a'.repeat(64)}`
 const task = (extra = {}) => validateReplayTask({
   id: 'rt-spec04',

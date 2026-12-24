@@ -17,6 +17,7 @@
 - [code-review-2026-12-11.md](./code-review-2026-12-11.md)：面板首次真实渲染后的评审。
 - [code-review-2026-12-16.md](./code-review-2026-12-16.md)：整仓分模块通读的评审。
 - [code-review-2026-12-22.md](./code-review-2026-12-22.md)：整仓分模块通读的评审与 P0/P1/P2 修复记录。
+- [code-review-2026-12-24.md](./code-review-2026-12-24.md)：2026-12-24 分模块复核：SPEC-10~14、UI 桥接、离线基准、Registry 与拆分回归修复。
 
 ## 设计与调研
 

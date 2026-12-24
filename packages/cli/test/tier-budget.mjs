@@ -21,6 +21,7 @@ function fixture(t) {
   const links = path.join(cwd, '.agents', 'skills')
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   for (const dir of [cwd, home, team]) fs.mkdirSync(dir)
   const run = (...args) => {

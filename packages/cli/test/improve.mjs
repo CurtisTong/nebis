@@ -21,6 +21,7 @@ function sandbox(t, scope = 'project') {
   for (const dir of [home, path.join(cwd, '.git'), path.join(store, 'queue')]) fs.mkdirSync(dir, { recursive: true })
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   t.mock.method(os, 'homedir', () => home)
   const body = '---\nname: demo\ndescription: private-description ENOENT\n---\nprivate-body\nCheck ENOENT here.\n校验表格列名。\n'

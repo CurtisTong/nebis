@@ -123,12 +123,31 @@ function evidenceKeysOf(evidence) {
   return [...keys]
 }
 
-function readMergedProposals(root) {
+function readMergedProposals(root, problems = []) {
   const dir = path.join(root, 'proposals', 'merged')
-  const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
-  if (!stat?.isDirectory()) return []
+  let stat
+  try {
+    stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+  } catch (err) {
+    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: err.code ?? err.message })
+    return []
+  }
+  if (!stat) return []
+  if (!stat.isDirectory()) {
+    // A symlinked or non-directory proposal history is unreadable metadata, not
+    // "no proposals": report it instead of silently marking skills healthy.
+    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: 'not a directory' })
+    return []
+  }
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch (err) {
+    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: err.code ?? err.message })
+    return []
+  }
   const proposals = []
-  for (const name of fs.readdirSync(dir)) {
+  for (const name of names) {
     if (!name.endsWith('.json')) continue
     const file = path.join(dir, name)
     try {
@@ -140,8 +159,10 @@ function readMergedProposals(root) {
         ? proposal.afterHash : after
       if (!afterHash) continue
       proposals.push({ ...proposal, afterHash })
-    } catch {
-      // Metadata is advisory; unreadable proposal history must not break store reads.
+    } catch (err) {
+      // SPEC-11 §3.1: unreadable metadata is reported and decays to `unknown`,
+      // never silently treated as "no proposal" (which would look healthy).
+      problems.push({ kind: 'unreadable-proposal', name, detail: err.code ?? err.message })
     }
   }
   return proposals.sort((a, b) =>
@@ -164,10 +185,17 @@ function replayVerdict(root, proposal) {
   }
 }
 
-function skillMeta(root, skill, proposals) {
+function skillMeta(root, skill, proposals, metadataUnreadable = false) {
   const match = proposals.find((proposal) => proposal.target === skill.name && proposal.afterHash === skill.hash.slice(0, 12))
   if (!match) {
-    return { proposalId: null, appliedAt: null, evidenceCount: 0, evidenceKeys: [], verificationTier: 'T0', decayStatus: 'warning' }
+    return {
+      proposalId: null,
+      appliedAt: null,
+      evidenceCount: 0,
+      evidenceKeys: [],
+      verificationTier: 'T0',
+      decayStatus: metadataUnreadable ? 'unknown' : 'warning',
+    }
   }
   const evidenceKeys = evidenceKeysOf(match.evidence)
   const evidenceCount = evidenceKeys.length
@@ -183,8 +211,13 @@ function skillMeta(root, skill, proposals) {
     evidenceCount,
     evidenceKeys,
     verificationTier,
-    decayStatus,
+    decayStatus: metadataUnreadable ? 'unknown' : decayStatus,
   }
+}
+
+/** True when `target` (already a realpath) stays inside the store root. */
+function within(root, target) {
+  return target === root || target.startsWith(`${root}${path.sep}`)
 }
 
 /**
@@ -197,7 +230,15 @@ function skillMeta(root, skill, proposals) {
 export function readStore(root, { today = new Date().toISOString().slice(0, 10) } = {}) {
   const skills = new Map()
   const problems = []
-  const proposals = readMergedProposals(root)
+  let rootReal
+  try {
+    rootReal = fs.realpathSync(root)
+  } catch {
+    rootReal = path.resolve(root)
+  }
+  const proposals = readMergedProposals(root, problems)
+  const metadataUnreadable = problems.some((problem) =>
+    problem.kind === 'unreadable-proposal' || problem.kind === 'unreadable-proposals')
   const skillsDir = path.join(root, 'skills')
   if (fs.existsSync(skillsDir)) {
     for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
@@ -206,6 +247,19 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
       const file = path.join(skillsDir, entry.name, 'SKILL.md')
       let text
       try {
+        // SPEC-11 §3.1: reject a skill directory or body that resolves outside
+        // the store, whether via a directory symlink or a SKILL.md symlink.
+        const realDir = fs.realpathSync(path.join(skillsDir, entry.name))
+        const realFile = fs.realpathSync(file)
+        if (!within(rootReal, realDir) || !within(rootReal, realFile)) {
+          problems.push({ kind: 'unreadable-skill', name: entry.name, detail: 'symbolic link escapes store' })
+          continue
+        }
+        const fileStat = fs.lstatSync(file)
+        if (!fileStat.isFile()) {
+          problems.push({ kind: 'unreadable-skill', name: entry.name, detail: 'not a regular file' })
+          continue
+        }
         text = readSkillText(file)
       } catch (err) {
         problems.push({ kind: 'unreadable-skill', name: entry.name, detail: err.code ?? err.message })
@@ -217,7 +271,7 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
         continue
       }
       const skill = { name: entry.name, text, hash: sha256(text) }
-      skill.meta = skillMeta(root, skill, proposals)
+      skill.meta = skillMeta(root, skill, proposals, metadataUnreadable)
       skills.set(entry.name, skill)
     }
   }
@@ -225,10 +279,27 @@ export function readStore(root, { today = new Date().toISOString().slice(0, 10) 
   const memory = []
   const memoryAll = []
   const memoryFile = path.join(root, 'memory.jsonl')
-  if (fs.existsSync(memoryFile)) {
+  let memoryStat = null
+  try {
+    memoryStat = fs.lstatSync(memoryFile, { throwIfNoEntry: false })
+  } catch (err) {
+    problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: err.code ?? err.message })
+  }
+  if (memoryStat) {
     let lines
     try {
-      lines = fs.readFileSync(memoryFile, 'utf8').split('\n')
+      // SPEC-11 §3.1: memory is read here too. A symlinked memory file must
+      // not pull unrelated local files into the registry reports.
+      if (!memoryStat.isFile() || !within(rootReal, fs.realpathSync(memoryFile))) {
+        problems.push({
+          kind: 'unreadable-memory',
+          name: 'memory.jsonl',
+          detail: !memoryStat.isFile() ? 'not a regular file (symbolic link?)' : 'symbolic link escapes store',
+        })
+        lines = []
+      } else {
+        lines = fs.readFileSync(memoryFile, 'utf8').split('\n')
+      }
     } catch (err) {
       problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: err.code ?? err.message })
       lines = []

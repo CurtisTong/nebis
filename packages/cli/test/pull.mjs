@@ -31,6 +31,7 @@ fs.mkdirSync(work, { recursive: true })
 fs.mkdirSync(fake, { recursive: true })
 process.env.HOME = home
 process.env.USERPROFILE = home
+delete process.env.NEBIS_REMOTE_DIR
 process.env.PATH = `${path.dirname(process.execPath)}:/usr/bin:/bin`
 
 let passed = 0

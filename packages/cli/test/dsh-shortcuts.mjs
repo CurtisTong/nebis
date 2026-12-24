@@ -12,6 +12,7 @@ const home = path.join(temp, 'home')
 const project = path.join(temp, 'project')
 const env = { ...process.env, HOME: home, USERPROFILE: home }
 delete env.DSH_PROFILE_DIR
+delete env.NEBIS_REMOTE_DIR
 delete env.NEBIS_TEAM_DIR
 const tool = 'deepseek-harness'
 const calls = []

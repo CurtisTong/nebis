@@ -26,6 +26,7 @@ function makeTempEnv() {
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   return { root, home, project, env }
 }
 

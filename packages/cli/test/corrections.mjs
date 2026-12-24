@@ -17,6 +17,7 @@ function fixture(t) {
   fs.mkdirSync(home)
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   function run(args, value) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...args, '--scope', 'project', ...(args[0] === 'hook' ? [] : ['--json'])],

@@ -1,7 +1,40 @@
 /**
  * Client-side tab renderers for the offline asset library.
  */
+export function governPreviewLines(base, input, T, locale) {
+  var preview = base || {};
+  var request = input || {};
+  var zh = locale === 'zh';
+  var lines = [];
+  if (request.action || request.id || request.reason) {
+    lines.push((zh ? '操作：' : 'Action: ') + [request.action || '—', request.id || '—'].join(' · ') +
+      (request.reason ? ' · ' + T.governReason + ': ' + request.reason : ''));
+  }
+  if (Array.isArray(preview.previous)) {
+    preview.previous.forEach(function (previous) {
+      if (previous && typeof previous === 'object') {
+        var details = [];
+        if (previous.action) details.push(previous.action);
+        if (previous.reason) details.push(T.governReason + ': ' + previous.reason);
+        if (previous.at) details.push(String(previous.at));
+        if (Array.isArray(previous.reasonCodes) && previous.reasonCodes.length) details.push(previous.reasonCodes.join('+'));
+        lines.push((zh ? '当前策略：' : 'Previous policy: ') + (previous.id || request.id || '—') +
+          (details.length ? ' · ' + details.join(' · ') : ''));
+      } else {
+        lines.push((zh ? '当前策略：' : 'Previous policy: ') + (zh ? '无（写入后生效）' : 'none (will apply on write)'));
+      }
+    });
+  }
+  if (preview.before) lines.push(T.beforeLabel + ': ' + (preview.before[0] && preview.before[0].text ? preview.before[0].text : ''));
+  if (preview.after) lines.push(T.afterLabel + ': ' + (preview.after[0] && preview.after[0].text ? preview.after[0].text : '—'));
+  if (preview.risk) lines.push('risk: ' + preview.risk);
+  if (preview.next) lines.push(String(preview.next));
+  lines.push('reviewToken: ' + (preview.reviewToken || '—'));
+  return lines;
+}
+
 export const ASSETS_CLIENT_TABS = `
+  var governPreviewLines = ${governPreviewLines.toString()};
   function renderAssetCard(asset) {
     var isOpen = Boolean(state.openIds[asset.id]);
     var card = el('article', { class: 'card' + (isOpen ? ' open' : '') });
@@ -469,12 +502,7 @@ export const ASSETS_CLIENT_TABS = `
     if (state.governPreview) {
       var gp = state.governPreview;
       var base = gp.preview || {};
-      var lines = [];
-      if (base.before) lines.push(T.beforeLabel + ': ' + (base.before[0] && base.before[0].text ? base.before[0].text : ''));
-      if (base.after) lines.push(T.afterLabel + ': ' + (base.after[0] && base.after[0].text ? base.after[0].text : '—'));
-      if (base.risk) lines.push('risk: ' + base.risk);
-      if (base.next) lines.push(String(base.next));
-      lines.push('reviewToken: ' + (base.reviewToken || '—'));
+      var lines = governPreviewLines(base, gp.input, T, locale);
       var confirmBtn = el('button', { class: 'primary sm', text: T.confirmGovern, disabled: state.busy ? 'disabled' : null, onClick: function () {
         var b = bridge();
         if (!b || !b.governApply || state.busy) return;
@@ -548,8 +576,10 @@ export const ASSETS_CLIENT_TABS = `
           syncFromBridge();
         }).catch(function (err) {
           state.busy = false;
+          state.rollbackPreview = null;
           render();
           showToast((locale === 'zh' ? '回滚失败：' : 'Rollback failed: ') + err.message);
+          syncFromBridge();
         });
       } });
       container.appendChild(el('article', { class: 'card' }, [

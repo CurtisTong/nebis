@@ -2,6 +2,7 @@
  * Version history and line-level diff helpers for the offline asset library page.
  */
 import fs from 'node:fs'
+import path from 'node:path'
 
 import { memoryHash, showVersion, skillVersions } from './store.mjs'
 
@@ -116,11 +117,12 @@ export function skillVersionHistory(scope, name, currentSkill, mergedProposals, 
   const currentHash = currentSkill.hash.slice(0, 12)
   const entries = []
   const seen = new Set()
-  for (const { hash } of skillVersions(scope, name, opts)) {
+  for (const { hash, file } of skillVersions(scope, name, opts)) {
     if (seen.has(hash)) continue
-    seen.add(hash)
+    if (!isLocalVersionFile(file)) continue
     const stored = showVersion(scope, name, hash, opts)
     if (!stored || !stored.restorable) continue
+    seen.add(hash)
     entries.push({ hash, text: stored.text, file: stored.file })
   }
   if (!seen.has(currentHash)) entries.push({ hash: currentHash, text: currentSkill.text, file: currentSkill.file })
@@ -159,6 +161,20 @@ export function skillVersionHistory(scope, name, currentSkill, mergedProposals, 
   }).sort((a, b) =>
     Number(a.current) - Number(b.current) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.hash.localeCompare(b.hash))
   return versionsWithDiffs(versions)
+}
+
+function isLocalVersionFile(file) {
+  try {
+    const stat = fs.lstatSync(file)
+    if (!stat.isFile() || stat.isSymbolicLink()) return false
+    for (const dir of [path.dirname(file), path.dirname(path.dirname(file))]) {
+      const dirStat = fs.lstatSync(dir)
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function memoryVersionHistory(entry, rawMemory) {

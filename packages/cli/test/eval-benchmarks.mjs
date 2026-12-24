@@ -133,7 +133,13 @@ test('eval-benchmarks: built-in project datasets are valid, secret-free, and hav
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   assert.equal(manifest.schema, 1)
   assert.ok(manifest.projects.length >= 2)
+  assert.deepEqual(findSecrets(fs.readFileSync(manifestPath, 'utf8')), [], 'secret in project manifest')
   const ids = new Set()
+  const passes = (task, output) => {
+    const required = new RegExp(task.requiredPattern, 'i')
+    const anti = new RegExp(task.antiPattern, 'i')
+    return required.test(output) && !anti.test(output)
+  }
   for (const project of manifest.projects) {
     assert.ok(!ids.has(project.id))
     ids.add(project.id)
@@ -149,6 +155,10 @@ test('eval-benchmarks: built-in project datasets are valid, secret-free, and hav
     assert.ok(tasks.length >= 4)
     assert.ok(tasks.some((task) => task.expectedRuleId), 'expected at least one fix task')
     assert.ok(tasks.some((task) => task.expectedRuleId === null), 'expected at least one regression guard task')
+    const fixTasks = tasks.filter((task) => !passes(task, task.mockOffOutput))
+    const guardTasks = tasks.filter((task) => passes(task, task.mockOffOutput) && passes(task, task.mockOnOutput))
+    assert.ok(fixTasks.length >= 2, `${project.id}: expected at least 2 fix tasks, got ${fixTasks.length}`)
+    assert.ok(guardTasks.length >= 2, `${project.id}: expected at least 2 guard tasks, got ${guardTasks.length}`)
   }
 })
 
@@ -161,6 +171,7 @@ function runRunAll(args) {
 test('run-all: schema 1 report includes sliced precision, fix/regression rates, and multiple projects', () => {
   const res = runRunAll(['--json'])
   assert.equal(res.status, 0, res.stderr)
+  assert.deepEqual(findSecrets(res.stdout), [], 'secret or local secret marker found in JSON report')
   const report = JSON.parse(res.stdout)
   assert.equal(report.schema, 1)
   assert.equal(report.driver, 'mock')
@@ -219,6 +230,9 @@ test('run-all: --baseline computes deltas, alerts, markdown, and --fail-on-regre
     assert.match(markdown.stdout, /# nebis Offline Evaluation Report/)
     assert.match(markdown.stdout, /Baseline Diff/)
     assert.match(markdown.stdout, /backend-api/)
+    assert.match(markdown.stdout, /\| Metric \| Baseline \| Current \| Delta \(pp\) \|/)
+    assert.match(markdown.stdout, /\| projects\.backend-api\.knowledgeFixRate \|/)
+    assert.deepEqual(findSecrets(markdown.stdout), [], 'secret found in Markdown report')
 
     const badBaseline = path.join(tmp, 'bad.json')
     fs.writeFileSync(badBaseline, JSON.stringify({ schema: 2 }))
@@ -227,6 +241,133 @@ test('run-all: --baseline computes deltas, alerts, markdown, and --fail-on-regre
     const badManifest = path.join(tmp, 'manifest.json')
     fs.writeFileSync(badManifest, JSON.stringify({ schema: 1, projects: [] }))
     assert.equal(runRunAll(['--json', '--projects', badManifest]).status, 2)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('run-all: malformed baselines and project datasets fail with exit code 2', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-eval-invalid-'))
+  try {
+    const base = path.join(repoRoot, 'benchmarks', 'projects')
+    const tasksPath = path.join(base, 'backend-api', 'tasks.json')
+    const corpusPath = path.join(base, 'backend-api', 'corpus.json')
+    const queriesPath = path.join(base, 'backend-api', 'queries.jsonl')
+    const write = (name, value) => {
+      const file = path.join(tmp, name)
+      fs.writeFileSync(file, JSON.stringify(value, null, 2))
+      return file
+    }
+    const manifestFor = (tasks, corpus, queries) => ({
+      schema: 1,
+      projects: [{ id: 'fixture', stack: ['test'], tasks, corpus, queries }],
+    })
+
+    for (const [name, baseline] of [
+      ['baseline-schema.json', { schema: '1' }],
+      ['baseline-projects.json', { schema: 1, projects: {} }],
+      ['baseline-suites.json', { schema: 1, suites: [] }],
+      ['baseline-project-null.json', { schema: 1, projects: [null] }],
+    ]) {
+      const res = runRunAll(['--json', '--baseline', write(name, baseline)])
+      assert.equal(res.status, 2, `${name}: ${res.stderr}`)
+      assert.match(res.stderr, /nebis-bench:/)
+      assert.doesNotMatch(res.stderr, /TypeError/)
+    }
+
+    const duplicateTasks = [
+      {
+        id: 'dup',
+        title: 'A',
+        prompt: 'cursor pagination deep pages',
+        expectedRuleId: 'memory:m-api-cursor',
+        antiPattern: 'BAD',
+        requiredPattern: 'GOOD',
+        mockOffOutput: 'BAD',
+        mockOnOutput: 'GOOD',
+      },
+      {
+        id: 'dup',
+        title: 'B',
+        prompt: 'weekly report structure',
+        expectedRuleId: 'memory:m-api-cursor',
+        antiPattern: 'BAD',
+        requiredPattern: 'GOOD',
+        mockOffOutput: 'BAD',
+        mockOnOutput: 'GOOD',
+      },
+    ]
+    const duplicateTasksPath = write('duplicate-tasks.json', duplicateTasks)
+    const duplicateManifest = write(
+      'duplicate-manifest.json',
+      manifestFor(duplicateTasksPath, corpusPath, queriesPath),
+    )
+    const duplicate = runRunAll(['--json', '--projects', duplicateManifest])
+    assert.equal(duplicate.status, 2, duplicate.stderr)
+    assert.match(duplicate.stderr, /duplicate task id/)
+    assert.throws(
+      () => evaluateE2E({ tasksPath: duplicateTasksPath, runs: 1, driver: 'mock', limit: 3 }),
+      /duplicate task id/,
+    )
+
+    const corruptedCorpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
+    corruptedCorpus.memory = [null]
+    const corruptedCorpusPath = write('corrupted-corpus.json', corruptedCorpus)
+    const corruptedManifest = write(
+      'corrupted-manifest.json',
+      manifestFor(tasksPath, corruptedCorpusPath, queriesPath),
+    )
+    const corrupted = runRunAll(['--json', '--projects', corruptedManifest])
+    assert.equal(corrupted.status, 2, corrupted.stderr)
+    assert.match(corrupted.stderr, /memory\[0\]/)
+    assert.throws(
+      () => evaluateRecall({ corpus: corruptedCorpus, queries: [], limit: 3 }),
+      /memory\[0\]/,
+    )
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('baselineDiff: a baseline-only project is reported and blocks --fail-on-regression', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-eval-retired-'))
+  try {
+    const current = JSON.parse(runRunAll(['--json']).stdout)
+    const baseline = structuredClone(current)
+    baseline.generatedAt = '2026-12-01T00:00:00.000Z'
+    baseline.projects.push({
+      id: 'retired-project',
+      stack: ['legacy'],
+      tasks: 1,
+      runsPerTask: 1,
+      queries: 1,
+      recallPrecision: 100,
+      falseRecallRate: 0,
+      knowledgeFixRate: 100,
+      regressionRate: 0,
+      passRateOff: 100,
+      passRateOn: 100,
+      counts: { offFailing: 0, fixedOn: 0, offPassing: 1, regressedOn: 0 },
+    })
+    const diff = baselineDiff(current, baseline)
+    for (const field of ['recallPrecision', 'falseRecallRate', 'knowledgeFixRate', 'regressionRate']) {
+      assert.ok(diff.missing.includes(`projects.retired-project.${field}`))
+      assert.equal(diff.metrics[`projects.retired-project.${field}`], undefined)
+    }
+    assert.equal(
+      diff.alerts.find((alert) => alert.scope === 'retired-project')?.reason,
+      'baseline-project-missing',
+    )
+    const baselinePath = path.join(tmp, 'retired-baseline.json')
+    fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2))
+    const res = runRunAll(['--json', '--baseline', baselinePath, '--fail-on-regression'])
+    assert.equal(res.status, 1, res.stderr)
+    const report = JSON.parse(res.stdout)
+    assert.ok(
+      report.baselineDiff.alerts.some(
+        (alert) => alert.reason === 'baseline-project-missing' && alert.scope === 'retired-project',
+      ),
+    )
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

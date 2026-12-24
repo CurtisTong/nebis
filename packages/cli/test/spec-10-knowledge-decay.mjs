@@ -9,6 +9,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { appendExposure, exposureKey } from '../src/exposure.mjs'
 import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
 import { buildToday } from '../src/today.mjs'
 import { memoryHash } from '../src/store.mjs'
@@ -51,6 +52,15 @@ function writeJsonl(file, rows) {
   fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''))
 }
 
+function commandArgs(command) {
+  return (command.match(/'[^']*'|"[^"]*"|\S+/g) || []).slice(1)
+    .map((token) => {
+      const inline = token.match(/^(--[^=]+)="([^"]*)"$/)
+      if (inline) return `${inline[1]}=${inline[2]}`
+      return token.startsWith("'") || token.startsWith('"') ? token.slice(1, -1) : token
+    })
+}
+
 test('knowledge --json emits deterministic decay reasons, scope warnings, and today priority', async (t) => {
   const { cwd, store, run } = sandbox(t)
   const body = '---\nname: demo\ndescription: demo\n---\nCheck ENOENT here.\n'
@@ -89,7 +99,7 @@ test('knowledge --json emits deterministic decay reasons, scope warnings, and to
   assert.deepEqual(compact('memory:m-expiring@'), ['expiring-soon'])
   assert.equal(byId('memory:m-expiring@').recommendedAction, 'revise')
   assert.equal(byId('memory:m-expiring@').status, 'warning')
-  assert.match(byId('memory:m-expiring@').nextCommand, /--action revise .* --text /)
+  assert.match(byId('memory:m-expiring@').nextCommand, /--action revise .* --text="/)
 
   assert.ok(compact('memory:m-unused@').includes('unused-stale'))
   assert.equal(byId('memory:m-unused@').recommendedAction, 'pause')
@@ -133,23 +143,166 @@ test('knowledge --json emits deterministic decay reasons, scope warnings, and to
   // The generated preview command must be directly executable and issue a reviewToken.
   const target = today.priority.find((item) => ['pause', 'demote', 'archive'].includes(item.recommendedAction))
   assert.ok(target, 'expected a directly previewable pause/archive recommendation')
-  const args = (target.nextCommand.match(/"[^"]*"|\S+/g) || []).slice(1)
-    .map((token) => token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token)
+  assert.match(target.nextCommand, /--reason-codes '[^']+' --context '\{/)
+  const args = commandArgs(target.nextCommand)
   const preview = jsonRun(run, args)
   assert.equal(preview.written, false)
   assert.match(preview.reviewToken, /^[a-f0-9]{64}$/)
+  assert.deepEqual(preview.reasonCodes, target.reasonCodes)
+  assert.equal(preview.context.windowDays, 30)
+  assert.equal(preview.context.asOf, '2026-12-24')
+  assert.equal(preview.context.expiryWindowDays, 7)
+  assert.deepEqual(preview.context.projectStackTags, ['react'])
+  jsonRun(run, [...args, '--write', '--review-token', preview.reviewToken])
+  const audit = jsonRun(run, ['audit', '--scope', 'project', '--json'])
+  const bucket = target.recommendedAction === 'archive' ? audit.governance.memory : audit.governance.policies
+  const event = bucket.find((item) => item.id === target.id && item.action === target.recommendedAction)
+  assert.ok(event, `audit governance missing ${target.recommendedAction} event: ${JSON.stringify(audit.governance)}`)
+  assert.deepEqual(event.reasonCodes, target.reasonCodes)
+  assert.deepEqual(event.context, preview.context)
 })
 
-test('malformed expiry dates surface invalid-valid-until without a decay reason', async (t) => {
+test('malformed expiry dates surface invalid-valid-until without hiding lifecycle expiry', async (t) => {
   const { cwd, store } = sandbox(t)
-  const row = { scope: 'project', status: 'merged', kind: 'rule', ts: iso(5), id: 'm-invalid', claim: 'Malformed expiry rule.',
-    validUntil: '2026-02-31', evidence: [{ session: 's', step: 1, signal: 'S1' }] }
-  writeJsonl(path.join(store, 'memory.jsonl'), [row])
+  const base = { scope: 'project', status: 'merged', kind: 'rule', ts: iso(5), evidence: [{ session: 's', step: 1, signal: 'S1' }] }
+  const rows = [
+    { ...base, id: 'm-invalid', claim: 'Malformed expiry rule.',
+      validUntil: '2026-02-31' },
+    { ...base, id: 'm-number', claim: 'Numeric expiry rule.', validUntil: 12345 },
+    { ...base, id: 'm-bad-from', claim: 'Bad start but expired rule.', validFrom: '2026-02-31', validUntil: day(-2) },
+  ]
+  writeJsonl(path.join(store, 'memory.jsonl'), rows)
   const review = await buildKnowledgeReview('project', cwd, { now: NOW, days: 30 })
   const decay = review.versions.find((item) => item.knowledgeId.startsWith('memory:m-invalid@')).decay
   assert.ok(decay.scopeWarnings.includes('invalid-valid-until'))
   assert.deepEqual(decay.reasonCodes, [])
   assert.equal(decay.status, 'healthy')
+  const numeric = review.versions.find((item) => item.knowledgeId.startsWith('memory:m-number@'))
+  assert.ok(numeric.decay.scopeWarnings.includes('invalid-valid-until'))
+  assert.deepEqual(numeric.decay.reasonCodes, [])
+  assert.equal(numeric.decay.validUntil, null)
+  const badFrom = review.versions.find((item) => item.knowledgeId.startsWith('memory:m-bad-from@'))
+  assert.equal(badFrom.state, 'expired')
+  assert.ok(badFrom.decay.scopeWarnings.includes('invalid-valid-until'))
+  assert.deepEqual(badFrom.decay.reasonCodes, ['expired'])
+  assert.equal(badFrom.decay.status, 'retire-recommended')
+  assert.equal(badFrom.decay.recommendedAction, 'archive')
+})
+
+test('historical skill decay uses its own snapshot and health, and refuses non-current governance', async (t) => {
+  const { cwd, store, run } = sandbox(t)
+  const oldBody = '---\nname: demo\ndescription: demo\nstack: ["java"]\n---\nOld body.\n'
+  const currentBody = '---\nname: demo\ndescription: demo\nstack: ["react"]\n---\nCurrent body.\n'
+  const oldHash = sha256(oldBody).slice(0, 12)
+  const currentHash = sha256(currentBody).slice(0, 12)
+  fs.mkdirSync(path.join(store, 'versions/demo'), { recursive: true })
+  fs.writeFileSync(path.join(store, 'versions/demo', `${oldHash}.md`), oldBody)
+  fs.writeFileSync(path.join(store, 'skills/demo/SKILL.md'), currentBody)
+  fs.writeFileSync(path.join(store, 'config.json'), JSON.stringify({ RECALL_STACK_TAGS: ['react'] }))
+  const projectHash = sha256(cwd).slice(0, 24)
+  const host = { tool: 'zcode', source: 'native-hook', ts: iso(2), scope: 'project', kind: 'skill', name: 'demo', projectHash }
+  writeJsonl(path.join(store, 'usage.jsonl'), [
+    { ...host, session: 'old-reader', version: oldHash },
+    ...['current-one', 'current-two'].map((session) => ({ ...host, session, version: currentHash })),
+  ])
+  writeJsonl(path.join(store, 'queue/day.jsonl'), ['current-one', 'current-two'].map((session) => ({
+    tool: 'zcode', source: 'native-hook', ts: iso(1), scope: 'project', session, project: cwd,
+    signals: [{ type: 'S1', refs: ['ENOENT'] }],
+  })))
+  const review = await buildKnowledgeReview('project', cwd, { now: NOW, days: 30 })
+  const old = review.versions.find((item) => item.knowledgeId === `skill:demo@${oldHash}`)
+  const current = review.versions.find((item) => item.knowledgeId === `skill:demo@${currentHash}`)
+  assert.ok(old)
+  assert.deepEqual(old.decay.scopeWarnings, ['stack-tag-disjoint'])
+  assert.deepEqual(old.decay.reasonCodes, ['scope-mismatch'])
+  assert.equal(old.decay.recommendedAction, null)
+  assert.equal(old.decay.nextCommand, null)
+  assert.ok(review.warnings.some((warning) => warning.includes(old.knowledgeId) &&
+    /Historical skill version .* is read-only/.test(warning)))
+  assert.ok(!old.decay.reasonCodes.includes('post-read-failing'))
+  assert.deepEqual(current.decay.scopeWarnings, [])
+  assert.deepEqual(current.decay.reasonCodes, ['post-read-failing'])
+  assert.equal(current.decay.recommendedAction, 'revise')
+  assert.match(current.decay.nextCommand, /^nebis knowledge govern --scope project --action revise/)
+  const today = await buildToday('project', cwd, { now: NOW, days: 30 })
+  assert.ok(!today.priority.some((item) => item.id === old.knowledgeId))
+  const refused = run(['knowledge', 'govern', '--scope', 'project', '--action', 'pause',
+    '--id', old.knowledgeId, '--reason', 'scope-mismatch', '--json'])
+  assert.equal(refused.status, 3)
+  assert.match(refused.stderr, /Historical skill version .* is read-only/)
+})
+
+test('historical skill without stack does not inherit the current version stack warning', async (t) => {
+  const { cwd, store } = sandbox(t)
+  const oldBody = '---\nname: demo\ndescription: demo\n---\nOld body without stack tags.\n'
+  const currentBody = '---\nname: demo\ndescription: demo\nstack: ["java"]\n---\nCurrent body.\n'
+  const oldHash = sha256(oldBody).slice(0, 12)
+  const currentHash = sha256(currentBody).slice(0, 12)
+  fs.mkdirSync(path.join(store, 'versions/demo'), { recursive: true })
+  fs.writeFileSync(path.join(store, 'versions/demo', `${oldHash}.md`), oldBody)
+  fs.writeFileSync(path.join(store, 'skills/demo/SKILL.md'), currentBody)
+  fs.writeFileSync(path.join(store, 'config.json'), JSON.stringify({ RECALL_STACK_TAGS: ['react'] }))
+  writeJsonl(path.join(store, 'usage.jsonl'), [{
+    tool: 'zcode', source: 'native-hook', ts: iso(2), scope: 'project', kind: 'skill', name: 'demo',
+    session: 'old-reader', version: oldHash, projectHash: sha256(cwd).slice(0, 24),
+  }])
+  const review = await buildKnowledgeReview('project', cwd, { now: NOW, days: 30 })
+  const old = review.versions.find((item) => item.knowledgeId === `skill:demo@${oldHash}`)
+  const current = review.versions.find((item) => item.knowledgeId === `skill:demo@${currentHash}`)
+  assert.ok(old)
+  assert.ok(current)
+  assert.deepEqual(old.decay.scopeWarnings, [])
+  assert.deepEqual(old.decay.reasonCodes, [])
+  assert.equal(old.decay.status, 'healthy')
+  assert.equal(old.decay.recommendedAction, null)
+  assert.equal(old.decay.nextCommand, null)
+  assert.deepEqual(current.decay.scopeWarnings, ['stack-tag-disjoint'])
+  assert.deepEqual(current.decay.reasonCodes, ['scope-mismatch'])
+  assert.equal(current.decay.recommendedAction, 'pause')
+  assert.match(current.decay.nextCommand, /^nebis knowledge govern --scope project --action pause/)
+})
+
+test('historical skill health uses its own version evidence and historical revise is refused explicitly', async (t) => {
+  const { cwd, store, run } = sandbox(t)
+  const oldBody = '---\nname: demo\ndescription: demo\nstack: ["java"]\n---\nOld body.\n'
+  const currentBody = '---\nname: demo\ndescription: demo\nstack: ["react"]\n---\nCurrent body.\n'
+  const oldHash = sha256(oldBody).slice(0, 12)
+  const currentHash = sha256(currentBody).slice(0, 12)
+  const oldId = `skill:demo@${oldHash}`
+  fs.mkdirSync(path.join(store, 'versions/demo'), { recursive: true })
+  fs.writeFileSync(path.join(store, 'versions/demo', `${oldHash}.md`), oldBody)
+  fs.writeFileSync(path.join(store, 'skills/demo/SKILL.md'), currentBody)
+  fs.writeFileSync(path.join(store, 'config.json'), JSON.stringify({ RECALL_STACK_TAGS: ['react'] }))
+  // The current write happened after the old reads and signals: buildHealth must not lend those sessions to either version by name.
+  writeJsonl(path.join(store, 'ledger.jsonl'), [{
+    ts: iso(0), scope: 'project', event: 'skill:write', skill: 'demo', reason: 'manual', before: oldHash, after: currentHash,
+  }])
+  const sessions = ['old-read-one', 'old-read-two']
+  const projectHash = sha256(cwd).slice(0, 24)
+  writeJsonl(path.join(store, 'usage.jsonl'), sessions.map((session) => ({
+    tool: 'zcode', source: 'native-hook', ts: iso(2), scope: 'project', kind: 'skill', name: 'demo', session,
+    version: oldHash, projectHash,
+  })))
+  writeJsonl(path.join(store, 'queue/day.jsonl'), sessions.map((session) => ({
+    tool: 'zcode', source: 'native-hook', ts: iso(1), scope: 'project', session, project: cwd,
+    signals: [{ type: 'S1', refs: ['ENOENT'] }],
+  })))
+  for (const session of sessions) {
+    appendExposure('project', cwd, exposureKey('zcode', session, cwd),
+      [{ knowledgeId: oldId, bytes: 20, estimatedTokens: 5 }], Date.parse(iso(3)))
+  }
+  const review = await buildKnowledgeReview('project', cwd, { now: NOW, days: 30 })
+  const old = review.versions.find((item) => item.knowledgeId === oldId)
+  assert.ok(old)
+  assert.equal(old.effects.postReadFlaggedSessions, 2)
+  assert.deepEqual(old.decay.reasonCodes, ['post-read-failing', 'scope-mismatch'])
+  assert.equal(old.decay.recommendedAction, null)
+  assert.equal(old.decay.nextCommand, null)
+  assert.ok(review.warnings.some((warning) => warning.includes(oldId) && /is read-only/.test(warning)))
+  const refused = run(['knowledge', 'govern', '--scope', 'project', '--action', 'revise',
+    '--id', oldId, '--reason', 'post-read-failing+scope-mismatch', `--text=${oldBody}Revised.\n`, '--json'])
+  assert.equal(refused.status, 3, refused.stderr + refused.stdout)
+  assert.match(refused.stderr, /历史版本/)
 })
 
 test('knowledge govern flag form previews, confirms, archives, restores, revises expiry, and rejects bad input', (t) => {
@@ -219,4 +372,35 @@ test('knowledge govern flag form previews, confirms, archives, restores, revises
   const skillArchive = run(['knowledge', 'govern', '--scope', 'project', '--action', 'archive', '--id', skillId, '--reason', 'nope', '--json'])
   assert.equal(skillArchive.status, 3)
   assert.ok(idB)
+})
+
+test('knowledge govern flag form accepts policy batches over two and records decay annotations', (t) => {
+  const { cwd, store, run } = sandbox(t)
+  const base = { scope: 'project', status: 'merged', kind: 'rule', ts: iso(3), evidence: [{ session: 's', step: 1, signal: 'S1' }] }
+  const rows = ['a', 'b', 'c'].map((id) => ({ ...base, id: `m-${id}`, claim: `Batch rule ${id}.` }))
+  writeJsonl(path.join(store, 'memory.jsonl'), rows)
+  const ids = rows.map((row) => `memory:${row.id}@${memoryHash(row)}`)
+  const context = {
+    windowDays: 30, asOf: '2026-12-24', exposures: 0, readSessions: 0, flaggedSessions: 0,
+    expiryWindowDays: 7, projectStackTags: ['react'],
+  }
+  const head = ['knowledge', 'govern', '--scope', 'project', '--action', 'pause', '--reason', 'batch pause',
+    '--reason-codes', 'scope-mismatch', '--context', JSON.stringify(context), '--json']
+  const args = [...head]
+  for (const id of ids) args.push('--id', id)
+  const preview = jsonRun(run, args)
+  assert.equal(preview.written, false)
+  assert.deepEqual(preview.ids, ids)
+  assert.deepEqual(preview.reasonCodes, ['scope-mismatch'])
+  assert.deepEqual(preview.context, context)
+  assert.match(preview.reviewToken, /^[a-f0-9]{64}$/)
+  jsonRun(run, [...args, '--write', '--review-token', preview.reviewToken])
+  const audit = jsonRun(run, ['audit', '--scope', 'project', '--json'])
+  for (const id of ids) {
+    const event = audit.governance.policies.find((item) => item.id === id)
+    assert.ok(event, `audit governance missing policy for ${id}`)
+    assert.equal(event.action, 'pause')
+    assert.deepEqual(event.reasonCodes, ['scope-mismatch'])
+    assert.deepEqual(event.context, context)
+  }
 })

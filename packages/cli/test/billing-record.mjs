@@ -23,6 +23,7 @@ function sandbox(t) {
   for (const dir of [home, cwd]) fs.mkdirSync(dir)
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
   const run = (args, row) => {

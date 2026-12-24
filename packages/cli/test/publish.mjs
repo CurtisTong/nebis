@@ -31,6 +31,7 @@ fs.mkdirSync(home, { recursive: true })
 fs.mkdirSync(work, { recursive: true })
 process.env.HOME = home
 process.env.USERPROFILE = home
+delete process.env.NEBIS_REMOTE_DIR
 // The stub provider is reached by absolute path; PATH is narrowed so nothing a
 // developer has installed can answer through a name lookup.
 process.env.PATH = `${path.dirname(process.execPath)}:/usr/bin:/bin`

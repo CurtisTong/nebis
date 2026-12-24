@@ -30,7 +30,11 @@ function currentSkill(scope, cwd, id) {
   check(typeof id === 'string' && id.startsWith('skill:') && versionedId.test(id), '需要完整的技能版本标识。')
   const [name, hash] = id.slice(6).split('@')
   const skill = readSkill(scope, assertProposalSkillName(name), { cwd })
-  check(skill?.hash.slice(0, 12) === hash, '技能版本已变化，请重新核对。')
+  if (skill?.hash.slice(0, 12) !== hash) {
+    const error = new ValidationError('技能版本已变化或为历史版本；只能审阅当前版本，请刷新 knowledge 后重试。')
+    error.userMessage = error.message
+    throw error
+  }
   assertSkillBody(fs.readFileSync(skill.file))
   assertSkillFrontmatter(skill.text, { expectedName: name })
   return { id, name, hash, text: skill.text }

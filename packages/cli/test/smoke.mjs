@@ -6542,7 +6542,7 @@ check('a redirect is recognised even when lstat calls it a directory', () => {
   // `isSymbolicLink()` is not enough on Windows: whether a directory junction is
   // reported as a symlink has varied, and if it is reported as a directory then
   // nebis calls its own link a conflict and refuses to remove it.
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export-primitives.mjs'), 'utf8')
   if (!/function isLink\(/.test(source)) throw new Error('no redirect-aware check')
   if (!/realOrSelf\(dest\) !== directPath\(dest\)/.test(source)) {
     throw new Error('the redirect check must resolve the parent without following the last component')
@@ -12432,7 +12432,9 @@ check('audit --rollback keeps going when one item cannot be rolled back', () => 
   for (const row of rows) if (row.claim === 'partial claim 0') delete row.proposal
   fs.writeFileSync(memoryFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
 
-  const result = JSON.parse(run(['audit', '--rollback', '--json'], { cwd: dir }).stdout)
+  const result = JSON.parse(run(['audit', '--rollback', '--json'], { cwd: dir, expectExit: 5 }).stdout)
+  if (result.code !== 5) throw new Error(`expected partial exit code, got ${result.code}`)
+  if (!/rollback failed for 1 item/.test(result.error ?? '')) throw new Error(`missing rollback error: ${result.error}`)
   const broken = result.rows.find((row) => row.id === ids[0])
   const fixed = result.rows.find((row) => row.id === ids[1])
   if (broken.rolledBack) throw new Error('missing memory entry was reported as rolled back')

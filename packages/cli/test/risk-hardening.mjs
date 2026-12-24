@@ -34,6 +34,7 @@ function makeEnv(t, extraEnv = {}) {
 
   const env = { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   if (!('NEBIS_TEAM_DIR' in extraEnv)) delete env.NEBIS_TEAM_DIR
 
   const run = (args, opts = {}) =>
@@ -194,4 +195,8 @@ test('P1-3: scripts/quality-report.mjs produces valid quantified metrics', () =>
   assert.ok(report.totals.srcFiles > 50)
   assert.ok(report.totals.testFiles > 50)
   assert.ok(report.totals.testToSrcRatio > 0)
+  assert.ok(report.generatedExcluded.includes('packages/dsh/client.js'))
+  assert.ok(report.oversizedTop10.every((item) => item.file !== 'packages/dsh/client.js'))
+  assert.ok(report.oversizedTop10.some((item) => item.file.startsWith('packages/dsh/client-parts/')),
+    'the hand-maintained client fragments stay visible in the source metrics')
 })

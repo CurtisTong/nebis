@@ -63,6 +63,7 @@ test('hook queue window stays under budget for 90 days x 2000 rows', (t) => {
   // Full `record` path (process start + queue window + normalize + append).
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   const hookStarted = process.hrtime.bigint()
   const recorded = spawnSync(process.execPath, [BIN, 'record', '--source', 'plugin', '--json'], {

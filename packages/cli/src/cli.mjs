@@ -230,6 +230,8 @@ Options:
   --action <action>       with knowledge govern: merge, revise, archive, restore, pause, demote or resume
   --id <knowledgeId>      with knowledge govern: target knowledge version (repeatable)
   --text <body>           with knowledge govern --action revise: revised memory or skill body
+  --reason-codes <codes>  with knowledge govern: comma-separated decay reason codes recorded in the audit event
+  --context <json>        with knowledge govern: JSON trigger snapshot recorded in the audit event
   --json                  machine-readable output
   -h, --help
   -v, --version
@@ -323,6 +325,8 @@ export async function main(argv = process.argv.slice(2)) {
         action: { type: 'string' },
         id: { type: 'string', multiple: true },
         text: { type: 'string' },
+        'reason-codes': { type: 'string' },
+        context: { type: 'string' },
         'task-type': { type: 'string' },
         compact: { type: 'boolean', default: false },
         'expect-batch': { type: 'string' },

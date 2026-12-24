@@ -34,6 +34,7 @@ function makeTempEnv() {
     PATH: [bin, process.env.PATH ?? ''].filter(Boolean).join(path.delimiter) }
   delete env.NEBIS_TEAM_DIR
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_HOST
   delete env.NEBIS_SCOPE
   delete env.NEBIS_ADAPTERS

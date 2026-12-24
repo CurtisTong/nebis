@@ -76,6 +76,12 @@ export function commandFlagError(command, flags, args) {
   if (flags.text !== undefined && !(command === 'knowledge' && args[0] === 'govern')) {
     return '--text is only for knowledge govern'
   }
+  if (flags['reason-codes'] !== undefined && !(command === 'knowledge' && args[0] === 'govern')) {
+    return '--reason-codes is only for knowledge govern'
+  }
+  if (flags.context !== undefined && !(command === 'knowledge' && args[0] === 'govern')) {
+    return '--context is only for knowledge govern'
+  }
   if (flags.html && command !== 'ui') return '--html is only for ui'
   if (flags['task-type'] !== undefined && (command !== 'recall' || !flags.preview)) return '--task-type requires recall --preview'
   if (flags.preview && command !== 'recall') return '--preview is only for recall'

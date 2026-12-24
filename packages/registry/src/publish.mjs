@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { MANIFEST, manifestText } from './plan.mjs'
+import { MANIFEST, ResolutionBlockedError, manifestText } from './plan.mjs'
 import { RegistryError, readSkillText, skillHash } from './store.mjs'
 
 /**
@@ -55,11 +55,11 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
       try {
         currentText = readSkillText(sourceFile)
       } catch {
-        throw new RegistryError(`resolution-digest-mismatch: ${name}`)
+        throw new ResolutionBlockedError(`resolution-digest-mismatch: ${name}`)
       }
       const currentDigest = `sha256:${skillHash(currentText)}`
       if (currentDigest !== decision.winnerDigest) {
-        throw new RegistryError(`resolution-digest-mismatch: ${name}`)
+        throw new ResolutionBlockedError(`resolution-digest-mismatch: ${name}`)
       }
     }
   }
@@ -85,10 +85,13 @@ export function applyPlan(plan, manifest, { outDir, write = false } = {}) {
   // it would keep serving a body the plan decided against, and a team source's
   // whole job is to be the current answer.
   const removed = []
+  const keep = new Set(plan.keep ?? [])
   if (fs.existsSync(skillsDir)) {
     for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-      if (wanted.has(entry.name)) continue
+      // SPEC-11 §3.4: `defer` must not delete the skill; its old body and
+      // manifest entry stay exactly as they were.
+      if (wanted.has(entry.name) || keep.has(entry.name)) continue
       removed.push(entry.name)
     }
   }

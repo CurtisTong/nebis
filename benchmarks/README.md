@@ -30,8 +30,10 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
 
 - `suites.corrections`, `suites.recall` (with `bySlice.lexical|synonym|bilingual|negative` and per-slice `precision` / `falseRecallRate`), optional `suites.recallAliases`, and `suites.e2e` (`knowledgeFixRate`, `regressionRate`, `passRateOff`, `passRateOn`, `counts`);
 - `e2e` pairs each `(taskId, runIndex)` across OFF/ON: **Knowledge Fix Rate** = fixedOn / offFailing (`null` when `offFailing === 0`); **Regression Rate** = regressedOn / offPassing (`0` when `offPassing === 0`);
-- `projects[]` runs the built-in multi-stack manifest (`benchmarks/projects/manifest.json`, `backend-api` + `web-ui`, each with fix and regression-guard tasks);
+- `projects[]` runs the built-in multi-stack manifest (`benchmarks/projects/manifest.json`, `backend-api` + `web-ui`, each with at least 2 fix tasks and 2 regression-guard tasks);
 - legacy top-level `corrections` / `recall` / `recallAliases` / `e2e` mirrors remain for existing scripts.
+
+`baselineDiff.alerts` also emits `baseline-project-missing` (once per project, with its metric paths listed in `missing[]`) when the baseline contains a project absent from the current report; `--fail-on-regression` exits 1 for this alert too. Malformed baselines (`schema !== 1`, non-object `suites`, non-array `projects` or project entries) and malformed `--projects` manifests (duplicate task ids, invalid corpus entries) exit 2. `--markdown --baseline` prints the full `baselineDiff.metrics` delta table, missing metrics and the alerts table.
 
 ```bash
 # Run all baselines with multi-project comparison and unified schema

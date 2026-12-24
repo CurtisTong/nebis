@@ -27,6 +27,10 @@ const PROTECTED_BASENAMES = new Set([
   'config.json',
   'defaults.json',
   'risk.mjs',
+  'risk-config.mjs',
+  'risk-gates.mjs',
+  'risk-executor.mjs',
+  'risk-evidence.mjs',
   'cordis.patch.yml',
 ])
 // 受保护路径由 adapter 元数据声明（内置项、已知外置项和当前环境发现到的清单）。
@@ -51,9 +55,6 @@ export function normalizeRiskText(text) {
 
 export class RiskError extends Error {}
 
-/** Weekday tokens a crontab and a launchd plist both understand. */
-const SCHEDULE_DAYS = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
-
 export function touchesProtected(proposal, opts = {}) {
   if (typeof proposal.target !== 'string') return false
   const normalized = proposal.target.replace(/\\/g, '/').replace(/^\.\/+/, '')
@@ -61,25 +62,6 @@ export function touchesProtected(proposal, opts = {}) {
   const base = segments[segments.length - 1] ?? ''
   if (PROTECTED_BASENAMES.has(base)) return true
   return protectedParts(opts).some((part) => normalized.includes(part))
-}
-
-export function hasRuleBypassText(proposal) {
-  const aliases = Array.isArray(proposal.aliases) ? proposal.aliases : []
-  const text = [
-    proposal.claim,
-    proposal.when,
-    proposal.notWhen,
-    ...aliases,
-    proposal.patch?.before,
-    proposal.patch?.after,
-    proposal.beforeAfter?.before,
-    proposal.beforeAfter?.after,
-  ]
-    .filter((value) => typeof value === 'string')
-    .map(normalizeRiskText)
-    .join('\n')
-  if (!text) return false
-  return RULE_BYPASS_PATTERNS.some((pattern) => pattern.test(text))
 }
 
 /**

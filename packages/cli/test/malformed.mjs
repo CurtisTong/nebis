@@ -33,6 +33,9 @@ const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', '
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-malformed-'))
 const home = path.join(sandbox, 'home')
 fs.mkdirSync(home, { recursive: true })
+delete process.env.DSH_PROFILE_DIR
+delete process.env.NEBIS_TEAM_DIR
+delete process.env.NEBIS_REMOTE_DIR
 
 // The suite must not inherit a real provider through PATH: PATH is narrowed so
 // nothing a developer installed can answer through a name lookup.

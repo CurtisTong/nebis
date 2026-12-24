@@ -16,7 +16,7 @@ import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
-import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { EXIT_CODES, KERNEL_ROOT, VERSION, finish, loadConfig, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 import { memoryHistory } from './govern-memory.mjs'
 import { policyHistory } from './govern-policy.mjs'
@@ -363,7 +363,12 @@ export function cmdAudit(flags, cwd) {
     ...governance.memory.map((row) => `  ${row.action} ${row.id}${row.reasonCodes ? ` reasonCodes=${row.reasonCodes.join(',')}` : ''}${row.canRestore ? ' (restorable)' : ''}`),
     ...governance.policies.map((row) => `  ${row.action} ${row.id}${row.reasonCodes ? ` reasonCodes=${row.reasonCodes.join(',')}` : ''}`),
   ]
-  out(
+  const rollbackFailures = flags.rollback ? rows.filter((row) => row?.rollbackError) : []
+  const rollbackError = rollbackFailures.length > 0
+    ? `rollback failed for ${rollbackFailures.length} item(s): ` +
+      rollbackFailures.map((row) => `${row.id}: ${oneLine(row.rollbackError)}`).join('; ')
+    : null
+  finish(
     {
       windowDays,
       rows,
@@ -375,6 +380,9 @@ export function cmdAudit(flags, cwd) {
     },
     flags.json,
     [text, ...governanceLines].filter(Boolean).join('\n'),
+    {
+      code: rollbackFailures.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.OK,
+      error: rollbackError,
+    },
   )
 }
-

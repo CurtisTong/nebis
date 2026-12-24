@@ -21,7 +21,7 @@ function lab(t) {
   const home = path.join(root, 'home')
   for (const dir of [cwd, home]) fs.mkdirSync(dir)
   const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home }
-  for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR']) {
+  for (const key of ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR']) {
     const original = process.env[key]
     const set = (value) => value === undefined ? delete process.env[key] : process.env[key] = value
     set(env[key])

@@ -26,7 +26,7 @@ import {
   realOrSelf,
   sameTarget,
   tierOf,
-} from './export.mjs'
+} from './export-primitives.mjs'
 
 const UNIVERSAL_TARGET = {
   id: 'agents',

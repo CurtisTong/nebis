@@ -4,11 +4,12 @@
  *
  * Zero external dependencies — uses Node.js built-ins only.
  * Measures:
- *   - Source & test file counts and line counts (SLOC) per package
+ *   - Source & test file counts and physical line counts per package
  *   - Test-to-source line ratio
  *   - Syntax check (`node --check`) across all source files
  *   - Oversized source files (> 500 lines / > 1000 lines) for refactoring visibility
- *   - Optional V8 test coverage (`--coverage`) via `node --test --experimental-test-coverage`
+ *   - Optional V8 coverage sample for a selected set of CLI unit tests
+ *     (`--coverage`); it is not whole-repository coverage.
  *
  * Usage:
  *   node scripts/quality-report.mjs [--json] [--coverage] [--out <file>]
@@ -26,6 +27,11 @@ const PACKAGES_DIR = path.join(REPO_ROOT, 'packages')
 const CODE_EXTS = new Set(['.mjs', '.js', '.cjs'])
 const WARN_LINES = 500
 const CRITICAL_LINES = 1000
+// Assembled by packages/dsh/tools/build-client.mjs from client-parts/. Counting
+// the generated bundle as hand-maintained source both inflates the numbers and
+// points reviewers at a file they must not edit.
+const GENERATED_SOURCES = ['packages/dsh/client.js']
+const GENERATED_SOURCE_SET = new Set(GENERATED_SOURCES)
 
 function walkCodeFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out
@@ -41,7 +47,8 @@ function walkCodeFiles(dir, out = []) {
 function countLines(file) {
   const text = fs.readFileSync(file, 'utf8')
   if (!text) return 0
-  return text.split(/\r?\n/).length
+  const lines = text.split(/\r?\n/)
+  return lines[lines.length - 1] === '' ? lines.length - 1 : lines.length
 }
 
 function checkSyntax(files) {
@@ -107,6 +114,7 @@ export function buildQualityReport({ coverage = false } = {}) {
 
   const packages = []
   const allSrcFiles = []
+  const allSyntaxFiles = []
   const oversized = []
 
   let totalSrcFiles = 0
@@ -117,7 +125,7 @@ export function buildQualityReport({ coverage = false } = {}) {
   for (const name of pkgNames) {
     const pkgDir = path.join(PACKAGES_DIR, name)
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
-    const srcDirs = ['src', 'bin', 'ui', 'tools'].map((sub) => path.join(pkgDir, sub))
+    const srcDirs = ['src', 'bin', 'ui', 'tools', 'client-parts'].map((sub) => path.join(pkgDir, sub))
     const srcFiles = srcDirs.flatMap((dir) => walkCodeFiles(dir))
     // Include top-level .js/.mjs entry files (e.g. packages/dsh/index.js, packages/opencode/nebis.js)
     for (const entry of fs.readdirSync(pkgDir, { withFileTypes: true })) {
@@ -125,13 +133,20 @@ export function buildQualityReport({ coverage = false } = {}) {
         srcFiles.push(path.join(pkgDir, entry.name))
       }
     }
+    const sourceFiles = srcFiles.filter((file) =>
+      !GENERATED_SOURCE_SET.has(path.relative(REPO_ROOT, file).split(path.sep).join('/')))
     const testFiles = walkCodeFiles(path.join(pkgDir, 'test'))
 
     let srcLines = 0
-    for (const file of srcFiles) {
+    for (const file of sourceFiles) {
       const lines = countLines(file)
       srcLines += lines
       allSrcFiles.push(file)
+      // client-parts are fragments assembled inside a function wrapper, not
+      // standalone programs. Check their emitted bundle instead (below).
+      if (!path.relative(REPO_ROOT, file).startsWith(`packages${path.sep}dsh${path.sep}client-parts${path.sep}`)) {
+        allSyntaxFiles.push(file)
+      }
       if (lines > WARN_LINES) {
         oversized.push({
           file: path.relative(REPO_ROOT, file),
@@ -143,7 +158,7 @@ export function buildQualityReport({ coverage = false } = {}) {
     let testLines = 0
     for (const file of testFiles) testLines += countLines(file)
 
-    totalSrcFiles += srcFiles.length
+    totalSrcFiles += sourceFiles.length
     totalSrcLines += srcLines
     totalTestFiles += testFiles.length
     totalTestLines += testLines
@@ -151,7 +166,7 @@ export function buildQualityReport({ coverage = false } = {}) {
     packages.push({
       name: pkgJson.name ?? name,
       version: pkgJson.version ?? null,
-      srcFiles: srcFiles.length,
+      srcFiles: sourceFiles.length,
       srcLines,
       testFiles: testFiles.length,
       testLines,
@@ -160,7 +175,11 @@ export function buildQualityReport({ coverage = false } = {}) {
   }
 
   oversized.sort((a, b) => b.lines - a.lines)
-  const syntaxFailures = checkSyntax(allSrcFiles)
+  for (const generated of GENERATED_SOURCES) {
+    const file = path.join(REPO_ROOT, generated)
+    if (fs.existsSync(file)) allSyntaxFiles.push(file)
+  }
+  const syntaxFailures = checkSyntax(allSyntaxFiles)
   const coverageResult = coverage ? runCoverageSample() : null
 
   return {
@@ -178,6 +197,7 @@ export function buildQualityReport({ coverage = false } = {}) {
       oversizedCritical: oversized.filter((item) => item.severity === 'critical').length,
     },
     packages,
+    generatedExcluded: GENERATED_SOURCES.filter((file) => fs.existsSync(path.join(REPO_ROOT, file))),
     syntaxFailures,
     oversizedTop10: oversized.slice(0, 10),
     ...(coverageResult ? { coverage: coverageResult } : {}),
@@ -192,6 +212,7 @@ function formatText(report) {
       `${report.totals.testFiles} test files (${report.totals.testLines} lines) · test/src ratio ${report.totals.testToSrcRatio}x`,
     `Syntax check: ${report.totals.syntaxFailures === 0 ? 'PASS (0 failures)' : `FAIL (${report.totals.syntaxFailures} failures)`}`,
     `Oversized source files: ${report.totals.oversizedCritical} critical (>${CRITICAL_LINES}L), ${report.totals.oversizedWarning} warning (>${WARN_LINES}L)`,
+    ...(report.generatedExcluded.length > 0 ? [`Generated artifacts excluded: ${report.generatedExcluded.join(', ')}`] : []),
     '',
     'Per package:',
     ...report.packages.map(
@@ -211,7 +232,7 @@ function formatText(report) {
     if (report.coverage.summary) {
       const c = report.coverage.summary
       lines.push(
-        `V8 Unit Coverage (${report.coverage.testFiles} node:test files, ${report.coverage.ok ? 'PASS' : 'FAIL'}): ` +
+        `V8 CLI unit-test sample coverage (${report.coverage.testFiles} selected node:test files, ${report.coverage.ok ? 'PASS' : 'FAIL'}): ` +
           `lines ${c.linePct}% · branches ${c.branchPct}% · functions ${c.functionPct}%`,
       )
     } else {

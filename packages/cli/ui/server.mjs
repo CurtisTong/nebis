@@ -26,6 +26,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
+import { defaultWriteScope, scopeRoot } from '../src/scope.mjs'
+
 const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'nebis.mjs')
 const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
 const GOVERN_ID = /^(?:memory:[A-Za-z0-9][A-Za-z0-9_-]*|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
@@ -79,18 +81,27 @@ function auditSnapshot(report) {
   const rows = Array.isArray(report?.rows) ? report.rows : []
   const candidates = rows.filter((row) => row && row.stale === true)
     .sort((a, b) => String(a.id).localeCompare(String(b.id)))
-  const stable = candidates.map((row) => ({
-    id: row.id ?? null,
-    scope: row.scope ?? null,
-    target: row.target ?? null,
-    appliedAt: row.appliedAt ?? null,
-    forced: row.forced === true,
-    stale: row.stale === true,
-    liveState: row.liveState ?? null,
-    lifecycle: row.lifecycle ?? null,
-  }))
+  // `ageDays` is derived from the time of the read, not audited state. Every
+  // other field is part of what the reviewer saw: claims, evidence strength,
+  // use state and lifecycle can all change before apply, so the one-time token
+  // has to be invalidated when any of them changes. Hash the full rows instead
+  // of an allow-list so new audit fields are covered by default.
+  const stable = candidates.map((row) => {
+    const { ageDays: _ageDays, ...state } = row
+    return stableSnapshotValue(state)
+  })
   const snapshotHash = createHash('sha256').update(JSON.stringify(stable)).digest('hex')
   return { candidates, snapshotHash }
+}
+
+function stableSnapshotValue(value) {
+  if (Array.isArray(value)) return value.map(stableSnapshotValue)
+  if (!value || typeof value !== 'object') return value
+  const sorted = {}
+  for (const key of Object.keys(value).sort()) {
+    if (value[key] !== undefined) sorted[key] = stableSnapshotValue(value[key])
+  }
+  return sorted
 }
 
 function runCli(args, { cwd, input } = {}) {
@@ -193,6 +204,13 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     return a
   }
   const scopeArgs = () => (scope === 'project' || scope === 'user' ? ['--scope', scope] : [])
+  // The bridge is allowed to omit --scope. Capture the scope and root the CLI
+  // actually resolves for each audit request instead of letting a rollback
+  // token stand for whatever store the default resolves to at apply time.
+  const auditScope = () => {
+    const current = scope === 'project' || scope === 'user' ? scope : defaultWriteScope({ cwd })
+    return { scope: current, root: scopeRoot(current, { cwd }), args: ['--scope', current] }
+  }
   const rollbackTokens = new Map()
 
   let boundPort = 0
@@ -371,7 +389,8 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
         if (!plainObject(request) || Object.keys(request).length > 0) {
           return sendJson(res, 400, { error: 'rollback preview takes an empty JSON object' })
         }
-        const out = parseJsonResult(runCli(['audit', ...scopeArgs(), '--json'], { cwd }))
+        const resolved = auditScope()
+        const out = parseJsonResult(runCli(['audit', ...resolved.args, '--json'], { cwd }))
         if (!out.ok) return sendJson(res, out.status, out.data)
         const { candidates, snapshotHash } = auditSnapshot(out.data)
         const now = Date.now()
@@ -385,7 +404,12 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
         }
         const reviewToken = randomBytes(32).toString('hex')
         const expiresAt = new Date(now + 15 * 60 * 1000).toISOString()
-        rollbackTokens.set(reviewToken, { snapshotHash, expiresAt })
+        rollbackTokens.set(reviewToken, {
+          scope: resolved.scope,
+          root: resolved.root,
+          snapshotHash,
+          expiresAt,
+        })
         return sendJson(res, 200, { candidates, snapshotHash, reviewToken, expiresAt })
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
@@ -406,7 +430,12 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
           rollbackTokens.delete(request.reviewToken)
           return sendJson(res, 400, { error: 'invalid or expired reviewToken' })
         }
-        const preview = parseJsonResult(runCli(['audit', ...scopeArgs(), '--json'], { cwd }))
+        const resolved = auditScope()
+        if (resolved.scope !== issued.scope || resolved.root !== issued.root) {
+          rollbackTokens.delete(request.reviewToken)
+          return sendJson(res, 409, { error: 'stale audit scope or store; preview again', code: 409 })
+        }
+        const preview = parseJsonResult(runCli(['audit', ...resolved.args, '--json'], { cwd }))
         if (!preview.ok) return sendJson(res, preview.status, preview.data)
         const current = auditSnapshot(preview.data)
         if (current.snapshotHash !== issued.snapshotHash) {
@@ -414,7 +443,7 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
           return sendJson(res, 409, { error: 'stale audit snapshot; preview again', code: 409 })
         }
         rollbackTokens.delete(request.reviewToken)
-        const out = parseJsonResult(runCli(['audit', ...scopeArgs(), '--rollback', '--json'], { cwd }))
+        const out = parseJsonResult(runCli(['audit', ...resolved.args, '--rollback', '--json'], { cwd }))
         return sendJson(res, out.status, out.data)
       } catch (err) {
         return sendJson(res, 400, { error: err.message })

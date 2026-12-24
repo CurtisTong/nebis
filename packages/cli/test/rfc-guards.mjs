@@ -395,6 +395,36 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
 })
 
+test('module graph: packages/cli/src imports are acyclic', () => {
+  const graph = new Map()
+  for (const name of srcFiles()) {
+    const specifiers = importedSpecifiers(fs.readFileSync(path.join(srcDir, name), 'utf8'))
+    graph.set(name, specifiers
+      .filter((specifier) => specifier.startsWith('./') && specifier.endsWith('.mjs'))
+      .map((specifier) => specifier.slice(2))
+      .filter((target) => graph.has(target) || fs.existsSync(path.join(srcDir, target))))
+  }
+  const visiting = new Set()
+  const visited = new Set()
+  const trail = []
+  let cycle = null
+  const visit = (name) => {
+    if (cycle || visited.has(name)) return
+    if (visiting.has(name)) {
+      cycle = trail.slice(trail.indexOf(name)).concat(name)
+      return
+    }
+    visiting.add(name)
+    trail.push(name)
+    for (const next of graph.get(name) ?? []) visit(next)
+    trail.pop()
+    visiting.delete(name)
+    visited.add(name)
+  }
+  for (const name of graph.keys()) visit(name)
+  assert.equal(cycle, null, cycle ? `import cycle: ${cycle.join(' -> ')}` : '')
+})
+
 test('SPEC-01: adapter verification matrix is the single source of truth and README tables match it', async () => {
   const { VERIFICATION } = await import(pathToFileURL(path.join(srcDir, 'adapters.mjs')).href)
   const levels = ['schema', 'runtime', 'events', 'e2e']

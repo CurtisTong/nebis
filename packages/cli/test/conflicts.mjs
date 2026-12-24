@@ -31,6 +31,7 @@ function sandbox(t) {
   for (const dir of [project, user, team, cwd]) fs.mkdirSync(dir, { recursive: true })
   const env = { ...process.env, HOME: home, USERPROFILE: home, NEBIS_TEAM_DIR: team }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   fs.writeFileSync(path.join(team, 'nebis-team.json'), JSON.stringify({
     schema: 1, id: 'test', name: 'Test', skills: { old: 'deprecated', withdrawn: 'revoked' },
   }))

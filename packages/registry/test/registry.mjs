@@ -376,6 +376,7 @@ check('the kernel reads what this package publishes', () => {
   fs.mkdirSync(fakeHome, { recursive: true })
   const baseEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, NEBIS_TEAM_DIR: out }
   delete baseEnv.DSH_PROFILE_DIR
+  delete baseEnv.NEBIS_REMOTE_DIR
   const nebis = (args, env) =>
     JSON.parse(
       execFileSync(process.execPath, [kernel, ...args, '--json'], {
@@ -511,6 +512,10 @@ check('SPEC-11: conflicts expose digests and line diffs and resolution pick/defe
   if (fs.readFileSync(path.join(out, 'skills', 'rule', 'SKILL.md'), 'utf8') !== skillBody('rule', 'version two')) {
     throw new Error('defer did not preserve the published body')
   }
+  const deferredManifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (deferredManifest.version !== manifest.version) {
+    throw new Error(`defer changed the derived version: ${deferredManifest.version} != ${manifest.version}`)
+  }
   // Deprecate removes the body and marks the manifest.
   save({ schema: 1, decisions: { rule: { action: 'deprecate', reason: 'replaced by policy' } } })
   runJson(['publish', '--from', `${a},${b}`, '--out', out, '--resolution', resolutionFile, '--write'])
@@ -523,6 +528,111 @@ check('SPEC-11: conflicts expose digests and line diffs and resolution pick/defe
   // Verify the release directory stays valid after a deprecate resolution removes SKILL.md.
   const verified = runJson(['verify', '--out', out])
   if (verified.digest !== deprecatedManifest.digest) throw new Error(`verify mismatch after deprecate: ${JSON.stringify(verified)}`)
+})
+
+check('SPEC-11: defer after deprecate keeps the manifest entry and does not delete the body', () => {
+  const a = makeStore('defer-keep-a', { rule: skillBody('rule', 'version one') })
+  const b = makeStore('defer-keep-b', { rule: skillBody('rule', 'version two') })
+  const out = path.join(sandbox, 'defer-keep-team')
+  const resolutionFile = path.join(sandbox, 'defer-keep-resolution.json')
+  const save = (decision) => fs.writeFileSync(resolutionFile, JSON.stringify({ schema: 1, decisions: { rule: decision } }))
+  const publish = ['publish', '--from', `${a},${b}`, '--out', out, '--id', 't', '--name', 'T', '--resolution', resolutionFile, '--write']
+
+  save({ action: 'deprecate', reason: 'retired for now' })
+  runJson(publish)
+  let manifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (manifest.skills.rule.status !== 'deprecated') throw new Error(`deprecate lost: ${JSON.stringify(manifest.skills.rule)}`)
+
+  // A later conflict choosing defer must restore the prior deprecated entry,
+  // not drop it from the manifest or resurrect/remove files.
+  save({ action: 'defer', reason: 'wait' })
+  const deferred = runJson(publish)
+  manifest = JSON.parse(fs.readFileSync(path.join(out, 'nebis-team.json'), 'utf8'))
+  if (manifest.skills.rule?.status !== 'deprecated' || manifest.skills.rule.reason !== 'retired for now') {
+    throw new Error(`defer lost previous state: ${JSON.stringify(manifest.skills.rule)}`)
+  }
+  if (deferred.resolution.applied[0].action !== 'defer') throw new Error('defer not recorded')
+  runJson(['verify', '--out', out])
+})
+
+check('SPEC-11: a skill unreadable in one store blocks readiness instead of vanishing', () => {
+  const body = skillBody('shared', 'shared description')
+  const a = makeStore('unread-a', { shared: body })
+  const b = makeStore('unread-b', { shared: body })
+  const c = makeStore('unread-c', {})
+  fs.mkdirSync(path.join(c, '.nebis', 'skills', 'shared'), { recursive: true })
+  fs.writeFileSync(path.join(c, '.nebis', 'skills', 'shared', 'SKILL.md'), Buffer.from([0xff, 0xfe]))
+  const afterHash = createHash('sha256').update(body).digest('hex').slice(0, 12)
+  for (const store of [a, b]) {
+    const dir = path.join(store, '.nebis', 'proposals', 'merged')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'p-20261224-001.json'), JSON.stringify({
+      id: 'p-20261224-001', scope: 'skill', action: 'amend', target: 'shared',
+      appliedAt: '2026-12-20T00:00:00.000Z', afterHash, patch: { after: body },
+      evidence: [{ session: store, step: 1, signal: 'S1' }],
+    }))
+  }
+  const stores = [a, b, c].map((store) => readStore(path.join(store, '.nebis')))
+  const plan = planPublish({ stores, minStores: 2 })
+  const promotion = plan.promotions.find((item) => item.kind === 'skill' && item.id === 'shared')
+  if (!promotion) throw new Error(`missing promotion: ${JSON.stringify(plan.promotions)}`)
+  if (promotion.readiness !== 'blocked') throw new Error(`expected blocked: ${JSON.stringify(promotion)}`)
+  if (!promotion.blockers.includes('unreadable-source')) throw new Error(`blockers=${JSON.stringify(promotion.blockers)}`)
+  const unreadableRoot = fs.realpathSync(path.join(c, '.nebis'))
+  if (!promotion.sources.some((source) => source.store === unreadableRoot && source.decayStatus === 'unknown')) {
+    throw new Error(`unreadable source missing: ${JSON.stringify(promotion.sources)}`)
+  }
+})
+
+check('SPEC-11: skill directory/body symlinks escaping the store are rejected', () => {
+  const outside = path.join(sandbox, 'outside-skill')
+  fs.mkdirSync(outside, { recursive: true })
+  fs.writeFileSync(path.join(outside, 'SKILL.md'), skillBody('leak', 'external body'))
+  const store = makeStore('escape', { ok: undefined })
+  fs.symlinkSync(outside, path.join(store, '.nebis', 'skills', 'leak'))
+  const fileDir = path.join(store, '.nebis', 'skills', 'leakfile')
+  fs.mkdirSync(fileDir, { recursive: true })
+  fs.symlinkSync(path.join(outside, 'SKILL.md'), path.join(fileDir, 'SKILL.md'))
+  const read = readStore(path.join(store, '.nebis'))
+  if (read.skills.has('leak') || read.skills.has('leakfile')) {
+    throw new Error('a symlink escaping the store was read as a skill')
+  }
+  for (const name of ['leak', 'leakfile']) {
+    if (!read.problems.some((problem) => problem.name === name && /symbolic link escapes/.test(problem.detail))) {
+      throw new Error(`missing escape problem for ${name}: ${JSON.stringify(read.problems)}`)
+    }
+  }
+})
+
+check('SPEC-11: a symlinked memory file escaping the store is rejected', () => {
+  const outside = path.join(sandbox, 'outside-memory.jsonl')
+  fs.writeFileSync(outside, `${JSON.stringify({
+    id: 'outside', status: 'merged', kind: 'rule', claim: 'Secret from outside the store.',
+  })}\n`)
+  const store = makeStore('escape-memory', { ok: undefined })
+  const memoryFile = path.join(store, '.nebis', 'memory.jsonl')
+  fs.rmSync(memoryFile, { force: true })
+  fs.symlinkSync(outside, memoryFile)
+  const read = readStore(path.join(store, '.nebis'))
+  if (read.memory.length !== 0 || read.memoryAll.length !== 0) {
+    throw new Error('a symlinked memory.jsonl escaped the store')
+  }
+  if (!read.problems.some((problem) => problem.kind === 'unreadable-memory' && /symlink|symbolic link/.test(problem.detail))) {
+    throw new Error(`missing escape problem: ${JSON.stringify(read.problems)}`)
+  }
+})
+
+check('SPEC-11: unreadable proposal metadata is reported and decays to unknown', () => {
+  const store = makeStore('bad-proposal', { shared: undefined })
+  const dir = path.join(store, '.nebis', 'proposals', 'merged')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'bad.json'), '{')
+  const read = readStore(path.join(store, '.nebis'))
+  if (!read.problems.some((problem) => problem.kind === 'unreadable-proposal' && problem.name === 'bad.json')) {
+    throw new Error(`unreadable proposal not reported: ${JSON.stringify(read.problems)}`)
+  }
+  const meta = read.skills.get('shared').meta
+  if (meta.decayStatus !== 'unknown') throw new Error(`expected unknown decay, got ${JSON.stringify(meta)}`)
 })
 
 fs.rmSync(sandbox, { recursive: true, force: true })

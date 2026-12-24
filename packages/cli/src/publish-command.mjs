@@ -8,7 +8,7 @@ import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.mj
 import { listProposals } from './store.mjs'
 import { assertProposalId } from './validate.mjs'
 import { nowIso, oneLine } from './util.mjs'
-import { isPersonalScopeReason, publishItem, withPublishLock } from './publish.mjs'
+import { isPersonalScopeReason, publishItem, withPublishLock } from './publish-core.mjs'
 import { readPolicy, teamProblemText } from './publish-gates.mjs'
 import { exitCodeFor, jobIntegrity, listJobs, planItem, readJob, saveJob } from './publish-plan.mjs'
 

@@ -20,6 +20,7 @@ function sandbox(t) {
   for (const dir of [cwd, home]) fs.mkdirSync(dir)
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
+  delete env.NEBIS_REMOTE_DIR
   delete env.NEBIS_TEAM_DIR
   const run = (args, status = 0, input) => {
     const p = spawnSync(process.execPath, [cli, ...args, '--json'], { cwd, env, input: JSON.stringify(input), encoding: 'utf8' })
