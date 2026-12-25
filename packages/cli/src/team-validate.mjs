@@ -12,9 +12,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { die, out } from './cli-core.mjs'
+import { descriptionOf, tierOf } from './export.mjs'
 import { bodyHashOf, localPathIn } from './publish.mjs'
+import { evaluateMandatoryBudget } from './recall.mjs'
 import { findSecrets } from './secrets.mjs'
-import { readManifest, readTeamSkills, teamPolicyHash } from './team.mjs'
+import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash, verifyTeamNodeSignature } from './team.mjs'
 import { oneLine } from './util.mjs'
 
 function isDirectory(value) {
@@ -304,7 +306,22 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
       },
     }
   }
-  const currentPolicyHash = teamPolicyHash(manifest.policy)
+  let effectivePolicy = manifest.policy
+  if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
+    const node = loadTeamNode(root)
+    if (!node.usable) {
+      for (const item of node.problems) {
+        errors.push(err(item.kind, relFile(root, item.file), item.detail))
+      }
+    } else if (node.effectivePolicy) {
+      effectivePolicy = node.effectivePolicy
+    }
+  }
+  const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy)
+  if (sigProblem) {
+    errors.push(err(sigProblem.kind, relFile(root, sigProblem.file), sigProblem.detail))
+  }
+  const currentPolicyHash = teamPolicyHash(effectivePolicy)
   if (normalizedTrusted !== null && normalizedTrusted !== currentPolicyHash) {
     errors.push(
       err(
@@ -404,10 +421,11 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   }
 
   const skillProblems = []
+  let loadedTeamSkills = []
   const skillsDir = path.join(root, 'skills')
   if (isDirectory(skillsDir)) {
     try {
-      readTeamSkills(root, skillProblems, manifest.governed ?? {}, manifest.policy)
+      loadedTeamSkills = readTeamSkills(root, skillProblems, manifest.governed ?? {}, effectivePolicy)
     } catch (skillErr) {
       errors.push(err('skill-unreadable', 'skills', `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`))
     }
@@ -416,6 +434,33 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   }
   for (const item of skillProblems) {
     errors.push(err(item.kind, relFile(root, item.file), item.detail))
+  }
+  const activeMandatory = loadedTeamSkills
+    .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+    .map((skill) => {
+      const line = JSON.stringify({
+        scope: 'team',
+        kind: tierOf(skill.text ?? '') ?? 'skill',
+        assetClass: 'policy',
+        mandatory: true,
+        id: skill.name,
+        text: descriptionOf(skill.text ?? ''),
+        file: `$NEBIS_TEAM_DIR/skills/${skill.name}/SKILL.md`,
+      })
+      return { bytes: Buffer.byteLength(line) + 1 }
+    })
+  if (activeMandatory.length > 0) {
+    const budgetCheck = evaluateMandatoryBudget(activeMandatory)
+    if (budgetCheck.exceeded.length > 0) {
+      errors.push(
+        err(
+          'mandatory-budget-exceeded',
+          'nebis-team.json',
+          `mandatory team skills (${budgetCheck.count} items, ${budgetCheck.bytes} bytes, ~${budgetCheck.estimatedTokens} tokens) ` +
+            `exceed default recall mandatory caps (${budgetCheck.exceeded.join(', ')})`,
+        ),
+      )
+    }
   }
 
   let checkedSkills = 0
@@ -478,7 +523,15 @@ export function cmdRemoteTeam(flags, args, cwd, env = process.env) {
     if (manifest === null) {
       die(`invalid team manifest: ${problems.map((item) => oneLine(item.detail)).join('; ')}`, 1)
     }
-    const policyHash = teamPolicyHash(manifest.policy)
+    let effectivePolicy = manifest.policy
+    if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
+      const node = loadTeamNode(dir)
+      if (!node.usable) {
+        die(`invalid inherited team policy: ${node.problems.map((item) => oneLine(item.detail)).join('; ')}`, 1)
+      }
+      if (node.effectivePolicy) effectivePolicy = node.effectivePolicy
+    }
+    const policyHash = teamPolicyHash(effectivePolicy)
     out({ dir, policyHash }, flags.json, policyHash)
     return
   }

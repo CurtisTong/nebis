@@ -46,6 +46,7 @@ export const MCP_TOOLS = [
         query: { type: 'string', description: 'Task keywords or question to match against saved assets.' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum matches to return (default 3).' },
         scope: { type: 'string', enum: ['project', 'user'], description: 'Optional store scope override.' },
+        preview: { type: 'boolean', description: 'When true, run budget-governed auto-recall preview (enforces mandatory/knowledge budgets and returns policyHash).' },
       },
     },
   },
@@ -201,6 +202,7 @@ export function callMcpTool(
       }
       const scope = assertScope(args.scope) ?? defaultScope
       const cliArgs = ['recall', '--json']
+      if (args.preview === true) cliArgs.push('--preview')
       if (scope) cliArgs.push('--scope', scope)
       if (args.limit !== undefined) {
         const limit = Number(args.limit)

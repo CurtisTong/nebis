@@ -10,6 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { exposureKey } from '../src/exposure-key.mjs'
+import { callMcpTool } from '../src/mcp.mjs'
 import { evaluateMandatoryBudget, promptContext } from '../src/recall.mjs'
 import { checkConfigValues } from '../src/risk.mjs'
 import { appendMemory, initScope } from '../src/store.mjs'
@@ -210,4 +211,33 @@ test('nebis doctor flags mandatory team skill sets exceeding configured recall m
   assert.equal(res.status, 0, res.stderr)
   const doc = JSON.parse(res.stdout)
   assert.ok(doc.defects.teamKnowledge.some((p) => p.kind === 'mandatory-budget-exceeded'))
+})
+
+test('MCP recall with preview=true uses budget governance and surfaces mandatoryBudget and policyHash', (t) => {
+  const { root, project, team } = makeTeamWithMandatory(t, 6)
+  const home = path.join(root, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  fs.writeFileSync(
+    path.join(project, '.nebis', 'config.json'),
+    JSON.stringify({ RECALL_SOURCES: ['team'], RECALL_MANDATORY_MAX_ITEMS: 3 }),
+    'utf8',
+  )
+  const runCli = (args, { cwd }) =>
+    spawnSync(process.execPath, [cliBin, ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        NEBIS_TEAM_DIR: team,
+        NEBIS_REMOTE_DIR: '',
+        DSH_PROFILE_DIR: '',
+      },
+      encoding: 'utf8',
+    })
+  const res = callMcpTool('recall', { query: 'deploy service', preview: true }, { cwd: project, runCli })
+  assert.equal(res.isError, false)
+  assert.equal(res.payload.mandatoryBudget.count, 3)
+  assert.ok(res.payload.mandatoryBudget.exceeded.includes('maxItems'))
+  assert.match(res.payload.policy.policyHash, /^[a-f0-9]{64}$/)
 })

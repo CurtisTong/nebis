@@ -11,6 +11,7 @@ import { loadConfig } from '../src/cli-core.mjs'
 import { promptContext } from '../src/recall.mjs'
 import { runReplay, validateReplayTask } from '../src/replay.mjs'
 import { TeamPolicyError, createPolicySnapshot, loadTeam, resolveTeamMode } from '../src/team.mjs'
+import { validateTeamRepo } from '../src/team-validate.mjs'
 import { initScope } from '../src/store.mjs'
 import { sha256 } from '../src/util.mjs'
 
@@ -148,4 +149,77 @@ test('policy snapshot is reused across recall and replay with consistent policyH
   )
   const run = runReplay(task, { cwd: project, config })
   assert.equal(run.evidence.policyHash, snapshot.policyHash)
+})
+
+test('validateTeamRepo enforces release signature, mandatory recall budget, and inherited policyHash', (t) => {
+  const { home, project, parentTeam, childTeam } = makeSandbox(t)
+  fs.mkdirSync(path.join(childTeam, 'assets'), { recursive: true })
+  fs.writeFileSync(path.join(childTeam, 'assets', 'index.json'), JSON.stringify({ pages: {} }), 'utf8')
+
+  // 1. Parent enforces strict isolation, child inherits it: CI policyHash must match runtime policyHash
+  fs.writeFileSync(
+    path.join(parentTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'org-parent',
+      name: 'Org Parent',
+      policy: { replay: { requireIsolation: true, requireImageDigest: true } },
+    }),
+    'utf8',
+  )
+  fs.writeFileSync(
+    path.join(childTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'org-child',
+      name: 'Org Child',
+      extends: [parentTeam],
+      policy: { replay: { requireIsolation: false, requireImageDigest: false } },
+    }),
+    'utf8',
+  )
+  const runtimeState = resolveTeamMode({ cwd: project, home, env: { NEBIS_TEAM_DIR: childTeam } })
+  assert.equal(runtimeState.valid, true)
+  const ciInherited = validateTeamRepo({ dir: childTeam, cwd: project })
+  assert.equal(ciInherited.ok, true, JSON.stringify(ciInherited.payload.errors))
+  assert.equal(ciInherited.payload.policyHash, runtimeState.policyHash)
+
+  // 2. Requiring signature without nebis-team.sig fails CI validation
+  fs.writeFileSync(
+    path.join(childTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'org-child',
+      name: 'Org Child',
+      policy: { skills: { requireSignature: true } },
+    }),
+    'utf8',
+  )
+  const ciUnsigned = validateTeamRepo({ dir: childTeam, cwd: project })
+  assert.equal(ciUnsigned.ok, false)
+  assert.ok(ciUnsigned.payload.errors.some((e) => e.code === 'signature-missing'))
+
+  // 3. Exceeding default mandatory skill cap (5 items) fails CI validation
+  const skillsMeta = {}
+  for (let i = 1; i <= 6; i += 1) {
+    const name = `mand-ci-${i}`
+    const dir = path.join(childTeam, 'skills', name)
+    fs.mkdirSync(dir, { recursive: true })
+    const body = `---\nname: ${name}\ndescription: Mandatory CI rule ${i}.\n---\n\nEnforce rule ${i}.\n`
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), body, 'utf8')
+    skillsMeta[name] = { status: 'published', mandatory: true, kind: 'policy', sha256: sha256(body) }
+  }
+  fs.writeFileSync(
+    path.join(childTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'org-child',
+      name: 'Org Child',
+      skills: skillsMeta,
+    }),
+    'utf8',
+  )
+  const ciOverBudget = validateTeamRepo({ dir: childTeam, cwd: project })
+  assert.equal(ciOverBudget.ok, false)
+  assert.ok(ciOverBudget.payload.errors.some((e) => e.code === 'mandatory-budget-exceeded'))
 })
