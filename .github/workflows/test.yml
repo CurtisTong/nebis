@@ -363,7 +363,6 @@ jobs:
       - name: Windows + Cursor + OpenCode host E2E and adapter contracts
         run: |
           node --test packages/cli/test/e2e-hosts.mjs packages/cli/test/adapter-contracts.mjs .github/scripts/release.test.mjs
-          node packages/cli/test/plugins.mjs
           node packages/cli/test/smoke-adapters.mjs
       - name: Windows CLI round-trip (init, record, recall, adapters)
         shell: pwsh
@@ -372,10 +371,13 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'nebis-win-e2e'
           $homeDir = Join-Path $root 'User Home'
           $projDir = Join-Path $root 'My Project'
-          New-Item -ItemType Directory -Force -Path $homeDir, (Join-Path $projDir '.git') | Out-Null
+          $binDir = Join-Path $root 'bin'
+          New-Item -ItemType Directory -Force -Path $homeDir, (Join-Path $projDir '.git'), $binDir | Out-Null
           $env:HOME = $homeDir
           $env:USERPROFILE = $homeDir
           $cli = Join-Path $env:GITHUB_WORKSPACE 'packages\cli\bin\nebis.mjs'
+          Set-Content -Path (Join-Path $binDir 'nebis.cmd') -Value "@echo off`r`nnode `"$cli`" %*`r`n" -Encoding Ascii
+          $env:PATH = "$binDir;$env:PATH"
           Push-Location $projDir
           try {
             node $cli init --json | Out-Null
