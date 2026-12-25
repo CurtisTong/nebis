@@ -22,11 +22,20 @@ function makeSandbox(t, { spacedDir = false } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-e2e-host-')))
   const home = path.join(base, spacedDir ? 'User Home' : 'home')
   const project = path.join(base, spacedDir ? 'My Project Repo' : 'project')
+  const binDir = path.join(base, 'bin')
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  fs.mkdirSync(binDir, { recursive: true })
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'nebis.cmd'), `@echo off\r\n"${process.execPath}" "${cliBin}" %*\r\n`, 'utf8')
+  } else {
+    const stub = path.join(binDir, 'nebis')
+    fs.writeFileSync(stub, `#!/bin/sh\nexec "${process.execPath}" "${cliBin}" "$@"\n`, 'utf8')
+    fs.chmodSync(stub, 0o755)
+  }
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
 
-  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` }
   for (const key of [
     'DSH_PROFILE_DIR',
     'NEBIS_TEAM_DIR',

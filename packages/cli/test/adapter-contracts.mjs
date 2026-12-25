@@ -97,7 +97,13 @@ test('N-013 E2E: Cursor adapter wires .cursor/hooks.json, captures sessionEnd, a
   assert.ok(cursor)
   assert.notEqual(cursor.capabilities.promptSubmit, true, 'Cursor promptSubmit must remain unconfirmed until verified')
 
-  const wired = fx.run(['adapters', '--apply', '--write', '--scope', 'project', '--tool', 'cursor', '--json'])
+  const wired = fx.run([
+    'adapters', '--apply', '--write',
+    '--scope', 'project',
+    '--tool', 'cursor',
+    '--command', `${process.execPath} ${cliBin} hook --tool cursor --source hook`,
+    '--json',
+  ])
   assert.equal(wired.status, 0, wired.stderr)
   const hooksFile = path.join(fx.project, '.cursor', 'hooks.json')
   assert.equal(fs.existsSync(hooksFile), true)
