@@ -62,8 +62,8 @@ nebis remote provider doctor
 - 团队模式下的发布闸门对带 `overrode: ['auto-merge']` 的历史自动合入条目**一律硬拒绝**，没有 `--force` 豁免；需人工重新记录或 `proposal accept` 后再发布。
 - 技能发布需要团队策略 `publish.allowSkills=true`，并且引用的 Replay 运行记录满足隔离与镜像 Digest 要求（`executor.type=docker`、`network=none`、`mount=ro|snapshot`、镜像固定 `@sha256:<64hex>`）；这些拒绝同样不能被 `--force` 豁免。
 - 规范策略摘要（`nebis remote team policy-hash`）只覆盖 `policy` 块本身，不包含 `skills`、`version`、`publishedAt`、`description` 等运维字段；键顺序、空白与技能列表变化不会改变摘要。
-- **Policy vs Knowledge 分层与运行时 Digest 校验**：`skills.<name>` 支持 `kind: "policy" | "knowledge"`、`mandatory: true` 与 `sha256`/`digest`；`policy.skills` 支持可选 `requireDigest` / `requireMandatoryDigest`。声明摘要后运行时与 CI 均强制比对磁盘 `SKILL.md` 的 SHA-256，篡改或缺失（策略开启时）均 fail-closed 拒绝加载并在 `nebis export --write` 时清理已存在的宿主软链接。
-- **多级团队继承（`extends`）**：`nebis-team.json` 支持可选 `extends: ["../org-baseline", ...]`（最多 4 层，自动防环）；父级安全策略只能收紧不可放宽，父级 `mandatory` 策略不可被子级覆盖，父级 `revoked` 状态向下强制传播。
+- **Policy vs Knowledge 分层与运行时 Digest 校验**：`skills.<name>` 支持 `kind: "policy" | "knowledge"`、`mandatory: true` 与 `sha256`/`digest`；`policy.skills` 支持可选 `requireDigest` / `requireMandatoryDigest` / `requireSignature` / `trustedPublicKeys` / `verification` / `verificationRules`。声明摘要后运行时与 CI 均强制比对磁盘 `SKILL.md` 的 SHA-256，篡改或缺失（策略开启时）均 fail-closed 拒绝加载并在 `nebis export --write` 时清理已存在的宿主软链接。`requireSignature: true` 时仅信任 `policy.skills.trustedPublicKeys` 中的 PEM 公钥（不读取本机环境变量公钥），并重算清单规范摘要后验证 `nebis-team.sig`。
+- **多级团队继承（`extends`）**：`nebis-team.json` 支持可选 `extends: ["../org-baseline", ...]`（最多 4 层，自动防环）；父级安全策略只能收紧不可放宽，父子双方都固定 `trustedPublicKeys` 时只保留交集，父级 `mandatory` 策略不可被子级覆盖，父级 `revoked` 状态向下强制传播。
 
 ## 4. 发布与回读最小流程
 

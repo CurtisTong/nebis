@@ -26,7 +26,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { validateCorpus } from './eval-recall.mjs'
-import { evaluateKnowledgeAB } from '../packages/cli/src/experiment-ab.mjs'
+import { evaluateKnowledgeAB } from './eval-ab.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -56,6 +56,9 @@ function seedProjectStore(corpus) {
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.DSH_PROFILE_DIR
   delete env.NEBIS_TEAM_DIR
+  delete env.NEBIS_REMOTE_DIR
+  delete env.NEBIS_REMOTE_PROVIDER
+  delete env.NEBIS_TEAM_PUBLIC_KEY
 
   const init = spawnSync(process.execPath, [CLI_BIN, 'init', '--scope', 'project', '--json'], {
     cwd: project,
@@ -316,6 +319,10 @@ function pairedMetrics(offPairs, onPairs) {
   }
 }
 
+function isMockDriver(driver) {
+  return driver === 'mock' || /(?:^|\s)--simulate-agent(?:\s|$)/.test(String(driver ?? ''))
+}
+
 export function evaluateE2E({
   tasksPath = DEFAULT_TASKS,
   corpusPath = DEFAULT_CORPUS,
@@ -342,9 +349,10 @@ export function evaluateE2E({
   const { pairs: onPairs, ...on } = onRun
   const paired = pairedMetrics(offPairs, onPairs)
   const warnings = []
-  if (driver === 'mock') {
+  const mock = isMockDriver(driver)
+  if (mock) {
     warnings.push(
-      'mock-non-causal: mock driver mirrors expected-rule recall and is NOT causal effectiveness evidence; use --driver "<cmd>" with held-out tasks.',
+      'mock-non-causal: a deterministic or simulated driver mirrors expected-rule recall and is NOT causal effectiveness evidence; use --driver "<cmd>" with a real independent agent and held-out tasks.',
     )
   }
   if (path.resolve(tasksPath) === path.resolve(DEFAULT_TASKS) && path.resolve(corpusPath) === path.resolve(DEFAULT_CORPUS)) {
@@ -354,7 +362,7 @@ export function evaluateE2E({
   }
   return {
     driver,
-    causalValidity: driver === 'mock' ? 'mock-non-causal' : 'external-driver',
+    causalValidity: mock ? 'mock-non-causal' : 'external-driver',
     storeIsolation: isolatePerTask ? 'per-task' : 'per-mode',
     warnings,
     runsPerTask: runs,

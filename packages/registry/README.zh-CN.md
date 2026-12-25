@@ -49,16 +49,24 @@ nebis skills   # 读取优先级：项目 > 团队 > 个人 > 内置
 - `rollback --out <dir> --skill <name> [--to <ver|sha256>] --reason <text> [--write]`：对 `.history/` 快照执行 SHA-256 完整性校验（篡改即 fail-closed 拒绝），原子恢复正文并递增 patch 版本号。
 - `pr-summary --out <dir>`：校验发布摘要后输出可直接用于 Git PR 评论的 Markdown 评审摘要与 Checklist。
 
+## 离线 Ed25519 发布签名
+
+- `keygen --json` 使用内置 `node:crypto` 生成 Ed25519 密钥对（`publicKeyPem`、`privateKeyPem`、`keyId`），不联网、不引入第三方依赖。
+- `sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` 先校验发布目录，再把规范摘要签入 `nebis-team.sig`（`schema: 1`、`ed25519`，绑定 id/version/digest）。`publisher`/`approver` 只是可选来源元数据，registry 不内置账号/RBAC 或审批身份闸门；审阅仍是绑定 `manifest.digest` 的本地决定文件（`--review`）。
+- `verify --out <dir> --public-key <public-key.pem> [--json]` 校验发布目录与签名；清单/签名缺失或被篡改、公钥不匹配时退出 `3`。
+- 团队模式下当 `nebis-team.json` 的 `policy.skills.requireSignature` 为 `true` 时，内核重算清单发布摘要并仅信任 `policy.skills.trustedPublicKeys`（不读取本机环境变量公钥）；`extends` 继承在父子双方都固定公钥时只保留交集，子团队不能扩大父级信任根。
+
 ## 命令与参数
 
 - `plan` / `publish [--write]`：预览或写入团队目录（最后写清单以保证原子性；内容未变时不产生 diff；保留 `deprecated`/`revoked`/`mandatory`/`kind`/`policy`/`extends` 治理状态）。
 - `revoke --skill <name> --reason <text> [--write]`：撤销已发布技能并移除活跃正文。
 - `rollback --skill <name> [--to <ver|sha256>] --reason <text> [--write]`：从已校验的 `.history/` 快照回滚技能版本。
 - `pr-summary`：生成 Markdown 格式的 PR 评审摘要。
-- `status [--from <receipts...>]`：查看当前已发布的团队技能、owner 与消费覆盖。
+- `keygen` / `sign --key <path>` / `verify --public-key <path>`：离线 Ed25519 签名与验签（`nebis-team.sig`）。
+- `status [--from <receipts...>]`：查看当前已发布的团队技能（含清单中的 `version` 与 `history[]`）、owner 与消费覆盖。
 - `verify [--expect <digest>]`：校验磁盘正文与清单摘要，发现篡改或不一致退出 `3`。
 - `receipt --consumer <alias>` / `feedback --from <files>`：签发消费端校验收据并汇总各端版本更新情况。
 
-常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--owner <skill=owner>`、`--resolution <file>`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--skill <name>`、`--to <ver|sha256>`、`--reason <text>`、`--version-string <v>`、`--write`、`--json`。
+常用参数：`--from <paths>`、`--out <dir>`、`--id` / `--name`、`--min-stores <n>`（默认 `2`）、`--allow` / `--deny`、`--owner <skill=owner>`、`--resolution <file>`、`--review <file>`（启用离线审批文件校验 `manifest.digest`）、`--skill <name>`、`--to <ver|sha256>`、`--reason <text>`、`--version-string <v>`、`--key <path>`（`sign` 私钥 PEM）、`--public-key <path>`（`verify` 公钥 PEM）、`--publisher <name>` / `--approver <name>`（可选签名来源）、`--write`、`--json`。
 
 MIT。见 [主 README](../../README.zh-CN.md)。

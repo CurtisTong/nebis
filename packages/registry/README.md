@@ -49,16 +49,24 @@ nebis skills   # Precedence: project > team > personal > builtin
 - `rollback --out <dir> --skill <name> [--to <ver|sha256>] --reason <text> [--write]` verifies the archived snapshot’s SHA-256 fail-closed, restores `skills/<name>/SKILL.md`, bumps patch version, and updates `manifest.digest`.
 - `pr-summary --out <dir>` verifies the release and renders a Markdown PR review table (skill class, status, version, owner, digest) and reviewer checklist.
 
+## Offline Ed25519 release signatures
+
+- `keygen --json` generates an Ed25519 keypair (`publicKeyPem`, `privateKeyPem`, `keyId`) with built-in `node:crypto`; no network or extra dependencies.
+- `sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` verifies the release, signs its canonical digest into `nebis-team.sig` (`schema: 1`, algorithm `ed25519`, id/version/digest bound). `publisher`/`approver` are optional provenance metadata only — there is no RBAC or approval-identity gate in the registry; review remains a local digest-bound decision file (`--review`).
+- `verify --out <dir> --public-key <public-key.pem> [--json]` verifies the release and the signature against the supplied key; a missing/tampered manifest, signature, or mismatched key exits `3`.
+- Consumers running in team mode enforce the signature when `nebis-team.json` `policy.skills.requireSignature` is `true`; the kernel recomputes the manifest release digest and trusts only `policy.skills.trustedPublicKeys` (never a local environment key). Policy `extends` inheritance keeps only parent+child intersection keys when both pin keys, so a child team cannot broaden parent trust anchors.
+
 ## Commands & flags
 
 - `plan` / `publish [--write]` — preview or write team directory (manifest written last; unchanged content writes no diff; `deprecated`/`revoked`/`mandatory`/`kind`/`policy`/`extends` states preserved).
 - `revoke --skill <name> --reason <text> [--write]` — revoke a published skill and remove its active body.
 - `rollback --skill <name> [--to <ver|sha256>] --reason <text> [--write]` — restore a skill from a verified `.history/` snapshot.
 - `pr-summary` — render a Markdown PR review summary for GitHub/GitLab PR comments.
-- `status [--from <receipts...>]` — show currently published skills, owners and consumer coverage.
+- `keygen` / `sign --key <path>` / `verify --public-key <path>` — offline Ed25519 signing and verification (`nebis-team.sig`).
+- `status [--from <receipts...>]` — show currently published skills (including each skill's `version` and `history[]` from the manifest), owners and consumer coverage.
 - `verify [--expect <digest>]` — verify directory integrity and show notices (exits `3` on mismatch).
 - `receipt --consumer <alias>` / `feedback --from <files>` — generate consumer verification receipts and compare rollout freshness.
 
-Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--owner <skill=owner>`, `--resolution <file>`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--skill <name>`, `--to <ver|sha256>`, `--reason <text>`, `--version-string <v>`, `--write`, `--json`.
+Key flags: `--from <paths>`, `--out <dir>`, `--id` / `--name`, `--min-stores <n>` (default `2`), `--allow` / `--deny`, `--owner <skill=owner>`, `--resolution <file>`, `--review <file>` (require offline JSON approval matching `manifest.digest`), `--skill <name>`, `--to <ver|sha256>`, `--reason <text>`, `--version-string <v>`, `--key <path>` (private key PEM for `sign`), `--public-key <path>` (public key PEM for `verify`), `--publisher <name>` / `--approver <name>` (optional signature provenance), `--write`, `--json`.
 
 MIT. See [the main README](../../README.md).

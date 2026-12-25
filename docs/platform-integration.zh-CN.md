@@ -142,8 +142,11 @@ nebis remote team validate \
 | `nebis health --json` | `scope`、`window`、`skills[]`、`excluded`、`warnings[]`、`note` |
 | `nebis conflicts --json` | `scope`、`total`、`items[]`、`warnings[]`、`note` |
 | `nebis audit --json` | `windowDays`、`rows[]`、`usageTruncated[]`、`usageUnreadable[]`、`unreadable[]`、`usageRetentionDays`、`governance: { memory: [], policies: [] }` |
-| `node benchmarks/run-all.mjs --json` | `schema: 1`、`generatedAt`、`driver`、`suites`、`projects[]`、`baselineDiff` |
-| `nebis-registry status --json` | `schema`、`id`、`name`、`version`、`description`、`publishedAt`、`generatedBy`、`sources`、`skills`、`provenance`、`digest`、`present`、`outDir`（可选 `skills[name].owner` / `consumers`） |
+| `nebis status --json` | `version`、`activeScope`、`scopes[]`（每项含 `channels: { capture: { captured, dropped, total, successRate }, recall: { sessionsWithCapture, sessionsWithRecall, usageEvents, injectionRate } }`）、`counter`、`counters`、`reflectionDue`、`reflectWouldOpen`、`learnableInWindow`、`team` |
+| `nebis proposal show <id> --json` | `bucket`、`storeScope`、`proposal`、可选 `verificationStatus: { status, level: "behavioral" \| "structural" \| "unverified" \| "not-applicable", verified, label }`、`verificationRequired`、`measured`、`evidenceProvenance`、`notes`、`related` |
+| `nebis ui --json` | `scope`、`locale`、`source`、`generatedAt`、`days`、`projectName`、`summary`、`assets[]`、`pending[]`、`team`、`audit`、`warnings[]`、`note`、`health`、`conflicts`、`auditEntries[]`、`decaySuggestions[]`、`governanceHistory`，以及可选 `governance: { team, channels, ineffectiveSkills[] }` |
+| `node benchmarks/run-all.mjs --json` | `schema: 1`、`generatedAt`、`driver`、`suites`（含 `suites.e2e.driver` / `causalValidity` / `abAttribution`）、`projects[]`、`baselineDiff` |
+| `nebis-registry status --json` | `schema`、`id`、`name`、`version`、`description`、`publishedAt`、`generatedBy`、`sources`、`skills`（每项含 `version`、`history[]`，可选 `owner` / `consumers`）、`provenance`、`digest`、`present`、`outDir` |
 
 `versions[].decay` 示例：
 
@@ -175,11 +178,20 @@ nebis remote team validate \
       "bySlice": { "lexical": {}, "synonym": {}, "bilingual": {}, "negative": {} }
     },
     "e2e": {
+      "driver": "mock",
+      "causalValidity": "mock-non-causal",
       "knowledgeFixRate": 0,
       "regressionRate": 0,
       "passRateOff": 0,
       "passRateOn": 0,
-      "counts": { "offFailing": 0, "fixedOn": 0, "offPassing": 0, "regressedOn": 0 }
+      "counts": { "offFailing": 0, "fixedOn": 0, "offPassing": 0, "regressedOn": 0 },
+      "abAttribution": {
+        "trials": 0,
+        "control": { "fixRate": 0, "meanRework": 0, "totalRework": 0 },
+        "treatment": { "fixRate": 0, "meanRework": 0, "totalRework": 0 },
+        "delta": { "fixRateLift": 0, "reworkSaved": 0, "reworkReductionRate": 0, "meanTokenOverhead": 0 },
+        "attribution": []
+      }
     }
   },
   "projects": [
@@ -198,12 +210,19 @@ nebis remote team validate \
 }
 ```
 
-所有比率为 0–100 百分数；`knowledgeFixRate` 在 `offFailing === 0` 时为 `null`；`regressionRate` 在 `offPassing === 0` 时为 `0`。`--baseline` 计算 `baselineDiff.metrics[path].deltaPp`、`missing[]` 与 `alerts[]`；`--fail-on-regression` 在存在告警时退出码 `1`。
+所有比率为 0–100 百分数；`knowledgeFixRate` 在 `offFailing === 0` 时为 `null`；`regressionRate` 在 `offPassing === 0` 时为 `0`。提案 `risk` 取值为 `low` / `high` / `critical`（`critical` 不可自动合入，也不可用 `--force` 绕过）；`proposal show --json` 的 `verificationStatus.level` 取值为 `behavioral` / `structural` / `unverified` / `not-applicable`。`suites.e2e.abAttribution` 为配对的 OFF/ON 归因评估，比率/差值为 0–1 小数（`fixRate`、`fixRateLift`、`reworkReductionRate`）或次数（`meanRework`、`totalRework`、`reworkSaved`）；`driver=mock` 与包含 `--simulate-agent` 的模拟器均须标注 `causalValidity: "mock-non-causal"` 并附带对应 `warnings[]`，不得作为真实因果效果。`--baseline` 计算 `baselineDiff.metrics[path].deltaPp`、`missing[]` 与 `alerts[]`；`--fail-on-regression` 在存在告警时退出码 `1`。
 
 ### 5.3 `@nebis/registry` 团队侧元数据
 
 - `owner`：可选字符串 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，由 `nebis-registry publish --owner <skill>=<owner>` 写入 manifest `skills[name].owner`，未指定时沿用旧清单；缺失不影响校验；进入 release 摘要。
 - `consumers`：由 `nebis-registry feedback --from <receipts...>` 与 `nebis-registry status --from <receipts...> --json` 基于收据聚合，结构 `{ "total": 3, "upToDate": 2, "outdated": ["legacy-web"] }`；未传 `--from` 时 `status --json` 不输出 `consumers`（不伪造数据）；同一 consumer 出现冲突收据返回退出码 `3`。`feedback --json` 同时输出 `skillConsumers` 映射。
+- `version` / `history[]`：每个技能条目含自动语义版本（`version`，首次 `1.0.0`，正文变化递增 minor）与版本历史；`revoke` 标记 `revoked` 并移除活跃正文，`rollback --to <ver|sha256>` 校验 `.history/skills/<name>/<sha256>.md` 后恢复并递增 patch 版本；`pr-summary` 输出评审 Markdown 摘要。
+- 离线发布签名：`nebis-registry keygen --json` 生成 Ed25519 密钥对；`sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` 写入 `nebis-team.sig`（`schema: 1`、`ed25519`，绑定 `id` / `version` / 规范发布 `digest`）；`verify --out <dir> --public-key <public-key.pem> --json` 验签。`publisher`/`approver` 仅为可选来源元数据，registry 与内核不提供账号/RBAC 或审批流；审阅仍由 `--review <file>` 绑定 `manifest.digest` 完成。团队模式 `policy.skills.requireSignature: true` 时内核重算清单规范摘要并仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥。
+
+### 5.4 `@nebis/cli` SDK 导出面
+
+- `@nebis/cli`（`packages/cli/src/api.mjs`）仅导出内核原语：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`。
+- 基准评估器（如 `benchmarks/eval-ab.mjs` 的 `evaluateKnowledgeAB`）只存在于 `benchmarks/`，不进入 SDK 导出或 CLI `--json` 契约。
 
 ---
 

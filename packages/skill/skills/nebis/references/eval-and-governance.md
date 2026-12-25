@@ -7,7 +7,8 @@
 
 - **接入自动召回**：先用 `nebis adapters --apply --tool <id> --auto-recall` 预览（如 `zcode`、`claude-code`、`codex`），确认目标与授权后再加 `--write`；用 `nebis adapters --json` 查看各宿主的 `autoRecall` 能力。项目默认只查本库，`RECALL_SOURCES` 可显式增加团队、已晋升的用户记忆或内置技能，`RECALL_SEMANTIC_GROUPS` 可定义本地同义词。
 - **预算与去重**：默认每次最多 3 条、单次 1024 字节、约 320 Token，同一项目和宿主的同一会话近 24 小时累计上限 2048 字节（含提示头）；弱匹配、任务已明示要求、同会话已注入/已读取版本及只差标点的近似主张会自动跳过。
-- **预览召回**：运行 `nebis recall --preview --task-type bugfix -- "修复订单导出"` 检查 `policy`、提示头、剩余预算与 `skipped` 分类计数（传 `--tool <id> --session <id>` 可按指定会话预览且不写曝光）。`--task-type` 仅搭配 `--preview` 使用，覆盖 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 可按 `simple-qa`（默认 1 条 / 384B / 96 Token）、`bugfix`（3 条 / 768B / 192 Token）、`complex-dev` / `default`（继承全局上限）收紧预算。
+- **预览召回**：运行 `nebis recall --preview --task-type bugfix -- "修复订单导出"` 检查 `policy`、提示头、剩余预算与 `skipped` 分类计数（传 `--tool <id> --session <id>` 可按指定会话预览且不写曝光）。`--task-type` 仅搭配 `--preview` 使用，覆盖 `RECALL_TASK_TYPE`（默认 `auto`）。`RECALL_TASK_BUDGETS` 可按 `simple-qa`（默认 1 条 / 384B / 96 Token）、`bugfix`（3 条 / 768B / 192 Token）、`complex-dev` / `default`（继承全局上限）收紧预算。检索与自动召回读取记忆/技能声明的 `applicability`（`paths` 通配、`taskTypes`、`os`、`stack`/`languages`）；`nebis recall --path <files...>` 可显式传入逗号分隔文件路径做适用范围过滤与加权。负反馈只在 `health` / `nebis ui --json` 的 `ineffectiveSkills` 中提示，不会静默改变召回排序；降权须用 `knowledge govern --action demote|pause` 走 `reviewToken` 显式治理。
+- **状态通道指标**：`nebis status --json` 的每个 `scopes[]` 含 `channels.capture`（`captured` / `dropped` / `total` / `successRate`）与 `channels.recall`（`sessionsWithCapture` / `sessionsWithRecall` / `usageEvents` / `injectionRate`），用于区分采集成功率与召回注入率。
 - **复发复查**：判断某条提案合入后是否仍出现同类失败时，运行只读命令 `nebis recurrence <id> --days 7 --json`。报告实际窗口、匹配会话数与分母，注明缺失或歧义证据；`observed` 表示新会话出现相同引用，`not-observed` 仅表示当前样本未发现，`insufficient-data` 表示样本不足。不要从摘要还原原文，也不要仅凭未复发推断因果收益。
 
 ## 今日待办、知识治理与重复纠正

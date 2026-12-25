@@ -100,6 +100,7 @@ function memoryProposalHash(p) {
     p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]
   if (p.when !== undefined || p.notWhen !== undefined) fields.push(p.when, p.notWhen)
   if (p.aliases !== undefined) fields.push(p.aliases)
+  if (p.applicability !== undefined) fields.push(p.applicability)
   return sha256(JSON.stringify(fields))
 }
 
@@ -179,7 +180,7 @@ export function memoryHash(entry) {
     evidence: entry.evidence ?? [],
   };
   const fields = entry.hashVersion === 2
-    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases', 'applicability']
+    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases', 'applicability', 'confidence', 'verificationTier']
     : ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']
   for (const field of fields) {
     if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]
@@ -409,7 +410,7 @@ export function replayLedger(scope, opts = {}) {
  */
 function inheritedLifecycle(proposal, target) {
   const out = {}
-  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases']) {
+  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases', 'applicability', 'confidence', 'verificationTier']) {
     if (proposal[field] !== undefined) out[field] = proposal[field]
     else if (target[field] !== undefined) out[field] = target[field]
   }

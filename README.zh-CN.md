@@ -165,6 +165,8 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 `AUTO_MERGE_MEMORY_ADD`（默认 `false`，安全优先）显式开启为 `true` 后，会在 `reflect --done` 时自动合入低风险、声明且推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出；默认保持全人工审阅。提案本身不得修改 `config.json`。
 
+`nebis recall -- "关键词"` 还可传 `--path <files>`（逗号分隔路径）按记忆/技能声明的 `applicability` 过滤并加权；`nebis status --json` 的每个作用域输出 `channels.capture` / `channels.recall` 指标；`nebis ui --json` 的 `governance` 块汇总团队策略状态、双通道健康度与 `ineffectiveSkills` 建议。负反馈不会静默改变召回排序，需要显式 `knowledge govern --action demote|pause`（带 `reviewToken`）才生效。
+
 ## 能力层级
 
 | 工具 | 层级 | 说明 |
@@ -369,7 +371,7 @@ nebis remote provider doctor
 
 ## 已知局限
 
-- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队策略与项目配置采用单调收紧交集（项目只能更严，不能放宽团队约束），并支持下发 `policy.skills.verificationRules`、`requireDigest` 及离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`）。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
+- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest` 及离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥）。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。通过 `nebis replay run` 执行未隔离的 `local` 回放必须显式传入 `--allow-unsafe-local`；打开 `REPLAY_REQUIRE_ISOLATION` 后，即使传入该参数，解析为本地执行器的任务也会在启动任何命令前被拒绝。Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。

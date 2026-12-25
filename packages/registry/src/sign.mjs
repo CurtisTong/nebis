@@ -32,19 +32,10 @@ export function generateSigningKeyPair() {
 
 export function signRelease(
   outDir,
-  { privateKeyPem, publicKeyPem = null, keyId = null, publisher = null, approver = null, enforceFourEyes = true, write = false } = {},
+  { privateKeyPem, publicKeyPem = null, keyId = null, publisher = null, approver = null, write = false } = {},
 ) {
   if (typeof privateKeyPem !== 'string' || !privateKeyPem.includes('BEGIN PRIVATE KEY')) {
     throw new RegistryError('signRelease requires a PEM-encoded Ed25519 private key')
-  }
-  if (
-    enforceFourEyes &&
-    typeof publisher === 'string' &&
-    typeof approver === 'string' &&
-    publisher.trim() !== '' &&
-    publisher.trim().toLowerCase() === approver.trim().toLowerCase()
-  ) {
-    throw new RegistryError('four-eyes violation: publisher and approver must be distinct identities')
   }
   const verified = verifyRelease(outDir)
   const privateKey = crypto.createPrivateKey(privateKeyPem)

@@ -102,6 +102,17 @@ export const JSON_CONTRACT = {
       'reflectWouldOpen', 'learnableInWindow', 'team',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
+    probes: [
+      ['scopes[].channels', 'object'],
+      ['scopes[].channels.capture.captured', 'number'],
+      ['scopes[].channels.capture.dropped', 'number'],
+      ['scopes[].channels.capture.total', 'number'],
+      ['scopes[].channels.capture.successRate', 'number|null'],
+      ['scopes[].channels.recall.sessionsWithCapture', 'number'],
+      ['scopes[].channels.recall.sessionsWithRecall', 'number'],
+      ['scopes[].channels.recall.usageEvents', 'number'],
+      ['scopes[].channels.recall.injectionRate', 'number|null'],
+    ],
   },
   doctor: {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
@@ -124,7 +135,7 @@ export const JSON_CONTRACT = {
     required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
     allowed: [
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
-      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'related',
+      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'applicability', 'related',
     ],
   },
   // `notes` is always present (an empty array when there is nothing to say), so
@@ -139,6 +150,12 @@ export const JSON_CONTRACT = {
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
     allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
+    probes: [
+      ['verificationStatus.status', 'string'],
+      ['verificationStatus.level', 'enum:behavioral|structural|unverified|not-applicable'],
+      ['verificationStatus.verified', 'boolean'],
+      ['verificationStatus.label', 'string'],
+    ],
   },
   'proposal accept': {
     required: ['id', 'applied', 'risk'],
@@ -177,6 +194,7 @@ export const JSON_CONTRACT = {
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
       'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
+      'scoreSpec', 'contract',
     ],
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,
@@ -432,9 +450,9 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array'], ['total', 'number']],
   },
   ui: {
-    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'governance', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
+    required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
     allowed: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'written', 'health', 'conflicts', 'governance', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
-    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array'], ['governance', 'object'], ['auditEntries', 'array'], ['decaySuggestions', 'array'], ['governanceHistory', 'object']],
+    probes: [['source', 'enum:store|example'], ['summary.totalAssets', 'number'], ['assets', 'array'], ['pending', 'array'], ['team.assets', 'array'], ['governance', 'object'], ['governance.channels', 'object'], ['governance.team', 'object'], ['governance.ineffectiveSkills', 'array'], ['auditEntries', 'array'], ['decaySuggestions', 'array'], ['governanceHistory', 'object']],
   },
   add: {
     required: ['scope', 'id', 'kind', 'target', 'claim', 'applied', 'exported'],

@@ -62,7 +62,9 @@ before.
 | `provider` | no | where the directory comes from, for a human reading `doctor` |
 | `description` | no | one line, informational |
 | `skills` | no | per-skill governance: `{ "<name>": { "status": "published" \| "deprecated" \| "revoked", "reason": "…", "since": "…" } }` |
-| `policy` | no | team security & publish policy (`replay.requireIsolation`, `replay.requireImageDigest`, `autoMergeMemoryAdd`, `publish.{enabled,allowSkills,denyProjects,slugPrefix}`). When omitted in team mode, strict defaults apply (fail-closed); unknown or invalid keys inside `policy` invalidate the manifest and override/block local `config.json` switches. |
+| `policy` | no | team security & publish policy (`replay.requireIsolation`, `replay.requireImageDigest`, `autoMergeMemoryAdd`, `publish.{enabled,allowSkills,denyProjects,slugPrefix}`, optional `skills.{requireDigest,requireMandatoryDigest,requireSignature,trustedPublicKeys,verification,verificationRules}`). When omitted in team mode, strict defaults apply (fail-closed); unknown or invalid keys inside `policy` invalidate the manifest and override/block local `config.json` switches. |
+| `extends` | no | optional array (≤4) of relative parent team paths; parent mandatory/revoked policy propagates downward, parent security policy can only tighten, and when both parent and child pin `trustedPublicKeys` only the intersection remains. |
+| `digest` | no | registry release digest; required when `policy.skills.requireSignature: true`. The kernel recomputes it from the manifest (including skill bodies' hashes) before trusting `nebis-team.sig`; a stale digest left after editing the manifest fails closed. |
 
 Unknown top-level fields outside `policy` are ignored so providers can add their
 own metadata without breaking older kernels; inside `policy`, unknown or invalid
@@ -104,6 +106,27 @@ rule or drop a published one.
 That is the whole governance surface. Approval trails, release channels,
 per-project assignment, expiry and usage analytics belong to the registry that
 produces the directory, and this map is how its decisions reach the kernel.
+
+### Offline Ed25519 signatures
+
+When `policy.skills.requireSignature` is `true`, the team directory may carry a
+`nebis-team.sig` produced by `nebis-registry sign`:
+
+```json
+{ "schema": 1, "algorithm": "ed25519", "keyId": "…", "id": "platform",
+  "version": "1.2.0", "digest": "<release digest>", "signature": "<base64>",
+  "signedAt": "…", "provenance": { "publisher": "…", "approver": "…" } }
+```
+
+The kernel verifies the signature over `nebis-team/v1:<id>:<version>:<digest>`
+using **only** the PEM public keys in `policy.skills.trustedPublicKeys` (a local
+`NEBIS_TEAM_PUBLIC_KEY` environment variable is ignored). It re-computes the
+release digest from the manifest instead of trusting the `digest` field, so any
+manifest/skill/policy edit invalidates the old signature until re-signed. Missing
+signature, no trusted key, digest mismatch and signature failure all fail closed
+(`signature-missing` / `signature-untrusted` / `signature-invalid`).
+`publisher`/`approver` are optional provenance metadata, not an identity/RBAC
+approval gate.
 
 ## Precedence
 

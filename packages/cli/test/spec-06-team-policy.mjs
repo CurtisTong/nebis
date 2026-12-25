@@ -346,7 +346,7 @@ test('SPEC-06 reflect-submit submission.auto cannot auto-merge in team mode', (t
   assert.equal(fs.readdirSync(pending).length, 1)
 })
 
-test('N-002: applyTeamPolicy enforces monotonic intersection and propagates skill verification rules', (t) => {
+test('N-002: applyTeamPolicy force-overrides local config and propagates skill verification rules', (t) => {
   const fx = sandbox(t)
   writeManifest(fx.team, {
     policy: {
@@ -354,7 +354,7 @@ test('N-002: applyTeamPolicy enforces monotonic intersection and propagates skil
       replay: { requireIsolation: false, requireImageDigest: false },
       publish: { enabled: true, allowSkills: true, denyProjects: ['team-secret'] },
       skills: {
-        verification: 'before-after',
+        verification: 'replay',
         verificationRules: [{ match: { namePrefix: 'sec-' }, require: 'replay' }],
       },
     },
@@ -362,25 +362,28 @@ test('N-002: applyTeamPolicy enforces monotonic intersection and propagates skil
   const state = resolveTeamMode({ cwd: fx.project, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team }, config: {} })
   assert.equal(state.valid, true)
 
-  // Local project is STRICTER than team: monotonic intersection keeps local's stricter bounds.
-  const stricterLocal = {
+  // SPEC-06 §3.4: team policy overrides same-name local config fields; local
+  // values cannot disable a team switch or relax its verification policy.
+  const local = {
     AUTO_MERGE_MEMORY_ADD: false,
-    REPLAY_REQUIRE_ISOLATION: true,
-    REPLAY_REQUIRE_IMAGE_DIGEST: true,
+    REPLAY_REQUIRE_ISOLATION: false,
+    REPLAY_REQUIRE_IMAGE_DIGEST: false,
     PUBLISH_ENABLED: false,
     PUBLISH_ALLOW_SKILLS: false,
     PUBLISH_DENY_PROJECTS: ['local-secret'],
     SKILL_VERIFICATION: 'before-after',
     SKILL_VERIFICATION_RULES: [{ match: { namePrefix: 'sec-' }, require: 'before-after' }],
   }
-  const effective = applyTeamPolicy(stricterLocal, state)
-  assert.equal(effective.AUTO_MERGE_MEMORY_ADD, false)
-  assert.equal(effective.REPLAY_REQUIRE_ISOLATION, true)
-  assert.equal(effective.REPLAY_REQUIRE_IMAGE_DIGEST, true)
-  assert.equal(effective.PUBLISH_ENABLED, false)
-  assert.equal(effective.PUBLISH_ALLOW_SKILLS, false)
-  assert.deepEqual(effective.PUBLISH_DENY_PROJECTS, ['local-secret', 'team-secret'])
-  // Team's `sec-* -> replay` rule precedes project's attempt to downgrade it to `before-after`.
+  const effective = applyTeamPolicy(local, state)
+  assert.equal(effective.AUTO_MERGE_MEMORY_ADD, true)
+  assert.equal(effective.REPLAY_REQUIRE_ISOLATION, false)
+  assert.equal(effective.REPLAY_REQUIRE_IMAGE_DIGEST, false)
+  assert.equal(effective.PUBLISH_ENABLED, true)
+  assert.equal(effective.PUBLISH_ALLOW_SKILLS, true)
+  assert.deepEqual(effective.PUBLISH_DENY_PROJECTS, ['team-secret'])
+  assert.equal(effective.SKILL_VERIFICATION, 'replay')
+  // Team rules precede local ones, so a local rule cannot override the team's
+  // stricter verification requirement.
   assert.equal(effective.SKILL_VERIFICATION_RULES[0].require, 'replay')
   assert.equal(effective.SKILL_VERIFICATION_RULES[0].match.namePrefix, 'sec-')
 })

@@ -183,6 +183,12 @@ function combine(state, sources, text, token, at, evidence, overrides = {}) {
     }
   }
   if (aliases.size > 0) row.aliases = [...aliases.values()].slice(0, 12)
+  for (const field of ['applicability', 'confidence', 'verificationTier']) {
+    if (sources.every((source) => source[field] !== undefined &&
+      JSON.stringify(source[field]) === JSON.stringify(sources[0][field]))) {
+      row[field] = sources[0][field]
+    }
+  }
   assertMemoryLifecycle({ ...row, scope: 'memory' })
   check(!state.names.has(row.id), '新记忆编号冲突，请重新预览。')
   return row

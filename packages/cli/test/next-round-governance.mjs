@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -14,13 +15,26 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { buildHealth, effectivenessPenalties } from '../src/health.mjs'
-import { evaluateKnowledgeAB } from '../src/experiment-ab.mjs'
-import { loadTeam } from '../src/team.mjs'
+import { evaluateKnowledgeAB } from '../../../benchmarks/eval-ab.mjs'
+import { loadTeam, mergeStrictTeamPolicy } from '../src/team.mjs'
 import { initScope, layout, writeSkill } from '../src/store.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')
 const registryBin = path.join(repoRoot, 'packages', 'registry', 'bin', 'nebis-registry.mjs')
+
+function releaseDigestOf(raw) {
+  const hash = (value) => crypto.createHash('sha256').update(JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
+      : v,
+  )).digest('hex')
+  const { schema, id, version, digest, publishedAt, ...metadata } = raw
+  const skills = Object.fromEntries(Object.entries(metadata.skills ?? {})
+    .filter(([, state]) => state && state.status !== 'revoked' && typeof state.sha256 === 'string')
+    .map(([name, state]) => [name, state.sha256]))
+  return hash({ schema, id, version, metadataHash: hash(metadata), skills })
+}
 
 function makeSandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-next-')))
@@ -44,7 +58,7 @@ function makeSandbox(t) {
   return { root, home, project, env, run }
 }
 
-test('N-011: negative-feedback loop flags ineffective skills in health and demotes them in recall', (t) => {
+test('N-011: negative-feedback loop surfaces ineffective skills without silently demoting recall ranking', (t) => {
   const fx = makeSandbox(t)
   initScope('project', { cwd: fx.project })
 
@@ -93,16 +107,16 @@ test('N-011: negative-feedback loop flags ineffective skills in health and demot
   assert.equal(penalties.get('cache-bad')?.effectiveness, 'ineffective')
   assert.ok(penalties.get('cache-bad')?.factor < 1)
 
-  // Recall ranks cache-good ABOVE cache-bad due to negative-feedback demotion
+  // SPEC-10 forbids silent demotion: recall ranking is NOT changed without an
+  // explicit governance decision. The ineffective skill is surfaced by
+  // health / effectivenessPenalties as a suggestion instead.
   const rec = fx.run(cliBin, ['recall', '--json', 'Redis cache timeout troubleshooting'])
   assert.equal(rec.status, 0, rec.stderr)
   const payload = JSON.parse(rec.stdout)
   const items = payload.results ?? payload.hits ?? []
-  const names = items.map((h) => h.id ?? h.name)
-  assert.equal(names[0], 'cache-good')
   const badHit = items.find((h) => (h.id ?? h.name) === 'cache-bad')
-  assert.equal(badHit?.ranking?.source, 'effectiveness')
-  assert.equal(badHit?.ranking?.reason, 'ineffective')
+  assert.notEqual(badHit?.ranking?.source, 'effectiveness')
+  assert.ok(items.some((h) => (h.id ?? h.name) === 'cache-good'))
 })
 
 test('N-012: registry CLI keygen/sign/verify and runtime loadTeam requireSignature enforce Ed25519 trust', (t) => {
@@ -146,7 +160,8 @@ test('N-012: registry CLI keygen/sign/verify and runtime loadTeam requireSignatu
   assert.equal(verJson.signature.verified, true)
   assert.equal(verJson.signature.keyId, kp.keyId)
 
-  // Runtime loadTeam with policy.skills.requireSignature: true
+  // Runtime loadTeam with policy.skills.requireSignature: true. The policy is
+  // part of the manifest, so it must be signed again after editing it.
   const manifestFile = path.join(outDir, 'nebis-team.json')
   const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
   manifest.policy = {
@@ -155,14 +170,52 @@ test('N-012: registry CLI keygen/sign/verify and runtime loadTeam requireSignatu
       trustedPublicKeys: [kp.publicKeyPem],
     },
   }
+  manifest.digest = releaseDigestOf(manifest)
   fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), 'utf8')
+  const resigned = fx.run(registryBin, [
+    'sign', '--out', outDir, '--key', privPath, '--write', '--json',
+  ])
+  assert.equal(resigned.status, 0, resigned.stderr)
 
   // Valid signature loads cleanly
   const loadedOk = loadTeam({ cwd: fx.project, home: fx.home, env: { ...fx.env, NEBIS_TEAM_DIR: outDir } })
   assert.equal(loadedOk.usable, true)
   assert.equal(loadedOk.skills.length, 1)
 
-  // Missing signature fails closed
+  // Tampering the manifest without re-signing (even keeping a stale digest)
+  // fails verification against the recomputed release digest.
+  const tampered = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  tampered.name = 'Tampered Team'
+  fs.writeFileSync(manifestFile, JSON.stringify(tampered, null, 2), 'utf8')
+  const loadedTampered = loadTeam({ cwd: fx.project, home: fx.home, env: { ...fx.env, NEBIS_TEAM_DIR: outDir } })
+  assert.equal(loadedTampered.usable, false)
+  assert.ok(loadedTampered.problems.some((p) => p.kind === 'signature-invalid'))
+
+  // Restore signed manifest, then verify a locally injected env key cannot
+  // extend the team manifest's trust anchors.
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), 'utf8')
+  const other = fx.run(registryBin, ['keygen', '--json'])
+  const otherKey = JSON.parse(other.stdout).publicKeyPem
+  const noKeys = JSON.parse(JSON.stringify(manifest))
+  delete noKeys.policy.skills.trustedPublicKeys
+  noKeys.digest = releaseDigestOf(noKeys)
+  fs.writeFileSync(manifestFile, JSON.stringify(noKeys, null, 2), 'utf8')
+  const resignedNoKeys = fx.run(registryBin, ['sign', '--out', outDir, '--key', privPath, '--write', '--json'])
+  assert.equal(resignedNoKeys.status, 0, resignedNoKeys.stderr)
+  const loadedNoKeys = loadTeam({ cwd: fx.project, home: fx.home, env: { ...fx.env, NEBIS_TEAM_DIR: outDir } })
+  assert.equal(loadedNoKeys.usable, false)
+  assert.ok(loadedNoKeys.problems.some((p) => p.kind === 'signature-untrusted'))
+  const envKeyIgnored = loadTeam({
+    cwd: fx.project,
+    home: fx.home,
+    env: { ...fx.env, NEBIS_TEAM_DIR: outDir, NEBIS_TEAM_PUBLIC_KEY: otherKey },
+  })
+  assert.equal(envKeyIgnored.usable, false, 'env-supplied key must not be consulted')
+  assert.ok(envKeyIgnored.problems.some((p) => p.kind === 'signature-untrusted'))
+
+  // Restore the trusted-key manifest, then missing signature fails closed.
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), 'utf8')
+  assert.equal(fx.run(registryBin, ['sign', '--out', outDir, '--key', privPath, '--write', '--json']).status, 0)
   fs.unlinkSync(path.join(outDir, 'nebis-team.sig'))
   const loadedMissing = loadTeam({ cwd: fx.project, home: fx.home, env: { ...fx.env, NEBIS_TEAM_DIR: outDir } })
   assert.equal(loadedMissing.usable, false)
@@ -227,9 +280,8 @@ test('P2: evaluateKnowledgeAB quantifies rework savings and per-knowledge effect
   assert.equal(bad.reworkSaved, -2)
 })
 
-test('N-015: four-eyes approval and authorized approvers RBAC block self-approval and unauthorized reviewers', async (t) => {
+test('N-015: review approval stays digest-bound without introducing RBAC or approval identity gates', async (t) => {
   const { checkReview } = await import('../../registry/src/governance.mjs')
-  const { generateSigningKeyPair, signRelease } = await import('../../registry/src/sign.mjs')
   const fx = makeSandbox(t)
   const digest = 'a'.repeat(64)
   const reviewFile = path.join(fx.root, 'review.json')
@@ -239,37 +291,29 @@ test('N-015: four-eyes approval and authorized approvers RBAC block self-approva
     'utf8',
   )
 
-  // Authorized distinct approver succeeds
-  const ok = checkReview(reviewFile, digest, { approvers: ['alice', 'bob'], publisher: 'charlie' })
+  // A local review file bound to the digest approves without any approvers/RBAC
+  // list; extra options cannot turn review into an identity/RBAC gate.
+  const ok = checkReview(reviewFile, digest, { approvers: ['bob'], publisher: 'alice' })
   assert.equal(ok.reviewer, 'alice')
-
-  // Unauthorized reviewer blocked
-  assert.throws(
-    () => checkReview(reviewFile, digest, { approvers: ['bob', 'dave'], publisher: 'charlie' }),
-    /authorized approvers/,
-  )
-
-  // Four-eyes self-approval blocked
-  assert.throws(
-    () => checkReview(reviewFile, digest, { approvers: ['alice'], publisher: 'alice' }),
-    /four-eyes violation/,
-  )
-
-  // signRelease enforces four-eyes when publisher === approver
-  const kp = generateSigningKeyPair()
-  assert.throws(
-    () =>
-      signRelease(fx.root, {
-        privateKeyPem: kp.privateKeyPem,
-        publisher: 'alice',
-        approver: 'Alice',
-        write: false,
-      }),
-    /four-eyes violation/,
-  )
+  assert.equal(ok.decision, 'approved')
+  assert.throws(() => checkReview(reviewFile, 'b'.repeat(64)), /review digest mismatch/)
 })
 
-test('N-020: @nebis/cli public SDK api.mjs exports governance, recall, verification, and A/B primitives', async () => {
+test('N-012b: inherited teams intersect trustedPublicKeys so a child cannot broaden parent trust anchors', () => {
+  const keyA = '-----BEGIN PUBLIC KEY-----\nAAA\n-----END PUBLIC KEY-----'
+  const keyB = '-----BEGIN PUBLIC KEY-----\nBBB\n-----END PUBLIC KEY-----'
+  const parent = { skills: { requireSignature: true, trustedPublicKeys: [keyA] } }
+  const broadChild = { skills: { requireSignature: true, trustedPublicKeys: [keyA, keyB] } }
+  const merged = mergeStrictTeamPolicy(parent, broadChild)
+  assert.deepEqual(merged.skills.trustedPublicKeys, [keyA])
+  const disjoint = mergeStrictTeamPolicy(parent, { skills: { requireSignature: true, trustedPublicKeys: [keyB] } })
+  assert.deepEqual(disjoint.skills.trustedPublicKeys ?? [], [])
+  // A child without keys inherits the parent's anchors.
+  const inherit = mergeStrictTeamPolicy(parent, { skills: { requireSignature: true } })
+  assert.deepEqual(inherit.skills.trustedPublicKeys, [keyA])
+})
+
+test('N-020: @nebis/cli public SDK api.mjs exports governance and verification primitives only', async () => {
   const api = await import('../src/api.mjs')
   for (const fn of [
     'main',
@@ -286,9 +330,9 @@ test('N-020: @nebis/cli public SDK api.mjs exports governance, recall, verificat
     'verifyReplayContract',
     'buildHealth',
     'effectivenessPenalties',
-    'evaluateKnowledgeAB',
     'verificationStatusOf',
   ]) {
     assert.equal(typeof api[fn], 'function', `api.mjs missing export ${fn}`)
   }
+  assert.equal(api.evaluateKnowledgeAB, undefined, 'benchmark evaluators stay under benchmarks/')
 })

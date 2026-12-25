@@ -17,18 +17,23 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
    - `--corpus <path>` and `--queries <path>` override the default fixtures, e.g. `--corpus benchmarks/recall/corpus-aliases.json`. `benchmarks/run-all.mjs` reports both the `corpus.json` baseline and the `corpus-aliases.json` lift separately.
 
 3. **E2E On/Off Comparison (`benchmarks/eval-e2e.mjs`)**
-   - Tasks: `benchmarks/e2e/tasks.json` (10 deterministic tasks with `antiPattern` recurrence checks and `requiredPattern` pass checks).
+   - Tasks: `benchmarks/e2e/tasks.json` (10 deterministic tasks with `antiPattern` recurrence checks and `requiredPattern` pass checks). Held-out fixtures: `benchmarks/e2e/holdout-tasks.json` (7 tasks) + `benchmarks/e2e/holdout-corpus.json`, disjoint from the default fixtures and secret-scanned; pass them with `--tasks` / `--corpus`.
    - Modes: `off` vs `on`, N runs per task in isolated temp workspaces. Both seed memory and skills from `benchmarks/recall/corpus.json` by default (overridable via `--corpus`, with memory `notWhen`/`keywords`/`aliases` preserved).
    - Scoring: pass = `requiredPattern` matches and `antiPattern` does not; recurrence is tracked separately. Tokens are estimated as UTF-8 bytes / 4. With mock ON, recalled tokens are added to input tokens.
    - Drivers:
      - `--driver mock` (default): deterministic offline driver for CI/baseline wiring only. Mock ON only emits the good answer when the expected rule is recalled, so its pass rate mirrors expected-rule recall and is not evidence of real effectiveness.
-     - `--driver "<cmd>"`: external agent/LLM wrapper reading JSON from stdin and printing `{ "output": "...", "inputTokens": 0, "outputTokens": 0 }`. Payload: `{ mode, nebisEnabled, runIndex, task, recalledIds, recalledText, recalledTokens }`; `task` is redacted to `{ id, title, prompt }` so scoring fields (`expectedRuleId`, `antiPattern`, `requiredPattern`, `mockOffOutput`, `mockOnOutput`) never reach the driver. Use an independent model/agent for meaningful effectiveness evidence and record the driver command with the report.
+     - `--driver "<cmd>"`: external agent/LLM wrapper reading JSON from stdin and printing `{ "output": "...", "inputTokens": 0, "outputTokens": 0 }`. Payload: `{ mode, nebisEnabled, runIndex, task, recalledIds, recalledText, recalledTokens }`; `task` is redacted to `{ id, title, prompt }` so scoring fields (`expectedRuleId`, `antiPattern`, `requiredPattern`, `mockOffOutput`, `mockOnOutput`) never reach the driver. The command is split into argv and spawned without a shell (no command injection). `benchmarks/drivers/cli-driver.mjs` forwards stdin to `NEBIS_DRIVER_CMD` or runs a deterministic `--simulate-agent` protocol fixture. Use an independent model/agent for meaningful effectiveness evidence and record the driver command with the report.
+     - **Causal validity label**: `causalValidity` is `mock-non-causal` for both `driver=mock` and any driver command containing `--simulate-agent` (such as the CLI simulator fixture), with a `mock-non-causal:` warning; only a non-mock, non-simulated driver is labeled `external-driver`. Simulator results exercise the protocol and are never causal proof.
+   - **A/B attribution (`abAttribution`)**: paired OFF/ON trials per `(taskId, runIndex)` with `control`/`treatment` `{ passed, reworkCount, tokens }` and treatment `knowledgeUsed=recalledIds`. Metrics are counts/rates, not percentages: `trials`; `control` / `treatment` `fixRate` (`passed/trials`), `meanRework` (`totalRework/trials`), `totalRework`; `delta.fixRateLift` (`treatment.fixRate - control.fixRate`), `delta.reworkSaved` (`control.totalRework - treatment.totalRework`), `delta.reworkReductionRate` (`reworkSaved/control.totalRework`, 0 when no control rework), `delta.meanTokenOverhead` (mean `treatment.tokens - control.tokens`); per-knowledge `attribution[]` (`id`, `trials`, `fixRateLift`, `reworkSaved`, `verdict` = `effective` / `neutral` / `harmful`). Implemented in `benchmarks/eval-ab.mjs` (benchmark code stays outside `packages/cli/src/`).
+
+4. **Knowledge A/B Attribution (`benchmarks/eval-ab.mjs`)**
+   - Pure deterministic evaluator `evaluateKnowledgeAB(trials)` used by `eval-e2e.mjs`; remains benchmark-only and is not exported from the CLI kernel SDK or `--json` command surface.
 
 ## Unified report (`schema: 1`)
 
 `benchmarks/run-all.mjs` emits a unified JSON report (0–100 percentage values):
 
-- `suites.corrections`, `suites.recall` (with `bySlice.lexical|synonym|bilingual|negative` and per-slice `precision` / `falseRecallRate`), optional `suites.recallAliases`, and `suites.e2e` (`knowledgeFixRate`, `regressionRate`, `passRateOff`, `passRateOn`, `counts`);
+- `suites.corrections`, `suites.recall` (with `bySlice.lexical|synonym|bilingual|negative` and per-slice `precision` / `falseRecallRate`), optional `suites.recallAliases`, and `suites.e2e` (`knowledgeFixRate`, `regressionRate`, `passRateOff`, `passRateOn`, `counts`, `driver`, `causalValidity`, `abAttribution`);
 - `e2e` pairs each `(taskId, runIndex)` across OFF/ON: **Knowledge Fix Rate** = fixedOn / offFailing (`null` when `offFailing === 0`); **Regression Rate** = regressedOn / offPassing (`0` when `offPassing === 0`);
 - `projects[]` runs the built-in multi-stack manifest (`benchmarks/projects/manifest.json`, `backend-api` + `web-ui`, each with at least 2 fix tasks and 2 regression-guard tasks);
 - legacy top-level `corrections` / `recall` / `recallAliases` / `e2e` mirrors remain for existing scripts.
@@ -51,6 +56,7 @@ node benchmarks/run-all.mjs --projects benchmarks/projects/manifest.json --markd
 node benchmarks/eval-corrections.mjs --show-errors 15
 node benchmarks/eval-recall.mjs --show-errors 15
 node benchmarks/eval-e2e.mjs --runs 3 --driver mock
+node benchmarks/eval-e2e.mjs --tasks benchmarks/e2e/holdout-tasks.json --corpus benchmarks/e2e/holdout-corpus.json --driver "node benchmarks/drivers/cli-driver.mjs"  # with NEBIS_DRIVER_CMD set to a real agent CLI
 ```
 
 Regression gates in `packages/cli/test/eval-benchmarks.mjs` lock core floors (corrections P/R/F1, recall R@3 / lexical precision / false recall, e2e fix rate ≥ 80 and regression rate `0`, per-project fix rate ≥ 60 / false recall ≤ 20 / regression rate `0`) and validate schema, multi-project and baseline alerts.

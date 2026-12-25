@@ -20,21 +20,15 @@ function document(file, kind) {
   throw new RegistryError(`missing or invalid ${kind}`)
 }
 
-export function checkReview(file, expected, { approvers = null, publisher = null } = {}) {
+export function checkReview(file, expected, _options = {}) {
+  // No RBAC/approval workflow lives in the kernel or registry: a review is a
+  // local signed-off decision bound to the release digest, not an identity
+  // system. Options are accepted for caller compatibility and ignored.
   const { digest: reviewed, decision, reviewer, reason } = document(file, 'review')
   if (!text(reviewer) || !['approved', 'rejected'].includes(decision) ||
       (reason !== undefined && !text(reason))) throw new RegistryError('invalid review')
   if (reviewed !== expected) throw new RegistryError('review digest mismatch')
   if (decision === 'rejected') throw new RegistryError(`release rejected by ${reviewer}${reason ? `: ${reason}` : ''}`)
-  if (Array.isArray(approvers) && approvers.length > 0) {
-    const allowed = new Set(approvers.map((a) => String(a).trim().toLowerCase()).filter(Boolean))
-    if (!allowed.has(reviewer.trim().toLowerCase())) {
-      throw new RegistryError(`reviewer ${reviewer} is not in the authorized approvers list`)
-    }
-  }
-  if (text(publisher) && publisher.trim().toLowerCase() === reviewer.trim().toLowerCase()) {
-    throw new RegistryError(`four-eyes violation: publisher ${publisher} cannot self-approve release`)
-  }
   return { digest: reviewed, decision, reviewer, reason }
 }
 

@@ -14,5 +14,4 @@ export { applyTeamPolicy, loadTeam, mergeStrictTeamPolicy, resolveTeamMode } fro
 export { createHybridRecallProvider, resolveRecallProvider } from './recall-hybrid.mjs'
 export { computeContractHashes, verifyReplayContract } from './replay.mjs'
 export { buildHealth, effectivenessPenalties } from './health.mjs'
-export { evaluateKnowledgeAB } from './experiment-ab.mjs'
 export { verificationStatusOf } from './proposal-validate.mjs'

@@ -20,6 +20,26 @@ const defaultCorpusPath = path.join(repoRoot, 'benchmarks', 'recall', 'corpus.js
 const defaultTasksPath = path.join(repoRoot, 'benchmarks', 'e2e', 'tasks.json')
 const cliDriverPath = path.join(repoRoot, 'benchmarks', 'drivers', 'cli-driver.mjs')
 
+const ISOLATED_ENV_KEYS = ['HOME', 'USERPROFILE', 'DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR', 'NEBIS_REMOTE_PROVIDER', 'NEBIS_TEAM_PUBLIC_KEY']
+
+function withIsolatedEnv(t, home) {
+  const saved = Object.fromEntries(ISOLATED_ENV_KEYS.map((key) => [key, process.env[key]]))
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  for (const key of ['DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR', 'NEBIS_REMOTE_PROVIDER', 'NEBIS_TEAM_PUBLIC_KEY']) {
+    delete process.env[key]
+  }
+  t.after(() => {
+    for (const key of ISOLATED_ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  })
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  for (const key of ['DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR', 'NEBIS_REMOTE_PROVIDER', 'NEBIS_TEAM_PUBLIC_KEY']) delete env[key]
+  return env
+}
+
 test('N-018: offline Dashboard buildAssetView and renderAssetsHtml expose governance posture, channels, and ineffective skills', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-n018-')))
   const home = path.join(root, 'home')
@@ -27,6 +47,7 @@ test('N-018: offline Dashboard buildAssetView and renderAssetsHtml expose govern
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(path.join(project, '.git'), { recursive: true })
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const env = withIsolatedEnv(t, home)
 
   initScope('project', { cwd: project })
   writeSkill(
@@ -67,7 +88,7 @@ test('N-018: offline Dashboard buildAssetView and renderAssetsHtml expose govern
     'utf8',
   )
 
-  const view = buildAssetView('project', project, { home, days: 30, locale: 'en' })
+  const view = buildAssetView('project', project, { home, days: 30, locale: 'en', env })
   assert.ok(view.governance, 'buildAssetView must include governance block')
   assert.equal(view.governance.channels.capture.captured, 2)
   assert.equal(view.governance.channels.capture.successRate, 1)
@@ -102,7 +123,7 @@ test('P2 Holdout: held-out corpus and tasks are clean (no secrets) and disjoint 
   }
 })
 
-test('P2 Holdout External Driver: evaluateE2E runs real subprocess driver over held-out tasks and proves rework savings', () => {
+test('P2 Holdout Simulated Driver: evaluateE2E runs the deterministic simulator protocol but labels it mock-non-causal', () => {
   const result = evaluateE2E({
     tasksPath: holdoutTasksPath,
     corpusPath: holdoutCorpusPath,
@@ -110,7 +131,8 @@ test('P2 Holdout External Driver: evaluateE2E runs real subprocess driver over h
     driver: `${process.execPath} ${JSON.stringify(cliDriverPath)} --simulate-agent`,
     isolatePerTask: false,
   })
-  assert.notEqual(result.driver, 'mock')
+  assert.equal(result.causalValidity, 'mock-non-causal')
+  assert.ok(result.warnings.some((warning) => warning.startsWith('mock-non-causal:')))
   assert.equal(result.off.passRate, 0)
   assert.ok(result.on.passRate >= 60, `expected >= 60% pass rate with held-out recall, got ${result.on.passRate}%`)
   assert.ok(result.abAttribution.delta.reworkSaved >= 4, `expected >= 4 reworks saved, got ${result.abAttribution.delta.reworkSaved}`)

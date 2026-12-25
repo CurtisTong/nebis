@@ -558,7 +558,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
 
   let loadedTeam = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null }
   try {
-    loadedTeam = loadTeam({ cwd, home, config })
+    loadedTeam = loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config })
   } catch {
     /* already reported via team block */
   }

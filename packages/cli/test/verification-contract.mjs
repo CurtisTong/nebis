@@ -158,3 +158,46 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
   assert.equal(pEvalTampered.replay.contractReason, 'replay-evaluator-changed')
   assert.equal(passesGate(pEvalTampered, {}, hydratedEval).pass, false)
 })
+
+test('N-004: evaluator hash fallback matches runtime for default exit, allow_nonzero_exit and min_effect cards', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-n004b-')))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  initScope('project', { cwd: project })
+
+  const numberTask = validateReplayTask(
+    {
+      id: 'nonzero-task',
+      target: 'contract-skill',
+      runs: 3,
+      score: { type: 'number', allow_nonzero_exit: true },
+      min_effect: 1,
+      baseline: { cmd: 'node -e "console.log(2); process.exit(1)"' },
+      candidate: { cmd: 'node -e "console.log(10); process.exit(1)"' },
+      contract: { evaluatorVersion: '1.0.0' },
+    },
+    'nonzero-task',
+  )
+  const numberRun = runReplay(numberTask, { cwd: project, config: {} })
+  assert.ok(numberRun.contract?.evaluatorHash)
+  assert.equal(verifyReplayContract(numberRun, numberTask, project).ok, true)
+  assert.equal(verifyReplayContract(numberRun, null, project).ok, true, 'fallback must hash allow_nonzero_exit/min_effect identically')
+
+  const exitTask = validateReplayTask(
+    {
+      id: 'exit-task',
+      target: 'contract-skill',
+      runs: 3,
+      baseline: { cmd: 'node -e "process.exit(1)"' },
+      candidate: { cmd: 'node -e "process.exit(0)"' },
+      contract: { evaluatorVersion: '1.0.0' },
+    },
+    'exit-task',
+  )
+  const exitRun = runReplay(exitTask, { cwd: project, config: {} })
+  assert.ok(exitRun.contract?.evaluatorHash)
+  assert.equal(verifyReplayContract(exitRun, null, project).ok, true, 'default exit score must hash the same in fallback')
+})

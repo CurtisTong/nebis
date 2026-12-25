@@ -36,12 +36,12 @@ nebis demo --locale zh
 
 - **宿主接入与卸载**：用 `nebis setup --tool zcode`（或 `claude-code` / `codex`）预览，加 `--write` 应用，完成一次会话后用 `nebis doctor --json` 与 `nebis status` 验证；卸载先预览 `nebis setup --tool zcode --uninstall`。
 - **今日待办**：运行 `nebis today` 查看待审提案、重复纠正与知识复核优先动作（优先展示 `expired` / `post-read-failing` / `conflicting` / `scope-mismatch` / `unused-stale` / `expiring-soon` 衰减建议，最多 3 条知识动作）。
-- **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索，用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。`knowledge --json` 的每个版本带 `decay`（原因码、范围告警、建议动作与可直接预览的 `nextCommand`）；`knowledge govern` 支持 stdin JSON 或参数式 `--action <merge|revise|archive|restore|pause|demote|resume> --id <versionId> --reason <text> [--text <body>] [--valid-until YYYY-MM-DD] [--reason-codes <codes>] [--context <json>]`，先预览再用 `--review-token` + `--write` 确认，审计轨迹写入 `reasonCodes` / 触发窗口快照。在 `.nebis/config.json` 里设置 `RECALL_STACK_TAGS`，可以只召回本项目技术栈和通用知识，排掉明确标了别的技术栈的条目。
+- **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索（可选 `--path <files>` 传入逗号分隔文件路径，用于记忆规则与技能的适用范围过滤），用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。`knowledge --json` 的每个版本带 `decay`（原因码、范围告警、建议动作与可直接预览的 `nextCommand`）；`knowledge govern` 支持 stdin JSON 或参数式 `--action <merge|revise|archive|restore|pause|demote|resume> --id <versionId> --reason <text> [--text <body>] [--valid-until YYYY-MM-DD] [--reason-codes <codes>] [--context <json>]`，先预览再用 `--review-token` + `--write` 确认，审计轨迹写入 `reasonCodes` / 触发窗口快照。在 `.nebis/config.json` 里设置 `RECALL_STACK_TAGS`，可以只召回本项目技术栈和通用知识，排掉明确标了别的技术栈的条目。记忆规则可声明 `applicability`（`paths` / `taskTypes` / `os` / `stack` / `languages`）及可选置信度/证据，提案与修订会保留这些字段。负反馈健康信号只在 `health --json` / `nebis ui --json` 的 `ineffectiveSkills` 中提示，**绝不静默改变召回排序**；需要降权时使用 `knowledge govern --action demote|pause` 并携带 `reviewToken` 显式确认。`status --json` 按作用域输出 `channels.capture`（`captured` / `dropped` / `total` / `successRate`）与 `channels.recall`（`sessionsWithCapture` / `sessionsWithRecall` / `usageEvents` / `injectionRate`）。
 - **本机 UI 写回桥接（`nebis-ui`）**：运行 `nebis-ui`（指向 `packages/cli/ui/server.mjs`，仅监听 `127.0.0.1`），在浏览器中直接录入待审资产并审阅提案。记忆录入支持 `when`、`notWhen`、`tags`、`validUntil`；页面与 `nebis ui --json` 的资产和待审提案都会展示这些适用边界（过期判断沿用内核的 UTC 日期），本机页面中的待审提案正文只读。资产详情展示版本时间线、相邻版本行级 Diff 与验证档位/证据/`beforeAfter`/Replay 摘要；「审计与退场」页展示 `audit` 条目与衰减退场建议。离线页无写回按钮、提供可复制 CLI 命令；本机模式新增 `knowledge govern` 与 `audit rollback` 的「预览 → `reviewToken` / 快照确认 → 写回」两步接口。点击「预览导出」先查看 `export` 计划，确认后才会执行 `export --write` 刷新生成的记忆与宿主链接。离线页面和本机页面都有「健康与冲突」页：列出读后仍失败或被纠正的技能、互相矛盾的规则，并给出可复制的排查命令。
 
 ## 命令列表
 
-配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块覆盖本机同名安全与发布开关，fail-closed）。完整参数见 `nebis --help`。
+配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块**强制覆盖**本机同名安全与发布开关及 `policy.skills.*`，fail-closed）。团队 `policy.skills` 支持 `requireDigest`、`requireMandatoryDigest`、`requireSignature` 与 `trustedPublicKeys`（Ed25519 发布签名校验）、`verification` 与 `verificationRules`。完整参数见 `nebis --help`。SDK 使用方可导入 `@nebis/cli`：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`；基准评估器只保留在 `benchmarks/`。
 
 > 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。
 
@@ -61,7 +61,7 @@ report / trace / explain / schedule                         本地漏斗、追�
 provider / publish / pull / remote team                     托管团队库检查、发布、回读与 CI 校验（policy-hash / validate）
 ```
 
-完整英文命令对照表见 [packages/cli/README.md](README.md#commands)，均含 `versions <skill> --show <hash>` 等全量子命令。
+完整英文命令对照表见 [packages/cli/README.md](README.md#commands)，均含 `versions <skill> --show <hash>` 等全量子命令；`recall` 支持 `--path <files>` 适用范围过滤。
 
 退出码：`0` 成功、`1` 运行失败、`2` 参数错误、`3` 规则拒绝、`4` 重复或已终结提案、`5` 部分目标失败。
 

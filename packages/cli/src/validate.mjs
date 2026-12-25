@@ -168,7 +168,7 @@ export function assertSkillBody(text, label = 'skill body') {
  * dropped is a field the author believes is in effect.
  */
 export function assertMemoryLifecycle(proposal) {
-  const fields = ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases']
+  const fields = ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases', 'applicability']
   const present = fields.filter((field) => proposal[field] !== undefined)
   if (present.length === 0) return proposal
   if (proposal.scope !== 'memory') {
@@ -218,6 +218,35 @@ export function assertMemoryLifecycle(proposal) {
     }
     if (value.trim().length > 200) {
       throw new ValidationError(`${field} is too long (${value.trim().length} > 200)`)
+    }
+  }
+  if (proposal.applicability !== undefined && proposal.applicability !== null) {
+    const app = proposal.applicability
+    if (!app || typeof app !== 'object' || Array.isArray(app)) {
+      throw new ValidationError('applicability must be an object')
+    }
+    const allowed = new Set(['paths', 'taskTypes', 'os', 'stack', 'languages'])
+    for (const key of Object.keys(app)) {
+      if (!allowed.has(key)) throw new ValidationError(`applicability has an unknown field ${JSON.stringify(key)}`)
+      const list = app[key]
+      if (!Array.isArray(list) || list.length > 32) {
+        throw new ValidationError(`applicability.${key} must be an array of at most 32 non-empty strings`)
+      }
+      const seen = new Set()
+      for (const item of list) {
+        if (typeof item !== 'string' || !item.trim() || /[\p{Cc}\p{Cf}]/u.test(item)) {
+          throw new ValidationError(`applicability.${key} must contain non-empty strings without control characters`)
+        }
+        const trimmed = item.trim()
+        if (trimmed.length > 200) throw new ValidationError(`applicability.${key} entry is too long (${trimmed.length} > 200)`)
+        if (key === 'paths' || key === 'taskTypes' || key === 'os' || key === 'stack' || key === 'languages') {
+          // normalize delimiter so equivalent lists dedupe consistently
+          if (seen.has(trimmed.toLowerCase())) {
+            throw new ValidationError(`applicability.${key} lists a duplicate: ${JSON.stringify(trimmed)}`)
+          }
+          seen.add(trimmed.toLowerCase())
+        }
+      }
     }
   }
   if (proposal.aliases !== undefined && proposal.aliases !== null) {

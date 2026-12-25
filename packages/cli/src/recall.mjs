@@ -5,7 +5,6 @@ import { allAdapters } from './adapters.mjs'
 import { descriptionOf, INDEX_SKILL, MEMORY_SKILL, tierOf, unusableSkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking-policy.mjs'
-import { effectivenessPenalties } from './health.mjs'
 import { manualPolicies } from './govern-policy.mjs'
 import { DEFAULTS, recallSources, recallStackTags, recallTaskTypes, semanticGroups } from './risk.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
@@ -258,7 +257,6 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const knownClaims = new Set()
   const warnings = []
   const weights = new Map()
-  const penalties = new Map()
   const policies = new Map()
   // Mandatory team policies cannot be shadowed by a project-level skill of the same name.
   const preloadedTeam = scopes.includes('team') ? loadTeam({ cwd, config }) : null
@@ -319,7 +317,6 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
     }
     weights.set(scope, rankingFor(scope, cwd, warnings, now, taskType))
-    penalties.set(scope, effectivenessPenalties(scope, cwd, { now }))
     if (scope === 'project' || scope === 'user') {
       try { policies.set(scope, manualPolicies(scope, cwd)) }
       catch {
@@ -416,18 +413,12 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (taskType) hit.ranking.source = prior.taskType ? 'task-type' : 'global'
       if (prior.taskType) hit.ranking.taskType = prior.taskType
       if (prior.manualOnly) hit.ranking.manualOnly = true
-    } else if (hit.kind === 'skill') {
-      const penalty = penalties.get(hit.scope)?.get(hit.id)
-      if (penalty && penalty.factor < 1) {
-        hit.ranking = {
-          source: 'effectiveness',
-          factor: penalty.factor,
-          reason: 'ineffective',
-          flaggedSessions: penalty.flaggedSessions,
-          sessions: penalty.sessions,
-        }
-      }
     }
+    // Negative-feedback demotion is NOT a silent recall-side change: SPEC-10
+    // requires an explicit governance decision (`knowledge govern --action
+    // demote`/`pause` with reviewToken), which lands in the manual ranking
+    // policy above. Ineffective skills are reported in health/status/dashboard
+    // as suggestions instead of being silently reordered here.
   }
 
   const weighted = (hit) =>

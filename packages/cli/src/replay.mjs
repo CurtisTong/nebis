@@ -237,6 +237,14 @@ function hashSafeRelativeFile(baseDir, relPath, label) {
  * Compute deterministic SHA-256 digests for a task's declared Verification Contract
  * (fixtures + evaluator script/command) so post-run tampering is caught by the gate.
  */
+function evaluatorScoreSpec(score) {
+  if (!score || typeof score !== 'object' || Array.isArray(score)) return { type: 'exit' }
+  return {
+    ...score,
+    type: score.type ?? 'exit',
+  }
+}
+
 export function computeContractHashes(contract, taskCwd, task = {}) {
   if (!contract || typeof contract !== 'object') return null
   let fixtureHash = null
@@ -259,7 +267,8 @@ export function computeContractHashes(contract, taskCwd, task = {}) {
         canonicalJson({
           baseline: task.baseline?.cmd ?? null,
           candidate: task.candidate?.cmd ?? null,
-          score: task.score ?? null,
+          score: evaluatorScoreSpec(task.score),
+          minEffect: task.min_effect ?? task.minEffect ?? null,
         }),
         'utf8',
       ),
@@ -283,7 +292,8 @@ export function verifyReplayContract(run, task = null, fallbackCwd = process.cwd
     current = computeContractHashes(run.contract, baseCwd, task ?? {
       baseline: { cmd: run.baseline?.cmd },
       candidate: { cmd: run.candidate?.cmd },
-      score: { type: run.score },
+      score: run.scoreSpec ?? { type: run.score },
+      minEffect: run.minEffect,
     })
   } catch (err) {
     return { ok: false, reason: `replay-contract-unreadable(${err.message})` }
@@ -718,6 +728,7 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const run = {
     runs: totalRuns,
     score: task.score.type,
+    scoreSpec: evaluatorScoreSpec(task.score),
     ...(contractDigest ? { contract: contractDigest } : {}),
     // Carried into the run so the gate compares the gain against the threshold
     // the card declared, even if the card is edited afterwards: the run is the

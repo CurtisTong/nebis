@@ -577,38 +577,29 @@ export function applyTeamPolicy(config = {}, teamState = null) {
   }
   if (teamState.valid === true && teamState.policy) {
     const policy = canonicalTeamPolicy(teamState.policy)
-    const localDeny = Array.isArray(config.PUBLISH_DENY_PROJECTS) ? config.PUBLISH_DENY_PROJECTS : []
-    const denyProjects = [...new Set([...policy.publish.denyProjects, ...localDeny])].sort()
     const teamRules = Array.isArray(policy.skills?.verificationRules) ? policy.skills.verificationRules : []
     const localRules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+    // SPEC-06 §3.4: team policy force-overrides same-name local config fields.
+    // Local config cannot relax a team constraint, and it also cannot silently
+    // disable a switch the team policy enables (e.g. autoMergeMemoryAdd: true).
     const effectiveVerification =
-      policy.skills?.verification === 'replay' || config.SKILL_VERIFICATION === 'replay'
-        ? 'replay'
-        : (config.SKILL_VERIFICATION ?? policy.skills?.verification ?? 'before-after')
-    // Monotonic tightening (intersection): a project may tighten beyond team
-    // defaults (e.g., keep auto-merge off or require isolation), but can never
-    // relax a constraint that team policy enforces.
-    const localAutoMerge = config.AUTO_MERGE_MEMORY_ADD === true
-    const localPublishEnabled = config.PUBLISH_ENABLED !== false
-    const localPublishSkills = config.PUBLISH_ALLOW_SKILLS === true
+      policy.skills?.verification ?? config.SKILL_VERIFICATION ?? 'before-after'
     return attach({
       ...config,
       teamMode: true,
-      REPLAY_REQUIRE_ISOLATION: Boolean(policy.replay.requireIsolation || config.REPLAY_REQUIRE_ISOLATION === true),
-      REPLAY_REQUIRE_IMAGE_DIGEST: Boolean(
-        policy.replay.requireImageDigest || config.REPLAY_REQUIRE_IMAGE_DIGEST === true,
-      ),
-      AUTO_MERGE_MEMORY_ADD: Boolean(policy.autoMergeMemoryAdd && localAutoMerge),
-      PUBLISH_ENABLED: Boolean(policy.publish.enabled && localPublishEnabled),
-      PUBLISH_ALLOW_SKILLS: Boolean(policy.publish.allowSkills && localPublishSkills),
-      PUBLISH_DENY_PROJECTS: denyProjects,
+      REPLAY_REQUIRE_ISOLATION: Boolean(policy.replay.requireIsolation),
+      REPLAY_REQUIRE_IMAGE_DIGEST: Boolean(policy.replay.requireImageDigest),
+      AUTO_MERGE_MEMORY_ADD: Boolean(policy.autoMergeMemoryAdd),
+      PUBLISH_ENABLED: Boolean(policy.publish.enabled),
+      PUBLISH_ALLOW_SKILLS: Boolean(policy.publish.allowSkills),
+      PUBLISH_DENY_PROJECTS: policy.publish.denyProjects,
       PUBLISH_SLUG_PREFIX: policy.publish.slugPrefix,
       SKILL_VERIFICATION: effectiveVerification,
       ...(teamRules.length > 0 || localRules.length > 0
         ? { SKILL_VERIFICATION_RULES: [...teamRules, ...localRules].slice(0, 32) }
         : {}),
-      ...(policy.skills?.requireDigest ? { TEAM_REQUIRE_SKILL_DIGEST: true } : {}),
-      ...(policy.skills?.requireMandatoryDigest ? { TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: true } : {}),
+      TEAM_REQUIRE_SKILL_DIGEST: Boolean(policy.skills?.requireDigest),
+      TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: Boolean(policy.skills?.requireMandatoryDigest),
     })
   }
   return attach({
@@ -786,12 +777,18 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
   const reqDigest = Boolean(p.skills?.requireDigest || c.skills?.requireDigest)
   const reqMandatoryDigest = Boolean(p.skills?.requireMandatoryDigest || c.skills?.requireMandatoryDigest)
   const reqSignature = Boolean(p.skills?.requireSignature || c.skills?.requireSignature)
-  const trustedPublicKeys = [
-    ...new Set([
-      ...(Array.isArray(p.skills?.trustedPublicKeys) ? p.skills.trustedPublicKeys : []),
-      ...(Array.isArray(c.skills?.trustedPublicKeys) ? c.skills.trustedPublicKeys : []),
-    ]),
-  ].sort()
+  const parentKeys = Array.isArray(p.skills?.trustedPublicKeys) ? p.skills.trustedPublicKeys : []
+  const childKeys = Array.isArray(c.skills?.trustedPublicKeys) ? c.skills.trustedPublicKeys : []
+  // A child team may not broaden the parent's trust anchors: when both sides
+  // pin keys, only keys trusted by both survive. A side without keys inherits
+  // the other side's list (the parent's list still applies when the child adds
+  // none).
+  const trustedPublicKeys = (parentKeys.length > 0 && childKeys.length > 0
+    ? parentKeys.filter((key) => childKeys.includes(key))
+    : parentKeys.length > 0
+      ? parentKeys
+      : childKeys
+  ).sort()
   const verification =
     p.skills?.verification === 'replay' || c.skills?.verification === 'replay'
       ? 'replay'
@@ -822,7 +819,29 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
 
 const MAX_INHERIT_DEPTH = 4
 
-function verifyTeamNodeSignature(root, manifest, effectivePolicy, env = process.env) {
+function sortedObjectHash(value) {
+  return sha256(JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
+      : v,
+  ))
+}
+
+// The release digest is the same canonical hash @nebis/registry writes:
+// sha256 over {schema,id,version,metadataHash,skills}, so a manifest edited
+// after signing is rejected even if its `digest` field was left untouched.
+function canonicalReleaseDigest(raw) {
+  const { schema, id, version, digest, publishedAt, ...metadata } = raw
+  const skills = Object.fromEntries(
+    Object.entries(metadata.skills ?? {})
+      .filter(([, state]) => state && state.status !== 'revoked' && typeof state.sha256 === 'string')
+      .map(([name, state]) => [name, state.sha256]),
+  )
+  const metadataHash = sortedObjectHash(metadata)
+  return sortedObjectHash({ schema, id, version, metadataHash, skills })
+}
+
+function verifyTeamNodeSignature(root, manifest, effectivePolicy) {
   if (effectivePolicy?.skills?.requireSignature !== true) return null
   const sigFile = path.join(root, 'nebis-team.sig')
   if (!fs.existsSync(sigFile)) {
@@ -834,24 +853,36 @@ function verifyTeamNodeSignature(root, manifest, effectivePolicy, env = process.
   } catch {
     return problem('signature-invalid', sigFile, 'nebis-team.sig is not valid JSON')
   }
-  const expectedDigest = typeof manifest.digest === 'string' ? manifest.digest : null
+  let raw
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(root, TEAM_MANIFEST), 'utf8'))
+  } catch {
+    return problem('signature-invalid', sigFile, 'nebis-team.json could not be re-read for digest verification')
+  }
+  const actualDigest = canonicalReleaseDigest(raw)
+  if (typeof raw.digest !== 'string' || raw.digest !== actualDigest) {
+    return problem(
+      'signature-invalid',
+      sigFile,
+      'nebis-team.json digest does not match its recomputed release digest',
+    )
+  }
   if (
     !envelope ||
     envelope.schema !== 1 ||
     envelope.algorithm !== 'ed25519' ||
     typeof envelope.signature !== 'string' ||
-    envelope.id !== manifest.id ||
-    envelope.version !== manifest.version ||
-    (expectedDigest && envelope.digest !== expectedDigest)
+    envelope.id !== raw.id ||
+    envelope.version !== raw.version ||
+    envelope.digest !== actualDigest
   ) {
     return problem('signature-invalid', sigFile, 'nebis-team.sig envelope does not match nebis-team.json')
   }
-  const keys = [
-    ...(Array.isArray(effectivePolicy?.skills?.trustedPublicKeys) ? effectivePolicy.skills.trustedPublicKeys : []),
-    ...(typeof env?.NEBIS_TEAM_PUBLIC_KEY === 'string' && env.NEBIS_TEAM_PUBLIC_KEY.includes('BEGIN PUBLIC KEY')
-      ? [env.NEBIS_TEAM_PUBLIC_KEY]
-      : []),
-  ]
+  // Trust anchors come only from the team policy; a local environment variable
+  // must not be able to add a trusted signer in team mode.
+  const keys = Array.isArray(effectivePolicy?.skills?.trustedPublicKeys)
+    ? effectivePolicy.skills.trustedPublicKeys
+    : []
   if (keys.length === 0) {
     return problem('signature-untrusted', sigFile, 'no trusted public keys configured to verify nebis-team.sig')
   }
@@ -958,7 +989,7 @@ function loadTeamNode(root, { home = os.homedir(), env = process.env, visited = 
     }
   }
 
-  const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy, env)
+  const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy)
   if (sigProblem) {
     problems.push(sigProblem)
     return {

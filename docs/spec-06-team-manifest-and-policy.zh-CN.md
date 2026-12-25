@@ -82,6 +82,12 @@
 - `policy.publish.allowSkills`：boolean，团队模式缺省 `false`。
 - `policy.publish.denyProjects`：非空字符串数组（元素 trim 后去重排序），团队模式缺省 `[]`。
 - `policy.publish.slugPrefix`：符合 `/^[a-z0-9][a-z0-9-]*$/` 的字符串，团队模式缺省 `'nebis'`。
+- `policy.skills`（可选，对象，仅允许以下字段，出现时进入 canonical policy 与摘要）：
+  - `requireDigest` / `requireMandatoryDigest` / `requireSignature`：boolean，分别要求团队技能/强制策略技能/发布签名带有摘要或 Ed25519 签名；
+  - `trustedPublicKeys`：PEM 公钥字符串数组（`trustedPublicKeys` 仅在 `requireSignature` 或签名相关策略下生效，进入规范摘要时去重排序）；
+  - `verification`：`before-after` | `replay`，团队默认技能验证档位；
+  - `verificationRules`：不超过 32 条、匹配顺序在前的技能验证规则（`match` + `require`），与本地规则合并时团队规则在前。
+- `nebis-team.json` 可选 `extends`：最多 4 个相对路径的父团队清单，继承时父级安全策略只能收紧、不可放宽；父子均固定 `trustedPublicKeys` 时只保留交集，父级 `revoked` 强制向下传播。
 
 ### 3.3 团队模式检测规则
 
@@ -109,6 +115,8 @@
   - `PUBLISH_ALLOW_SKILLS` ← `policy.publish.allowSkills`（缺省 `false`）
   - `PUBLISH_DENY_PROJECTS` ← `policy.publish.denyProjects`（缺省 `[]`）
   - `PUBLISH_SLUG_PREFIX` ← `policy.publish.slugPrefix`（缺省 `'nebis'`）
+  - 若 `policy.skills` 声明 `verification`，`SKILL_VERIFICATION` 由团队策略覆盖；`requireDigest` / `requireMandatoryDigest` 映射为 `TEAM_REQUIRE_SKILL_DIGEST` / `TEAM_REQUIRE_MANDATORY_SKILL_DIGEST`；`policy.skills.trustedPublicKeys` 是 `requireSignature` 的唯一信任来源，本地环境变量或本地配置不得追加信任公钥。
+  - 本地 `SKILL_VERIFICATION_RULES` 不可放宽团队规则：合并时团队规则排在本地规则之前（团队规则先命中），总数不超过 32 条。
 - 当 `teamState.teamMode === true && teamState.valid === false`：强制设置最严格值（`REPLAY_REQUIRE_ISOLATION: true`、`REPLAY_REQUIRE_IMAGE_DIGEST: true`、`AUTO_MERGE_MEMORY_ADD: false`、`PUBLISH_ENABLED: false`、`PUBLISH_ALLOW_SKILLS: false`），并附带 `teamPolicyInvalid: true` 标记供门禁明确报错。
 - **`reflect-submit` 拦截**：[commands-reflect.mjs](../packages/cli/src/commands-reflect.mjs) 的 `autoMergeMemoryAdds` 在团队模式下（`teamMode === true` 且 `effectiveConfig.AUTO_MERGE_MEMORY_ADD !== true`）强制 `enabled = false`，即使用户/插件传入 `submission.auto = true` 也必须跳过自动合入。
 
@@ -133,6 +141,7 @@
   }
   ```
 - 计算完整 64 位小写 hex `sha256(JSON.stringify(canonical))`（`sha256:<64hex>` 或纯 64 位 hex，CLI 与 CI 统一使用 64 位小写 hex）。
+- 当 `policy.skills` 设置了任一技能策略字段时，`canonical.skills` 按固定顺序追加 `requireDigest`、`requireMandatoryDigest`、可选 `requireSignature`、可选 `trustedPublicKeys`（去重排序）、可选 `verification`、可选 `verificationRules`；未设置时 `canonical.skills` 省略，保持既有摘要兼容。
 - 不包含 `nebis-team.json` 中的 `skills`、`version`、`publishedAt`、`description` 等高频运维字段，避免维护技能清单导致策略摘要漂移。
 
 ### 3.6 `remote-provider-dir.mjs` 单仓适配

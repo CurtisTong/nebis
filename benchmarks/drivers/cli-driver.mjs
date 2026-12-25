@@ -85,13 +85,58 @@ if (!cmd || !cmd.trim()) {
   process.exit(2)
 }
 
-const res = spawnSync(cmd, {
-  shell: true,
+function splitCommandLine(input) {
+  const parts = []
+  let current = ''
+  let quote = null
+  let escaped = false
+  for (const char of String(input)) {
+    if (escaped) {
+      current += char
+      escaped = false
+      continue
+    }
+    if (char === '\\' && quote !== "'") {
+      escaped = true
+      continue
+    }
+    if (quote) {
+      if (char === quote) quote = null
+      else current += char
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (/\s/.test(char)) {
+      if (current) parts.push(current)
+      current = ''
+      continue
+    }
+    current += char
+  }
+  if (escaped) current += '\\'
+  if (current) parts.push(current)
+  return parts
+}
+
+const argv = splitCommandLine(cmd)
+if (argv.length === 0) {
+  process.stderr.write('cli-driver: NEBIS_DRIVER_CMD parsed to an empty command\n')
+  process.exit(2)
+}
+const res = spawnSync(argv[0], argv.slice(1), {
+  shell: false,
   input: fullPrompt,
   encoding: 'utf8',
   timeout: 120000,
   maxBuffer: 8 * 1024 * 1024,
 })
+if (res.error) {
+  process.stderr.write(`cli-driver: command failed (${res.error.code ?? res.error.message})\n`)
+  process.exit(1)
+}
 if (res.status !== 0) {
   process.stderr.write(`cli-driver: command failed (${res.status}): ${res.stderr ?? ''}\n`)
   process.exit(res.status ?? 1)
