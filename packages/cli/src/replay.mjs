@@ -623,6 +623,7 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       digestPinned: isolation.digestPinned,
       environmentHash: envHash,
       ...(typeof config?.__teamState?.policyHash === 'string' ? { policyHash: config.__teamState.policyHash } : {}),
+      ...(typeof config?.__teamState?.replayPolicyHash === 'string' ? { replayPolicyHash: config.__teamState.replayPolicyHash } : {}),
     },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.

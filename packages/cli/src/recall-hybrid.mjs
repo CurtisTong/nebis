@@ -16,7 +16,7 @@ const COMMON_WORDS = new Set([
   'after', 'before', 'where', 'which', 'there', 'their', 'write', 'using', 'does', 'have', 'been',
   '修复', '一下', '帮我', '问题', '如何', '怎么', '什么', '一个', '这个', '那个', '可以', '需要',
   '应该', '进行', '通过', '如果', '以及', '或者', '不要', '不能', '必须', '所有', '还是',
-  '请问', '解释', '分析', '生成', '编写', '实现', '为什么',
+  '请问', '解释', '分析', '生成', '编写', '实现', '为什么', '时间', '方式', '方法', '内容', '结果',
 ])
 
 const MAX_ALIAS_SCORE = 4
@@ -42,6 +42,13 @@ const BUILTIN_BILINGUAL_CONCEPTS = [
   ['queue', 'mq', '消息队列'],
   ['transaction', '事务'],
   ['csrf', 'xss', '安全漏洞'],
+  ['timestamp', 'timezone', 'utc', 'iso 8601', '时间戳', '时区'],
+  ['symlink', 'symbolic link', 'lstat', 'realpath', '符号链接', '软链接', '路径穿越'],
+  ['atomic write', 'rename', '原子写入', '半截'],
+  ['loopback', 'localhost', '127.0.0.1', 'cors', '监听地址', '跨源'],
+  ['cents', '精度丢失', '小数点'],
+  ['tmpdir', '个人目录'],
+  ['ddl', '锁表', '大表'],
 ]
 
 export function normalizeRecallText(text, automatic = false) {

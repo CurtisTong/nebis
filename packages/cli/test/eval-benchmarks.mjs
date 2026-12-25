@@ -125,7 +125,10 @@ test('eval-e2e: mock driver produces OFF vs ON comparison metrics', () => {
   assert.ok(report.on.recurrenceRate <= 15, `expected E2E baseline recurrenceRate <= 15, got ${report.on.recurrenceRate}`)
   assert.ok(report.knowledgeFixRate >= 80, `expected knowledgeFixRate >= 80, got ${report.knowledgeFixRate}`)
   assert.equal(report.regressionRate, 0)
-  assert.deepEqual(report.counts, { offFailing: 20, fixedOn: 18, offPassing: 0, regressedOn: 0 })
+  assert.equal(report.counts.offFailing, 20)
+  assert.ok(report.counts.fixedOn >= 18, `expected fixedOn >= 18, got ${report.counts.fixedOn}`)
+  assert.equal(report.counts.offPassing, 0)
+  assert.equal(report.counts.regressedOn, 0)
 })
 
 test('eval-benchmarks: built-in project datasets are valid, secret-free, and have fix and guard tasks', () => {

@@ -6,13 +6,15 @@ import path from 'node:path'
 import { VERSION, loadConfig } from './cli-core.mjs'
 import { normalizeBeforeAfter, safeEvidence, skillVersionHistory, memoryVersionHistory } from './assets-ui-diff.mjs'
 import { conflictsSummary } from './conflicts.mjs'
-import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
+import { INDEX_SKILL, MEMORY_SKILL, descriptionOf, tierOf } from './export.mjs'
 import { effectivenessPenalties, healthSummary } from './health.mjs'
 import { buildAuditReport } from './inspect-audit.mjs'
 import { buildKnowledgeReview } from './knowledge-review.mjs'
 import { activeMemory } from './lifecycle.mjs'
+import { evaluateMandatoryBudget } from './recall.mjs'
 import { isLearnable } from './record.mjs'
 import {
+  StoreRecoveryError,
   batchAge,
   droppedTurns,
   layout,
@@ -21,9 +23,11 @@ import {
   memoryHash,
   readBatch,
   readMemory,
+  readPendingStoreTx,
   readQueueSince,
   readSkill,
   readUsage,
+  txJournalPath,
 } from './store.mjs'
 import { loadTeam } from './team.mjs'
 import { oneLine } from './text.mjs'
@@ -556,12 +560,15 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     warnings.push(oneLine(`decay: ${err.message}`))
   }
 
-  let loadedTeam = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null }
+  let loadedTeam = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null, skills: [] }
+  let uiConfig = {}
   try {
-    loadedTeam = loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config })
+    uiConfig = loadConfig(cwd, home, env)
+    loadedTeam = uiConfig?.__teamState?.team ?? loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config: uiConfig })
   } catch {
     /* already reported via team block */
   }
+  const storeOpts = { cwd, ...(home !== undefined ? { home } : {}) }
   const dropRows = (() => {
     try { return droppedTurns(scope, storeOpts) } catch { return [] }
   })()
@@ -574,12 +581,46 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       .map((r) => r?.session),
   ].filter((s) => typeof s === 'string' && s !== ''))
   const penalties = effectivenessPenalties(scope, cwd, { days, now, home })
+  const activeMandatoryItems = (loadedTeam.skills ?? [])
+    .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+    .map((skill) => {
+      const line = JSON.stringify({
+        scope: 'team',
+        kind: tierOf(skill.text ?? '') ?? 'skill',
+        assetClass: 'policy',
+        mandatory: true,
+        id: skill.name,
+        text: descriptionOf(skill.text ?? ''),
+        file: `$NEBIS_TEAM_DIR/skills/${skill.name}/SKILL.md`,
+      })
+      return { bytes: Buffer.byteLength(line) + 1 }
+    })
+  const mandatoryBudget = evaluateMandatoryBudget(activeMandatoryItems, uiConfig)
+  const pendingTransaction = (() => {
+    const file = txJournalPath(scope, storeOpts)
+    if (!exists(file)) return null
+    try {
+      const tx = readPendingStoreTx(scope, storeOpts)
+      return tx
+        ? { status: tx.phase, txId: tx.txId, proposalId: tx.proposalId ?? null }
+        : null
+    } catch (err) {
+      return {
+        status: 'corrupted',
+        txId: null,
+        proposalId: null,
+        detail: err instanceof StoreRecoveryError ? err.message : String(err?.message ?? err),
+      }
+    }
+  })()
   const governance = {
     team: {
       configured: Boolean(loadedTeam.configured),
       usable: Boolean(loadedTeam.usable),
       chain: Array.isArray(loadedTeam.chain) ? loadedTeam.chain : [],
+      policyHash: loadedTeam.policyHash ?? null,
       mandatoryCount: (loadedTeam.mandatory ?? []).length,
+      mandatoryBudget,
       revokedCount: (loadedTeam.revoked ?? []).length,
       requireDigest: Boolean(loadedTeam.policy?.skills?.requireDigest),
       requireSignature: Boolean(loadedTeam.policy?.skills?.requireSignature),
@@ -602,6 +643,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
             : null,
       },
     },
+    pendingTransaction,
     ineffectiveSkills: [...penalties.entries()].map(([name, info]) => ({ name, ...info })),
   }
 

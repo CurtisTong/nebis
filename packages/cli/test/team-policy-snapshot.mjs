@@ -2,18 +2,23 @@
  * Team policy snapshot consistency, fail-closed inheritance/signature, and audit policyHash tests.
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
+import { buildAssetView } from '../src/assets-ui-view.mjs'
 import { loadConfig } from '../src/cli-core.mjs'
 import { promptContext } from '../src/recall.mjs'
 import { runReplay, validateReplayTask } from '../src/replay.mjs'
-import { TeamPolicyError, createPolicySnapshot, loadTeam, resolveTeamMode } from '../src/team.mjs'
+import { TeamPolicyError, createPolicySnapshot, loadTeam, replayPolicyHash, resolveTeamMode, teamPolicyHash } from '../src/team.mjs'
 import { validateTeamRepo } from '../src/team-validate.mjs'
-import { initScope } from '../src/store.mjs'
+import { beginStoreTx, initScope, writeProposal, writeReplayRun } from '../src/store.mjs'
 import { sha256 } from '../src/util.mjs'
+
+const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 
 function makeSandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-team-snap-')))
@@ -222,4 +227,83 @@ test('validateTeamRepo enforces release signature, mandatory recall budget, and 
   const ciOverBudget = validateTeamRepo({ dir: childTeam, cwd: project })
   assert.equal(ciOverBudget.ok, false)
   assert.ok(ciOverBudget.payload.errors.some((e) => e.code === 'mandatory-budget-exceeded'))
+})
+
+test('replayPolicyHash ignores publish changes, detects replay policy drift in proposal show, and UI surfaces governance signals', (t) => {
+  const { home, project, childTeam } = makeSandbox(t)
+  const p1 = {
+    publish: { denyProjects: ['a'] },
+    replay: { requireIsolation: false, requireImageDigest: false },
+  }
+  const p2 = {
+    publish: { denyProjects: ['a', 'b'] },
+    replay: { requireIsolation: false, requireImageDigest: false },
+  }
+  const p3 = {
+    publish: { denyProjects: ['a', 'b'] },
+    replay: { requireIsolation: true, requireImageDigest: true },
+  }
+  // Changing publish.* changes teamPolicyHash but keeps replayPolicyHash identical
+  assert.notEqual(teamPolicyHash(p1), teamPolicyHash(p2))
+  assert.equal(replayPolicyHash(p1), replayPolicyHash(p2))
+  // Tightening replay.* changes replayPolicyHash
+  assert.notEqual(replayPolicyHash(p2), replayPolicyHash(p3))
+
+  // Seed team with p1, run replay, file proposal, then tighten team to p3
+  const manifestPath = path.join(childTeam, 'nebis-team.json')
+  fs.writeFileSync(
+    manifestPath,
+    JSON.stringify({ schema: 1, id: 'drift-team', name: 'Drift Team', policy: p1 }),
+    'utf8',
+  )
+  const env = { ...process.env, HOME: home, USERPROFILE: home, NEBIS_TEAM_DIR: childTeam, NEBIS_REMOTE_DIR: '', DSH_PROFILE_DIR: '' }
+  const config1 = loadConfig(project, home, env)
+  const task = validateReplayTask(
+    { id: 'drift-card', target: 'demo-skill', baseline: { cmd: 'true' }, candidate: { cmd: 'true && echo ok' } },
+    'drift-card',
+  )
+  const run = runReplay(task, { cwd: project, config: config1 })
+  assert.equal(run.evidence.replayPolicyHash, replayPolicyHash(p1))
+  writeReplayRun('project', { id: 'r-drift-01', task: 'drift-card', ...run }, { cwd: project })
+  writeProposal(
+    'project',
+    {
+      id: 'p-20261225-066',
+      scope: 'skill',
+      action: 'add',
+      target: 'demo-skill',
+      claim: 'Add demo-skill',
+      confidence: 'high',
+      replay: { runId: 'r-drift-01', replayPolicyHash: run.evidence.replayPolicyHash },
+      patch: { before: null, after: '---\nname: demo-skill\ndescription: demo.\n---\n\nBody.\n' },
+      evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+    },
+    { cwd: project },
+  )
+
+  // Tighten team policy to p3
+  fs.writeFileSync(
+    manifestPath,
+    JSON.stringify({ schema: 1, id: 'drift-team', name: 'Drift Team', policy: p3 }),
+    'utf8',
+  )
+  const shown = spawnSync(process.execPath, [cliBin, '--scope', 'project', 'proposal', 'show', 'p-20261225-066', '--json'], {
+    cwd: project,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(shown.status, 0, shown.stderr)
+  const doc = JSON.parse(shown.stdout)
+  assert.ok(doc.notes?.some((n) => n.includes('team replay policy changed since this run was recorded')))
+
+  // UI governance view surfaces policyHash, mandatoryBudget, and pendingTransaction
+  beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: 'p-20261225-066', proposalScope: 'skill', target: 'demo-skill', previousSkillText: null },
+    { cwd: project },
+  )
+  const uiView = buildAssetView('project', project, { home, env })
+  assert.equal(uiView.governance.team.policyHash, teamPolicyHash(p3))
+  assert.equal(typeof uiView.governance.team.mandatoryBudget.maxItems, 'number')
+  assert.equal(uiView.governance.pendingTransaction?.status, 'prepared')
 })

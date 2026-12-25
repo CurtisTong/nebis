@@ -166,3 +166,24 @@ test('docker replay negative: unsafe args are rejected and OOM is fail-closed', 
   assert.equal(runBlocker(run)?.label, 'replay-command-did-not-run')
   assert.equal(passesGate({ scope: 'skill', action: 'add', target: 'probe', replay: { candidateVerified: true } }, {}, run).pass, false)
 })
+
+test('docker replay negative: path traversal and symlinked cwd/artifact are rejected before container spawn', { skip }, (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-docker-path-')))
+  const cwd = path.join(root, 'project')
+  const outside = path.join(root, 'outside')
+  fs.mkdirSync(cwd, { recursive: true })
+  fs.mkdirSync(outside, { recursive: true })
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'outside-secret\n', 'utf8')
+  fs.symlinkSync(outside, path.join(cwd, 'escape-dir'))
+  fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(cwd, 'escape-artifact.txt'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  for (const patch of [
+    { cwd: '../outside' },
+    { cwd: 'escape-dir' },
+    { candidate: { cmd: 'cat escape-artifact.txt', artifact: 'escape-artifact.txt' } },
+  ]) {
+    const task = card({ id: 'rt-docker-it-escape', ...patch })
+    assert.throws(() => runReplay(task, { cwd, parentEnv: process.env }), /escapes project root|resolves outside project root/)
+  }
+})

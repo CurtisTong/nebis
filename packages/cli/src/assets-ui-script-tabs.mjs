@@ -386,6 +386,7 @@ export const ASSETS_CLIENT_TABS = `
     var ch = gov.channels || {};
     var cap = ch.capture || {};
     var rec = ch.recall || {};
+    var pendingTx = gov.pendingTransaction || null;
     var ineff = Array.isArray(gov.ineffectiveSkills) ? gov.ineffectiveSkills : [];
     var pct = function (v) { return typeof v === 'number' ? Math.round(v * 100) + '%' : '—'; };
 
@@ -394,21 +395,44 @@ export const ASSETS_CLIENT_TABS = `
     if (team.requireIsolation) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? '隔离强制' : 'isolation' }));
     if (team.requireDigest) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? '摘要锁定' : 'digest' }));
     if (team.requireSignature) teamBadges.push(el('span', { class: 'badge T3', text: locale === 'zh' ? 'Ed25519 验签' : 'signature' }));
+    var mb = team.mandatoryBudget || null;
+    var mbOver = Boolean(mb && Array.isArray(mb.exceeded) && mb.exceeded.length > 0);
+    if (mbOver) teamBadges.push(el('span', { class: 'badge T0', text: locale === 'zh' ? '强制预算超限' : 'mandatory budget exceeded' }));
     var chainText = Array.isArray(team.chain) && team.chain.length
       ? team.chain.join(' → ')
       : (team.configured ? (team.usable ? 'configured' : 'unusable') : (locale === 'zh' ? '未配置团队源（个人/项目模式）' : 'No team source (local mode)'));
+    var teamMeta = teamBadges.concat([
+      el('span', { text: (locale === 'zh' ? '强制策略 ' : 'mandatory ') + (team.mandatoryCount || 0) + (mb ? '/' + mb.maxItems : '') }),
+      el('span', { text: (locale === 'zh' ? '已撤销 ' : 'revoked ') + (team.revokedCount || 0) }),
+    ]);
+    if (team.policyHash) {
+      teamMeta.push(el('span', { text: 'policy ' + String(team.policyHash).slice(0, 12) }));
+    }
     cards.push(el('article', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
         el('div', { class: 'card-main' }, [
           el('h3', { class: 'card-title', text: locale === 'zh' ? '团队策略与供应链状态' : 'Team Policy & Supply Chain' }),
           el('p', { class: 'card-summary', text: chainText }),
-          el('div', { class: 'meta-row' }, teamBadges.concat([
-            el('span', { text: (locale === 'zh' ? '强制策略 ' : 'mandatory ') + (team.mandatoryCount || 0) }),
-            el('span', { text: (locale === 'zh' ? '已撤销 ' : 'revoked ') + (team.revokedCount || 0) }),
-          ])),
+          el('div', { class: 'meta-row' }, teamMeta),
         ]),
       ]),
     ]));
+
+    if (pendingTx) {
+      cards.push(el('article', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', { class: 'card-main' }, [
+            el('h3', { class: 'card-title', text: locale === 'zh' ? '存储事务告警（.tx/active.json）' : 'Store Transaction Alert (.tx/active.json)' }),
+            el('p', {
+              class: 'card-summary',
+              text: pendingTx.status === 'corrupted'
+                ? (locale === 'zh' ? '事务日志已损坏，写入已自动阻断：' : 'Transaction journal corrupted; writes blocked: ') + (pendingTx.detail || '')
+                : (locale === 'zh' ? '存在未完成事务 ' : 'Unfinished transaction ') + (pendingTx.txId || '') + ' (' + pendingTx.status + ')',
+            }),
+          ]),
+        ]),
+      ]));
+    }
 
     cards.push(el('article', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
@@ -441,10 +465,11 @@ export const ASSETS_CLIENT_TABS = `
       ]));
     }
 
+    var alertCount = ineff.length + (pendingTx ? 1 : 0) + (mbOver ? 1 : 0);
     return el('section', { style: 'margin-bottom: 24px;' }, [
       el('h2', { class: 'section-title' }, [
         locale === 'zh' ? '治理与通道概览' : 'Governance & Channels',
-        el('span', { class: 'count-dot' + (ineff.length ? ' alert' : ''), text: ineff.length }),
+        el('span', { class: 'count-dot' + (alertCount ? ' alert' : ''), text: alertCount }),
       ]),
       el('div', { class: 'list' }, cards),
     ]);

@@ -213,6 +213,15 @@ export function cmdProposal(flags, args, cwd) {
         `this body was also measured by ${history.otherCards.length === 1 ? 'another card' : `${history.otherCards.length} other cards`} (${shown}${rest}); each card counts as its own measurement, so compare them before trusting this run`,
       )
     }
+    const currentReplayPolicyHash =
+      typeof config?.__teamState?.replayPolicyHash === 'string' ? config.__teamState.replayPolicyHash : null
+    const runReplayPolicyHash =
+      typeof found.replay?.replayPolicyHash === 'string' ? found.replay.replayPolicyHash : null
+    if (currentReplayPolicyHash && runReplayPolicyHash && currentReplayPolicyHash !== runReplayPolicyHash) {
+      notes.push(
+        `team replay policy changed since this run was recorded (run ${runReplayPolicyHash.slice(0, 12)} vs current ${currentReplayPolicyHash.slice(0, 12)}); verify isolation and verification requirements before accepting`,
+      )
+    }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
     const verificationStatus = verificationStatusOf(found)
     const verificationLine = verificationRequired

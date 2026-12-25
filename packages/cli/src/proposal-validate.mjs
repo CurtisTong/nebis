@@ -597,6 +597,8 @@ export function hydrateReplay(scope, proposal, { cwd, strict = false } = {}) {
     // at `propose` (visible in the list) and again at accept.
     executor: run.executor ?? null,
     executorType: typeof run.executor?.type === 'string' ? run.executor.type : null,
+    ...(typeof run.evidence?.policyHash === 'string' ? { policyHash: run.evidence.policyHash } : {}),
+    ...(typeof run.evidence?.replayPolicyHash === 'string' ? { replayPolicyHash: run.evidence.replayPolicyHash } : {}),
     // `targetHash` is what the run measured (`null` = no body existed); `stale`
     // is the comparison, and `verifiable` says whether the run recorded enough to
     // make one at all.

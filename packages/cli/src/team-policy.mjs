@@ -89,6 +89,21 @@ export function teamPolicyHash(policy) {
   return sha256(JSON.stringify(canonicalTeamPolicy(policy)))
 }
 
+/**
+ * The 64-hex SHA-256 of the replay-relevant subset of team policy
+ * (`replay.*` and `skills.verification*`), so changes to unrelated sections
+ * such as `publish.*` do not falsely flag in-flight replay runs as drifted.
+ */
+export function replayPolicyHash(policy) {
+  const canonical = canonicalTeamPolicy(policy)
+  const slice = {
+    replay: canonical.replay,
+    ...(canonical.skills?.verification !== undefined ? { verification: canonical.skills.verification } : {}),
+    ...(canonical.skills?.verificationRules !== undefined ? { verificationRules: canonical.skills.verificationRules } : {}),
+  }
+  return sha256(JSON.stringify(slice))
+}
+
 export function normalizePolicy(raw, file) {
   const problems = []
   const policy = canonicalTeamPolicy({})

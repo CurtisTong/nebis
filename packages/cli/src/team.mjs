@@ -11,6 +11,7 @@ import {
   canonicalTeamPolicy,
   mergeStrictTeamPolicy,
   normalizePolicy,
+  replayPolicyHash,
   teamPolicyHash,
 } from './team-policy.mjs'
 import { canonicalReleaseDigest, verifyTeamNodeSignature } from './team-signature.mjs'
@@ -20,6 +21,7 @@ export {
   applyTeamPolicy,
   canonicalTeamPolicy,
   mergeStrictTeamPolicy,
+  replayPolicyHash,
   teamPolicyHash,
 } from './team-policy.mjs'
 export { canonicalReleaseDigest, verifyTeamNodeSignature } from './team-signature.mjs'
@@ -365,6 +367,7 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
   }
   const effectivePolicy = canonicalTeamPolicy(node.effectivePolicy ?? node.manifest.policy)
   const policyHash = teamPolicyHash(effectivePolicy)
+  const rPolicyHash = replayPolicyHash(effectivePolicy)
   const team = buildLoadedTeam(root, node)
   return {
     teamMode: true,
@@ -373,6 +376,7 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
     manifest: node.manifest,
     policy: effectivePolicy,
     policyHash,
+    replayPolicyHash: rPolicyHash,
     problems: node.problems,
     source,
     team,
@@ -400,6 +404,7 @@ export function createPolicySnapshot(options = {}) {
       : null,
     policy: state.policy,
     policyHash: state.policyHash,
+    replayPolicyHash: state.replayPolicyHash ?? null,
     problems: state.problems,
     loadedAt: new Date().toISOString(),
   }
