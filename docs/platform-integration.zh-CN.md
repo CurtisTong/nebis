@@ -89,6 +89,7 @@ nebis remote team validate \
 ```
 
 - 稳定字段：布尔 `ok`；字符串/可空字符串 `dir`、`policyHash`、`trustedPolicyHash`；对象 `checked.{pages,skills}`（数字）；数组 `errors[]`，每项固定 `{ code, file, detail }` 三个字符串字段（注意字段名是 `detail`，不是 `message`）。
+- 附加门禁：存在 `extends` 继承链时基于合并后的有效策略计算 `policyHash`（父级失效则 Fail-Closed）；启用 `policy.skills.requireSignature: true` 时强制校验 `nebis-team.sig`（`signature-missing` / `signature-invalid` / `signature-untrusted`）；活跃 Mandatory 技能集合超出默认召回硬上限时返回 `mandatory-budget-exceeded`。
 - 退出码：`0` 全部通过；`1` 校验失败或清单/目录非法；`2` 参数/用法错误。
 
 ---
@@ -108,7 +109,7 @@ nebis remote team validate \
 
 | 工具 | 必填 | 可选字段 | 语义与边界 |
 | --- | --- | --- | --- |
-| `recall` | `query`（非空字符串） | `limit`（整数 1–50）、`scope`（`project|user`） | **只读**检索活跃规则与技能描述，永不写盘 |
+| `recall` | `query`（非空字符串） | `limit`（整数 1–50）、`scope`（`project|user`）、`preview`（boolean，默认 `false`） | **只读**检索活跃规则与技能描述，永不写盘；`preview: true` 时走预算治理预览并返回 `mandatoryBudget` 与 `policy.policyHash` |
 | `capture` | `claim`（非空字符串） | `title`、`body`、`kind`（`rule|gotcha|preference|playbook`）、`tool`、`before`、`after`、`when`、`notWhen`、`tags`（string[]）、`aliases`（string[]）、`validUntil`、`scope`、`write`（boolean，默认 `false`） | 默认只做 dry-run 预览；`write: true` 仅写入队列记录与待审提案，**永不自动合入**，仍需人工审阅 |
 | `list_assets` | 无 | `scope`、`kind`（`rule|playbook`）、`query`、`days`（整数 1–365）、`locale`（`en|zh`）、`examples` | **只读**返回资产摘要、资产列表与待审项摘要 |
 
@@ -143,8 +144,9 @@ nebis remote team validate \
 | `nebis conflicts --json` | `scope`、`total`、`items[]`、`warnings[]`、`note` |
 | `nebis audit --json` | `windowDays`、`rows[]`、`usageTruncated[]`、`usageUnreadable[]`、`unreadable[]`、`usageRetentionDays`、`governance: { memory: [], policies: [] }` |
 | `nebis status --json` | `version`、`activeScope`、`scopes[]`（每项含 `channels: { capture: { captured, dropped, total, successRate }, recall: { sessionsWithCapture, sessionsWithRecall, usageEvents, injectionRate } }`）、`counter`、`counters`、`reflectionDue`、`reflectWouldOpen`、`learnableInWindow`、`team` |
-| `nebis proposal show <id> --json` | `bucket`、`storeScope`、`proposal`、可选 `verificationStatus: { status, level: "behavioral" \| "structural" \| "unverified" \| "not-applicable", verified, label }`、`verificationRequired`、`measured`、`evidenceProvenance`、`notes`、`related` |
-| `nebis ui --json` | `scope`、`locale`、`source`、`generatedAt`、`days`、`projectName`、`summary`、`assets[]`、`pending[]`、`team`、`audit`、`warnings[]`、`note`、`health`、`conflicts`、`auditEntries[]`、`decaySuggestions[]`、`governanceHistory`，以及可选 `governance: { team, channels, ineffectiveSkills[] }` |
+| `nebis proposal show <id> --json` | `bucket`、`storeScope`、`proposal`、可选 `verificationStatus: { status, level: "behavioral" \| "structural" \| "unverified" \| "not-applicable", verified, label }`、`verificationRequired`、`measured`、`evidenceProvenance`、`notes`（团队 `replayPolicyHash` 变化时提示策略漂移）、`related` |
+| `nebis doctor --json` | `kernel`、`adapters`、`defects`（含 `pendingTransactions[]` 事务日志诊断与 `teamKnowledge[]` 含 `mandatory-budget-exceeded`）、`problems`、`budget`、`reflectionDue`、`team` |
+| `nebis ui --json` | `scope`、`locale`、`source`、`generatedAt`、`days`、`projectName`、`summary`、`assets[]`、`pending[]`、`team`、`audit`、`warnings[]`、`note`、`health`、`conflicts`、`auditEntries[]`、`decaySuggestions[]`、`governanceHistory`，以及可选 `governance: { team (含 policyHash、mandatoryBudget), channels, pendingTransaction, ineffectiveSkills[] }` |
 | `node benchmarks/run-all.mjs --json` | `schema: 1`、`generatedAt`、`driver`、`suites`（含 `suites.e2e.driver` / `causalValidity` / `abAttribution`）、`projects[]`、`baselineDiff` |
 | `nebis-registry status --json` | `schema`、`id`、`name`、`version`、`description`、`publishedAt`、`generatedBy`、`sources`、`skills`（每项含 `version`、`history[]`，可选 `owner` / `consumers`）、`provenance`、`digest`、`present`、`outDir` |
 
@@ -230,7 +232,7 @@ nebis remote team validate \
 
 - 内核 `packages/cli/src/` 与 `packages/cli/bin/` 保持零网络模块、零第三方运行时依赖、零常驻后台进程；`packages/cli/ui/server.mjs` 是唯一本机 HTTP 监听点，严格绑定 `127.0.0.1` 并校验同源 `Origin`、`X-Nebis-UI: 1` 与本地 token。
 - `recall`、`list_assets`、`policy-hash`、`validate`、`knowledge`、`health`、`conflicts`、`audit`（不带 `--rollback`）均为只读；任何写入都必须显式 `--write` / `--review-token` / 裁决文件。
-- 所有写回链路拒绝 `--force`（发布/退场/UI 桥接），不静默删除或覆盖知识资产；团队 CI 校验完全离线确定性运行，不调用 Docker、Git 或网络。
+- 所有写回链路拒绝 `--force`（发布/退场/UI 桥接），不静默删除或覆盖知识资产；存在未完成或损坏 `.tx/active.json` 事务日志时，所有资产写入与历史裁剪命令均以退出码 `3` Fail-Closed；团队 CI 校验完全离线确定性运行，不调用 Docker、Git 或网络。
 - 输出与示例不得包含密钥、凭据、本机绝对路径或内部平台信息。
 
 ---
