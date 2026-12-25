@@ -1,0 +1,144 @@
+/** `null` and `undefined` print as an absence, not as the word "null". */
+function shown(value, fallback = '—') {
+  return value === null || value === undefined || value === '' ? fallback : String(value)
+}
+
+/** The chain as a terminal-readable tree. One line per fact, no box drawing. */
+export function formatTrace(trace) {
+  const lines = []
+  const store = `(${trace.storeScope} store)`
+  if (trace.kind === 'proposal') {
+    if (!trace.found) {
+      lines.push(`proposal ${trace.ref}  ${store}`, '')
+      for (const gap of trace.gaps) lines.push(`  ${gap}`)
+      return lines.join('\n')
+    }
+    const p = trace.proposal
+    const decidedAt = p.appliedAt ?? p.rejectedAt ?? p.rolledBackAt ?? null
+    const reads =
+      trace.reads.count === 0 ? '0' : `${trace.reads.count} (last ${shown(String(trace.reads.last ?? '').slice(0, 10))})`
+    lines.push(
+      `proposal ${p.id}  ${p.scope}/${p.action}  ${p.target ?? ''}  ${store}`,
+      '',
+      `  claim      ${p.claim}`,
+      `  risk       ${p.risk}${trace.refusal ? `  — ${trace.refusal.code}` : ''}` +
+        `${p.forced ? `  forced${p.overrode.length > 0 ? ` (${p.overrode.join(', ')})` : ''}` : ''}` +
+        `${p.escalate.length > 0 ? `  escalate ${p.escalate.join(', ')}` : ''}`,
+      `  status     ${shown(p.status)}${decidedAt === null ? '' : `  at ${decidedAt}`}`,
+    )
+    if (trace.refusal) lines.push(`  refusal    ${trace.refusal.category}  ${trace.refusal.advice ?? ''}`)
+    if (trace.evidence.length === 0) {
+      lines.push('  evidence   (none recorded — the shape check refuses this today)')
+    } else {
+      lines.push('  evidence')
+      for (const entry of trace.evidence) {
+        const seen =
+          entry.observed === null
+            ? 'no session named'
+            : entry.observed
+              ? `observed${entry.producedSignal === false ? ', but that signal was not produced' : ''}`
+              : 'not in the retained queue'
+        const layers = Array.isArray(entry.sources) && entry.sources.length > 0 ? ` [${entry.sources.join(', ')}]` : ''
+        lines.push(`    ${String(entry.session ?? 'unknown').slice(0, 48)}  step ${entry.step ?? '?'}  ${entry.signal ?? '?'}  ${seen}${layers}`)
+      }
+    }
+    if (trace.merge) {
+      lines.push(
+        trace.merge.kind === 'memory'
+          ? `  memory     ${trace.merge.id}  ${trace.merge.lifecycle}${trace.merge.validUntil ? `  until ${trace.merge.validUntil}` : ''}` +
+              `${trace.merge.supersedes ? `  supersedes ${trace.merge.supersedes}` : ''}`
+          : `  skill      ${trace.merge.target}  ${trace.merge.live === null ? 'unknown' : trace.merge.live ? 'this body is live' : `live body is ${trace.merge.liveHash}`}`,
+      )
+    }
+    lines.push(`  reads      ${reads}`)
+    if (trace.history.length > 0) {
+      lines.push('  history')
+      for (const row of trace.history) {
+        lines.push(`    ${row.ts ?? ''}  ${row.event ?? ''}${row.reason ? `  reason=${row.reason}` : ''}${row.risk ? `  risk=${row.risk}` : ''}`)
+      }
+    }
+    if (trace.gaps.length > 0) {
+      lines.push('  gaps')
+      for (const gap of trace.gaps) lines.push(`    ${gap}`)
+    }
+    // The skill and session branches print these; the proposal branch did not, so
+    // an unreadable ledger or usage log was visible in `--json` and invisible on
+    // screen — the one place the reader was actually looking.
+    if (trace.warnings.length > 0) {
+      for (const warning of trace.warnings) lines.push(`  warning    ${warning}`)
+    }
+    return lines.join('\n')
+  }
+
+  if (trace.kind === 'skill') {
+    lines.push(`skill ${trace.ref}  ${store}`, '')
+    if (!trace.found) {
+      for (const gap of trace.gaps) lines.push(`  ${gap}`)
+      return lines.join('\n')
+    }
+    const s = trace.skill
+    lines.push(
+      `  live       ${s.live.hash}  ${s.live.scope}  ${s.live.bytes} bytes`,
+      `  reads      ${s.reads.count}  last ${shown(String(s.reads.last ?? '').slice(0, 10))}  (${s.reads.inWindow} in the usage window)`,
+    )
+    if (s.shadowed.length > 0) {
+      lines.push(`  shadowed   ${s.shadowed.map((item) => `${item.scope}:${item.hash}`).join(', ')} (never loaded here)`)
+    }
+    if (s.versions.length > 0) {
+      lines.push('  versions')
+      for (const version of s.versions) {
+        lines.push(`    ${version.hash}  ${String(version.at ?? '').slice(0, 10)}  ${version.reason ?? '(no ledger entry)'}`)
+      }
+    } else {
+      lines.push('  versions   (none stored: written before version files, or by hand)')
+    }
+    if (s.proposals.length > 0) {
+      lines.push('  proposals')
+      for (const proposal of s.proposals) {
+        lines.push(
+          `    ${proposal.id}  ${proposal.bucket.padEnd(12)} ${String(proposal.at ?? '').slice(0, 10)}  ${proposal.action}` +
+            `${proposal.forced ? '  forced' : ''}${proposal.refusal ? `  ${proposal.refusal}` : ''}`,
+        )
+      }
+    }
+    for (const gap of trace.gaps) lines.push(`  gap        ${gap}`)
+    if (trace.warnings.length > 0) for (const warning of trace.warnings) lines.push(`  warning    ${warning}`)
+    return lines.join('\n')
+  }
+
+  lines.push(`session ${trace.ref}  ${store}`, '')
+  if (!trace.found) {
+    for (const gap of trace.gaps) lines.push(`  ${gap}`)
+    return lines.join('\n')
+  }
+  const s = trace.session
+  if (s.records.length > 0) {
+    lines.push('  turns')
+    for (const row of s.records) {
+      const signals = row.signals.map((signal) => `${signal.type}:${signal.name}${signal.count ? ` x${signal.count}` : ''}`).join(' ')
+      lines.push(
+        `    ${row.ts ?? ''}  ${String(row.tool ?? 'unknown').padEnd(16)} ${String(row.outcome ?? '').padEnd(8)} ` +
+          `${signals || '(no signal)'}${row.source ? `  [${row.source}]` : ''}`,
+      )
+    }
+  }
+  if (s.batches.length > 0) {
+    lines.push('  batches')
+    for (const batch of s.batches) {
+      lines.push(
+        `    ${batch.id}  ${batch.closeReason ?? 'open'}  produced ${batch.produced ?? '?'}  ${batch.closedAt ?? batch.created ?? ''}`,
+      )
+    }
+  }
+  if (s.proposals.length > 0) {
+    lines.push('  proposals')
+    for (const proposal of s.proposals) {
+      lines.push(
+        `    ${proposal.id}  ${proposal.bucket.padEnd(12)} ${proposal.scope}/${proposal.action}  ${proposal.target ?? ''}`,
+      )
+    }
+  }
+  for (const gap of trace.gaps) lines.push(`  gap        ${gap}`)
+  if (trace.warnings.length > 0) for (const warning of trace.warnings) lines.push(`  warning    ${warning}`)
+  return lines.join('\n')
+}

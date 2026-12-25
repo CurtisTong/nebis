@@ -168,7 +168,7 @@
     },
     {
       "name": "release-lockstep",
-      "body": "---\nname: release-lockstep\ndescription: Checklist for monorepo lockstep version sync, dry-run packing, and npm OIDC publishing.\n---\n\nRun version:sync, version:check, dry-run pack, and tag vX.Y.Z.\n"
+      "body": "---\nname: release-lockstep\ndescription: Checklist for monorepo core lockstep version sync, dry-run packing, and npm OIDC publishing.\n---\n\nVerify core lockstep, dry-run pack, and tag vX.Y.Z or @nebis/<dir>@X.Y.Z.\n"
     },
     {
       "name": "security-review-pr",

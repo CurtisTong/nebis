@@ -4,7 +4,7 @@ import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { layout, listSkills, readMemory, readSkill } from './store.mjs'
-import { loadTeam } from './team.mjs'
+import { teamForConfig } from './team.mjs'
 import { oneLine } from './text.mjs'
 import { sha256 } from './util.mjs'
 
@@ -16,7 +16,7 @@ function* documents(scope, cwd, warnings, { home, env } = {}) {
   const storeOpts = home ? { cwd, home } : { cwd }
   for (const level of scope === 'user' ? ['user'] : ['project', 'team', 'user', 'builtin']) {
     if (level === 'project' && !project) continue
-    const team = level === 'team' ? loadTeam({ cwd, home, env, config: loadConfig(cwd, home) }) : null
+    const team = level === 'team' ? teamForConfig(loadConfig(cwd, home, env), { cwd, home, env }) : null
     if (team?.problems.length) warnings.push('team: incomplete skill catalog')
     if (!team) {
       const rows = readMemory(level, { ...storeOpts, onError: () => warnings.push(`${level}: unreadable memory`) })

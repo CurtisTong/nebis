@@ -411,7 +411,7 @@ nebis remote provider doctor
 
 ## 包列表
 
-工作区共包含七个包，全仓采用统一版本锁步发布（`@nebis/nebis` 精确锁定同版本 `@nebis/cli`）：
+工作区共包含七个包；`@nebis/cli` 与 `@nebis/nebis` 强制同版本绑定，其余外围包采用独立 SemVer（见 RFC-0002）：
 
 | 包名 | 职责 |
 |---|---|
@@ -425,15 +425,15 @@ nebis remote provider doctor
 
 ## 发布
 
-七个包通过 CI 采用全仓统一版本锁步发布（启用 provenance 与 OIDC 受信任发布者；根 `package.json` 与全部七个包保持同一 SemVer）：
+七个包通过 CI 发布（启用 provenance 与 OIDC 受信任发布者），核心绑定组（`@nebis/cli` + `@nebis/nebis`）强制同版本，其余外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）支持独立 SemVer：
 
-1. 运行 `npm run version:sync -- X.Y.Z` 同步根包、七个子包及 `package-lock.json`，用 `npm run version:check` 校验一致，再离线运行 `node .github/scripts/release.mjs dry-run`。
+1. 更新目标包版本（发布内核时保持 `@nebis/nebis` 与其对 `@nebis/cli` 的精确依赖同版本）及 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
 2. 确认每个包已在 npmjs.com 配置对应的受信任发布者。
-3. 推送 `vX.Y.Z` 触发 `.github/workflows/release.yml` 统一发布七个包（`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）。
+3. 推送 `vX.Y.Z`（核心与同版本包）或 `@nebis/<dir>@X.Y.Z`（单个外围包独立发布）触发 `.github/workflows/release.yml`。
 
 ## 开发
 
-需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。离线效果基准跑 `npm run eval:offline`，汇总质量报告跑 `npm run quality`。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
+需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。离线效果基准跑 `npm run eval:offline`，离线回归底线门禁跑 `npm run eval:gate`，汇总质量报告跑 `npm run quality`。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
 
 ## 许可
 

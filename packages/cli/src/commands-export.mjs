@@ -13,9 +13,9 @@ import { INDEX_SKILL, MEMORY_SKILL, applyExport, descriptionOf, generateIndexSki
 import { allAdapters } from './adapters.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot } from './scope.mjs'
-import { loadTeam } from './team.mjs'
+import { teamForConfig } from './team.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
-import { layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
+import { assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -49,6 +49,13 @@ export function cmdExport(flags, cwd) {
   const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
   if (!exists(layout(scope, { cwd: base, home }).root)) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
+  }
+  if (flags.write) {
+    try {
+      assertNoPendingStoreTx(scope, { cwd: base, home })
+    } catch (err) {
+      die(err.message, 3)
+    }
   }
 
   let targets
@@ -85,9 +92,10 @@ export function cmdExport(flags, cwd) {
   // rather than linked and never loaded. A user-scope export is the developer's
   // own view and leaves the team source alone. Loaded before the tiers so a team
   // skill's own `tier` can decide whether it is linked or listed.
+  const config = loadConfig(base, home)
   const team =
     scope === 'project'
-      ? loadTeam({ cwd: base, home, config: loadConfig(base) })
+      ? teamForConfig(config, { cwd: base, home })
       : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
 
   // Which skills load every turn and which wait for a matching task. The tier

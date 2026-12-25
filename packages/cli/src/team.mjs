@@ -334,9 +334,11 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
       root: null,
       manifest: null,
       policy: null,
+      effectivePolicy: null,
       policyHash: null,
       problems: [],
       source: null,
+      team: null,
     }
   }
   if (!isDirectory(root)) {
@@ -346,9 +348,11 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
       root,
       manifest: null,
       policy: null,
+      effectivePolicy: null,
       policyHash: null,
       problems: [problem('root-missing', root, `the team source directory does not exist (${root})`)],
       source,
+      team: null,
     }
   }
   const node = loadTeamNode(root, { home, env })
@@ -359,6 +363,7 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
       root,
       manifest: null,
       policy: null,
+      effectivePolicy: null,
       policyHash: null,
       problems: node.problems,
       source,
@@ -375,6 +380,7 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
     root,
     manifest: node.manifest,
     policy: effectivePolicy,
+    effectivePolicy,
     policyHash,
     replayPolicyHash: rPolicyHash,
     problems: node.problems,
@@ -403,6 +409,7 @@ export function createPolicySnapshot(options = {}) {
       ? { id: state.manifest.id, name: state.manifest.name, version: state.manifest.version }
       : null,
     policy: state.policy,
+    effectivePolicy: state.effectivePolicy ?? state.policy ?? null,
     policyHash: state.policyHash,
     replayPolicyHash: state.replayPolicyHash ?? null,
     problems: state.problems,
@@ -526,6 +533,7 @@ export function readTeamSkills(root, problems, governed = {}, policy = null) {
       name,
       file,
       dir: skillDir,
+      sourceRoot: root,
       text,
       hash: actualHash,
       expectedHash: state.sha256 ?? null,
@@ -762,4 +770,34 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
     }
   }
   return buildLoadedTeam(root, node)
+}
+
+/**
+ * Reuse the team snapshot already resolved by `loadConfig` (via
+ * `resolveTeamMode`) instead of re-reading `nebis-team.json`, so every command
+ * observes one policy version and one policyHash.
+ */
+export function teamForConfig(config = {}, { cwd = process.cwd(), home = os.homedir(), env = process.env } = {}) {
+  const state = config?.__teamState
+  if (state) {
+    if (state.team) return state.team
+    if (state.teamMode !== true) {
+      return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
+    }
+    return {
+      configured: true,
+      usable: false,
+      root: state.root ?? null,
+      manifest: null,
+      skills: [],
+      problems: state.problems ?? [],
+      revoked: [],
+      blocked: [],
+      deprecated: [],
+      mandatory: [],
+      policies: [],
+      chain: [],
+    }
+  }
+  return loadTeam({ cwd, home, env, config })
 }

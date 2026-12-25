@@ -3,7 +3,7 @@
  * and local config override application.
  */
 import { sha256 } from './util.mjs'
-import { skillVerificationRulesError } from './risk-config.mjs'
+import { DEFAULTS, skillVerificationRulesError } from './risk-config.mjs'
 
 export class TeamPolicyError extends Error {
   constructor(message, options) {
@@ -253,6 +253,13 @@ export function applyTeamPolicy(config = {}, teamState = null) {
     Object.defineProperty(result, '__teamState', { value: teamState, enumerable: false })
     return result
   }
+  // Team mandatory skill caps are hard limits: local config or environment
+  // values must not relax them in team mode (personal mode keeps local knobs).
+  const hardMandatoryCaps = {
+    RECALL_MANDATORY_MAX_ITEMS: DEFAULTS.RECALL_MANDATORY_MAX_ITEMS,
+    RECALL_MANDATORY_MAX_BYTES: DEFAULTS.RECALL_MANDATORY_MAX_BYTES,
+    RECALL_MANDATORY_MAX_TOKENS: DEFAULTS.RECALL_MANDATORY_MAX_TOKENS,
+  }
   if (teamState.valid === true && teamState.policy) {
     const policy = canonicalTeamPolicy(teamState.policy)
     const teamRules = Array.isArray(policy.skills?.verificationRules) ? policy.skills.verificationRules : []
@@ -265,6 +272,7 @@ export function applyTeamPolicy(config = {}, teamState = null) {
     return attach({
       ...config,
       teamMode: true,
+      ...hardMandatoryCaps,
       REPLAY_REQUIRE_ISOLATION: Boolean(policy.replay.requireIsolation),
       REPLAY_REQUIRE_IMAGE_DIGEST: Boolean(policy.replay.requireImageDigest),
       AUTO_MERGE_MEMORY_ADD: Boolean(policy.autoMergeMemoryAdd),
@@ -284,6 +292,7 @@ export function applyTeamPolicy(config = {}, teamState = null) {
     ...config,
     teamMode: true,
     teamPolicyInvalid: true,
+    ...hardMandatoryCaps,
     REPLAY_REQUIRE_ISOLATION: true,
     REPLAY_REQUIRE_IMAGE_DIGEST: true,
     AUTO_MERGE_MEMORY_ADD: false,

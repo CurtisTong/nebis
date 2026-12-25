@@ -8,9 +8,9 @@ name: release
 #   Environment           留空
 # npm 将工作流的 OIDC 身份换为短期凭据。ENEEDAUTH 或发布时的 404 请先检查上述配置。
 #
-# Tag 约定（全仓统一锁步 SemVer）：
-#   v<ver>              全量 7 包统一发布（校验 root package.json 与全部 7 个包均等于 tag）
-#   @nebis/<dir>@<ver>  指定单包重发/补发（仍要求全仓版本锁步等于 <ver>，cli/nebis 自动联动）
+# Tag 约定（RFC-0002 V1 独立 SemVer）：
+#   v<ver>              全量检查/核心里程碑发布（校验 cli/nebis 等于 tag，跳过历史已发布独立版本外围包）
+#   @nebis/<dir>@<ver>  指定单包独立发布（cli 或 nebis 会自动联动核心绑定组）
 
 on:
   push:
@@ -93,12 +93,13 @@ jobs:
             echo "packages=$dir" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             tag="${GITHUB_REF_NAME#v}"
-            node scripts/sync-versions.mjs --check
-            actual=$(node -p "require('./package.json').version")
-            if [ "$actual" != "$tag" ]; then
-              echo "monorepo version is $actual but the tag is $tag" >&2
-              exit 1
-            fi
+            for core in cli nebis; do
+              actual=$(node -p "require('./packages/$core/package.json').version")
+              if [ "$actual" != "$tag" ]; then
+                echo "packages/$core is $actual but the tag is $tag" >&2
+                exit 1
+              fi
+            done
             echo "packages=" >> "$GITHUB_OUTPUT"
           else
             echo "packages=${{ inputs.packages }}" >> "$GITHUB_OUTPUT"

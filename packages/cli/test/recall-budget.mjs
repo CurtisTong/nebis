@@ -18,7 +18,7 @@ import { sha256 } from '../src/util.mjs'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 
-function makeTeamWithMandatory(t, count, { descLength = 40 } = {}) {
+function makeTeamWithMandatory(t, count, { descLength = 40, descChar = 'x' } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-recall-budget-')))
   const project = path.join(root, 'project')
   const team = path.join(root, 'team')
@@ -33,7 +33,7 @@ function makeTeamWithMandatory(t, count, { descLength = 40 } = {}) {
     const name = `sec-policy-${String(i).padStart(2, '0')}`
     const dir = path.join(team, 'skills', name)
     fs.mkdirSync(dir, { recursive: true })
-    const desc = `Mandatory policy ${i} `.padEnd(descLength, 'x')
+    const desc = `Mandatory policy ${i} `.padEnd(descLength, descChar)
     const body = `---\nname: ${name}\ndescription: ${desc}\n---\n\nAlways enforce policy ${i}.\n`
     fs.writeFileSync(path.join(dir, 'SKILL.md'), body, 'utf8')
     manifestSkills[name] = { status: 'published', mandatory: true, kind: 'policy', sha256: sha256(body) }
@@ -56,46 +56,38 @@ test('evaluateMandatoryBudget reports exceeded dimensions accurately', () => {
 })
 
 test('mandatory skills within cap are all injected; exceeding maxItems enforces hard cap', (t) => {
-  const { project, team } = makeTeamWithMandatory(t, 4)
-
-  // At cap (4 items): all 4 injected
-  const atCap = promptContext(
+  const withinFixture = makeTeamWithMandatory(t, 4)
+  const withinCap = promptContext(
     'deploy service to production',
     'project',
-    project,
+    withinFixture.project,
     {
-      TEAM_DIR: team,
+      TEAM_DIR: withinFixture.team,
       RECALL_SOURCES: ['team'],
-      RECALL_MANDATORY_MAX_ITEMS: 4,
-      RECALL_MANDATORY_MAX_BYTES: 4096,
-      RECALL_MANDATORY_MAX_TOKENS: 1024,
     },
   )
-  assert.ok(atCap)
-  assert.equal(atCap.selected.filter((item) => item.mandatory).length, 4)
-  assert.deepEqual(atCap.mandatoryBudget.exceeded, [])
+  assert.ok(withinCap)
+  assert.equal(withinCap.selected.filter((item) => item.mandatory).length, 4)
+  assert.deepEqual(withinCap.mandatoryBudget.exceeded, [])
 
-  // Over cap (limit 2): strictly caps at 2 and reports exceeded + skipped
+  const overFixture = makeTeamWithMandatory(t, 6)
   const overCap = promptContext(
     'deploy service to production',
     'project',
-    project,
+    overFixture.project,
     {
-      TEAM_DIR: team,
+      TEAM_DIR: overFixture.team,
       RECALL_SOURCES: ['team'],
-      RECALL_MANDATORY_MAX_ITEMS: 2,
-      RECALL_MANDATORY_MAX_BYTES: 4096,
-      RECALL_MANDATORY_MAX_TOKENS: 1024,
     },
   )
   assert.ok(overCap)
-  assert.equal(overCap.selected.filter((item) => item.mandatory).length, 2)
-  assert.equal(overCap.decision.skipped['mandatory-budget'], 2)
+  assert.equal(overCap.selected.filter((item) => item.mandatory).length, 5)
+  assert.equal(overCap.decision.skipped['mandatory-budget'], 1)
   assert.ok(overCap.mandatoryBudget.exceeded.includes('maxItems'))
 })
 
-test('mandatory skills exceeding byte/token cap never breach configured limits and still allow normal knowledge', (t) => {
-  const { project, team } = makeTeamWithMandatory(t, 3, { descLength: 180 })
+test('mandatory skills exceeding byte/token cap never breach team hard limits and still allow normal knowledge', (t) => {
+  const { project, team } = makeTeamWithMandatory(t, 5, { descLength: 450, descChar: '策' })
   appendMemory(
     'project',
     {
@@ -114,22 +106,25 @@ test('mandatory skills exceeding byte/token cap never breach configured limits a
     {
       TEAM_DIR: team,
       RECALL_SOURCES: ['team'],
+      // Local overrides must be ignored in team mode.
       RECALL_MANDATORY_MAX_ITEMS: 10,
       RECALL_MANDATORY_MAX_BYTES: 400,
       RECALL_MANDATORY_MAX_TOKENS: 100,
     },
   )
   assert.ok(res)
-  assert.ok(res.mandatoryBudget.bytes <= 400)
-  assert.ok(res.mandatoryBudget.estimatedTokens <= 100)
+  assert.equal(res.mandatoryBudget.maxItems, 5)
+  assert.equal(res.mandatoryBudget.maxBytes, 2048)
+  assert.equal(res.mandatoryBudget.maxTokens, 512)
+  assert.ok(res.mandatoryBudget.bytes <= 2048)
+  assert.ok(res.mandatoryBudget.estimatedTokens <= 512)
   assert.ok(res.mandatoryBudget.exceeded.includes('maxBytes') || res.mandatoryBudget.exceeded.includes('maxTokens'))
   // Normal knowledge still injected using its own budget
   assert.ok(res.selected.some((item) => item.scope === 'project' && !item.mandatory))
 })
 
-test('when mandatory budget is 0 and no normal knowledge matches, decision reports mandatory-budget-exceeded', (t) => {
+test('team mode ignores local RECALL_MANDATORY_MAX_*=0 and keeps built-in hard caps', (t) => {
   const { project, team } = makeTeamWithMandatory(t, 2)
-  let captured = null
   const res = promptContext(
     'unrelated query without local memory',
     'project',
@@ -138,17 +133,16 @@ test('when mandatory budget is 0 and no normal knowledge matches, decision repor
       TEAM_DIR: team,
       RECALL_SOURCES: ['team'],
       RECALL_MANDATORY_MAX_ITEMS: 0,
-    },
-    null,
-    Date.now(),
-    (decision) => {
-      captured = decision
+      RECALL_MANDATORY_MAX_BYTES: 0,
+      RECALL_MANDATORY_MAX_TOKENS: 0,
     },
   )
-  assert.equal(res, null)
-  assert.ok(captured)
-  assert.equal(captured.decision.reason, 'mandatory-budget-exceeded')
-  assert.equal(captured.decision.skipped['mandatory-budget'], 2)
+  assert.ok(res)
+  assert.equal(res.selected.filter((item) => item.mandatory).length, 2)
+  assert.equal(res.mandatoryBudget.maxItems, 5)
+  assert.equal(res.mandatoryBudget.maxBytes, 2048)
+  assert.equal(res.mandatoryBudget.maxTokens, 512)
+  assert.notEqual(res.decision.reason, 'mandatory-budget-exceeded')
 })
 
 test('mandatory skills follow session deduplication across turns', (t) => {
@@ -213,7 +207,7 @@ test('nebis doctor flags mandatory team skill sets exceeding configured recall m
   assert.ok(doc.defects.teamKnowledge.some((p) => p.kind === 'mandatory-budget-exceeded'))
 })
 
-test('MCP recall with preview=true uses budget governance and surfaces mandatoryBudget and policyHash', (t) => {
+test('MCP recall with preview=true uses budget governance, ignores local mandatory cap overrides, and surfaces mandatoryBudget and policyHash', (t) => {
   const { root, project, team } = makeTeamWithMandatory(t, 6)
   const home = path.join(root, 'home')
   fs.mkdirSync(home, { recursive: true })
@@ -237,7 +231,8 @@ test('MCP recall with preview=true uses budget governance and surfaces mandatory
     })
   const res = callMcpTool('recall', { query: 'deploy service', preview: true }, { cwd: project, runCli })
   assert.equal(res.isError, false)
-  assert.equal(res.payload.mandatoryBudget.count, 3)
+  assert.equal(res.payload.mandatoryBudget.maxItems, 5)
+  assert.equal(res.payload.mandatoryBudget.count, 5)
   assert.ok(res.payload.mandatoryBudget.exceeded.includes('maxItems'))
   assert.match(res.payload.policy.policyHash, /^[a-f0-9]{64}$/)
 })

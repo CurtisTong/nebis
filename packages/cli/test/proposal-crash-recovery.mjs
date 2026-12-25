@@ -32,6 +32,7 @@ import {
 } from '../src/store.mjs'
 import { governMemory } from '../src/govern-memory.mjs'
 import { governPolicy } from '../src/govern-policy.mjs'
+import { reviewCorrection } from '../src/corrections.mjs'
 import { readJsonl } from '../src/util.mjs'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
@@ -361,7 +362,7 @@ test('governMemory fails closed on write when configured team manifest is invali
   )
 })
 
-test('gc --write, versions --restore, and audit --rollback refuse to mutate while a pending tx exists', (t) => {
+test('gc --write, versions --restore, and audit --rollback refuse to mutate while a pending tx exists', async (t) => {
   const { project, runCli } = makeSandbox(t)
   const v1 = '---\nname: guarded-skill\ndescription: v1.\n---\n\nV1.\n'
   const v2 = '---\nname: guarded-skill\ndescription: v2.\n---\n\nV2.\n'
@@ -418,4 +419,20 @@ test('gc --write, versions --restore, and audit --rollback refuse to mutate whil
   })
   assert.equal(importRes.status, 3)
   assert.match(importRes.stderr, /unfinished store transaction/)
+
+  // export --write also fails closed with exit 3
+  const exportRes = runCli(['--scope', 'project', 'export', '--write', '--tool', 'claude-code'])
+  assert.equal(exportRes.status, 3)
+  assert.match(exportRes.stderr, /unfinished store transaction/)
+
+  // corrections review --write fails closed at the guard
+  await assert.rejects(
+    reviewCorrection(
+      'project',
+      project,
+      { action: 'ignore', id: 'a'.repeat(24), reviewToken: 'b'.repeat(64) },
+      { write: true },
+    ),
+    StoreRecoveryError,
+  )
 })

@@ -18,12 +18,15 @@ export const CLIENT_PARTS = [
   '01b-shell-zh.js',
   '01c-shell-css.js',
   '02a-store-flow.js',
+  '02a2-store-views.js',
   '02b-chains-recent.js',
   '02c-proposals-controls.js',
   '03a-assets-page.js',
+  '03a2-assets-page-view.js',
   '03b-shortcuts-views.js',
   '04a-workspace.js',
   '04b-panel.js',
+  '04c-panel-render.js',
 ]
 
 export function buildClientSource() {

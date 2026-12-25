@@ -14,7 +14,7 @@ import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
 import { discoverProjectRoot } from './scope.mjs'
-import { loadTeam } from './team.mjs'
+import { teamForConfig } from './team.mjs'
 
 function packDescriptor(pack, cwd) {
   return allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
@@ -288,7 +288,7 @@ export function cmdExportPack(flags, cwd) {
     if (includeStore) {
       const owned = listSkills(scope, { cwd: base, home })
       const team = scope === 'project'
-        ? loadTeam({ cwd: base, home, config: loadConfig(base) })
+        ? teamForConfig(loadConfig(base, home), { cwd: base, home })
         : { skills: [] }
       const candidates = []
       const seen = new Set()

@@ -4,7 +4,7 @@ import { correctionCandidates, correctionSessions } from './correction-candidate
 import { correctionFollowup } from './correction-followup.mjs'
 import { prepareCorrectionProposal, resolveCorrectionBinding } from './correction-proposal.mjs'
 import { projectDigest } from './exposure-key.mjs'
-import { layout, protectStats, withStoreLock, writeProposal } from './store.mjs'
+import { assertNoPendingStoreTx, layout, protectStats, withStoreLock, writeProposal } from './store.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
 import { die, out, resolvedScope } from './cli-core.mjs'
 
@@ -87,6 +87,7 @@ export async function reviewCorrection(scope, cwd, input, { write = false, now =
   const choice = decision(input)
   requireReview(write ? /^[0-9a-f]{64}$/.test(input.reviewToken) : input.reviewToken === undefined)
   const apply = async () => {
+    if (write) assertNoPendingStoreTx(scope, { cwd })
     const { paths, project, file, history } = snapshot(scope, cwd)
     const report = await buildCorrections(scope, cwd, { now })
     const check = choice.action === 'check'

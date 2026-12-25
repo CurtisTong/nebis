@@ -1,6 +1,6 @@
 {
   "name": "@nebis/nebis",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "npx entry point for nebis — a local, auditable asset layer for AI collaboration. Delegates to @nebis/cli.",
   "type": "module",
   "bin": {
@@ -14,7 +14,7 @@
     "README.md"
   ],
   "dependencies": {
-    "@nebis/cli": "0.6.6"
+    "@nebis/cli": "0.6.7"
   },
   "keywords": [
     "nebis",

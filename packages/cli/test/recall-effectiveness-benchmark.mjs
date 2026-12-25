@@ -6,18 +6,24 @@
  * latency percentiles, and quality regression floors).
  */
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { evaluateRecall, loadRecallBenchmark } from '../../../benchmarks/eval-recall.mjs'
+import { findSecrets } from '../src/secrets.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const CORPUS = path.join(repoRoot, 'benchmarks', 'recall', 'corpus-effectiveness.json')
 const QUERIES = path.join(repoRoot, 'benchmarks', 'recall', 'queries-effectiveness.jsonl')
 
 test('Recall Effectiveness Benchmark meets nDCG, Recall@3, false-recall, and distractor suppression floors', () => {
+  assert.deepEqual(findSecrets(fs.readFileSync(CORPUS, 'utf8')), [], 'secret found in effectiveness corpus')
+  assert.deepEqual(findSecrets(fs.readFileSync(QUERIES, 'utf8')), [], 'secret found in effectiveness queries')
   const { corpus, queries } = loadRecallBenchmark({ corpusPath: CORPUS, queriesPath: QUERIES })
+  assert.deepEqual(findSecrets(JSON.stringify(corpus)), [], 'secret found in parsed effectiveness corpus')
+  assert.deepEqual(findSecrets(JSON.stringify(queries)), [], 'secret found in parsed effectiveness queries')
   assert.ok(corpus.memory.length >= 16, 'expected >= 16 memory rules in effectiveness corpus')
   assert.ok(corpus.skills.length >= 4, 'expected >= 4 skills in effectiveness corpus')
   assert.ok(queries.length >= 36, 'expected >= 36 queries in effectiveness benchmark')

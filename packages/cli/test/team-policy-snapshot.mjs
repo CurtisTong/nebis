@@ -307,3 +307,46 @@ test('replayPolicyHash ignores publish changes, detects replay policy drift in p
   assert.equal(typeof uiView.governance.team.mandatoryBudget.maxItems, 'number')
   assert.equal(uiView.governance.pendingTransaction?.status, 'prepared')
 })
+
+test('inherited parent mandatory skills from extends are recalled via sourceRoot without skipping', (t) => {
+  const { home, project, parentTeam, childTeam } = makeSandbox(t)
+  const parentSkillDir = path.join(parentTeam, 'skills', 'org-sec')
+  const childSkillDir = path.join(childTeam, 'skills', 'team-rule')
+  fs.mkdirSync(parentSkillDir, { recursive: true })
+  fs.mkdirSync(childSkillDir, { recursive: true })
+  const parentBody = '---\nname: org-sec\ndescription: Org mandatory security hygiene rule.\n---\n\nNever commit secrets.\n'
+  const childBody = '---\nname: team-rule\ndescription: Child team mandatory API rule.\n---\n\nUse structured logs.\n'
+  fs.writeFileSync(path.join(parentSkillDir, 'SKILL.md'), parentBody, 'utf8')
+  fs.writeFileSync(path.join(childSkillDir, 'SKILL.md'), childBody, 'utf8')
+
+  fs.writeFileSync(
+    path.join(parentTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'org-parent',
+      name: 'Org Parent',
+      skills: { 'org-sec': { status: 'published', mandatory: true, kind: 'policy', sha256: sha256(parentBody) } },
+    }, null, 2),
+    'utf8',
+  )
+  fs.writeFileSync(
+    path.join(childTeam, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'child-team',
+      name: 'Child Team',
+      extends: [parentTeam],
+      skills: { 'team-rule': { status: 'published', mandatory: true, kind: 'policy', sha256: sha256(childBody) } },
+    }, null, 2),
+    'utf8',
+  )
+
+  const env = { ...process.env, HOME: home, USERPROFILE: home, NEBIS_TEAM_DIR: childTeam, NEBIS_REMOTE_DIR: '', DSH_PROFILE_DIR: '' }
+  const config = { ...loadConfig(project, home, env), TEAM_DIR: childTeam, RECALL_SOURCES: ['team'] }
+  const res = promptContext('deploy service', 'project', project, config)
+  assert.ok(res)
+  const ids = res.selected.map((item) => item.knowledgeId.split('@')[0]).sort()
+  assert.deepEqual(ids, ['skill:org-sec', 'skill:team-rule'])
+  assert.equal(res.mandatoryBudget.count, 2)
+  assert.deepEqual(res.mandatoryBudget.exceeded, [])
+})

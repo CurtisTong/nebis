@@ -84,6 +84,13 @@ test('eval-recall: bilingual + synonym + negative corpus runs cleanly', () => {
   assert.ok(baselineReport.recallAt3 < aliasReport.recallAt3, 'alias corpus should improve over baseline')
 })
 
+test('eval-recall: effectiveness benchmark corpus and queries are secret-free', () => {
+  const corpusPath = path.join(repoRoot, 'benchmarks', 'recall', 'corpus-effectiveness.json')
+  const queriesPath = path.join(repoRoot, 'benchmarks', 'recall', 'queries-effectiveness.jsonl')
+  assert.deepEqual(findSecrets(fs.readFileSync(corpusPath, 'utf8')), [], 'secret in effectiveness corpus')
+  assert.deepEqual(findSecrets(fs.readFileSync(queriesPath, 'utf8')), [], 'secret in effectiveness queries')
+})
+
 test('eval-recall: --queries overrides the default query fixture', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-eval-queries-'))
   try {

@@ -424,15 +424,15 @@ Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lock
 
 ## Releasing
 
-The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled) under full monorepo lockstep (all seven packages and root `package.json` share one version; `@nebis/nebis` pins `@nebis/cli` to the exact same version):
+The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled) with core lockstep (`@nebis/cli` + `@nebis/nebis`) and independent SemVer for peripheral packages (`@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/provider-gbrain`):
 
-1. Bump all workspace manifests and `package-lock.json` together with `npm run version:sync -- X.Y.Z`, verify with `npm run version:check`, then run `node .github/scripts/release.mjs dry-run`.
+1. Bump the target package version(s) (keeping `@nebis/nebis` and its `@nebis/cli` dependency exact-matched when releasing the kernel) and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
 2. Ensure each package has a Trusted Publisher configured on npmjs.com.
-3. Push `vX.Y.Z` to trigger `.github/workflows/release.yml` across all seven packages (`@nebis/cli`, `@nebis/nebis`, `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/provider-gbrain`).
+3. Push `vX.Y.Z` (core + matching-version packages) or `@nebis/<dir>@X.Y.Z` (single peripheral package) to trigger `.github/workflows/release.yml`.
 
 ## Development
 
-Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-scope-team`, `smoke-contracts-cli`, `smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Run `npm run eval:offline` for offline quality benchmarks and `npm run quality` for the consolidated quality report. Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
+Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-scope-team`, `smoke-contracts-cli`, `smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Run `npm run eval:offline` for offline quality benchmarks, `npm run eval:gate` for the CI regression floor check, and `npm run quality` for the consolidated quality report. Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
 
 ## License
 

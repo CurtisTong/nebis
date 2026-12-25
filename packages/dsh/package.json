@@ -1,12 +1,14 @@
 {
   "name": "@nebis/dsh",
-  "version": "0.6.6",
+  "version": "0.6.5",
   "description": "DeepSeek Harness adapter and panel for nebis — records a turn, and shows the loop as one chain of stages.",
   "type": "module",
   "main": "index.js",
   "files": [
     "index.js",
+    "turn-usage.js",
     "panel.js",
+    "panel-kernel.js",
     "panel-validation.js",
     "assistant.js",
     "reflection.js",

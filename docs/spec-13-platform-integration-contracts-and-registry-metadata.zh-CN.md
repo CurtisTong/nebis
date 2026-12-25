@@ -88,7 +88,7 @@
 - 入口：`nebis mcp [--scope project|user] [--host <id>]`（stdio JSON-RPC 2.0，支持协议版本 `2024-11-05` / `2025-03-26` / `2025-06-18`）与 `nebis export [--json] [--pack <id>]`。
 - JSON-RPC 方法固定支持：`initialize`、`ping`、`tools/list`、`tools/call`；错误码 `-32600`（非法请求）、`-32601`（方法不存在）、`-32602`（参数/工具名缺失）。
 - `tools/list` 必须且仅返回 3 个工具，名称与输入 schema 锁死（`additionalProperties: false`）：
-  - `recall`：必填 `query`；可选 `limit`（整数 1–50）、`scope`（`project|user`）；**只读**，永不写盘。
+  - `recall`：必填 `query`；可选 `limit`（整数 1–50）、`scope`（`project|user`）、`preview`（boolean，默认 `false`）；**只读**，永不写盘；`preview: true` 为向后兼容的可选扩展，走预算治理预览并返回 `mandatoryBudget` 与 `policy.policyHash`。
   - `capture`：必填 `claim`；可选 `title`、`body`、`kind`（`rule|gotcha|preference|playbook`）、`tool`、`before`、`after`、`when`、`notWhen`、`tags`（string[]）、`aliases`（string[]）、`validUntil`、`scope`、`write`（boolean，默认 `false` 预览）；`write: true` 仅生成待审提案/队列记录，**永不自动合入**。
   - `list_assets`：可选 `scope`、`kind`（`rule|playbook`）、`query`、`days`（整数 1–365）、`locale`（`en|zh`）、`examples`；**只读**。
 - `tools/call` 响应：`{ content: [{ type: "text", text: "<JSON string>" }], isError: boolean }`；失败时 `isError: true` 且文本 payload 为 `{ "error": "..." }`。

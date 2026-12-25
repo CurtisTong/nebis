@@ -9,6 +9,18 @@ import path from 'node:path'
 import { createPanel, createRootResolver, kernelEnv, runKernelJson } from './panel.js'
 import { createReflector } from './reflection.js'
 import { createReceipts } from './receipts.js'
+import {
+  abortedToolError,
+  accumulateUsage,
+  correctionCategory,
+  correctionRef,
+  createUsageAccumulator,
+  looksLikeCorrection,
+  toolErrorRef,
+  turnMeasurements,
+} from './turn-usage.js'
+
+export { createUsageAccumulator, correctionCategory, looksLikeCorrection } from './turn-usage.js'
 
 /**
  * nebis adapter for DeepSeek Harness.
@@ -228,108 +240,6 @@ function skillNameFromResult(data) {
   return null
 }
 
-// 只认宿主给出的整轮用量，不遍历工具返回值或拼接流式事件。
-function turnMeasurements(data) {
-  const fields = {}
-  const usage = data.billing ?? data.usage
-  const provider = usage?.provider ?? data.provider
-  const model = usage?.model ?? data.model
-  const input = usage?.input ?? usage?.input_tokens
-  const cacheRead = usage?.cacheRead ?? usage?.cache_read_input_tokens
-  const cacheWrite = usage?.cacheWrite ?? usage?.cache_creation_input_tokens
-  const output = usage?.output ?? usage?.output_tokens
-  if (validIdentifier(provider) && validIdentifier(model) &&
-      [input, cacheRead, cacheWrite, output].every((n) => Number.isSafeInteger(n) && n >= 0)) {
-    fields.billing = { provider, model, input, cacheRead, cacheWrite, output }
-    fields.usageKind = 'turn'
-  }
-  const id = data.requestId ?? data.request_id ?? usage?.requestId
-  if (typeof id === 'string' && id.trim()) fields.requestHash = createHash('sha256').update(id).digest('hex')
-  if (typeof data.accepted === 'boolean') fields.accepted = data.accepted
-  if (Number.isFinite(data.humanMinutes) && data.humanMinutes >= 0) fields.humanMinutes = data.humanMinutes
-  return fields
-}
-
-/**
- * Which route one event names, or null when it names none.
- *
- * DSH reports the model in two places. `model/selection` is the *change* event —
- * it fires when a person or a preset switches models, not on every turn — so
- * 189 turns sampled from this machine carried one in 6. `request/header` carries
- * the route with every request, which is what a turn is actually billed against.
- * Reading only `model/selection` left 98.9% of real turns with no bill at all.
- */
-function routeOf(event) {
-  const data = event?.data ?? event
-  const source = event?.type === 'model/selection' ? data
-    : event?.type === 'request/header' ? data?.header?.config
-      : null
-  if (!source) return null
-  const { provider, model } = source
-  if (!validIdentifier(provider) || !validIdentifier(model)) return null
-  return { provider, model }
-}
-
-/**
- * 整轮用量在 DSH 里不在 `turn/end` 上，而在每条 `assistant/message` 的
- * `data.usage` 里（`inputTokens` 不含缓存，`totalTokens` 含输出）。只累加宿主
- * 报过输入和输出的消息；任何一条缺这两项就整轮不记，未知好过记错。
- *
- * 路由按 `model/selection`、`request/header`、上一轮继承的顺序取用；本轮内
- * 观察到两个不同路由时整轮不记（换过模型，合并会把两笔账单记到一个模型上）。
- */
-export function createUsageAccumulator(previousRoute = null) {
-  const routes = new Set()
-  let route = null
-  const totals = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
-  let messages = 0
-  let complete = true
-  return {
-    observe(event) {
-      const named = routeOf(event)
-      if (named) {
-        // `model/selection` wins over `request/header` when both name a route this
-        // turn: it is the explicit choice, and the header is what it resolved to.
-        if (!route || event?.type === 'model/selection') route = named
-        routes.add(JSON.stringify([named.provider, named.model]))
-        return
-      }
-      const data = event?.data ?? event
-      if (event?.type !== 'assistant/message' || data?.message?.role !== 'assistant') return
-      messages += 1
-      const usage = data?.usage
-      const input = usage?.inputTokens
-      const output = usage?.outputTokens
-      if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) { complete = false; return }
-      const cacheRead = usage?.cacheReadTokens ?? 0
-      const cacheWrite = usage?.cacheWriteTokens ?? 0
-      if (![cacheRead, cacheWrite].every((n) => Number.isSafeInteger(n) && n >= 0)) { complete = false; return }
-      totals.input += input
-      totals.cacheRead += cacheRead
-      totals.cacheWrite += cacheWrite
-      totals.output += output
-    },
-    result() {
-      // A turn with no route of its own runs on whatever was chosen last; that is the
-      // route the host is still billed against, and the session carried it forward.
-      // Two different routes in one turn must NOT be inherited by the next one: the
-      // first route seen used to be returned and stored, so a later turn with no
-      // route event was billed to the wrong model.
-      if (routes.size > 1) return { route: null }
-      const resolved = route ?? (routes.size === 0 ? previousRoute : null)
-      if (!complete || messages === 0 || !resolved) return { route: resolved }
-      if (!Object.values(totals).every((n) => Number.isSafeInteger(n) && n >= 0)) return { route: resolved }
-      return { billing: { provider: resolved.provider, model: resolved.model, ...totals }, usageKind: 'turn', route: resolved }
-    },
-  }
-}
-
-function accumulateUsage(events, previousRoute = null) {
-  const accumulator = createUsageAccumulator(previousRoute)
-  for (const event of events) accumulator.observe(event)
-  return accumulator.result()
-}
-
 /** Collapse one finished turn's events into the signals the kernel understands. */
 export function summarizeTurn(turn, config = {}) {
   // `events` is the real shape; a bare array is accepted so a captured stream
@@ -437,120 +347,6 @@ export function summarizeTurn(turn, config = {}) {
     ...(resolvedRoute ? { route: resolvedRoute } : {}),
     artifacts: { skills_used: turn?.skillsUsed ?? [], files_written: turn?.filesWritten ?? 0 },
   }
-}
-
-/**
- * 用户主动中止的调用不是机械失败：它没有可复用的教训，只有中止记录的批次
- * 也没有任何可发送的观测，会让自动复盘停在“来源不明”上。
- */
-function abortedToolError(data) {
-  const err = data?.error
-  return err?.name === 'AbortError' || err?.code === 'ABORTED'
-}
-
-/**
- * One line naming a failed tool call, for the kernel's `refs`.
- *
- * `BashError(ENOENT)` is what makes an S1 actionable: the error class says which
- * family of thing broke and the code says why. A result that carries none of
- * them still gets one entry, so the count and the reference list cannot disagree
- * about how many calls failed.
- */
-function toolErrorRef(data, skill) {
-  const err = data?.error
-  const name = err?.name ?? err?.type ?? null
-  const code = typeof err === 'object' ? err?.code ?? null : null
-  const exit = Number(data?.exitCode) > 0 ? `exit ${data.exitCode}` : null
-  const parts = [name, code].filter(validIdentifier)
-  if (exit) parts.push(exit)
-  if (parts.length === 0) {
-    // 仅匹配宿主固定的报错和原调用名称，回执只保留类别。
-    const blocks = data?.message?.content
-    if (skill && data.message.isError === true && Array.isArray(blocks) && blocks.length === 1 &&
-        blocks[0]?.type === 'text' && blocks[0].text === `Error: skill "${skill}" is unknown or no longer available`) return 'SKILL_UNAVAILABLE'
-    return 'tool:error'
-  }
-  const head = parts[0]
-  const rest = parts.slice(1)
-  return rest.length > 0 ? `${head}(${rest.join(', ')})` : head
-}
-
-// 纠正按类别和摘要关联，不把用户原话发往内核。
-function correctionRef(text) {
-  const digest = createHash('sha256').update(text.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex')
-  const kind = correctionCategory(text)
-  const temporary = /这次|这回|这轮|这一次|本次|本轮|临时|暂时|仅限当前|只限当前|\b(?:this (?:time|once|turn|task|session)|for now|temporar(?:y|ily)|one[- ]off|just once)\b/i.test(text)
-  return `${temporary && kind === 'explicit' ? 'temporary' : kind}#${digest.slice(0, 16)}`
-}
-
-function validIdentifier(value) {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@+-]{0,159}$/i.test(value) &&
-    !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(value)
-}
-
-// Kept list-for-list identical to `hook.mjs` in the kernel. These are duplicated
-// rather than imported because this package ships on its own, so a drift here is
-// invisible to the kernel: the same user message would count as S2 evidence on
-// one host and not on another. `plugins.mjs` runs a shared corpus through all
-// three implementations and fails on any disagreement.
-// 识别和分类共用规则，避免命中后被归为普通否定。
-const EXPLICIT_CORRECTION = /不对(?!称)|不是这样|不是这个|(?<!不)错了|又错|重做|重新来|重新做|还是不行|\bwrong\b|\bredo\b|\bthat'?s not\b|\bnot what\b/i
-const CHINESE_PREFERENCE = /^以后(?!\s*再(?:说|讲|看|聊|讨论))|(?:以后|往后)[^。\n]{0,12}都|以后(?:不要|别)|不要再/
-
-const CORRECTION_PATTERNS = [
-  EXPLICIT_CORRECTION, CHINESE_PREFERENCE, /改一下/, /改成/,
-  /\balways do\b/i, /\binstead\b/i, /\bno[,.]\s/i, /\bnope\b/i, /\bdon'?t\b/i,
-]
-const NON_CORRECTION_PATTERNS = [
-  /\bno problem\b/i, /\bno worries\b/i, /\bnot sure\b/i, /\bno idea\b/i, /\bnot now\b/i,
-  /\bdon'?t know\b/i,
-]
-const STRONG_CORRECTION = /重做|重新|不对(?!称)|(?<!不)错了|wrong|redo|instead/i
-
-// 问句（“What is wrong with this build?”）与否定（“That is not wrong”、
-// “不用重做”）命中了上面的关键词，却不是“代理做错了”的证据。先过这道守卫，
-// 问句和否定句既不算纠正，也不归为 explicit。
-const QUESTION_OR_NEGATED = {
-  question: /[?？]\s*$|^(?:what|why|how|where|when|who|which|is|are|was|were|do|does|did|can|could|should|would|will|have|has)\b|^(?:为什么|为何|怎么|怎样|如何|哪|是否|是不是|能不能|可不可以|有没有)/i,
-  negated: /(?:不|别|不要|不用|不必|无需|没必要|没有必要)(?:用|要|必)?(?:重做|重新来|重新做|改|错|动)|没(?:有)?错|不是错|(?:n'?t|\bnot|\bnever)\s+(?:wrong|redo|redo it|change|be wrong)\b|\b(?:no|don'?t)\s+(?:need|have)\s+to\s+(?:redo|change)\b/i,
-}
-function isQuestionOrNegated(text) {
-  return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
-}
-// 否定和疑问只作用于所在子句：「这里不用重做，但另一处重做」仍包含真实纠正。
-const CLAUSE_SPLIT = /(?<=[，；;。！!？?\n])|\b(?:but|however)\b|(?=但(?:是)?)/i
-function correctionClauses(text) {
-  return text.split(CLAUSE_SPLIT).map((clause) => clause.trim()).filter((clause) =>
-    clause !== '' && !isQuestionOrNegated(clause))
-}
-
-// The kind of feedback a correction is; see `nebis` hook.mjs. Duplicated rather
-// than imported because this package ships on its own.
-const STANDING_PREFERENCE = /以后就|不再|\balways do\b|\bfrom now on\b|\bnever\b|\bdon'?t ever\b/i
-const NEW_INSTRUCTION = /改一下|改成|换成|用.+代替|\binstead\b|\buse .+ instead\b/i
-const BARE_NEGATION = /^(no|nope|nah)\b/i
-
-export function correctionCategory(text) {
-  if (typeof text !== 'string') return null
-  const trimmed = text.trim()
-  if (trimmed === '') return null
-  const clauses = correctionClauses(trimmed)
-  if (clauses.length === 0) return null
-  if (clauses.some((clause) => EXPLICIT_CORRECTION.test(clause))) return 'explicit'
-  if (clauses.some((clause) => CHINESE_PREFERENCE.test(clause) || STANDING_PREFERENCE.test(clause))) return 'preference'
-  if (clauses.some((clause) => NEW_INSTRUCTION.test(clause))) return 'instruction'
-  if (clauses.some((clause) => BARE_NEGATION.test(clause))) return 'negation'
-  return 'negation'
-}
-
-export function looksLikeCorrection(text) {
-  if (typeof text !== 'string') return false
-  const trimmed = text.trim()
-  if (trimmed.length === 0 || trimmed.length > 2000) return false
-  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
-    return false
-  }
-  return correctionClauses(trimmed).some((clause) => CORRECTION_PATTERNS.some((re) => re.test(clause)))
 }
 
 /**

@@ -17,10 +17,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
-      - name: monorepo version lockstep check
-        run: npm run version:check
       - name: governance hard gates (recall budget, replay security, tx recovery, team policy)
         run: npm run test:governance
+      - name: offline evaluation regression gate
+        run: npm run eval:gate
       - name: smoke + adapter summarisers
         run: npm test
       - name: code quality report
@@ -357,9 +357,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: version lockstep and client bundle check
+      - name: client bundle check
         run: |
-          npm run version:check
           npm run client:check
       - name: Windows + Cursor + OpenCode host E2E and adapter contracts
         run: |

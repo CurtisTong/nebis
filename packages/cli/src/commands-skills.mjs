@@ -12,7 +12,7 @@ import path from 'node:path'
 import { INDEX_SKILL, tierOf } from './export.mjs'
 import { dayOf, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot, shouldPromote } from './scope.mjs'
-import { loadTeam } from './team.mjs'
+import { teamForConfig } from './team.mjs'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.mjs'
 import { StoreRecoveryError, acquireStoreLock, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
 import { appendJsonl, nowIso, oneLine, readJsonl } from './util.mjs'
@@ -22,7 +22,7 @@ export function cmdSkills(flags, cwd) {
   // Knowledge precedence: project > team > personal (the user store) > builtin.
   // The team level exists only when a source is configured, so a machine that
   // has none lists exactly what it did before.
-  const team = loadTeam({ cwd, config: loadConfig(cwd) })
+  const team = teamForConfig(loadConfig(cwd), { cwd })
   const order = ['project', 'team', 'user', 'builtin'].filter(
     (scope) => scope !== 'team' || team.configured,
   )

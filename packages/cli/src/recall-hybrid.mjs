@@ -42,13 +42,15 @@ const BUILTIN_BILINGUAL_CONCEPTS = [
   ['queue', 'mq', '消息队列'],
   ['transaction', '事务'],
   ['csrf', 'xss', '安全漏洞'],
-  ['timestamp', 'timezone', 'utc', 'iso 8601', '时间戳', '时区'],
+  ['timestamp', 'timestamps', '时间戳'],
+  ['timezone', 'utc', 'iso 8601', 'iso-8601', '时区'],
   ['symlink', 'symbolic link', 'lstat', 'realpath', '符号链接', '软链接', '路径穿越'],
   ['atomic write', 'rename', '原子写入', '半截'],
   ['loopback', 'localhost', '127.0.0.1', 'cors', '监听地址', '跨源'],
-  ['cents', '精度丢失', '小数点'],
-  ['tmpdir', '个人目录'],
-  ['ddl', '锁表', '大表'],
+  ['cents', 'payment', 'prices', '金额', '价格', '浮点数', '精度丢失', '小数点'],
+  ['tmpdir', 'temporary home', 'personal stores', 'isolated temporary', '个人目录', '隔离本机'],
+  ['ddl', 'locking', 'table lock', 'add an index', '锁表', '大表', '加索引'],
+  ['quotation', 'commercial quotation', '报价单', '商务报价', '含税'],
 ]
 
 export function normalizeRecallText(text, automatic = false) {
