@@ -12,10 +12,10 @@ const interval = 15_000
 const budget = 12 * 60_000
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 
-// RFC-0002 V1: 7 workspace packages. Core pair (cli + nebis) stays lockstep;
-// peripheral packages version independently via SemVer.
+// Full monorepo lockstep: all 7 workspace packages stay on one unified SemVer
+// matching root package.json; @nebis/nebis pins @nebis/cli to the exact version.
 export const WORKSPACE_PACKAGES = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain']
-export const CORE_LOCKSTEP = ['cli', 'nebis']
+export const CORE_LOCKSTEP = WORKSPACE_PACKAGES
 
 /**
  * N-014: Build a deterministic release compatibility manifest across all 7
@@ -25,6 +25,7 @@ export function buildReleaseManifest({ rootDir = process.cwd(), gitSha = null, r
   const packages = {}
   let kernel = null
   let entryDep = null
+  const rootPkg = readManifest(join(rootDir, 'package.json'))
   for (const dir of WORKSPACE_PACKAGES) {
     const manifest = readManifest(join(rootDir, 'packages', dir, 'package.json'))
     packages[manifest.name] = manifest.version
@@ -33,6 +34,13 @@ export function buildReleaseManifest({ rootDir = process.cwd(), gitSha = null, r
   }
   if (!kernel || packages['@nebis/nebis'] !== kernel || entryDep !== kernel) {
     throw new Error(`核心绑定组版本不一致: @nebis/cli=${kernel}, @nebis/nebis=${packages['@nebis/nebis']}, dep=${entryDep}`)
+  }
+  if (rootPkg?.version && rootPkg.version !== kernel) {
+    throw new Error(`根包版本不一致: root=${rootPkg.version}, @nebis/cli=${kernel}`)
+  }
+  const drifted = Object.entries(packages).filter(([, ver]) => ver !== kernel)
+  if (drifted.length) {
+    throw new Error(`工作区版本不一致（全仓统一锁步 ${kernel}）: ${drifted.map(([n, v]) => `${n}=${v}`).join(', ')}`)
   }
   return {
     schema: 1,
@@ -86,11 +94,15 @@ async function localPackages({ run, readManifest = readJson, filter = null }) {
   if (packed.length !== all.length) {
     throw new Error('发布包集合不一致')
   }
-  // 核心绑定组校验：@nebis/nebis 必须与 @nebis/cli 同版本且精确锁定依赖。
+  // 全仓统一锁步校验：全部 7 个工作区包必须与 @nebis/cli 及根包同版本，且 @nebis/nebis 精确锁定依赖。
   const cli = all.find((p) => p.dir === 'cli')
   const entry = all.find((p) => p.dir === 'nebis')
   if (entry.version !== cli.version) {
     throw new Error(`核心绑定组版本不一致: ${cli.id} 与 ${entry.id}`)
+  }
+  const drifted = all.filter((p) => p.version !== cli.version)
+  if (drifted.length) {
+    throw new Error(`工作区版本不一致（全仓统一锁步 ${cli.version}）: ${drifted.map((p) => p.id).join(', ')}`)
   }
   const entryManifest = readManifest(join(entry.cwd, 'package.json'))
   if (entryManifest.dependencies?.[cli.name] !== cli.version) {

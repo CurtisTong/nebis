@@ -26,15 +26,18 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { dockerExtraArgError, isBaselineUnscored } from './risk.mjs'
+import { dockerExtraArgError, evaluateReplayIsolation, isBaselineUnscored } from './risk.mjs'
 import { sha256Bytes } from './util.mjs'
 import { assertSkillName } from './validate.mjs'
 import { ReplayError } from './replay-error.mjs'
+import { resolveReplayPath } from './replay-path.mjs'
+import { evaluateSemanticScore, validateSemanticScore } from './replay-semantic.mjs'
 import { copySnapshot, normalizeSnapshotSpec } from './replay-snapshot.mjs'
 import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, resolveExecutor } from './replay-docker.mjs'
 import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf } from './replay-stats.mjs'
 
 export { ReplayError } from './replay-error.mjs'
+export * from './replay-path.mjs'
 export * from './replay-docker.mjs'
 export * from './replay-stats.mjs'
 
@@ -88,8 +91,11 @@ export function validateReplayTask(task, id) {
     }
   }
   const type = task.score?.type ?? 'exit'
-  if (!['exit', 'number'].includes(type)) {
+  if (!['exit', 'number', 'semantic'].includes(type)) {
     throw new ReplayError(`unknown score type: ${type}`)
+  }
+  if (type === 'semantic') {
+    validateSemanticScore(task.score)
   }
   // 仅此模式由内核替换输入。普通卡仍不能把同一条命令重复执行当作正文对照。
   if (task.input === 'artifact-stdin') {
@@ -115,8 +121,9 @@ export function validateReplayTask(task, id) {
     if (typeof task.min_effect !== 'number' || !Number.isFinite(task.min_effect) || task.min_effect <= 0) {
       throw new ReplayError('task.min_effect must be a positive number')
     }
-    if (type !== 'number') {
-      throw new ReplayError('task.min_effect only applies to a number card: a pass/fail card has no effect size')
+    const isContinuous = type === 'number' || (type === 'semantic' && task.score?.mode === 'ratio')
+    if (!isContinuous) {
+      throw new ReplayError('task.min_effect only applies to a number card (or semantic ratio card): a pass/fail card has no effect size')
     }
   }
   if (task.timeout_ms !== undefined && (!Number.isInteger(task.timeout_ms) || task.timeout_ms < 1000 || task.timeout_ms > 3600000)) {
@@ -217,8 +224,8 @@ export function validateReplayTask(task, id) {
 }
 
 function hashSafeRelativeFile(baseDir, relPath, label) {
-  const root = path.resolve(baseDir)
-  const resolved = path.resolve(root, relPath)
+  const root = fs.realpathSync(path.resolve(baseDir))
+  const resolved = resolveReplayPath(root, relPath, label)
   const rel = path.relative(root, resolved)
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new ReplayError(`${label} escapes task cwd: ${JSON.stringify(relPath)}`)
@@ -260,7 +267,10 @@ export function computeContractHashes(contract, taskCwd, task = {}) {
   let evaluatorHash = null
   if (typeof contract.evaluatorPath === 'string' && contract.evaluatorPath.trim()) {
     const bytes = hashSafeRelativeFile(taskCwd, contract.evaluatorPath, 'task.contract.evaluatorPath')
-    evaluatorHash = sha256Bytes(bytes).slice(0, 16)
+    const scorePart = task.score?.type === 'semantic'
+      ? Buffer.from(`\0${canonicalJson(evaluatorScoreSpec(task.score))}`, 'utf8')
+      : Buffer.alloc(0)
+    evaluatorHash = sha256Bytes(Buffer.concat([bytes, scorePart])).slice(0, 16)
   } else {
     evaluatorHash = sha256Bytes(
       Buffer.from(
@@ -464,6 +474,20 @@ function scoreOf(task, result, inputDigest) {
     if (!line || !Number.isFinite(value)) return { score: 0, parseError: true }
     return { score: value, parseError: false }
   }
+  if (task.score.type === 'semantic') {
+    if (result.exit !== 0 && task.score.allow_nonzero_exit !== true) {
+      return {
+        score: 0,
+        parseError: true,
+        runError:
+          result.exit === null
+            ? `terminated-by-signal(${result.signal ?? 'unknown'})`
+            : `non-zero-exit(${result.exit})`,
+      }
+    }
+    if (result.timedOut) return { score: 0, parseError: true, runError: 'ETIMEDOUT' }
+    return evaluateSemanticScore(result.stdout, task.score)
+  }
   const expect = Number.isInteger(task.score.expect) ? task.score.expect : 0
   return { score: result.exit === expect && !result.timedOut ? 1 : 0, parseError: false }
 }
@@ -569,10 +593,10 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
 
 
 export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {} }) {
-  const base = path.resolve(cwd)
-  const taskCwd = path.resolve(base, task.cwd ?? '.')
-  const baselineCwd = path.resolve(base, task.baseline.cwd ?? task.cwd ?? '.')
-  const candidateCwd = path.resolve(base, task.candidate?.cwd ?? task.baseline.cwd ?? task.cwd ?? '.')
+  const base = fs.realpathSync(path.resolve(cwd))
+  const taskCwd = resolveReplayPath(base, task.cwd ?? '.', 'task.cwd')
+  const baselineCwd = resolveReplayPath(base, task.baseline.cwd ?? task.cwd ?? '.', 'baseline.cwd')
+  const candidateCwd = resolveReplayPath(base, task.candidate?.cwd ?? task.baseline.cwd ?? task.cwd ?? '.', 'candidate.cwd')
   const timeoutMs = task.timeout_ms ?? 600000
   const totalRuns = runs ?? task.runs ?? 3
   const baselineCmd = task.baseline.cmd
@@ -582,7 +606,7 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   const paired = task.input === 'artifact-stdin'
   if (paired && baselineCwd !== candidateCwd) throw new ReplayError('artifact-stdin requires the same cwd')
   const readArtifact = (side) => {
-    const artifact = path.resolve(base, task[side].artifact)
+    const artifact = resolveReplayPath(base, task[side].artifact, `${side}.artifact`)
     let bytes
     try {
       if (paired && !fs.statSync(artifact).isFile()) throw new Error('not a regular file')
@@ -716,14 +740,41 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   // A pass/fail card is judged on its counts, not on a variance it cannot have:
   // the same rule that calls 0/3 → 3/3 a tie is the one that made every exit
   // task unable to pass the gate. `number` cards use the standard error.
+  const isBinarySemantic = task.score.type === 'semantic' && (task.score.mode ?? 'binary') === 'binary'
+  const isRatioSemantic = task.score.type === 'semantic' && task.score.mode === 'ratio'
   const baselinePasses = baselineResults.filter((entry) => entry.score === 1).length
   const candidatePasses = candidateResults.filter((entry) => entry.score === 1).length
-  const verdict =
-    task.score.type === 'exit'
-      ? exitVerdict(baselinePasses, candidatePasses, totalRuns)
-      : verdictOf(delta, se)
+  let verdict
+  if (task.score.type === 'exit' || isBinarySemantic) {
+    verdict = exitVerdict(baselinePasses, candidatePasses, totalRuns)
+  } else if (isRatioSemantic && se === 0) {
+    const threshold = task.min_effect ?? 0
+    if (delta > 0 && delta >= threshold) verdict = 'improved'
+    else if (delta < 0 && Math.abs(delta) >= threshold) verdict = 'regressed'
+    else verdict = 'tie'
+  } else {
+    verdict = verdictOf(delta, se)
+  }
 
   const contractDigest = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+
+  const executorRecord = {
+    type: executor.type,
+    ...(executor.image ? { image: executor.image } : {}),
+    ...(executor.type === 'docker' ? {
+      network: executor.network,
+      args: executor.args ?? [],
+      mount: executor.mount ?? 'rw',
+      securityBaseline: dockerSecurityBaseline(executor.args ?? []),
+      ...(executor.mount === 'snapshot' && executor.snapshot &&
+      (executor.snapshot.include.length > 0 || executor.snapshot.exclude.length > 0)
+        ? { snapshot: executor.snapshot }
+        : {}),
+    } : {}),
+  }
+  const isolation = evaluateReplayIsolation(executorRecord, config)
+  const envFingerprint = environmentDigest(parentEnv, executor)
+  const envHash = environmentHash(envFingerprint)
 
   const run = {
     runs: totalRuns,
@@ -746,36 +797,31 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     taskHash: replayTaskHash(task),
     // Where it ran: the toolchain fingerprint, so a run that was taken on another
     // machine is visible as one rather than being compared with this one.
-    environment: environmentDigest(parentEnv, executor),
-    environmentHash: environmentHash(environmentDigest(parentEnv, executor)),
+    environment: envFingerprint,
+    environmentHash: envHash,
     env: { passed, explicit, inherited: false },
     // Which executor produced the numbers. A gate that requires isolation reads
     // this; a reader comparing two runs can tell a host measurement from a
     // sandboxed one.
-    executor: {
-      type: executor.type,
-      ...(executor.image ? { image: executor.image } : {}),
-      ...(executor.type === 'docker' ? {
-        network: executor.network,
-        args: executor.args ?? [],
-        mount: executor.mount ?? 'rw',
-        securityBaseline: dockerSecurityBaseline(executor.args ?? []),
-        ...(executor.mount === 'snapshot' && executor.snapshot &&
-        (executor.snapshot.include.length > 0 || executor.snapshot.exclude.length > 0)
-          ? { snapshot: executor.snapshot }
-          : {}),
-      } : {}),
+    executor: executorRecord,
+    evidence: {
+      level: isolation.level,
+      isolated: isolation.isolated,
+      digestPinned: isolation.digestPinned,
+      environmentHash: envHash,
+      ...(typeof config?.__teamState?.policyHash === 'string' ? { policyHash: config.__teamState.policyHash } : {}),
     },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
-    ...(task.score.type === 'exit' ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
+    ...(task.score.type === 'exit' || isBinarySemantic ? { passes: { baseline: baselinePasses, candidate: candidatePasses } } : {}),
     baseline: {
       cmd: baselineCmd,
       cwd: baselineCwd,
       ...baselineStats,
       results: baselineResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash }) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }) => ({
           ...(inputHash ? { inputHash } : {}),
+          ...(semantic ? { semantic } : {}),
           exit,
           signal,
           timedOut,
@@ -792,8 +838,9 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       cwd: candidateCwd,
       ...candidateStats,
       results: candidateResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash }) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }) => ({
           ...(inputHash ? { inputHash } : {}),
+          ...(semantic ? { semantic } : {}),
           exit,
           signal,
           timedOut,

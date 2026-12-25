@@ -21,6 +21,8 @@ import { evaluateRecall, loadRecallBenchmark, validateCorpus } from './eval-reca
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ALIAS_CORPUS = path.join(__dirname, 'recall', 'corpus-aliases.json')
+const EFFECTIVENESS_CORPUS = path.join(__dirname, 'recall', 'corpus-effectiveness.json')
+const EFFECTIVENESS_QUERIES = path.join(__dirname, 'recall', 'queries-effectiveness.jsonl')
 const DEFAULT_PROJECTS = path.join(__dirname, 'projects', 'manifest.json')
 const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const STACK_SLUG = /^[a-z0-9][a-z0-9._-]{0,31}$/
@@ -326,6 +328,10 @@ export function buildReport(options = {}) {
   const corrections = evaluateCorrections(loadCorrectionDataset())
   const recall = evaluateRecall({ ...loadRecallBenchmark(), limit: 3 })
   const recallAliases = evaluateRecall({ ...loadRecallBenchmark({ corpusPath: ALIAS_CORPUS }), limit: 3 })
+  const recallEffectiveness = evaluateRecall({
+    ...loadRecallBenchmark({ corpusPath: EFFECTIVENESS_CORPUS, queriesPath: EFFECTIVENESS_QUERIES }),
+    limit: 3,
+  })
   const e2e = evaluateE2E({ runs: 3, driver: 'mock', limit: 3 })
   const projects = projectInputs.map(projectMetrics)
 
@@ -408,8 +414,10 @@ export function buildReport(options = {}) {
         hitRateAt1: recall.hitRateAt1,
         hitRateAt3: recall.hitRateAt3,
         mrr: recall.mrr,
+        ndcgAt3: recall.ndcgAt3,
         precision: recall.precision,
         falseRecallRate: recall.falseRecallRate,
+        latencyMs: recall.latencyMs,
         bySlice: recall.slices,
       },
       recallAliases: {
@@ -418,9 +426,25 @@ export function buildReport(options = {}) {
         recallAt1: recallAliases.recallAt1,
         recallAt3: recallAliases.recallAt3,
         mrr: recallAliases.mrr,
+        ndcgAt3: recallAliases.ndcgAt3,
         precision: recallAliases.precision,
         falseRecallRate: recallAliases.falseRecallRate,
         bySlice: recallAliases.slices,
+      },
+      recallEffectiveness: {
+        corpus: 'corpus-effectiveness.json',
+        queries: 'queries-effectiveness.jsonl',
+        totalQueries: recallEffectiveness.totalQueries,
+        recallAt1: recallEffectiveness.recallAt1,
+        recallAt3: recallEffectiveness.recallAt3,
+        mrr: recallEffectiveness.mrr,
+        ndcgAt3: recallEffectiveness.ndcgAt3,
+        precision: recallEffectiveness.precision,
+        falseRecallRate: recallEffectiveness.falseRecallRate,
+        distractorSuppressionRate: recallEffectiveness.distractorSuppressionRate,
+        avgRecalledEstTokens: recallEffectiveness.avgRecalledEstTokens,
+        latencyMs: recallEffectiveness.latencyMs,
+        bySlice: recallEffectiveness.slices,
       },
       e2e: {
         knowledgeTracking: e2e.knowledgeTracking,

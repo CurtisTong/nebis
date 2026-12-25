@@ -540,6 +540,7 @@ export function writeReplayRun(scope, run, opts = {}) {
     ...(typeof run.taskHash === 'string' ? { taskHash: run.taskHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'candidateHash') ? { candidateHash: run.candidateHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'targetHash') ? { targetHash: run.targetHash } : {}),
+    ...(typeof run.evidence?.policyHash === 'string' ? { policyHash: run.evidence.policyHash } : {}),
   }, writeMode(scope))
   return file
 }
@@ -697,6 +698,15 @@ function refusalStamp(to, extra) {
  * the proposal. `propose` and `proposal accept` refuse an id that already sits
  * in a settled bucket, which is what stops the duplicate from applying twice.
  */
+function ledgerHasEventId(ledgerPath, eventId) {
+  if (!eventId || !exists(ledgerPath)) return false
+  try {
+    return readJsonl(ledgerPath).some((row) => row && row.eventId === eventId)
+  } catch {
+    return false
+  }
+}
+
 export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   assertProposalId(id)
   extra = { ...decidedAt(to, extra), ...refusalStamp(to, extra), ...extra }
@@ -704,16 +714,57 @@ export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   const fromDir = paths[from === 'rolled_back' ? 'rolledBack' : from]
   const toDir = paths[to === 'rolled_back' ? 'rolledBack' : to]
   const src = path.join(fromDir, `${id}.json`)
+  const dest = path.join(toDir, `${id}.json`)
+  const eventId = typeof extra.eventId === 'string' && extra.eventId ? extra.eventId : null
+  const txId = typeof extra.txId === 'string' && extra.txId ? extra.txId : null
   if (!exists(src)) return null
   const proposal = { ...readJson(src), ...extra, status: extra.status ?? to }
-  writeJson(path.join(toDir, `${id}.json`), proposal, writeMode(scope))
+  writeJson(dest, proposal, writeMode(scope))
   fs.unlinkSync(src)
-  appendJsonl(paths.ledger, {
-    ts: nowIso(),
-    scope,
-    event: `proposal:${to}`,
-    id,
-    reason: extra.reason ?? null,
-  }, writeMode(scope))
+  if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
+    appendJsonl(paths.ledger, {
+      ts: nowIso(),
+      scope,
+      event: `proposal:${to}`,
+      id,
+      reason: extra.reason ?? null,
+      ...(txId ? { txId } : {}),
+      ...(eventId ? { eventId } : {}),
+      ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
+    }, writeMode(scope))
+  }
   return proposal
+}
+
+/**
+ * Idempotently complete a committed proposal move during crash recovery.
+ * Cleans up a duplicate `pending` copy if `merged` already landed, and appends
+ * the ledger event at most once keyed by `eventId`.
+ */
+export function settleProposalIdempotent(scope, id, from, to, extra = {}, opts = {}) {
+  assertProposalId(id)
+  const paths = layout(scope, opts)
+  const fromDir = paths[from === 'rolled_back' ? 'rolledBack' : from]
+  const toDir = paths[to === 'rolled_back' ? 'rolledBack' : to]
+  const src = path.join(fromDir, `${id}.json`)
+  const dest = path.join(toDir, `${id}.json`)
+  if (exists(dest)) {
+    if (exists(src)) fs.unlinkSync(src)
+    const eventId = typeof extra.eventId === 'string' && extra.eventId ? extra.eventId : null
+    const txId = typeof extra.txId === 'string' && extra.txId ? extra.txId : null
+    if (eventId && !ledgerHasEventId(paths.ledger, eventId)) {
+      appendJsonl(paths.ledger, {
+        ts: nowIso(),
+        scope,
+        event: `proposal:${to}`,
+        id,
+        reason: extra.reason ?? null,
+        ...(txId ? { txId } : {}),
+        eventId,
+        ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
+      }, writeMode(scope))
+    }
+    return readJson(dest)
+  }
+  return moveProposal(scope, id, from, to, extra, opts)
 }

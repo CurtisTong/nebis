@@ -8,7 +8,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { ReplayError, resolveExecutor, runReplay, validateReplayTask } from './replay.mjs'
+import { ReplayError, resolveExecutor, resolveReplayPath, runReplay, validateReplayTask } from './replay.mjs'
 import { ValidationError } from './validate.mjs'
 import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.mjs'
 import { nowIso, readJson } from './util.mjs'
@@ -162,10 +162,19 @@ export function cmdReplay(flags, args, cwd) {
         `nebis: --runs ${runs} overrides the task card's ${taskRuns}; the run records both\n`,
       )
     }
-    const dirs = [normalized.cwd, normalized.baseline.cwd, normalized.candidate?.cwd]
-      .filter((value) => typeof value === 'string')
-      .map((value) => path.resolve(cwd, value))
-    for (const dir of dirs) {
+    const dirEntries = [
+      ['task.cwd', normalized.cwd],
+      ['baseline.cwd', normalized.baseline.cwd],
+      ['candidate.cwd', normalized.candidate?.cwd],
+    ].filter(([, value]) => typeof value === 'string')
+    for (const [label, value] of dirEntries) {
+      let dir
+      try {
+        dir = resolveReplayPath(cwd, value, label)
+      } catch (err) {
+        if (err instanceof ReplayError) die(err.message, 2)
+        throw err
+      }
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) die(`replay cwd does not exist: ${dir}`, 2)
     }
 

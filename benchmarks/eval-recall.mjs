@@ -140,6 +140,25 @@ function seedProjectStore(corpus) {
   return { root, project, env, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
+function percentile(sorted, p) {
+  if (!sorted.length) return 0
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
+  return round(sorted[idx], 1)
+}
+
+function ndcgAtK(hitKeys, expectedSet, k) {
+  if (!expectedSet.size) return 0
+  let dcg = 0
+  for (let i = 0; i < Math.min(hitKeys.length, k); i += 1) {
+    if (expectedSet.has(hitKeys[i])) dcg += 1 / Math.log2(i + 2)
+  }
+  let idcg = 0
+  for (let i = 0; i < Math.min(expectedSet.size, k); i += 1) {
+    idcg += 1 / Math.log2(i + 2)
+  }
+  return idcg === 0 ? 0 : dcg / idcg
+}
+
 export function evaluateRecall({ corpus, queries, limit = 3 }) {
   validateCorpus(corpus)
   const store = seedProjectStore(corpus)
@@ -148,26 +167,33 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
     let hitAt1 = 0
     let hitAtK = 0
     let mrrSum = 0
+    let ndcgSum = 0
     let totalReturnedOnPos = 0
     let relevantReturnedOnPos = 0
     let negTotal = 0
     let negFalseRecall = 0
+    let forbiddenQueries = 0
+    let forbiddenClean = 0
     let totalBytes = 0
     let totalEstTokens = 0
+    const latencies = []
     const bySlice = new Map()
     const misses = []
     const falseRecalls = []
+    const forbiddenHits = []
 
     for (const q of queries) {
       const cliArgs = [CLI_BIN, 'recall', '--scope', 'project', '--limit', String(limit), '--json']
       if (Array.isArray(q.paths) && q.paths.length > 0) cliArgs.push('--path', q.paths.join(','))
       else if (typeof q.path === 'string' && q.path.trim()) cliArgs.push('--path', q.path.trim())
       cliArgs.push('--', q.query)
+      const started = performance.now()
       const res = spawnSync(
         process.execPath,
         cliArgs,
         { cwd: store.project, env: store.env, encoding: 'utf8', timeout: 15000 },
       )
+      latencies.push(performance.now() - started)
       if (res.status !== 0) {
         throw new Error(`recall failed on ${q.id}: ${res.stderr}`)
       }
@@ -180,10 +206,27 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
 
       const slice = q.slice ?? 'default'
       if (!bySlice.has(slice)) {
-        bySlice.set(slice, { total: 0, hitAt1: 0, hitAtK: 0, mrrSum: 0, falseRecalls: 0, returned: 0, relevantReturned: 0 })
+        bySlice.set(slice, {
+          total: 0, hitAt1: 0, hitAtK: 0, mrrSum: 0, ndcgSum: 0,
+          falseRecalls: 0, returned: 0, relevantReturned: 0,
+          forbiddenQueries: 0, forbiddenClean: 0,
+        })
       }
       const bucket = bySlice.get(slice)
       bucket.total += 1
+
+      const forbidden = new Set(Array.isArray(q.forbidden) ? q.forbidden : [])
+      if (forbidden.size > 0) {
+        forbiddenQueries += 1
+        bucket.forbiddenQueries += 1
+        const leaked = hitKeys.filter((k) => forbidden.has(k))
+        if (leaked.length === 0) {
+          forbiddenClean += 1
+          bucket.forbiddenClean += 1
+        } else {
+          forbiddenHits.push({ id: q.id, slice, query: q.query, leaked, returned: hitKeys })
+        }
+      }
 
       const expected = new Set(q.expected ?? [])
       if (expected.size === 0) {
@@ -203,6 +246,9 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
             bucket.relevantReturned += 1
           }
         }
+        const queryNdcg = ndcgAtK(hitKeys, expected, limit)
+        ndcgSum += queryNdcg
+        bucket.ndcgSum += queryNdcg
         const firstRank = hitKeys.findIndex((k) => expected.has(k))
         if (firstRank === 0) {
           hitAt1 += 1
@@ -220,6 +266,7 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       }
     }
 
+    const sortedLatencies = [...latencies].sort((a, b) => a - b)
     const slices = Object.fromEntries(
       [...bySlice.entries()].map(([name, s]) => [
         name,
@@ -235,6 +282,10 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
               [`recallAt${limit}`]: pct(s.hitAtK, s.total),
               precision: pct(s.relevantReturned, s.returned),
               mrr: round(s.total ? s.mrrSum / s.total : 0),
+              [`ndcgAt${limit}`]: round(s.total ? s.ndcgSum / s.total : 0),
+              ...(s.forbiddenQueries > 0
+                ? { distractorSuppressionRate: pct(s.forbiddenClean, s.forbiddenQueries) }
+                : {}),
             },
       ]),
     )
@@ -249,15 +300,27 @@ export function evaluateRecall({ corpus, queries, limit = 3 }) {
       hitRateAt1: pct(hitAt1, posTotal),
       [`hitRateAt${limit}`]: pct(hitAtK, posTotal),
       mrr: round(posTotal ? mrrSum / posTotal : 0),
+      [`ndcgAt${limit}`]: round(posTotal ? ndcgSum / posTotal : 0),
       precision: pct(relevantReturnedOnPos, totalReturnedOnPos),
       precisionAtReturned: pct(relevantReturnedOnPos, totalReturnedOnPos),
       avgReturnedOnPos: round(posTotal ? totalReturnedOnPos / posTotal : 0, 2),
       falseRecallRate: pct(negFalseRecall, negTotal),
+      ...(forbiddenQueries > 0
+        ? {
+            forbiddenQueries,
+            distractorSuppressionRate: pct(forbiddenClean, forbiddenQueries),
+          }
+        : {}),
       avgRecalledBytes: round(queries.length ? totalBytes / queries.length : 0, 1),
       avgRecalledEstTokens: round(queries.length ? totalEstTokens / queries.length : 0, 1),
+      latencyMs: {
+        p50: percentile(sortedLatencies, 50),
+        p95: percentile(sortedLatencies, 95),
+      },
       slices,
       misses,
       falseRecalls,
+      ...(forbiddenHits.length > 0 ? { forbiddenHits } : {}),
     }
   } finally {
     store.cleanup()
@@ -268,9 +331,12 @@ function formatReport(report, showErrors = 10) {
   const k = report.limit
   const lines = [
     `Recall Baseline (${report.totalQueries} queries: ${report.positiveQueries} pos / ${report.negativeQueries} neg, limit=${k})`,
-    `  Recall@1: ${report.recallAt1}%   Recall@${k}: ${report[`recallAt${k}`]}%   MRR: ${report.mrr}`,
+    `  Recall@1: ${report.recallAt1}%   Recall@${k}: ${report[`recallAt${k}`]}%   MRR: ${report.mrr}   nDCG@${k}: ${report[`ndcgAt${k}`]}`,
     `  Precision (on pos returned): ${report.precisionAtReturned}% (avgReturned=${report.avgReturnedOnPos})   False-Recall Rate (on neg): ${report.falseRecallRate}%`,
-    `  Avg recalled payload: ${report.avgRecalledBytes} bytes (~${report.avgRecalledEstTokens} est tokens)`,
+    ...(report.distractorSuppressionRate !== undefined
+      ? [`  Distractor Suppression (${report.forbiddenQueries} guarded queries): ${report.distractorSuppressionRate}%`]
+      : []),
+    `  Avg recalled payload: ${report.avgRecalledBytes} bytes (~${report.avgRecalledEstTokens} est tokens)   Latency p50/p95: ${report.latencyMs?.p50 ?? 0}/${report.latencyMs?.p95 ?? 0} ms`,
     '',
     'By slice:',
   ]

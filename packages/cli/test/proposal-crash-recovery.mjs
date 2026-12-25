@@ -1,0 +1,228 @@
+/**
+ * Proposal transaction crash recovery & fail-closed journal tests.
+ */
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import {
+  StoreRecoveryError,
+  appendProposalMemory,
+  beginStoreTx,
+  commitStoreTx,
+  initScope,
+  layout,
+  listProposals,
+  readMemory,
+  readPendingStoreTx,
+  readSkill,
+  recoverStoreTx,
+  settleProposalIdempotent,
+  txJournalPath,
+  validateStoreTx,
+  writeProposal,
+  writeSkill,
+} from '../src/store.mjs'
+import { readJsonl } from '../src/util.mjs'
+
+const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
+
+function makeSandbox(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-tx-recovery-')))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  initScope('project', { cwd: project, home })
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    NEBIS_TEAM_DIR: '',
+    NEBIS_REMOTE_DIR: '',
+    DSH_PROFILE_DIR: '',
+  }
+  const runCli = (args) =>
+    spawnSync(process.execPath, [cliBin, ...args], {
+      cwd: project,
+      env,
+      encoding: 'utf8',
+    })
+  return { root, home, project, env, runCli }
+}
+
+test('readPendingStoreTx fails closed on corrupted JSON or invalid schema', (t) => {
+  const { project } = makeSandbox(t)
+  const journal = txJournalPath('project', { cwd: project })
+  fs.mkdirSync(path.dirname(journal), { recursive: true })
+
+  // Corrupted JSON
+  fs.writeFileSync(journal, '{broken json', 'utf8')
+  assert.throws(() => readPendingStoreTx('project', { cwd: project }), StoreRecoveryError)
+
+  // Invalid phase
+  fs.writeFileSync(journal, JSON.stringify({ txId: 'tx-1', op: 'proposal.accept', phase: 'unknown' }), 'utf8')
+  assert.throws(() => readPendingStoreTx('project', { cwd: project }), StoreRecoveryError)
+
+  // Missing txId
+  fs.writeFileSync(journal, JSON.stringify({ op: 'proposal.accept', phase: 'prepared' }), 'utf8')
+  assert.throws(() => readPendingStoreTx('project', { cwd: project }), StoreRecoveryError)
+
+  // Unsupported op
+  assert.throws(() => validateStoreTx({ txId: 'tx-1', op: 'other', phase: 'prepared' }), StoreRecoveryError)
+})
+
+test('CLI proposal accept fails closed when transaction journal is corrupted', (t) => {
+  const { project, runCli } = makeSandbox(t)
+  const proposal = {
+    id: 'p-20261225-001',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'Always run tests before commit',
+    confidence: 'high',
+    evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+  }
+  writeProposal('project', proposal, { cwd: project })
+  const journal = txJournalPath('project', { cwd: project })
+  fs.mkdirSync(path.dirname(journal), { recursive: true })
+  fs.writeFileSync(journal, '{corrupted', 'utf8')
+
+  const res = runCli(['--scope', 'project', 'proposal', 'accept', proposal.id, '--force'])
+  assert.equal(res.status, 3)
+  assert.match(res.stderr, /transaction journal is corrupted/)
+  // Proposal stays pending and memory is untouched
+  assert.equal(listProposals('project', 'pending', { cwd: project }).length, 1)
+  assert.equal(readMemory('project', { cwd: project }).length, 0)
+})
+
+test('crash after memory append does not duplicate memory on retry accept', (t) => {
+  const { project, runCli } = makeSandbox(t)
+  const proposal = {
+    id: 'p-20261225-002',
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    claim: 'Use strict assertions in unit tests',
+    confidence: 'high',
+    evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+  }
+  const saved = writeProposal('project', proposal, { cwd: project })
+
+  // Simulate crash right after beginStoreTx + appendProposalMemory (before commit/settle)
+  beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: saved.id, proposalScope: 'memory', target: 'memory.jsonl', action: 'add' },
+    { cwd: project },
+  )
+  const written = appendProposalMemory('project', saved, project, { cwd: project })
+  assert.equal(readMemory('project', { cwd: project }).length, 1)
+
+  // Retry accept via CLI: recovers prepared journal, detects existing memory write, settles without duplicating
+  const res = runCli(['--scope', 'project', 'proposal', 'accept', proposal.id, '--force'])
+  assert.equal(res.status, 0, res.stderr)
+
+  const mem = readMemory('project', { cwd: project })
+  assert.equal(mem.length, 1)
+  assert.equal(mem[0].id, written.id)
+  assert.equal(listProposals('project', 'pending', { cwd: project }).length, 0)
+  assert.equal(listProposals('project', 'merged', { cwd: project }).length, 1)
+  assert.equal(readPendingStoreTx('project', { cwd: project }), null)
+})
+
+test('crash after writing merged copy but before unlinking pending cleans up duplicate and records ledger once', (t) => {
+  const { project } = makeSandbox(t)
+  const body = '---\nname: dup-skill\ndescription: duplicate test.\n---\n\nBody.\n'
+  const proposal = {
+    id: 'p-20261225-003',
+    scope: 'skill',
+    action: 'add',
+    target: 'dup-skill',
+    claim: 'Add dup-skill',
+    confidence: 'high',
+    verification: 'before-after',
+    beforeAfter: { before: 'a', after: 'b' },
+    patch: { before: null, after: body },
+    evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+  }
+  writeProposal('project', proposal, { cwd: project })
+  writeSkill('project', 'dup-skill', body, { reason: `proposal:${proposal.id}` }, { cwd: project })
+
+  const tx = beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: proposal.id, proposalScope: 'skill', target: 'dup-skill', previousSkillText: null },
+    { cwd: project },
+  )
+  commitStoreTx(
+    'project',
+    { settleMeta: { reason: 'accepted', risk: 'low' } },
+    { cwd: project },
+  )
+
+  // Simulate crash mid-moveProposal: destination file landed, source still in pending, ledger not yet written
+  const paths = layout('project', { cwd: project })
+  fs.copyFileSync(path.join(paths.pending, `${proposal.id}.json`), path.join(paths.merged, `${proposal.id}.json`))
+
+  const eventId = `${tx.txId}:proposal.merged`
+  const meta = { reason: 'accepted', risk: 'low', txId: tx.txId, eventId }
+
+  // First recovery cleans pending copy and appends ledger event once
+  const rec = recoverStoreTx('project', {
+    cwd: project,
+    handlers: {
+      rollForward(committed) {
+        settleProposalIdempotent('project', committed.proposalId, 'pending', 'merged', meta, { cwd: project })
+      },
+    },
+  })
+  assert.equal(rec.recovered, true)
+  assert.equal(rec.action, 'rolled_forward')
+  assert.equal(listProposals('project', 'pending', { cwd: project }).length, 0)
+  assert.equal(listProposals('project', 'merged', { cwd: project }).length, 1)
+
+  // Calling settleProposalIdempotent a second time must not duplicate ledger event
+  settleProposalIdempotent('project', proposal.id, 'pending', 'merged', meta, { cwd: project })
+  const ledgerEvents = readJsonl(paths.ledger).filter((row) => row.eventId === eventId)
+  assert.equal(ledgerEvents.length, 1)
+})
+
+test('reject recovers a crashed prepared skill write before rejecting', (t) => {
+  const { project, runCli } = makeSandbox(t)
+  const original = '---\nname: rec-skill\ndescription: original.\n---\n\nOriginal.\n'
+  const modified = '---\nname: rec-skill\ndescription: modified.\n---\n\nModified.\n'
+  writeSkill('project', 'rec-skill', original, { reason: 'seed' }, { cwd: project })
+
+  const proposal = {
+    id: 'p-20261225-004',
+    scope: 'skill',
+    action: 'amend',
+    target: 'rec-skill',
+    claim: 'Update rec-skill',
+    confidence: 'high',
+    verification: 'before-after',
+    beforeAfter: { before: 'a', after: 'b' },
+    patch: { before: original, after: modified },
+    evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+  }
+  writeProposal('project', proposal, { cwd: project })
+
+  // Simulate crash in prepared phase
+  beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: proposal.id, proposalScope: 'skill', target: 'rec-skill', previousSkillText: original },
+    { cwd: project },
+  )
+  writeSkill('project', 'rec-skill', modified, { reason: `proposal:${proposal.id}` }, { cwd: project })
+
+  // Rejecting the proposal triggers recovery first, restoring original skill body
+  const res = runCli(['--scope', 'project', 'proposal', 'reject', proposal.id, '--reason', 'abort'])
+  assert.equal(res.status, 0, res.stderr)
+  assert.equal(readSkill('project', 'rec-skill', { cwd: project }).text, original)
+  assert.equal(listProposals('project', 'rejected', { cwd: project }).length, 1)
+  assert.equal(readPendingStoreTx('project', { cwd: project }), null)
+})

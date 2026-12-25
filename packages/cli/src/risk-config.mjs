@@ -22,6 +22,9 @@ export const DEFAULTS = {
   RECALL_MAX_BYTES: 1024,
   RECALL_MAX_TOKENS: 320,
   RECALL_SESSION_BYTES: 2048,
+  RECALL_MANDATORY_MAX_ITEMS: 5,
+  RECALL_MANDATORY_MAX_BYTES: 2048,
+  RECALL_MANDATORY_MAX_TOKENS: 512,
   RECALL_MIN_SCORE: 2,
   RECALL_TASK_TYPE: 'auto',
   RECALL_SOURCES: [],
@@ -290,8 +293,19 @@ export function checkConfigValues(raw = {}) {
   ]) {
     atLeastOne(key)
   }
-  for (const key of ['RECALL_MAX_BYTES', 'RECALL_MAX_TOKENS', 'RECALL_SESSION_BYTES', 'RECALL_MIN_SCORE']) {
+  for (const key of [
+    'RECALL_MAX_BYTES',
+    'RECALL_MAX_TOKENS',
+    'RECALL_SESSION_BYTES',
+    'RECALL_MANDATORY_MAX_BYTES',
+    'RECALL_MANDATORY_MAX_TOKENS',
+    'RECALL_MIN_SCORE',
+  ]) {
     if (key in raw && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) bad(key, 'must be a non-negative integer')
+  }
+  if ('RECALL_MANDATORY_MAX_ITEMS' in raw &&
+      (!Number.isSafeInteger(raw.RECALL_MANDATORY_MAX_ITEMS) || raw.RECALL_MANDATORY_MAX_ITEMS < 0 || raw.RECALL_MANDATORY_MAX_ITEMS > 50)) {
+    bad('RECALL_MANDATORY_MAX_ITEMS', 'must be an integer from 0 to 50')
   }
   if ('RECALL_LIMIT' in raw && (!Number.isSafeInteger(raw.RECALL_LIMIT) || raw.RECALL_LIMIT < 1 || raw.RECALL_LIMIT > 50)) {
     bad('RECALL_LIMIT', 'must be an integer from 1 to 50')

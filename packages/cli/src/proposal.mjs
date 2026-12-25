@@ -14,7 +14,7 @@ import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
@@ -310,32 +310,37 @@ export function cmdProposal(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
-    if (action === 'accept') {
-    // Auto-recover any incomplete multi-file accept left by a prior crash.
-    recoverStoreTx(scope, {
-      cwd,
-      handlers: {
-        rollback(tx) {
-          if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
-            if (tx.previousSkillText === null) {
-              if (readSkill(scope, tx.target, { cwd }) !== null) {
-                removeSkill(scope, tx.target, { reason: 'tx:crash-rollback' }, { cwd })
+    // Auto-recover any incomplete multi-file accept left by a prior crash
+    // before mutating proposals (accept, reject, or rollback).
+    if (['accept', 'reject', 'rollback'].includes(action)) {
+      recoverStoreTx(scope, {
+        cwd,
+        handlers: {
+          rollback(tx) {
+            if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
+              if (tx.previousSkillText === null) {
+                if (readSkill(scope, tx.target, { cwd }) !== null) {
+                  removeSkill(scope, tx.target, { reason: 'tx:crash-rollback' }, { cwd })
+                }
+              } else if (typeof tx.previousSkillText === 'string') {
+                writeSkill(scope, tx.target, tx.previousSkillText, { reason: 'tx:crash-rollback' }, { cwd })
               }
-            } else if (typeof tx.previousSkillText === 'string') {
-              writeSkill(scope, tx.target, tx.previousSkillText, { reason: 'tx:crash-rollback' }, { cwd })
             }
-          }
-        },
-        rollForward(tx) {
-          if (tx?.op === 'proposal.accept' && typeof tx.proposalId === 'string') {
-            const already = settledCopy(scope, tx.proposalId, cwd)
-            if (!already) {
-              moveProposal(scope, tx.proposalId, 'pending', 'merged', tx.settleMeta ?? { reason: 'accepted' }, { cwd })
+          },
+          rollForward(tx) {
+            if (tx?.op === 'proposal.accept' && typeof tx.proposalId === 'string') {
+              const meta = {
+                ...(tx.settleMeta ?? { reason: 'accepted' }),
+                txId: tx.txId,
+                eventId: `${tx.txId}:proposal.merged`,
+              }
+              settleProposalIdempotent(scope, tx.proposalId, 'pending', 'merged', meta, { cwd })
             }
-          }
+          },
         },
-      },
-    })
+      })
+    }
+    if (action === 'accept') {
     const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
     if (!proposal) {
       // "Already merged" is the settled case the exit-code table reserves `4`
@@ -433,31 +438,62 @@ export function cmdProposal(flags, args, cwd) {
         )
       }
     } else if (decision.appliedId) {
+      beginStoreTx(
+        scope,
+        {
+          op: 'proposal.accept',
+          proposalId: id,
+          proposalScope: 'memory',
+          target: proposal.target,
+          action: proposal.action,
+        },
+        { cwd },
+      )
       memoryId = decision.appliedId
     } else if (proposal.scope === 'memory') {
-      if (proposal.action === 'add') {
-        const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
-        const entry = appendProposalMemory(scope, proposal, project, { cwd })
-        memoryId = entry.id
-      } else if (proposal.action === 'amend') {
-        const amended = amendMemory(scope, proposal, { cwd })
-        if (amended.error) {
-          moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
-          die(`${id} rejected: ${amended.error}`, 3)
+      beginStoreTx(
+        scope,
+        {
+          op: 'proposal.accept',
+          proposalId: id,
+          proposalScope: 'memory',
+          target: proposal.target,
+          action: proposal.action,
+        },
+        { cwd },
+      )
+      try {
+        if (proposal.action === 'add') {
+          const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
+          const entry = appendProposalMemory(scope, proposal, project, { cwd })
+          memoryId = entry.id
+        } else if (proposal.action === 'amend') {
+          const amended = amendMemory(scope, proposal, { cwd })
+          if (amended.error) {
+            finishStoreTx(scope, { cwd })
+            moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
+            die(`${id} rejected: ${amended.error}`, 3)
+          }
+          memoryId = amended.id
+        } else if (proposal.action === 'retire') {
+          const retired = retireMemory(scope, proposal, { cwd })
+          if (retired.error) {
+            finishStoreTx(scope, { cwd })
+            moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
+            die(`${id} rejected: ${retired.error}`, 3)
+          }
+          memoryId = retired.id
+        } else {
+          finishStoreTx(scope, { cwd })
+          die(`${id}: unknown memory action: ${proposal.action}`, 3)
         }
-        memoryId = amended.id
-      } else if (proposal.action === 'retire') {
-        const retired = retireMemory(scope, proposal, { cwd })
-        if (retired.error) {
-          moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
-          die(`${id} rejected: ${retired.error}`, 3)
-        }
-        memoryId = retired.id
-      } else {
-        die(`${id}: unknown memory action: ${proposal.action}`, 3)
+      } catch (err) {
+        finishStoreTx(scope, { cwd })
+        throw err
       }
     }
 
+    const policyHash = typeof config?.__teamState?.policyHash === 'string' ? config.__teamState.policyHash : null
     const settleMeta = {
       reason: 'accepted',
       risk: risk.risk,
@@ -466,13 +502,14 @@ export function cmdProposal(flags, args, cwd) {
       memoryId,
       // 合并后的 memoryId 指向生效行，另存原提案的目标以便核验修订来源。
       ...(proposal.scope === 'memory' && proposal.action === 'amend' ? { sourceMemoryId: proposal.memoryId } : {}),
+      ...(policyHash ? { policyHash } : {}),
       // `--force` is a human override, not a pass. Record which rule was
       // overridden, or a forced merge is indistinguishable afterwards from
       // one that cleared the gate on its own evidence.
       forced: Boolean(flags.force),
       overrode: overrideReason,
     }
-    commitStoreTx(
+    const committedTx = commitStoreTx(
       scope,
       {
         op: 'proposal.accept',
@@ -483,8 +520,13 @@ export function cmdProposal(flags, args, cwd) {
       },
       { cwd },
     )
+    const moveMeta = {
+      ...settleMeta,
+      txId: committedTx.txId,
+      eventId: `${committedTx.txId}:proposal.merged`,
+    }
     try {
-      moveProposal(scope, id, 'pending', 'merged', settleMeta, { cwd })
+      moveProposal(scope, id, 'pending', 'merged', moveMeta, { cwd })
       finishStoreTx(scope, { cwd })
     } catch (err) {
       // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文。
@@ -590,7 +632,7 @@ export function cmdProposal(flags, args, cwd) {
     if (action === 'rollback') return rollbackProposal(scope, id, flags, cwd)
     die(`unknown proposal action: ${action}`, 2)
   } catch (error) {
-    if (error instanceof ValidationError) die(error.message, 3)
+    if (error instanceof ValidationError || error instanceof StoreRecoveryError) die(error.message, 3)
     throw error
   } finally {
     release()

@@ -895,19 +895,21 @@ function workspacePackages() {
     .filter((name) => fs.existsSync(path.join(REPO, 'packages', name, 'package.json')))
 }
 
-check('core packages stay lockstep-versioned and peripheral packages declare valid SemVer', () => {
+check('all workspace packages stay lockstep-versioned with root package.json', () => {
   const root = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
   const cli = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', 'cli', 'package.json'), 'utf8'))
   const nebis = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', 'nebis', 'package.json'), 'utf8'))
-  if (cli.version !== root.version) throw new Error(`cli: version drift: ${cli.version} != ${root.version}`)
-  if (nebis.version !== cli.version) throw new Error(`nebis: version drift: ${nebis.version} != ${cli.version}`)
+  const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+  if (!semverRe.test(String(root.version || ''))) throw new Error(`root: invalid semver: ${root.version}`)
   if (nebis.dependencies?.['@nebis/cli'] !== cli.version) {
     throw new Error(`nebis: @nebis/cli dependency drift: ${nebis.dependencies?.['@nebis/cli']} != ${cli.version}`)
   }
-  const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
   for (const name of workspacePackages()) {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'packages', name, 'package.json'), 'utf8'))
     if (!semverRe.test(String(pkg.version || ''))) throw new Error(`${name}: invalid semver: ${pkg.version}`)
+    if (pkg.version !== root.version) {
+      throw new Error(`${name}: version drift: ${pkg.version} != ${root.version}`)
+    }
   }
 })
 
@@ -928,8 +930,8 @@ check('the docs count the packages that actually exist, in both languages', () =
   const words = { 5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight' }
   const zhWords = { 5: '五', 6: '六', 7: '七', 8: '八' }
   for (const [label, file, expected, policyPhrase] of [
-    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, 'core lockstep'],
-    ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, '独立 SemVer'],
+    ['README.md', path.join(REPO, 'README.md'), `${words[workspace.length]} packages`, 'lockstep'],
+    ['README.zh-CN.md', path.join(REPO, 'README.zh-CN.md'), `${zhWords[workspace.length]}个包`, '统一版本'],
   ]) {
     const text = fs.readFileSync(file, 'utf8')
     // Every count claim in the file has to agree with the workspace.

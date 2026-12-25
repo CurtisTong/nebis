@@ -32,6 +32,7 @@ export {
   DOCKER_RESOURCE_LIMITS,
   digestPinned,
   dockerExtraArgError,
+  evaluateReplayIsolation,
   isolatedExecutor,
 } from './risk-executor.mjs'
 export { isBaselineUnscored, runBlocker } from './risk-evidence.mjs'

@@ -519,11 +519,14 @@ async function recordTurn({ command, commandArgs, sessionID, messages, cwd, stat
   await emit(record, command, commandArgs, cwd)
 }
 
-/** Compare two absolute paths without caring about a trailing separator. */
+/** Compare two absolute paths without caring about a trailing separator (POSIX & Windows). */
 function sameDirectory(a, b) {
   if (!a || !b) return true
-  const trim = (value) => String(value).replace(/\/+$/, '')
-  return trim(a) === trim(b)
+  const normalize = (value) => {
+    const resolved = path.resolve(String(value)).replace(/[\\/]+$/, '')
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  return normalize(a) === normalize(b)
 }
 
 /**

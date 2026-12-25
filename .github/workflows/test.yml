@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
+      - name: monorepo version lockstep check
+        run: npm run version:check
       - name: smoke + adapter summarisers
         run: npm test
       - name: code quality report
@@ -345,3 +347,43 @@ jobs:
               }
             })
           '
+
+  windows-e2e:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: version lockstep and client bundle check
+        run: |
+          npm run version:check
+          npm run client:check
+      - name: Windows + Cursor + OpenCode host E2E and adapter contracts
+        run: |
+          node --test packages/cli/test/e2e-hosts.mjs packages/cli/test/adapter-contracts.mjs .github/scripts/release.test.mjs
+          node packages/cli/test/plugins.mjs
+          node packages/cli/test/smoke-adapters.mjs
+      - name: Windows CLI round-trip (init, record, recall, adapters)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'nebis-win-e2e'
+          $homeDir = Join-Path $root 'User Home'
+          $projDir = Join-Path $root 'My Project'
+          New-Item -ItemType Directory -Force -Path $homeDir, (Join-Path $projDir '.git') | Out-Null
+          $env:HOME = $homeDir
+          $env:USERPROFILE = $homeDir
+          $cli = Join-Path $env:GITHUB_WORKSPACE 'packages\cli\bin\nebis.mjs'
+          Push-Location $projDir
+          try {
+            node $cli init --json | Out-Null
+            '{"tool":"cursor","session":"win-ci","outcome":"success","signals":[]}' | node $cli record --json | Out-Null
+            node $cli status --json | Out-Null
+            node $cli adapters --apply --write --scope project --tool cursor --json | Out-Null
+            node $cli adapters --apply --write --scope project --tool opencode --json | Out-Null
+            if (-not (Test-Path '.cursor\hooks.json')) { throw 'missing .cursor\hooks.json on Windows' }
+            if (-not (Test-Path '.opencode\plugin\nebis.js')) { throw 'missing .opencode\plugin\nebis.js on Windows' }
+          } finally {
+            Pop-Location
+          }

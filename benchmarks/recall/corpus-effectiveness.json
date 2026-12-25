@@ -1,0 +1,178 @@
+{
+  "memory": [
+    {
+      "id": "m-pg-concurrent-index",
+      "kind": "gotcha",
+      "claim": "PostgreSQL 大表建索引必须使用 CREATE INDEX CONCURRENTLY，避免阻塞线上写入。",
+      "when": "PostgreSQL 数据库表结构迁移或加索引",
+      "notWhen": "SQLite 本地测试或 MySQL 迁移",
+      "tags": ["postgres", "database", "migration"],
+      "aliases": ["pg index", "postgres 索引", "在线加索引"],
+      "keywords": ["postgresql", "concurrently", "ddl"],
+      "applicability": { "paths": ["services/api/migrations/**"] }
+    },
+    {
+      "id": "m-mysql-pt-osc",
+      "kind": "gotcha",
+      "claim": "MySQL 5.7 遗留库变更大表必须走 pt-online-schema-change，禁止直接 ALTER TABLE。",
+      "when": "MySQL 遗留表结构变更",
+      "notWhen": "PostgreSQL 迁移",
+      "tags": ["mysql", "database", "migration"],
+      "aliases": ["mysql alter", "pt-osc"],
+      "keywords": ["mysql", "pt-online-schema-change", "alter"],
+      "applicability": { "paths": ["services/legacy-mysql/**"] }
+    },
+    {
+      "id": "m-web-vitest",
+      "kind": "rule",
+      "claim": "前端 packages/web 统一使用 Vitest 与 Testing Library 编写单测，禁止引入 Jest。",
+      "when": "编写或修改前端单元测试",
+      "notWhen": "后端 Python 或 CLI Node test",
+      "tags": ["frontend", "testing", "vitest"],
+      "aliases": ["前端测试", "web unit test"],
+      "keywords": ["vitest", "testing-library", "web"],
+      "applicability": { "paths": ["packages/web/**"] }
+    },
+    {
+      "id": "m-py-pytest",
+      "kind": "rule",
+      "claim": "Python 服务统一使用 pytest + httpx.AsyncClient 测试异步接口，禁止 unittest.TestCase。",
+      "when": "编写 Python 后端接口测试",
+      "notWhen": "前端 Vitest 测试",
+      "tags": ["python", "testing", "pytest"],
+      "aliases": ["python test", "异步接口测试"],
+      "keywords": ["pytest", "httpx", "fastapi"],
+      "applicability": { "paths": ["services/ml/**"] }
+    },
+    {
+      "id": "m-dev-loopback",
+      "kind": "rule",
+      "claim": "本地调试服务与 companion UI 只能监听 127.0.0.1，严禁绑定 0.0.0.0。",
+      "when": "本地开发启动调试端口",
+      "notWhen": "生产容器 Kubernetes Ingress 部署",
+      "tags": ["security", "local", "network"],
+      "aliases": ["localhost bind", "本地监听", "loopback"],
+      "keywords": ["127.0.0.1", "0.0.0.0", "loopback"]
+    },
+    {
+      "id": "m-prod-tls-ingress",
+      "kind": "rule",
+      "claim": "生产 Kubernetes Ingress 必须强制 TLS 1.3 并开启 HSTS，禁止明文 HTTP 暴露。",
+      "when": "配置生产环境 Ingress 或域名证书",
+      "notWhen": "本地开发 127.0.0.1 调试",
+      "tags": ["security", "production", "k8s"],
+      "aliases": ["prod tls", "生产证书", "ingress https"],
+      "keywords": ["kubernetes", "ingress", "tls", "hsts"],
+      "applicability": { "paths": ["deploy/k8s/**"] }
+    },
+    {
+      "id": "m-cents-integer",
+      "kind": "rule",
+      "claim": "所有订单、结算和退款金额必须使用整数分（cents）存储，禁止 float/double 运算。",
+      "when": "处理支付、订单或账单金额",
+      "tags": ["billing", "money", "precision"],
+      "aliases": ["金额精度", "小数点丢失", "price rounding"],
+      "keywords": ["cents", "integer", "float", "billing"]
+    },
+    {
+      "id": "m-utc-iso",
+      "kind": "rule",
+      "claim": "持久化时间戳一律存 UTC ISO-8601，仅在前端展示层按用户时区格式化。",
+      "when": "存储时间、排期或审计日志",
+      "tags": ["time", "utc", "logging"],
+      "aliases": ["时区转换", "timezone bug"],
+      "keywords": ["utc", "iso-8601", "timestamp"]
+    },
+    {
+      "id": "m-http-backoff",
+      "kind": "rule",
+      "claim": "外部 HTTP 请求必须设置 connect/read 超时，仅对 5xx 和网络超时做带 jitter 的指数退避重试。",
+      "when": "调用第三方 REST API 或 Webhook",
+      "notWhen": "非幂等扣款请求",
+      "tags": ["http", "resilience", "retry"],
+      "aliases": ["接口重试", "timeout backoff"],
+      "keywords": ["retry", "backoff", "jitter", "timeout"]
+    },
+    {
+      "id": "m-idempotency-key",
+      "kind": "rule",
+      "claim": "支付与扣款 POST 接口必须携带 Idempotency-Key 头，服务端 24 小时幂等去重。",
+      "when": "实现支付扣款或订单创建接口",
+      "tags": ["billing", "idempotency", "api"],
+      "aliases": ["重复扣款", "幂等键"],
+      "keywords": ["idempotency-key", "payment", "dedupe"]
+    },
+    {
+      "id": "m-pnpm-workspace",
+      "kind": "rule",
+      "claim": "Monorepo 统一使用 pnpm 管理依赖与 workspace 协议，禁止生成 package-lock.json。",
+      "when": "安装、升级依赖或执行脚本",
+      "tags": ["deps", "pnpm", "monorepo"],
+      "aliases": ["包管理器", "install dependencies"],
+      "keywords": ["pnpm", "workspace", "lockfile"]
+    },
+    {
+      "id": "m-win-path-join",
+      "kind": "gotcha",
+      "claim": "跨平台 Node 脚本必须使用 path.join / path.resolve，禁止硬编码正斜杠或 /bin/sh。",
+      "when": "编写跨 Windows/macOS/Linux 的 CLI 脚本",
+      "tags": ["windows", "cross-platform", "cli"],
+      "aliases": ["windows 路径", "反斜杠兼容"],
+      "keywords": ["path.join", "win32", "cross-platform"]
+    },
+    {
+      "id": "m-secret-redact",
+      "kind": "rule",
+      "claim": "日志与错误上报必须脱敏 Authorization、Cookie、API Key 与私有内网地址。",
+      "when": "编写日志中间件或错误追踪上报",
+      "tags": ["security", "logging", "privacy"],
+      "aliases": ["日志脱敏", "redact secrets"],
+      "keywords": ["redact", "authorization", "api-key", "mask"]
+    },
+    {
+      "id": "m-feature-flag-default-off",
+      "kind": "rule",
+      "claim": "新实验特性必须挂在默认关闭的 feature flag 下，通过灰度比例逐步放量。",
+      "when": "上线高风险新功能或实验策略",
+      "tags": ["release", "feature-flag", "rollout"],
+      "aliases": ["灰度开关", "canary rollout"],
+      "keywords": ["feature-flag", "canary", "default-off"]
+    },
+    {
+      "id": "m-docker-nonroot",
+      "kind": "rule",
+      "claim": "生产 Dockerfile 必须切换非 root USER 并以只读根文件系统运行。",
+      "when": "编写或审查容器镜像 Dockerfile",
+      "tags": ["docker", "security", "container"],
+      "aliases": ["容器非root", "read-only rootfs"],
+      "keywords": ["dockerfile", "non-root", "user", "readonly"]
+    },
+    {
+      "id": "m-graphql-dataloader",
+      "kind": "gotcha",
+      "claim": "GraphQL Resolver 关联查询必须走 DataLoader 批量加载，防止 N+1 数据库查询。",
+      "when": "编写 GraphQL resolver 字段解析器",
+      "tags": ["graphql", "performance", "database"],
+      "aliases": ["n+1 查询", "resolver batching"],
+      "keywords": ["graphql", "dataloader", "n+1"]
+    }
+  ],
+  "skills": [
+    {
+      "name": "zero-downtime-deploy",
+      "body": "---\nname: zero-downtime-deploy\ndescription: Step-by-step zero-downtime Kubernetes deployment and rollback checklist.\n---\n\n1. Run dry-run manifest diff.\n2. Verify readiness probes.\n3. Keep previous ReplicaSet for instant rollback.\n"
+    },
+    {
+      "name": "incident-postmortem",
+      "body": "---\nname: incident-postmortem\ndescription: Blameless production incident postmortem template with timeline, root cause, and action items.\n---\n\nDocument detection time, mitigation, 5-whys root cause, and concrete owners.\n"
+    },
+    {
+      "name": "release-lockstep",
+      "body": "---\nname: release-lockstep\ndescription: Checklist for monorepo lockstep version sync, dry-run packing, and npm OIDC publishing.\n---\n\nRun version:sync, version:check, dry-run pack, and tag vX.Y.Z.\n"
+    },
+    {
+      "name": "security-review-pr",
+      "body": "---\nname: security-review-pr\ndescription: Pull request security checklist covering authZ, secret scanning, and injection boundaries.\n---\n\nCheck authorization boundaries, untrusted input sanitization, and secret leaks.\n"
+    }
+  ]
+}

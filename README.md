@@ -423,11 +423,11 @@ Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lock
 
 ## Releasing
 
-The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled) with core lockstep (`@nebis/cli` + `@nebis/nebis`) and independent SemVer for peripheral packages (`@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/provider-gbrain`):
+The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled) under full monorepo lockstep (all seven packages and root `package.json` share one version; `@nebis/nebis` pins `@nebis/cli` to the exact same version):
 
-1. Bump the target package version(s) (keeping `@nebis/nebis` and its `@nebis/cli` dependency exact-matched when releasing the kernel) and `package-lock.json`, then run `node .github/scripts/release.mjs dry-run`.
+1. Bump all workspace manifests and `package-lock.json` together with `npm run version:sync -- X.Y.Z`, verify with `npm run version:check`, then run `node .github/scripts/release.mjs dry-run`.
 2. Ensure each package has a Trusted Publisher configured on npmjs.com.
-3. Push `vX.Y.Z` (core + matching-version packages) or `@nebis/<dir>@X.Y.Z` (single peripheral package) to trigger `.github/workflows/release.yml`.
+3. Push `vX.Y.Z` to trigger `.github/workflows/release.yml` across all seven packages (`@nebis/cli`, `@nebis/nebis`, `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry`, `@nebis/provider-gbrain`).
 
 ## Development
 

@@ -164,6 +164,29 @@ export function acquireStoreLock(scope, opts = {}) {
 
 /* ----------------------------------------------------- store tx journal */
 
+export class StoreRecoveryError extends Error {
+  constructor(message, options) {
+    super(message, options)
+    this.name = 'StoreRecoveryError'
+  }
+}
+
+export function validateStoreTx(tx) {
+  if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
+    throw new StoreRecoveryError('transaction journal is invalid: expected a JSON object')
+  }
+  if (!['prepared', 'committed'].includes(tx.phase)) {
+    throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`)
+  }
+  if (typeof tx.txId !== 'string' || tx.txId.trim() === '') {
+    throw new StoreRecoveryError('transaction journal is missing a valid txId')
+  }
+  if (tx.op !== 'proposal.accept') {
+    throw new StoreRecoveryError(`transaction journal has unsupported op: ${JSON.stringify(tx.op)}`)
+  }
+  return tx
+}
+
 export function txJournalPath(scope, opts = {}) {
   return path.join(layout(scope, opts).root, '.tx', 'active.json')
 }
@@ -171,35 +194,43 @@ export function txJournalPath(scope, opts = {}) {
 export function readPendingStoreTx(scope, opts = {}) {
   const file = txJournalPath(scope, opts)
   if (!exists(file)) return null
+  let parsed
   try {
-    const parsed = readJson(file)
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
+    parsed = readJson(file)
+  } catch (error) {
+    throw new StoreRecoveryError(`transaction journal is corrupted (${error.message}); inspect ${file} before retrying`, {
+      cause: error,
+    })
   }
+  return validateStoreTx(parsed)
 }
 
 export function beginStoreTx(scope, record, opts = {}) {
   const file = txJournalPath(scope, opts)
   const tx = {
-    txId: `tx-${Date.now().toString(36)}-${process.pid}`,
+    txId: `tx-${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
     phase: 'prepared',
     startedAt: nowIso(),
     ...record,
   }
+  validateStoreTx(tx)
   writeJsonAtomic(file, tx, writeMode(scope))
   return tx
 }
 
 export function commitStoreTx(scope, patch = {}, opts = {}) {
   const file = txJournalPath(scope, opts)
-  const current = readPendingStoreTx(scope, opts) ?? {}
+  const current = readPendingStoreTx(scope, opts) ?? {
+    txId: `tx-${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
+    startedAt: nowIso(),
+  }
   const updated = {
     ...current,
     ...patch,
     phase: 'committed',
     committedAt: nowIso(),
   }
+  validateStoreTx(updated)
   writeJsonAtomic(file, updated, writeMode(scope))
   return updated
 }

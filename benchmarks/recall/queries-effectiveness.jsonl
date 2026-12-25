@@ -1,0 +1,36 @@
+{"id":"eff-01","slice":"lexical","query":"PostgreSQL CREATE INDEX CONCURRENTLY migration","expected":["memory:m-pg-concurrent-index"],"forbidden":["memory:m-mysql-pt-osc"]}
+{"id":"eff-02","slice":"lexical","query":"MySQL 5.7 pt-online-schema-change ALTER TABLE","expected":["memory:m-mysql-pt-osc"],"forbidden":["memory:m-pg-concurrent-index"]}
+{"id":"eff-03","slice":"lexical","query":"Vitest Testing Library packages/web unit test","expected":["memory:m-web-vitest"],"forbidden":["memory:m-py-pytest"]}
+{"id":"eff-04","slice":"lexical","query":"pytest httpx.AsyncClient FastAPI async test","expected":["memory:m-py-pytest"],"forbidden":["memory:m-web-vitest"]}
+{"id":"eff-05","slice":"lexical","query":"Idempotency-Key header payment dedupe","expected":["memory:m-idempotency-key"]}
+{"id":"eff-06","slice":"lexical","query":"GraphQL DataLoader N+1 resolver batching","expected":["memory:m-graphql-dataloader"]}
+{"id":"eff-07","slice":"lexical","query":"Dockerfile non-root USER readonly container","expected":["memory:m-docker-nonroot"]}
+{"id":"eff-08","slice":"lexical","query":"zero-downtime Kubernetes deployment rollback checklist","expected":["skill:zero-downtime-deploy"]}
+{"id":"eff-09","slice":"synonym","query":"避免线上建索引锁表影响写入怎么办","expected":["memory:m-pg-concurrent-index"],"forbidden":["memory:m-mysql-pt-osc"]}
+{"id":"eff-10","slice":"synonym","query":"购物车结算金额出现小数点精度丢失如何处理","expected":["memory:m-cents-integer"]}
+{"id":"eff-11","slice":"synonym","query":"如何防止用户重复点击导致重复扣款","expected":["memory:m-idempotency-key"]}
+{"id":"eff-12","slice":"synonym","query":"线上故障复盘模板和根因分析步骤","expected":["skill:incident-postmortem"]}
+{"id":"eff-13","slice":"synonym","query":"本地启动调试服务绑定哪个监听地址最安全","expected":["memory:m-dev-loopback"],"forbidden":["memory:m-prod-tls-ingress"]}
+{"id":"eff-14","slice":"synonym","query":"调用第三方接口超时失败后怎么设计退避重试","expected":["memory:m-http-backoff"]}
+{"id":"eff-15","slice":"synonym","query":"新功能上线如何通过灰度开关降低风险","expected":["memory:m-feature-flag-default-off"]}
+{"id":"eff-16","slice":"synonym","query":"日志打印时怎么防止把用户 token 和密钥泄露出去","expected":["memory:m-secret-redact"]}
+{"id":"eff-17","slice":"bilingual","query":"avoid timezone bug when storing audit timestamps","expected":["memory:m-utc-iso"]}
+{"id":"eff-18","slice":"bilingual","query":"how to fix price rounding float precision issues","expected":["memory:m-cents-integer"]}
+{"id":"eff-19","slice":"bilingual","query":"windows 路径反斜杠兼容 cross-platform CLI script","expected":["memory:m-win-path-join"]}
+{"id":"eff-20","slice":"bilingual","query":"monorepo lockstep version sync npm OIDC publishing","expected":["skill:release-lockstep"]}
+{"id":"eff-21","slice":"bilingual","query":"install dependencies pnpm workspace lockfile","expected":["memory:m-pnpm-workspace"]}
+{"id":"eff-22","slice":"bilingual","query":"PR security checklist authZ injection secret scanning","expected":["skill:security-review-pr"]}
+{"id":"eff-23","slice":"path_scoped","path":"services/api/migrations/001_add_idx.sql","query":"database table migration add index","expected":["memory:m-pg-concurrent-index"]}
+{"id":"eff-24","slice":"path_scoped","path":"services/legacy-mysql/schema.sql","query":"mysql legacy alter table migration","expected":["memory:m-mysql-pt-osc"],"forbidden":["memory:m-pg-concurrent-index"]}
+{"id":"eff-25","slice":"path_scoped","path":"packages/web/src/App.test.tsx","query":"write unit test for frontend component","expected":["memory:m-web-vitest"],"forbidden":["memory:m-py-pytest"]}
+{"id":"eff-26","slice":"path_scoped","path":"services/ml/tests/test_api.py","query":"write async api test in python","expected":["memory:m-py-pytest"],"forbidden":["memory:m-web-vitest"]}
+{"id":"eff-27","slice":"path_scoped","path":"deploy/k8s/ingress.yaml","query":"configure production ingress tls https","expected":["memory:m-prod-tls-ingress"],"forbidden":["memory:m-dev-loopback"]}
+{"id":"eff-28","slice":"not_when_guard","query":"本地开发 127.0.0.1 调试监听配置","expected":["memory:m-dev-loopback"],"forbidden":["memory:m-prod-tls-ingress"]}
+{"id":"eff-29","slice":"not_when_guard","query":"PostgreSQL 迁移索引优化","expected":["memory:m-pg-concurrent-index"],"forbidden":["memory:m-mysql-pt-osc"]}
+{"id":"eff-30","slice":"not_when_guard","query":"前端 Vitest 测试组件渲染","expected":["memory:m-web-vitest"],"forbidden":["memory:m-py-pytest"]}
+{"id":"eff-31","slice":"negative","query":"今天午饭吃什么比较健康","expected":[]}
+{"id":"eff-32","slice":"negative","query":"explain the history of the Roman Empire","expected":[]}
+{"id":"eff-33","slice":"negative","query":"how to tune an acoustic guitar in standard EADGBE","expected":[]}
+{"id":"eff-34","slice":"negative","query":"番茄炒蛋放糖还是放盐更好吃","expected":[]}
+{"id":"eff-35","slice":"negative","query":"recommended hiking trails in Patagonia during spring","expected":[]}
+{"id":"eff-36","slice":"negative","query":"CSS flexbox justify-content space-between example","expected":[]}

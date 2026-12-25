@@ -29,6 +29,13 @@ import { ValidationError, assertSkillFrontmatter, assertSkillName } from './vali
  * promote someone's scratch work to team knowledge.
  */
 
+export class TeamPolicyError extends Error {
+  constructor(message, options) {
+    super(message, options)
+    this.name = 'TeamPolicyError'
+  }
+}
+
 export const TEAM_MANIFEST = 'nebis-team.json'
 /** What a provider may say about one of its skills. */
 const SKILL_STATUS = new Set(['published', 'deprecated', 'revoked'])
@@ -541,23 +548,59 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
       source,
     }
   }
-  const { manifest, problems } = readManifest(root)
-  if (manifest === null) {
-    return { teamMode: true, valid: false, root, manifest: null, policy: null, policyHash: null, problems, source }
+  const node = loadTeamNode(root, { home, env })
+  if (!node.usable || !node.manifest) {
+    return {
+      teamMode: true,
+      valid: false,
+      root,
+      manifest: null,
+      policy: null,
+      policyHash: null,
+      problems: node.problems,
+      source,
+      team: null,
+    }
   }
-  const effectivePolicy =
-    Array.isArray(manifest.extends) && manifest.extends.length > 0
-      ? loadTeamNode(root, { home }).effectivePolicy ?? manifest.policy
-      : manifest.policy
+  const effectivePolicy = canonicalTeamPolicy(node.effectivePolicy ?? node.manifest.policy)
+  const policyHash = teamPolicyHash(effectivePolicy)
+  const team = buildLoadedTeam(root, node)
   return {
     teamMode: true,
     valid: true,
     root,
-    manifest,
+    manifest: node.manifest,
     policy: effectivePolicy,
-    policyHash: teamPolicyHash(effectivePolicy),
-    problems: [],
+    policyHash,
+    problems: node.problems,
     source,
+    team,
+  }
+}
+
+/**
+ * Create a canonical, single-read policy snapshot for governance operations.
+ * In strict mode, throws TeamPolicyError when team mode is configured but invalid.
+ */
+export function createPolicySnapshot(options = {}) {
+  const { strict = false, ...rest } = options
+  const state = resolveTeamMode(rest)
+  if (strict && state.teamMode && !state.valid) {
+    throw new TeamPolicyError(
+      `team policy is invalid: ${state.problems.map((p) => p.detail).join('; ') || 'unknown error'}`,
+    )
+  }
+  return {
+    schema: 'nebis-policy-snapshot/v1',
+    teamMode: state.teamMode,
+    valid: state.valid,
+    team: state.manifest
+      ? { id: state.manifest.id, name: state.manifest.name, version: state.manifest.version }
+      : null,
+    policy: state.policy,
+    policyHash: state.policyHash,
+    problems: state.problems,
+    loadedAt: new Date().toISOString(),
   }
 }
 
@@ -971,7 +1014,20 @@ function loadTeamNode(root, { home = os.homedir(), env = process.env, visited = 
     const parentRoot = resolveConfiguredPath(rel, root, home)
     const parent = loadTeamNode(parentRoot, { home, env, visited: nextVisited, depth: depth + 1 })
     problems.push(...parent.problems)
-    if (!parent.usable) continue
+    if (!parent.usable) {
+      // Fail closed: a broken or missing parent team must not silently drop
+      // inherited security restrictions.
+      return {
+        usable: false,
+        manifest: null,
+        skills: [],
+        problems,
+        revoked: [...parentRevoked.values()],
+        blocked: [...parentBlocked],
+        effectivePolicy: null,
+        chain,
+      }
+    }
     chain.push(...parent.chain)
     if (parent.effectivePolicy) {
       effectivePolicy = mergeStrictTeamPolicy(parent.effectivePolicy, effectivePolicy)
@@ -1056,6 +1112,34 @@ function loadTeamNode(root, { home = os.homedir(), env = process.env, visited = 
   }
 }
 
+function buildLoadedTeam(root, node) {
+  const deprecated = node.skills
+    .filter((skill) => skill.status === 'deprecated')
+    .map((skill) => ({ name: skill.name, reason: skill.reason }))
+  const mandatory = node.skills
+    .filter((skill) => skill.mandatory === true)
+    .map((skill) => skill.name)
+  const policies = node.skills
+    .filter((skill) => skill.kind === 'policy' || skill.mandatory === true)
+    .map((skill) => skill.name)
+  return {
+    configured: true,
+    usable: true,
+    root,
+    manifest: node.manifest,
+    policy: node.effectivePolicy,
+    policyHash: teamPolicyHash(node.effectivePolicy ?? node.manifest?.policy ?? {}),
+    skills: node.skills,
+    problems: node.problems,
+    revoked: node.revoked,
+    blocked: node.blocked,
+    deprecated,
+    mandatory,
+    policies,
+    chain: node.chain,
+  }
+}
+
 export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
@@ -1078,28 +1162,5 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
       chain: [],
     }
   }
-  const deprecated = node.skills
-    .filter((skill) => skill.status === 'deprecated')
-    .map((skill) => ({ name: skill.name, reason: skill.reason }))
-  const mandatory = node.skills
-    .filter((skill) => skill.mandatory === true)
-    .map((skill) => skill.name)
-  const policies = node.skills
-    .filter((skill) => skill.kind === 'policy' || skill.mandatory === true)
-    .map((skill) => skill.name)
-  return {
-    configured: true,
-    usable: true,
-    root,
-    manifest: node.manifest,
-    policy: node.effectivePolicy,
-    skills: node.skills,
-    problems: node.problems,
-    revoked: node.revoked,
-    blocked: node.blocked,
-    deprecated,
-    mandatory,
-    policies,
-    chain: node.chain,
-  }
+  return buildLoadedTeam(root, node)
 }

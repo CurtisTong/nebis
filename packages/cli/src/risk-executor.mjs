@@ -194,7 +194,7 @@ export function isolatedExecutor(executor) {
   if (executor?.type !== 'docker') return false
   if (executor.network !== 'none') return false
   if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) return false
-  if (executor.mount !== undefined && !['ro', 'snapshot'].includes(executor.mount)) return false
+  if (!['ro', 'snapshot'].includes(executor.mount)) return false
   return true
 }
 
@@ -211,8 +211,38 @@ export function isolationLabel(executor) {
   }
   if (!Array.isArray(executor.args)) return 'executor=docker, args=unrecorded'
   if (dockerExtraArgError(executor.args)) return 'executor=docker, args=unsafe'
-  if (executor.mount !== undefined && !['ro', 'snapshot'].includes(executor.mount)) {
-    return `executor=docker, mount=${executor.mount}`
+  if (!['ro', 'snapshot'].includes(executor.mount)) {
+    return `executor=docker, mount=${executor.mount ?? 'unrecorded'}`
   }
   return 'executor=docker'
+}
+
+/**
+ * Classify a recorded executor's isolation evidence level from its raw fields.
+ * Gates must always derive this from `executor` rather than trusting a stored label.
+ */
+export function evaluateReplayIsolation(executor, config = {}) {
+  if (!executor || typeof executor !== 'object') {
+    return { level: 'invalid', isolated: false, digestPinned: false, reasons: ['executor-unrecorded'] }
+  }
+  if (executor.type === 'local') {
+    const reasons = config.REPLAY_REQUIRE_ISOLATION === true ? ['replay-not-isolated'] : []
+    return { level: 'local', isolated: false, digestPinned: false, reasons }
+  }
+  if (executor.type !== 'docker') {
+    return { level: 'invalid', isolated: false, digestPinned: false, reasons: [`unknown-executor(${executor.type})`] }
+  }
+  const reasons = []
+  if (executor.network !== 'none') reasons.push(`network=${executor.network ?? 'unrecorded'}`)
+  if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) reasons.push('args-unsafe')
+  if (!['ro', 'snapshot'].includes(executor.mount)) reasons.push(`mount=${executor.mount ?? 'unrecorded'}`)
+  const pinned = digestPinned(executor)
+  if (config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !pinned) reasons.push('image-digest-required')
+  const strong = reasons.length === 0
+  return {
+    level: strong ? 'isolated' : 'container',
+    isolated: strong,
+    digestPinned: pinned,
+    reasons,
+  }
 }

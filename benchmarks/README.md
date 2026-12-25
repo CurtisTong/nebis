@@ -10,11 +10,11 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
    - Metrics: Precision, Recall, F1, Accuracy, Category Accuracy on TP, layered capture (`strict` vs loose `candidate`), Temporary-flag F1 (scoped to detected corrections: `looksLikeCorrection && isTemporaryCorrection`), per-slice breakdown, and top FP/FN list.
    - Main P/R uses loose `looksLikeCorrection` as the positive prediction; `strict` metrics use `isStrictCorrection`. Category accuracy is computed on TP rows that have a label.
 
-2. **Recall Quality (`benchmarks/eval-recall.mjs`)**
-   - Corpus: `benchmarks/recall/corpus.json` by default (12 memory rules + 4 skills, shared with `eval-e2e.mjs`); `benchmarks/recall/corpus-aliases.json` adds aliases for explicit alias-lift evaluation.
-   - Queries: `benchmarks/recall/queries.jsonl` (48 queries across `lexical`, `synonym`, `bilingual`, `negative`).
-   - Metrics: Recall@1, Recall@3, MRR, returned-item precision (`relevantReturned / totalReturned` on positive queries, with `avgReturnedOnPos`), False-Recall Rate on negative queries, and average recalled bytes/tokens.
-   - `--corpus <path>` and `--queries <path>` override the default fixtures, e.g. `--corpus benchmarks/recall/corpus-aliases.json`. `benchmarks/run-all.mjs` reports both the `corpus.json` baseline and the `corpus-aliases.json` lift separately.
+2. **Recall Quality & Effectiveness (`benchmarks/eval-recall.mjs`)**
+   - Default corpus: `benchmarks/recall/corpus.json` (12 memory rules + 4 skills, shared with `eval-e2e.mjs`) + `benchmarks/recall/queries.jsonl` (48 queries across `lexical`, `synonym`, `bilingual`, `negative`); `benchmarks/recall/corpus-aliases.json` adds aliases for explicit alias-lift evaluation.
+   - Effectiveness stress suite: `benchmarks/recall/corpus-effectiveness.json` (16 memory rules with `when`/`notWhen`/`applicability.paths`/distractor pairs + 4 skills) + `benchmarks/recall/queries-effectiveness.jsonl` (36 queries across `lexical`, `synonym`, `bilingual`, `path_scoped`, `not_when_guard`, `negative`, with `forbidden` distractor labels).
+   - Metrics: Recall@1, Recall@3, MRR, nDCG@K, returned-item precision (`relevantReturned / totalReturned` on positive queries, with `avgReturnedOnPos`), False-Recall Rate on negative queries, Distractor Suppression Rate on `forbidden`-guarded queries, average recalled bytes/tokens, and p50/p95 CLI latency in ms.
+   - `--corpus <path>` and `--queries <path>` override the default fixtures, e.g. `--corpus benchmarks/recall/corpus-effectiveness.json --queries benchmarks/recall/queries-effectiveness.jsonl`. `benchmarks/run-all.mjs` reports `suites.recall`, `suites.recallAliases`, and `suites.recallEffectiveness` separately.
 
 3. **E2E On/Off Comparison (`benchmarks/eval-e2e.mjs`)**
    - Tasks: `benchmarks/e2e/tasks.json` (10 deterministic tasks with `antiPattern` recurrence checks and `requiredPattern` pass checks). Held-out fixtures: `benchmarks/e2e/holdout-tasks.json` (7 tasks) + `benchmarks/e2e/holdout-corpus.json`, disjoint from the default fixtures and secret-scanned; pass them with `--tasks` / `--corpus`.

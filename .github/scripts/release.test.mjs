@@ -97,7 +97,7 @@ function fixture({ versions = {}, filter = null } = {}) {
   return { io, calls, logs, writes, installs }
 }
 
-test('工作区收敛为 7 包（移除 ledger），支持核心绑定与外围独立 SemVer', () => {
+test('工作区收敛为 7 包（移除 ledger），全仓采用统一版本锁步', () => {
   assert.deepEqual(WORKSPACE_PACKAGES, ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain'])
 })
 
@@ -117,8 +117,8 @@ test('工作流将核验放在发布成功之后，手工试运行只打包', as
   assert.deepEqual([calls, writes, installs], [[], [], []])
 })
 
-test('外围包独立版本允许与内核不同，仅发布指定外围包时跳过入口安装核验', async () => {
-  const { io, writes, installs } = fixture({ versions: { dsh: '2.0.1', skill: '0.9.0' }, filter: 'dsh' })
+test('指定单个外围包补发时也要求全仓同版本，验证阶段跳过入口安装核验', async () => {
+  const { io, writes, installs } = fixture({ filter: 'dsh' })
   io.reply = absent
   await release('publish', io)
   assert.deepEqual(writes, ['packages/dsh'])
@@ -127,9 +127,9 @@ test('外围包独立版本允许与内核不同，仅发布指定外围包时�
   assert.equal(installs.length, 0)
 })
 
-test('过滤 cli 或 nebis 任一时自动联动整个核心绑定组', async () => {
+test('过滤 cli 或 nebis 任一时自动联动核心入口对', async () => {
   for (const target of ['cli', 'nebis', '@nebis/cli']) {
-    const { io, writes, installs } = fixture({ versions: { dsh: '2.1.0' }, filter: target })
+    const { io, writes, installs } = fixture({ filter: target })
     io.reply = absent
     await release('publish', io)
     assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
@@ -139,42 +139,13 @@ test('过滤 cli 或 nebis 任一时自动联动整个核心绑定组', async ()
   }
 })
 
-test('未指定过滤时跳过历史已发布独立版本外围包，同时发布异版本未发布外围包', async () => {
-  const oldSha = 'b'.repeat(40)
-  const { io, writes, installs, logs } = fixture({ versions: { dsh: '0.7.0', skill: '1.3.0' } })
-  io.reply = (name, stage, doc) => {
-    if (name === '@nebis/dsh') {
-      doc.gitHead = oldSha
-      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
-      return Response.json(doc)
-    }
-    return absent()
+test('任一外围包版本与内核漂移时，在访问注册表前立即拒绝', async () => {
+  for (const drifted of ['dsh', 'opencode', 'skill', 'registry', 'provider-gbrain']) {
+    const { io, calls, writes } = fixture({ versions: { [drifted]: '0.9.9' } })
+    io.reply = absent
+    await assert.rejects(release('dry-run', io), /工作区版本不一致（全仓统一锁步/)
+    assert.deepEqual([calls, writes], [[], []])
   }
-  await release('publish', io)
-  assert.ok(!writes.includes('packages/dsh'), '历史已发布独立版本包不覆盖')
-  assert.ok(writes.includes('packages/skill'), '异版本未发布外围包正常发布')
-  assert.equal(writes.length, 6)
-  assert.ok(logs.some((line) => line.includes('@nebis/dsh@0.7.0 为历史已发布独立版本')))
-
-  const verified = fixture({ versions: { dsh: '0.7.0', skill: '1.3.0' } })
-  verified.io.reply = (name, stage, doc) => {
-    if (name === '@nebis/dsh' && stage === 'doc') {
-      doc.gitHead = oldSha
-      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
-      return Response.json(doc)
-    }
-  }
-  await release('verify', verified.io)
-  assert.equal(verified.installs.length, 1)
-  assert.ok(verified.logs.some((line) => line.includes('@nebis/dsh@0.7.0 为历史已发布独立版本')))
-
-  // 显式指定目标包时，不允许跳过不同 gitHead 的已有版本
-  const explicit = fixture({ versions: { dsh: '0.7.0' }, filter: 'dsh' })
-  explicit.io.reply = (name, stage, doc) => {
-    doc.gitHead = oldSha
-    return Response.json(doc)
-  }
-  await assert.rejects(release('publish', explicit.io), /@nebis\/dsh@0\.7\.0 gitHead 不匹配/)
 })
 
 test('核心绑定组版本不一致或入口未精确依赖当前 CLI 时，在访问注册表前失败', async () => {
@@ -409,7 +380,8 @@ test('入口或 CLI 版本错误、命令版本错误及初始化未落盘均失
 
 test('prerelease versions publish under next and do not take the latest dist-tag', async () => {
   const pre = '1.2.3-rc.1'
-  const { io, writes } = fixture({ versions: { cli: pre, nebis: pre }, filter: 'cli' })
+  const allPre = Object.fromEntries(names.map((d) => [d, pre]))
+  const { io, writes } = fixture({ versions: allPre, filter: 'cli' })
   const tags = []
   io.onPublishArgs = (cwd, args) => tags.push([cwd, args[args.indexOf('--tag') + 1]])
   io.reply = absent

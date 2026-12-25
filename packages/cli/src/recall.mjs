@@ -259,7 +259,11 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const weights = new Map()
   const policies = new Map()
   // Mandatory team policies cannot be shadowed by a project-level skill of the same name.
-  const preloadedTeam = scopes.includes('team') ? loadTeam({ cwd, config }) : null
+  // Reuse the team snapshot already resolved for this command when present so an
+  // operation never observes two different policy versions mid-flight.
+  const preloadedTeam = scopes.includes('team')
+    ? (config?.__teamState?.team ?? loadTeam({ cwd, config }))
+    : null
   const mandatoryTeamSkills = new Set(
     (preloadedTeam?.skills ?? [])
       .filter((skill) => (skill.mandatory === true || skill.kind === 'policy') && skill.status !== 'deprecated')
@@ -465,6 +469,48 @@ export function classifyTask(text) {
   return 'default'
 }
 
+export function evaluateMandatoryBudget(items, budget = {}) {
+  const maxItems = Number.isSafeInteger(budget.mandatoryMaxItems)
+    ? budget.mandatoryMaxItems
+    : Number.isSafeInteger(budget.RECALL_MANDATORY_MAX_ITEMS)
+      ? budget.RECALL_MANDATORY_MAX_ITEMS
+      : DEFAULTS.RECALL_MANDATORY_MAX_ITEMS
+  const maxBytes = Number.isSafeInteger(budget.mandatoryMaxBytes)
+    ? budget.mandatoryMaxBytes
+    : Number.isSafeInteger(budget.RECALL_MANDATORY_MAX_BYTES)
+      ? budget.RECALL_MANDATORY_MAX_BYTES
+      : DEFAULTS.RECALL_MANDATORY_MAX_BYTES
+  const maxTokens = Number.isSafeInteger(budget.mandatoryMaxTokens)
+    ? budget.mandatoryMaxTokens
+    : Number.isSafeInteger(budget.RECALL_MANDATORY_MAX_TOKENS)
+      ? budget.RECALL_MANDATORY_MAX_TOKENS
+      : DEFAULTS.RECALL_MANDATORY_MAX_TOKENS
+  const bytes = items.reduce((total, item) => total + (Number(item?.bytes) || 0), 0)
+  const tokens = estimate(bytes)
+  const exceeded = []
+  if (items.length > maxItems) exceeded.push('maxItems')
+  if (bytes > maxBytes) exceeded.push('maxBytes')
+  if (tokens > maxTokens) exceeded.push('maxTokens')
+  return {
+    count: items.length,
+    bytes,
+    estimatedTokens: tokens,
+    maxItems,
+    maxBytes,
+    maxTokens,
+    exceeded,
+  }
+}
+
+function mandatoryLimits(config = {}) {
+  const value = (key) => Number.isSafeInteger(config[key]) ? config[key] : DEFAULTS[key]
+  return {
+    mandatoryMaxItems: value('RECALL_MANDATORY_MAX_ITEMS'),
+    mandatoryMaxBytes: value('RECALL_MANDATORY_MAX_BYTES'),
+    mandatoryMaxTokens: value('RECALL_MANDATORY_MAX_TOKENS'),
+  }
+}
+
 function recallPolicy(task, config, usedSessionBytes, flags) {
   const type = flags['task-type'] ?? config.RECALL_TASK_TYPE ?? 'auto'
   const taskType = type === 'auto' ? classifyTask(task) : type
@@ -472,6 +518,7 @@ function recallPolicy(task, config, usedSessionBytes, flags) {
   const budget = { ...DEFAULTS.RECALL_TASK_BUDGETS[taskType], ...config.RECALL_TASK_BUDGETS?.[taskType] }
   const value = (key) => Number.isSafeInteger(config[key]) ? config[key] : DEFAULTS[key]
   const sessionBytes = value('RECALL_SESSION_BYTES')
+  const policyHash = typeof config?.__teamState?.policyHash === 'string' ? config.__teamState.policyHash : null
   return {
     taskType, source,
     limit: Math.min(value('RECALL_LIMIT'), budget.limit ?? 50, flags.limit ?? 50),
@@ -480,6 +527,7 @@ function recallPolicy(task, config, usedSessionBytes, flags) {
     minScore: value('RECALL_MIN_SCORE'), sessionBytes, usedSessionBytes,
     remainingSessionBytes: Math.max(0, sessionBytes - usedSessionBytes),
     tokenEstimate: 'ceil(utf8Bytes/4)', placement: 'additionalContext',
+    ...(policyHash ? { policyHash } : {}),
   }
 }
 
@@ -516,10 +564,15 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   })
   const blocked = conflictFilter(documents)
   for (const warning of result.warnings) warnings.add(warning)
+  const { mandatoryMaxItems, mandatoryMaxBytes, mandatoryMaxTokens } = mandatoryLimits(config)
   const lines = [header]
   const chosen = []
   const headerBytes = Buffer.byteLength(header)
   let bytes = headerBytes
+  let knowledgeBytes = headerBytes
+  let mandatoryBytes = 0
+  let mandatoryCount = 0
+  const mandatoryExceeded = new Set()
   function skipReason(hit, knowledgeId) {
     const mandatoryPolicy = hit.scope === 'team' && hit.mandatory === true
     if (!mandatoryPolicy && blocked(hit)) return 'conflict'
@@ -559,13 +612,30 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     }
     const line = JSON.stringify(item)
     const rowBytes = Buffer.byteLength(line) + 1
-    if (!mandatoryPolicy && (bytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(bytes + rowBytes) > maxTokens)) {
+    if (mandatoryPolicy) {
+      const nextCount = mandatoryCount + 1
+      const nextMandatoryBytes = mandatoryBytes + rowBytes
+      const nextMandatoryTokens = estimate(nextMandatoryBytes)
+      const exceededNow = []
+      if (nextCount > mandatoryMaxItems) exceededNow.push('maxItems')
+      if (nextMandatoryBytes > mandatoryMaxBytes) exceededNow.push('maxBytes')
+      if (nextMandatoryTokens > mandatoryMaxTokens) exceededNow.push('maxTokens')
+      if (exceededNow.length > 0) {
+        for (const dim of exceededNow) mandatoryExceeded.add(dim)
+        skipped['mandatory-budget'] = (skipped['mandatory-budget'] ?? 0) + 1
+        continue
+      }
+      mandatoryCount = nextCount
+      mandatoryBytes = nextMandatoryBytes
+    } else if (knowledgeBytes + rowBytes > Math.min(remainingSessionBytes, maxBytes) || estimate(knowledgeBytes + rowBytes) > maxTokens) {
       skipped.budget = (skipped.budget ?? 0) + 1
       continue
+    } else {
+      knowledgeBytes += rowBytes
+      knowledgeCount += 1
     }
     bytes += rowBytes
     lines.push(line)
-    if (!mandatoryPolicy) knowledgeCount += 1
     chosen.push({
       knowledgeId,
       bytes: rowBytes,
@@ -578,10 +648,30 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
       ...(hit.ranking ? { ranking: hit.ranking } : {}),
     })
   }
-  if (!chosen.length) {
-    return empty(result.hits.length ? 'filtered' : 'no-match', result.total, result.total > 0)
+  if (mandatoryExceeded.size > 0) {
+    warnings.add(
+      `Team mandatory policy budget exceeded (${[...mandatoryExceeded].join(', ')}); ` +
+        'some mandatory skills were withheld. Check nebis doctor or adjust RECALL_MANDATORY_MAX_*.',
+    )
   }
-  return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy,
+  const mandatoryBudget = {
+    count: mandatoryCount,
+    bytes: mandatoryBytes,
+    estimatedTokens: estimate(mandatoryBytes),
+    maxItems: mandatoryMaxItems,
+    maxBytes: mandatoryMaxBytes,
+    maxTokens: mandatoryMaxTokens,
+    exceeded: [...mandatoryExceeded],
+  }
+  if (!chosen.length) {
+    const emptyReason = !result.hits.length
+      ? 'no-match'
+      : skipped['mandatory-budget'] && Object.keys(skipped).length === 1
+        ? 'mandatory-budget-exceeded'
+        : 'filtered'
+    return { ...empty(emptyReason, result.total, result.total > 0), mandatoryBudget }
+  }
+  return { text: lines.join('\n'), selected: chosen, bytes, headerBytes, estimatedTokens: estimate(bytes), policy, mandatoryBudget,
     total: result.total, truncated: result.total > chosen.length, decision: decision('inject', 'selected') }
 }
 
@@ -608,6 +698,7 @@ const reasonZh = {
   selected: '已选择', 'no-match': '无主题匹配', filtered: '候选均已跳过', 'ignored-prompt': '忽略此类输入',
   disabled: '预算已关闭', 'session-budget': '会话预算已用尽', conflict: '规则冲突', 'low-score': '匹配分不足',
   unusable: '内容不完整或版本无效', stated: '已在任务中说明', seen: '会话已见', 'manual-only': '仅手动检索', budget: '超出预算',
+  'mandatory-budget': '强制策略超出预算', 'mandatory-budget-exceeded': '强制策略超出预算',
 }
 
 /**

@@ -193,7 +193,7 @@ export const JSON_CONTRACT = {
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
       'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
-      'taskHash', 'env', 'executor', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
+      'taskHash', 'env', 'executor', 'evidence', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
       'scoreSpec', 'contract',
     ],
   },
@@ -486,7 +486,7 @@ export const JSON_CONTRACT = {
   },
   'recall --preview': {
     required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'total', 'truncated', 'warnings'],
-    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'total', 'truncated', 'warnings'],
+    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'mandatoryBudget', 'decision', 'total', 'truncated', 'warnings'],
     probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'], ['total', 'number'], ['truncated', 'boolean'],
       ['decision.action', 'enum:inject|skip'], ['decision.reason', 'string'], ['decision.skipped', 'object']],
   },

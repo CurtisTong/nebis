@@ -315,7 +315,7 @@ export function judgeProposal(scope, proposal, { cwd, config = {}, force = false
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
   if (proposal.scope === 'skill' && proposal.action !== 'retire' && config?.teamMode === true) {
-    const team = loadTeam({ cwd, config })
+    const team = config.__teamState?.team ?? loadTeam({ cwd, config })
     if (team.usable && team.policies?.includes(proposal.target)) {
       proposal.shadows = { ...(proposal.shadows ?? {}), scope: 'team', mandatory: true }
     }

@@ -410,7 +410,7 @@ nebis remote provider doctor
 
 ## 包列表
 
-工作区共包含七个包；`@nebis/cli` 与 `@nebis/nebis` 强制同版本绑定，其余外围包采用独立 SemVer（见 RFC-0002）：
+工作区共包含七个包，全仓采用统一版本锁步发布（`@nebis/nebis` 精确锁定同版本 `@nebis/cli`）：
 
 | 包名 | 职责 |
 |---|---|
@@ -424,11 +424,11 @@ nebis remote provider doctor
 
 ## 发布
 
-七个包通过 CI 发布（启用 provenance 与 OIDC 受信任发布者），核心绑定组（`@nebis/cli` + `@nebis/nebis`）强制同版本，其余外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）支持独立 SemVer：
+七个包通过 CI 采用全仓统一版本锁步发布（启用 provenance 与 OIDC 受信任发布者；根 `package.json` 与全部七个包保持同一 SemVer）：
 
-1. 更新目标包版本（发布内核时保持 `@nebis/nebis` 与其对 `@nebis/cli` 的精确依赖同版本）及 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
+1. 运行 `npm run version:sync -- X.Y.Z` 同步根包、七个子包及 `package-lock.json`，用 `npm run version:check` 校验一致，再离线运行 `node .github/scripts/release.mjs dry-run`。
 2. 确认每个包已在 npmjs.com 配置对应的受信任发布者。
-3. 推送 `vX.Y.Z`（核心与同版本包）或 `@nebis/<dir>@X.Y.Z`（单个外围包独立发布）触发 `.github/workflows/release.yml`。
+3. 推送 `vX.Y.Z` 触发 `.github/workflows/release.yml` 统一发布七个包（`@nebis/cli`、`@nebis/nebis`、`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）。
 
 ## 开发
 
