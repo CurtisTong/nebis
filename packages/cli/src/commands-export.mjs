@@ -15,7 +15,7 @@ import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
-import { assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
+import { StoreRecoveryError, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -50,14 +50,6 @@ export function cmdExport(flags, cwd) {
   if (!exists(layout(scope, { cwd: base, home }).root)) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
   }
-  if (flags.write) {
-    try {
-      assertNoPendingStoreTx(scope, { cwd: base, home })
-    } catch (err) {
-      die(err.message, 3)
-    }
-  }
-
   let targets
   try {
     targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
@@ -110,39 +102,34 @@ export function cmdExport(flags, cwd) {
     if (skill.mandatory === true || tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
   }
 
-  let index
-  if (flags.uninstall) {
-    index = { name: INDEX_SKILL, entries: 0, retained: true }
-  } else {
-    // A team skill the project does not shadow — or a mandatory team skill — can be on demand too.
-    const ownNames = new Set(listSkills(scope, { cwd: base, home }))
-    index = generateIndexSkill(scope, {
-      cwd: base,
-      home,
-      tiers,
-      teamSkills: (team.skills ?? []).filter((skill) => skill.mandatory === true || !ownNames.has(skill.name)),
-      dryRun: !flags.write,
-    })
-    if (index.error) die(index.error, 3)
-  }
+  // A team skill the project does not shadow — or a mandatory team skill — can be on demand too.
+  const ownNames = new Set(listSkills(scope, { cwd: base, home }))
+  const teamSkills = (team.skills ?? []).filter((skill) => skill.mandatory === true || !ownNames.has(skill.name))
 
-  let memory
-  if (flags.uninstall) {
-    memory = { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
-  } else {
-    // The generated skill is a read of memory.jsonl plus a write into skills/
-    // and versions/. An accept running at the same moment would otherwise be
-    // baked in half-applied. The dry run goes through the same path with
-    // `dryRun` set, so the plan and the write agree — a plan that decided
-    // "would generate" from a row count could never report "unchanged", even
-    // right after the write it had already made.
-    memory = withStoreLock(
-      scope,
-      () => generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write }),
-      { cwd: base, home },
-    )
-    if (memory.error) die(memory.error, 3)
+  // Read the store, check the tx journal, and regenerate both generated skills
+  // under one store lock. An accept running at the same moment would otherwise
+  // be baked in half-applied, and a guard outside the lock would reject a
+  // healthy export merely because another writer holds the lock mid-transaction.
+  const generateSkills = () => {
+    if (flags.write) assertNoPendingStoreTx(scope, { cwd: base, home })
+    const generatedIndex = flags.uninstall
+      ? { name: INDEX_SKILL, entries: 0, retained: true }
+      : generateIndexSkill(scope, { cwd: base, home, tiers, teamSkills, dryRun: !flags.write })
+    const generatedMemory = flags.uninstall
+      ? { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
+      : generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write })
+    return { generatedIndex, generatedMemory }
   }
+  let generated
+  try {
+    generated = withStoreLock(scope, generateSkills, { cwd: base, home })
+  } catch (err) {
+    if (err instanceof StoreRecoveryError) die(err.message, 3)
+    throw err
+  }
+  const { generatedIndex: index, generatedMemory: memory } = generated
+  if (index.error) die(index.error, 3)
+  if (memory.error) die(memory.error, 3)
 
   const results = planExport(scope, targets, {
     cwd: base,
