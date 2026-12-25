@@ -120,13 +120,14 @@ export function cmdVersions(flags, args, cwd) {
     try {
     let restored
     try {
+      assertNoPendingStoreTx(scope, { cwd })
       restored = restoreSkill(scope, name, flags.restore, { reason: 'manual' }, { cwd })
     } catch (err) {
       // The *file* is unusable, not the invocation: a version that is too large,
       // not UTF-8, or whose frontmatter names another skill is a rule refusal
       // (3), not a usage error (2). `no version …` below stays 2 — there the id
       // asked for does not exist.
-      if (err instanceof ValidationError) die(err.message, 3)
+      if (err instanceof ValidationError || err instanceof StoreRecoveryError) die(err.message, 3)
       throw err
     }
     if (!restored) die(`no version ${flags.restore} for ${name}`, 2)

@@ -360,3 +360,34 @@ test('governMemory fails closed on write when configured team manifest is invali
     /team-manifest-invalid/,
   )
 })
+
+test('gc --write, versions --restore, and audit --rollback refuse to mutate while a pending tx exists', (t) => {
+  const { project, runCli } = makeSandbox(t)
+  const v1 = '---\nname: guarded-skill\ndescription: v1.\n---\n\nV1.\n'
+  const v2 = '---\nname: guarded-skill\ndescription: v2.\n---\n\nV2.\n'
+  writeSkill('project', 'guarded-skill', v1, { reason: 'seed-v1' }, { cwd: project })
+  const w2 = writeSkill('project', 'guarded-skill', v2, { reason: 'seed-v2' }, { cwd: project })
+
+  beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: 'p-20261225-077', proposalScope: 'skill', target: 'guarded-skill', previousSkillText: v2 },
+    { cwd: project },
+  )
+
+  // Read-only gc plan still works
+  const gcDry = runCli(['--scope', 'project', 'gc', '--json'])
+  assert.equal(gcDry.status, 0, gcDry.stderr)
+
+  // Write paths all fail closed with exit 3
+  const gcWrite = runCli(['--scope', 'project', 'gc', '--write'])
+  assert.equal(gcWrite.status, 3)
+  assert.match(gcWrite.stderr, /unfinished store transaction/)
+
+  const restore = runCli(['--scope', 'project', 'versions', 'guarded-skill', '--restore', w2.before])
+  assert.equal(restore.status, 3)
+  assert.match(restore.stderr, /unfinished store transaction/)
+
+  const auditRollback = runCli(['--scope', 'project', 'audit', '--rollback'])
+  assert.equal(auditRollback.status, 3)
+  assert.match(auditRollback.stderr, /unfinished store transaction/)
+})

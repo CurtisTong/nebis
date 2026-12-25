@@ -8,7 +8,7 @@
 
 import os from 'node:os'
 import { applyGc, planGc } from './gc.mjs'
-import { initScope, withStoreLock } from './store.mjs'
+import { StoreRecoveryError, assertNoPendingStoreTx, initScope, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.mjs'
 
@@ -29,11 +29,20 @@ export function cmdGc(flags, cwd) {
     die(`no ${scope} store at ${root} — run nebis init first`, 2)
   }
   const home = os.homedir()
-  const result = withStoreLock(
-    scope,
-    () => applyGc(planGc(scope, { cwd, home, config }), { write: flags.write }),
-    { cwd },
-  )
+  let result
+  try {
+    result = withStoreLock(
+      scope,
+      () => {
+        if (flags.write) assertNoPendingStoreTx(scope, { cwd, home })
+        return applyGc(planGc(scope, { cwd, home, config }), { write: flags.write })
+      },
+      { cwd },
+    )
+  } catch (err) {
+    if (err instanceof StoreRecoveryError) die(err.message, 3)
+    throw err
+  }
   const planned = Object.values(result.plans).reduce((sum, files) => sum + files.length, 0)
   const text = [
     flags.write

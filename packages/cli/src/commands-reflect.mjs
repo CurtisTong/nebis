@@ -17,7 +17,7 @@ import { RiskError, classify, passesGate } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
-import { BATCH_ID, acquireStoreLock, appendProposalMemory, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
+import { BATCH_ID, StoreRecoveryError, acquireStoreLock, appendProposalMemory, assertNoPendingStoreTx, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
 import { nowIso, oneLine } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { applyMemoryHistory } from './proposal.mjs'
@@ -409,6 +409,14 @@ export function cmdReflect(flags, cwd) {
     // B1, after `produced` so the batch's own count is unchanged by what happens
     // next: the merge moves one proposal from pending to merged, and both buckets
     // were already counted. `--cancel` never adopts anything.
+    if (reason === 'done') {
+      try {
+        assertNoPendingStoreTx(scope, { cwd })
+      } catch (err) {
+        if (err instanceof StoreRecoveryError) die(err.message, 3)
+        throw err
+      }
+    }
     const autoMerge =
       reason === 'done' && !openBatch.submission
         ? autoMergeMemoryAdds(scope, openBatch, config, cwd)

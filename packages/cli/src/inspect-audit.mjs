@@ -14,9 +14,9 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
+import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, assertNoPendingStoreTx, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
-import { EXIT_CODES, KERNEL_ROOT, VERSION, finish, loadConfig, resolvedScope } from './cli-core.mjs'
+import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 import { memoryHistory } from './govern-memory.mjs'
 import { policyHistory } from './govern-policy.mjs'
@@ -240,6 +240,12 @@ export function buildAuditReport(scope, cwd, { now = Date.now(), home = os.homed
   if (rollback) {
     const release = acquireStoreLock(scope, { cwd })
     try {
+      try {
+        assertNoPendingStoreTx(scope, { cwd, home })
+      } catch (err) {
+        if (err instanceof StoreRecoveryError) die(err.message, 3)
+        throw err
+      }
       for (const row of rows) {
         if (!row.stale) continue
         if (row.source === 'memory') {
