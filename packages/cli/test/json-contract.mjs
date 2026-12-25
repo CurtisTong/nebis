@@ -191,7 +191,10 @@ export const JSON_CONTRACT = {
     ],
     allowed: [
       'id', 'task', 'target', 'verdict', 'score', 'sigma', 'sigmaBaseline', 'sigmaCandidate',
-      'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden', 'started', 'finished',
+      'baseline', 'candidate', 'runs', 'runsRequested', 'runsOverridden',
+      'runsExecuted', 'runsSucceeded', 'runsFailed', 'runsTimedOut', 'runsSkipped',
+      'effectivePolicy', 'effectivePolicyHash',
+      'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
       'taskHash', 'env', 'executor', 'evidence', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
       'scoreSpec', 'contract',

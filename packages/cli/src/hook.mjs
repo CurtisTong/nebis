@@ -626,10 +626,11 @@ function genericAccumulator(root) {
 
 function baseRecord(raw, tool, cwd, transcriptRequestId) {
   const given = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id
-  const directory = typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : cwd
+  // NEBIS-013: never allow hook payload `raw.cwd` to override trusted runtime `cwd`.
+  const payloadCwd = typeof raw.cwd === 'string' && raw.cwd.trim() !== '' ? raw.cwd : null
   const session = typeof given === 'string' && given.trim() ? shortSessionId(given)
-    : anonymousSession(raw, { tool, source: 'native-hook', cwd: directory, transcriptRequestId })
-  return { session, cwd: directory }
+    : anonymousSession(raw, { tool, source: 'native-hook', cwd, transcriptRequestId })
+  return { session, cwd, ...(payloadCwd && payloadCwd !== cwd ? { payloadCwd } : {}) }
 }
 
 function transcriptPathOf(raw) {

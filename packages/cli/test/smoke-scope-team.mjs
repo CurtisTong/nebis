@@ -771,9 +771,9 @@ check('a record in a project store is labelled with that project', () => {
       )
   }
 
-  // A hook fired from `repo` whose payload says it ran in `other`: the record
-  // is filed in repo's store, so that is the project it belongs to. Labelling it
-  // `other` made the queue file contradict itself.
+  // NEBIS-013: A hook fired from `repo` whose payload claims `cwd: other`:
+  // trusted runtimeCwd (`repo`) owns both `cwd` and `project`; the payload's
+  // untrusted directory is preserved only in `payloadCwd`.
   run(['hook', '--tool', 'claude-code'], {
     cwd: repo,
     env,
@@ -784,11 +784,11 @@ check('a record in a project store is labelled with that project', () => {
   if (filed[0].project !== path.basename(repo)) {
     throw new Error(`project=${filed[0].project}, expected ${path.basename(repo)}`)
   }
-  // `cwd` still records where the turn actually ran.
-  if (!String(filed[0].cwd).includes('labellother')) throw new Error(`cwd was rewritten: ${filed[0].cwd}`)
+  if (!String(filed[0].cwd).includes('labellrepo')) throw new Error(`trusted cwd was overwritten: ${filed[0].cwd}`)
+  if (!String(filed[0].payloadCwd).includes('labellother')) throw new Error(`payloadCwd missing: ${filed[0].payloadCwd}`)
 
-  // The user store aggregates many projects, so there the payload's project is
-  // the provenance worth keeping.
+  // Even in user scope, a payload cannot spoof another project when the CLI
+  // itself is running inside a trusted repository (`repo`).
   run(['record', '--json', '--scope', 'user', '--source', 'plugin'], {
     cwd: repo,
     env,
@@ -801,8 +801,11 @@ check('a record in a project store is labelled with that project', () => {
     }),
   })
   const inUser = read(home)
-  if (inUser[0].project !== path.basename(other)) {
-    throw new Error(`user-store project=${inUser[0].project}, expected ${path.basename(other)}`)
+  if (inUser[0].project !== path.basename(repo)) {
+    throw new Error(`user-store project=${inUser[0].project}, expected ${path.basename(repo)}`)
+  }
+  if (!String(inUser[0].payloadCwd).includes('labellother')) {
+    throw new Error(`user-store payloadCwd=${inUser[0].payloadCwd}, expected labellother`)
   }
 })
 

@@ -69,16 +69,18 @@ function hookScope(flags, cwd) {
  * provenance and is kept.
  */
 function projectLabel(scope, record, cwd) {
-  // A label names the repository a record came from. A command run outside any
-  // repository — `/tmp`, a scratch directory — has none, and inventing one from
-  // the directory name attached `[tmp]` to a machine-wide claim. `null` is the
-  // honest answer and every reader already treats it as "no origin".
+  // NEBIS-013: project provenance is derived from the trusted runtime `cwd`
+  // (canonicalised via realpath + git/store root discovery), never from
+  // untrusted payload fields. For a user-scope plugin invoked from outside any
+  // repository (e.g. DSH from $HOME), `record.cwd` already holds the validated
+  // plugin origin.
   const rootOf = (where) => {
     const root = findProjectRoot(where, { home: os.homedir() })
     return root ? path.basename(root) : null
   }
-  if (scope !== 'project') return record.project ?? rootOf(record.cwd)
-  return rootOf(cwd)
+  const fromRuntime = rootOf(cwd)
+  if (scope === 'project' || fromRuntime !== null) return fromRuntime
+  return record.source === 'plugin' ? rootOf(record.cwd) : null
 }
 
 function ingestRecord(scope, record, cwd, { lockTimeoutMs } = {}) {

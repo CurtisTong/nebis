@@ -1,0 +1,86 @@
+/**
+ * Phase 2 Replay Environment Contract (NEBIS-014) and Sample Accounting (NEBIS-017) Tests.
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { runReplay, validateReplayTask, verifyReplayContract } from '../src/replay.mjs'
+
+test('NEBIS-014: environment contract records lockfileHash, envKeysHash, and effectivePolicyHash', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-p2-contract-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({ name: 'demo', lockfileVersion: 3 }), 'utf8')
+  fs.writeFileSync(path.join(root, 'fixture.txt'), 'fixture-v1\n', 'utf8')
+
+  const task = validateReplayTask(
+    {
+      id: 'rt-contract',
+      target: 'contract-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'exit 1' },
+      candidate: { cmd: 'exit 0' },
+      env: { CUSTOM_MODE: 'strict' },
+      contract: { fixturePaths: ['fixture.txt'], evaluatorVersion: '2.0.0' },
+    },
+    'rt-contract',
+  )
+
+  const run = runReplay(task, { cwd: root, config: {} })
+  assert.equal(run.environment.lockfile, 'package-lock.json')
+  assert.match(run.environment.lockfileHash, /^[a-f0-9]{16}$/)
+  assert.match(run.environment.envKeysHash, /^[a-f0-9]{12}$/)
+  assert.match(run.effectivePolicyHash, /^[a-f0-9]{16}$/)
+  assert.equal(run.contract.effectivePolicyHash, run.effectivePolicyHash)
+  assert.equal(run.evidence.effectivePolicyHash, run.effectivePolicyHash)
+  assert.equal(verifyReplayContract(run, task, root, { expectedEffectivePolicyHash: run.effectivePolicyHash }).ok, true)
+})
+
+test('NEBIS-017: replay records requested vs executed, succeeded, failed, timedOut, and skipped sample counts', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-p2-counts-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  // Clean passing run: 3 pairs = 6 executed, 6 succeeded, 0 failed, 0 timedOut, 0 skipped
+  const okTask = validateReplayTask(
+    {
+      id: 'rt-ok',
+      target: 'count-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'exit 1' },
+      candidate: { cmd: 'exit 0' },
+    },
+    'rt-ok',
+  )
+  const okRun = runReplay(okTask, { cwd: root, config: {} })
+  assert.equal(okRun.runsRequested, 3)
+  assert.equal(okRun.runsExecuted, 6)
+  assert.equal(okRun.runsSucceeded, 6)
+  assert.equal(okRun.runsFailed, 0)
+  assert.equal(okRun.runsTimedOut, 0)
+  assert.equal(okRun.runsSkipped, 0)
+
+  // Timeout run: candidate times out -> runsTimedOut = 3
+  const timeoutTask = validateReplayTask(
+    {
+      id: 'rt-timeout',
+      target: 'count-skill',
+      runs: 3,
+      timeout_ms: 1000,
+      score: { type: 'number' },
+      baseline: { cmd: 'echo 1' },
+      candidate: { cmd: 'node -e "setTimeout(() => console.log(5), 3000)"' },
+    },
+    'rt-timeout',
+  )
+  const timeoutRun = runReplay(timeoutTask, { cwd: root, config: {} })
+  assert.equal(timeoutRun.runsRequested, 3)
+  assert.equal(timeoutRun.runsExecuted, 6)
+  assert.equal(timeoutRun.runsSucceeded, 3)
+  assert.equal(timeoutRun.runsTimedOut, 3)
+  assert.equal(timeoutRun.runsFailed, 0)
+  assert.equal(timeoutRun.runsSkipped, 0)
+})

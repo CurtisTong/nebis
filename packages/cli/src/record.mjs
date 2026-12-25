@@ -1,4 +1,8 @@
 import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { findProjectRoot } from './scope.mjs'
 import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
 
 /**
@@ -13,6 +17,42 @@ export const SIGNALS = {
   S2: 'medium: user correction ("no", "redo", "always do X")',
   S3: 'weak: assumed success, baseline only',
   S0: 'forbidden: model self-assessment',
+}
+
+/** Signal maturity stages (NEBIS-012): heuristic detection is only the entry point. */
+export const SIGNAL_LIFECYCLE = Object.freeze(['Detected', 'Observed', 'Reviewed', 'Corroborated', 'Adopted'])
+
+/** Evidence trust tiers (4.3 / NEBIS-011). */
+export const EVIDENCE_LEVELS = Object.freeze({
+  E0: 'model self-assessment (forbidden as standalone adoption evidence)',
+  E1: 'heuristic signal detection (requires human review or corroboration)',
+  E2: 'traceable observation recorded by kernel/adapter',
+  E3: 'corroborated across multiple independent observations/sessions',
+  E4: 'replay-verified under an explicit contract and environment',
+})
+
+/** Determine the lifecycle stage of a signal or observation record. */
+export function signalLifecycleOf(record, { reviewed = false, corroboratedCount = 0, adopted = false } = {}) {
+  if (adopted) return 'Adopted'
+  if (corroboratedCount >= 2) return 'Corroborated'
+  if (reviewed) return 'Reviewed'
+  if (record?.id && (record.source === 'native-hook' || record.source === 'human' || record.source === 'plugin')) {
+    return 'Observed'
+  }
+  return 'Detected'
+}
+
+/** Classify the evidence tier (E0-E4) backing a proposal. */
+export function evidenceLevelOf(proposal, { observedSessionsCount = 0, replayVerified = false } = {}) {
+  const evidence = Array.isArray(proposal?.evidence) ? proposal.evidence : []
+  if (evidence.some((e) => e?.signal === 'S0')) return 'E0'
+  if (replayVerified) return 'E4'
+  const uniqueSessions = new Set(evidence.map((e) => e?.session).filter((s) => typeof s === 'string' && s.trim() !== ''))
+  if (observedSessionsCount >= 2 || uniqueSessions.size >= 2) return 'E3'
+  if (observedSessionsCount >= 1 || evidence.some((e) => typeof e?.observationId === 'string' || typeof e?.session === 'string')) {
+    return 'E2'
+  }
+  return 'E1'
 }
 
 const VALID_SIGNALS = new Set(['S1', 'S2', 'S3'])
@@ -210,7 +250,32 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
   const adapterTool =
     tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
   const given = raw.session ?? raw.session_id
-  const directory = typeof raw.cwd === 'string' && raw.cwd !== '' ? raw.cwd : cwd
+  // NEBIS-013: runtimeCwd is owned by the trusted CLI execution context.
+  // Untrusted payload `raw.cwd` may never override `cwd` or spoof project tags;
+  // the sole narrow exception is a host `plugin` adapter invoked from outside
+  // any repository (e.g. DSH spawning from $HOME) reporting an absolute session
+  // cwd. In all other cases `raw.cwd` is quarantined in `payloadCwd`.
+  const canonicalPath = (value) => {
+    try {
+      return fs.realpathSync(value)
+    } catch {
+      return path.resolve(value)
+    }
+  }
+  const runtimeCwd = canonicalPath(typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd())
+  const rawPayloadCwd =
+    typeof raw.payloadCwd === 'string' && raw.payloadCwd.trim() !== ''
+      ? oneLine(raw.payloadCwd, 500)
+      : typeof raw.cwd === 'string' && raw.cwd.trim() !== ''
+        ? oneLine(raw.cwd, 500)
+        : null
+  const pluginOriginAllowed =
+    source === 'plugin' &&
+    rawPayloadCwd !== null &&
+    path.isAbsolute(rawPayloadCwd) &&
+    findProjectRoot(runtimeCwd, { home: os.homedir() }) === null
+  const effectiveCwd = pluginOriginAllowed ? canonicalPath(rawPayloadCwd) : runtimeCwd
+  const payloadCwd = rawPayloadCwd && rawPayloadCwd !== effectiveCwd ? rawPayloadCwd : null
   const fields = measurements(raw)
   if (source === 'plugin') {
     const task = hostIdDigest(raw.task_id ?? raw.taskId)
@@ -235,12 +300,13 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     source: parseSource(source),
     tool: oneLine(adapterTool, 64),
     session: typeof given === 'string' && given.trim() ? shortSessionId(given)
-      : anonymousSession(raw, { tool: adapterTool, source, cwd: directory }),
-    // `project` is derived from cwd by the caller, never taken from the
-    // payload: a record that can claim another repository is not evidence of
-    // anything. `cwd` carries where it actually happened.
+      : anonymousSession(raw, { tool: adapterTool, source, cwd: effectiveCwd }),
+    // `project` is derived from trusted runtimeCwd by the caller, never taken
+    // from the payload: a record that can claim another repository is not
+    // evidence of anything.
     project: null,
-    cwd: directory,
+    cwd: effectiveCwd,
+    ...(payloadCwd ? { payloadCwd } : {}),
     outcome,
     signals: cleaned,
     ...fields,

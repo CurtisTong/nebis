@@ -108,6 +108,8 @@ export function appendProposalMemory(scope, proposal, project, opts = {}) {
   return appendMemory(scope, {
     claim: proposal.claim, evidence: proposal.evidence, status: 'merged', proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal), kind: proposal.kind ?? 'fact', project,
+    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
+    ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
     ...inheritedLifecycle(proposal, {}),
   }, opts)
 }
@@ -282,6 +284,8 @@ export function amendMemory(scope, proposal, opts = {}) {
     status: 'merged',
     proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal),
+    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
+    ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
     supersedes: target.id,
     // A promoted claim's cross-project qualification lives in `promotedFrom`
     // (recall/export/govern read it). An amend replaces the row, so dropping
@@ -306,6 +310,7 @@ export function amendMemory(scope, proposal, opts = {}) {
     proposal: proposal.id,
     superseded: target.id,
     id: newId,
+    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.amend:${opts.opSeq ?? 1}` } : {}),
   }, writeMode(scope))
   return { amended: true, id: newId, superseded: target.id }
 }
@@ -319,12 +324,27 @@ export function retireMemory(scope, proposal, opts = {}) {
   const now = nowIso()
   const next = entries.map((entry) =>
     entry && entry.id === target.id
-      ? { ...entry, status: 'retired', retiredBy: proposal.id, retirementHash: memoryProposalHash(proposal), retiredAt: now }
+      ? {
+          ...entry,
+          status: 'retired',
+          retiredBy: proposal.id,
+          retirementHash: memoryProposalHash(proposal),
+          retiredAt: now,
+          ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
+          ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
+        }
       : entry,
   )
   assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next, writeMode(scope))
-  appendJsonl(paths.ledger, { ts: now, scope, event: 'memory:retire', proposal: proposal.id, id: target.id }, writeMode(scope))
+  appendJsonl(paths.ledger, {
+    ts: now,
+    scope,
+    event: 'memory:retire',
+    proposal: proposal.id,
+    id: target.id,
+    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.retire:${opts.opSeq ?? 1}` } : {}),
+  }, writeMode(scope))
   return { retired: true, id: target.id }
 }
 

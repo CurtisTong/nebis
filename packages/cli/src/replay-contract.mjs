@@ -82,7 +82,20 @@ export function computeContractHashes(contract, taskCwd, task = {}) {
 }
 
 /** Re-verify a recorded replay run's contract digests against current files on disk. */
-export function verifyReplayContract(run, task = null, fallbackCwd = process.cwd()) {
+export function verifyReplayContract(run, task = null, fallbackCwd = process.cwd(), { config = null, expectedEffectivePolicyHash = null } = {}) {
+  if (expectedEffectivePolicyHash) {
+    const recordedHash = run?.contract?.effectivePolicyHash ?? run?.effectivePolicyHash ?? run?.evidence?.effectivePolicyHash ?? null
+    if (!recordedHash || recordedHash !== expectedEffectivePolicyHash) {
+      return { ok: false, reason: 'replay-policy-changed' }
+    }
+  }
+  const currentReplayPolicyHash =
+    typeof config?.__teamState?.replayPolicyHash === 'string' ? config.__teamState.replayPolicyHash : null
+  const runReplayPolicyHash =
+    typeof run?.evidence?.replayPolicyHash === 'string' ? run.evidence.replayPolicyHash : null
+  if (currentReplayPolicyHash && runReplayPolicyHash && currentReplayPolicyHash !== runReplayPolicyHash) {
+    return { ok: false, reason: 'replay-policy-changed' }
+  }
   if (!run?.contract || typeof run.contract !== 'object') return { ok: true, reason: null }
   const baseCwd = typeof run.cwd === 'string' && run.cwd ? run.cwd : fallbackCwd
   let current
@@ -167,9 +180,39 @@ export function replayTaskHash(normalized) {
   return sha256Bytes(Buffer.from(canonicalJson(normalized), 'utf8')).slice(0, 12)
 }
 
-/** A fingerprint of the machine a run happened on. */
-export function environmentDigest(env = process.env, executor = { type: 'local' }) {
+const LOCKFILE_CANDIDATES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock']
+
+function detectLockfileDigest(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return null
+  for (const name of LOCKFILE_CANDIDATES) {
+    const file = path.join(cwd, name)
+    try {
+      const stat = fs.statSync(file)
+      if (!stat.isFile()) continue
+      return { lockfile: name, lockfileHash: sha256Bytes(fs.readFileSync(file)).slice(0, 16) }
+    } catch {
+      /* not present */
+    }
+  }
+  return null
+}
+
+/** A fingerprint of the machine and dependency lockfile a run happened on. */
+export function environmentDigest(env = process.env, executor = { type: 'local' }, { cwd = null, passed = null, explicit = null } = {}) {
   const pathHash = sha256Bytes(Buffer.from(String(env.PATH ?? ''), 'utf8')).slice(0, 12)
+  const lock = detectLockfileDigest(cwd)
+  const envKeysHash =
+    Array.isArray(passed) || Array.isArray(explicit)
+      ? sha256Bytes(
+          Buffer.from(
+            canonicalJson({
+              passed: Array.isArray(passed) ? [...passed].sort() : [],
+              explicit: Array.isArray(explicit) ? [...explicit].sort() : [],
+            }),
+            'utf8',
+          ),
+        ).slice(0, 12)
+      : null
   return {
     node: process.version,
     platform: process.platform,
@@ -177,6 +220,8 @@ export function environmentDigest(env = process.env, executor = { type: 'local' 
     executor: executor.type === 'docker' ? 'docker' : 'local',
     ...(executor.image ? { image: executor.image } : {}),
     pathHash,
+    ...(lock ?? {}),
+    ...(envKeysHash ? { envKeysHash } : {}),
   }
 }
 

@@ -20,6 +20,7 @@ export {
   TeamPolicyError,
   applyTeamPolicy,
   canonicalTeamPolicy,
+  detectPolicyConflicts,
   mergeStrictTeamPolicy,
   replayPolicyHash,
   teamPolicyHash,

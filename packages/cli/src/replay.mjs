@@ -46,12 +46,14 @@ import {
 import { evaluateSemanticScore, validateSemanticScore } from './replay-semantic.mjs'
 import { copySnapshot, normalizeSnapshotSpec } from './replay-snapshot.mjs'
 import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, resolveExecutor } from './replay-docker.mjs'
+import { assertDockerAvailable, resolveEffectiveReplayPolicy } from './replay-policy.mjs'
 import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf } from './replay-stats.mjs'
 
 export { ReplayError } from './replay-error.mjs'
 export * from './replay-path.mjs'
 export * from './replay-contract.mjs'
 export * from './replay-docker.mjs'
+export * from './replay-policy.mjs'
 export * from './replay-stats.mjs'
 
 export function validateReplayTask(task, id) {
@@ -405,7 +407,7 @@ export function runCommand(cmd, { cwd, timeoutMs, env = process.env, executor = 
 }
 
 
-export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {} }) {
+export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {}, checkDocker = false, dockerProbe } = {}) {
   const base = fs.realpathSync(path.resolve(cwd))
   const taskCwd = resolveReplayPath(base, task.cwd ?? '.', 'task.cwd')
   const baselineCwd = resolveReplayPath(base, task.baseline.cwd ?? task.cwd ?? '.', 'baseline.cwd')
@@ -440,9 +442,11 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   // What the command may read. Same for both variants on purpose: a comparison
   // whose two sides saw different environments is not a comparison.
   const { env, passed, explicit } = buildReplayEnv(task, parentEnv)
-  // Where it runs. Also the same for both sides: a baseline measured on the host
-  // and a candidate in a container is not a comparison either.
-  const executor = resolveExecutor(task, config)
+  // Resolve effective execution policy before any process is spawned.
+  const { executor, effectivePolicy, effectivePolicyHash } = resolveEffectiveReplayPolicy(task, config)
+  if (checkDocker && executor.type === 'docker' && effectivePolicy.requireIsolation) {
+    assertDockerAvailable(dockerProbe)
+  }
 
   const runOne = (cmd, runCwd, artifact) => {
     const run = (effectiveExecutor) => {
@@ -569,7 +573,8 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     verdict = verdictOf(delta, se)
   }
 
-  const contractDigest = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+  const rawContract = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+  const contractDigest = rawContract ? { ...rawContract, effectivePolicyHash } : null
 
   const executorRecord = {
     type: executor.type,
@@ -586,14 +591,34 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
     } : {}),
   }
   const isolation = evaluateReplayIsolation(executorRecord, config)
-  const envFingerprint = environmentDigest(parentEnv, executor)
+  const envFingerprint = environmentDigest(parentEnv, executor, { cwd: taskCwd, passed, explicit })
   const envHash = environmentHash(envFingerprint)
+
+  // NEBIS-017: distinguish requested sample count from actual executed/succeeded/failed/timedOut/skipped counts.
+  const allSampleResults = [...baselineResults, ...candidateResults]
+  const runsTimedOut = allSampleResults.filter((entry) => entry.timedOut === true).length
+  const runsExecuted = allSampleResults.filter((entry) => entry.timedOut === true || !entry.spawnError).length
+  const runsSucceeded = allSampleResults.filter(
+    (entry) => !entry.timedOut && !entry.spawnError && !entry.runError && !entry.parseError,
+  ).length
+  const runsFailed = allSampleResults.filter(
+    (entry) => !entry.timedOut && Boolean(entry.spawnError || entry.runError || entry.parseError),
+  ).length
+  const runsSkipped = Math.max(0, totalRuns * 2 - runsExecuted)
 
   const run = {
     runs: totalRuns,
+    runsRequested: task.runs ?? totalRuns,
+    runsExecuted,
+    runsSucceeded,
+    runsFailed,
+    runsTimedOut,
+    runsSkipped,
     score: task.score.type,
     scoreSpec: evaluatorScoreSpec(task.score),
     ...(contractDigest ? { contract: contractDigest } : {}),
+    effectivePolicy,
+    effectivePolicyHash,
     // Carried into the run so the gate compares the gain against the threshold
     // the card declared, even if the card is edited afterwards: the run is the
     // record of the definition that produced the numbers.
@@ -622,6 +647,7 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
       isolated: isolation.isolated,
       digestPinned: isolation.digestPinned,
       environmentHash: envHash,
+      effectivePolicyHash,
       ...(typeof config?.__teamState?.policyHash === 'string' ? { policyHash: config.__teamState.policyHash } : {}),
       ...(typeof config?.__teamState?.replayPolicyHash === 'string' ? { replayPolicyHash: config.__teamState.replayPolicyHash } : {}),
     },

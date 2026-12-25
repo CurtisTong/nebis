@@ -10,6 +10,7 @@ export function commandFlagError(command, flags, args) {
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
     'task-type': 'recall', path: 'recall', 'auto-recall': 'adapters', command: 'adapters',
     html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
+    'recover-tx': 'doctor',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.
@@ -32,7 +33,7 @@ export function commandFlagError(command, flags, args) {
     file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge'],
     tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
     source: ['hook', 'record', 'usage', 'import'],
-    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report'],
+    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor'],
     force: ['proposal', 'publish', 'promote', 'knowledge'],
     all: ['export', 'proposal', 'publish'],
     rollback: ['audit', 'schedule', 'knowledge'],

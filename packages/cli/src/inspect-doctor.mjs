@@ -15,7 +15,7 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readPendingStoreTx, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, txJournalPath, writeSkill } from './store.mjs'
+import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, TX_STATES, acquireStoreLock, batchAge, inspectStoreTx, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, quarantineStoreTx, readBatch, readCounter, readMemory, readPendingStoreTx, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, txJournalPath, withStoreLock, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
@@ -25,6 +25,47 @@ import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 
 export function cmdDoctor(flags, cwd) {
+  if (flags['recover-tx']) {
+    const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'user']
+    const results = []
+    for (const scope of scopes) {
+      const info = inspectStoreTx(scope, { cwd })
+      if (info.state === TX_STATES.ABSENT) continue
+      if (flags.write) {
+        const quarantined = withStoreLock(
+          scope,
+          () => quarantineStoreTx(scope, { cwd, reason: 'doctor:recover-tx' }),
+          { cwd },
+        )
+        results.push({ scope, ...quarantined })
+      } else {
+        results.push({
+          scope,
+          quarantined: false,
+          dryRun: true,
+          state: info.state,
+          originalFile: info.file,
+          txId: info.tx?.txId ?? null,
+          phase: info.tx?.phase ?? null,
+          proposalId: info.tx?.proposalId ?? null,
+          error: info.error,
+        })
+      }
+    }
+    const text =
+      results.length === 0
+        ? 'No pending or corrupted transaction journals found.'
+        : results
+            .map((r) =>
+              r.quarantined
+                ? `[${r.scope}] quarantined ${r.state} tx journal -> ${r.archivedFile} (diagnostic: ${r.diagnosticFile})`
+                : `[${r.scope}] dry-run: would quarantine ${r.state} tx journal ${r.originalFile} (re-run with --write to archive and unlock)`,
+            )
+            .join('\n')
+    out({ recoverTx: true, dryRun: !flags.write, results }, flags.json, text)
+    return
+  }
+
   const config = loadConfig(cwd)
   // The external level: configured or not, valid or not. Reading it here (and
   // not in each command) is what lets `doctor` answer "is the team knowledge
@@ -481,28 +522,28 @@ export function cmdDoctor(flags, cwd) {
 
   const pendingTransactions = []
   for (const scope of ['project', 'user']) {
-    const file = txJournalPath(scope, { cwd })
-    if (!exists(file)) continue
-    try {
-      const tx = readPendingStoreTx(scope, { cwd })
-      if (tx) {
-        pendingTransactions.push({
-          scope,
-          file,
-          status: tx.phase,
-          txId: tx.txId,
-          proposalId: tx.proposalId ?? null,
-          detail: `unfinished ${tx.phase} transaction ${tx.txId} (proposal ${tx.proposalId ?? 'unknown'})`,
-        })
-      }
-    } catch (err) {
+    const info = inspectStoreTx(scope, { cwd })
+    if (info.state === TX_STATES.ABSENT) continue
+    if (info.state === TX_STATES.VALID && info.tx) {
       pendingTransactions.push({
         scope,
-        file,
+        file: info.file,
+        txState: info.state,
+        status: info.tx.phase,
+        txId: info.tx.txId,
+        proposalId: info.tx.proposalId ?? null,
+        detail: `unfinished ${info.tx.phase} transaction ${info.tx.txId} (proposal ${info.tx.proposalId ?? 'unknown'})`,
+      })
+    } else {
+      pendingTransactions.push({
+        scope,
+        file: info.file,
+        txState: info.state,
         status: 'corrupted',
         txId: null,
         proposalId: null,
-        detail: err instanceof StoreRecoveryError ? err.message : String(err?.message ?? err),
+        detail: info.error ?? `transaction journal is ${info.state}`,
+        advice: 'run `nebis doctor --recover-tx --write` after inspecting the journal to archive it and unlock writes',
       })
     }
   }
@@ -593,6 +634,8 @@ export function cmdDoctor(flags, cwd) {
         id: team.manifest?.id ?? null,
         name: team.manifest?.name ?? null,
         version: team.manifest?.version ?? null,
+        policyHash: config.__teamState?.policyHash ?? null,
+        replayPolicyHash: config.__teamState?.replayPolicyHash ?? null,
         skills: team.skills.map((skill) => skill.name),
         revoked: team.revoked ?? [],
         deprecated: team.deprecated ?? [],

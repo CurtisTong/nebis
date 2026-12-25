@@ -427,6 +427,7 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
   let mandatoryBytes = 0
   let mandatoryCount = 0
   const mandatoryExceeded = new Set()
+  const withheldMandatory = []
   function skipReason(hit, knowledgeId) {
     const mandatoryPolicy = hit.scope === 'team' && hit.mandatory === true
     if (!mandatoryPolicy && blocked(hit)) return 'conflict'
@@ -476,6 +477,13 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
       if (nextMandatoryTokens > mandatoryMaxTokens) exceededNow.push('maxTokens')
       if (exceededNow.length > 0) {
         for (const dim of exceededNow) mandatoryExceeded.add(dim)
+        withheldMandatory.push({
+          id: hit.id,
+          scope: hit.scope,
+          bytes: rowBytes,
+          estimatedTokens: estimate(rowBytes),
+          exceeded: exceededNow,
+        })
         skipped['mandatory-budget'] = (skipped['mandatory-budget'] ?? 0) + 1
         continue
       }
@@ -503,10 +511,31 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     })
   }
   if (mandatoryExceeded.size > 0) {
+    const withheldIds = withheldMandatory.map((item) => item.id).join(', ')
+    const alertLine =
+      `WARNING: mandatory team policy budget exceeded (${[...mandatoryExceeded].join(', ')}); ` +
+      `withheld: ${withheldIds}. Run nebis doctor.`
     warnings.add(
       `Team mandatory policy budget exceeded (${[...mandatoryExceeded].join(', ')}); ` +
-        'some mandatory skills were withheld. Check nebis doctor; team mode uses fixed hard caps and ignores local RECALL_MANDATORY_MAX_*.',
+        `some mandatory skills were withheld (${withheldIds}). Check nebis doctor; team mode uses fixed hard caps and ignores local RECALL_MANDATORY_MAX_*.`,
     )
+    if (config?.RECALL_MANDATORY_STRICT === true) {
+      const strictBudget = {
+        count: mandatoryCount,
+        bytes: mandatoryBytes,
+        estimatedTokens: estimate(mandatoryBytes),
+        maxItems: mandatoryMaxItems,
+        maxBytes: mandatoryMaxBytes,
+        maxTokens: mandatoryMaxTokens,
+        exceeded: [...mandatoryExceeded],
+        withheldMandatory,
+        strictBlocked: true,
+      }
+      return { ...empty('mandatory-budget-exceeded', result.total, true), mandatoryBudget: strictBudget }
+    }
+    // Never silently truncate mandatory policies: surface an explicit warning
+    // right after the header in the injected context.
+    lines.splice(1, 0, alertLine)
   }
   const mandatoryBudget = {
     count: mandatoryCount,
@@ -516,6 +545,7 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
     maxBytes: mandatoryMaxBytes,
     maxTokens: mandatoryMaxTokens,
     exceeded: [...mandatoryExceeded],
+    ...(withheldMandatory.length > 0 ? { withheldMandatory } : {}),
   }
   if (!chosen.length) {
     const emptyReason = !result.hits.length

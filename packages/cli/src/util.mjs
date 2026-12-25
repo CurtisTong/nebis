@@ -96,10 +96,24 @@ function applyMode(file, mode) {
   try { fs.chmodSync(file, mode) } catch { /* Windows ACLs are not POSIX modes */ }
 }
 
-export function writeJsonAtomic(p, value, { mode } = {}) {
+function writeFileSyncMaybeFsync(file, content, fsync = false) {
+  if (!fsync) {
+    fs.writeFileSync(file, content, 'utf8')
+    return
+  }
+  const fd = fs.openSync(file, 'w')
+  try {
+    fs.writeSync(fd, content, undefined, 'utf8')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+export function writeJsonAtomic(p, value, { mode, fsync = false } = {}) {
   ensureDir(path.dirname(p))
-  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  writeFileSyncMaybeFsync(tmp, JSON.stringify(value, null, 2) + '\n', fsync)
   applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p
@@ -112,10 +126,10 @@ export function writeText(p, text, { mode } = {}) {
   return p
 }
 
-export function writeTextAtomic(p, text, { mode } = {}) {
+export function writeTextAtomic(p, text, { mode, fsync = false } = {}) {
   ensureDir(path.dirname(p))
-  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
-  fs.writeFileSync(tmp, text, 'utf8')
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  writeFileSyncMaybeFsync(tmp, text, fsync)
   applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p

@@ -8,7 +8,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { ReplayError, resolveExecutor, resolveReplayPath, runReplay, validateReplayTask } from './replay.mjs'
+import { ReplayError, resolveEffectiveReplayPolicy, resolveReplayPath, runReplay, validateReplayTask } from './replay.mjs'
 import { ValidationError } from './validate.mjs'
 import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.mjs'
 import { nowIso, readJson } from './util.mjs'
@@ -178,11 +178,11 @@ export function cmdReplay(flags, args, cwd) {
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) die(`replay cwd does not exist: ${dir}`, 2)
     }
 
-    // Resolving the executor before the warning means a card that asks for an
-    // unusable image fails as a bad invocation, not as a failed measurement.
+    // Resolving the effective policy before the warning means a card that asks for
+    // an unusable image or violates team policy fails as a bad invocation before spawn.
     let executor
     try {
-      executor = resolveExecutor(normalized, config)
+      ;({ executor } = resolveEffectiveReplayPolicy(normalized, config))
     } catch (err) {
       if (err instanceof ReplayError) die(err.message, 2)
       throw err

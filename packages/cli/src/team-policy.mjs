@@ -12,6 +12,131 @@ export class TeamPolicyError extends Error {
   }
 }
 
+/**
+ * NEBIS-015 / 4.4: Detect and resolve conflicts across multiple Mandatory Policy
+ * layers (e.g. inherited org/team policies).
+ *
+ * - Partially-ordered security constraints merge monotonically (stricter wins)
+ *   and record `resolved` audit entries.
+ * - Incompatible non-ordered fields (`publish.slugPrefix`, explicit conflicting
+ *   `skills.verification`) or duplicate mandatory skills with differing digests
+ *   fail closed (`ok: false`) with a structured `conflicts` report.
+ */
+export function detectPolicyConflicts(layers = []) {
+  const normalized = (Array.isArray(layers) ? layers : []).map((layer, index) => ({
+    source: layer?.source ?? `layer-${index + 1}`,
+    version: layer?.version ?? null,
+    rawPolicy: layer?.policy ?? {},
+    policy: canonicalTeamPolicy(layer?.policy ?? {}),
+    skills: Array.isArray(layer?.skills) ? layer.skills : [],
+  }))
+  const conflicts = []
+  const resolved = []
+  if (normalized.length === 0) {
+    return { ok: true, conflicts, resolved, merged: canonicalTeamPolicy({}) }
+  }
+
+  // Monotonic stricter-wins security switches
+  const requireIsolation = normalized.some((l) => l.policy.replay.requireIsolation === true)
+  const requireImageDigest = normalized.some((l) => l.policy.replay.requireImageDigest === true)
+  const autoMergeMemoryAdd = normalized.every((l) => l.policy.autoMergeMemoryAdd === true)
+  const publishEnabled = normalized.every((l) => l.policy.publish.enabled === true)
+  const allowSkills = normalized.every((l) => l.policy.publish.allowSkills === true)
+  const denyProjects = [...new Set(normalized.flatMap((l) => l.policy.publish.denyProjects))].sort()
+  const requireDigest = normalized.some((l) => l.policy.skills?.requireDigest === true)
+  const requireMandatoryDigest = normalized.some((l) => l.policy.skills?.requireMandatoryDigest === true)
+  const requireSignature = normalized.some((l) => l.policy.skills?.requireSignature === true)
+
+  const recordStrict = (field, values, winner) => {
+    const distinct = new Set(values.map((v) => v.value))
+    if (distinct.size > 1) {
+      resolved.push({
+        field,
+        resolvedBy: 'stricter-wins',
+        value: winner,
+        sources: values,
+      })
+    }
+  }
+  recordStrict('replay.requireIsolation', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireIsolation })), requireIsolation)
+  recordStrict('replay.requireImageDigest', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireImageDigest })), requireImageDigest)
+  recordStrict('autoMergeMemoryAdd', normalized.map((l) => ({ source: l.source, value: l.policy.autoMergeMemoryAdd })), autoMergeMemoryAdd)
+  recordStrict('publish.enabled', normalized.map((l) => ({ source: l.source, value: l.policy.publish.enabled })), publishEnabled)
+  recordStrict('publish.allowSkills', normalized.map((l) => ({ source: l.source, value: l.policy.publish.allowSkills })), allowSkills)
+
+  // Non-ordered explicit fields: conflicting explicit values fail closed
+  const explicitPrefixes = normalized
+    .filter((l) => typeof l.rawPolicy?.publish?.slugPrefix === 'string' && l.rawPolicy.publish.slugPrefix.trim() !== '')
+    .map((l) => ({ source: l.source, value: l.policy.publish.slugPrefix }))
+  const distinctPrefixes = [...new Set(explicitPrefixes.map((p) => p.value))]
+  if (distinctPrefixes.length > 1) {
+    conflicts.push({
+      kind: 'policy-field-conflict',
+      field: 'publish.slugPrefix',
+      sources: explicitPrefixes,
+      detail: `conflicting publish.slugPrefix values across mandatory policy layers: ${distinctPrefixes.join(', ')}`,
+    })
+  }
+
+  const explicitVerifications = normalized
+    .filter((l) => typeof l.rawPolicy?.skills?.verification === 'string')
+    .map((l) => ({ source: l.source, value: l.policy.skills?.verification }))
+  const distinctVerifications = [...new Set(explicitVerifications.map((v) => v.value))]
+  if (distinctVerifications.length > 1) {
+    conflicts.push({
+      kind: 'policy-field-conflict',
+      field: 'skills.verification',
+      sources: explicitVerifications,
+      detail: `conflicting skills.verification modes across mandatory policy layers: ${distinctVerifications.join(', ')}`,
+    })
+  }
+
+  // Mandatory skill collisions with differing content digests fail closed
+  const mandatoryByName = new Map()
+  for (const layer of normalized) {
+    for (const skill of layer.skills) {
+      if (!skill || skill.mandatory !== true || skill.status === 'deprecated') continue
+      const digest = skill.sha256 ?? (typeof skill.text === 'string' ? sha256(skill.text) : null)
+      const list = mandatoryByName.get(skill.name) ?? []
+      list.push({ source: layer.source, version: layer.version, sha256: digest })
+      mandatoryByName.set(skill.name, list)
+    }
+  }
+  for (const [name, entries] of mandatoryByName) {
+    const digests = [...new Set(entries.map((e) => e.sha256).filter(Boolean))]
+    if (digests.length > 1) {
+      conflicts.push({
+        kind: 'mandatory-skill-conflict',
+        skill: name,
+        sources: entries,
+        detail: `mandatory skill ${JSON.stringify(name)} has conflicting digests across policy layers`,
+      })
+    }
+  }
+
+  const merged = canonicalTeamPolicy({
+    autoMergeMemoryAdd,
+    publish: {
+      enabled: publishEnabled,
+      allowSkills,
+      denyProjects,
+      slugPrefix: distinctPrefixes[0] ?? normalized[0].policy.publish.slugPrefix,
+    },
+    replay: {
+      requireIsolation,
+      requireImageDigest,
+    },
+    skills: {
+      requireDigest,
+      requireMandatoryDigest,
+      ...(requireSignature ? { requireSignature: true } : {}),
+      ...(distinctVerifications.length === 1 ? { verification: distinctVerifications[0] } : {}),
+    },
+  })
+
+  return { ok: conflicts.length === 0, conflicts, resolved, merged }
+}
+
 function problem(kind, file, detail) {
   return { kind, file, detail }
 }

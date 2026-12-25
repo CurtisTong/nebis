@@ -461,7 +461,7 @@ export function cmdProposal(flags, args, cwd) {
       )
       memoryId = decision.appliedId
     } else if (proposal.scope === 'memory') {
-      beginStoreTx(
+      const memTx = beginStoreTx(
         scope,
         {
           op: 'proposal.accept',
@@ -475,10 +475,10 @@ export function cmdProposal(flags, args, cwd) {
       try {
         if (proposal.action === 'add') {
           const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
-          const entry = appendProposalMemory(scope, proposal, project, { cwd })
+          const entry = appendProposalMemory(scope, proposal, project, { cwd, txId: memTx.txId, opSeq: 1 })
           memoryId = entry.id
         } else if (proposal.action === 'amend') {
-          const amended = amendMemory(scope, proposal, { cwd })
+          const amended = amendMemory(scope, proposal, { cwd, txId: memTx.txId, opSeq: 1 })
           if (amended.error) {
             finishStoreTx(scope, { cwd })
             moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
@@ -486,7 +486,7 @@ export function cmdProposal(flags, args, cwd) {
           }
           memoryId = amended.id
         } else if (proposal.action === 'retire') {
-          const retired = retireMemory(scope, proposal, { cwd })
+          const retired = retireMemory(scope, proposal, { cwd, txId: memTx.txId, opSeq: 1 })
           if (retired.error) {
             finishStoreTx(scope, { cwd })
             moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })

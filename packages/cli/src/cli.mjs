@@ -103,7 +103,7 @@ Usage: nebis <command> [options]
   replay run <task>       execute baseline/candidate runs and record a run
   replay show <run>       show a recorded run
   status                  show resolved scopes, config and counter
-  doctor                  check every adapter's real activation state
+  doctor [--recover-tx]   check adapter/store state, or quarantine a stuck tx journal (--write)
   adapters                list adapters and their capability tier
   adapters --apply        show what hook wiring would change (dry run)
   adapters --apply --write  write the hook entries (leaves a .bak backup)
@@ -182,6 +182,7 @@ Options:
   --restore <hash>        with versions: restore a 12-char version hash
   --no-probe              with provider doctor: read local files, skip the team query
   --verify                with publish status: ask the team brain whether each page is still there
+  --recover-tx            with doctor: preview or quarantine (--write) a stuck/corrupted transaction journal
   --show <hash>           with gaps: show up to 3 local session references
                           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
@@ -247,7 +248,7 @@ function assertNoRepeatedFlags(argv) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name) && name !== '--changed' && name !== '--id') {
@@ -352,6 +353,7 @@ export async function main(argv = process.argv.slice(2)) {
         rollback: { type: 'boolean' },
         'no-probe': { type: 'boolean', default: false },
         verify: { type: 'boolean', default: false },
+        'recover-tx': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },

@@ -168,21 +168,37 @@ export class StoreRecoveryError extends Error {
   constructor(message, options) {
     super(message, options)
     this.name = 'StoreRecoveryError'
+    this.txState = options?.txState ?? null
   }
 }
 
+export const TX_STATES = Object.freeze({
+  ABSENT: 'ABSENT',
+  VALID: 'VALID',
+  CORRUPT: 'CORRUPT',
+  INVALID: 'INVALID',
+  UNKNOWN: 'UNKNOWN',
+})
+
+const VALID_TX_PHASES = new Set(['prepared', 'committed'])
+const VALID_TX_OPS = new Set(['proposal.accept'])
+
 export function validateStoreTx(tx) {
   if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
-    throw new StoreRecoveryError('transaction journal is invalid: expected a JSON object')
-  }
-  if (!['prepared', 'committed'].includes(tx.phase)) {
-    throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`)
+    throw new StoreRecoveryError('transaction journal is invalid: expected a JSON object', { txState: TX_STATES.INVALID })
   }
   if (typeof tx.txId !== 'string' || tx.txId.trim() === '') {
-    throw new StoreRecoveryError('transaction journal is missing a valid txId')
+    throw new StoreRecoveryError('transaction journal is missing a valid txId', { txState: TX_STATES.INVALID })
   }
-  if (tx.op !== 'proposal.accept') {
-    throw new StoreRecoveryError(`transaction journal has unsupported op: ${JSON.stringify(tx.op)}`)
+  if (typeof tx.phase !== 'string' || !VALID_TX_PHASES.has(tx.phase)) {
+    throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`, {
+      txState: TX_STATES.UNKNOWN,
+    })
+  }
+  if (typeof tx.op !== 'string' || !VALID_TX_OPS.has(tx.op)) {
+    throw new StoreRecoveryError(`transaction journal has unsupported op: ${JSON.stringify(tx.op)}`, {
+      txState: TX_STATES.UNKNOWN,
+    })
   }
   return tx
 }
@@ -191,18 +207,44 @@ export function txJournalPath(scope, opts = {}) {
   return path.join(layout(scope, opts).root, '.tx', 'active.json')
 }
 
-export function readPendingStoreTx(scope, opts = {}) {
+/**
+ * Inspect the transaction journal without mutating it, distinguishing
+ * ABSENT, VALID, CORRUPT, INVALID and UNKNOWN states explicitly.
+ */
+export function inspectStoreTx(scope, opts = {}) {
   const file = txJournalPath(scope, opts)
-  if (!exists(file)) return null
+  if (!exists(file)) {
+    return { state: TX_STATES.ABSENT, file, tx: null, error: null }
+  }
   let parsed
   try {
     parsed = readJson(file)
   } catch (error) {
-    throw new StoreRecoveryError(`transaction journal is corrupted (${error.message}); inspect ${file} before retrying`, {
-      cause: error,
-    })
+    return {
+      state: TX_STATES.CORRUPT,
+      file,
+      tx: null,
+      error: `transaction journal is corrupted (${error.message}); inspect ${file} before retrying`,
+    }
   }
-  return validateStoreTx(parsed)
+  try {
+    const tx = validateStoreTx(parsed)
+    return { state: TX_STATES.VALID, file, tx, error: null }
+  } catch (error) {
+    return {
+      state: error instanceof StoreRecoveryError && error.txState ? error.txState : TX_STATES.INVALID,
+      file,
+      tx: null,
+      error: error.message,
+    }
+  }
+}
+
+export function readPendingStoreTx(scope, opts = {}) {
+  const info = inspectStoreTx(scope, opts)
+  if (info.state === TX_STATES.ABSENT) return null
+  if (info.state === TX_STATES.VALID) return info.tx
+  throw new StoreRecoveryError(info.error, { txState: info.state })
 }
 
 /**
@@ -215,10 +257,13 @@ export function assertNoPendingStoreTx(scope, opts = {}) {
   throw new StoreRecoveryError(
     `unfinished store transaction ${tx.txId} (${tx.phase}, proposal ${tx.proposalId ?? 'unknown'}) in ${scope} scope; ` +
       'run `nebis proposal accept` or inspect .tx/active.json before writing',
+    { txState: TX_STATES.VALID },
   )
 }
 
 export function beginStoreTx(scope, record, opts = {}) {
+  // Never overwrite an unresolved, corrupted or unknown transaction journal.
+  assertNoPendingStoreTx(scope, opts)
   const file = txJournalPath(scope, opts)
   const tx = {
     txId: `tx-${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
@@ -227,7 +272,7 @@ export function beginStoreTx(scope, record, opts = {}) {
     ...record,
   }
   validateStoreTx(tx)
-  writeJsonAtomic(file, tx, writeMode(scope))
+  writeJsonAtomic(file, tx, { ...writeMode(scope), fsync: true })
   return tx
 }
 
@@ -244,17 +289,73 @@ export function commitStoreTx(scope, patch = {}, opts = {}) {
     committedAt: nowIso(),
   }
   validateStoreTx(updated)
-  writeJsonAtomic(file, updated, writeMode(scope))
+  writeJsonAtomic(file, updated, { ...writeMode(scope), fsync: true })
   return updated
 }
 
 export function finishStoreTx(scope, opts = {}) {
   const file = txJournalPath(scope, opts)
   try {
-    if (exists(file)) fs.unlinkSync(file)
-  } catch {
-    /* already cleaned */
+    fs.unlinkSync(file)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { cleaned: true, existed: false }
+    throw new StoreRecoveryError(
+      `failed to clean up transaction journal ${file} (${error?.code ?? error?.message ?? error})`,
+      { cause: error },
+    )
   }
+  return { cleaned: true, existed: true }
+}
+
+/**
+ * Explicit human-governed quarantine for a stuck, corrupted, invalid, or
+ * unknown transaction journal. Preserves the original bytes under
+ * `.tx/quarantine/`, writes a diagnostic sidecar, and records an audit row.
+ */
+export function quarantineStoreTx(scope, { reason = 'manual-recovery', ...opts } = {}) {
+  const info = inspectStoreTx(scope, opts)
+  if (info.state === TX_STATES.ABSENT) {
+    return { quarantined: false, state: TX_STATES.ABSENT, originalFile: info.file, archivedFile: null, diagnosticFile: null }
+  }
+  const paths = layout(scope, opts)
+  const quarantineDir = path.join(paths.root, '.tx', 'quarantine')
+  ensureDir(quarantineDir)
+  const stamp = `${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
+  const archivedFile = path.join(quarantineDir, `tx-${stamp}.json`)
+  const diagnosticFile = path.join(quarantineDir, `tx-${stamp}.diag.json`)
+  const rawBytes = fs.readFileSync(info.file)
+  fs.writeFileSync(archivedFile, rawBytes)
+  const diag = {
+    quarantinedAt: nowIso(),
+    scope,
+    state: info.state,
+    originalFile: info.file,
+    archivedFile,
+    txId: info.tx?.txId ?? null,
+    phase: info.tx?.phase ?? null,
+    proposalId: info.tx?.proposalId ?? null,
+    error: info.error,
+    reason,
+    bytes: rawBytes.length,
+    sha256: sha256Bytes(rawBytes),
+  }
+  writeJsonAtomic(diagnosticFile, diag, { ...writeMode(scope), fsync: true })
+  finishStoreTx(scope, opts)
+  try {
+    appendJsonl(paths.ledger, {
+      ts: diag.quarantinedAt,
+      scope,
+      event: 'tx:quarantined',
+      state: info.state,
+      txId: diag.txId,
+      proposalId: diag.proposalId,
+      archivedFile: path.relative(paths.root, archivedFile),
+      reason,
+    }, writeMode(scope))
+  } catch {
+    /* ledger may itself be unwritable during recovery; diagnostic sidecar already captured */
+  }
+  return { quarantined: true, state: info.state, originalFile: info.file, archivedFile, diagnosticFile, diagnostic: diag }
 }
 
 /**
@@ -265,6 +366,7 @@ export function finishStoreTx(scope, opts = {}) {
  *     `rollback(tx)` to restore the prior state, then clear the journal.
  *   - `committed`: main artifact landed, settle (moveProposal/ledger) may be
  *     incomplete -> run `rollForward(tx)` idempotently, then clear the journal.
+ *   - `CORRUPT` / `INVALID` / `UNKNOWN`: fail-closed without deleting the journal.
  */
 export function recoverStoreTx(scope, { cwd, home, handlers = {} } = {}) {
   const tx = readPendingStoreTx(scope, { cwd, home })
@@ -274,9 +376,14 @@ export function recoverStoreTx(scope, { cwd, home, handlers = {} } = {}) {
     finishStoreTx(scope, { cwd, home })
     return { recovered: true, action: 'rolled_forward', txId: tx.txId ?? null }
   }
-  if (typeof handlers.rollback === 'function') handlers.rollback(tx)
-  finishStoreTx(scope, { cwd, home })
-  return { recovered: true, action: 'rolled_back', txId: tx.txId ?? null }
+  if (tx.phase === 'prepared') {
+    if (typeof handlers.rollback === 'function') handlers.rollback(tx)
+    finishStoreTx(scope, { cwd, home })
+    return { recovered: true, action: 'rolled_back', txId: tx.txId ?? null }
+  }
+  throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`, {
+    txState: TX_STATES.UNKNOWN,
+  })
 }
 
 /**
