@@ -8,7 +8,8 @@ import path from 'node:path'
 import { inspectAll, verificationBadge } from './adapters.mjs'
 import { applyGc } from './gc.mjs'
 import { chineseText } from './locale.mjs'
-import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
+import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, descriptionOf, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks, tierOf } from './export.mjs'
+import { evaluateMandatoryBudget } from './recall.mjs'
 import { isLearnable } from './record.mjs'
 import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
@@ -27,7 +28,36 @@ export function cmdDoctor(flags, cwd) {
   // The external level: configured or not, valid or not. Reading it here (and
   // not in each command) is what lets `doctor` answer "is the team knowledge
   // actually there" without a daemon.
-  const team = loadTeam({ cwd, config })
+  const team = config.__teamState?.team ?? loadTeam({ cwd, config })
+  const teamProblems = [...(team.problems ?? [])]
+  if (team.configured && team.usable) {
+    const activeMandatory = (team.skills ?? [])
+      .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+      .map((skill) => {
+        const line = JSON.stringify({
+          scope: 'team',
+          kind: tierOf(skill.text ?? '') ?? 'skill',
+          assetClass: 'policy',
+          mandatory: true,
+          id: skill.name,
+          text: descriptionOf(skill.text ?? ''),
+          file: `$NEBIS_TEAM_DIR/skills/${skill.name}/SKILL.md`,
+        })
+        return { bytes: Buffer.byteLength(line) + 1 }
+      })
+    if (activeMandatory.length > 0) {
+      const check = evaluateMandatoryBudget(activeMandatory, config)
+      if (check.exceeded.length > 0) {
+        teamProblems.push({
+          kind: 'mandatory-budget-exceeded',
+          file: path.join(team.root, 'nebis-team.json'),
+          detail:
+            `mandatory team skills (${check.count} items, ${check.bytes} bytes, ~${check.estimatedTokens} tokens) ` +
+            `exceed recall mandatory budget (${check.exceeded.join(', ')}; caps: ${check.maxItems} items / ${check.maxBytes} bytes / ${check.maxTokens} tokens)`,
+        })
+      }
+    }
+  }
   // A withdrawn team skill leaves a link pointing at nothing, and because the
   // name no longer appears in the source, no plan would mention it. `export`
   // prunes these; `doctor` is where the operator learns they exist.
@@ -465,7 +495,7 @@ export function cmdDoctor(flags, cwd) {
     gitignoreIneffective: gitLeaks,
     expiredClaims,
     scheduledClaims,
-    teamKnowledge: team.problems,
+    teamKnowledge: teamProblems,
     danglingTeamLinks: danglingTeam,
     mandatoryTeamOverrides,
     ignoreDrift: ignoreDriftEntries,
@@ -625,10 +655,10 @@ export function cmdDoctor(flags, cwd) {
           '',
         ]
       : []),
-    ...(team.problems.length > 0
+    ...(teamProblems.length > 0
       ? [
           'WARNING — the team knowledge source needs attention:',
-          ...team.problems.map((item) => `  ${oneLine(item.detail)}  (${oneLine(item.file)})`),
+          ...teamProblems.map((item) => `  ${oneLine(item.detail)}  (${oneLine(item.file)})`),
           '',
         ]
       : []),

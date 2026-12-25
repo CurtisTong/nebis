@@ -2,16 +2,20 @@
  * Mandatory recall budget governance tests.
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { exposureKey } from '../src/exposure-key.mjs'
 import { evaluateMandatoryBudget, promptContext } from '../src/recall.mjs'
 import { checkConfigValues } from '../src/risk.mjs'
 import { appendMemory, initScope } from '../src/store.mjs'
 import { sha256 } from '../src/util.mjs'
+
+const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 
 function makeTeamWithMandatory(t, count, { descLength = 40 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-recall-budget-')))
@@ -185,4 +189,25 @@ test('checkConfigValues validates RECALL_MANDATORY_MAX_* settings', () => {
     RECALL_MANDATORY_MAX_TOKENS: '512',
   })
   assert.equal(bad.length, 3)
+})
+
+test('nebis doctor flags mandatory team skill sets exceeding configured recall mandatory budget', (t) => {
+  const { root, project, team } = makeTeamWithMandatory(t, 6)
+  const home = path.join(root, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  const res = spawnSync(process.execPath, [cliBin, 'doctor', '--json'], {
+    cwd: project,
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      NEBIS_TEAM_DIR: team,
+      NEBIS_REMOTE_DIR: '',
+      DSH_PROFILE_DIR: '',
+    },
+    encoding: 'utf8',
+  })
+  assert.equal(res.status, 0, res.stderr)
+  const doc = JSON.parse(res.stdout)
+  assert.ok(doc.defects.teamKnowledge.some((p) => p.kind === 'mandatory-budget-exceeded'))
 })

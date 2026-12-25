@@ -185,7 +185,7 @@ export function extractContextPaths(prompt = '', explicitPaths = []) {
   let m
   while ((m = pathPattern.exec(text)) !== null) {
     const candidate = normalizeSlash(m[1])
-    if (candidate && !candidate.startsWith('http://') && !candidate.startsWith('https://')) {
+    if (candidate && !/^https?:\/\//i.test(candidate)) {
       found.add(candidate)
     }
   }

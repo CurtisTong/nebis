@@ -231,6 +231,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `DAILY_BATCH`, `WEEKLY_REPLAY` | Times printed by `nebis schedule` |
 | `QUEUE_RETENTION_DAYS`, `VERSION_RETENTION`, `REPLAY_RETENTION_DAYS`, `BATCH_RETENTION_DAYS`, `REPORT_RETENTION_DAYS`, `USAGE_RETENTION_DAYS` | Retention windows (`90d` queue/replay, `50` versions, `180d` usage) |
 | `RECALL_LIMIT`, `RECALL_MAX_BYTES`, `RECALL_MAX_TOKENS`, `RECALL_SESSION_BYTES`, `RECALL_MIN_SCORE` | Auto-recall caps (`3` hits, `1024` B, `320` tokens, `2048` B/24h, min score `2`) |
+| `RECALL_MANDATORY_MAX_ITEMS`, `RECALL_MANDATORY_MAX_BYTES`, `RECALL_MANDATORY_MAX_TOKENS` | Separate hard caps for team mandatory policy skills (`5` items, `2048` B, `512` tokens) |
 | `RECALL_SOURCES`, `RECALL_SEMANTIC_GROUPS`, `RECALL_TASK_TYPE`, `RECALL_TASK_BUDGETS` | Recall sources, synonyms, and per-task-type budgets |
 | `RECALL_STACK_TAGS` | Optional. List the stacks this project uses (up to 16 lowercase short names, e.g. `["react", "typescript"]`). A candidate that declares only other stacks is skipped: memory uses tags such as `stack:java`; skills use `stack` in frontmatter. General knowledge with no stack label still recalls. |
 | `SKILL_VERIFICATION` | How skill changes are checked by default: `"before-after"` (the default) needs a distinct `beforeAfter` example pair; `"replay"` needs a measured `nebis replay run`. |

@@ -235,6 +235,7 @@ nebis remote provider doctor
 | `DAILY_BATCH`、`WEEKLY_REPLAY` | `nebis schedule` 输出的计划时间 |
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
+| `RECALL_MANDATORY_MAX_ITEMS`、`RECALL_MANDATORY_MAX_BYTES`、`RECALL_MANDATORY_MAX_TOKENS` | 团队强制策略（Mandatory Skill）独立硬上限（`5` 条、`2048` 字节、`512` Token） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
 | `RECALL_STACK_TAGS` | 可选。写上本项目在用的技术栈（最多 16 个小写短名，如 `["react", "typescript"]`）。候选如果只标了别的技术栈，就不会被召回：记忆用 `stack:java` 这类标签，技能用 frontmatter 的 `stack`。没标技术栈的通用知识照常召回。 |
 | `SKILL_VERIFICATION` | 改技能时默认怎么验：`"before-after"`（默认）只要一对不一样的 `beforeAfter` 前后例子；`"replay"` 要求用 `nebis replay run` 跑出实测结果。 |
