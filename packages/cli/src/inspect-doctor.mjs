@@ -15,7 +15,7 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
+import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readPendingStoreTx, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, txJournalPath, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
@@ -478,6 +478,33 @@ export function cmdDoctor(flags, cwd) {
       }),
   )
 
+  const pendingTransactions = []
+  for (const scope of ['project', 'user']) {
+    const file = txJournalPath(scope, { cwd })
+    if (!exists(file)) continue
+    try {
+      const tx = readPendingStoreTx(scope, { cwd })
+      if (tx) {
+        pendingTransactions.push({
+          scope,
+          file,
+          status: tx.phase,
+          txId: tx.txId,
+          proposalId: tx.proposalId ?? null,
+          detail: `unfinished ${tx.phase} transaction ${tx.txId} (proposal ${tx.proposalId ?? 'unknown'})`,
+        })
+      }
+    } catch (err) {
+      pendingTransactions.push({
+        scope,
+        file,
+        status: 'corrupted',
+        txId: null,
+        proposalId: null,
+        detail: err instanceof StoreRecoveryError ? err.message : String(err?.message ?? err),
+      })
+    }
+  }
   const defects = {
     // Not on PATH means every wired hook fails silently: the loop records
     // nothing, ever. That is a bigger problem than a missing plugin, and it used
@@ -500,6 +527,7 @@ export function cmdDoctor(flags, cwd) {
     mandatoryTeamOverrides,
     ignoreDrift: ignoreDriftEntries,
     unreadableBatch,
+    pendingTransactions,
     unparsableConfig: brokenConfig,
     invalidConfigValues: badConfigValues,
     emptyBatches,
@@ -666,6 +694,13 @@ export function cmdDoctor(flags, cwd) {
       ? [
           'WARNING — batch.json could not be read, so whether a reflection is open is unknown:',
           ...unreadableBatch.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`),
+          '',
+        ]
+      : []),
+    ...(pendingTransactions.length > 0
+      ? [
+          'WARNING — unfinished or corrupted store transaction journal(s) (.tx/active.json):',
+          ...pendingTransactions.map((item) => `  ${item.scope}: ${oneLine(item.detail)}  (${oneLine(item.file)})`),
           '',
         ]
       : []),

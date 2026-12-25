@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { loadConfig } from './cli-core.mjs'
 import { generateMemorySkill } from './export.mjs'
 import { conflictFilter } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
@@ -9,8 +10,8 @@ import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, isFixture, lifecycleOf } from './lifecycle.mjs'
 import { classify, hasRuleBypassText, passesGate, secondControlLayer } from './risk.mjs'
 import { scanProposalSecrets } from './secrets.mjs'
-import { findProjectRoot, resolveConfig } from './scope.mjs'
-import { layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
+import { findProjectRoot } from './scope.mjs'
+import { assertNoPendingStoreTx, layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
 import { assertMemoryLifecycle, assertProposalId, isCalendarDay, validDecayContext, validReasonCodes, ValidationError } from './validate.mjs'
 import { observedSessions } from './views.mjs'
@@ -301,7 +302,11 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
     } else check(selected.every((row) => row.status === 'merged'), '只能处理已采纳的当前版本。')
     const before = restoring ? [entry.replacement].filter(Boolean) : selected
     const sources = restoring ? entry.sources : selected
-    const config = resolveConfig({ cwd })
+    const config = loadConfig(cwd)
+    if (write) {
+      check(config.teamPolicyInvalid !== true, 'team-manifest-invalid: 团队策略清单无效，请先修复 nebis-team.json 后再写入。')
+      assertNoPendingStoreTx(scope, { cwd })
+    }
     const proposal = { scope: 'memory', target: 'memory.jsonl', action: action === 'archive' ? 'retire' : 'amend',
       claim: restoring ? sources.map((row) => row.claim).join('\n') : text ?? selected[0].claim,
       evidence: evidenceOf(sources) }

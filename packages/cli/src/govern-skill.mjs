@@ -5,7 +5,7 @@ import { projectDigest, versionedId } from './exposure-key.mjs'
 import { confidenceWordOf, isFixture } from './lifecycle.mjs'
 import { applyRejectionHistory, hydrateReplay } from './proposal.mjs'
 import { classify, DEFAULTS, passesGate } from './risk.mjs'
-import { layout, listProposals, listReplayRuns, readSkill, showVersion, withStoreLock, writeProposal } from './store.mjs'
+import { assertNoPendingStoreTx, layout, listProposals, listReplayRuns, readSkill, showVersion, withStoreLock, writeProposal } from './store.mjs'
 import { readJson, sha256, today } from './util.mjs'
 import { assertProposalShape, assertProposalSkillName, assertSkillBody, assertSkillFrontmatter, REPLAY_RUN_ID, validDecayContext, validReasonCodes, ValidationError } from './validate.mjs'
 import { observedSessions, skillDescriptionUsage } from './views.mjs'
@@ -110,6 +110,10 @@ export function governSkill(scope, cwd, input, { write = false, now = Date.now()
     const previous = showVersion(scope, primary.name, primary.hash, { cwd })
     check(!previous || (previous.restorable && previous.text === primary.text), '已有版本快照与原文不符，无法保证恢复。')
     const config = loadConfig(cwd)
+    if (write) {
+      check(config.teamPolicyInvalid !== true, 'team-manifest-invalid: 团队策略清单无效，请先修复 nebis-team.json 后再写入。')
+      assertNoPendingStoreTx(scope, { cwd })
+    }
     const opts = { cwd, onError: () => { throw new ValidationError('无法核对提案历史。') } }
     const pending = listProposals(scope, 'pending', opts)
     check(!pending.some((p) => p.scope === 'skill' && p.target === primary.name), '请先审阅主技能已有的待审提案。')

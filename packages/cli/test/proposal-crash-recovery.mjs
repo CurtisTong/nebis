@@ -11,12 +11,15 @@ import { fileURLToPath } from 'node:url'
 
 import {
   StoreRecoveryError,
+  appendMemory,
   appendProposalMemory,
+  assertNoPendingStoreTx,
   beginStoreTx,
   commitStoreTx,
   initScope,
   layout,
   listProposals,
+  memoryHash,
   readMemory,
   readPendingStoreTx,
   readSkill,
@@ -27,6 +30,8 @@ import {
   writeProposal,
   writeSkill,
 } from '../src/store.mjs'
+import { governMemory } from '../src/govern-memory.mjs'
+import { governPolicy } from '../src/govern-policy.mjs'
 import { readJsonl } from '../src/util.mjs'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
@@ -37,7 +42,25 @@ function makeSandbox(t) {
   const project = path.join(root, 'project')
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(path.join(project, '.git'), { recursive: true })
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const savedEnv = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    NEBIS_TEAM_DIR: process.env.NEBIS_TEAM_DIR,
+    NEBIS_REMOTE_DIR: process.env.NEBIS_REMOTE_DIR,
+    DSH_PROFILE_DIR: process.env.DSH_PROFILE_DIR,
+  }
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  delete process.env.NEBIS_TEAM_DIR
+  delete process.env.NEBIS_REMOTE_DIR
+  delete process.env.DSH_PROFILE_DIR
+  t.after(() => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    fs.rmSync(root, { recursive: true, force: true })
+  })
   initScope('project', { cwd: project, home })
   const env = {
     ...process.env,
@@ -225,4 +248,115 @@ test('reject recovers a crashed prepared skill write before rejecting', (t) => {
   assert.equal(readSkill('project', 'rec-skill', { cwd: project }).text, original)
   assert.equal(listProposals('project', 'rejected', { cwd: project }).length, 1)
   assert.equal(readPendingStoreTx('project', { cwd: project }), null)
+})
+
+test('assertNoPendingStoreTx blocks governMemory and governPolicy writes when an unfinished tx exists', (t) => {
+  const { project } = makeSandbox(t)
+  const mem = appendMemory(
+    'project',
+    { claim: 'Prefer explicit error handling in CLI commands', status: 'merged', project },
+    { cwd: project },
+  )
+  const memId = `memory:${mem.id}@${memoryHash(mem)}`
+  assert.equal(assertNoPendingStoreTx('project', { cwd: project }), null)
+
+  // Preview succeeds before any crash
+  const memPreview = governMemory('project', project, {
+    action: 'archive',
+    ids: [memId],
+    reason: 'superseded by lint rule',
+  })
+  const polPreview = governPolicy('project', project, {
+    action: 'pause',
+    ids: [memId],
+    reason: 'temporarily paused',
+  })
+
+  // Leave behind an unfinished prepared transaction
+  beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: 'p-20261225-099', proposalScope: 'skill', target: 'x', previousSkillText: null },
+    { cwd: project },
+  )
+  assert.throws(() => assertNoPendingStoreTx('project', { cwd: project }), StoreRecoveryError)
+
+  // Both governMemory and governPolicy refuse to write while the tx journal is active
+  assert.throws(
+    () =>
+      governMemory(
+        'project',
+        project,
+        { action: 'archive', ids: [memId], reason: 'superseded by lint rule', reviewToken: memPreview.reviewToken },
+        { write: true },
+      ),
+    StoreRecoveryError,
+  )
+  assert.throws(
+    () =>
+      governPolicy(
+        'project',
+        project,
+        { action: 'pause', ids: [memId], reason: 'temporarily paused', reviewToken: polPreview.reviewToken },
+        { write: true },
+      ),
+    StoreRecoveryError,
+  )
+})
+
+test('nebis doctor surfaces unfinished and corrupted store transaction journals', (t) => {
+  const { project, runCli } = makeSandbox(t)
+
+  // 1. Unfinished prepared transaction
+  const tx = beginStoreTx(
+    'project',
+    { op: 'proposal.accept', proposalId: 'p-20261225-050', proposalScope: 'skill', target: 'demo', previousSkillText: null },
+    { cwd: project },
+  )
+  const res1 = runCli(['doctor', '--json'])
+  assert.equal(res1.status, 0, res1.stderr)
+  const doc1 = JSON.parse(res1.stdout)
+  assert.equal(doc1.defects.pendingTransactions.length, 1)
+  assert.equal(doc1.defects.pendingTransactions[0].status, 'prepared')
+  assert.equal(doc1.defects.pendingTransactions[0].txId, tx.txId)
+  assert.ok(doc1.problems.groups.some((g) => g.key === 'pendingTransactions' && g.count === 1))
+
+  // 2. Corrupted transaction journal
+  const journal = txJournalPath('project', { cwd: project })
+  fs.writeFileSync(journal, '{corrupted', 'utf8')
+  const res2 = runCli(['doctor', '--json'])
+  assert.equal(res2.status, 0, res2.stderr)
+  const doc2 = JSON.parse(res2.stdout)
+  assert.equal(doc2.defects.pendingTransactions.length, 1)
+  assert.equal(doc2.defects.pendingTransactions[0].status, 'corrupted')
+})
+
+test('governMemory fails closed on write when configured team manifest is invalid', (t) => {
+  const { root, project } = makeSandbox(t)
+  const badTeam = path.join(root, 'bad-team')
+  fs.mkdirSync(badTeam, { recursive: true })
+  fs.writeFileSync(path.join(badTeam, 'nebis-team.json'), '{broken', 'utf8')
+  const mem = appendMemory(
+    'project',
+    { claim: 'Keep database migrations backward-compatible', status: 'merged', project },
+    { cwd: project },
+  )
+  const memId = `memory:${mem.id}@${memoryHash(mem)}`
+  const prevTeam = process.env.NEBIS_TEAM_DIR
+  process.env.NEBIS_TEAM_DIR = badTeam
+  t.after(() => {
+    if (prevTeam === undefined) delete process.env.NEBIS_TEAM_DIR
+    else process.env.NEBIS_TEAM_DIR = prevTeam
+  })
+
+  const preview = governMemory('project', project, { action: 'archive', ids: [memId], reason: 'retire old rule' })
+  assert.throws(
+    () =>
+      governMemory(
+        'project',
+        project,
+        { action: 'archive', ids: [memId], reason: 'retire old rule', reviewToken: preview.reviewToken },
+        { write: true },
+      ),
+    /team-manifest-invalid/,
+  )
 })

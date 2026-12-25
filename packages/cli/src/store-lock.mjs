@@ -205,6 +205,19 @@ export function readPendingStoreTx(scope, opts = {}) {
   return validateStoreTx(parsed)
 }
 
+/**
+ * Guard non-proposal write paths from mutating a store that still has an
+ * unfinished or corrupted transaction journal left behind by a prior crash.
+ */
+export function assertNoPendingStoreTx(scope, opts = {}) {
+  const tx = readPendingStoreTx(scope, opts)
+  if (!tx) return null
+  throw new StoreRecoveryError(
+    `unfinished store transaction ${tx.txId} (${tx.phase}, proposal ${tx.proposalId ?? 'unknown'}) in ${scope} scope; ` +
+      'run `nebis proposal accept` or inspect .tx/active.json before writing',
+  )
+}
+
 export function beginStoreTx(scope, record, opts = {}) {
   const file = txJournalPath(scope, opts)
   const tx = {

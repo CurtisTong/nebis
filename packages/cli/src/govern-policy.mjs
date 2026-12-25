@@ -4,7 +4,7 @@ import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
 import { projectDigest, versionedId } from './exposure-key.mjs'
 import { activeMemory, isFixture } from './lifecycle.mjs'
 import { findProjectRoot } from './scope.mjs'
-import { layout, memoryHash, protectStats, readMemory, readSkill, showVersion, withStoreLock } from './store.mjs'
+import { assertNoPendingStoreTx, layout, memoryHash, protectStats, readMemory, readSkill, showVersion, withStoreLock } from './store.mjs'
 import { validDecayContext, validReasonCodes } from './validate.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
 
@@ -123,6 +123,7 @@ export function governPolicy(scope, cwd, input, { write = false, now = Date.now(
     const reviewToken = issued.toString(16).padStart(12, '0') + hash.slice(0, 52)
     const previous = choice.ids.map((id) => current.get(id) ?? null)
     if (write) {
+      assertNoPendingStoreTx(scope, { cwd })
       verify(reviewToken === input.reviewToken)
       const updated = [...history, { ...choice, at: new Date(now).toISOString() }]
       fs.mkdirSync(stats, { recursive: true })

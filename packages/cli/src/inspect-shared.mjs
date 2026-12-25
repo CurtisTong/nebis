@@ -179,6 +179,7 @@ export const PROBLEM_GROUPS = [
   ['danglingTeamLinks', 'team link that points at nothing'],
   ['mandatoryTeamOverrides', 'project skill shadowed by a mandatory team skill'],
   ['unreadableBatch', 'unreadable batch file'],
+  ['pendingTransactions', 'unfinished or corrupted store transaction journal'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],

@@ -14,7 +14,7 @@ import { dayOf, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot, shouldPromote } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.mjs'
-import { acquireStoreLock, appendMemory, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
+import { StoreRecoveryError, acquireStoreLock, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
 import { appendJsonl, nowIso, oneLine, readJsonl } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 
@@ -393,49 +393,55 @@ export function cmdPromote(flags, cwd) {
   // the `userClaims` snapshot above was taken before the write.
   if (flags.write && promotions.some((promotion) => promotion.readiness !== 'blocked')) {
     initScope('user', { cwd, home })
-    withStoreLock(
-      'user',
-      () => {
-        const written = new Set(
-          readMemory('user', { cwd, home })
-            .filter((entry) => entry && entry.status === 'merged')
-            .map((entry) => String(entry.claim ?? '').trim()),
-        )
-        for (const promotion of promotions) {
-          if (promotion.readiness === 'blocked') continue
-          if (written.has(promotion.claim)) continue
-          written.add(promotion.claim)
-          const entry = appendMemory(
-            'user',
-            {
-              claim: promotion.claim,
-              kind: promotion.kind,
-              evidence: promotion.evidence,
-              status: 'merged',
-              project: null,
-              promotedFrom: promotion.projects,
-              ...(promotion.tags === undefined ? {} : { tags: promotion.tags }),
-              ...(promotion.validFrom === undefined ? {} : { validFrom: promotion.validFrom }),
-              ...(promotion.validUntil === undefined ? {} : { validUntil: promotion.validUntil }),
-            },
-            { cwd, home },
+    try {
+      withStoreLock(
+        'user',
+        () => {
+          assertNoPendingStoreTx('user', { cwd, home })
+          const written = new Set(
+            readMemory('user', { cwd, home })
+              .filter((entry) => entry && entry.status === 'merged')
+              .map((entry) => String(entry.claim ?? '').trim()),
           )
-          // The memory row records what was learned; the ledger records that a
-          // human action happened. `promote` was the only write path that left
-          // nothing in the audit trail, so "when was this promoted, and from
-          // where" was only recoverable from a file mtime.
-          appendJsonl(layout('user', { cwd, home }).ledger, {
-            ts: nowIso(),
-            scope: 'user',
-            event: 'memory:promote',
-            id: entry?.id ?? null,
-            claim: promotion.claim,
-            projects: promotion.projects,
-          })
-        }
-      },
-      { cwd, home },
-    )
+          for (const promotion of promotions) {
+            if (promotion.readiness === 'blocked') continue
+            if (written.has(promotion.claim)) continue
+            written.add(promotion.claim)
+            const entry = appendMemory(
+              'user',
+              {
+                claim: promotion.claim,
+                kind: promotion.kind,
+                evidence: promotion.evidence,
+                status: 'merged',
+                project: null,
+                promotedFrom: promotion.projects,
+                ...(promotion.tags === undefined ? {} : { tags: promotion.tags }),
+                ...(promotion.validFrom === undefined ? {} : { validFrom: promotion.validFrom }),
+                ...(promotion.validUntil === undefined ? {} : { validUntil: promotion.validUntil }),
+              },
+              { cwd, home },
+            )
+            // The memory row records what was learned; the ledger records that a
+            // human action happened. `promote` was the only write path that left
+            // nothing in the audit trail, so "when was this promoted, and from
+            // where" was only recoverable from a file mtime.
+            appendJsonl(layout('user', { cwd, home }).ledger, {
+              ts: nowIso(),
+              scope: 'user',
+              event: 'memory:promote',
+              id: entry?.id ?? null,
+              claim: promotion.claim,
+              projects: promotion.projects,
+            })
+          }
+        },
+        { cwd, home },
+      )
+    } catch (err) {
+      if (err instanceof StoreRecoveryError) die(err.message, 3)
+      throw err
+    }
   }
 
   const promotableCount = promotions.filter((p) => p.readiness !== 'blocked').length
