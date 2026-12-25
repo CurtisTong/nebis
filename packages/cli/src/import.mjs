@@ -20,8 +20,10 @@ import { checkProposalLimit } from './proposal.mjs'
 import { normalize } from './record.mjs'
 import { RiskError, classify, touchesProtected } from './risk.mjs'
 import {
+  StoreRecoveryError,
   acquireStoreLock,
   appendQueue,
+  assertNoPendingStoreTx,
   initScope,
   layout,
   listProposals,
@@ -431,6 +433,12 @@ export async function cmdImport(flags, args, cwd, readStdin) {
     if (!exists(layout(scope, { cwd }).root)) initScope(scope, { cwd })
     const release = acquireStoreLock(scope, { cwd })
     try {
+      try {
+        assertNoPendingStoreTx(scope, { cwd })
+      } catch (err) {
+        if (err instanceof StoreRecoveryError) die(err.message, 3)
+        throw err
+      }
       const pendingNow = listProposals(scope, 'pending', { cwd })
       if (draft) {
         checkProposalLimit(config, pendingNow.length, prepared.length)

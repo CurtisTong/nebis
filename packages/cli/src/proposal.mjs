@@ -14,7 +14,7 @@ import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, assertNoPendingStoreTx, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
@@ -733,6 +733,12 @@ export function cmdPropose(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
+  try {
+    assertNoPendingStoreTx(scope, { cwd })
+  } catch (err) {
+    if (err instanceof StoreRecoveryError) die(err.message, 3)
+    throw err
+  }
   const settled = settledCopy(scope, proposal.id, cwd)
   if (settled) {
     die(`${proposal.id} was already ${settled.bucket}; proposal ids are not reusable`, 3)

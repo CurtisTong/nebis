@@ -390,4 +390,32 @@ test('gc --write, versions --restore, and audit --rollback refuse to mutate whil
   const auditRollback = runCli(['--scope', 'project', 'audit', '--rollback'])
   assert.equal(auditRollback.status, 3)
   assert.match(auditRollback.stderr, /unfinished store transaction/)
+
+  // Propose and import --write also fail closed with exit 3
+  const propFile = path.join(project, 'new-prop.json')
+  fs.writeFileSync(
+    propFile,
+    JSON.stringify({
+      id: 'p-20261225-088',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory.jsonl',
+      claim: 'Never skip tx checks',
+      confidence: 'high',
+      evidence: [{ session: 's1', step: 1, signal: 'S2' }],
+    }),
+    'utf8',
+  )
+  const proposeRes = runCli(['--scope', 'project', 'propose', '--file', propFile])
+  assert.equal(proposeRes.status, 3)
+  assert.match(proposeRes.stderr, /unfinished store transaction/)
+
+  const importRes = spawnSync(process.execPath, [cliBin, '--scope', 'project', 'import', '--draft', '--write', '--tool', 'manual'], {
+    cwd: project,
+    env: { ...process.env, NEBIS_TEAM_DIR: '', NEBIS_REMOTE_DIR: '', DSH_PROFILE_DIR: '' },
+    input: JSON.stringify({ claim: 'Always run unit tests' }),
+    encoding: 'utf8',
+  })
+  assert.equal(importRes.status, 3)
+  assert.match(importRes.stderr, /unfinished store transaction/)
 })

@@ -4,7 +4,7 @@ import { die, loadConfig } from './cli-core.mjs'
 import { applyMemoryHistory, applyRejectionHistory, checkProposalLimit, claimWords } from './proposal.mjs'
 import { isLearnable } from './record.mjs'
 import { classify, RiskError } from './risk.mjs'
-import { BATCH_ID, closeBatch, layout, listProposals, readBatch, readMemory, withStoreLock, writeBatch, writeProposal } from './store.mjs'
+import { BATCH_ID, StoreRecoveryError, assertNoPendingStoreTx, closeBatch, layout, listProposals, readBatch, readMemory, withStoreLock, writeBatch, writeProposal } from './store.mjs'
 import { today } from './util.mjs'
 import { assertProposalShape, ValidationError } from './validate.mjs'
 import { observedSessions } from './views.mjs'
@@ -106,6 +106,12 @@ export function submissionSkipReason(proposal, { records, usage }) {
 export function submitReflection(scope, cwd, text, autoMergeMemoryAdds) {
   const { batchId, attempt, auto, drafts } = parseSubmission(text)
   return withStoreLock(scope, () => {
+    try {
+      assertNoPendingStoreTx(scope, { cwd })
+    } catch (err) {
+      if (err instanceof StoreRecoveryError) die(err.message, 3)
+      throw err
+    }
     const batch = readBatch(scope, { cwd })
     if (batch?.id !== batchId || batch.attempts !== attempt) die('reflection batch or attempt changed', 3)
     const paths = layout(scope, { cwd })
