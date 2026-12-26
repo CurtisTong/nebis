@@ -117,7 +117,11 @@ export const JSON_CONTRACT = {
     allowed: ['format', 'formatVersion', 'example', 'locale', 'steps', 'report', 'cleaned'],
     probes: [['steps', 'array']],
   },
-  init: { required: ['created', 'root', 'scope'], allowed: ['created', 'root', 'scope'] },
+  init: {
+    required: ['created', 'root', 'scope'],
+    allowed: ['created', 'root', 'scope', 'warnings'],
+    probes: [['warnings', 'array']],
+  },
   record: {
     required: ['queued', 'scope', 'counter', 'reflect', 'reason'],
     allowed: ['queued', 'scope', 'counter', 'reflect', 'reason', 'batch', 'summary', 'warnings', 'reflectionDue'],
@@ -658,7 +662,11 @@ export const JSON_CONTRACT = {
     allowed: ['provider', 'mode', 'text', 'limit', 'state', 'teamSeen', 'ok', 'detail', 'durationMs', 'full', 'hits', 'pages', 'unreadableJobs', 'note'],
     probes: [['provider', 'string'], ['state', 'enum:answered|not-consulted|unreachable|unreadable']],
   },
-  'failure with --json': { required: ['error', 'code'], allowed: ['error', 'code'] },
+  'failure with --json': {
+    required: ['error', 'code'],
+    allowed: ['error', 'code', 'errorCode'],
+    probes: [['errorCode', 'string']],
+  },
 }
 
   // The same document as `report`, plus where it was written. It is built from

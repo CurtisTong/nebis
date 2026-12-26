@@ -49,6 +49,7 @@ test('finish emits one JSON failure envelope and sets the exit code', () => {
       detail: 'kept',
       error: 'two paths refused',
       code: 5,
+      errorCode: 'ERR_PARTIAL',
     })
   } finally {
     process.stdout.write = previousWrite

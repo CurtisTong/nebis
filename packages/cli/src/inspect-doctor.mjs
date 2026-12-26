@@ -55,7 +55,13 @@ export function cmdDoctor(flags, cwd) {
         })
       }
     }
-    const text =
+    const quarantinePolicy = {
+      dir: '.ledger-quarantine',
+      retention: 'retained',
+      autoPruned: false,
+      cleanup: 'delete manually only after audit review',
+    }
+    const repairedText =
       results.length === 0
         ? 'No torn ledger tails found.'
         : results
@@ -65,7 +71,11 @@ export function cmdDoctor(flags, cwd) {
                 : `[${r.scope}] dry-run: would ${r.action.replace('would-', '')} ${r.tailBytes} torn ledger byte(s) at ${r.file} (re-run with --write to apply)`,
             )
             .join('\n')
-    out({ repairLedger: true, dryRun: !flags.write, results }, flags.json, text)
+    const text =
+      `${repairedText}\n` +
+      'quarantine archives in .ledger-quarantine/ are retained and never auto-pruned by gc or doctor; ' +
+      'delete them manually only after audit review'
+    out({ repairLedger: true, dryRun: !flags.write, results, quarantinePolicy }, flags.json, text)
     return
   }
   if (flags['recover-tx']) {
@@ -575,7 +585,9 @@ export function cmdDoctor(flags, cwd) {
         status: info.tx.phase,
         txId: info.tx.txId,
         proposalId: info.tx.proposalId ?? null,
+        errorCode: 'ERR_TX_PENDING',
         detail: `unfinished ${info.tx.phase} transaction ${info.tx.txId} (proposal ${info.tx.proposalId ?? 'unknown'})`,
+        advice: 'run `nebis proposal accept` to resume or inspect .tx/active.json; `nebis doctor --recover-tx --write` archives it and unlocks writes',
       })
     } else {
       pendingTransactions.push({
@@ -585,6 +597,7 @@ export function cmdDoctor(flags, cwd) {
         status: 'corrupted',
         txId: null,
         proposalId: null,
+        errorCode: 'ERR_TX_CORRUPT',
         detail: info.error ?? `transaction journal is ${info.state}`,
         advice: 'run `nebis doctor --recover-tx --write` after inspecting the journal to archive it and unlock writes',
       })
@@ -602,10 +615,13 @@ export function cmdDoctor(flags, cwd) {
       tailStart: info.tailStart,
       parseable: info.parseable,
       sha256: info.sha256,
+      errorCode: 'ERR_LEDGER_TORN',
       detail:
         `ledger.jsonl ends with ${info.tailBytes} incomplete byte(s) at offset ${info.tailStart}; ` +
         'writes will refuse until repaired',
-      advice: 'run `nebis doctor --repair-ledger --write` to preserve the tail and record the repair',
+      advice:
+        'run `nebis doctor --repair-ledger --write` to preserve the tail in .ledger-quarantine/ and record the repair; ' +
+        'quarantine archives are retained and never auto-pruned by gc or doctor',
     })
   }
   const defects = {

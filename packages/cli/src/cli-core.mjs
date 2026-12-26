@@ -58,6 +58,32 @@ export function setJsonRequested(value, locale) {
   chinese = chineseText({ json: jsonRequested, locale })
 }
 
+/**
+ * Stable machine-readable code for a failed `--json` invocation. `error` and
+ * `code` stay unchanged for existing scripts; `errorCode` is additive and
+ * classifies the failure without parsing the human message.
+ */
+export function errorCodeFor(message, code = 1) {
+  const text = String(message ?? '')
+  if (/incomplete ledger\.jsonl final line|ledger\.jsonl final line/i.test(text)) return 'ERR_LEDGER_TORN'
+  if (/incomplete memory\.jsonl final line/i.test(text)) return 'ERR_MEMORY_TORN'
+  if (/unfinished [a-z_]* ?store transaction|unfinished [a-z_]+ transaction|pending store transaction/i.test(text)) {
+    return 'ERR_TX_PENDING'
+  }
+  if (/store transaction|transaction journal/i.test(text)) {
+    if (/unfinished|pending|prepared|committed/i.test(text)) return 'ERR_TX_PENDING'
+    return 'ERR_TX_CORRUPT'
+  }
+  const evidence = /\bevidence-([a-z][a-z-]*)/i.exec(text)
+  if (evidence) return `ERR_EVIDENCE_${evidence[1].toUpperCase().replace(/-/g, '_')}`
+  if (/team skill admission refused|skill admission gate/i.test(text)) return 'ERR_SKILL_ADMISSION'
+  if (code === 2) return 'ERR_USAGE'
+  if (code === 3) return 'ERR_REFUSED'
+  if (code === 4) return 'ERR_ALREADY_SETTLED'
+  if (code === 5) return 'ERR_PARTIAL'
+  return 'ERR_FAILURE'
+}
+
 function writeErrorLine(line, err) {
   process.stderr.write(`nebis: ${oneLine(chinese ? chineseError(line, err) : line)}\n`)
 }
@@ -73,16 +99,18 @@ export function jsonWasRequested() {
  * one shape whatever went wrong: `{error, code}` on stdout with the exit code
  * unchanged, and the human line still on stderr.
  */
-export function writeJsonError(message, code) {
+export function writeJsonError(message, code, errorCode = null) {
   if (!jsonRequested) return
   try {
-    process.stdout.write(JSON.stringify({ error: message, code }, null, 2) + '\n')
+    const resolved = errorCode ?? errorCodeFor(message, code)
+    const payload = { error: message, code, ...(resolved ? { errorCode: resolved } : {}) }
+    process.stdout.write(JSON.stringify(payload, null, 2) + '\n')
   } catch {
     /* a closed stdout must not turn a failure into a crash */
   }
 }
 
-export function die(message, code = 1) {
+export function die(message, code = 1, errorCode = null) {
   // One line, always. 91 call sites interpolate a value that came from a payload,
   // an argument or a file name, and a newline in one of them produced a second
   // `nebis:` line — which reads as a second, independent error:
@@ -96,7 +124,7 @@ export function die(message, code = 1) {
   // marker below.
   const line = oneLine(String(message))
   writeErrorLine(line)
-  writeJsonError(line, code)
+  writeJsonError(line, code, errorCode)
   process.exit(code)
 }
 
@@ -204,10 +232,16 @@ export const EXIT_CODES = {
  * adapters, gc, usage), `error` is folded into the same `{error, code}` JSON
  * envelope `die` uses, so a non-zero exit and `--json` always agree.
  */
-export function finish(value, asJson, raw, { code = EXIT_CODES.OK, error = null } = {}) {
+export function finish(value, asJson, raw, { code = EXIT_CODES.OK, error = null, errorCode = null } = {}) {
   let payload = value
   if (error !== null && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-    payload = { ...payload, error, code }
+    const resolved = errorCode ?? errorCodeFor(error, code)
+    payload = {
+      ...payload,
+      error,
+      code,
+      ...(resolved ? { errorCode: resolved } : {}),
+    }
   }
   out(payload, asJson, raw)
   if (code !== EXIT_CODES.OK) process.exitCode = code

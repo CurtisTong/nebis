@@ -199,7 +199,11 @@ export function doctorTextEn({
     ...(pendingTransactions.length > 0
       ? [
           'WARNING — unfinished or corrupted store transaction journal(s) (.tx/active.json):',
-          ...pendingTransactions.map((item) => `  ${item.scope}: ${oneLine(item.detail)}  (${oneLine(item.file)})`),
+          ...pendingTransactions.flatMap((item) => [
+            `  ${item.scope}: ${oneLine(item.detail)}  (${oneLine(item.file)})` +
+              (item.errorCode ? `  [${item.errorCode}]` : ''),
+            ...(item.advice ? [`    ${item.advice}`] : []),
+          ]),
           '',
         ]
       : []),
@@ -279,8 +283,13 @@ export function doctorTextEn({
     ...(incompleteLedgers.length > 0
       ? [
           'WARNING — ledger.jsonl ends with an incomplete line; writes are blocked until it is repaired:',
-          ...incompleteLedgers.map((item) => `  ${item.scope}: ${oneLine(item.file)}  (${item.tailBytes} byte(s) at offset ${item.tailStart})`),
+          ...incompleteLedgers.map(
+            (item) =>
+              `  ${item.scope}: ${oneLine(item.file)}  (${item.tailBytes} byte(s) at offset ${item.tailStart})` +
+              (item.errorCode ? `  [${item.errorCode}]` : ''),
+          ),
           '  run `nebis doctor --repair-ledger --write` to preserve the tail and record the repair',
+          '  quarantine archives under .ledger-quarantine/ are retained and never auto-pruned; remove them manually only after audit review',
           '',
         ]
       : []),

@@ -8,7 +8,7 @@
 
 import os from 'node:os'
 import { applyGc, planGc } from './gc.mjs'
-import { StoreRecoveryError, assertNoPendingStoreTx, initScope, withStoreLock } from './store.mjs'
+import { JSONL_TAIL_STATES, StoreRecoveryError, assertNoPendingStoreTx, initScope, inspectJsonlTail, layout, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.mjs'
 
@@ -20,7 +20,36 @@ export function cmdInit(flags, cwd) {
   if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
   assertProjectDirectory(scope, cwd)
   const { created, root } = initScope(scope, { cwd })
-  out({ scope, root, created }, flags.json, `${created ? 'created' : 'exists'}  ${scope}  ${root}`)
+  const ledger = layout(scope, { cwd }).ledger
+  const tail = inspectJsonlTail(ledger)
+  const warnings =
+    tail.state === JSONL_TAIL_STATES.TORN
+      ? [
+          {
+            code: 'ledger-tail-torn',
+            errorCode: 'ERR_LEDGER_TORN',
+            file: ledger,
+            tailBytes: tail.tailBytes,
+            tailStart: tail.tailStart,
+            parseable: tail.parseable,
+            detail:
+              `ledger.jsonl ends with ${tail.tailBytes} incomplete byte(s) at offset ${tail.tailStart}; ` +
+              'writes will refuse until repaired',
+            advice:
+              'run `nebis doctor --repair-ledger --write` to preserve the tail in .ledger-quarantine/ and record the repair; ' +
+              'quarantine archives are retained and never auto-pruned by gc or doctor',
+          },
+        ]
+      : []
+  const header = `${created ? 'created' : 'exists'}  ${scope}  ${root}`
+  const text = [
+    header,
+    ...warnings.flatMap((warning) => [
+      `WARNING — ${warning.detail}`,
+      `  ${warning.advice}`,
+    ]),
+  ].join('\n')
+  out({ scope, root, created, warnings }, flags.json, text)
 }
 
 export function cmdGc(flags, cwd) {
