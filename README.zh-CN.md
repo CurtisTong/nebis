@@ -375,6 +375,10 @@ nebis remote provider doctor
 | `counter.json`、`batch.json`、`config.json` | `config.json` 回退默认值；`counter`/`batch` 在 `record` 时自愈，在 `status`/`reflect` 时报错拒绝 |
 | `SKILL.md`（冲突 / 超 256 KiB / 坏 frontmatter） | 由 `doctor` 标出并被 `export --write` 跳过 |
 
+### 规模与记忆索引暂缓
+
+`memory.jsonl` 有意保持扁平追加文件、不引入派生索引：召回直接解析记忆行并在内存中过滤已退役条目，且不读取 `ledger.jsonl`（大账本不得增加召回成本）。`packages/cli/test/perf-recall.mjs` 固定两个离线规模上限：5,000 行记忆（3,000 条有效）配 20,000 行账本，预算 2,500 ms；20,000 行记忆（12,000 条有效）配 80,000 行账本，预算 6,000 ms，并约束两档之间 8× 增长阈值（下限 3,000 ms）；参考夹具上单次 CLI 召回约 0.3–0.35 s 与 0.5–0.75 s。派生索引暂缓引入：仅当真实存储超过 20k 有效行夹具、普通 CI 硬件上召回扫描 p95 超过预算，或召回热路径开始读取账本/历史时再评估；届时仍以 `memory.jsonl` 为唯一事实源并原子重建索引。
+
 ## 已知局限
 
 - **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。

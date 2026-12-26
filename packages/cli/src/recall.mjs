@@ -193,6 +193,10 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
     if (scope === 'project' && !project) continue
     const promotedOnly = documents && scopes[0] === 'project' && scope === 'user'
     if (scope !== 'team' && !(documents && scope === 'builtin')) {
+      // Deliberately linear over memory.jsonl: no derived index yet. The
+      // perf-recall fixtures pin 5k and 20k row ceilings and budget; revisit
+      // an on-disk index if those regress or active rows outgrow the
+      // documented scale (README "Scale and memory-index deferral").
       const rows = readMemory(scope, { cwd, onError: () => warnings.push(`${scope}: unreadable memory`) })
       const active = activeMemory(rows, new Date(now).toISOString().slice(0, 10))
         .filter((entry) => !isFixture(entry) && typeof entry.claim === 'string' && typeof entry.id === 'string')
