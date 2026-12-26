@@ -40,6 +40,7 @@ export function buildAdmissionResult(report, { now = Date.now() } = {}) {
   }))
   const artifactDigest = `sha256:${sha256(JSON.stringify(decisions.map((item) => [item.skill, item.artifactDigest]))) }`
   const sourceProblems = report?.source?.problems ?? []
+  const hasManifestSource = report?.source?.kind !== 'team' || (report?.source?.manifestId !== null && report?.source?.manifestId !== undefined)
   const decision =
     report?.ok === true &&
     skills.every((skill) => skill.admission === 'admitted' || skill.admission === 'excluded' || skill.admission === 'not-applicable') &&
@@ -53,7 +54,7 @@ export function buildAdmissionResult(report, { now = Date.now() } = {}) {
     policyDigest: report?.source?.policyHash ?? null,
     evidenceRefs: [],
     checks: [
-      check('source:manifest', report?.source?.manifestId !== null && report?.source?.manifestId !== undefined && sourceProblems.length === 0, sourceProblems.map((item) => item.code).join(',') || undefined),
+      check('source:manifest', hasManifestSource && sourceProblems.length === 0, sourceProblems.map((item) => item.code).join(',') || undefined),
       ...skills.flatMap(skillChecks),
     ],
     decisions,

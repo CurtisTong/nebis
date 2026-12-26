@@ -14,7 +14,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { ensureDir, exists, nowIso, sha256Bytes } from './util.mjs'
+import { ensureDir, exists, nowIso, sha256Bytes, withFileLock } from './util.mjs'
 import { ValidationError } from './validate.mjs'
 
 export const JSONL_TAIL_STATES = Object.freeze({
@@ -245,6 +245,16 @@ function appendTextSync(file, text, { mode } = {}) {
  * need idempotent event ids pass `eventId` in the record; it is preserved.
  */
 export function appendLedgerRecord(file, record, { mode, now = Date.now() } = {}) {
+  // Serialize chain-head read + append independently of the store `.lock`:
+  // some writes (hooks, replay/run helpers, tests) append without taking the
+  // store lock, and two readers of the same head would publish conflicting
+  // `seq`/`prevHash` values. The lock lives under `.tx/` which is already
+  // machine-local and ignored by git.
+  const lockPath = path.join(path.dirname(file), '.tx', 'ledger-append.lock')
+  return withFileLock(lockPath, () => appendLedgerRecordLocked(file, record, { mode, now }), { timeoutMs: 2000 })
+}
+
+function appendLedgerRecordLocked(file, record, { mode, now = Date.now() } = {}) {
   assertJsonlComplete(file)
   const previousBytes = exists(file) ? fs.readFileSync(file) : Buffer.alloc(0)
   const lines = previousBytes.toString('utf8').split('\n').filter((line) => line.trim() !== '')
@@ -333,6 +343,7 @@ export function verifyLedgerIntegrity(file) {
   }
   base.records = rows.length
   if (base.issues.length > 0) {
+    base.mode = rows.length > 0 ? 'damaged' : 'empty'
     base.ok = false
     if (base.issues.length > MAX_REPORTED_CHAIN_ISSUES) base.issues.length = MAX_REPORTED_CHAIN_ISSUES
     return base

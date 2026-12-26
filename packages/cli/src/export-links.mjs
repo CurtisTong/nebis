@@ -405,6 +405,7 @@ export function planExport(
             action: 'create',
             reason: null,
             level: 'team',
+            ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
             mandatory: true,
             note: 'mandatory team policy overrides project copy',
           })

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { MANIFEST, ResolutionBlockedError, bumpSkillVersion, manifestText, releaseDigest, snapshot } from './plan.mjs'
-import { RegistryError, SKILL_NAME, readSkillText, skillHash } from './store.mjs'
+import { RegistryError, SKILL_NAME, packageDigestFromFiles, readSkillText, skillHash } from './store.mjs'
 
 /**
  * Writing the published directory.
@@ -241,6 +241,7 @@ export function rollbackSkill({ outDir, skill, to = null, reason, write = false,
     status: 'published',
     version: nextVersion,
     sha256: target.sha256,
+    packageDigest: packageDigestFromFiles([{ path: 'SKILL.md', data: Buffer.from(body, 'utf8') }]),
     history: nextHistory,
     reason: reason.trim(),
   }
