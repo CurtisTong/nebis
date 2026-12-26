@@ -189,8 +189,13 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 
 ### 阶段 3（9 个月后）：按证据决定是否扩展
 
-- **C4 运行时符合性**：仅当宿主提供可用的工具调用遥测或 pre-tool hook，且阶段 2 有真实企业需求时，另立 RFC。需要新采集 schema、隐私边界、缺失遥测的 fail-closed 语义。
-- **AEOP / 回归评估方向**：暂不作为产品线。当前 ledger/replay 不是回归基准数据集；转向 AEOP 需要独立评估协议、指标与竞争定位，且与阶段 1 叙事争夺资源。只在阶段 1–2 出现明确需求与采用信号后再评估。
+2026-12-26 社区调研（[研究备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md)）后，候选优先级调整为：
+
+- **阶段 3 前置 P0：整包完整性与 provenance**。现有团队清单只固定 `SKILL.md` 摘要，而导出/宿主加载的是整个技能目录；辅助脚本与随包文件应纳入发布摘要，并评估与 `skills-lock.json` v2 整目录 `computedHash` 的互操作。此项优先于 C4/AEOP，另立 SPEC/RFC，不破坏现有命令面与离线红线。
+- **P1：外部扫描结果适配层**。允许把外部 scanner 的 JSON/SARIF 结果作为只读 advisory 证据接入诊断/ledger，由团队策略决定阻断；默认仅展示，不得把第三方 `Safe` 写成 nebis `verified`，也不自建通用注入检测器。
+- **P1（C4 前置）：执行证据接入契约**。另立 RFC 定义只读 evidence schema，消费宿主工具调用遥测、沙箱 trace 或 OTel spans；区分 `unobserved` 与已观测合规/违规，缺失遥测不得当作通过。不自建沙箱或防火墙。
+- **C4 运行时符合性**：仅在执行证据契约落地且真实试点有明确需求后，再另立 RFC 讨论强制执行集成。
+- **AEOP / 回归评估方向**：优先级最低。宿主已内置技能 baseline eval；当前 ledger/replay 不是回归基准数据集，除非出现明确且非宿主内置可满足的需求，否则不启动独立评估平台。
 
 ---
 
@@ -246,5 +251,6 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 - **2026-12-26**：初稿（Proposed）。基于现有签名、团队策略、evidence/replay 与 doctor 能力审计，提出定位切换到 Agent Skills 供应链与采纳闸门，并明确 C1–C4 能力边界与分阶段范围。
 - **2026-12-26**：接受（Accepted）并按建议默认拍板 OC-1 至 OC-6；完成阶段 0：更新中英文 README 定位、Quick start 与证据边界表述，修订 RFC-0002 §1 与修订记录。阶段 1 尚未实施。
 - **2026-12-26**：阶段 1 SPEC-15 与阶段 2 SPEC-16 已实现；阶段 1→2 采用门槛仍未验证，后续验证与阶段 3 决策安排见 [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)。
+- **2026-12-26**：社区调研后修订阶段 3 候选顺序：整包完整性/provenance 列为 P0 前置，增加外部扫描结果适配与执行证据接入契约（P1），C4 降级为 P2 前置后再评估，AEOP 保持最低优先级；详见 [研究备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md)。
 - **2026-12-26**：阶段 1 实现完成（[SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)）：`doctor --skills` 逐技能信任报告、`export` 与 `remote team validate` 统一准入、`policy.skills.staticFindings` 策略与多公钥轮换；阶段 2+ 仍未启动。
 - **2026-12-26**：阶段 2 实现完成（[SPEC-16](./spec-16-enterprise-governance-control-plane.zh-CN.md)）：`policy.skills` 技能/签名者白黑名单、限时静态发现审批豁免、`report --skill-admissions` 离线审计、CI 机器可读信任报告模板与宿主写入前预检；阶段 1→2 采用门槛仍需试点/反馈清单验证，阶段 3 未启动。
