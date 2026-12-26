@@ -430,24 +430,34 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   }
 
   const skillProblems = []
+  const skillSourceProblems = [...inheritedProblems]
   let loadedTeamSkills = []
   const skillsDir = path.join(root, 'skills')
   if (isDirectory(skillsDir)) {
     try {
       loadedTeamSkills = readTeamSkills(root, skillProblems, manifest.governed ?? {}, effectivePolicy)
     } catch (skillErr) {
-      errors.push(err('skill-unreadable', 'skills', `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`))
+      const detail = `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`
+      errors.push(err('skill-unreadable', 'skills', detail))
+      skillSourceProblems.push({ kind: 'skill-unreadable', file: skillsDir, detail })
     }
   } else if (fs.existsSync(skillsDir)) {
     errors.push(err('skill-unreadable', 'skills', 'skills is not a directory'))
+    skillSourceProblems.push({ kind: 'skill-unreadable', file: skillsDir, detail: 'skills is not a directory' })
   }
   const skillTrust = diagnoseTeamSkills({
     root,
     manifest,
     effectivePolicy,
-    sourceProblems: inheritedProblems,
+    sourceProblems: skillSourceProblems,
     loadedSkills: loadedTeamSkills,
     skillProblems,
+    signature: {
+      status: effectivePolicy?.skills?.requireSignature === true
+        ? (sigProblem ? 'failed' : 'verified')
+        : 'not-required',
+      problem: sigProblem,
+    },
   })
   const blocking = reportBlocking(skillTrust)
   const warnings = [...blocking.warnings]
@@ -459,7 +469,6 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
         warnings.push({ code: reason.code, file: reason.file, detail: reason.detail })
         continue
       }
-      if (sigProblem && SIGNATURE_CODES.has(sigProblem.kind) && reason.code === sigProblem.kind) continue
       errors.push(err(reason.code, reason.file, reason.detail))
     }
   }

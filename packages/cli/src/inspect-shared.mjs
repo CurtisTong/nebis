@@ -56,16 +56,17 @@ export const KERNEL_PATH_ADVICE =
 export const MAX_SKILL_BYTES = 256 * 1024
 
 
-export function skillFileIssues(cwd) {
+export function skillFileIssues(cwd, { home } = {}) {
   const issues = []
+  const opts = home === undefined ? { cwd } : { cwd, home }
   for (const scope of ['project', 'user', 'builtin']) {
     // A directory with no SKILL.md is not a skill, but leaving it unreported
     // means a hand-created one (or an interrupted write) is invisible.
-    for (const name of orphanSkillDirs(scope, { cwd })) {
+    for (const name of orphanSkillDirs(scope, opts)) {
       issues.push({ scope, name, bytes: 0, problem: 'no-skill-md', detail: 'no SKILL.md in this directory' })
     }
-    for (const name of listSkills(scope, { cwd })) {
-      const file = path.join(skillDir(scope, name, { cwd }), 'SKILL.md')
+    for (const name of listSkills(scope, opts)) {
+      const file = path.join(skillDir(scope, name, opts), 'SKILL.md')
       let bytes
       try {
         bytes = fs.readFileSync(file)

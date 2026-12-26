@@ -289,7 +289,7 @@ export function buildAuditReport(scope, cwd, { now = Date.now(), home = os.homed
             appendLedger(scope, preflight.ledgerRecord, { cwd, home })
             memorySkillRefreshed = false
           } else {
-            const rebuilt = generateMemorySkill(scope, { cwd })
+            const rebuilt = generateMemorySkill(scope, { cwd, home })
             if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd, home })
             memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
           }

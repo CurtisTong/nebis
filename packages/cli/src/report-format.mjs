@@ -152,36 +152,39 @@ export function formatReport(report) {
     )
     for (const event of sa.events) {
       lines.push(
-        `  ${event.ts ?? (zh ? '日期未知' : 'date-unknown')}  source=${event.source ?? 'unknown'}  ok=${event.ok}  ` +
-          `team=${oneLine(event.teamId ?? 'unknown', 80)}  policyHash=${event.policyHash ?? 'unknown'}`,
+        `  ${oneLine(event.ts ?? (zh ? '日期未知' : 'date-unknown'), 64)}  ` +
+          `source=${oneLine(event.source ?? 'unknown', 80)}  ok=${event.ok}  ` +
+          `team=${oneLine(event.teamId ?? 'unknown', 80)}  policyHash=${oneLine(event.policyHash ?? 'unknown', 80)}`,
       )
       for (const decision of event.decisions) {
-        const reasons = decision.reasons?.length ? ` reasons=${decision.reasons.join(',')}` : ''
-        const exemptions = decision.exemptions?.length
-          ? ` exemptions=${decision.exemptions.map((entry) => entry.code).join(',')}`
+        const reasons = decision.reasons?.length
+          ? ` reasons=${decision.reasons.map((code) => oneLine(code, 80)).join(',')}`
           : ''
-        lines.push(`    ${decision.skill}  ${decision.admission}${reasons}${exemptions}`)
+        const exemptions = decision.exemptions?.length
+          ? ` exemptions=${decision.exemptions.map((entry) => oneLine(entry.code, 80)).join(',')}`
+          : ''
+        lines.push(`    ${oneLine(decision.skill, 120)}  ${decision.admission}${reasons}${exemptions}`)
       }
     }
     for (const row of sa.bySkill) {
       lines.push(
-        `  skill ${row.skill}: admitted=${row.admitted} denied=${row.denied} excluded=${row.excluded} ` +
-          `unknown=${row.unknown} last=${row.lastAdmission}${row.lastTs ? ` at=${row.lastTs}` : ''}` +
+        `  skill ${oneLine(row.skill, 120)}: admitted=${row.admitted} denied=${row.denied} excluded=${row.excluded} ` +
+          `unknown=${row.unknown} last=${row.lastAdmission}${row.lastTs ? ` at=${oneLine(row.lastTs, 64)}` : ''}` +
           (row.reasons.length > 0
-            ? ` reasons=${row.reasons.map((entry) => `${entry.code}:${entry.count}`).join(',')}`
+            ? ` reasons=${row.reasons.map((entry) => `${oneLine(entry.code, 80)}:${entry.count}`).join(',')}`
             : ''),
       )
       for (const exemption of row.exemptions) {
         lines.push(
-          `    exemption=${exemption.code} approvedBy=${oneLine(exemption.approvedBy, 80)} ` +
-            `approvedAt=${exemption.approvedAt} expiresAt=${exemption.expiresAt}` +
+          `    exemption=${oneLine(exemption.code, 80)} approvedBy=${oneLine(exemption.approvedBy, 80)} ` +
+            `approvedAt=${oneLine(exemption.approvedAt, 32)} expiresAt=${oneLine(exemption.expiresAt, 32)}` +
             `${exemption.ticket ? ` ticket=${oneLine(exemption.ticket, 80)}` : ''} count=${exemption.count}`,
         )
       }
     }
     for (const warning of sa.warnings) {
       lines.push(
-        `  WARNING ${warning.code}${warning.line ? ` line=${warning.line}` : ''} ${oneLine(warning.detail, 200)}`,
+        `  WARNING ${oneLine(warning.code, 80)}${warning.line ? ` line=${warning.line}` : ''} ${oneLine(warning.detail, 200)}`,
       )
     }
   }

@@ -101,16 +101,16 @@ function skillNameFromProblem(item, root) {
  * escaping the team root. Validation of size/encoding/frontmatter stays in
  * readTeamSkills; this helper only supplies text when a skill was skipped.
  */
-function readTeamSkillText(root, name) {
+function readTeamSkillText(root, name, rootReal = null) {
   const dir = path.join(root, 'skills', name)
   const file = path.join(dir, 'SKILL.md')
   try {
-    const rootReal = fs.realpathSync(root)
+    const resolvedRoot = rootReal ?? fs.realpathSync(root)
     const dirStat = fs.lstatSync(dir)
     const fileStat = fs.lstatSync(file)
     if (dirStat.isSymbolicLink() || fileStat.isSymbolicLink() || !fileStat.isFile()) return null
     const realFile = fs.realpathSync(file)
-    const rel = path.relative(rootReal, realFile)
+    const rel = path.relative(resolvedRoot, realFile)
     if (rel.startsWith('..') || path.isAbsolute(rel)) return null
     const bytes = fs.readFileSync(file)
     if (bytes.length > MAX_SKILL_BYTES) return null
@@ -288,11 +288,18 @@ export function diagnoseTeamSkills({
   loadedSkills: givenLoaded,
   skillProblems: givenSkillProblems,
   node: givenNode,
+  signature: givenSignature,
   home = os.homedir(),
   env = process.env,
   now = Date.now(),
 } = {}) {
   const absRoot = path.resolve(root ?? '.')
+  let rootReal = null
+  try {
+    rootReal = fs.realpathSync(absRoot)
+  } catch {
+    /* a missing root is reported through readManifest */
+  }
   let manifest = givenManifest
   let manifestProblems = []
   if (manifest === undefined) {
@@ -319,7 +326,19 @@ export function diagnoseTeamSkills({
   const requireSignature = effectivePolicy?.skills?.requireSignature === true
   let sigStatus = 'unknown'
   let sigProblem = null
-  if (!manifest) {
+  if (givenSignature && typeof givenSignature === 'object' && typeof givenSignature.status === 'string') {
+    // A caller that already verified the signature (for example
+    // validateTeamRepo) passes its verdict so the digest and Ed25519 check do
+    // not run twice over the same manifest.
+    sigStatus = givenSignature.status
+    sigProblem = givenSignature.problem ?? null
+    if (sigProblem) {
+      sourceProblems = dedupeProblems([
+        ...sourceProblems,
+        problemOf(sigProblem, absRoot),
+      ])
+    }
+  } else if (!manifest) {
     sigStatus = 'unknown'
   } else if (!effectivePolicy) {
     sigStatus = 'unknown'
@@ -339,7 +358,7 @@ export function diagnoseTeamSkills({
   }
 
   const nonSignatureSourceProblems = sourceProblems.filter((item) => !SIGNATURE_CODES.has(item.code))
-  const usable =
+  let usable =
     Boolean(manifest) &&
     sigStatus !== 'failed' &&
     sigStatus !== 'unknown' &&
@@ -399,20 +418,32 @@ export function diagnoseTeamSkills({
       } catch (err) {
         loaded = []
         rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${err.code ?? err.message})` }]
+        sourceProblems = dedupeProblems([...sourceProblems, problemOf(rawProblems[0], absRoot)])
+        usable = false
       }
     }
     loaded = Array.isArray(loaded) ? loaded : []
     const loadedByName = new Map(loaded.map((skill) => [skill.name, skill]))
     const problemsByName = new Map()
+    let unmappedProblems = false
     for (const item of rawProblems ?? []) {
       const name = skillNameFromProblem(item, absRoot)
-      if (!name) continue
+      const normalized = problemOf(item, absRoot)
+      if (!name) {
+        // A directory-level or otherwise unattributable problem still makes
+        // the source untrustworthy; dropping it would let doctor/export report
+        // a clean report for a skills tree that could not be read.
+        sourceProblems = dedupeProblems([...sourceProblems, normalized])
+        unmappedProblems = true
+        continue
+      }
       const list = problemsByName.get(name) ?? []
-      list.push(problemOf(item, absRoot))
+      list.push(normalized)
       problemsByName.set(name, list)
     }
+    if (unmappedProblems) usable = false
     const staticPolicyBlock = effectivePolicy?.skills?.staticFindings === 'block'
-    const policyUnknown = nonSignatureSourceProblems.length > 0
+    const policyUnknown = sourceProblems.some((item) => !SIGNATURE_CODES.has(item.code))
     const today = new Date(now).toISOString().slice(0, 10)
     const denyList = Array.isArray(effectivePolicy?.skills?.deniedSkills) ? effectivePolicy.skills.deniedSkills : []
     const allowList = Array.isArray(effectivePolicy?.skills?.allowedSkills) ? effectivePolicy.skills.allowedSkills : null
@@ -424,7 +455,7 @@ export function diagnoseTeamSkills({
       const revoked = state.status === 'revoked'
       const loadedSkill = loadedByName.get(name)
       const fileRel = `skills/${name}/SKILL.md`
-      const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name)
+      const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name, rootReal)
       const reasons = (problemsByName.get(name) ?? []).map((item) => ({ ...item }))
 
       if (!loadedSkill && !revoked && reasons.length === 0) {
@@ -517,10 +548,11 @@ export function diagnoseTeamSkills({
       }
 
       let digest
-      if (state.sha256 && text !== null) {
-        digest = sha256(text) === state.sha256 ? 'matched' : 'mismatched'
+      const actualHash = loadedSkill?.hash ?? (text !== null ? sha256(text) : null)
+      if (state.sha256 && actualHash !== null) {
+        digest = actualHash === state.sha256 ? 'matched' : 'mismatched'
       } else if (state.sha256) {
-        digest = loadedSkill && loadedSkill.hash === state.sha256 ? 'matched' : 'unknown'
+        digest = 'unknown'
       } else {
         const digestRequired =
           effectivePolicy?.skills?.requireDigest === true ||
@@ -605,7 +637,7 @@ export function diagnoseLocalSkills({
   home = os.homedir(),
   scopes = ['project', 'user', 'builtin'],
 } = {}) {
-  const issues = skillFileIssues(cwd)
+  const issues = skillFileIssues(cwd, { home })
   const issuesByKey = new Map(issues.map((item) => [`${item.scope}/${item.name}`, item]))
   const reports = []
   for (const scope of scopes) {
@@ -765,11 +797,11 @@ export function renderSkillTrustLines(skillTrust, { zh = false } = {}) {
         .map((item) => item.code)
         .filter((code, index, all) => all.indexOf(code) === index)
       lines.push(
-        `  ${skill.scope}/${skill.skill}  ${skill.admission}  ` +
+        `  ${oneLine(skill.scope, 32)}/${oneLine(skill.skill, 120)}  ${skill.admission}  ` +
         `signature=${checks.releaseSignature} digest=${checks.digest} policy=${checks.policy} ` +
         `frontmatter=${checks.frontmatter} findings=${checks.staticFindings.length} ` +
         `runtimeConformance=${checks.runtimeConformance} exemptions=${(skill.exemptions ?? []).length}` +
-        (codes.length > 0 ? ` reasons=${codes.join(',')}` : ''),
+        (codes.length > 0 ? ` reasons=${codes.map((code) => oneLine(code, 80)).join(',')}` : ''),
       )
       for (const finding of checks.staticFindings) {
         lines.push(`    finding=${finding.code} source=${finding.source} severity=${finding.severity} ${finding.detail}`)
