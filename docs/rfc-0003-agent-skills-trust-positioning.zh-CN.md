@@ -206,6 +206,8 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 
 反指标：只增加文档访问量但没有团队仓库签名/校验信号；诊断大量误报导致用户习惯性忽略；把 `unknown` 展示成通过。
 
+后续执行安排见 [阶段 2 后续规划：采用门槛验证与阶段 3 决策](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)。
+
 ---
 
 ## 7. 与 RFC-0002 的关系及不变约束
@@ -243,5 +245,6 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 
 - **2026-12-26**：初稿（Proposed）。基于现有签名、团队策略、evidence/replay 与 doctor 能力审计，提出定位切换到 Agent Skills 供应链与采纳闸门，并明确 C1–C4 能力边界与分阶段范围。
 - **2026-12-26**：接受（Accepted）并按建议默认拍板 OC-1 至 OC-6；完成阶段 0：更新中英文 README 定位、Quick start 与证据边界表述，修订 RFC-0002 §1 与修订记录。阶段 1 尚未实施。
+- **2026-12-26**：阶段 1 SPEC-15 与阶段 2 SPEC-16 已实现；阶段 1→2 采用门槛仍未验证，后续验证与阶段 3 决策安排见 [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)。
 - **2026-12-26**：阶段 1 实现完成（[SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)）：`doctor --skills` 逐技能信任报告、`export` 与 `remote team validate` 统一准入、`policy.skills.staticFindings` 策略与多公钥轮换；阶段 2+ 仍未启动。
 - **2026-12-26**：阶段 2 实现完成（[SPEC-16](./spec-16-enterprise-governance-control-plane.zh-CN.md)）：`policy.skills` 技能/签名者白黑名单、限时静态发现审批豁免、`report --skill-admissions` 离线审计、CI 机器可读信任报告模板与宿主写入前预检；阶段 1→2 采用门槛仍需试点/反馈清单验证，阶段 3 未启动。
