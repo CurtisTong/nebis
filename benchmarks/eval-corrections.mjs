@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Offline evaluation for correction detection (`looksLikeCorrection`,
- * `correctionCategory`, `isTemporaryCorrection` in `packages/cli/src/hook.mjs`).
+ * `correctionCategory`, `isTemporaryCorrection` in the pure leaf module
+ * `packages/cli/src/correction.mjs`).
  *
  * Usage:
  *   node benchmarks/eval-corrections.mjs [--dataset <path>] [--json] [--show-errors <n>]
@@ -16,7 +17,7 @@ import {
   isStrictCorrection,
   isTemporaryCorrection,
   looksLikeCorrection,
-} from '../packages/cli/src/hook.mjs'
+} from '../packages/cli/src/correction.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DATASET = path.join(__dirname, 'corrections', 'dataset.jsonl')

@@ -14,8 +14,8 @@ import { dayOf, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot, shouldPromote } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.mjs'
-import { StoreRecoveryError, acquireStoreLock, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
-import { appendJsonl, nowIso, oneLine, readJsonl } from './util.mjs'
+import { StoreRecoveryError, acquireStoreLock, appendLedger, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.mjs'
+import { nowIso, oneLine, readJsonl } from './util.mjs'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 
 export function cmdSkills(flags, cwd) {
@@ -427,14 +427,14 @@ export function cmdPromote(flags, cwd) {
             // human action happened. `promote` was the only write path that left
             // nothing in the audit trail, so "when was this promoted, and from
             // where" was only recoverable from a file mtime.
-            appendJsonl(layout('user', { cwd, home }).ledger, {
+            appendLedger('user', {
               ts: nowIso(),
               scope: 'user',
               event: 'memory:promote',
               id: entry?.id ?? null,
               claim: promotion.claim,
               projects: promotion.projects,
-            })
+            }, { cwd, home })
           }
         },
         { cwd, home },

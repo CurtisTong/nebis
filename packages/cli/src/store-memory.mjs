@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { appendJsonl, exists, nowIso, readJson, readJsonl, sha256, writeJson, writeJsonl } from './util.mjs'
 import { assertProposalId, ValidationError } from './validate.mjs'
-import { layout, writeMode } from './store-lock.mjs'
+import { appendLedger, layout, writeMode } from './store-lock.mjs'
 
 /* ---------------------------------------------------------------- memory */
 
@@ -42,14 +42,14 @@ export function recordDroppedTurn(scope, { tool = null, reason, detail = null } 
     // Including `layout`: a drop can be reported *because* the scope was
     // unusable, so resolving the path must be inside the guard too.
     if (scope !== 'project' && scope !== 'user') return false
-    appendJsonl(layout(scope, opts).ledger, {
+    appendLedger(scope, {
       ts: nowIso(),
       scope,
       event: 'hook:dropped',
       tool,
       reason,
       ...(detail ? { detail: String(detail).slice(0, 200) } : {}),
-    }, writeMode(scope))
+    }, opts)
     return true
   } catch {
     // Never throw from the hook path: a record about a failure is not worth
@@ -303,7 +303,7 @@ export function amendMemory(scope, proposal, opts = {}) {
   next.push(replacement)
   assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next, writeMode(scope))
-  appendJsonl(paths.ledger, {
+  appendLedger(scope, {
     ts: now,
     scope,
     event: 'memory:amend',
@@ -311,7 +311,7 @@ export function amendMemory(scope, proposal, opts = {}) {
     superseded: target.id,
     id: newId,
     ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.amend:${opts.opSeq ?? 1}` } : {}),
-  }, writeMode(scope))
+  }, opts)
   return { amended: true, id: newId, superseded: target.id }
 }
 
@@ -337,14 +337,14 @@ export function retireMemory(scope, proposal, opts = {}) {
   )
   assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next, writeMode(scope))
-  appendJsonl(paths.ledger, {
+  appendLedger(scope, {
     ts: now,
     scope,
     event: 'memory:retire',
     proposal: proposal.id,
     id: target.id,
     ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.retire:${opts.opSeq ?? 1}` } : {}),
-  }, writeMode(scope))
+  }, opts)
   return { retired: true, id: target.id }
 }
 
@@ -484,6 +484,6 @@ export function rollbackMemoryProposal(scope, { memoryRollback, ...merged }, opt
     writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } }, writeMode(scope))
     writeJsonl(paths.memory, entries, writeMode(scope))
   }
-  appendJsonl(paths.ledger, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() }, writeMode(scope))
+  appendLedger(scope, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() }, opts)
   return count
 }

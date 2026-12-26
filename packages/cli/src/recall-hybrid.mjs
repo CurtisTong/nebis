@@ -82,22 +82,7 @@ export function stemToken(word) {
   return word
 }
 
-/** Extract lexical terms (Han bigrams + ASCII identifiers) excluding stopwords. */
-export function extractTerms(normalized) {
-  const words = new Set()
-  for (const word of normalized.match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? []) {
-    if (/^\p{Script=Han}/u.test(word)) {
-      const chars = [...word]
-      for (let i = 1; i < chars.length; i += 1) words.add(chars[i - 1] + chars[i])
-    } else if (word.length > 1) {
-      words.add(word)
-    }
-  }
-  for (const word of COMMON_WORDS) words.delete(word)
-  return words
-}
-
-/** Extract term frequencies (for BM25) plus stemmed equivalents. */
+/** Extract term frequencies (for BM25) excluding stopwords in one scan. */
 export function extractTermCounts(normalized) {
   const counts = new Map()
   const add = (tok) => {
@@ -113,6 +98,11 @@ export function extractTermCounts(normalized) {
     }
   }
   return counts
+}
+
+/** Extract lexical terms (Han bigrams + ASCII identifiers) excluding stopwords. */
+export function extractTerms(normalized) {
+  return new Set(extractTermCounts(normalized).keys())
 }
 
 export function containsPhrase(text, phrase) {
@@ -339,10 +329,10 @@ export function scoreHybridDocuments(queryText, docs, { automatic = false, group
   const tokenized = docs.map((doc) => {
     const label = normalizeRecallText(doc.title ?? '')
     const content = normalizeRecallText(doc.text ?? '')
-    const labelTerms = extractTerms(label)
-    const bodyTerms = extractTerms(content)
     const labelCounts = extractTermCounts(label)
     const bodyCounts = extractTermCounts(content)
+    const labelTerms = new Set(labelCounts.keys())
+    const bodyTerms = new Set(bodyCounts.keys())
     const docTerms = new Set([...labelTerms, ...bodyTerms])
     const docStems = new Set([...docTerms].map(stemToken))
     let docLen = 0

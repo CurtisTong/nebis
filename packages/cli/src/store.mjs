@@ -35,7 +35,7 @@ import {
   ValidationError,
 } from './validate.mjs'
 import { refusalOf } from './refusal.mjs'
-import { layout, writeMode } from './store-lock.mjs'
+import { appendLedger, layout, writeMode } from './store-lock.mjs'
 
 export * from './store-lock.mjs'
 export * from './store-memory.mjs'
@@ -146,7 +146,7 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
     before,
     after: sha256(text).slice(0, 12),
   }
-  appendJsonl(paths.ledger, record, writeMode(scope))
+  appendLedger(scope, record, opts)
   return record
 }
 
@@ -162,13 +162,13 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
   const file = path.join(dir, 'SKILL.md')
   if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file), writeMode(scope))
   fs.rmSync(dir, { recursive: true, force: true })
-  appendJsonl(paths.ledger, {
+  appendLedger(scope, {
     ts: nowIso(),
     scope,
     event: 'skill:removed',
     skill: name,
     reason,
-  }, writeMode(scope))
+  }, opts)
   return { name, removed: true }
 }
 
@@ -481,13 +481,13 @@ export function closeBatch(scope, { reason = 'done', produced = null } = {}, opt
     ...(produced === null ? {} : { produced }),
   }, writeMode(scope))
   fs.unlinkSync(paths.batch)
-  appendJsonl(paths.ledger, {
+  appendLedger(scope, {
     ts: nowIso(),
     scope,
     event: 'reflect:done',
     id: batch.id,
     reason,
-  }, writeMode(scope))
+  }, opts)
   return batch
 }
 
@@ -524,7 +524,7 @@ export function writeReplayRun(scope, run, opts = {}) {
   assertReplayRunId(run.id)
   const file = path.join(layout(scope, opts).replayRuns, `${run.id}.json`)
   writeJsonAtomic(file, run, writeMode(scope))
-  appendJsonl(layout(scope, opts).ledger, {
+  appendLedger(scope, {
     ts: nowIso(),
     scope,
     event: 'replay:run',
@@ -541,7 +541,7 @@ export function writeReplayRun(scope, run, opts = {}) {
     ...(Object.prototype.hasOwnProperty.call(run, 'candidateHash') ? { candidateHash: run.candidateHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'targetHash') ? { targetHash: run.targetHash } : {}),
     ...(typeof run.evidence?.policyHash === 'string' ? { policyHash: run.evidence.policyHash } : {}),
-  }, writeMode(scope))
+  }, opts)
   return file
 }
 
@@ -593,13 +593,13 @@ export function writeProposal(scope, proposal, opts = {}) {
   assertProposalId(p.id)
   if (p.scope === 'skill') assertProposalSkillName(p.target)
   writeJson(path.join(paths.pending, `${p.id}.json`), p, writeMode(scope))
-  appendJsonl(paths.ledger, {
+  appendLedger(scope, {
     ts: nowIso(),
     scope,
     event: 'proposal',
     id: p.id,
     risk: p.risk,
-  }, writeMode(scope))
+  }, opts)
   return p
 }
 
@@ -722,7 +722,7 @@ export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
   writeJson(dest, proposal, writeMode(scope))
   fs.unlinkSync(src)
   if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
-    appendJsonl(paths.ledger, {
+    appendLedger(scope, {
       ts: nowIso(),
       scope,
       event: `proposal:${to}`,
@@ -731,7 +731,7 @@ export function moveProposal(scope, id, from, to, extra = {}, opts = {}) {
       ...(txId ? { txId } : {}),
       ...(eventId ? { eventId } : {}),
       ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
-    }, writeMode(scope))
+    }, opts)
   }
   return proposal
 }
@@ -753,7 +753,7 @@ export function settleProposalIdempotent(scope, id, from, to, extra = {}, opts =
     const eventId = typeof extra.eventId === 'string' && extra.eventId ? extra.eventId : null
     const txId = typeof extra.txId === 'string' && extra.txId ? extra.txId : null
     if (eventId && !ledgerHasEventId(paths.ledger, eventId)) {
-      appendJsonl(paths.ledger, {
+      appendLedger(scope, {
         ts: nowIso(),
         scope,
         event: `proposal:${to}`,
@@ -762,7 +762,7 @@ export function settleProposalIdempotent(scope, id, from, to, extra = {}, opts =
         ...(txId ? { txId } : {}),
         eventId,
         ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
-      }, writeMode(scope))
+      }, opts)
     }
     return readJson(dest)
   }

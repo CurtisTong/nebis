@@ -8,7 +8,7 @@
 
 import os from 'node:os'
 import { ValidationError, assertSkillName } from './validate.mjs'
-import { acquireStoreLock, appendUsage, listProposals, memoryHash, readMemory, readSkill, readUsage } from './store.mjs'
+import { StoreRecoveryError, acquireStoreLock, appendUsage, assertNoPendingStoreTx, listProposals, memoryHash, readMemory, readSkill, readUsage } from './store.mjs'
 import { nowIso, oneLine, shortSessionId } from './util.mjs'
 import { EXIT_CODES, die, finish, out, resolveContext } from './cli-core.mjs'
 import { projectDigest } from './exposure-key.mjs'
@@ -125,6 +125,12 @@ function usageAnyScope(flags, names, scope, cwd) {
   for (const [target, list] of groups) {
     const release = acquireStoreLock(target, { cwd })
     try {
+      try {
+        assertNoPendingStoreTx(target, { cwd })
+      } catch (err) {
+        if (err instanceof StoreRecoveryError) die(err.message, 3)
+        throw err
+      }
       for (const name of list) {
         const skill = readSkill(target, name, { cwd })
         if (!skill) { unknown.push(name); continue }
@@ -227,6 +233,12 @@ export function cmdUsage(flags, args, cwd) {
 
   const release = acquireStoreLock(scope, { cwd })
   try {
+    try {
+      assertNoPendingStoreTx(scope, { cwd })
+    } catch (err) {
+      if (err instanceof StoreRecoveryError) die(err.message, 3)
+      throw err
+    }
     // Every "not here" names the scope that has it, like `versions` does.
     const missing = (message) => {
       const other = elsewhereFor(kind, name, scope, cwd)

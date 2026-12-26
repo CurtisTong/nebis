@@ -2,6 +2,15 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import {
+  FUTURE_TOLERANCE_MS,
+  MAX_REF_LENGTH,
+  MAX_SIGNAL_NAME_LENGTH,
+  MAX_SIGNAL_REFS,
+  MAX_SUMMARY_REF_CHARS,
+  MAX_SUMMARY_REFS,
+  MAX_TOOL_NAME_LENGTH,
+} from './limits.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { nowIso, oneLine, sha256, shortSessionId } from './util.mjs'
 
@@ -221,9 +230,9 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
       type: s.type,
       // Payload-derived, and never meant to carry a line break: a record is a
       // one-line summary, and the renderer must not have to defend itself.
-      name: oneLine(String(s.name ?? 'unnamed'), 64),
+      name: oneLine(String(s.name ?? 'unnamed'), MAX_SIGNAL_NAME_LENGTH),
       count: Number.isInteger(s.count) && s.count > 0 ? s.count : 1,
-      refs: Array.isArray(s.refs) ? s.refs.slice(0, 10).map((ref) => oneLine(String(ref), 200)) : [],
+      refs: Array.isArray(s.refs) ? s.refs.slice(0, MAX_SIGNAL_REFS).map((ref) => oneLine(String(ref), MAX_REF_LENGTH)) : [],
       ...(Object.keys(categories).length > 0 ? { categories } : {}),
     })
   }
@@ -237,7 +246,6 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
   // one is not: the reflection window is `ts >= since`, so a record stamped in
   // 2099 re-enters every later batch and inflates its size forever. A small
   // tolerance covers ordinary clock skew between host and kernel.
-  const FUTURE_TOLERANCE_MS = 60_000
   const parsed = typeof raw.ts === 'string' ? Date.parse(raw.ts) : NaN
   const ts =
     Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
@@ -298,7 +306,7 @@ export function normalize(raw, { tool = 'unknown', cwd = process.cwd(), source =
     // says `tool: claude-code` can still have been composed by an agent; the
     // kernel reads `source` to tell a parsed failure from an asserted one.
     source: parseSource(source),
-    tool: oneLine(adapterTool, 64),
+    tool: oneLine(adapterTool, MAX_TOOL_NAME_LENGTH),
     session: typeof given === 'string' && given.trim() ? shortSessionId(given)
       : anonymousSession(raw, { tool: adapterTool, source, cwd: effectiveCwd }),
     // `project` is derived from trusted runtimeCwd by the caller, never taken
@@ -370,8 +378,8 @@ export function summarize(record) {
   const sig = (record.signals ?? [])
     .map((s) => {
       const refs = (Array.isArray(s.refs) ? s.refs : [])
-        .slice(0, 2)
-        .map((ref) => oneLine(ref, 60))
+        .slice(0, MAX_SUMMARY_REFS)
+        .map((ref) => oneLine(ref, MAX_SUMMARY_REF_CHARS))
         .filter((ref) => ref !== '')
       const isCandidateOnly =
         s.type === 'S2' &&

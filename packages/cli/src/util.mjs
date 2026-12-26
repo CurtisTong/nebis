@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 // `oneLine` and `conflictMarker` live in a leaf module so `risk.mjs` and
 // `validate.mjs` — which import nothing — can use the same helpers.
+import { MAX_SESSION_ID_LENGTH } from './limits.mjs'
 import { conflictMarker, oneLine } from './text.mjs'
 
 export { conflictMarker, oneLine }
@@ -229,7 +230,7 @@ function removeStaleLock(lockPath, observed) {
  * plugin waiting on `record` cannot afford thirty. Waiting that long turns a
  * concurrent write into a stalled agent turn.
  */
-export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } = {}) {
+export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000, onStale } = {}) {
   const key = path.resolve(lockPath)
   ensureDir(path.dirname(lockPath))
   if (!exitHookInstalled) {
@@ -269,12 +270,14 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
       // its lock stolen while it is still working, and two writers would run.
       let ownerAlive = false
       let ownerKnown = false
+      let ownerPid = null
       let observed = null
       try {
         observed = fs.readFileSync(lockPath, 'utf8')
         const owner = Number(observed.trim().split(/\s+/)[0])
         if (Number.isInteger(owner) && owner > 0) {
           ownerKnown = true
+          ownerPid = owner
           try {
             process.kill(owner, 0)
             ownerAlive = true
@@ -295,7 +298,22 @@ export function acquireFileLock(lockPath, { timeoutMs = 2000, staleMs = 30000 } 
         }
         // Unknown owner (unparsable content) falls back to age alone.
         const stale = (ownerKnown && !ownerAlive) || (age !== null && age > staleMs && !(ownerKnown && ownerAlive))
-        if (stale && removeStaleLock(lockPath, observed)) continue
+        if (stale && removeStaleLock(lockPath, observed)) {
+          if (typeof onStale === 'function') {
+            try {
+              onStale({
+                lockPath,
+                ownerPid: ownerKnown ? ownerPid : null,
+                ownerKnown,
+                ageMs: age,
+                reason: ownerKnown && !ownerAlive ? 'dead-owner' : 'stale-age',
+              })
+            } catch {
+              /* an audit hook must never break lock recovery */
+            }
+          }
+          continue
+        }
         // Not removed: either somebody replaced the lock between our read and
         // the steal, or another waiter is stealing it right now. Fall through
         // to the normal wait so the next attempt sees the new lock.
@@ -405,8 +423,8 @@ export function readJsonl(p, { sinceMs } = {}) {
  */
 export function shortSessionId(value) {
   const text = String(value ?? 'unknown')
-  if (text.length <= 128) return text
-  return `${text.slice(0, 119)}~${sha256(text).slice(0, 8)}`
+  if (text.length <= MAX_SESSION_ID_LENGTH) return text
+  return `${text.slice(0, MAX_SESSION_ID_LENGTH - 9)}~${sha256(text).slice(0, 8)}`
 }
 
 export function sha256(text) {

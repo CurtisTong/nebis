@@ -180,6 +180,7 @@ export const PROBLEM_GROUPS = [
   ['mandatoryTeamOverrides', 'project skill shadowed by a mandatory team skill'],
   ['unreadableBatch', 'unreadable batch file'],
   ['pendingTransactions', 'unfinished or corrupted store transaction journal'],
+  ['incompleteLedgers', 'ledger with an incomplete final line'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],

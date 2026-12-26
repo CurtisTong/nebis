@@ -87,6 +87,8 @@ replay show <run>       show a recorded run
 replay --examples       print starter task cards (never writes them)
 status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
+doctor --recover-tx     preview/quarantine a stuck transaction journal (--write)
+doctor --repair-ledger  preview/repair a torn ledger.jsonl tail (--write)
 adapters                capability tiers and package versions
 adapters --apply        plan host wiring (hooks, plugins or MCP config; dry run); --write to apply
 adapters --uninstall    remove the managed hook entries or mcpServers.nebis

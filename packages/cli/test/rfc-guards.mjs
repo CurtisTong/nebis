@@ -398,6 +398,18 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
 })
 
+test('correction primitives: pure leaf module is decoupled from hook internals', () => {
+  const read = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')
+  assert.deepEqual(importedSpecifiers(read('correction.mjs')), ['./limits.mjs'], 'correction.mjs depends only on the pure limits leaf')
+  assert.ok(importedSpecifiers(read('hook.mjs')).includes('./correction.mjs'), 'hook.mjs builds on correction.mjs')
+  const evalSpecifiers = importedSpecifiers(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'eval-corrections.mjs'), 'utf8'))
+  assert.ok(
+    evalSpecifiers.includes('../packages/cli/src/correction.mjs'),
+    'eval-corrections imports the public correction primitive',
+  )
+  assert.ok(!evalSpecifiers.some((specifier) => specifier.endsWith('/hook.mjs')), 'eval-corrections does not import hook internals')
+})
+
 test('module graph: packages/cli/src imports are acyclic', () => {
   const graph = new Map()
   for (const name of srcFiles()) {

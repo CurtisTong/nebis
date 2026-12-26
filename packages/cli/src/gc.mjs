@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, layout, listProposals } from './store.mjs'
+import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, layout, listProposals } from './store.mjs'
 import { oneLine } from './text.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 import { summarizeQueue } from './views.mjs'
@@ -427,14 +427,14 @@ export function applyGc(plan, { write = false } = {}) {
       const batch = JSON.parse(fs.readFileSync(file, 'utf8'))
       if (typeof batch?.produced !== 'number') continue
       if (alreadyRecorded.has('*') || alreadyRecorded.has(batch.id)) continue
-      appendJsonl(paths.ledger, {
+      appendLedger(plan.scope, {
         ts: nowIso(),
         scope: plan.scope,
         event: 'batch:pruned',
         id: batch.id ?? null,
         produced: batch.produced,
         records: Array.isArray(batch.records) ? batch.records.length : 0,
-      })
+      }, { cwd: plan.cwd, home: plan.home })
       alreadyRecorded.add(batch.id)
     } catch {
       /* a batch that cannot be read leaves no verdict behind */

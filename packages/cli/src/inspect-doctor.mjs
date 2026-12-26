@@ -15,7 +15,7 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, TX_STATES, acquireStoreLock, batchAge, inspectStoreTx, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, quarantineStoreTx, readBatch, readCounter, readMemory, readPendingStoreTx, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, txJournalPath, withStoreLock, writeSkill } from './store.mjs'
+import { JSONL_TAIL_STATES, MACHINE_LOCAL_ENTRIES, StoreRecoveryError, TX_STATES, acquireStoreLock, batchAge, inspectJsonlTail, inspectStoreTx, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, quarantineStoreTx, readBatch, readCounter, readMemory, readPendingStoreTx, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, repairLedgerTail, retireMemory, rollbackMemoryProposal, summarizeBatch, txJournalPath, withStoreLock, writeMode, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
@@ -25,6 +25,48 @@ import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 
 export function cmdDoctor(flags, cwd) {
+  if (flags['repair-ledger']) {
+    const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'user']
+    const results = []
+    for (const scope of scopes) {
+      const file = layout(scope, { cwd }).ledger
+      const info = inspectJsonlTail(file)
+      if (info.state !== JSONL_TAIL_STATES.TORN) continue
+      if (flags.write) {
+        const repaired = withStoreLock(
+          scope,
+          () => repairLedgerTail(file, { scope, mode: writeMode(scope), reason: 'doctor:repair-ledger' }),
+          { cwd },
+        )
+        results.push({ scope, ...repaired })
+      } else {
+        results.push({
+          scope,
+          repaired: false,
+          dryRun: true,
+          state: info.state,
+          file,
+          tailBytes: info.tailBytes,
+          tailStart: info.tailStart,
+          parseable: info.parseable,
+          sha256: info.sha256,
+          action: info.parseable ? 'would-terminate' : 'would-quarantine',
+        })
+      }
+    }
+    const text =
+      results.length === 0
+        ? 'No torn ledger tails found.'
+        : results
+            .map((r) =>
+              r.repaired
+                ? `[${r.scope}] ${r.action} torn ledger tail (${r.tailBytes} byte(s)${r.archivedFile ? `, archived ${r.archivedFile}` : ''}) and recorded the repair in ledger.jsonl`
+                : `[${r.scope}] dry-run: would ${r.action.replace('would-', '')} ${r.tailBytes} torn ledger byte(s) at ${r.file} (re-run with --write to apply)`,
+            )
+            .join('\n')
+    out({ repairLedger: true, dryRun: !flags.write, results }, flags.json, text)
+    return
+  }
   if (flags['recover-tx']) {
     const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'user']
     const results = []
@@ -547,7 +589,26 @@ export function cmdDoctor(flags, cwd) {
       })
     }
   }
+  const incompleteLedgers = []
+  for (const scope of ['project', 'user']) {
+    const file = layout(scope, { cwd }).ledger
+    const info = inspectJsonlTail(file)
+    if (info.state !== JSONL_TAIL_STATES.TORN) continue
+    incompleteLedgers.push({
+      scope,
+      file,
+      tailBytes: info.tailBytes,
+      tailStart: info.tailStart,
+      parseable: info.parseable,
+      sha256: info.sha256,
+      detail:
+        `ledger.jsonl ends with ${info.tailBytes} incomplete byte(s) at offset ${info.tailStart}; ` +
+        'writes will refuse until repaired',
+      advice: 'run `nebis doctor --repair-ledger --write` to preserve the tail and record the repair',
+    })
+  }
   const defects = {
+    incompleteLedgers,
     // Not on PATH means every wired hook fails silently: the loop records
     // nothing, ever. That is a bigger problem than a missing plugin, and it used
     // to be a line under the header while the verdict counted only plugins.

@@ -347,7 +347,7 @@ Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal
 
 ## The audit trail
 
-`ledger.jsonl` is append-only and records every store mutation (`skill:write`, `proposal:*`, `memory:*`, `batch:pruned`, `hook:dropped`).
+`ledger.jsonl` is append-only and records every store mutation (`skill:write`, `proposal:*`, `memory:*`, `batch:pruned`, `hook:dropped`, `lock:stale-recovered`, `tx:quarantined`, `ledger:tail-repaired`).
 
 ## Observability and funnel reports
 
@@ -356,13 +356,13 @@ Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal
 
 ## Concurrency and corrupt files
 
-Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip instead of stalling host turns) and write atomically via temp file + rename.
+Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip instead of stalling host turns) and write atomically via temp file + rename. Lock files carry `{ pid, timestamp }`; a dead owner or an aged lock is recovered with a `.steal` marker and recorded as `lock:stale-recovered` in `ledger.jsonl`. A pending transaction journal (`.tx/active.json`) blocks durable store write commands until `proposal` recovery or `nebis doctor --recover-tx --write` resolves it.
 
 | File | Behavior when corrupt or invalid |
 |---|---|
 | `queue/*.jsonl`, `usage.jsonl`, `stats/daily.jsonl`, `replay/*` | Unreadable lines/files skipped and named in warnings |
 | `memory.jsonl` | Read-only views keep parsing; `export --write` refuses (`exit 3`) |
-| `ledger.jsonl`, `proposals/*` | Readable items kept; `gc` stops pruning to protect rollback targets |
+| `ledger.jsonl`, `proposals/*` | Readable items kept; a torn final ledger line is tolerated for reading but blocks appends; `nebis doctor --repair-ledger --write` preserves unparseable bytes in `.ledger-quarantine/` and logs `ledger:tail-repaired`; `gc` stops pruning to protect rollback targets |
 | `counter.json`, `batch.json`, `config.json` | `config.json` falls back to defaults; `counter`/`batch` heal on `record` and refuse on `status`/`reflect` |
 | `SKILL.md` (conflict / `>256 KiB` / bad frontmatter) | Flagged by `doctor` and excluded from `export --write` |
 

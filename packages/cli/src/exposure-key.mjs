@@ -3,6 +3,7 @@ import path from 'node:path'
 import { layout, readUsage } from './store.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { isFixture } from './lifecycle.mjs'
+import { isValidToolId } from './limits.mjs'
 import { appendJsonl, sha256, shortSessionId } from './util.mjs'
 
 // 曝光键与曝光日志：recall 的 L1 记录路径和统计模块共享的最小层。
@@ -12,11 +13,10 @@ const digest = (value) => sha256(value).slice(0, 24)
 export const sourceId = (item) => item.scope ? `${item.scope}:${item.knowledgeId}` : item.knowledgeId
 const directory = (scope, cwd) => path.join(layout(scope, { cwd }).stats, 'recalls')
 export const versionedId = /^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
-// `tool` is a plain identifier, not a closed set of hosts: any well-formed id is
-// accepted, and the shape matches the write side (import.mjs SAFE_TOOL), dots
+// `tool` is a plain identifier, not a closed set of hosts: any id accepted by
+// the shared limits.mjs shape matches the write side (import.mjs), dots
 // included, so a third-party adapter id the kernel can record never becomes an
 // unreadable history row later.
-const toolId = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 
 // 只保存会话与所在项目的摘要，不保存提示、正文、原始会话 ID 或机器路径。
 export function projectDigest(cwd) {
@@ -64,7 +64,7 @@ export function exposureWindow(scope, cwd, start, now, warnings) {
           continue
         }
         const ts = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
-        if (!Number.isFinite(ts) || typeof row?.tool !== 'string' || !toolId.test(row.tool) ||
+        if (!Number.isFinite(ts) || !isValidToolId(row?.tool) ||
             (row.headerBytes !== undefined && (!Number.isSafeInteger(row.headerBytes) || row.headerBytes < 0)) ||
             ![row.session, row.project].every((v) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) || !row.items.length ||
             !row.items.every((item) => typeof item?.knowledgeId === 'string' && versionedId.test(item.knowledgeId) &&

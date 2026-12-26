@@ -3520,7 +3520,7 @@ check('the trust table states the bounds the code enforces', () => {
 
   const validate = fs.readFileSync(path.join(root, 'cli', 'src', 'validate.mjs'), 'utf8')
   const exportSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'export.mjs'), 'utf8')
-  const hookSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'hook.mjs'), 'utf8')
+  const limitsSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'limits.mjs'), 'utf8')
   const grab = (src, re) => Number((re.exec(src) ?? [])[1])
 
   const bounds = {
@@ -3529,7 +3529,7 @@ check('the trust table states the bounds the code enforces', () => {
     'claim limit': grab(validate, /proposal\.claim\.length > (\d+)/),
     'MAX_CLAIM_CHARS': grab(exportSrc, /MAX_CLAIM_CHARS = (\d+)/),
     'MAX_MEMORY_ENTRIES': grab(exportSrc, /MAX_MEMORY_ENTRIES = (\d+)/),
-    'transcript MiB': grab(hookSrc, /MAX_TRANSCRIPT_BYTES = (\d+) \* 1024 \* 1024/),
+    'transcript MiB': grab(limitsSrc, /MAX_TRANSCRIPT_BYTES = (\d+) \* 1024 \* 1024/),
   }
   for (const [name, value] of Object.entries(bounds)) {
     if (!Number.isFinite(value) || value === 0) throw new Error(`could not read ${name} from the code`)

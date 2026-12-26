@@ -206,11 +206,23 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         if (promotedOnly && !promotedMemory(entry)) continue
         const claim = oneLine(entry.claim)
         const key = claimKey(claim)
-        if (seen?.size && seen.has(historyId(scopes[0], scope, `memory:${entry.id}@${memoryHash(entry)}`))) knownClaims.add(key)
+        let cachedHash
+        const hashOf = () => {
+          if (cachedHash === undefined) cachedHash = memoryHash(entry)
+          return cachedHash
+        }
+        if (seen?.size && seen.has(historyId(scopes[0], scope, `memory:${entry.id}@${hashOf()}`))) knownClaims.add(key)
         if (!claim || !key || seenClaims.has(key)) continue
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
-        if (!stackAllowed(activeStacks, declaredMemoryStacks(entry, tags))) continue
-        const applicability = evaluateApplicability(normalizeApplicability(entry), appContext)
+        if (activeStacks.size > 0) {
+          const declared = tags.length > 0 || Array.isArray(entry.stack) ? declaredMemoryStacks(entry, tags) : []
+          if (!stackAllowed(activeStacks, declared)) continue
+        }
+        const hasApplicability = entry.applicability !== undefined || entry.paths !== undefined ||
+          entry.taskTypes !== undefined || entry.os !== undefined || entry.languages !== undefined
+        const applicability = hasApplicability
+          ? evaluateApplicability(normalizeApplicability(entry), appContext)
+          : { applicable: true, boost: 1 }
         if (!applicability.applicable) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
         const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
@@ -221,12 +233,12 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         pool.push({
           doc: { title: [tags.join(' '), when].filter(Boolean).join(' '), text: claim, aliases },
           key,
+          versionOf: () => hashOf(),
           meta: {
             kind: 'memory',
             assetClass: 'knowledge',
             id: documents ? entry.id : oneLine(entry.id),
             scope,
-            version: memoryHash(entry),
             text: claim.length > 500 ? `${claim.slice(0, 499)}…` : claim,
             truncated: claim.length > 500,
             confidence,
@@ -249,7 +261,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       }
     }
     if (promotedOnly) continue
-    const team = scope === 'team' ? teamForConfig(config, { cwd }) : null
+    const team = scope === 'team' ? (preloadedTeam ?? teamForConfig(config, { cwd })) : null
     if (team?.problems.length) warnings.push(`team: ${team.problems.length} problem(s), check nebis doctor`)
     const skills = team?.skills ?? listSkills(scope, { cwd }).map((name) => ({
       name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
@@ -312,14 +324,18 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const candidates = []
   const matchedClaimKeys = new Set()
   for (let i = 0; i < pool.length; i += 1) {
-    const { key, meta } = pool[i]
+    const { key, meta, versionOf } = pool[i]
     const relevance = scores[i]
     if (!relevance.score && !(documents && meta.mandatory === true)) continue
     if (key) {
       if (matchedClaimKeys.has(key)) continue
       matchedClaimKeys.add(key)
     }
-    candidates.push({ ...meta, ...relevance })
+    candidates.push({
+      ...meta,
+      ...(versionOf ? { version: versionOf() } : {}),
+      ...relevance,
+    })
   }
 
   for (const hit of candidates) {

@@ -31,6 +31,9 @@ import {
   assertVersionHash,
 } from './validate.mjs'
 import { refusalOf } from './refusal.mjs'
+import { JSONL_TAIL_STATES, assertJsonlComplete, inspectJsonlTail, repairLedgerTail } from './ledger.mjs'
+
+export { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail }
 
 /**
  * The store is plain files. No database, no daemon, no network.
@@ -105,6 +108,7 @@ usage.jsonl
 .lock
 .lock.steal
 .tx/
+.ledger-quarantine/
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */
@@ -149,17 +153,55 @@ export function protectStats(dir) {
   }
 }
 
+/**
+ * Append one audit row to the scope ledger, refusing to write onto a torn tail.
+ * Every ledger write goes through here; `appendJsonl` on a partial final line
+ * would splice two records into a line that no later reader can parse.
+ */
+export function appendLedger(scope, record, opts = {}) {
+  const paths = layout(scope, opts)
+  assertJsonlComplete(paths.ledger)
+  appendJsonl(paths.ledger, record, writeMode(scope))
+  return paths.ledger
+}
+
+/** Record a stale-lock recovery in the store ledger without ever failing the lock. */
+function withStaleLockAudit(scope, opts) {
+  const callerOnStale = typeof opts.onStale === 'function' ? opts.onStale : null
+  return {
+    ...opts,
+    onStale(info) {
+      try {
+        appendLedger(scope, {
+          ts: nowIso(),
+          scope,
+          event: 'lock:stale-recovered',
+          lock: path.basename(info.lockPath ?? '.lock'),
+          ownerPid: info.ownerPid ?? null,
+          ageMs: Number.isFinite(info.ageMs) ? Math.max(0, Math.round(info.ageMs)) : null,
+          reason: info.reason ?? 'stale',
+        }, opts)
+      } catch {
+        /* the ledger may itself be torn or unwritable during recovery */
+      }
+      if (callerOnStale) {
+        try { callerOnStale(info) } catch { /* observer failure is not lock failure */ }
+      }
+    },
+  }
+}
+
 /** Serialize read-modify-write sequences for one scope. */
 export function withStoreLock(scope, fn, opts = {}) {
   const paths = layout(scope, opts)
   ensureStoreRoot(scope, paths.root)
-  return withFileLock(path.join(paths.root, '.lock'), fn, opts)
+  return withFileLock(path.join(paths.root, '.lock'), fn, withStaleLockAudit(scope, opts))
 }
 
 export function acquireStoreLock(scope, opts = {}) {
   const paths = layout(scope, opts)
   ensureStoreRoot(scope, paths.root)
-  return acquireFileLock(path.join(paths.root, '.lock'), opts)
+  return acquireFileLock(path.join(paths.root, '.lock'), withStaleLockAudit(scope, opts))
 }
 
 /* ----------------------------------------------------- store tx journal */
@@ -342,7 +384,7 @@ export function quarantineStoreTx(scope, { reason = 'manual-recovery', ...opts }
   writeJsonAtomic(diagnosticFile, diag, { ...writeMode(scope), fsync: true })
   finishStoreTx(scope, opts)
   try {
-    appendJsonl(paths.ledger, {
+    appendLedger(scope, {
       ts: diag.quarantinedAt,
       scope,
       event: 'tx:quarantined',
@@ -351,7 +393,7 @@ export function quarantineStoreTx(scope, { reason = 'manual-recovery', ...opts }
       proposalId: diag.proposalId,
       archivedFile: path.relative(paths.root, archivedFile),
       reason,
-    }, writeMode(scope))
+    }, opts)
   } catch {
     /* ledger may itself be unwritable during recovery; diagnostic sidecar already captured */
   }

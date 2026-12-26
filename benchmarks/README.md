@@ -5,6 +5,7 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
 ## Suites
 
 1. **Correction Detection (`benchmarks/eval-corrections.mjs`)**
+   - Imports the pure detection primitives from `packages/cli/src/correction.mjs` (dependency-free leaf module, re-exported by `hook.mjs`).
    - Dataset: `benchmarks/corrections/dataset.jsonl` (240 anonymized CN/EN/mixed utterances).
    - Labels: `isCorrection`, `category` (`explicit` / `preference` / `instruction` / `negation` / `null`), `temporary`, `slice`.
    - Metrics: Precision, Recall, F1, Accuracy, Category Accuracy on TP, layered capture (`strict` vs loose `candidate`), Temporary-flag F1 (scoped to detected corrections: `looksLikeCorrection && isTemporaryCorrection`), per-slice breakdown, and top FP/FN list.

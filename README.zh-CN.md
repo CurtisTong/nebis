@@ -351,7 +351,7 @@ nebis remote provider doctor
 
 ## 审计线索
 
-`ledger.jsonl` 采用只追加写入，记录每次状态变更（`skill:write`、`proposal:*`、`memory:*`、`batch:pruned`、`hook:dropped`）。
+`ledger.jsonl` 采用只追加写入，记录每次状态变更（`skill:write`、`proposal:*`、`memory:*`、`batch:pruned`、`hook:dropped`、`lock:stale-recovered`、`tx:quarantined`、`ledger:tail-repaired`）。
 
 ## 可观测性与漏斗报告
 
@@ -360,13 +360,13 @@ nebis remote provider doctor
 
 ## 并发与文件损坏处理
 
-读写路径通过 `.nebis/.lock` 加锁（`hook` 使用 `timeoutMs: 0` 直接跳过，避免阻塞宿主轮次），并以临时文件加原子重命名落盘。
+读写路径通过 `.nebis/.lock` 加锁（`hook` 使用 `timeoutMs: 0` 直接跳过，避免阻塞宿主轮次），并以临时文件加原子重命名落盘。锁文件写入 `{ pid, 时间戳 }`；持有者已退出或陈旧锁被回收时会使用 `.steal` 串行化并在 `ledger.jsonl` 记录 `lock:stale-recovered`。未完成的事务日志（`.tx/active.json`）会阻断持久化写命令，直到 `proposal` 自动恢复或 `nebis doctor --recover-tx --write` 处理。
 
 | 文件 | 损坏或格式异常时的处理 |
 |---|---|
 | `queue/*.jsonl`、`usage.jsonl`、`stats/daily.jsonl`、`replay/*` | 跳过无法解析的行或文件并在警告中列出 |
 | `memory.jsonl` | 只读命令保留可解析行；`export --write` 拒绝生成（`exit 3`） |
-| `ledger.jsonl`、`proposals/*` | 保留可读条目；`gc` 暂停清理以保护回滚依据 |
+| `ledger.jsonl`、`proposals/*` | 保留可读条目；末尾无换行的残行可读但阻断追加；`nebis doctor --repair-ledger --write` 将无法解析的字节保存到 `.ledger-quarantine/` 并记录 `ledger:tail-repaired`；`gc` 暂停清理以保护回滚依据 |
 | `counter.json`、`batch.json`、`config.json` | `config.json` 回退默认值；`counter`/`batch` 在 `record` 时自愈，在 `status`/`reflect` 时报错拒绝 |
 | `SKILL.md`（冲突 / 超 256 KiB / 坏 frontmatter） | 由 `doctor` 标出并被 `export --write` 跳过 |
 

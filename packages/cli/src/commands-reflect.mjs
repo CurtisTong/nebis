@@ -372,12 +372,22 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
   return result
 }
 
+function guardPendingTx(scope, cwd) {
+  try {
+    assertNoPendingStoreTx(scope, { cwd })
+  } catch (err) {
+    if (err instanceof StoreRecoveryError) die(err.message, 3)
+    throw err
+  }
+}
+
 export function cmdReflect(flags, cwd) {
   const { scope, config } = resolveContext({ flags, cwd })
   const release = acquireStoreLock(scope, { cwd })
   try {
 
   if (flags.done || flags.cancel) {
+    guardPendingTx(scope, cwd)
     const open = readBatch(scope, { cwd })
     if (!open) die('no open reflection batch', 2)
     if (typeof open.id !== 'string' || !BATCH_ID.test(open.id)) {
@@ -408,15 +418,8 @@ export function cmdReflect(flags, cwd) {
     const produced = counted === null ? null : counted.produced
     // B1, after `produced` so the batch's own count is unchanged by what happens
     // next: the merge moves one proposal from pending to merged, and both buckets
-    // were already counted. `--cancel` never adopts anything.
-    if (reason === 'done') {
-      try {
-        assertNoPendingStoreTx(scope, { cwd })
-      } catch (err) {
-        if (err instanceof StoreRecoveryError) die(err.message, 3)
-        throw err
-      }
-    }
+    // were already counted. `--cancel` never adopts anything, but it still
+    // mutates batch state and the ledger, so the pending-tx guard covers both.
     const autoMerge =
       reason === 'done' && !openBatch.submission
         ? autoMergeMemoryAdds(scope, openBatch, config, cwd)
@@ -478,6 +481,7 @@ export function cmdReflect(flags, cwd) {
       )
       return
     }
+    guardPendingTx(scope, cwd)
     batch = writeBatch(
       scope,
       {
@@ -493,6 +497,7 @@ export function cmdReflect(flags, cwd) {
     resetCounter(scope, { cwd })
   }
 
+  guardPendingTx(scope, cwd)
   batch.attempts = (batch.attempts ?? 0) + 1
   batch.lastAttempt = nowIso()
   writeBatch(scope, batch, { cwd })

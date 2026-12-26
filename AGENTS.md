@@ -10,7 +10,7 @@
 | 方向 | 主要位置 |
 | --- | --- |
 | CLI 与命令输出 | `packages/cli/src/cli.mjs`（入口/分发与 help）、`cli-core.mjs`、`cli-flags.mjs`、`api.mjs`、`cli-stdin.mjs`、`commands-*.mjs`（按命令族拆出的实现）、`assets-ui*.mjs`（离线资产页与 Diff/审计视图）、`zip.mjs`（零依赖打包）、`days.mjs` / `task-log.mjs` / `task-summary.mjs` / `ranking-policy.mjs` / `exposure-key.mjs`（L1 共享原语）、`packages/cli/ui/server.mjs`（`nebis-ui` 本机写回桥接） |
-| 信号、批次与存储 | `packages/cli/src/hook.mjs`、`record.mjs`、`scope.mjs`、`store*.mjs` |
+| 信号、批次与存储 | `packages/cli/src/hook.mjs`、`correction.mjs`、`limits.mjs`、`record.mjs`、`scope.mjs`、`store*.mjs`、`ledger.mjs` |
 | 提案、风险、治理与回放 | `packages/cli/src/proposal*.mjs`、`risk*.mjs`、`replay*.mjs`、`governance.mjs`、`govern-*.mjs`、`knowledge-review.mjs`、`team.mjs`、`team-validate.mjs`、`publish*.mjs` |
 | 宿主接入 | `packages/cli/src/adapters.mjs`、`wire*.mjs`、`export*.mjs`、`packages/cli/builtin/hosts/`，`packages/dsh/`（`index.js`、`panel.js`、`panel-validation.js`、`client-parts/`），`packages/opencode/nebis.js` |
 | 技能正文 | `packages/skill/skills/nebis/`（根目录 `skills/nebis` 是它的符号链接，只改这一份） |

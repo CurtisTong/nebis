@@ -15,6 +15,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { die, out, resolveContext } from './cli-core.mjs'
+import {
+  MAX_CLAIM_CHARS,
+  MAX_IMPORT_BYTES,
+  MAX_IMPORT_ITEMS,
+  MAX_REF_CHARS,
+  MAX_SESSION_ID_LENGTH,
+  TOOL_ID_PATTERN,
+} from './limits.mjs'
 import { resolveLocale } from './locale.mjs'
 import { checkProposalLimit } from './proposal.mjs'
 import { normalize } from './record.mjs'
@@ -34,11 +42,6 @@ import { exists, nowIso, sha256, today } from './util.mjs'
 import { formatSecretFindings, scanFields } from './secrets.mjs'
 import { SKILL_NAME, ValidationError, assertProposalShape, hasValidBeforeAfter } from './validate.mjs'
 
-const MAX_IMPORT_BYTES = 256 * 1024
-const MAX_ITEMS = 20
-const MAX_CLAIM = 300
-const MAX_REF = 280
-const SAFE_TOOL = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const SAFE_KIND = /^[a-z][a-z0-9-]{0,31}$/
 
 function slugifySkillName(text, fallback = 'imported-playbook') {
@@ -53,8 +56,8 @@ function slugifySkillName(text, fallback = 'imported-playbook') {
 
 function truncateClaim(text) {
   const clean = oneLine(String(text ?? '')).trim()
-  if (clean.length <= MAX_CLAIM) return clean
-  return `${clean.slice(0, MAX_CLAIM - 1)}…`
+  if (clean.length <= MAX_CLAIM_CHARS) return clean
+  return `${clean.slice(0, MAX_CLAIM_CHARS - 1)}…`
 }
 
 function cleanBeforeAfter(raw) {
@@ -82,7 +85,7 @@ function normalizeEntry(raw, defaults) {
     rawBody
   if (!claimSource) return null
 
-  const rawTool = typeof raw.tool === 'string' && SAFE_TOOL.test(raw.tool.trim())
+  const rawTool = typeof raw.tool === 'string' && TOOL_ID_PATTERN.test(raw.tool.trim())
     ? raw.tool.trim().toLowerCase()
     : defaults.tool
   const rawKind = typeof raw.kind === 'string' && SAFE_KIND.test(raw.kind.trim())
@@ -95,7 +98,7 @@ function normalizeEntry(raw, defaults) {
         : slugifySkillName(rawTitle || claimSource))
     : 'memory.jsonl'
   const session = typeof raw.session === 'string' && raw.session.trim()
-    ? oneLine(raw.session.trim()).slice(0, 128)
+    ? oneLine(raw.session.trim()).slice(0, MAX_SESSION_ID_LENGTH)
     : null
   const confidence = ['low', 'medium', 'high'].includes(raw.confidence) ? raw.confidence : 'medium'
   const cleanBoundary = (value) => {
@@ -199,9 +202,9 @@ export function parseImportInput(rawText, { tool = 'import', kind = 'rule' } = {
   const warnings = []
   const capped = (items) => {
     const total = items.length
-    const truncated = total > MAX_ITEMS
-    if (truncated) warnings.push(`truncated to ${MAX_ITEMS} items`)
-    return { items: items.slice(0, MAX_ITEMS), total, truncated }
+    const truncated = total > MAX_IMPORT_ITEMS
+    if (truncated) warnings.push(`truncated to ${MAX_IMPORT_ITEMS} items`)
+    return { items: items.slice(0, MAX_IMPORT_ITEMS), total, truncated }
   }
 
   // 1. Single JSON object or array
@@ -274,7 +277,7 @@ function ensureFrontmatter(target, title, body) {
 }
 
 function buildRecord(item, session, cwd, ts, source = 'human') {
-  const ref = oneLine(item.claim || item.body).slice(0, MAX_REF)
+  const ref = oneLine(item.claim || item.body).slice(0, MAX_REF_CHARS)
   return normalize(
     {
       ts,
@@ -334,7 +337,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
   const source = flags.source !== undefined ? String(flags.source).trim() : 'human'
   if (source !== 'human' && source !== 'agent') die(`invalid --source for import: ${flags.source} (use human or agent)`, 2)
   const tool = flags.tool !== undefined ? String(flags.tool).trim().toLowerCase() : 'import'
-  if (!SAFE_TOOL.test(tool)) die(`invalid --tool: ${flags.tool}`, 2)
+  if (!TOOL_ID_PATTERN.test(tool)) die(`invalid --tool: ${flags.tool}`, 2)
   const kind = flags.kind !== undefined ? String(flags.kind).trim() : 'rule'
   if (!SAFE_KIND.test(kind)) die(`invalid --kind: ${flags.kind}`, 2)
 

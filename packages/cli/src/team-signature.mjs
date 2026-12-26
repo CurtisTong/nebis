@@ -36,6 +36,75 @@ export function canonicalReleaseDigest(raw) {
   return sortedObjectHash({ schema, id, version, metadataHash, skills })
 }
 
+function signatureFailure(kind, detail) {
+  return { kind, detail }
+}
+
+/**
+ * Pure manifest signature verification: checks the manifest's release digest,
+ * the signature envelope, and the Ed25519 signature against trusted keys. It
+ * never touches the filesystem, environment, or network.
+ *
+ * `manifest` is the parsed manifest object, `trustedKeys` is the array of PEM
+ * public keys from team policy, and `envelope` may be the parsed signature
+ * object or raw signature JSON text. Returns null when valid, otherwise
+ * `{ kind, detail }`; callers map this onto their file-scoped problem shape.
+ */
+export function verifyManifest(manifest, trustedKeys, { envelope, manifestFile = 'nebis-team.json' } = {}) {
+  let parsed = envelope
+  if (typeof envelope === 'string') {
+    try {
+      parsed = JSON.parse(envelope)
+    } catch {
+      return signatureFailure('signature-invalid', 'nebis-team.sig is not valid JSON')
+    }
+  }
+  const isManifestObject = manifest && typeof manifest === 'object' && !Array.isArray(manifest)
+  const actualDigest = isManifestObject ? canonicalReleaseDigest(manifest) : null
+  if (!isManifestObject || typeof manifest.digest !== 'string' || manifest.digest !== actualDigest) {
+    return signatureFailure(
+      'signature-invalid',
+      `${manifestFile} digest does not match its recomputed release digest`,
+    )
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.schema !== 1 ||
+    parsed.algorithm !== 'ed25519' ||
+    typeof parsed.signature !== 'string' ||
+    parsed.id !== manifest.id ||
+    parsed.version !== manifest.version ||
+    parsed.digest !== actualDigest
+  ) {
+    return signatureFailure('signature-invalid', `nebis-team.sig envelope does not match ${manifestFile}`)
+  }
+  // Trust anchors come only from the team policy; a local environment variable
+  // must not be able to add a trusted signer in team mode.
+  const keys = Array.isArray(trustedKeys) ? trustedKeys : []
+  if (keys.length === 0) {
+    return signatureFailure(
+      'signature-untrusted',
+      'no trusted public keys configured to verify nebis-team.sig',
+    )
+  }
+  const payload = Buffer.from(`nebis-team/v1:${parsed.id}:${parsed.version}:${parsed.digest}`, 'utf8')
+  const sigBytes = Buffer.from(parsed.signature, 'base64')
+  for (const pem of keys) {
+    try {
+      const pubKey = crypto.createPublicKey(pem)
+      if (crypto.verify(null, payload, pubKey, sigBytes)) return null
+    } catch {
+      /* try next key */
+    }
+  }
+  return signatureFailure(
+    'signature-invalid',
+    'nebis-team.sig failed Ed25519 verification against trusted public keys',
+  )
+}
+
 export function verifyTeamNodeSignature(root, manifest, effectivePolicy, manifestFile = 'nebis-team.json') {
   if (effectivePolicy?.skills?.requireSignature !== true) return null
   const sigFile = path.join(root, 'nebis-team.sig')
@@ -54,42 +123,10 @@ export function verifyTeamNodeSignature(root, manifest, effectivePolicy, manifes
   } catch {
     return problem('signature-invalid', sigFile, `${manifestFile} could not be re-read for digest verification`)
   }
-  const actualDigest = canonicalReleaseDigest(raw)
-  if (typeof raw.digest !== 'string' || raw.digest !== actualDigest) {
-    return problem(
-      'signature-invalid',
-      sigFile,
-      `${manifestFile} digest does not match its recomputed release digest`,
-    )
-  }
-  if (
-    !envelope ||
-    envelope.schema !== 1 ||
-    envelope.algorithm !== 'ed25519' ||
-    typeof envelope.signature !== 'string' ||
-    envelope.id !== raw.id ||
-    envelope.version !== raw.version ||
-    envelope.digest !== actualDigest
-  ) {
-    return problem('signature-invalid', sigFile, `nebis-team.sig envelope does not match ${manifestFile}`)
-  }
-  // Trust anchors come only from the team policy; a local environment variable
-  // must not be able to add a trusted signer in team mode.
   const keys = Array.isArray(effectivePolicy?.skills?.trustedPublicKeys)
     ? effectivePolicy.skills.trustedPublicKeys
     : []
-  if (keys.length === 0) {
-    return problem('signature-untrusted', sigFile, 'no trusted public keys configured to verify nebis-team.sig')
-  }
-  const payload = Buffer.from(`nebis-team/v1:${envelope.id}:${envelope.version}:${envelope.digest}`, 'utf8')
-  const sigBytes = Buffer.from(envelope.signature, 'base64')
-  for (const pem of keys) {
-    try {
-      const pubKey = crypto.createPublicKey(pem)
-      if (crypto.verify(null, payload, pubKey, sigBytes)) return null
-    } catch {
-      /* try next key */
-    }
-  }
-  return problem('signature-invalid', sigFile, 'nebis-team.sig failed Ed25519 verification against trusted public keys')
+  const failure = verifyManifest(raw, keys, { envelope, manifestFile })
+  if (failure) return problem(failure.kind, sigFile, failure.detail)
+  return null
 }

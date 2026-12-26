@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { loadConfig } from './cli-core.mjs'
 import { projectDigest } from './exposure-key.mjs'
+import { isValidToolId } from './limits.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { layout } from './store.mjs'
 import { sha256 } from './util.mjs'
@@ -10,11 +11,10 @@ import { sha256 } from './util.mjs'
 // 纯解耦拆分自冻结模块 boundaries.mjs：不反向依赖 boundaries.mjs，
 // 供活跃 L1 模块直接导入；boundaries.mjs 仍 re-export 同名导出并保留写入侧 observeTask。
 
-// `tool` is a plain identifier, not a closed set of hosts: the same shape the
-// write side accepts (import.mjs SAFE_TOOL / exposure-key.mjs toolId), dots
-// included, so a third-party adapter id never becomes an unreadable boundary.
-const toolId = /^[a-z0-9][a-z0-9._-]{0,63}$/i
-export const validTool = (tool) => typeof tool === 'string' && toolId.test(tool)
+// `tool` is a plain identifier, not a closed set of hosts: the shared shape
+// in limits.mjs matches the write side (import/exposure-key), dots included,
+// so a third-party adapter id never becomes an unreadable boundary.
+export const validTool = isValidToolId
 const types = ['simple-qa', 'bugfix', 'complex-dev', 'default', 'review', 'test']
 const digest = (value) => sha256(value).slice(0, 24)
 const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)

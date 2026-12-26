@@ -47,6 +47,7 @@ nebis demo --locale zh
 
 ```text
 init / setup / demo / status / doctor / adapters / export   初始化、宿主接入、诊断与导出
+doctor --recover-tx / --repair-ledger                      预览或隔离卡住的事务日志 / 修复 ledger.jsonl 残行（加 --write 生效）
 hook / record / reflect / reflect-submit / propose / proposal  采集、复盘、提交与审阅提案
 today / knowledge / corrections / recurrence / patterns / stale  今日待办、知识治理与重复纠正
 recall / gaps / health / conflicts / improve                召回、健康度、冲突与草稿

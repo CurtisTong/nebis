@@ -11,6 +11,7 @@ export function commandFlagError(command, flags, args) {
     'task-type': 'recall', path: 'recall', 'auto-recall': 'adapters', command: 'adapters',
     html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
     'recover-tx': 'doctor',
+    'repair-ledger': 'doctor',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.

@@ -40,6 +40,7 @@ export function doctorTextEn({
     unrollbackable,
     droppedTurns: drops,
     unreadableMemory,
+    incompleteLedgers,
     duplicateMemoryIds: duplicateIds,
     unusableSkills: badSkills,
     emptyBatches,
@@ -270,6 +271,14 @@ export function doctorTextEn({
       ? [
           'WARNING — memory.jsonl could not be read; the budget below counts what parses:',
           ...unreadableMemory.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`),
+          '',
+        ]
+      : []),
+    ...(incompleteLedgers.length > 0
+      ? [
+          'WARNING — ledger.jsonl ends with an incomplete line; writes are blocked until it is repaired:',
+          ...incompleteLedgers.map((item) => `  ${item.scope}: ${oneLine(item.file)}  (${item.tailBytes} byte(s) at offset ${item.tailStart})`),
+          '  run `nebis doctor --repair-ledger --write` to preserve the tail and record the repair',
           '',
         ]
       : []),
