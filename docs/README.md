@@ -15,7 +15,9 @@
 - [RFC-0003：定位调整为 Agent Skills 供应链与采纳闸门](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)：当前产品定位、C1–C4 信任能力边界与分阶段范围（阶段 0/1 已执行；阶段 2 SPEC-16 已实现，阶段 1→2 采用门槛待试点验证；阶段 3 未启动）。
 - [SPEC-15：逐技能信任报告与统一准入诊断](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)：RFC-0003 阶段 1 实现记录，统一 `doctor --skills` / `export` / `remote team validate` 的技能信任诊断与 fail-closed 准入。
 - [SPEC-16：企业内化治理控制面（策略扩展、离线审计导出与宿主导出预检）](./spec-16-enterprise-governance-control-plane.zh-CN.md)：RFC-0003 阶段 2 实现与契约记录（采用门槛仍待试点/反馈清单验证）：技能/签名者白黑名单、审批豁免、`report --skill-admissions` 离线审计、CI 模板与宿主导出预检。
+- [SPEC-17：技能整包完整性、统一准入结果与防篡改审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)：整包 `packageDigest`、`requirePackageDigest`、统一 `admissionResult`、ledger 哈希链与锚点、证据可信等级、跨宿主一致性 E2E 与三个工作流说明。
 - [阶段 2 后续规划：采用门槛验证与阶段 3 决策（2026-12-26）](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)：后续轨道 A–D、试点证据要求、状态跟踪与门槛达成后的阶段 3 决策流程。
+- [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md)：确认可用性/有用性/可信性方案调整，P0 修复、P1 增强与 P2 暂缓任务、验收标准及状态跟踪。
 - [社区调研备忘：Agent Skills 安全生态演进与 nebis 后续任务（2026-12-26）](./research-2026-12-26-agent-skills-security-community.zh-CN.md)：社区信号、整包完整性缺口与后续候选优先级（P0 整包摘要、P1 扫描/执行证据接入、P2 C4/AEOP）。
 - [SPEC-PLAN-2026-12-22](./spec-plan-2026-12-22.zh-CN.md)：2026-12-22 Standard Spec 计划与实施记录。
 - [SPEC-01：宿主验证矩阵单一事实源与文档同步](./spec-01-adapter-matrix-sync.zh-CN.md)
