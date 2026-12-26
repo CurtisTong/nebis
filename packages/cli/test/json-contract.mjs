@@ -40,6 +40,47 @@ const TONE = 'enum:expected|defect|policy|unknown'
 const skillAuditKeys = ['scope', 'mode', 'window', 'summary', 'skills', 'overlaps', 'recommendations', 'warnings', 'note']
 const skillAudit = { required: skillAuditKeys, allowed: skillAuditKeys, probes: [['summary.total', 'number'], ['overlaps', 'array']] }
 
+const TRUST_ENUMS = {
+  scope: 'enum:team|project|user|builtin',
+  status: 'enum:published|deprecated|revoked|invalid',
+  admission: 'enum:admitted|denied|excluded|unknown|not-applicable',
+  signature: 'enum:verified|failed|not-required|unknown|not-applicable',
+  digest: 'enum:matched|mismatched|missing|not-required|unknown|not-applicable',
+  policy: 'enum:allowed|denied|unknown|not-applicable',
+  frontmatter: 'enum:valid|invalid|unknown|not-applicable',
+  declaration: 'enum:mapped|partially-mapped|invalid|unknown|not-applicable',
+}
+
+const trustReportProbes = (prefix) => [
+  [`${prefix}.schema`, 'number'],
+  [`${prefix}.ok`, 'boolean'],
+  [`${prefix}.source.kind`, 'enum:team|store'],
+  [`${prefix}.source.usable`, 'boolean'],
+  [`${prefix}.source.problems`, 'array'],
+  [`${prefix}.summary.total`, 'number'],
+  [`${prefix}.summary.admitted`, 'number'],
+  [`${prefix}.summary.denied`, 'number'],
+  [`${prefix}.summary.excluded`, 'number'],
+  [`${prefix}.summary.unknown`, 'number'],
+  [`${prefix}.summary.notApplicable`, 'number'],
+  [`${prefix}.summary.withStaticFindings`, 'number'],
+  [`${prefix}.skills[].skill`, 'string'],
+  [`${prefix}.skills[].scope`, TRUST_ENUMS.scope],
+  [`${prefix}.skills[].status`, TRUST_ENUMS.status],
+  [`${prefix}.skills[].admission`, TRUST_ENUMS.admission],
+  [`${prefix}.skills[].checks.releaseSignature`, TRUST_ENUMS.signature],
+  [`${prefix}.skills[].checks.digest`, TRUST_ENUMS.digest],
+  [`${prefix}.skills[].checks.policy`, TRUST_ENUMS.policy],
+  [`${prefix}.skills[].checks.frontmatter`, TRUST_ENUMS.frontmatter],
+  [`${prefix}.skills[].checks.staticFindings`, 'array'],
+  [`${prefix}.skills[].checks.staticFindings[].code`, 'string'],
+  [`${prefix}.skills[].checks.staticFindings[].severity`, 'enum:high|medium|low'],
+  [`${prefix}.skills[].checks.staticFindings[].source`, 'enum:heuristic'],
+  [`${prefix}.skills[].checks.runtimeConformance`, 'enum:unobserved'],
+  [`${prefix}.skills[].declarations.status`, TRUST_ENUMS.declaration],
+  [`${prefix}.skills[].reasons`, 'array'],
+]
+
 export const JSON_CONTRACT = {
   'skills audit': skillAudit,
   'skills overlap': skillAudit,
@@ -117,6 +158,19 @@ export const JSON_CONTRACT = {
   doctor: {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
     allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
+  },
+  'doctor --skills': {
+    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'skillTrust'],
+    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
+    probes: [
+      ['skillTrust.schema', 'number'],
+      ['skillTrust.ok', 'boolean'],
+      ['skillTrust.generatedAt', 'string'],
+      ['skillTrust.team', 'object|null'],
+      ['skillTrust.local', 'array'],
+      ...trustReportProbes('skillTrust.team'),
+      ...trustReportProbes('skillTrust.local[]'),
+    ],
   },
   skills: { array: true, required: ['scope', 'skills', 'notes', 'tiers'], allowed: ['scope', 'skills', 'notes', 'tiers'] },
   adapters: {
@@ -414,6 +468,25 @@ export const JSON_CONTRACT = {
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
     allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust'],
+    probes: [
+      ['skillTrust', 'object|null'],
+      ...trustReportProbes('skillTrust'),
+    ],
+  },
+  'remote team validate': {
+    required: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
+    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
+    probes: [
+      ['ok', 'boolean'],
+      ['dir', 'string'],
+      ['policyHash', 'string'],
+      ['trustedPolicyHash', 'string|null'],
+      ['checked.pages', 'number'],
+      ['checked.skills', 'number'],
+      ['errors', 'array'],
+      ['warnings', 'array'],
+      ...trustReportProbes('skillTrust'),
+    ],
   },
   // Uploadable skill packages are a separate shape from directory export: the
   // file list is derived archives, and skipped/unusable skills are reported

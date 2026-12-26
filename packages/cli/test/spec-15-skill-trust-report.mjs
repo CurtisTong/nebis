@@ -15,6 +15,7 @@ import { canonicalReleaseDigest } from '../src/team-signature.mjs'
 import { diagnoseTeamSkills, reportBlocking } from '../src/skill-trust.mjs'
 import { validateTeamRepo } from '../src/team-validate.mjs'
 import { sha256 } from '../src/util.mjs'
+import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cli = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -156,6 +157,25 @@ test('SPEC-15 doctor --skills reports stable enums and leaves doctor --json unch
   assert.match(text, /skill trust \(C1–C3; runtimeConformance=unobserved\)/)
   assert.match(text, /team\/demo\s+admitted\s+signature=verified digest=matched policy=allowed frontmatter=valid/)
   assert.doesNotMatch(text, /prompt-injection detected|runtime-scope-exceeded/)
+})
+
+test('SPEC-15 JSON contract probes cover doctor --skills, export and remote team validate', (t) => {
+  const key = keypair()
+  const body = skillBody('contract-demo', 'tier: domain\n', 'Check contract probes before editing.')
+  const fx = buildTeam(t, { skills: { 'contract-demo': body }, sign: key })
+  const doctor = jsonOf(runCli(['doctor', '--skills', '--json'], { cwd: fx.project, env: fx.env, expectExit: 0 }))
+  assert.deepEqual(probePayload(doctor, JSON_CONTRACT['doctor --skills'].probes), [])
+  const validated = jsonOf(runCli(['remote', 'team', 'validate', '--dir', fx.team, '--json'], {
+    cwd: fx.project, env: fx.env, expectExit: 0,
+  }))
+  assert.deepEqual(probePayload(validated, JSON_CONTRACT['remote team validate'].probes), [])
+  const exported = jsonOf(runCli(['export', '--scope', 'project', '--tool', 'agents', '--write', '--json'], {
+    cwd: fx.project, env: fx.env, expectExit: 0,
+  }))
+  assert.deepEqual(probePayload(exported, JSON_CONTRACT.export.probes), [])
+  for (const key of JSON_CONTRACT['remote team validate'].required) {
+    assert.ok(key in validated, `validate missing ${key}`)
+  }
 })
 
 test('SPEC-15 static findings default to heuristic warnings and only block when policy says so', (t) => {
@@ -383,4 +403,65 @@ test('SPEC-15 frontmatter declarations mark unmapped host fields unknown without
   assert.deepEqual(unmapped, { name: 'allowed-tools', syntax: 'unknown', mapping: 'unmapped' })
   assert.equal(skill.admission, 'admitted')
   assert.equal(skill.checks.runtimeConformance, 'unobserved')
+
+  // Invalid mapped field syntax is reported as a warning-level reason, while
+  // the required frontmatter check stays valid and admission stays admitted.
+  const badTier = buildTeam(t, { skills: { badtier: skillBody('badtier', 'tier: weird\n') } })
+  const badReport = diagnoseTeamSkills({ root: badTier.team, home: badTier.home, env: { NEBIS_TEAM_DIR: badTier.team } })
+  const bad = badReport.skills[0]
+  assert.equal(bad.checks.frontmatter, 'valid')
+  assert.equal(bad.declarations.status, 'invalid')
+  assert.equal(bad.declarations.fields.find((field) => field.name === 'tier').syntax, 'invalid')
+  assert.ok(bad.reasons.some((reason) => reason.code === 'declaration-invalid'))
+  assert.equal(bad.admission, 'admitted')
+  const validate = validateTeamRepo({ dir: badTier.team })
+  assert.equal(validate.ok, true, JSON.stringify(validate.payload.errors))
+  assert.ok(validate.payload.warnings.some((item) => item.code === 'declaration-invalid'))
+})
+
+test('SPEC-15 revoked, deprecated, invalid frontmatter and structural failures map to stable enums', (t) => {
+  const fx = buildTeam(t, {
+    skills: {
+      legacy: skillBody('legacy'),
+      retired: skillBody('retired'),
+    },
+    manifestSkills: {
+      legacy: { status: 'deprecated', reason: 'use the new workflow' },
+      retired: { status: 'revoked', reason: 'withdrawn' },
+    },
+  })
+  const report = diagnoseTeamSkills({ root: fx.team, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team } })
+  assert.equal(report.ok, true)
+  const legacy = report.skills.find((skill) => skill.skill === 'legacy')
+  assert.equal(legacy.status, 'deprecated')
+  assert.equal(legacy.admission, 'admitted')
+  const retired = report.skills.find((skill) => skill.skill === 'retired')
+  assert.equal(retired.status, 'revoked')
+  assert.equal(retired.admission, 'excluded')
+  assert.equal(retired.checks.policy, 'denied')
+  assert.ok(retired.reasons.some((reason) => reason.code === 'skill-revoked'))
+  const validate = validateTeamRepo({ dir: fx.team })
+  assert.equal(validate.ok, true, JSON.stringify(validate.payload.errors))
+
+  const broken = buildTeam(t, {
+    skills: {
+      nofm: '---\nname: nofm\n---\nbody\n',
+      conflicted: skillBody('conflicted', '', '<<<<<<< HEAD\nA rule.\n=======\nB rule.\n>>>>>>> origin/main'),
+    },
+  })
+  const brokenReport = diagnoseTeamSkills({ root: broken.team, home: broken.home, env: { NEBIS_TEAM_DIR: broken.team } })
+  const nofm = brokenReport.skills.find((skill) => skill.skill === 'nofm')
+  assert.equal(nofm.status, 'invalid')
+  assert.equal(nofm.checks.frontmatter, 'invalid')
+  assert.equal(nofm.admission, 'denied')
+  assert.ok(nofm.reasons.some((reason) => reason.code === 'skill-frontmatter'))
+  const conflicted = brokenReport.skills.find((skill) => skill.skill === 'conflicted')
+  assert.equal(conflicted.status, 'invalid')
+  assert.equal(conflicted.admission, 'denied')
+  assert.ok(conflicted.reasons.some((reason) => reason.code === 'skill-conflict'))
+  const brokenValidate = validateTeamRepo({ dir: broken.team })
+  assert.equal(brokenValidate.ok, false)
+  assert.ok(brokenValidate.payload.errors.some((item) => item.code === 'skill-frontmatter'))
+  assert.ok(brokenValidate.payload.errors.some((item) => item.code === 'skill-conflict'))
+  assert.deepEqual(probePayload({ skillTrust: brokenReport }, JSON_CONTRACT.export.probes), [])
 })

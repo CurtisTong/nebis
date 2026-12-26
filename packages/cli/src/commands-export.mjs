@@ -194,6 +194,7 @@ export function cmdExport(flags, cwd) {
         withStoreLock(
           scope,
           () => {
+            assertNoPendingStoreTx(scope, { cwd: base, home })
             appendLedger(scope, admissionLedgerRecord(), { cwd: base, home })
             results = cleanupPlans.map((plan) => applyExport(plan, { write: true }))
           },

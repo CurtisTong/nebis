@@ -4556,6 +4556,7 @@ check('every --json shape matches the documented contract', () => {
       }),
     status: () => run(['status', '--json'], { cwd: dir }),
     doctor: () => run(['doctor', '--json'], { cwd: dir }),
+    'doctor --skills': () => run(['doctor', '--skills', '--json'], { cwd: dir }),
     skills: () => run(['skills', '--json'], { cwd: dir }),
     adapters: () => run(['adapters', '--json'], { cwd: dir }),
     versions: () => run(['versions', 'demo', '--json'], { cwd: dir }),
@@ -4577,6 +4578,21 @@ check('every --json shape matches the documented contract', () => {
     schedule: () => run(['schedule', '--json'], { cwd: dir }),
     'schedule --emit': () => run(['schedule', '--emit', 'cron', '--json'], { cwd: dir }),
     export: () => run(['export', '--tool', 'agents', '--json'], { cwd: dir }),
+    'remote team validate': () => {
+      const teamDir = path.join(sandbox, 'jsoncontract-team-repo')
+      fs.mkdirSync(path.join(teamDir, 'assets'), { recursive: true })
+      fs.mkdirSync(path.join(teamDir, 'skills', 'demo'), { recursive: true })
+      fs.writeFileSync(path.join(teamDir, 'assets', 'index.json'), JSON.stringify({ pages: {} }))
+      fs.writeFileSync(
+        path.join(teamDir, 'skills', 'demo', 'SKILL.md'),
+        '---\nname: demo\ndescription: contract demo skill\n---\n\nUse the documented workflow.\n',
+      )
+      fs.writeFileSync(
+        path.join(teamDir, 'nebis-team.json'),
+        JSON.stringify({ schema: 1, id: 'contract-team', name: 'Contract Team', version: '1.0.0', policy: {}, skills: {} }),
+      )
+      return run(['remote', 'team', 'validate', '--dir', teamDir, '--json'], { cwd: dir })
+    },
     'export --pack': () => run(['export', '--pack', 'workbuddy', '--scope', 'project', '--json'], { cwd: dir }),
     gaps: () => run(['gaps', '--json'], { cwd: dir }),
     'skills audit': () => run(['skills', 'audit', '--json'], { cwd: dir }),

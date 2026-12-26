@@ -3,9 +3,9 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | RFC-0003 |
-| **状态** | Accepted（定位已接受；2026-12-26 完成阶段 0 文档切换，阶段 1+ 未实施） |
+| **状态** | Accepted（定位已接受；2026-12-26 完成阶段 0 文档切换与阶段 1 实现，见 SPEC-15；阶段 2+ 未实施） |
 | **编写日期** | 2026-12-26 |
-| **基线提交** | `16cdaa0`（v0.6.8）；工作区另有未提交的治理加固改动 |
+| **基线提交** | `16cdaa0`（v0.6.8） |
 | **修订对象** | [RFC-0002 §1 P0 长期定位](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md#1-长期定位p0)（仅在本文档被接受后生效；D1–D4 与 V1 不变） |
 | **相关文档** | [README.zh-CN.md](../README.zh-CN.md) · [团队 Git 仓库契约](./team-git-repo.zh-CN.md) · [平台集成契约](./platform-integration.zh-CN.md) · [SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md) |
 
@@ -243,3 +243,4 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 
 - **2026-12-26**：初稿（Proposed）。基于现有签名、团队策略、evidence/replay 与 doctor 能力审计，提出定位切换到 Agent Skills 供应链与采纳闸门，并明确 C1–C4 能力边界与分阶段范围。
 - **2026-12-26**：接受（Accepted）并按建议默认拍板 OC-1 至 OC-6；完成阶段 0：更新中英文 README 定位、Quick start 与证据边界表述，修订 RFC-0002 §1 与修订记录。阶段 1 尚未实施。
+- **2026-12-26**：阶段 1 实现完成（[SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)）：`doctor --skills` 逐技能信任报告、`export` 与 `remote team validate` 统一准入、`policy.skills.staticFindings` 策略与多公钥轮换；阶段 2+ 仍未启动。
