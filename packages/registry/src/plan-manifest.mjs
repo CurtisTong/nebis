@@ -1,4 +1,4 @@
-import { skillHash } from './store.mjs'
+import { packageDigestFromFiles, skillHash } from './store.mjs'
 
 export const SCHEMA = 1
 
@@ -55,6 +55,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
       ...(owner ? { owner } : {}),
       version: ver.version,
       sha256: hash,
+      packageDigest: packageDigestFromFiles([{ path: 'SKILL.md', data: Buffer.from(item.text, 'utf8') }]),
       history: ver.history,
     }
   }
@@ -68,6 +69,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     skills[item.name] = {
       ...governanceState({ status: 'published', ...prior }),
       ...(typeof prior.sha256 === 'string' ? { sha256: prior.sha256 } : {}),
+      ...(typeof prior.packageDigest === 'string' ? { packageDigest: prior.packageDigest } : {}),
       ...(owner ? { owner } : {}),
     }
   }

@@ -174,6 +174,7 @@ export function revokeSkill({ outDir, skill, reason, write = false, now = new Da
     },
   }
   delete nextSkills[skill].sha256
+  delete nextSkills[skill].packageDigest
   const updated = {
     ...manifest,
     publishedAt: now.toISOString(),

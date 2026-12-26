@@ -28,6 +28,58 @@ export function skillHash(text) {
   return sha256(String(text))
 }
 
+/**
+ * Whole-directory skill package digest (same canonical encoding as the CLI's
+ * skill-package.mjs): sha256 over sorted `sha256(file)  relative/path` lines
+ * prefixed with the scheme version. Registry copies the published directory as
+ * it stands, so extra files added after publish break verification too.
+ */
+export function packageDigestFromFiles(files = []) {
+  const entries = files
+    .map((file) => ({
+      path: String(file.path).replace(/\\/g, '/'),
+      sha256: createHash('sha256').update(file.data).digest('hex'),
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const text = entries.map((entry) => `${entry.sha256}  ${entry.path}\n`).join('')
+  return `sha256:${sha256(`nebis-skill-package/v1\n${text}`)}`
+}
+
+export function computeDirPackageDigest(root) {
+  const files = []
+  const issues = []
+  const walk = (dir, rel) => {
+    let names
+    try {
+      names = fs.readdirSync(dir).sort()
+    } catch (err) {
+      issues.push(`unreadable:${rel || '.'}`)
+      return
+    }
+    for (const name of names) {
+      const full = path.join(dir, name)
+      const relName = rel ? `${rel}/${name}` : name
+      let stat
+      try {
+        stat = fs.lstatSync(full)
+      } catch {
+        issues.push(`unreadable:${relName}`)
+        continue
+      }
+      if (stat.isSymbolicLink()) {
+        issues.push(`symlink:${relName}`)
+        continue
+      }
+      if (stat.isDirectory()) walk(full, relName)
+      else if (stat.isFile()) files.push({ path: relName, data: fs.readFileSync(full) })
+      else issues.push(`unsupported:${relName}`)
+    }
+  }
+  walk(root, '')
+  if (issues.length > 0) return { ok: false, digest: null, issues }
+  return { ok: true, digest: packageDigestFromFiles(files), issues: [] }
+}
+
 // 拒绝无效字节，避免解码替换字符让两份不同的正文得到同一摘要。
 export function readSkillText(file) {
   const bytes = fs.readFileSync(file)

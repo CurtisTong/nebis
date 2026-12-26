@@ -288,6 +288,7 @@ export function planExport(
         source: skill.dir,
         level: 'team',
         tier: tierOf(skill.text),
+        ...(skill.packageDigest ? { packageDigest: skill.packageDigest } : {}),
         ...(skill.mandatory === true || skill.kind === 'policy' ? { mandatory: true } : {}),
         ...(skill.kind === 'policy' ? { assetClass: 'policy' } : {}),
       })),
@@ -413,6 +414,7 @@ export function planExport(
       plans.push({
         ...planned,
         level: entry.level,
+        ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
         ...(entry.mandatory === true ? { mandatory: true } : {}),
         ...(entry.assetClass ? { assetClass: entry.assetClass } : {}),
         // Exporting a copy that the agent will not load is worth saying: the

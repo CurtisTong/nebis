@@ -24,6 +24,7 @@ import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssu
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
+import { verifyLedgerIntegrity } from './ledger.mjs'
 
 export function cmdDoctor(flags, cwd) {
   if (flags['repair-ledger']) {
@@ -624,8 +625,25 @@ export function cmdDoctor(flags, cwd) {
         'quarantine archives are retained and never auto-pruned by gc or doctor',
     })
   }
+  const ledgerIntegrity = []
+  for (const scope of ['project', 'user']) {
+    const file = layout(scope, { cwd }).ledger
+    const info = inspectJsonlTail(file)
+    if (info.state === JSONL_TAIL_STATES.TORN) continue
+    const verified = verifyLedgerIntegrity(file)
+    if (verified.ok) continue
+    ledgerIntegrity.push({
+      scope,
+      file,
+      errorCode: 'ERR_LEDGER_CHAIN',
+      detail: verified.issues.map((item) => `${item.code}@${item.line ?? '?'}: ${item.detail}`).join('; '),
+      issues: verified.issues,
+      advice: 'ledger.jsonl hash chain does not verify; keep the file for audit and investigate before appending new records',
+    })
+  }
   const defects = {
     incompleteLedgers,
+    ledgerIntegrity,
     // Not on PATH means every wired hook fails silently: the loop records
     // nothing, ever. That is a bigger problem than a missing plugin, and it used
     // to be a line under the header while the verdict counted only plugins.

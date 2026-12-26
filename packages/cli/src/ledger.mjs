@@ -10,10 +10,11 @@
  * This module is a leaf: it only knows a file path, so both the store lock
  * helpers and the doctor command can use it without an import cycle.
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { appendJsonl, ensureDir, exists, nowIso, sha256Bytes } from './util.mjs'
+import { ensureDir, exists, nowIso, sha256Bytes } from './util.mjs'
 import { ValidationError } from './validate.mjs'
 
 export const JSONL_TAIL_STATES = Object.freeze({
@@ -166,7 +167,7 @@ export function repairLedgerTail(file, { scope, mode, reason = 'manual-repair', 
     ...(archivedFile ? { archivedFile } : {}),
     reason,
   }
-  appendJsonl(file, event, mode ?? {})
+  appendLedgerRecord(file, event, { ...(mode ?? {}) })
   return {
     repaired: true,
     state: info.state,
@@ -179,4 +180,232 @@ export function repairLedgerTail(file, { scope, mode, reason = 'manual-repair', 
     archivedFile,
     event,
   }
+}
+
+
+/* ------------------------------------------------------- hash-chained append */
+
+export const LEDGER_HASH_SCHEME = 'nebis-ledger/v1'
+export const LEDGER_GENESIS_HASH = '0'.repeat(64)
+const MAX_REPORTED_CHAIN_ISSUES = 20
+
+function stableJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  return `{${Object.keys(value)
+    .sort()
+    .filter((key) => value[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+    .join(',')}}`
+}
+
+export function ledgerRecordHash(record) {
+  const { hash: _hash, ...body } = record
+  return sha256Bytes(Buffer.from(`${LEDGER_HASH_SCHEME}\n${stableJson(body)}`, 'utf8'))
+}
+
+function newEventId(seq) {
+  return `evt-${String(seq).padStart(6, '0')}-${crypto.randomBytes(6).toString('hex')}`
+}
+
+function chainedRecord(record, { seq, prevHash, now = Date.now() } = {}) {
+  const base = { ...record }
+  delete base.hash
+  delete base.seq
+  delete base.prevHash
+  if (typeof base.ts !== 'string' || base.ts === '') base.ts = new Date(now).toISOString()
+  if (typeof base.eventId !== 'string' || base.eventId === '') base.eventId = newEventId(seq)
+  const recordWithChain = {
+    ...base,
+    seq,
+    eventId: base.eventId,
+    prevHash,
+  }
+  return { ...recordWithChain, hash: ledgerRecordHash(recordWithChain) }
+}
+
+function appendTextSync(file, text, { mode } = {}) {
+  ensureDir(path.dirname(file))
+  const fd = fs.openSync(file, 'a')
+  try {
+    fs.writeSync(fd, text)
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  if (mode?.mode !== undefined) fs.chmodSync(file, mode.mode)
+}
+
+/**
+ * Append one record with chain fields: seq, eventId, prevHash and hash.
+ *
+ * Existing unchained ledgers are never rewritten. The first chained append
+ * writes a `ledger:anchor` record holding the exact legacy byte length and
+ * SHA-256, so later edits to the old prefix are detectable too. Callers that
+ * need idempotent event ids pass `eventId` in the record; it is preserved.
+ */
+export function appendLedgerRecord(file, record, { mode, now = Date.now() } = {}) {
+  assertJsonlComplete(file)
+  const previousBytes = exists(file) ? fs.readFileSync(file) : Buffer.alloc(0)
+  const lines = previousBytes.toString('utf8').split('\n').filter((line) => line.trim() !== '')
+  const parsed = lines.map((line, index) => {
+    try {
+      return JSON.parse(line)
+    } catch (err) {
+      throw new Error(`corrupt JSONL in ${file} at line ${index + 1}: ${err.message}`)
+    }
+  })
+  const last = parsed.at(-1)
+  let prefix = ''
+  let seq = 1
+  let prevHash = LEDGER_GENESIS_HASH
+  if (parsed.length > 0 && typeof last?.hash === 'string' && typeof last?.seq === 'number' && typeof last?.prevHash === 'string') {
+    seq = last.seq + 1
+    prevHash = last.hash
+  } else if (parsed.length > 0) {
+    const anchor = chainedRecord(
+      {
+        ts: nowIso(),
+        scope: record?.scope,
+        event: 'ledger:anchor',
+        legacyRecords: parsed.length,
+        legacyBytes: previousBytes.length,
+        legacyHash: sha256Bytes(previousBytes),
+      },
+      { seq: 1, prevHash: LEDGER_GENESIS_HASH, now },
+    )
+    prefix = `${JSON.stringify(anchor)}\n`
+    seq = 2
+    prevHash = anchor.hash
+  }
+  const next = chainedRecord(record, { seq, prevHash, now })
+  appendTextSync(file, `${prefix}${JSON.stringify(next)}\n`, { mode })
+  return next
+}
+
+/**
+ * Verify the ledger tail, legacy anchor, sequence and hash chain.
+ *
+ * A ledger written by an older kernel is reported as `mode: "legacy"` with a
+ * warning (it has no chain yet); the first chained append anchors its bytes.
+ * Any edit after that — changed field, deleted line, reordered rows, duplicated
+ * event id, broken prevHash — makes `ok` false.
+ */
+export function verifyLedgerIntegrity(file) {
+  const base = {
+    file,
+    ok: true,
+    mode: 'absent',
+    records: 0,
+    chainedRecords: 0,
+    anchoredLegacy: 0,
+    headHash: null,
+    warnings: [],
+    issues: [],
+  }
+  if (!exists(file)) return base
+  const tail = inspectJsonlTail(file)
+  if (tail.state === JSONL_TAIL_STATES.TORN) {
+    base.issues.push({
+      code: 'ledger-torn-tail',
+      line: null,
+      detail: `${tail.tailBytes} trailing byte(s) at offset ${tail.tailStart} are not a complete line`,
+    })
+  }
+  const bytes = fs.readFileSync(file)
+  const text = bytes.toString('utf8')
+  const rawLines = text.split('\n')
+  if (text.endsWith('\n')) rawLines.pop()
+  const rows = []
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const line = rawLines[index]
+    if (line.trim() === '') continue
+    try {
+      rows.push({ line: index + 1, raw: line, record: JSON.parse(line) })
+    } catch (err) {
+      base.issues.push({
+        code: 'ledger-invalid-json',
+        line: index + 1,
+        detail: err.message,
+      })
+      rows.push({ line: index + 1, raw: line, record: null })
+    }
+  }
+  base.records = rows.length
+  if (base.issues.length > 0) {
+    base.ok = false
+    if (base.issues.length > MAX_REPORTED_CHAIN_ISSUES) base.issues.length = MAX_REPORTED_CHAIN_ISSUES
+    return base
+  }
+  const firstChained = rows.findIndex(({ record }) => record && typeof record.hash === 'string' && typeof record.seq === 'number' && typeof record.prevHash === 'string')
+  if (firstChained === -1) {
+    base.mode = rows.length === 0 ? 'empty' : 'legacy'
+    if (rows.length > 0) base.warnings.push({ code: 'ledger-not-chained', detail: 'ledger predates hash chaining; the next append will anchor its bytes' })
+    return base
+  }
+  base.mode = 'chained'
+  const issues = []
+  const pushIssue = (code, line, detail) => {
+    if (issues.length < MAX_REPORTED_CHAIN_ISSUES) issues.push({ code, line, detail })
+  }
+  let start = firstChained
+  if (firstChained > 0) {
+    const anchor = rows[firstChained].record
+    const prefixLineCount = rows[firstChained].line - 1
+    const prefixText = prefixLineCount > 0 ? `${rawLines.slice(0, prefixLineCount).join('\n')}\n` : ''
+    const prefixBytes = Buffer.from(prefixText, 'utf8')
+    if (anchor.event !== 'ledger:anchor') {
+      pushIssue('ledger-missing-anchor', rows[firstChained].line, 'chained records start after legacy rows without a ledger:anchor')
+    } else {
+      if (anchor.legacyRecords !== firstChained) {
+        pushIssue('ledger-anchor-mismatch', rows[firstChained].line, `anchor says ${anchor.legacyRecords} legacy records, found ${firstChained}`)
+      }
+      if (anchor.legacyBytes !== prefixBytes.length || anchor.legacyHash !== sha256Bytes(prefixBytes)) {
+        pushIssue('ledger-legacy-tampered', rows[firstChained].line, 'legacy ledger prefix does not match the anchor digest')
+      }
+    }
+    base.anchoredLegacy = firstChained
+  } else if (rows[0].record.event === 'ledger:anchor' && rows[0].record.legacyRecords !== 0) {
+    pushIssue('ledger-anchor-mismatch', rows[0].line, 'anchor expects legacy records but the ledger starts with the anchor')
+  }
+  let expectedSeq = 1
+  let expectedPrev = LEDGER_GENESIS_HASH
+  const eventIds = new Map()
+  for (let index = start; index < rows.length; index += 1) {
+    const { line, record } = rows[index]
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      pushIssue('ledger-record-invalid', line, 'chained record is not an object')
+      continue
+    }
+    if (typeof record.hash !== 'string' || typeof record.seq !== 'number' || typeof record.prevHash !== 'string') {
+      pushIssue('ledger-record-unchained', line, 'record after chained history is missing seq/prevHash/hash')
+      continue
+    }
+    if (record.seq !== expectedSeq) {
+      pushIssue('ledger-seq-mismatch', line, `expected seq ${expectedSeq}, found ${record.seq}`)
+    }
+    if (record.prevHash !== expectedPrev) {
+      pushIssue('ledger-prev-hash-mismatch', line, `prevHash does not match the previous record hash`)
+    }
+    if (typeof record.eventId !== 'string' || record.eventId === '') {
+      pushIssue('ledger-event-id-missing', line, 'chained record has no eventId')
+    } else if (eventIds.has(record.eventId)) {
+      pushIssue('ledger-event-id-duplicate', line, `eventId also appears at line ${eventIds.get(record.eventId)}`)
+    } else {
+      eventIds.set(record.eventId, line)
+    }
+    const actual = ledgerRecordHash(record)
+    if (actual !== record.hash) {
+      pushIssue('ledger-hash-mismatch', line, `record hash ${record.hash.slice(0, 12)} does not match content ${actual.slice(0, 12)}`)
+    }
+    expectedSeq = record.seq + 1
+    expectedPrev = record.hash
+  }
+  base.chainedRecords = rows.length - start
+  base.headHash = rows.at(-1).record?.hash ?? null
+  if (issues.length > 0) {
+    base.ok = false
+    base.issues = issues
+  }
+  return base
 }

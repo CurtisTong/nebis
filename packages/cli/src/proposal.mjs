@@ -38,6 +38,7 @@ import {
   settledCopy,
   verificationStatusOf,
 } from './proposal-validate.mjs'
+import { classifyEvidenceTier, summarizeEvidenceTrust } from './evidence-trust.mjs'
 
 export { verificationStatusOf, claimWords, applyMemoryHistory, applyRejectionHistory, checkProposalLimit, noProposalHere, skillFence, judgeProposal, settledCopy, PATCH_PREVIEW_LINES, PATCH_PREVIEW_CHARS, previewPatch, replayRunHistory, hydrateReplay, measuredCommands, inheritedSkill } from './proposal-validate.mjs'
 export { acceptAllInteractively } from './proposal-apply.mjs'
@@ -191,6 +192,7 @@ export function cmdProposal(flags, args, cwd) {
         signal: entry?.signal ?? null,
         observed: observedTotal,
         layers: counts,
+        tier: classifyEvidenceTier({ layers: counts, observed: observedTotal }),
       }
     })
     const notes = []
@@ -225,6 +227,9 @@ export function cmdProposal(flags, args, cwd) {
     }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
     const verificationStatus = verificationStatusOf(found)
+    const evidenceTrust = summarizeEvidenceTrust(evidenceProvenance, {
+      replayVerified: verificationStatus.status === 'verified-replay',
+    })
     const verificationLine = verificationRequired
       ? `verification required: ${verificationRequired.required}${verificationRequired.ruleIndex !== null ? ` (rule #${verificationRequired.ruleIndex})` : ' (store config)'}`
       : null
@@ -256,6 +261,7 @@ export function cmdProposal(flags, args, cwd) {
         proposal: found,
         ...(measured ? { measured } : {}),
         ...(evidenceProvenance.length > 0 ? { evidenceProvenance } : {}),
+        evidenceTrust,
         ...(notes.length > 0 ? { notes } : {}),
         ...(verificationRequired ? { verificationRequired } : {}),
         verificationStatus,
@@ -291,15 +297,19 @@ export function cmdProposal(flags, args, cwd) {
           ? [
               `provenance: ${evidenceProvenance
                 .map((entry) => {
-                  if (entry.observed === 0) return `${oneLine(entry.signal)} never observed`
+                  if (entry.observed === 0) return `${oneLine(entry.signal)} never observed [${entry.tier}]`
                   const split = Object.entries(entry.layers)
                     .map(([layer, n]) => `${layer} ${n}`)
                     .join(', ')
-                  return `${oneLine(entry.signal)} seen ${entry.observed}× (${split})`
+                  return `${oneLine(entry.signal)} seen ${entry.observed}× (${split}) [${entry.tier}]`
                 })
                 .join(' · ')}`,
             ]
           : []),
+        `evidence trust: highest=${evidenceTrust.highest} (${Object.entries(evidenceTrust.counts)
+          .filter(([, count]) => count > 0)
+          .map(([tier, count]) => `${tier}=${count}`)
+          .join(', ') || 'no evidence entries'})`,
         `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
         measured
           ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +

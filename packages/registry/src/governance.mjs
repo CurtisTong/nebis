@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { MANIFEST, SCHEMA, releaseDigest, snapshot } from './plan.mjs'
-import { RegistryError, SKILL_NAME, readSkillText, skillHash, unusable } from './store.mjs'
+import { RegistryError, SKILL_NAME, computeDirPackageDigest, readSkillText, skillHash, unusable } from './store.mjs'
 
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const text = (value) => typeof value === 'string' && value.trim() !== ''
@@ -71,6 +71,15 @@ export function verifyRelease(outDir, expected) {
     const body = readSkillText(file)
     if (unusable(body, skill) || skillHash(body) !== state.sha256) {
       throw new RegistryError(`invalid skill or digest mismatch: ${skill}`)
+    }
+    if (state.packageDigest !== undefined) {
+      if (typeof state.packageDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(state.packageDigest)) {
+        throw new RegistryError(`invalid package digest: ${skill}`)
+      }
+      const actual = computeDirPackageDigest(path.join(dir, skill))
+      if (!actual.ok || actual.digest !== state.packageDigest) {
+        throw new RegistryError(`invalid skill package digest: ${skill}`)
+      }
     }
   }
   const data = snapshot(manifest)

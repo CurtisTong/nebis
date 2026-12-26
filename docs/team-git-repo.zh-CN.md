@@ -12,7 +12,7 @@
   assets/
     index.json             # 已发布页面索引（pages: slug → { slug, title, file, updatedAt }）
     <prefix>/<proposal>.md # 已发布记忆页与技能页
-  skills/<name>/SKILL.md   # 团队共享技能
+  skills/<name>/           # 团队共享技能整包（SKILL.md 及随包脚本/引用/资源）
 ```
 
 `nebis-team.json` 保持 `schema: 1`，完整示例：
@@ -63,6 +63,7 @@ nebis remote provider doctor
 - 技能发布需要团队策略 `publish.allowSkills=true`，并且引用的 Replay 运行记录满足隔离与镜像 Digest 要求（`executor.type=docker`、`network=none`、`mount=ro|snapshot`、镜像固定 `@sha256:<64hex>`）；这些拒绝同样不能被 `--force` 豁免。
 - 规范策略摘要（`nebis remote team policy-hash`）只覆盖 `policy` 块本身，不包含 `skills`、`version`、`publishedAt`、`description` 等运维字段；键顺序、空白与技能列表变化不会改变摘要。
 - **Policy vs Knowledge 分层与运行时 Digest 校验**：`skills.<name>` 支持 `kind: "policy" | "knowledge"`、`mandatory: true` 与 `sha256`/`digest`；`policy.skills` 支持可选 `requireDigest` / `requireMandatoryDigest` / `requireSignature` / `trustedPublicKeys` / `verification` / `verificationRules` / `staticFindings`。声明摘要后运行时与 CI 均强制比对磁盘 `SKILL.md` 的 SHA-256，篡改或缺失（策略开启时）均 fail-closed 拒绝加载、`export --write` 拒绝（退出码 `3`）并清理已存在的宿主软链接。`requireSignature: true` 时仅信任 `policy.skills.trustedPublicKeys` 中的 PEM 公钥（不读取本机环境变量公钥），并重算清单规范摘要后验证 `nebis-team.sig`。
+- **整包完整性与统一准入（SPEC-17）**：`skills.<name>.packageDigest` 可选，格式 `sha256:<64hex>`，覆盖 `skills/<name>/` 下全部普通文件（拒绝符号链接/特殊文件，算法见 [SPEC-17](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)）；策略可选 `policy.skills.requirePackageDigest` 强制必填。未固定时报告标记 `packageCoverage: "skill-md-only"`，固定后修改任意辅助文件会触发 `skill-package-digest-mismatch` 硬拒绝；`packageDigest` 进入清单规范摘要与 Ed25519 签名覆盖范围。信任报告新增统一 `admissionResult`，`ledger.jsonl` 新记录带哈希链（`seq`/`eventId`/`prevHash`/`hash`，旧账本首次追加写入 `ledger:anchor`），`doctor` 与 `report --skill-admissions` 对断链 fail closed。
 - **逐技能信任报告与统一准入（SPEC-15）**：`nebis doctor --skills --json` 输出 `skillTrust`，逐技能列出 `releaseSignature` / `digest` / `policy` / `frontmatter` / `staticFindings` / `runtimeConformance`（固定 `unobserved`）；`remote team validate` 与 `export` 消费同一诊断结果，`export --write` 在团队源不合规时退出 `3`、只清理既有不合规链接并写入 `ledger.jsonl` 的 `skill:admission` 事件。
 - **静态启发式发现**：`bypass-phrase` 与 `second-control-layer` 默认只作为 `warnings`（`source: heuristic`）报告；在 `policy.skills.staticFindings: "block"` 时才阻断（`static-finding-blocked`）。`secret` / `local-path` 仍按既有红线硬拒绝。这些结果属于 C3 启发式诊断，不代表运行时权限符合性或通用 prompt-injection 检测。
 - **多公钥与轮换**：`trustedPublicKeys` 可并列多个 PEM；先用新旧钥并存重签 `nebis-team.sig`，确认后移除旧钥，旧签名在旧钥移除后必须验证失败。报告中的 `signatureKeyId` 仅展示信封 `keyId`，不作为信任依据。

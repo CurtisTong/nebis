@@ -130,6 +130,7 @@ export function detectPolicyConflicts(layers = []) {
   const allowSkills = normalized.every((l) => l.policy.publish.allowSkills === true)
   const denyProjects = [...new Set(normalized.flatMap((l) => l.policy.publish.denyProjects))].sort()
   const requireDigest = normalized.some((l) => l.policy.skills?.requireDigest === true)
+  const requirePackageDigest = normalized.some((l) => l.policy.skills?.requirePackageDigest === true)
   const requireMandatoryDigest = normalized.some((l) => l.policy.skills?.requireMandatoryDigest === true)
   const requireSignature = normalized.some((l) => l.policy.skills?.requireSignature === true)
   const staticFindings = normalized.some((l) => l.policy.skills?.staticFindings === 'block') ? 'block' : undefined
@@ -258,6 +259,7 @@ export function detectPolicyConflicts(layers = []) {
     },
     skills: {
       requireDigest,
+      ...(requirePackageDigest ? { requirePackageDigest: true } : {}),
       requireMandatoryDigest,
       ...(requireSignature ? { requireSignature: true } : {}),
       ...(distinctVerifications.length === 1 ? { verification: distinctVerifications[0] } : {}),
@@ -298,6 +300,7 @@ export function canonicalTeamPolicy(policy = {}) {
       ? publish.slugPrefix
       : 'nebis'
   const requireDigest = skills.requireDigest === true
+  const requirePackageDigest = skills.requirePackageDigest === true
   const requireMandatoryDigest = skills.requireMandatoryDigest === true
   const requireSignature = skills.requireSignature === true
   const trustedPublicKeys = Array.isArray(skills.trustedPublicKeys)
@@ -334,6 +337,7 @@ export function canonicalTeamPolicy(policy = {}) {
   }
   if (
     requireDigest ||
+    requirePackageDigest ||
     requireMandatoryDigest ||
     requireSignature ||
     (trustedPublicKeys && trustedPublicKeys.length > 0) ||
@@ -347,6 +351,7 @@ export function canonicalTeamPolicy(policy = {}) {
   ) {
     canonical.skills = {
       requireDigest,
+      ...(requirePackageDigest ? { requirePackageDigest: true } : {}),
       requireMandatoryDigest,
       ...(requireSignature ? { requireSignature: true } : {}),
       ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
@@ -466,17 +471,19 @@ export function normalizePolicy(raw, file) {
       checkKeys(
         raw.skills,
         [
-          'requireDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys',
+          'requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys',
           'verification', 'verificationRules', 'staticFindings',
           'allowedSkills', 'deniedSkills', 'deniedPublicKeys', 'exemptions',
         ],
         'policy.skills',
       )
       const skillsPolicy = { requireDigest: false, requireMandatoryDigest: false }
-      for (const key of ['requireDigest', 'requireMandatoryDigest', 'requireSignature']) {
+      for (const key of ['requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature']) {
         if (raw.skills[key] === undefined) continue
         if (typeof raw.skills[key] !== 'boolean') {
           problems.push(problem('manifest-policy', file, `policy.skills.${key} must be true or false`))
+        } else if (key === 'requirePackageDigest') {
+          if (raw.skills[key] === true) skillsPolicy.requirePackageDigest = true
         } else if (key !== 'requireSignature' || raw.skills[key] === true) {
           skillsPolicy[key] = raw.skills[key]
         }
@@ -647,6 +654,7 @@ export function normalizePolicy(raw, file) {
       }
       if (
         skillsPolicy.requireDigest ||
+        skillsPolicy.requirePackageDigest ||
         skillsPolicy.requireMandatoryDigest ||
         skillsPolicy.requireSignature ||
         (skillsPolicy.trustedPublicKeys && skillsPolicy.trustedPublicKeys.length > 0) ||
@@ -751,6 +759,7 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
     },
   }
   const reqDigest = Boolean(p.skills?.requireDigest || c.skills?.requireDigest)
+  const reqPackageDigest = Boolean(p.skills?.requirePackageDigest || c.skills?.requirePackageDigest)
   const reqMandatoryDigest = Boolean(p.skills?.requireMandatoryDigest || c.skills?.requireMandatoryDigest)
   const reqSignature = Boolean(p.skills?.requireSignature || c.skills?.requireSignature)
   const parentKeys = Array.isArray(p.skills?.trustedPublicKeys) ? p.skills.trustedPublicKeys : []
@@ -784,6 +793,7 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
   const exemptions = exemptionsMerged.length > 0 ? exemptionsMerged : undefined
   if (
     reqDigest ||
+    reqPackageDigest ||
     reqMandatoryDigest ||
     reqSignature ||
     trustedPublicKeys.length > 0 ||
@@ -797,6 +807,7 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
   ) {
     merged.skills = {
       requireDigest: reqDigest,
+      ...(reqPackageDigest ? { requirePackageDigest: true } : {}),
       requireMandatoryDigest: reqMandatoryDigest,
       ...(reqSignature ? { requireSignature: true } : {}),
       ...(trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),

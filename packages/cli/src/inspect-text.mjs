@@ -72,6 +72,7 @@ export const doctorAdvice = {
   unreadableBatch: '复盘状态未知，请检查 batch.json',
   pendingTransactions: '存在未完成或损坏的存储事务日志（.tx/active.json），请先检查并恢复后再执行写入',
   incompleteLedgers: 'ledger.jsonl 末尾存在不完整行，写入已阻断，请运行 nebis doctor --repair-ledger --write 修复',
+  ledgerIntegrity: 'ledger.jsonl 哈希链校验失败，账本可能被篡改或损坏，请先保存现场并核对审计证据',
   emptyBatches: '复盘批次未产生提案，请检查证据和任务记录',
   pendingInOtherScopes: '其他作用域存在待处理提案，请用 nebis proposal list --scope 指定作用域查看',
   pendingMissingReplay: '提案引用的回放记录已丢失，请重新回放或拒绝提案',

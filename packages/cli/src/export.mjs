@@ -41,6 +41,7 @@ import {
   tierOf,
 } from './export-primitives.mjs'
 import { unusableSkill } from './export-links.mjs'
+import { computeSkillPackage } from './skill-package.mjs'
 
 export {
   DEFAULT_KERNEL_ROOT,
@@ -90,6 +91,17 @@ export function applyExport(plan, { write = false } = {}) {
           }
         }
         return { ...plan, action: 'error', reason: 'target appeared during export', applied: false }
+      }
+      if (plan.packageDigest) {
+        const pkg = computeSkillPackage(plan.source)
+        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+          return {
+            ...plan,
+            action: 'error',
+            reason: `not exported: skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+            applied: false,
+          }
+        }
       }
       // Relative links survive moving the repo (or the home directory) as a
       // unit — but they have to be relative to where the link *really* lives.
@@ -160,6 +172,18 @@ export function applyExport(plan, { write = false } = {}) {
           action: 'error',
           reason: 'the store skill disappeared while exporting; link removed',
           applied: false,
+        }
+      }
+      if (plan.packageDigest) {
+        const pkg = computeSkillPackage(plan.source)
+        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+          fs.rmSync(plan.dest, { force: true })
+          return {
+            ...plan,
+            action: 'error',
+            reason: `skill package changed while exporting; link removed (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+            applied: false,
+          }
         }
       }
     } else {

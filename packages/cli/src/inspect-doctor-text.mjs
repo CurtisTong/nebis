@@ -43,6 +43,7 @@ export function doctorTextEn({
     droppedTurns: drops,
     unreadableMemory,
     incompleteLedgers,
+    ledgerIntegrity = [],
     duplicateMemoryIds: duplicateIds,
     unusableSkills: badSkills,
     emptyBatches,
@@ -290,6 +291,17 @@ export function doctorTextEn({
           ),
           '  run `nebis doctor --repair-ledger --write` to preserve the tail and record the repair',
           '  quarantine archives under .ledger-quarantine/ are retained and never auto-pruned; remove them manually only after audit review',
+          '',
+        ]
+      : []),
+    ...(ledgerIntegrity.length > 0
+      ? [
+          'WARNING — ledger.jsonl hash-chain verification failed; the audit trail may have been altered:',
+          ...ledgerIntegrity.map(
+            (item) =>
+              `  ${item.scope}: ${oneLine(item.file)}  [${item.errorCode}] ${oneLine(item.detail)}`,
+          ),
+          `  ${ledgerIntegrity[0].advice}`,
           '',
         ]
       : []),

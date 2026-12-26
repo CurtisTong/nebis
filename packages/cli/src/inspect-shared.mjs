@@ -182,6 +182,7 @@ export const PROBLEM_GROUPS = [
   ['unreadableBatch', 'unreadable batch file'],
   ['pendingTransactions', 'unfinished or corrupted store transaction journal'],
   ['incompleteLedgers', 'ledger with an incomplete final line'],
+  ['ledgerIntegrity', 'ledger hash-chain mismatch'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],

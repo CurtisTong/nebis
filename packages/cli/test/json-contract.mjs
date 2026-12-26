@@ -232,12 +232,14 @@ export const JSON_CONTRACT = {
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'evidenceTrust', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
     probes: [
       ['verificationStatus.status', 'string'],
       ['verificationStatus.level', 'enum:behavioral|structural|unverified|not-applicable'],
       ['verificationStatus.verified', 'boolean'],
       ['verificationStatus.label', 'string'],
+      ['evidenceTrust.highest', 'enum:unseen|agent-claim|host-hook|user-confirmed|replay-measured'],
+      ['evidenceTrust.schema', 'number'],
     ],
   },
   'proposal accept': {

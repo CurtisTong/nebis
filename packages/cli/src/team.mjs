@@ -5,6 +5,7 @@ import path from 'node:path'
 import { conflictMarker, oneLine } from './text.mjs'
 import { sha256 } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter, assertSkillName } from './validate.mjs'
+import { computeSkillPackage } from './skill-package.mjs'
 import {
   TeamPolicyError,
   applyTeamPolicy,
@@ -210,9 +211,23 @@ export function readManifest(root) {
           continue
         }
         let expectedSha256 = null
+        let packageDigest = null
         if (value && typeof value === 'object') {
           let fromSha256 = null
           let fromDigest = null
+          if (value.packageDigest !== undefined) {
+            if (typeof value.packageDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.packageDigest)) {
+              problems.push(
+                problem(
+                  'manifest-field',
+                  file,
+                  `skills.${oneLine(name)}.packageDigest must match sha256:<64 lowercase hex>`,
+                ),
+              )
+              continue
+            }
+            packageDigest = value.packageDigest
+          }
           if (value.sha256 !== undefined) {
             if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) {
               problems.push(
@@ -263,6 +278,7 @@ export function readManifest(root) {
           mandatory,
           kind,
           sha256: expectedSha256,
+          packageDigest,
           reason: value && typeof value === 'object' && typeof value.reason === 'string' ? oneLine(value.reason, 200) : null,
           since: value && typeof value === 'object' && typeof value.since === 'string' ? value.since : null,
         }
@@ -530,6 +546,37 @@ export function readTeamSkills(root, problems, governed = {}, policy = null) {
       )
       continue
     }
+    const pkg = computeSkillPackage(skillDir)
+    if (!pkg.ok) {
+      problems.push(
+        problem(
+          'skill-package-invalid',
+          file,
+          `skills/${name}: whole-package integrity failed (${pkg.issues.map((item) => `${item.code}:${item.file}`).join(', ')})`,
+        ),
+      )
+      continue
+    }
+    if (state.packageDigest && pkg.digest !== state.packageDigest) {
+      problems.push(
+        problem(
+          'skill-package-digest-mismatch',
+          file,
+          `skills/${name}: package digest ${pkg.digest} does not match manifest packageDigest ${state.packageDigest}`,
+        ),
+      )
+      continue
+    }
+    if (!state.packageDigest && policy?.skills?.requirePackageDigest === true) {
+      problems.push(
+        problem(
+          'skill-package-digest-missing',
+          file,
+          `skills/${name}: team policy requires a pinned packageDigest in ${TEAM_MANIFEST}`,
+        ),
+      )
+      continue
+    }
     skills.push({
       name,
       file,
@@ -538,6 +585,10 @@ export function readTeamSkills(root, problems, governed = {}, policy = null) {
       text,
       hash: actualHash,
       expectedHash: state.sha256 ?? null,
+      packageDigest: pkg.digest,
+      expectedPackageDigest: state.packageDigest ?? null,
+      packageCoverage: state.packageDigest ? 'package' : 'skill-md-only',
+      packageFiles: pkg.files.length,
       bytes: bytes.length,
       status: state.status,
       mandatory: Boolean(state.mandatory),

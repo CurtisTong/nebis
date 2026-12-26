@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  appendJsonl,
   ensureDir,
   exists,
   nowIso,
@@ -31,7 +30,7 @@ import {
   assertVersionHash,
 } from './validate.mjs'
 import { refusalOf } from './refusal.mjs'
-import { JSONL_TAIL_STATES, assertJsonlComplete, inspectJsonlTail, repairLedgerTail } from './ledger.mjs'
+import { JSONL_TAIL_STATES, appendLedgerRecord, assertJsonlComplete, inspectJsonlTail, repairLedgerTail } from './ledger.mjs'
 
 export { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail }
 
@@ -161,7 +160,7 @@ export function protectStats(dir) {
 export function appendLedger(scope, record, opts = {}) {
   const paths = layout(scope, opts)
   assertJsonlComplete(paths.ledger)
-  appendJsonl(paths.ledger, record, writeMode(scope))
+  appendLedgerRecord(paths.ledger, record, writeMode(scope))
   return paths.ledger
 }
 

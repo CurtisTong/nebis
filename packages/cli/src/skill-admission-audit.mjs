@@ -8,7 +8,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 
-import { JSONL_TAIL_STATES, inspectJsonlTail } from './ledger.mjs'
+import { JSONL_TAIL_STATES, inspectJsonlTail, verifyLedgerIntegrity } from './ledger.mjs'
 import { layout } from './store.mjs'
 import { exists, sha256Bytes } from './util.mjs'
 
@@ -146,6 +146,13 @@ export function buildSkillAdmissionsReport({
     throw new SkillAuditError(
       `ledger.jsonl has an incomplete final line (${tail.tailBytes} byte(s) at offset ${tail.tailStart}); ` +
         'run `nebis doctor --repair-ledger --write` before generating an audit report',
+    )
+  }
+  const integrity = verifyLedgerIntegrity(ledgerFile)
+  if (!integrity.ok) {
+    throw new SkillAuditError(
+      `ledger.jsonl hash-chain verification failed (${integrity.issues.slice(0, 3).map((item) => item.code).join(', ')}); ` +
+        'refusing to generate an audit report from a tampered or damaged ledger',
     )
   }
   const bytes = fs.readFileSync(ledgerFile)

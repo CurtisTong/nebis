@@ -16,6 +16,7 @@ import { SKILL_NAME, ValidationError } from './validate.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
 import { preflightTeamHostExport } from './skill-admission.mjs'
+import { packageDigestFromFiles } from './skill-package.mjs'
 
 function packDescriptor(pack, cwd) {
   return allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
@@ -102,7 +103,7 @@ function packSkillText(text, name, descriptor) {
   return `---\n${lines.join('\n')}\n---\n${body}`
 }
 
-function collectSkillEntries(skillRoot, name, { transform = true, descriptor } = {}) {
+function collectSkillEntries(skillRoot, name, { transform = true, descriptor, expectedPackageDigest = null } = {}) {
   let root = skillRoot
   try {
     if (fs.lstatSync(skillRoot).isSymbolicLink()) root = fs.realpathSync(skillRoot)
@@ -110,6 +111,7 @@ function collectSkillEntries(skillRoot, name, { transform = true, descriptor } =
     /* the read below reports the missing path */
   }
   const entries = []
+  const originalFiles = []
   const walk = (dir, rel) => {
     const names = fs.readdirSync(dir).sort()
     for (const entryName of names) {
@@ -121,6 +123,7 @@ function collectSkillEntries(skillRoot, name, { transform = true, descriptor } =
         walk(full, relName)
       } else if (stat.isFile()) {
         let data = fs.readFileSync(full)
+        originalFiles.push({ path: relName, data })
         if (transform && relName === 'SKILL.md') {
           data = Buffer.from(packSkillText(data.toString('utf8'), name, descriptor), 'utf8')
         }
@@ -134,13 +137,19 @@ function collectSkillEntries(skillRoot, name, { transform = true, descriptor } =
   if (!entries.some((entry) => entry.name === 'SKILL.md')) {
     throw new Error(`skill ${name} has no SKILL.md`)
   }
+  if (expectedPackageDigest) {
+    const actual = packageDigestFromFiles(originalFiles)
+    if (actual !== expectedPackageDigest) {
+      throw new Error(`skill package changed after admission (${actual} != ${expectedPackageDigest})`)
+    }
+  }
   return entries
 }
 
-function skillZip(name, skillRoot, descriptor) {
+function skillZip(name, skillRoot, descriptor, expectedPackageDigest = null) {
   // One skill per archive. Verified by a real host importer: a root-level
   // SKILL.md with sibling references/ uploads and installs under its skill dir.
-  return createZip(collectSkillEntries(skillRoot, name, { descriptor }))
+  return createZip(collectSkillEntries(skillRoot, name, { descriptor, expectedPackageDigest }))
 }
 
 function packPathError(target, base, { checkBase = false } = {}) {
@@ -370,7 +379,7 @@ export function cmdExportPack(flags, cwd) {
         }
         try {
           const kind = name === INDEX_SKILL ? 'index-skill' : candidate.level === 'team' ? 'team-skill' : 'skill'
-          addZip(`${name}.zip`, kind, skillZip(name, dir, descriptor))
+          addZip(`${name}.zip`, kind, skillZip(name, dir, descriptor, candidate.level === 'team' ? skill.packageDigest ?? null : null))
         } catch (err) {
           skipped.push({ skill: name, reason: err.message })
           warnings.push(`${name}: ${err.message}`)

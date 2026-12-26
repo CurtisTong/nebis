@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { MAX_SKILL_BYTES, skillFileIssues } from './inspect-shared.mjs'
+import { buildAdmissionResult } from './admission-result.mjs'
 import { localPathIn } from './publish-gates.mjs'
 import { hasRuleBypassText, secondControlLayer } from './risk.mjs'
 import { findSecrets } from './secrets.mjs'
@@ -32,11 +33,13 @@ const TIERS = new Set(['core', 'domain', 'case'])
 const SKILL_PROBLEM_KINDS = new Set([
   'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
+  'skill-package-invalid', 'skill-package-digest-mismatch', 'skill-package-digest-missing',
 ])
 const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
 const HARD_REASON_CODES = new Set([
   'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
+  'skill-package-invalid', 'skill-package-digest-mismatch', 'skill-package-digest-missing',
   'signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied',
   'skill-not-allowed', 'skill-denylisted',
   'secret', 'local-path', 'static-finding-blocked',
@@ -606,6 +609,10 @@ export function diagnoseTeamSkills({
         checks,
         declarations: { status: declarations.status, fields: declarations.fields },
         exemptions: exemptionRecords,
+        skillSha256: actualHash,
+        packageDigest: loadedSkill?.packageDigest ?? null,
+        packageCoverage: loadedSkill?.packageCoverage ?? 'unavailable',
+        packageFiles: loadedSkill?.packageFiles ?? 0,
         reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
       })
     }
@@ -613,7 +620,7 @@ export function diagnoseTeamSkills({
 
   const summary = summarize(skills)
   const ok = usable && summary.denied === 0 && summary.unknown === 0
-  return {
+  const report = {
     schema: TRUST_SCHEMA,
     scope: 'team',
     ok,
@@ -630,6 +637,8 @@ export function diagnoseTeamSkills({
     summary,
     skills,
   }
+  report.admissionResult = buildAdmissionResult(report, { now })
+  return report
 }
 
 export function diagnoseLocalSkills({
@@ -710,7 +719,7 @@ export function diagnoseLocalSkills({
       })
     }
     const summary = summarize(skills)
-    reports.push({
+    const report = {
       schema: TRUST_SCHEMA,
       scope: 'store',
       ok: summary.denied === 0 && summary.unknown === 0,
@@ -726,7 +735,9 @@ export function diagnoseLocalSkills({
       },
       summary,
       skills,
-    })
+    }
+    report.admissionResult = buildAdmissionResult(report)
+    reports.push(report)
   }
   return reports
 }
