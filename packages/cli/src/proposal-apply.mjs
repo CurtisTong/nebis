@@ -11,10 +11,11 @@ import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { acquireStoreLock, amendMemory, appendLedger, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
-import { die, out, resolveContext } from './cli-core.mjs'
+import { die, loadConfig, out, resolveContext } from './cli-core.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.mjs'
 import { MEMORY_SKILL, generateMemorySkill } from './export.mjs'
 import { applyMemoryHistory, claimWords, judgeProposal, noProposalHere, settledCopy, skillFence } from './proposal-validate.mjs'
@@ -124,13 +125,33 @@ export async function acceptAllInteractively(scope, cwd, config, flags) {
  */
 export function refreshMemorySkill(scope, cwd) {
   try {
+    const home = os.homedir()
     // Only keep an *existing* rendering honest. A store that never exported has
     // no `nebis-memory` for a rollback to invalidate, and creating one here would
     // be a rollback doing an export's job — it also made `export` report
     // `unchanged` afterwards, because the file was already current.
-    if (readSkill(scope, MEMORY_SKILL, { cwd, home: os.homedir() }) === null) return null
-    const result = generateMemorySkill(scope, { cwd, home: os.homedir() })
+    if (readSkill(scope, MEMORY_SKILL, { cwd, home }) === null) return null
+    const preflight = preflightTeamHostExport({
+      config: loadConfig(cwd, home),
+      scope,
+      cwd,
+      home,
+      source: 'auto-export',
+    })
+    if (preflight.applicable && !preflight.blocking.ok) {
+      appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+      return {
+        written: false,
+        removed: false,
+        refused: true,
+        reason: 'team-admission-refused',
+        blockingReasons: preflight.blocking.blockingReasons,
+        skillTrust: preflight.skillTrust,
+      }
+    }
+    const result = generateMemorySkill(scope, { cwd, home })
     if (result?.error) return null
+    if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd, home })
     return { written: Boolean(result?.written), removed: Boolean(result?.removed) }
   } catch {
     return null
@@ -209,8 +230,10 @@ export function rollbackProposal(scope, id, flags, cwd) {
       `${id} rolled back${result.beforeHash ? ` to ${result.beforeHash}` : ''}` +
         (refreshed === null
           ? ''
-          : `\n${refreshed.removed ? 'nebis-memory removed (no active claims left)' : 'nebis-memory rebuilt'}` +
-            (refreshed.written ? '' : ' (already current)')),
+          : refreshed.refused
+            ? `\nhost export refused by team admission gate: ${refreshed.blockingReasons.join(', ') || 'unknown'} (run \`nebis doctor --skills\`)`
+            : `\n${refreshed.removed ? 'nebis-memory removed (no active claims left)' : 'nebis-memory rebuilt'}` +
+              (refreshed.written ? '' : ' (already current)')),
     )
     return
   }

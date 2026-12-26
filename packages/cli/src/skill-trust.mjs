@@ -16,7 +16,7 @@ import { findSecrets } from './secrets.mjs'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.mjs'
 import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash } from './team.mjs'
 import { verifyTeamNodeSignature } from './team-signature.mjs'
-import { sha256 } from './util.mjs'
+import { oneLine, sha256 } from './util.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 
 export const TRUST_SCHEMA = 1
@@ -33,11 +33,12 @@ const SKILL_PROBLEM_KINDS = new Set([
   'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
 ])
-const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted'])
+const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
 const HARD_REASON_CODES = new Set([
   'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
-  'signature-missing', 'signature-invalid', 'signature-untrusted',
+  'signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied',
+  'skill-not-allowed', 'skill-denylisted',
   'secret', 'local-path', 'static-finding-blocked',
   'no-skill-md', 'oversized', 'not-utf8', 'bad-frontmatter',
 ])
@@ -289,6 +290,7 @@ export function diagnoseTeamSkills({
   node: givenNode,
   home = os.homedir(),
   env = process.env,
+  now = Date.now(),
 } = {}) {
   const absRoot = path.resolve(root ?? '.')
   let manifest = givenManifest
@@ -383,6 +385,7 @@ export function diagnoseTeamSkills({
           runtimeConformance: 'unobserved',
         }),
         declarations: { status: 'not-applicable', fields: [] },
+        exemptions: [],
         reasons,
       })
     }
@@ -410,6 +413,10 @@ export function diagnoseTeamSkills({
     }
     const staticPolicyBlock = effectivePolicy?.skills?.staticFindings === 'block'
     const policyUnknown = nonSignatureSourceProblems.length > 0
+    const today = new Date(now).toISOString().slice(0, 10)
+    const denyList = Array.isArray(effectivePolicy?.skills?.deniedSkills) ? effectivePolicy.skills.deniedSkills : []
+    const allowList = Array.isArray(effectivePolicy?.skills?.allowedSkills) ? effectivePolicy.skills.allowedSkills : null
+    const allPolicyExemptions = Array.isArray(effectivePolicy?.skills?.exemptions) ? effectivePolicy.skills.exemptions : []
     for (const name of [...names].sort()) {
       const state = manifest.governed?.[name] ?? {
         status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null,
@@ -433,18 +440,62 @@ export function diagnoseTeamSkills({
           detail: sigProblem.detail,
         })
       }
+      const skillPolicyExemptions = allPolicyExemptions.filter((entry) => entry?.skill === name)
+      const exemptionStatusOf = (entry) => {
+        if (today < entry.approvedAt) return 'pending'
+        if (today > entry.expiresAt) return 'expired'
+        return 'active'
+      }
+      const activeExemptionCodes = new Set(
+        skillPolicyExemptions
+          .filter((entry) => exemptionStatusOf(entry) === 'active')
+          .map((entry) => entry.code),
+      )
+      let listDeniedReason = null
+      if (!revoked) {
+        if (denyList.includes(name)) listDeniedReason = 'skill-denylisted'
+        else if (allowList !== null && !allowList.includes(name)) listDeniedReason = 'skill-not-allowed'
+        if (listDeniedReason) {
+          reasons.push({
+            code: listDeniedReason,
+            file: fileRel,
+            detail:
+              listDeniedReason === 'skill-denylisted'
+                ? `skills/${name} is denied by team policy`
+                : `skills/${name} is not in the team policy allowlist`,
+          })
+        }
+      }
       const findings = staticFindingsFor(text, fileRel)
       for (const finding of findings) {
         if (finding.code === 'secret' || finding.code === 'local-path') {
           reasons.push({ code: finding.code, file: fileRel, detail: finding.detail })
         } else if (staticPolicyBlock && (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer')) {
-          reasons.push({
-            code: 'static-finding-blocked',
-            file: fileRel,
-            detail: `heuristic ${finding.code} blocked by team policy`,
-          })
+          if (!activeExemptionCodes.has(finding.code)) {
+            reasons.push({
+              code: 'static-finding-blocked',
+              file: fileRel,
+              detail: `heuristic ${finding.code} blocked by team policy`,
+            })
+          }
         }
       }
+      const exemptionRecords = skillPolicyExemptions.map((entry) => {
+        const baseStatus = exemptionStatusOf(entry)
+        const applied =
+          baseStatus === 'active' &&
+          staticPolicyBlock &&
+          findings.some((finding) => finding.code === entry.code)
+        return {
+          code: entry.code,
+          status: applied ? 'applied' : baseStatus,
+          approvedBy: entry.approvedBy,
+          approvedAt: entry.approvedAt,
+          expiresAt: entry.expiresAt,
+          ...(entry.ticket ? { ticket: entry.ticket } : {}),
+          reason: entry.reason,
+        }
+      })
       const declarations = text === null
         ? { status: 'not-applicable', fields: [], reasons: [] }
         : parseDeclarations(text, fileRel)
@@ -477,12 +528,15 @@ export function diagnoseTeamSkills({
         digest = digestRequired ? 'missing' : 'not-required'
       }
 
-      const staticDenied = findings.some((finding) =>
-        (staticPolicyBlock && (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer')) ||
-        finding.code === 'secret' ||
-        finding.code === 'local-path',
+      const staticDenied = findings.some(
+        (finding) =>
+          finding.code === 'secret' ||
+          finding.code === 'local-path' ||
+          (staticPolicyBlock &&
+            (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') &&
+            !activeExemptionCodes.has(finding.code)),
       )
-      const policy = revoked || staticDenied
+      const policy = revoked || staticDenied || listDeniedReason !== null
         ? 'denied'
         : policyUnknown
           ? 'unknown'
@@ -519,6 +573,7 @@ export function diagnoseTeamSkills({
         admission,
         checks,
         declarations: { status: declarations.status, fields: declarations.fields },
+        exemptions: exemptionRecords,
         reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
       })
     }
@@ -618,6 +673,7 @@ export function diagnoseLocalSkills({
         admission: denied ? 'denied' : 'admitted',
         checks,
         declarations: { status: declarations.status, fields: declarations.fields },
+        exemptions: [],
         reasons: dedupeProblems(reasons),
       })
     }
@@ -712,11 +768,18 @@ export function renderSkillTrustLines(skillTrust, { zh = false } = {}) {
         `  ${skill.scope}/${skill.skill}  ${skill.admission}  ` +
         `signature=${checks.releaseSignature} digest=${checks.digest} policy=${checks.policy} ` +
         `frontmatter=${checks.frontmatter} findings=${checks.staticFindings.length} ` +
-        `runtimeConformance=${checks.runtimeConformance}` +
+        `runtimeConformance=${checks.runtimeConformance} exemptions=${(skill.exemptions ?? []).length}` +
         (codes.length > 0 ? ` reasons=${codes.join(',')}` : ''),
       )
       for (const finding of checks.staticFindings) {
         lines.push(`    finding=${finding.code} source=${finding.source} severity=${finding.severity} ${finding.detail}`)
+      }
+      for (const exemption of skill.exemptions ?? []) {
+        lines.push(
+          `    exemption=${exemption.code} status=${exemption.status} ` +
+          `approvedBy=${oneLine(exemption.approvedBy, 80)} approvedAt=${exemption.approvedAt} expiresAt=${exemption.expiresAt}` +
+          (exemption.ticket ? ` ticket=${oneLine(exemption.ticket, 80)}` : ''),
+        )
       }
     }
   }

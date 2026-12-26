@@ -187,6 +187,7 @@ Options:
   --recover-tx            with doctor: preview or quarantine (--write) a stuck/corrupted transaction journal
   --repair-ledger         with doctor: preview or repair (--write) a torn ledger.jsonl final line
   --skills                with doctor: include the per-skill trust report (JSON and text)
+  --skill-admissions      with report: include the offline skill admission audit from ledger.jsonl
   --show <hash>           with gaps: show up to 3 local session references
                           with versions: print a stored version's body without applying it
   --projects <a,b>        with promote: comma-separated project roots
@@ -252,7 +253,7 @@ function assertNoRepeatedFlags(argv) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--skills', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name) && name !== '--changed' && name !== '--id') {
@@ -360,6 +361,7 @@ export async function main(argv = process.argv.slice(2)) {
         'recover-tx': { type: 'boolean', default: false },
         'repair-ledger': { type: 'boolean', default: false },
         skills: { type: 'boolean', default: false },
+        'skill-admissions': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },

@@ -20,7 +20,7 @@ import { diagnoseTeamSkills, reportBlocking } from './skill-trust.mjs'
 import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash, verifyTeamNodeSignature } from './team.mjs'
 import { oneLine } from './util.mjs'
 
-const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted'])
+const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
 
 function isDirectory(value) {
   try {

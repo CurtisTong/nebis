@@ -40,6 +40,16 @@ function signatureFailure(kind, detail) {
   return { kind, detail }
 }
 
+export function publicKeyFingerprint(pem) {
+  try {
+    const key = crypto.createPublicKey(pem)
+    const der = key.export({ type: 'spki', format: 'der' })
+    return `sha256:${crypto.createHash('sha256').update(der).digest('hex')}`
+  } catch {
+    return null
+  }
+}
+
 /**
  * Pure manifest signature verification: checks the manifest's release digest,
  * the signature envelope, and the Ed25519 signature against trusted keys. It
@@ -50,7 +60,7 @@ function signatureFailure(kind, detail) {
  * object or raw signature JSON text. Returns null when valid, otherwise
  * `{ kind, detail }`; callers map this onto their file-scoped problem shape.
  */
-export function verifyManifest(manifest, trustedKeys, { envelope, manifestFile = 'nebis-team.json' } = {}) {
+export function verifyManifest(manifest, trustedKeys, { envelope, manifestFile = 'nebis-team.json', deniedKeys = [] } = {}) {
   let parsed = envelope
   if (typeof envelope === 'string') {
     try {
@@ -83,21 +93,45 @@ export function verifyManifest(manifest, trustedKeys, { envelope, manifestFile =
   // Trust anchors come only from the team policy; a local environment variable
   // must not be able to add a trusted signer in team mode.
   const keys = Array.isArray(trustedKeys) ? trustedKeys : []
-  if (keys.length === 0) {
-    return signatureFailure(
-      'signature-untrusted',
-      'no trusted public keys configured to verify nebis-team.sig',
-    )
-  }
+  const deniedList = Array.isArray(deniedKeys) ? deniedKeys : []
+  const deniedFingerprints = new Set(
+    deniedList.map((pem) => publicKeyFingerprint(pem)).filter(Boolean),
+  )
+  const effectiveKeys = keys.filter((pem) => {
+    const fingerprint = publicKeyFingerprint(pem)
+    return fingerprint === null || !deniedFingerprints.has(fingerprint)
+  })
   const payload = Buffer.from(`nebis-team/v1:${parsed.id}:${parsed.version}:${parsed.digest}`, 'utf8')
   const sigBytes = Buffer.from(parsed.signature, 'base64')
-  for (const pem of keys) {
+  for (const pem of effectiveKeys) {
     try {
       const pubKey = crypto.createPublicKey(pem)
       if (crypto.verify(null, payload, pubKey, sigBytes)) return null
     } catch {
       /* try next key */
     }
+  }
+  // A cryptographically valid signature from an explicitly denied key is a
+  // different failure from a damaged envelope: the caller needs to see that the
+  // signer itself is rejected, while still failing closed.
+  for (const pem of deniedList) {
+    try {
+      const pubKey = crypto.createPublicKey(pem)
+      if (crypto.verify(null, payload, pubKey, sigBytes)) {
+        return signatureFailure(
+          'signature-denied',
+          'nebis-team.sig was signed by a public key denied by team policy',
+        )
+      }
+    } catch {
+      /* try next key */
+    }
+  }
+  if (effectiveKeys.length === 0) {
+    return signatureFailure(
+      'signature-untrusted',
+      'no trusted public keys configured to verify nebis-team.sig',
+    )
   }
   return signatureFailure(
     'signature-invalid',
@@ -126,7 +160,10 @@ export function verifyTeamNodeSignature(root, manifest, effectivePolicy, manifes
   const keys = Array.isArray(effectivePolicy?.skills?.trustedPublicKeys)
     ? effectivePolicy.skills.trustedPublicKeys
     : []
-  const failure = verifyManifest(raw, keys, { envelope, manifestFile })
+  const deniedKeys = Array.isArray(effectivePolicy?.skills?.deniedPublicKeys)
+    ? effectivePolicy.skills.deniedPublicKeys
+    : []
+  const failure = verifyManifest(raw, keys, { envelope, manifestFile, deniedKeys })
   if (failure) return problem(failure.kind, sigFile, failure.detail)
   return null
 }

@@ -15,9 +15,9 @@ import { isLearnable, summarize } from './record.mjs'
 import { confidenceWordOf } from './lifecycle.mjs'
 import { RiskError, classify, passesGate } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
-import { loadTeam } from './team.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
-import { BATCH_ID, StoreRecoveryError, acquireStoreLock, appendProposalMemory, assertNoPendingStoreTx, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
+import { BATCH_ID, StoreRecoveryError, acquireStoreLock, appendLedger, appendProposalMemory, assertNoPendingStoreTx, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 import { nowIso, oneLine } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
 import { applyMemoryHistory } from './proposal.mjs'
@@ -152,10 +152,29 @@ function autoExportMemory(scope, config, cwd) {
     if (hasMemoryExportConflict(scope, targets, { cwd: base, home })) {
       return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'export-conflict' }
     }
-    const team =
+    const preflight =
       scope === 'project'
-        ? loadTeam({ cwd: base, home, config })
-        : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
+        ? preflightTeamHostExport({ config, scope, cwd: base, home, source: 'auto-export' })
+        : {
+            applicable: false,
+            skillTrust: null,
+            blocking: { ok: true, deniedSkills: [], unknownSkills: [], blockingReasons: [], warnings: [] },
+            team: { configured: false, skills: [], revoked: [], deprecated: [], problems: [] },
+          }
+    if (preflight.applicable && !preflight.blocking.ok) {
+      appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
+      return {
+        attempted: true,
+        exported: false,
+        written: false,
+        links: 0,
+        targets: [],
+        reason: 'team-admission-refused',
+        blockingReasons: preflight.blocking.blockingReasons,
+        skillTrust: preflight.skillTrust,
+      }
+    }
+    const team = preflight.team
     const ownNames = new Set(listSkills(scope, { cwd: base, home }))
     const tiers = {}
     for (const name of ownNames) {
@@ -193,6 +212,9 @@ function autoExportMemory(scope, config, cwd) {
     )
     if (blocked) {
       return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'needs-review' }
+    }
+    if (preflight.applicable) {
+      appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
     }
     const generated = generateMemorySkill(scope, { cwd: base, home, dryRun: false })
     if (generated.error) {

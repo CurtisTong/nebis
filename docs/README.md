@@ -12,8 +12,9 @@
 ## 架构与规格
 
 - [RFC-0002：长期定位、瘦身终态与多包独立发版](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md)：当前架构边界、命令面与发版策略。
-- [RFC-0003：定位调整为 Agent Skills 供应链与采纳闸门](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)：当前产品定位、C1–C4 信任能力边界与分阶段范围（阶段 0 与阶段 1 已执行，阶段 2+ 未实施）。
+- [RFC-0003：定位调整为 Agent Skills 供应链与采纳闸门](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)：当前产品定位、C1–C4 信任能力边界与分阶段范围（阶段 0/1 已执行；阶段 2 SPEC-16 已实现，阶段 1→2 采用门槛待试点验证；阶段 3 未启动）。
 - [SPEC-15：逐技能信任报告与统一准入诊断](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)：RFC-0003 阶段 1 实现记录，统一 `doctor --skills` / `export` / `remote team validate` 的技能信任诊断与 fail-closed 准入。
+- [SPEC-16：企业内化治理控制面（策略扩展、离线审计导出与宿主导出预检）](./spec-16-enterprise-governance-control-plane.zh-CN.md)：RFC-0003 阶段 2 实现与契约记录（采用门槛仍待试点/反馈清单验证）：技能/签名者白黑名单、审批豁免、`report --skill-admissions` 离线审计、CI 模板与宿主导出预检。
 - [SPEC-PLAN-2026-12-22](./spec-plan-2026-12-22.zh-CN.md)：2026-12-22 Standard Spec 计划与实施记录。
 - [SPEC-01：宿主验证矩阵单一事实源与文档同步](./spec-01-adapter-matrix-sync.zh-CN.md)
 - [SPEC-02：分级技能核验策略](./spec-02-tiered-skill-verification.zh-CN.md)

@@ -13,6 +13,7 @@ export function commandFlagError(command, flags, args) {
     'recover-tx': 'doctor',
     'repair-ledger': 'doctor',
     skills: 'doctor',
+    'skill-admissions': 'report',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.

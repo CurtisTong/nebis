@@ -21,7 +21,7 @@ npx @nebis/nebis demo --locale zh
 在项目中使用 nebis：
 
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
-2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、Ed25519 签名、信任公钥、撤销状态、团队策略、frontmatter 与启发式静态发现；`nebis export --write` 在写入宿主技能链接前应用同一准入门禁，团队源不合规时返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）。
+2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）。`nebis report --skill-admissions --json|--write` 从 ledger 生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
 3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
 4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
 5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
@@ -361,7 +361,7 @@ nebis remote provider doctor
 ## 可观测性与漏斗报告
 
 - `nebis doctor` 与 `nebis status` 会显示 `hook:dropped` 记录，防止因锁超时或配置错误丢轮次却被误判为空闲仓库。
-- `nebis report` 以端到端漏斗（采集 → 复盘 → 闸门 → 消费）呈现运行情况并按 `expected`、`defect`、`policy` 归类拒绝原因；`nebis trace <id|skill|session>` 可追踪单个对象的完整链路。
+- `nebis report` 以端到端漏斗（采集 → 复盘 → 闸门 → 消费）呈现运行情况并按 `expected`、`defect`、`policy` 归类拒绝原因；`nebis report --skill-admissions` 从 `ledger.jsonl` 追加离线 `skillAdmissions` 区块（`--json` / `--write` 自包含 HTML）；`nebis trace <id|skill|session>` 可追踪单个对象的完整链路。
 
 ## 并发与文件损坏处理
 

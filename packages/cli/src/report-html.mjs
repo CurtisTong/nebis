@@ -116,6 +116,24 @@ const LABELS = {
     footerWindow: 'window: queue {q}d · replay {r}d · batches {b}d · usage {u}d.',
     footerBody:
       "This file is one rendering of <code>nebis report --json</code> (format {format} v{version}): it carries no script, makes no request, and holds nothing the payload does not. It is not mergeable with another machine's document — the detail is per-identity, which is what the team aggregates exist to avoid.",
+    skillAdmissions: 'skill admissions (offline audit)',
+    skillAdmissionsSummary:
+      '{events} event(s) · {decisions} decision(s) · admitted {admitted} · denied {denied} · excluded {excluded} · unknown {unknown} · exempted {exempted}',
+    skillAdmissionsSource:
+      'source {file} · sha256 {sha256} · {scanned} record(s) scanned · {admissions} admission event(s) · {outside} outside window',
+    skillAdmissionsEvents: 'admission events',
+    skillAdmissionsBySkill: 'by skill',
+    skillAdmissionsWarnings: 'audit warnings',
+    auditTime: 'time',
+    auditSource: 'source',
+    auditOutcome: 'ok',
+    auditSkill: 'skill',
+    auditAdmission: 'admission',
+    auditReasons: 'reasons',
+    auditExemptions: 'exemptions',
+    auditLast: 'last',
+    auditApprovals: 'approvals',
+    auditNone: 'none',
   },
   zh: {
     title: 'nebis 报告',
@@ -173,6 +191,24 @@ const LABELS = {
     footerWindow: '窗口：队列 {q} 天 · 回放 {r} 天 · 批次 {b} 天 · 使用 {u} 天。',
     footerBody:
       '这个文件是 <code>nebis report --json</code> 的一次渲染（格式 {format} v{version}）：它不含脚本、不发起请求，也不包含 payload 里没有的东西。它不能与另一台机器的文档合并——明细是身份级的，团队聚合正是为了不合并身份。',
+    skillAdmissions: '技能准入审计（离线）',
+    skillAdmissionsSummary:
+      '{events} 条事件 · {decisions} 条决策 · 准入 {admitted} · 拒绝 {denied} · 排除 {excluded} · 未知 {unknown} · 豁免 {exempted}',
+    skillAdmissionsSource:
+      '来源 {file} · sha256 {sha256} · 扫描 {scanned} 条记录 · {admissions} 条准入事件 · 窗口外 {outside} 条',
+    skillAdmissionsEvents: '准入事件',
+    skillAdmissionsBySkill: '按技能汇总',
+    skillAdmissionsWarnings: '审计警告',
+    auditTime: '时间',
+    auditSource: '来源',
+    auditOutcome: '结果',
+    auditSkill: '技能',
+    auditAdmission: '准入',
+    auditReasons: '原因',
+    auditExemptions: '豁免',
+    auditLast: '最近',
+    auditApprovals: '审批',
+    auditNone: '无',
   },
 }
 
@@ -389,6 +425,78 @@ export function renderReportHtml(report) {
       ? ''
       : `<h2>${esc(labels.warnings)}</h2><ul>${report.warnings.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
 
+  const skillAdmissions = report.skillAdmissions
+    ? (() => {
+        const sa = report.skillAdmissions
+        const rows = sa.events
+          .flatMap((event) =>
+            event.decisions.map((decision) => {
+              const exemptions = (decision.exemptions ?? [])
+                .map(
+                  (entry) =>
+                    `${entry.code} by ${entry.approvedBy} (${entry.approvedAt}..${entry.expiresAt}${entry.ticket ? `, ${entry.ticket}` : ''})`,
+                )
+                .join('; ')
+              return `<tr><td>${esc(event.ts ?? labels.dateUnknown)}<br>` +
+                `<span class="note">team=${esc(event.teamId ?? '—')} · policy=${esc(event.policyHash ?? '—')}</span></td>` +
+                `<td>${esc(event.source ?? 'unknown')}</td><td>${event.ok ? 'true' : 'false'}</td>` +
+                `<td><code>${esc(decision.skill)}</code></td><td>${esc(decision.admission)}</td>` +
+                `<td>${esc(decision.reasons.length ? decision.reasons.join(', ') : '—')}</td>` +
+                `<td>${esc(exemptions || '—')}</td></tr>`
+            }),
+          )
+          .join('\n    ')
+        const skillRows = sa.bySkill
+          .map(
+            (row) =>
+              `<tr><td><code>${esc(row.skill)}</code></td>` +
+              `<td>${esc(`${row.admitted}/${row.denied}/${row.excluded}/${row.unknown}`)}</td>` +
+              `<td>${esc(row.lastAdmission)}${row.lastTs ? ` @ ${esc(row.lastTs)}` : ''}</td>` +
+              `<td>${esc(row.reasons.length ? row.reasons.map((entry) => `${entry.code}×${entry.count}`).join(', ') : '—')}</td>` +
+              `<td>${esc(row.exemptions.length ? row.exemptions.map((entry) => `${entry.code}×${entry.count} by ${entry.approvedBy} (${entry.expiresAt})`).join('; ') : '—')}</td></tr>`,
+          )
+          .join('\n    ')
+        const auditWarnings =
+          sa.warnings.length === 0
+            ? ''
+            : `<h3>${esc(labels.skillAdmissionsWarnings)}</h3><ul>${sa.warnings
+                .map((entry) => `<li>${esc(`${entry.code}${entry.line ? ` (line ${entry.line})` : ''}: ${entry.detail}`)}</li>`)
+                .join('')}</ul>`
+        return `<h2>${esc(labels.skillAdmissions)}</h2>
+<p class="note">${esc(
+          fill(labels.skillAdmissionsSummary, {
+            events: sa.summary.events,
+            decisions: sa.summary.decisions,
+            admitted: sa.summary.admitted,
+            denied: sa.summary.denied,
+            excluded: sa.summary.excluded,
+            unknown: sa.summary.unknown,
+            exempted: sa.summary.exemptedDecisions,
+          }),
+        )}</p>
+<p class="note">${esc(
+          fill(labels.skillAdmissionsSource, {
+            file: sa.source.file,
+            sha256: sa.source.sha256 ?? labels.auditNone,
+            scanned: sa.source.eventsScanned,
+            admissions: sa.source.admissionEvents,
+            outside: sa.source.outsideWindow,
+          }),
+        )}</p>
+<h3>${esc(labels.skillAdmissionsEvents)}</h3>
+<table>
+  <thead><tr><th>${esc(labels.auditTime)}</th><th>${esc(labels.auditSource)}</th><th>${esc(labels.auditOutcome)}</th><th>${esc(labels.auditSkill)}</th><th>${esc(labels.auditAdmission)}</th><th>${esc(labels.auditReasons)}</th><th>${esc(labels.auditExemptions)}</th></tr></thead>
+  <tbody>${rows}</tbody>
+</table>
+<h3>${esc(labels.skillAdmissionsBySkill)}</h3>
+<table>
+  <thead><tr><th>${esc(labels.auditSkill)}</th><th>admitted/denied/excluded/unknown</th><th>${esc(labels.auditLast)}</th><th>${esc(labels.auditReasons)}</th><th>${esc(labels.auditApprovals)}</th></tr></thead>
+  <tbody>${skillRows}</tbody>
+</table>
+${auditWarnings}`
+      })()
+    : ''
+
   const footerWindow = esc(
     fill(labels.footerWindow, {
       q: report.retention.queue,
@@ -466,6 +574,8 @@ ${historyLine}
 ${caveatBlock}
 
 ${warnings}
+
+${skillAdmissions}
 
 <footer>
 ${footerWindow}

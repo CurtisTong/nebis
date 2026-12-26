@@ -40,10 +40,38 @@ jobs:
         env:
           NEBIS_TRUSTED_POLICY_HASH: ${{ vars.NEBIS_TRUSTED_POLICY_HASH }}
         run: |
+          set +e
           npx nebis remote team validate \
             --dir . \
             --changed "${{ steps.changed.outputs.files }}" \
-            --trusted-policy-hash "$NEBIS_TRUSTED_POLICY_HASH"
+            --trusted-policy-hash "$NEBIS_TRUSTED_POLICY_HASH" \
+            --json > nebis-team-trust-report.json
+          status=$?
+          set -e
+          node -e '
+            const fs = require("node:fs");
+            const file = "nebis-team-trust-report.json";
+            if (!fs.existsSync(file) || fs.statSync(file).size === 0) process.exit(0);
+            try {
+              const report = JSON.parse(fs.readFileSync(file, "utf8"));
+              const summary = (report.skillTrust || {}).summary || {};
+              const line = "Nebis team trust: ok=" + report.ok +
+                " denied=" + (summary.denied ?? "unknown") +
+                " unknown=" + (summary.unknown ?? "unknown") +
+                " errors=" + (report.errors || []).length +
+                " warnings=" + (report.warnings || []).length;
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || "/dev/null", line + "\n");
+            } catch {}
+          '
+          exit "$status"
+
+      - name: Upload machine-readable trust report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebis-team-trust-report
+          path: nebis-team-trust-report.json
+          if-no-files-found: ignore
 
       - name: Verify registry release digest and skill integrity
         run: |

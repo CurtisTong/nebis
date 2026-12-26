@@ -56,6 +56,7 @@ import {
 import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.mjs'
 import { writeReport } from './report-html.mjs'
 import { formatReport } from './report-format.mjs'
+import { SkillAuditError, buildSkillAdmissionsReport } from './skill-admission-audit.mjs'
 import {
   coverageOf,
   dayOf,
@@ -88,7 +89,7 @@ const PROPOSAL_BUCKETS = ['pending', 'merged', 'rejected', 'rolled_back']
  */
 export function buildReport(
   scope,
-  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE } = {},
+  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false } = {},
 ) {
   const warnings = []
   const retention = {
@@ -434,7 +435,7 @@ export function buildReport(
     warnings.push(`${malformedStats.length} row(s) in ${oneLine(paths.stats)} are not counts this kernel wrote`)
   }
 
-  return {
+  const payload = {
     format: REPORT_FORMAT,
     formatVersion: REPORT_FORMAT_VERSION,
     // The team level is built from aggregates for a reason; this document is not
@@ -533,6 +534,17 @@ export function buildReport(
     history,
     warnings: [...new Set(warnings)],
   }
+  if (includeSkillAdmissions) {
+    payload.skillAdmissions = buildSkillAdmissionsReport({
+      scope,
+      cwd,
+      home,
+      sinceMs,
+      untilMs: now,
+      days: windowDays,
+    })
+  }
+  return payload
 }
 
 /** One warning line per unreadable file, in the shape every view reports it. */
@@ -546,13 +558,20 @@ export function cmdReport(flags, cwd) {
   // "No store" and "a store with nothing in it" are different answers, and a
   // funnel of zeros is the wrong one for the first. `gc` refuses the same way.
   if (!exists(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
-  const report = buildReport(scope, {
-    cwd,
-    home,
-    days: flags.days,
-    config,
-    locale: resolveLocale(flags.locale),
-  })
+  let report
+  try {
+    report = buildReport(scope, {
+      cwd,
+      home,
+      days: flags.days,
+      config,
+      locale: resolveLocale(flags.locale),
+      includeSkillAdmissions: Boolean(flags['skill-admissions']),
+    })
+  } catch (err) {
+    if (err instanceof SkillAuditError) die(err.message, 3)
+    throw err
+  }
   // `--write` is the artifact for somebody who is not at the terminal: the same
   // payload, rendered once into a file that needs nothing to open. The path is
   // in the payload too, so a script does not have to read the text view.

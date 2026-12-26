@@ -14,7 +14,7 @@ import { allAdapters } from './adapters.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
-import { diagnoseTeamSkills, reportBlocking } from './skill-trust.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
 import { StoreRecoveryError, appendLedger, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
@@ -92,24 +92,18 @@ export function cmdExport(flags, cwd) {
       : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
 
   // Team admission runs before any generated store file or host link is
-  // written. doctor, remote team validate and export all consume the same
-  // TrustReport and blocking conclusion.
-  const teamTrust =
-    scope === 'project' && team.configured
-      ? diagnoseTeamSkills({
-          root: team.root ?? base,
-          home,
-          env: process.env,
-          ...(team.usable
-            ? {
-                manifest: team.manifest,
-                effectivePolicy: team.policy,
-                sourceProblems: [],
-              }
-            : {}),
-        })
-      : null
-  const blocking = reportBlocking(teamTrust)
+  // written. doctor, remote team validate, export and every host-write path
+  // consume the same TrustReport and blocking conclusion.
+  const preflight = preflightTeamHostExport({
+    config,
+    scope,
+    cwd: base,
+    home,
+    team,
+    source: 'export',
+  })
+  const teamTrust = preflight.skillTrust
+  const blocking = preflight.blocking
   const admissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
   const refusalNames = [...new Set([...blocking.deniedSkills, ...blocking.unknownSkills])]
   const refusalMessage = admissionRefusal
@@ -131,26 +125,7 @@ export function cmdExport(flags, cwd) {
   const effectiveTeamSkills = flags.uninstall || !admittedNames
     ? (team.skills ?? [])
     : (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
-  const admissionLedgerRecord = () => ({
-    ts: new Date().toISOString(),
-    scope,
-    event: 'skill:admission',
-    source: 'export',
-    teamId: teamTrust?.source?.manifestId ?? null,
-    policyHash: teamTrust?.source?.policyHash ?? null,
-    ok: teamTrust?.ok === true,
-    summary: teamTrust?.summary ?? null,
-    decisions: [...(teamTrust?.skills ?? [])]
-      .map((skill) => ({
-        skill: skill.skill,
-        admission: skill.admission,
-        reasons: [...new Set((skill.reasons ?? []).map((item) => item.code).filter((code) => code !== 'declaration-invalid'))],
-      }))
-      .sort((a, b) => a.skill.localeCompare(b.skill)),
-    ...((teamTrust?.source?.problems ?? []).length > 0
-      ? { sourceProblems: [...new Set(teamTrust.source.problems.map((item) => item.code))] }
-      : {}),
-  })
+  const admissionLedgerRecord = () => preflight.ledgerRecord
 
   // Which skills load every turn and which wait for a matching task. The tier
   // lives in the body's frontmatter, so it travels with the skill — including a

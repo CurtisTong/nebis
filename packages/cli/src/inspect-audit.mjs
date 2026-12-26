@@ -14,7 +14,8 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
-import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, assertNoPendingStoreTx, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
+import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, appendLedger, assertNoPendingStoreTx, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, resolvedScope } from './cli-core.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
@@ -277,8 +278,21 @@ export function buildAuditReport(scope, cwd, { now = Date.now(), home = os.homed
         readSkill(scope, MEMORY_SKILL, { cwd, home }) !== null
       ) {
         try {
-          const rebuilt = generateMemorySkill(scope, { cwd })
-          memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
+          const preflight = preflightTeamHostExport({
+            config: loadConfig(cwd, home),
+            scope,
+            cwd,
+            home,
+            source: 'auto-export',
+          })
+          if (preflight.applicable && !preflight.blocking.ok) {
+            appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+            memorySkillRefreshed = false
+          } else {
+            const rebuilt = generateMemorySkill(scope, { cwd })
+            if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+            memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
+          }
         } catch {
           memorySkillRefreshed = null
         }

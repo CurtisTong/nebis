@@ -66,6 +66,10 @@ nebis remote provider doctor
 - **逐技能信任报告与统一准入（SPEC-15）**：`nebis doctor --skills --json` 输出 `skillTrust`，逐技能列出 `releaseSignature` / `digest` / `policy` / `frontmatter` / `staticFindings` / `runtimeConformance`（固定 `unobserved`）；`remote team validate` 与 `export` 消费同一诊断结果，`export --write` 在团队源不合规时退出 `3`、只清理既有不合规链接并写入 `ledger.jsonl` 的 `skill:admission` 事件。
 - **静态启发式发现**：`bypass-phrase` 与 `second-control-layer` 默认只作为 `warnings`（`source: heuristic`）报告；在 `policy.skills.staticFindings: "block"` 时才阻断（`static-finding-blocked`）。`secret` / `local-path` 仍按既有红线硬拒绝。这些结果属于 C3 启发式诊断，不代表运行时权限符合性或通用 prompt-injection 检测。
 - **多公钥与轮换**：`trustedPublicKeys` 可并列多个 PEM；先用新旧钥并存重签 `nebis-team.sig`，确认后移除旧钥，旧签名在旧钥移除后必须验证失败。报告中的 `signatureKeyId` 仅展示信封 `keyId`，不作为信任依据。
+- **企业内化治理（SPEC-16）**：`policy.skills` 还支持可选 `allowedSkills`（存在即启用白名单；`[]` 表示不允许任何团队技能）/ `deniedSkills`（黑名单，拒绝优先）、`deniedPublicKeys`（明确拒绝的签名者公钥，即使同时出现在 `trustedPublicKeys` 中也拒绝，原因码 `signature-denied`）以及 `exemptions`（只允许 `bypass-phrase` / `second-control-layer` 的限时审批豁免，字段含 `skill` / `code` / `reason` / `approvedBy` / `approvedAt` / `expiresAt` / 可选 `ticket`）。`exemptions` 不能放宽签名、摘要、凭据、本机路径、结构/frontmatter、撤销或技能白/黑名单；`secret` / `local-path` 豁免会在清单校验阶段 fail-closed。无新字段时旧 `teamPolicyHash` 不变。
+- **宿主导出预检**：`export --write`、`export --pack --write` 与自动导出/刷新路径（`add`、`proposal accept`、`reflect` 自动导出、回滚刷新）均调用同一 `preflightTeamHostExport` + `reportBlocking`；团队诊断不合规时拒绝写入新的宿主可见内容（主导出命令退出码 `3`，非导出主命令显式标记拒绝并保持本地操作语义），不提供 `--force` 绕过。
+- **离线审计导出**：`nebis report --skill-admissions [--days <n>] [--scope project|user] [--json] [--write]` 从 store 的 `ledger.jsonl` 读取 `skill:admission` 事件，追加 `skillAdmissions` JSON 区块 / 文本 / 自包含 HTML 报告（含采纳/拒绝/排除/未知计数、按技能汇总与豁免留痕，不含技能正文、匹配短语、密钥、绝对路径或豁免 `reason`）。ledger 末尾 torn 或中间损坏时 fail-closed 退出 `3` 并提示 `nebis doctor --repair-ledger --write`；不新增顶层命令。
+- **阶段采用门槛**：RFC-0003 §6 的阶段 1→2 门槛（至少 3 个真实团队启用签名/digest 并在 CI 或导出触发拒绝、无诊断漂移）由试点/反馈清单核对（见 `docs/pilot-feedback-template.zh-CN.md` 与 SPEC-16 §4），仓库测试夹具不能替代真实采用证据。
 - **多级团队继承（`extends`）**：`nebis-team.json` 支持可选 `extends: ["../org-baseline", ...]`（最多 4 层，自动防环）；父级安全策略只能收紧不可放宽，父子双方都固定 `trustedPublicKeys` 时只保留交集，父级 `mandatory` 策略不可被子级覆盖，父级 `revoked` 状态向下强制传播。
 
 ## 4. 发布与回读最小流程
@@ -114,6 +118,7 @@ nebis remote team validate \
 - `--changed <paths>`：逗号分隔或重复传入的变更路径列表；只要求本次新增/修改页面的 `nebis_policy_hash` 等于当前策略摘要，存量未改页面只校验格式、正文 hash、来源元数据、隐私与禁自动合入等不变量。
 - 不传 `--changed` 为全量模式：全仓所有资产页的 `nebis_policy_hash` 都必须等于当前策略摘要。
 - 通过退出码 `0`；校验失败退出码 `1` 并输出结构化 `{ ok: false, errors: [{ code, file, detail }], warnings: [], skillTrust }`（`--json`）；参数错误退出码 `2`。默认静态启发式发现只进入 `warnings`，不改变退出码。
+- CI 模板（[docs/templates/team-repo-pr-gate.yml](./templates/team-repo-pr-gate.yml)）用 `nebis remote team validate --dir . --json ... > nebis-team-trust-report.json` 生成机器可读信任报告 artifact，并在失败时仍上传报告；阻断与否只由 validate 的退出码决定，CI 不重算规则、不产生第二套判定。其他 CI 平台按相同 shell 契约保存该 JSON 即可。
 
 校验覆盖：清单与 `policy` 合法性、策略摘要防篡改、`assets/index.json` 完整性与孤立页面/符号链接、页面来源与审计字段、策略摘要一致性、禁止自动合入条目、正文 hash 一致性、本机路径与密钥红线、技能 Replay 证据字段、`skills/<name>/SKILL.md` 结构、frontmatter/声明字段、Digest 一致性、静态启发式发现与合并冲突检查。
 

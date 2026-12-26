@@ -78,7 +78,32 @@ const trustReportProbes = (prefix) => [
   [`${prefix}.skills[].checks.staticFindings[].source`, 'enum:heuristic'],
   [`${prefix}.skills[].checks.runtimeConformance`, 'enum:unobserved'],
   [`${prefix}.skills[].declarations.status`, TRUST_ENUMS.declaration],
+  [`${prefix}.skills[].exemptions`, 'array'],
   [`${prefix}.skills[].reasons`, 'array'],
+]
+
+const skillAdmissionsProbes = [
+  ['schema', 'number'],
+  ['source.scope', 'string'],
+  ['source.file', 'string'],
+  ['source.sha256', 'string|null'],
+  ['source.eventsScanned', 'number'],
+  ['source.admissionEvents', 'number'],
+  ['source.outsideWindow', 'number'],
+  ['window.days', 'number'],
+  ['window.since', 'string'],
+  ['window.until', 'string'],
+  ['summary.events', 'number'],
+  ['summary.admitted', 'number'],
+  ['summary.denied', 'number'],
+  ['summary.excluded', 'number'],
+  ['summary.unknown', 'number'],
+  ['summary.decisions', 'number'],
+  ['summary.skills', 'number'],
+  ['summary.exemptedDecisions', 'number'],
+  ['events', 'array'],
+  ['bySkill', 'array'],
+  ['warnings', 'array'],
 ]
 
 export const JSON_CONTRACT = {
@@ -497,8 +522,16 @@ export const JSON_CONTRACT = {
   // without failing the whole run.
   'export --pack': {
     required: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
-    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
-    probes: [['pack', 'string'], ['memory', 'object'], ['files', 'array'], ['skipped', 'array'], ['warnings', 'array']],
+    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings', 'skillTrust'],
+    probes: [
+      ['pack', 'string'],
+      ['memory', 'object'],
+      ['files', 'array'],
+      ['skipped', 'array'],
+      ['warnings', 'array'],
+      ['skillTrust', 'object|null'],
+      ...trustReportProbes('skillTrust'),
+    ],
   },
   gaps: {
     required: ['scope', 'window', 'total', 'truncated', 'groups', 'warnings', 'note'],
@@ -681,6 +714,28 @@ export const JSON_CONTRACT = {
       allowed: [...base.allowed, 'written'],
       probes: [
         ...base.probes,
+        ['written', 'object'],
+        ['written.path', 'string'],
+        ['written.bytes', 'number'],
+      ],
+    }
+  }
+  {
+    const base = JSON_CONTRACT.report
+    const reportAdmissionProbes = [
+      ...base.probes,
+      ...skillAdmissionsProbes.map(([path, kind]) => [`skillAdmissions.${path}`, kind]),
+    ]
+    JSON_CONTRACT['report --skill-admissions'] = {
+      required: [...base.required, 'skillAdmissions'],
+      allowed: [...base.allowed, 'skillAdmissions'],
+      probes: reportAdmissionProbes,
+    }
+    JSON_CONTRACT['report --write --skill-admissions'] = {
+      required: [...base.required, 'written', 'skillAdmissions'],
+      allowed: [...base.allowed, 'written', 'skillAdmissions'],
+      probes: [
+        ...reportAdmissionProbes,
         ['written', 'object'],
         ['written.path', 'string'],
         ['written.bytes', 'number'],

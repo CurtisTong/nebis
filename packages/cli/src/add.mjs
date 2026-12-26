@@ -12,10 +12,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { KERNEL_ROOT, die, out, resolvedScope } from './cli-core.mjs'
+import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { generateMemorySkill, selectTargets } from './export.mjs'
 import { resolveLocale } from './locale.mjs'
 import { discoverProjectRoot } from './scope.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
+import { appendLedger } from './store.mjs'
 import { oneLine } from './text.mjs'
 
 const CLI_BIN = path.join(KERNEL_ROOT, 'bin', 'nebis.mjs')
@@ -178,12 +180,32 @@ export async function cmdAdd(flags, args, cwd, readStdin) {
     if (targets.length > 0) {
       const expRes = runCli(['export', '--scope', scope, '--write', '--json'], { cwd: base })
       if (expRes.status === 0) exported = true
-      else exportNote = String(expRes.stderr || 'export failed').trim()
+      else {
+        const expJson = parseJson(expRes)
+        exportNote = String(expRes.stderr || expJson?.error || expRes.stdout || 'export failed').trim()
+      }
     } else {
       if (!isSkill) {
         try {
-          const mem = generateMemorySkill(scope, { cwd: base, home })
-          if (mem?.written) exported = true
+          const config = loadConfig(base, home)
+          const preflight = preflightTeamHostExport({
+            config,
+            scope,
+            cwd: base,
+            home,
+            source: 'auto-export',
+          })
+          if (preflight.applicable && !preflight.blocking.ok) {
+            appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
+            exportNote =
+              `team skill admission refused: ` +
+              `${[...new Set([...preflight.blocking.deniedSkills, ...preflight.blocking.unknownSkills])].join(', ') || 'team source'} ` +
+              `(${preflight.blocking.blockingReasons.join(', ') || 'unknown'})`
+          } else {
+            const mem = generateMemorySkill(scope, { cwd: base, home })
+            if (mem?.written) exported = true
+            if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
+          }
         } catch (err) {
           exportNote = err.message
         }

@@ -8,13 +8,14 @@ import path from 'node:path'
 import { INDEX_SKILL, MEMORY_SKILL, descriptionOf, generateMemorySkill, renderMemorySkill, selectTargets, targetRoot, tierOf, unusableSkill } from './export.mjs'
 import { allAdapters } from './adapters.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
-import { layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
+import { appendLedger, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 
 function packDescriptor(pack, cwd) {
   return allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
@@ -231,6 +232,51 @@ export function cmdExportPack(flags, cwd) {
   const dirError = packPathError(outDir, safetyBase, { checkBase: customOut })
   if (dirError) die(dirError, 5)
 
+  const config = loadConfig(base, home)
+  const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'export-pack' })
+  if (preflight.applicable && !preflight.blocking.ok) {
+    const refusalNames = [
+      ...new Set([...preflight.blocking.deniedSkills, ...preflight.blocking.unknownSkills]),
+    ]
+    const refusalMessage =
+      `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
+      `(${preflight.blocking.blockingReasons.join(', ') || 'unknown'})`
+    if (flags.write && storeExists) {
+      try {
+        withStoreLock(
+          scope,
+          () => appendLedger(scope, preflight.ledgerRecord, { cwd: base, home }),
+          { cwd: base, home },
+        )
+      } catch (err) {
+        die(err.message, 3)
+      }
+    }
+    finish(
+      {
+        pack,
+        scope,
+        dryRun: !flags.write,
+        outDir,
+        skillTrust: preflight.skillTrust,
+        memory: { entries: 0, rendered: 0, included: false },
+        files: [],
+        skipped: [],
+        warnings: [],
+      },
+      flags.json,
+      [
+        `export --pack refused — team admission gate`,
+        `scope: ${scope}`,
+        `outDir: ${outDir}`,
+        `team trust: refused (${preflight.skillTrust.summary.admitted}/${preflight.skillTrust.summary.total} admitted)`,
+        `refused: ${refusalMessage}`,
+      ].join('\n'),
+      { code: EXIT_CODES.REFUSED, error: refusalMessage },
+    )
+    return
+  }
+
   const warnings = []
   const skipped = []
   const zipFiles = []
@@ -287,9 +333,7 @@ export function cmdExportPack(flags, cwd) {
     }
     if (includeStore) {
       const owned = listSkills(scope, { cwd: base, home })
-      const team = scope === 'project'
-        ? teamForConfig(loadConfig(base, home), { cwd: base, home })
-        : { skills: [] }
+      const team = scope === 'project' ? teamForConfig(config, { cwd: base, home }) : { skills: [] }
       const candidates = []
       const seen = new Set()
       for (const name of owned) {
@@ -363,6 +407,17 @@ export function cmdExportPack(flags, cwd) {
   })
 
   if (flags.write) {
+    if (preflight.applicable && storeExists) {
+      try {
+        withStoreLock(
+          scope,
+          () => appendLedger(scope, preflight.ledgerRecord, { cwd: base, home }),
+          { cwd: base, home },
+        )
+      } catch (err) {
+        die(err.message, 3)
+      }
+    }
     fs.mkdirSync(outDir, { recursive: true })
     // Re-check the directory after mkdir: a symlink can be planted between the
     // first check and the write.
@@ -382,6 +437,7 @@ export function cmdExportPack(flags, cwd) {
     scope,
     dryRun: !flags.write,
     outDir,
+    skillTrust: preflight.skillTrust,
     memory: memorySummary,
     files: generated.map((entry) => ({
       name: entry.name,

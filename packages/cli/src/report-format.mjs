@@ -138,5 +138,52 @@ export function formatReport(report) {
   if (report.warnings.length > 0) {
     lines.push('', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((line) => `  ${oneLine(line, 200)}`))
   }
+  if (report.skillAdmissions) {
+    const sa = report.skillAdmissions
+    const zh = locale === 'zh'
+    lines.push(
+      '',
+      zh ? '技能准入审计（离线，来源 ledger.jsonl）:' : 'skill admissions (offline, from ledger.jsonl):',
+      `  events=${sa.summary.events} admitted=${sa.summary.admitted} denied=${sa.summary.denied} ` +
+        `excluded=${sa.summary.excluded} unknown=${sa.summary.unknown} decisions=${sa.summary.decisions} ` +
+        `skills=${sa.summary.skills} exempted=${sa.summary.exemptedDecisions}`,
+      `  source=${sa.source.file} sha256=${sa.source.sha256 ?? 'none'} scanned=${sa.source.eventsScanned} ` +
+        `admissions=${sa.source.admissionEvents} outsideWindow=${sa.source.outsideWindow}`,
+    )
+    for (const event of sa.events) {
+      lines.push(
+        `  ${event.ts ?? (zh ? '日期未知' : 'date-unknown')}  source=${event.source ?? 'unknown'}  ok=${event.ok}  ` +
+          `team=${oneLine(event.teamId ?? 'unknown', 80)}  policyHash=${event.policyHash ?? 'unknown'}`,
+      )
+      for (const decision of event.decisions) {
+        const reasons = decision.reasons?.length ? ` reasons=${decision.reasons.join(',')}` : ''
+        const exemptions = decision.exemptions?.length
+          ? ` exemptions=${decision.exemptions.map((entry) => entry.code).join(',')}`
+          : ''
+        lines.push(`    ${decision.skill}  ${decision.admission}${reasons}${exemptions}`)
+      }
+    }
+    for (const row of sa.bySkill) {
+      lines.push(
+        `  skill ${row.skill}: admitted=${row.admitted} denied=${row.denied} excluded=${row.excluded} ` +
+          `unknown=${row.unknown} last=${row.lastAdmission}${row.lastTs ? ` at=${row.lastTs}` : ''}` +
+          (row.reasons.length > 0
+            ? ` reasons=${row.reasons.map((entry) => `${entry.code}:${entry.count}`).join(',')}`
+            : ''),
+      )
+      for (const exemption of row.exemptions) {
+        lines.push(
+          `    exemption=${exemption.code} approvedBy=${oneLine(exemption.approvedBy, 80)} ` +
+            `approvedAt=${exemption.approvedAt} expiresAt=${exemption.expiresAt}` +
+            `${exemption.ticket ? ` ticket=${oneLine(exemption.ticket, 80)}` : ''} count=${exemption.count}`,
+        )
+      }
+    }
+    for (const warning of sa.warnings) {
+      lines.push(
+        `  WARNING ${warning.code}${warning.line ? ` line=${warning.line}` : ''} ${oneLine(warning.detail, 200)}`,
+      )
+    }
+  }
   return lines.join('\n')
 }

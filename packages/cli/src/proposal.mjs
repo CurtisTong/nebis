@@ -632,6 +632,9 @@ export function cmdProposal(flags, args, cwd) {
       flags.json,
       `${id} applied (${risk.risk})` +
         (memoryRefreshed?.written ? '\nExported nebis-memory.' : '') +
+        (memoryRefreshed?.refused
+          ? `\nHost export refused by team admission gate: ${memoryRefreshed.blockingReasons.join(', ') || 'unknown'} (run \`nebis doctor --skills\`)`
+          : '') +
         (memoryRefreshed === null ? '\nRun `nebis export --write` once to expose it to hosts.' : '') +
         (rollbackNote ? `\nWARNING: ${rollbackNote}` : '') +
         (shadowNote ? `\nWARNING: ${shadowNote}` : ''),

@@ -88,6 +88,9 @@
   - `verification`：`before-after` | `replay`，团队默认技能验证档位；
   - `verificationRules`：不超过 32 条、匹配顺序在前的技能验证规则（`match` + `require`），与本地规则合并时团队规则在前。
   - `staticFindings`（SPEC-15，可选）：`"warn"` | `"block"`，缺省 `"warn"`；控制 `bypass-phrase` / `second-control-layer` 启发式静态发现是否阻断（`secret` / `local-path` 仍按既有红线硬拒绝）。缺省或显式 `"warn"` 不写入规范摘要，旧策略摘要保持不变；仅 `"block"` 进入规范摘要并参与继承收紧合并。
+  - `allowedSkills` / `deniedSkills`（SPEC-16，可选）：技能白名单/黑名单，元素为合法技能名（≤256 项，去重排序）；`deniedSkills` 优先。`allowedSkills` 一旦出现即启用白名单，空数组 `[]` 表示不允许任何团队技能；黑名单空数组省略。继承时白名单取交集、黑名单取并集。
+  - `deniedPublicKeys`（SPEC-16，可选）：PEM 公钥数组（去重排序），与 `trustedPublicKeys` 重叠时拒绝优先，签名命中时原因码为 `signature-denied`；继承取并集。
+  - `exemptions`（SPEC-16，可选）：审批/豁免记录数组（≤64 条），每条只允许 `skill` / `code`（仅 `bypass-phrase` 或 `second-control-layer`）/ `reason`（≤500，单行）/ `approvedBy`（≤128）/ `approvedAt` / `expiresAt`（真实 `YYYY-MM-DD`，`expiresAt >= approvedAt`）/ 可选 `ticket`；未知字段、重复 `(skill, code)` 或试图豁免 `secret` / `local-path` / 签名 / 摘要等硬栅栏均在清单校验阶段 fail-closed。继承按 `(skill, code)` 取交集且同键元数据必须一致。无新字段或空数组（`allowedSkills` 除外）时不进入规范摘要，旧策略摘要不变。
 - `nebis-team.json` 可选 `extends`：最多 4 个相对路径的父团队清单，继承时父级安全策略只能收紧、不可放宽；父子均固定 `trustedPublicKeys` 时只保留交集，父级 `revoked` 强制向下传播。
 
 ### 3.3 团队模式检测规则

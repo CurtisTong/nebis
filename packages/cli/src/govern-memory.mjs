@@ -11,10 +11,11 @@ import { confidenceWordOf, isFixture, lifecycleOf } from './lifecycle.mjs'
 import { classify, hasRuleBypassText, passesGate, secondControlLayer } from './risk.mjs'
 import { scanProposalSecrets } from './secrets.mjs'
 import { findProjectRoot } from './scope.mjs'
-import { assertNoPendingStoreTx, layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
+import { appendLedger, assertNoPendingStoreTx, layout, listSkills, memoryHash, readSkill, withStoreLock } from './store.mjs'
 import { oneLine, sha256, writeJsonl } from './util.mjs'
 import { assertMemoryLifecycle, assertProposalId, isCalendarDay, validDecayContext, validReasonCodes, ValidationError } from './validate.mjs'
 import { observedSessions } from './views.mjs'
+import { preflightTeamHostExport } from './skill-admission.mjs'
 
 const digest = (value) => sha256(JSON.stringify(value))
 const version = (row) => `memory:${row.id}@${memoryHash(row)}`
@@ -330,11 +331,31 @@ export function governMemory(scope, cwd, input, { write = false, now = Date.now(
     if (write) {
       writeJsonl(state.paths.memory, state.rows)
       // Refresh exported nebis-memory skill immediately so archived/superseded
-      // claims do not linger in host-linked skill directories.
-      const synced = generateMemorySkill(scope, { cwd, home: os.homedir() })
-      exportSync = synced.error
-        ? { ok: false, error: synced.error }
-        : { ok: true, written: Boolean(synced.written), removed: Boolean(synced.removed) }
+      // claims do not linger in host-linked skill directories. Every host-visible
+      // refresh goes through the same team admission preflight as export.
+      const home = os.homedir()
+      const preflight = preflightTeamHostExport({
+        config: loadConfig(cwd, home),
+        scope,
+        cwd,
+        home,
+        source: 'auto-export',
+      })
+      if (preflight.applicable && !preflight.blocking.ok) {
+        appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+        exportSync = {
+          ok: false,
+          refused: true,
+          reason: 'team-admission-refused',
+          blockingReasons: preflight.blocking.blockingReasons,
+        }
+      } else {
+        const synced = generateMemorySkill(scope, { cwd, home })
+        if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+        exportSync = synced.error
+          ? { ok: false, error: synced.error }
+          : { ok: true, written: Boolean(synced.written), removed: Boolean(synced.removed) }
+      }
     }
     const describe = (row) => ({ id: version(row), text: row.claim })
     return { scope, action, ids, reason, reviewToken, written: write, newId: replacement && version(replacement),
