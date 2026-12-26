@@ -14,8 +14,9 @@ import { allAdapters } from './adapters.mjs'
 import { activeMemory, lifecycleOf } from './lifecycle.mjs'
 import { discoverProjectRoot } from './scope.mjs'
 import { teamForConfig } from './team.mjs'
+import { diagnoseTeamSkills, reportBlocking } from './skill-trust.mjs'
 import { SKILL_NAME, ValidationError } from './validate.mjs'
-import { StoreRecoveryError, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
+import { StoreRecoveryError, appendLedger, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.mjs'
 import { exists } from './util.mjs'
 import { createZip } from './zip.mjs'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.mjs'
@@ -90,6 +91,67 @@ export function cmdExport(flags, cwd) {
       ? teamForConfig(config, { cwd: base, home })
       : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
 
+  // Team admission runs before any generated store file or host link is
+  // written. doctor, remote team validate and export all consume the same
+  // TrustReport and blocking conclusion.
+  const teamTrust =
+    scope === 'project' && team.configured
+      ? diagnoseTeamSkills({
+          root: team.root ?? base,
+          home,
+          env: process.env,
+          ...(team.usable
+            ? {
+                manifest: team.manifest,
+                effectivePolicy: team.policy,
+                sourceProblems: [],
+              }
+            : {}),
+        })
+      : null
+  const blocking = reportBlocking(teamTrust)
+  const admissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
+  const refusalNames = [...new Set([...blocking.deniedSkills, ...blocking.unknownSkills])]
+  const refusalMessage = admissionRefusal
+    ? `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
+      `(${blocking.blockingReasons.join(', ') || 'unknown'})`
+    : null
+  const pruneNames = [
+    ...new Set([
+      ...((team.revoked ?? []).map((item) => item.name)),
+      ...((team.blocked ?? []).map((item) => item.name)),
+      ...((teamTrust?.skills ?? [])
+        .filter((skill) => skill.admission === 'denied' || skill.admission === 'excluded' || skill.admission === 'unknown')
+        .map((skill) => skill.skill)),
+    ]),
+  ]
+  const admittedNames = teamTrust
+    ? new Set(teamTrust.skills.filter((skill) => skill.admission === 'admitted').map((skill) => skill.skill))
+    : null
+  const effectiveTeamSkills = flags.uninstall || !admittedNames
+    ? (team.skills ?? [])
+    : (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
+  const admissionLedgerRecord = () => ({
+    ts: new Date().toISOString(),
+    scope,
+    event: 'skill:admission',
+    source: 'export',
+    teamId: teamTrust?.source?.manifestId ?? null,
+    policyHash: teamTrust?.source?.policyHash ?? null,
+    ok: teamTrust?.ok === true,
+    summary: teamTrust?.summary ?? null,
+    decisions: [...(teamTrust?.skills ?? [])]
+      .map((skill) => ({
+        skill: skill.skill,
+        admission: skill.admission,
+        reasons: [...new Set((skill.reasons ?? []).map((item) => item.code).filter((code) => code !== 'declaration-invalid'))],
+      }))
+      .sort((a, b) => a.skill.localeCompare(b.skill)),
+    ...((teamTrust?.source?.problems ?? []).length > 0
+      ? { sourceProblems: [...new Set(teamTrust.source.problems.map((item) => item.code))] }
+      : {}),
+  })
+
   // Which skills load every turn and which wait for a matching task. The tier
   // lives in the body's frontmatter, so it travels with the skill — including a
   // team skill, whose provider decides how much context it may cost.
@@ -98,51 +160,99 @@ export function cmdExport(flags, cwd) {
     const skill = readSkill(scope, name, { cwd: base, home })
     if (skill) tiers[name] = tierOf(skill.text)
   }
-  for (const skill of team.skills ?? []) {
+  for (const skill of effectiveTeamSkills) {
     if (skill.mandatory === true || tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
   }
 
   // A team skill the project does not shadow — or a mandatory team skill — can be on demand too.
   const ownNames = new Set(listSkills(scope, { cwd: base, home }))
-  const teamSkills = (team.skills ?? []).filter((skill) => skill.mandatory === true || !ownNames.has(skill.name))
+  const teamSkills = effectiveTeamSkills.filter((skill) => skill.mandatory === true || !ownNames.has(skill.name))
 
-  // Read the store, check the tx journal, and regenerate both generated skills
-  // under one store lock. An accept running at the same moment would otherwise
-  // be baked in half-applied, and a guard outside the lock would reject a
-  // healthy export merely because another writer holds the lock mid-transaction.
-  const generateSkills = () => {
-    if (flags.write) assertNoPendingStoreTx(scope, { cwd: base, home })
-    const generatedIndex = flags.uninstall
-      ? { name: INDEX_SKILL, entries: 0, retained: true }
-      : generateIndexSkill(scope, { cwd: base, home, tiers, teamSkills, dryRun: !flags.write })
-    const generatedMemory = flags.uninstall
-      ? { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
-      : generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write })
-    return { generatedIndex, generatedMemory }
-  }
-  let generated
-  try {
-    generated = withStoreLock(scope, generateSkills, { cwd: base, home })
-  } catch (err) {
-    if (err instanceof StoreRecoveryError) die(err.message, 3)
-    throw err
-  }
-  const { generatedIndex: index, generatedMemory: memory } = generated
-  if (index.error) die(index.error, 3)
-  if (memory.error) die(memory.error, 3)
+  let index
+  let memory
+  let results
+  if (admissionRefusal) {
+    // A refused export writes no store skill and no new host link. It may only
+    // prune existing links to denied/revoked/unknown team skills so a bad link
+    // cannot silently survive.
+    const cleanupPlans = planExport(scope, targets, {
+      cwd: base,
+      home,
+      teamSkills: [],
+      teamRoot: team.root ?? null,
+      tiers: {},
+      revokedSkills: pruneNames,
+    }).filter(
+      (plan) =>
+        plan.action === 'remove' &&
+        (plan.level === 'team' ||
+          (team.root && typeof plan.source === 'string' &&
+            plan.source.startsWith(`${path.join(team.root, 'skills')}${path.sep}`))),
+    )
+    if (flags.write) {
+      try {
+        withStoreLock(
+          scope,
+          () => {
+            appendLedger(scope, admissionLedgerRecord(), { cwd: base, home })
+            results = cleanupPlans.map((plan) => applyExport(plan, { write: true }))
+          },
+          { cwd: base, home },
+        )
+      } catch (err) {
+        if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
+        throw err
+      }
+    } else {
+      results = cleanupPlans.map((plan) => applyExport(plan, { write: false }))
+    }
+    index = { name: INDEX_SKILL, entries: 0, refused: true }
+    memory = {
+      name: MEMORY_SKILL,
+      entries: merged.length,
+      refused: true,
+      error: 'refused by team admission gate',
+    }
+  } else {
+    // Read the store, check the tx journal, and regenerate both generated skills
+    // under one store lock. An accept running at the same moment would otherwise
+    // be baked in half-applied, and a guard outside the lock would reject a
+    // healthy export merely because another writer holds the lock mid-transaction.
+    const generateSkills = () => {
+      if (flags.write) assertNoPendingStoreTx(scope, { cwd: base, home })
+      if (flags.write && !flags.uninstall && teamTrust) {
+        appendLedger(scope, admissionLedgerRecord(), { cwd: base, home })
+      }
+      const generatedIndex = flags.uninstall
+        ? { name: INDEX_SKILL, entries: 0, retained: true }
+        : generateIndexSkill(scope, { cwd: base, home, tiers, teamSkills, dryRun: !flags.write })
+      const generatedMemory = flags.uninstall
+        ? { name: MEMORY_SKILL, entries: merged.length, retained: true, lifecycle: memoryLifecycle }
+        : generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write })
+      return { generatedIndex, generatedMemory }
+    }
+    let generated
+    try {
+      generated = withStoreLock(scope, generateSkills, { cwd: base, home })
+    } catch (err) {
+      if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
+      throw err
+    }
+    index = generated.generatedIndex
+    memory = generated.generatedMemory
+    if (index.error) die(index.error, 3)
+    if (memory.error) die(memory.error, 3)
 
-  const results = planExport(scope, targets, {
-    cwd: base,
-    home,
-    uninstall: flags.uninstall,
-    teamSkills: team.skills,
-    teamRoot: team.root ?? null,
-    tiers,
-    revokedSkills: [
-      ...(team.revoked ?? []).map((item) => item.name),
-      ...(team.blocked ?? []).map((item) => item.name),
-    ],
-  }).map((plan) => applyExport(plan, { write: flags.write }))
+    results = planExport(scope, targets, {
+      cwd: base,
+      home,
+      uninstall: flags.uninstall,
+      teamSkills: effectiveTeamSkills,
+      teamRoot: team.root ?? null,
+      tiers,
+      revokedSkills: pruneNames,
+    }).map((plan) => applyExport(plan, { write: flags.write }))
+  }
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
   // Store artefacts are changes too, and counting only the links made the
@@ -188,12 +298,22 @@ export function cmdExport(flags, cwd) {
     // The header must not claim a write that did not happen: with every path
     // refused the run changes nothing, and saying "files written" reads as
     // success for a command that is about to exit 5.
-    flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
-      ? `${verb} (nothing written — ${refused.length} path(s) refused)`
-      : flags.write
-        ? `${verb} (files written)`
-        : `${verb} plan (dry run — add --write to apply)`,
+    admissionRefusal
+      ? `${verb} refused — team admission gate`
+      : flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
+        ? `${verb} (nothing written — ${refused.length} path(s) refused)`
+        : flags.write
+          ? `${verb} (files written)`
+          : `${verb} plan (dry run — add --write to apply)`,
     `scope: ${scope}`,
+    ...(teamTrust
+      ? [
+          `team trust: ${blocking.ok ? 'ok' : 'refused'} ` +
+            `(${teamTrust.summary.admitted}/${teamTrust.summary.total} admitted, ` +
+            `${blocking.warnings.length} heuristic warning(s))`,
+        ]
+      : []),
+    ...(admissionRefusal ? [`refused: ${refusalMessage}`] : []),
     `memory: ${MEMORY_SKILL} — ${memoryNote}`,
     ...(index.entries > 0 || index.removed
       ? [
@@ -241,6 +361,7 @@ export function cmdExport(flags, cwd) {
     uninstall: Boolean(flags.uninstall),
     memory,
     index,
+    skillTrust: teamTrust,
     targets: targets.map((target) => ({
       id: target.id,
       label: target.label,
@@ -268,8 +389,10 @@ export function cmdExport(flags, cwd) {
     payload,
     flags.json,
     lines.join('\n'),
-    refused.length > 0
-      ? { code: EXIT_CODES.PARTIAL, error: `${refused.length} path(s) refused — existing files were not overwritten` }
-      : {},
+    admissionRefusal
+      ? { code: EXIT_CODES.REFUSED, error: refusalMessage }
+      : refused.length > 0
+        ? { code: EXIT_CODES.PARTIAL, error: `${refused.length} path(s) refused — existing files were not overwritten` }
+        : {},
   )
 }

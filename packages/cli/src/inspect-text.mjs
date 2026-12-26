@@ -17,6 +17,7 @@ import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
 import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.mjs'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.mjs'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.mjs'
+import { renderSkillTrustLines } from './skill-trust.mjs'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 
 export const scopeLabels = { project: '项目', user: '用户', builtin: '内置', team: '团队' }
@@ -76,7 +77,7 @@ export const doctorAdvice = {
   pendingMissingReplay: '提案引用的回放记录已丢失，请重新回放或拒绝提案',
 }
 
-export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch }) {
+export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust }) {
   const states = { live: '已收到记录', configured: '已配置', 'configured-never-triggered': '已配置，保留期内无记录', 'configured-mcp-awaiting-use': '已配置，等待首次写入', 'mcp-config-invalid': '配置无效', 'present-but-unconfigured': '未配置', 'plugin-not-installed': '插件未安装', 'plugin-installed-unconfigured': '插件已安装，未配置', absent: '未检测到' }
   return [
     `nebis ${VERSION} · 本地诊断`,
@@ -97,6 +98,7 @@ export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSumma
     ...defects.scheduledClaims.map((item) => `记忆 ${item.id} 将于 ${item.validFrom} 生效。`),
     ...rows.filter((r) => r.status === 'plugin-not-installed').map((r) => `${r.label} 可选安装  npm i -D ${r.packageName}`),
     '运行 nebis status 查看当前作用域，运行 nebis doctor --json 查看完整诊断。',
+    ...(skillTrust ? ['', ...renderSkillTrustLines(skillTrust, { zh: true })] : []),
   ].filter(Boolean).map((line) => oneLine(line)).join('\n')
 }
 

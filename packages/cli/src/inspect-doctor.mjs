@@ -23,6 +23,7 @@ import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScope
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.mjs'
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
+import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
 
 export function cmdDoctor(flags, cwd) {
   if (flags['repair-ledger']) {
@@ -645,8 +646,36 @@ export function cmdDoctor(flags, cwd) {
     reflectionDue: Boolean(batch),
   }
   const problemSummary = summarizeProblems(defects)
+  const skillTrust = flags.skills
+    ? (() => {
+        const teamReport =
+          team.configured && team.root
+            ? diagnoseTeamSkills({
+                root: team.root,
+                home: os.homedir(),
+                env: process.env,
+                ...(team.usable
+                  ? {
+                      manifest: team.manifest,
+                      effectivePolicy: team.policy,
+                      sourceProblems: [],
+                    }
+                  : {}),
+              })
+            : null
+        const local = diagnoseLocalSkills({ cwd, home: os.homedir() })
+        const ok = (teamReport ? teamReport.ok : true) && local.every((report) => report.ok)
+        return {
+          schema: 1,
+          ok,
+          generatedAt: new Date().toISOString(),
+          team: teamReport,
+          local,
+        }
+      })()
+    : null
   const asText = chineseText(flags)
-    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch })
+    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust })
     : doctorTextEn({
         kernelOnPath,
         rows,
@@ -665,6 +694,7 @@ export function cmdDoctor(flags, cwd) {
         batchProblems,
         defects,
         dropsByReason,
+        skillTrust,
       })
 
   out(
@@ -702,6 +732,7 @@ export function cmdDoctor(flags, cwd) {
         deprecated: team.deprecated ?? [],
         problems: team.problems,
       },
+      ...(skillTrust ? { skillTrust } : {}),
     },
     flags.json,
     asText,

@@ -6,7 +6,7 @@
 
 [English](README.md) | **简体中文**
 
-nebis 是一个本地、可审计的 **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**——位于 Claude Code、Codex、Cursor、ZCode、opencode 等编码智能体之上的知识治理与效果验证基础设施，既可独立运行，也可嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统。它记录 AI 研发中反复出现的失败与纠正，经由证据与回放闸门核验，并跨宿主分发可复用的规则、SOP 与技能（轻量直录与 MCP 能力也可自然延伸至非研发协作场景）。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
+nebis 是一个本地、可审计的 **Agent Skills / Rules 供应链与采纳闸门**。它核验进入工作流的技能发布与变更是否带有离线可查的证据：由策略信任的 Ed25519 发布签名与重算后的清单摘要、管理员托管目录下的策略准入，以及变更提案的行为证据；每一次采纳、拒绝与分发都写入只追加的审计轨迹。它位于 Claude Code、Codex、Cursor、ZCode、opencode 等编码智能体之上而不替代它们，并保留从失败与用户纠正出发、经复盘与提案形成可审阅规则/SOP/技能的闭环；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
 
 ## 快速上手
 
@@ -21,9 +21,10 @@ npx @nebis/nebis demo --locale zh
 在项目中使用 nebis：
 
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
-2. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-3. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
-4. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
+2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、Ed25519 签名、信任公钥、撤销状态、团队策略、frontmatter 与启发式静态发现；`nebis export --write` 在写入宿主技能链接前应用同一准入门禁，团队源不合规时返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）。
+3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
+4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -38,6 +39,8 @@ npx @nebis/nebis demo --locale zh
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
 ## 工作原理
+
+nebis 通过两条入口把住变更，并共享同一套准入策略、同一种诊断模型与同一条审计轨迹：管理员签名的托管技能目录（发布完整性与策略准入），以及本地从采集到提案的变更（证据与回放核验）。
 
 ```text
 宿主钩子或插件 → 本地队列 → 复盘批次（batch.json）
@@ -278,6 +281,8 @@ nebis remote provider doctor
 - **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动有它应得的那种验证：默认是一对有效的前后对比，配置要求回放时是与 `sha256(patch.after)` 对得上的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
 - **未证明**：前后对比里的例子有没有代表性、检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益。
 
+另外，团队模式下的发布校验证明的是：托管目录的清单与技能摘要与团队策略信任密钥签发的 Ed25519 签名一致、被撤销的技能已排除、生效策略已被应用；它不证明技能本身安全，也不证明技能运行时遵守其声明的权限。在宿主提供完整工具调用轨迹之前，运行时权限符合性仍属于未观测项。
+
 复盘时能带上 `observationId` 就带上：`nebis reflect` 会给每条失败或纠正标出这个 id，提案引用它以后，门禁核对的是“就是这一条”，不再只看整个会话里有没有出过问题。旧提案没写也照常能用。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
@@ -372,8 +377,8 @@ nebis remote provider doctor
 
 ## 已知局限
 
-- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest` 及离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥）。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
-- **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。
+- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
+- **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。通过 `nebis replay run` 执行未隔离的 `local` 回放必须显式传入 `--allow-unsafe-local`；打开 `REPLAY_REQUIRE_ISOLATION` 后，即使传入该参数，解析为本地执行器的任务也会在启动任何命令前被拒绝。Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。
 - **记忆与导出上限**：`nebis-memory` 最多渲染 `100` 条有效记忆且单条超过 `500` 字符截断为 `…`；`tier: domain`/`case` 技能通过 `nebis-index` 按需索引而不直接链接。

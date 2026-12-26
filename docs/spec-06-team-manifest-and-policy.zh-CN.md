@@ -87,6 +87,7 @@
   - `trustedPublicKeys`：PEM 公钥字符串数组（`trustedPublicKeys` 仅在 `requireSignature` 或签名相关策略下生效，进入规范摘要时去重排序）；
   - `verification`：`before-after` | `replay`，团队默认技能验证档位；
   - `verificationRules`：不超过 32 条、匹配顺序在前的技能验证规则（`match` + `require`），与本地规则合并时团队规则在前。
+  - `staticFindings`（SPEC-15，可选）：`"warn"` | `"block"`，缺省 `"warn"`；控制 `bypass-phrase` / `second-control-layer` 启发式静态发现是否阻断（`secret` / `local-path` 仍按既有红线硬拒绝）。缺省或显式 `"warn"` 不写入规范摘要，旧策略摘要保持不变；仅 `"block"` 进入规范摘要并参与继承收紧合并。
 - `nebis-team.json` 可选 `extends`：最多 4 个相对路径的父团队清单，继承时父级安全策略只能收紧、不可放宽；父子均固定 `trustedPublicKeys` 时只保留交集，父级 `revoked` 强制向下传播。
 
 ### 3.3 团队模式检测规则
@@ -141,7 +142,7 @@
   }
   ```
 - 计算完整 64 位小写 hex `sha256(JSON.stringify(canonical))`（`sha256:<64hex>` 或纯 64 位 hex，CLI 与 CI 统一使用 64 位小写 hex）。
-- 当 `policy.skills` 设置了任一技能策略字段时，`canonical.skills` 按固定顺序追加 `requireDigest`、`requireMandatoryDigest`、可选 `requireSignature`、可选 `trustedPublicKeys`（去重排序）、可选 `verification`、可选 `verificationRules`；未设置时 `canonical.skills` 省略，保持既有摘要兼容。
+- 当 `policy.skills` 设置了任一技能策略字段时，`canonical.skills` 按固定顺序追加 `requireDigest`、`requireMandatoryDigest`、可选 `requireSignature`、可选 `trustedPublicKeys`（去重排序）、可选 `verification`、可选 `verificationRules`、可选 `staticFindings`（仅 `"block"`；缺省/`"warn"` 省略以保持既有摘要兼容）；未设置时 `canonical.skills` 省略。
 - 不包含 `nebis-team.json` 中的 `skills`、`version`、`publishedAt`、`description` 等高频运维字段，避免维护技能清单导致策略摘要漂移。
 
 ### 3.6 `remote-provider-dir.mjs` 单仓适配

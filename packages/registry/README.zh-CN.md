@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**（如有出入以英文版为准）
 
-nebis 只读**团队知识层**的参考实现：跨多个项目 `.nebis/` 存储收集技能，按规则产出标准的 `nebis-team.json` + `skills/<name>/SKILL.md` 目录，与 CLI 内核完全解耦。
+nebis 只读**团队目录层**的参考实现，服务于 Agent Skills 供应链场景：跨多个项目 `.nebis/` 存储收集技能，按规则产出标准的 `nebis-team.json` + `skills/<name>/SKILL.md` 目录（可选离线 Ed25519 发布签名），与 CLI 内核完全解耦。
 
 ## 快速开始
 

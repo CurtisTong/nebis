@@ -46,6 +46,7 @@ export function detectPolicyConflicts(layers = []) {
   const requireDigest = normalized.some((l) => l.policy.skills?.requireDigest === true)
   const requireMandatoryDigest = normalized.some((l) => l.policy.skills?.requireMandatoryDigest === true)
   const requireSignature = normalized.some((l) => l.policy.skills?.requireSignature === true)
+  const staticFindings = normalized.some((l) => l.policy.skills?.staticFindings === 'block') ? 'block' : undefined
 
   const recordStrict = (field, values, winner) => {
     const distinct = new Set(values.map((v) => v.value))
@@ -63,6 +64,11 @@ export function detectPolicyConflicts(layers = []) {
   recordStrict('autoMergeMemoryAdd', normalized.map((l) => ({ source: l.source, value: l.policy.autoMergeMemoryAdd })), autoMergeMemoryAdd)
   recordStrict('publish.enabled', normalized.map((l) => ({ source: l.source, value: l.policy.publish.enabled })), publishEnabled)
   recordStrict('publish.allowSkills', normalized.map((l) => ({ source: l.source, value: l.policy.publish.allowSkills })), allowSkills)
+  recordStrict(
+    'skills.staticFindings',
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.staticFindings ?? 'warn' })),
+    staticFindings ?? 'warn',
+  )
 
   // Non-ordered explicit fields: conflicting explicit values fail closed
   const explicitPrefixes = normalized
@@ -131,6 +137,7 @@ export function detectPolicyConflicts(layers = []) {
       requireMandatoryDigest,
       ...(requireSignature ? { requireSignature: true } : {}),
       ...(distinctVerifications.length === 1 ? { verification: distinctVerifications[0] } : {}),
+      ...(staticFindings ? { staticFindings } : {}),
     },
   })
 
@@ -169,6 +176,7 @@ export function canonicalTeamPolicy(policy = {}) {
     ? [...new Set(skills.trustedPublicKeys.filter((k) => typeof k === 'string' && k.includes('BEGIN PUBLIC KEY')).map((k) => k.trim()))].sort()
     : undefined
   const verification = ['before-after', 'replay'].includes(skills.verification) ? skills.verification : undefined
+  const staticFindings = skills.staticFindings === 'block' ? 'block' : undefined
   const verificationRules =
     Array.isArray(skills.verificationRules) && skills.verificationRules.length > 0 && !skillVerificationRulesError(skills.verificationRules)
       ? skills.verificationRules.map((rule) => ({
@@ -195,7 +203,8 @@ export function canonicalTeamPolicy(policy = {}) {
     requireSignature ||
     (trustedPublicKeys && trustedPublicKeys.length > 0) ||
     verification !== undefined ||
-    verificationRules !== undefined
+    verificationRules !== undefined ||
+    staticFindings !== undefined
   ) {
     canonical.skills = {
       requireDigest,
@@ -204,6 +213,7 @@ export function canonicalTeamPolicy(policy = {}) {
       ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules !== undefined ? { verificationRules } : {}),
+      ...(staticFindings !== undefined ? { staticFindings } : {}),
     }
   }
   return canonical
@@ -312,7 +322,7 @@ export function normalizePolicy(raw, file) {
     } else {
       checkKeys(
         raw.skills,
-        ['requireDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys', 'verification', 'verificationRules'],
+        ['requireDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys', 'verification', 'verificationRules', 'staticFindings'],
         'policy.skills',
       )
       const skillsPolicy = { requireDigest: false, requireMandatoryDigest: false }
@@ -349,13 +359,21 @@ export function normalizePolicy(raw, file) {
           skillsPolicy.verificationRules = raw.skills.verificationRules
         }
       }
+      if (raw.skills.staticFindings !== undefined) {
+        if (!['warn', 'block'].includes(raw.skills.staticFindings)) {
+          problems.push(problem('manifest-policy', file, 'policy.skills.staticFindings must be warn or block'))
+        } else if (raw.skills.staticFindings === 'block') {
+          skillsPolicy.staticFindings = 'block'
+        }
+      }
       if (
         skillsPolicy.requireDigest ||
         skillsPolicy.requireMandatoryDigest ||
         skillsPolicy.requireSignature ||
         (skillsPolicy.trustedPublicKeys && skillsPolicy.trustedPublicKeys.length > 0) ||
         skillsPolicy.verification !== undefined ||
-        skillsPolicy.verificationRules !== undefined
+        skillsPolicy.verificationRules !== undefined ||
+        skillsPolicy.staticFindings !== undefined
       ) {
         policy.skills = skillsPolicy
       }
@@ -472,13 +490,16 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
     ...(Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []),
     ...(Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []),
   ].slice(0, 32)
+  const staticFindings =
+    p.skills?.staticFindings === 'block' || c.skills?.staticFindings === 'block' ? 'block' : undefined
   if (
     reqDigest ||
     reqMandatoryDigest ||
     reqSignature ||
     trustedPublicKeys.length > 0 ||
     verification !== undefined ||
-    verificationRules.length > 0
+    verificationRules.length > 0 ||
+    staticFindings !== undefined
   ) {
     merged.skills = {
       requireDigest: reqDigest,
@@ -487,6 +508,7 @@ export function mergeStrictTeamPolicy(parentPolicy, childPolicy) {
       ...(trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules.length > 0 ? { verificationRules } : {}),
+      ...(staticFindings !== undefined ? { staticFindings } : {}),
     }
   }
   return merged

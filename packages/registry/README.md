@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Reference implementation of nebis’s read-only **team knowledge level**. Collects skills across project `.nebis/` stores and publishes a clean `nebis-team.json` + `skills/<name>/SKILL.md` directory without touching the kernel.
+Reference implementation of nebis’s read-only **team catalogue level** for the Agent Skills supply chain. Collects skills across project `.nebis/` stores and publishes a clean `nebis-team.json` + `skills/<name>/SKILL.md` directory (with optional offline Ed25519 release signing) without touching the kernel.
 
 ## Quick start
 

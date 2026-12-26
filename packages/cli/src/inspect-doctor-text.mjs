@@ -4,6 +4,7 @@
 import { verificationBadge } from './adapters.mjs'
 import { VERSION } from './cli-core.mjs'
 import { KERNEL_PATH_ADVICE } from './inspect-shared.mjs'
+import { renderSkillTrustLines } from './skill-trust.mjs'
 import { batchAge } from './store.mjs'
 import { oneLine } from './util.mjs'
 
@@ -25,6 +26,7 @@ export function doctorTextEn({
   batchProblems,
   defects,
   dropsByReason,
+  skillTrust,
 }) {
   const {
     mergeConflicts,
@@ -347,5 +349,6 @@ export function doctorTextEn({
     ...rows
       .filter((r) => r.notes.length > 0 || r.status !== 'configured')
       .flatMap((r) => [`${r.label}:`, ...r.notes.map((n) => `  - ${n}`), ...(r.resume ? [`  resume: ${r.resume}`] : [])]),
+    ...(skillTrust ? ['', ...renderSkillTrustLines(skillTrust)] : []),
   ].join('\n')
 }

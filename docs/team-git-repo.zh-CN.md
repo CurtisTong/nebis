@@ -62,7 +62,10 @@ nebis remote provider doctor
 - 团队模式下的发布闸门对带 `overrode: ['auto-merge']` 的历史自动合入条目**一律硬拒绝**，没有 `--force` 豁免；需人工重新记录或 `proposal accept` 后再发布。
 - 技能发布需要团队策略 `publish.allowSkills=true`，并且引用的 Replay 运行记录满足隔离与镜像 Digest 要求（`executor.type=docker`、`network=none`、`mount=ro|snapshot`、镜像固定 `@sha256:<64hex>`）；这些拒绝同样不能被 `--force` 豁免。
 - 规范策略摘要（`nebis remote team policy-hash`）只覆盖 `policy` 块本身，不包含 `skills`、`version`、`publishedAt`、`description` 等运维字段；键顺序、空白与技能列表变化不会改变摘要。
-- **Policy vs Knowledge 分层与运行时 Digest 校验**：`skills.<name>` 支持 `kind: "policy" | "knowledge"`、`mandatory: true` 与 `sha256`/`digest`；`policy.skills` 支持可选 `requireDigest` / `requireMandatoryDigest` / `requireSignature` / `trustedPublicKeys` / `verification` / `verificationRules`。声明摘要后运行时与 CI 均强制比对磁盘 `SKILL.md` 的 SHA-256，篡改或缺失（策略开启时）均 fail-closed 拒绝加载并在 `nebis export --write` 时清理已存在的宿主软链接。`requireSignature: true` 时仅信任 `policy.skills.trustedPublicKeys` 中的 PEM 公钥（不读取本机环境变量公钥），并重算清单规范摘要后验证 `nebis-team.sig`。
+- **Policy vs Knowledge 分层与运行时 Digest 校验**：`skills.<name>` 支持 `kind: "policy" | "knowledge"`、`mandatory: true` 与 `sha256`/`digest`；`policy.skills` 支持可选 `requireDigest` / `requireMandatoryDigest` / `requireSignature` / `trustedPublicKeys` / `verification` / `verificationRules` / `staticFindings`。声明摘要后运行时与 CI 均强制比对磁盘 `SKILL.md` 的 SHA-256，篡改或缺失（策略开启时）均 fail-closed 拒绝加载、`export --write` 拒绝（退出码 `3`）并清理已存在的宿主软链接。`requireSignature: true` 时仅信任 `policy.skills.trustedPublicKeys` 中的 PEM 公钥（不读取本机环境变量公钥），并重算清单规范摘要后验证 `nebis-team.sig`。
+- **逐技能信任报告与统一准入（SPEC-15）**：`nebis doctor --skills --json` 输出 `skillTrust`，逐技能列出 `releaseSignature` / `digest` / `policy` / `frontmatter` / `staticFindings` / `runtimeConformance`（固定 `unobserved`）；`remote team validate` 与 `export` 消费同一诊断结果，`export --write` 在团队源不合规时退出 `3`、只清理既有不合规链接并写入 `ledger.jsonl` 的 `skill:admission` 事件。
+- **静态启发式发现**：`bypass-phrase` 与 `second-control-layer` 默认只作为 `warnings`（`source: heuristic`）报告；在 `policy.skills.staticFindings: "block"` 时才阻断（`static-finding-blocked`）。`secret` / `local-path` 仍按既有红线硬拒绝。这些结果属于 C3 启发式诊断，不代表运行时权限符合性或通用 prompt-injection 检测。
+- **多公钥与轮换**：`trustedPublicKeys` 可并列多个 PEM；先用新旧钥并存重签 `nebis-team.sig`，确认后移除旧钥，旧签名在旧钥移除后必须验证失败。报告中的 `signatureKeyId` 仅展示信封 `keyId`，不作为信任依据。
 - **多级团队继承（`extends`）**：`nebis-team.json` 支持可选 `extends: ["../org-baseline", ...]`（最多 4 层，自动防环）；父级安全策略只能收紧不可放宽，父子双方都固定 `trustedPublicKeys` 时只保留交集，父级 `mandatory` 策略不可被子级覆盖，父级 `revoked` 状态向下强制传播。
 
 ## 4. 发布与回读最小流程
@@ -110,9 +113,9 @@ nebis remote team validate \
 - `--trusted-policy-hash <64-hex>` 或环境变量 `NEBIS_TRUSTED_POLICY_HASH`：校验当前 `nebis-team.json` 的策略摘要未被篡改。
 - `--changed <paths>`：逗号分隔或重复传入的变更路径列表；只要求本次新增/修改页面的 `nebis_policy_hash` 等于当前策略摘要，存量未改页面只校验格式、正文 hash、来源元数据、隐私与禁自动合入等不变量。
 - 不传 `--changed` 为全量模式：全仓所有资产页的 `nebis_policy_hash` 都必须等于当前策略摘要。
-- 通过退出码 `0`；校验失败退出码 `1` 并输出结构化 `{ ok: false, errors: [{ code, file, detail }] }`（`--json`）；参数错误退出码 `2`。
+- 通过退出码 `0`；校验失败退出码 `1` 并输出结构化 `{ ok: false, errors: [{ code, file, detail }], warnings: [], skillTrust }`（`--json`）；参数错误退出码 `2`。默认静态启发式发现只进入 `warnings`，不改变退出码。
 
-校验覆盖：清单与 `policy` 合法性、策略摘要防篡改、`assets/index.json` 完整性与孤立页面/符号链接、页面来源与审计字段、策略摘要一致性、禁止自动合入条目、正文 hash 一致性、本机路径与密钥红线、技能 Replay 证据字段、`skills/<name>/SKILL.md` 结构、Digest 一致性与合并冲突检查。
+校验覆盖：清单与 `policy` 合法性、策略摘要防篡改、`assets/index.json` 完整性与孤立页面/符号链接、页面来源与审计字段、策略摘要一致性、禁止自动合入条目、正文 hash 一致性、本机路径与密钥红线、技能 Replay 证据字段、`skills/<name>/SKILL.md` 结构、frontmatter/声明字段、Digest 一致性、静态启发式发现与合并冲突检查。
 
 可复用的 GitHub Actions PR 门禁模板见 [docs/templates/team-repo-pr-gate.yml](./templates/team-repo-pr-gate.yml)（串联 `nebis remote team validate`、`@nebis/registry verify` 与 `@nebis/registry pr-summary` 自动 PR 评论）。
 

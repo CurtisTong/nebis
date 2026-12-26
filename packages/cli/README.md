@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-`@nebis/cli` is the local command-line kernel for nebis. It captures session signals, validates proposals, and generates reports without model calls, network connections, or credentials.
+`@nebis/cli` is the local command-line kernel for nebis, the offline supply-chain and adoption gate for Agent Skills and rules. It checks team release signatures and digests, captures session signals, validates proposals, and generates reports without model calls, network connections, or credentials.
 
 Requires **Node.js 20+**. Install globally and run the isolated demo:
 
@@ -34,6 +34,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 ## Core workflows
 
+- **Verify a managed catalogue**: point `NEBIS_TEAM_DIR` at a team Git repository with `nebis-team.json`, then run `nebis remote team validate` or `nebis doctor --skills --json` for per-skill trust reports (signature, digest, policy, frontmatter, heuristic static findings, `runtimeConformance: "unobserved"`). Team policy can require Ed25519 release signatures (`trustedPublicKeys`), pinned skill digests, replay verification, and `staticFindings: "block"`; revoked skills are excluded and `export --write` refuses non-compliant team sources with exit code 3 (pruning stale links and recording a `skill:admission` ledger event, with no `--force` bypass). These checks prove release integrity and policy admission, not runtime permission conformance.
 - **Host setup & removal**: Preview with `nebis setup --tool zcode` (or `claude-code` / `codex`), apply with `--write`, and verify after one session with `nebis doctor --json` and `nebis status`. Preview removal with `nebis setup --tool zcode --uninstall`.
 - **WorkBuddy (MCP-only)**: Run `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy --write` to merge only `mcpServers.nebis` into `~/.workbuddy/mcp.json` (default user scope; `--scope project` uses `<workspace>/.workbuddy/mcp.json`). Use `nebis export --pack workbuddy --write` to generate uploadable zips (`nebis-workbuddy`, `nebis-memory`, core skills). `capture` defaults to `tool: "workbuddy"`, `source: "agent"`, and `doctor` reports `configured-mcp-awaiting-use` until a real capture writes a record.
 - **Daily review**: Run `nebis today` to inspect pending proposals, repeated corrections, and knowledge review priorities (decay suggestions ranked `expired` > `post-read-failing` > `conflicting` > `scope-mismatch` > `unused-stale` > `expiring-soon`, at most three knowledge actions).
@@ -42,7 +43,7 @@ Reflection requires a model; keeping models out of the kernel prevents hidden AP
 
 ## Commands
 
-Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json` (in team mode, `nebis-team.json` `policy` force-overrides same-name local security and publish switches, including `policy.skills.*`; fail-closed). Team `policy.skills` supports `requireDigest`, `requireMandatoryDigest`, `requireSignature` with `trustedPublicKeys` (Ed25519 release signature), `verification`, and `verificationRules`. Run `nebis --help` for all flags. SDK users can import `@nebis/cli`: `main`, `allAdapters`, `inspectAll`, `planWiring`/`planUnwiring`/`applyPlan`, `classify`/`passesGate`, `normalize`/`isLearnable`/`decideTrigger`, `applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`, `createHybridRecallProvider`/`resolveRecallProvider`, `computeContractHashes`/`verifyReplayContract`, `buildHealth`/`effectivenessPenalties`, and `verificationStatusOf`; benchmark evaluators stay under `benchmarks/`.
+Config precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json` (in team mode, `nebis-team.json` `policy` force-overrides same-name local security and publish switches, including `policy.skills.*`; fail-closed). Team `policy.skills` supports `requireDigest`, `requireMandatoryDigest`, `requireSignature` with `trustedPublicKeys` (Ed25519 release signature), `verification`, `verificationRules`, and `staticFindings` (`"warn"` default or `"block"`). Run `nebis --help` for all flags. SDK users can import `@nebis/cli`: `main`, `allAdapters`, `inspectAll`, `planWiring`/`planUnwiring`/`applyPlan`, `classify`/`passesGate`, `normalize`/`isLearnable`/`decideTrigger`, `applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`, `createHybridRecallProvider`/`resolveRecallProvider`, `computeContractHashes`/`verifyReplayContract`, `buildHealth`/`effectivenessPenalties`, and `verificationStatusOf`; benchmark evaluators stay under `benchmarks/`.
 
 > Legacy BI/evaluation commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md). Low-level machine aliases (`hook`, `record`, `usage`, `reflect-submit`, `propose`) remain permanently supported at the top level while staying hidden from default `--help`.
 
@@ -87,6 +88,7 @@ replay show <run>       show a recorded run
 replay --examples       print starter task cards (never writes them)
 status                  resolved scopes, config, counter, reflection batch
 doctor                  per-adapter activation state and defects
+doctor --skills         include the per-skill trust report (JSON and text)
 doctor --recover-tx     preview/quarantine a stuck transaction journal (--write)
 doctor --repair-ledger  preview/repair a torn ledger.jsonl tail (--write)
 adapters                capability tiers and package versions

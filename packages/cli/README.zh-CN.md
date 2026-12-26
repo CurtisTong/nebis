@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-`@nebis/cli` 是 nebis 的本地命令行内核，负责采集会话信号、校验提案和生成报告；不调用模型、不发起网络连接，也不保存凭据。
+`@nebis/cli` 是 nebis（Agent Skills / Rules 的离线供应链与采纳闸门）的本地命令行内核，负责校验团队发布签名与摘要、采集会话信号、校验提案和生成报告；不调用模型、不发起网络连接，也不保存凭据。
 
 需要 **Node.js 20+**。全局安装并在临时目录体验闭环：
 
@@ -34,6 +34,7 @@ nebis demo --locale zh
 
 ## 核心工作流
 
+- **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json` 获取逐技能信任报告（签名、摘要、策略、frontmatter、启发式静态发现与 `runtimeConformance: "unobserved"`）。团队策略可要求 Ed25519 发布签名（`trustedPublicKeys`）、固定技能摘要、回放核验与 `staticFindings: "block"`；被撤销技能会被排除，团队源不合规时 `export --write` 返回退出码 `3`（清理陈旧链接并记录 `skill:admission` ledger 事件，不可用 `--force` 绕过）。这些检查证明发布完整性与策略准入，不证明运行时权限符合性。
 - **宿主接入与卸载**：用 `nebis setup --tool zcode`（或 `claude-code` / `codex`）预览，加 `--write` 应用，完成一次会话后用 `nebis doctor --json` 与 `nebis status` 验证；卸载先预览 `nebis setup --tool zcode --uninstall`。
 - **今日待办**：运行 `nebis today` 查看待审提案、重复纠正与知识复核优先动作（优先展示 `expired` / `post-read-failing` / `conflicting` / `scope-mismatch` / `unused-stale` / `expiring-soon` 衰减建议，最多 3 条知识动作）。
 - **召回、差距与冲突排查**：用 `nebis recall "关键词"` 检索（可选 `--path <files>` 传入逗号分隔文件路径，用于记忆规则与技能的适用范围过滤），用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览自动召回，用 `nebis gaps --days 30` 找高频信号，用 `nebis conflicts` / `nebis improve` 查规则冲突与改进草稿，并用 `nebis knowledge inspect` / `nebis knowledge govern` 治理版本。`knowledge --json` 的每个版本带 `decay`（原因码、范围告警、建议动作与可直接预览的 `nextCommand`）；`knowledge govern` 支持 stdin JSON 或参数式 `--action <merge|revise|archive|restore|pause|demote|resume> --id <versionId> --reason <text> [--text <body>] [--valid-until YYYY-MM-DD] [--reason-codes <codes>] [--context <json>]`，先预览再用 `--review-token` + `--write` 确认，审计轨迹写入 `reasonCodes` / 触发窗口快照。在 `.nebis/config.json` 里设置 `RECALL_STACK_TAGS`，可以只召回本项目技术栈和通用知识，排掉明确标了别的技术栈的条目。记忆规则可声明 `applicability`（`paths` / `taskTypes` / `os` / `stack` / `languages`）及可选置信度/证据，提案与修订会保留这些字段。负反馈健康信号只在 `health --json` / `nebis ui --json` 的 `ineffectiveSkills` 中提示，**绝不静默改变召回排序**；需要降权时使用 `knowledge govern --action demote|pause` 并携带 `reviewToken` 显式确认。`status --json` 按作用域输出 `channels.capture`（`captured` / `dropped` / `total` / `successRate`）与 `channels.recall`（`sessionsWithCapture` / `sessionsWithRecall` / `usageEvents` / `injectionRate`）。
@@ -41,12 +42,13 @@ nebis demo --locale zh
 
 ## 命令列表
 
-配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块**强制覆盖**本机同名安全与发布开关及 `policy.skills.*`，fail-closed）。团队 `policy.skills` 支持 `requireDigest`、`requireMandatoryDigest`、`requireSignature` 与 `trustedPublicKeys`（Ed25519 发布签名校验）、`verification` 与 `verificationRules`。完整参数见 `nebis --help`。SDK 使用方可导入 `@nebis/cli`：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`；基准评估器只保留在 `benchmarks/`。
+配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块**强制覆盖**本机同名安全与发布开关及 `policy.skills.*`，fail-closed）。团队 `policy.skills` 支持 `requireDigest`、`requireMandatoryDigest`、`requireSignature` 与 `trustedPublicKeys`（Ed25519 发布签名校验）、`verification`、`verificationRules` 与 `staticFindings`（缺省 `"warn"`，可设 `"block"`）。完整参数见 `nebis --help`。SDK 使用方可导入 `@nebis/cli`：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`；基准评估器只保留在 `benchmarks/`。
 
 > 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。
 
 ```text
 init / setup / demo / status / doctor / adapters / export   初始化、宿主接入、诊断与导出
+doctor --skills                                            输出逐技能信任报告（JSON 与文本）
 doctor --recover-tx / --repair-ledger                      预览或隔离卡住的事务日志 / 修复 ledger.jsonl 残行（加 --write 生效）
 hook / record / reflect / reflect-submit / propose / proposal  采集、复盘、提交与审阅提案
 today / knowledge / corrections / recurrence / patterns / stale  今日待办、知识治理与重复纠正

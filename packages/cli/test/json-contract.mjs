@@ -116,7 +116,7 @@ export const JSON_CONTRACT = {
   },
   doctor: {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
-    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team'],
+    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
   },
   skills: { array: true, required: ['scope', 'skills', 'notes', 'tiers'], allowed: ['scope', 'skills', 'notes', 'tiers'] },
   adapters: {
@@ -413,7 +413,7 @@ export const JSON_CONTRACT = {
   'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
-    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust'],
   },
   // Uploadable skill packages are a separate shape from directory export: the
   // file list is derived archives, and skipped/unusable skills are reported

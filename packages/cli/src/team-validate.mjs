@@ -16,8 +16,11 @@ import { descriptionOf, tierOf } from './export.mjs'
 import { bodyHashOf, localPathIn } from './publish.mjs'
 import { evaluateMandatoryBudget } from './recall.mjs'
 import { findSecrets } from './secrets.mjs'
+import { diagnoseTeamSkills, reportBlocking } from './skill-trust.mjs'
 import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash, verifyTeamNodeSignature } from './team.mjs'
 import { oneLine } from './util.mjs'
+
+const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted'])
 
 function isDirectory(value) {
   try {
@@ -286,6 +289,8 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
         trustedPolicyHash: normalizedTrusted ?? rawTrusted,
         checked: { pages: 0, skills: 0 },
         errors,
+        warnings: [],
+        skillTrust: null,
       },
     }
   }
@@ -303,13 +308,17 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
         trustedPolicyHash: normalizedTrusted ?? rawTrusted,
         checked: { pages: 0, skills: 0 },
         errors,
+        warnings: [],
+        skillTrust: null,
       },
     }
   }
   let effectivePolicy = manifest.policy
+  let inheritedProblems = []
   if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
     const node = loadTeamNode(root)
     if (!node.usable) {
+      inheritedProblems = node.problems
       for (const item of node.problems) {
         errors.push(err(item.kind, relFile(root, item.file), item.detail))
       }
@@ -432,8 +441,27 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   } else if (fs.existsSync(skillsDir)) {
     errors.push(err('skill-unreadable', 'skills', 'skills is not a directory'))
   }
-  for (const item of skillProblems) {
-    errors.push(err(item.kind, relFile(root, item.file), item.detail))
+  const skillTrust = diagnoseTeamSkills({
+    root,
+    manifest,
+    effectivePolicy,
+    sourceProblems: inheritedProblems,
+    loadedSkills: loadedTeamSkills,
+    skillProblems,
+  })
+  const blocking = reportBlocking(skillTrust)
+  const warnings = [...blocking.warnings]
+  for (const skill of skillTrust.skills) {
+    for (const reason of skill.reasons ?? []) {
+      if (reason.code === 'skill-revoked') continue
+      if (SIGNATURE_CODES.has(reason.code)) continue
+      if (reason.code === 'declaration-invalid') {
+        warnings.push({ code: reason.code, file: reason.file, detail: reason.detail })
+        continue
+      }
+      if (sigProblem && SIGNATURE_CODES.has(sigProblem.kind) && reason.code === sigProblem.kind) continue
+      errors.push(err(reason.code, reason.file, reason.detail))
+    }
   }
   const activeMandatory = loadedTeamSkills
     .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
@@ -468,25 +496,6 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
     for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue
       checkedSkills += 1
-      if (entry.isSymbolicLink() || !entry.isDirectory()) continue
-      const skillFile = path.join(skillsDir, entry.name, 'SKILL.md')
-      try {
-        const stat = fs.lstatSync(skillFile)
-        if (stat.isSymbolicLink() || !stat.isFile()) continue
-        const text = fs.readFileSync(skillFile, 'utf8')
-        const localPath = localPathIn(text)
-        if (localPath) {
-          errors.push(err('local-path', `skills/${entry.name}/SKILL.md`, `skill contains a local path: ${oneLine(localPath)}`))
-        }
-        const secretKinds = findSecrets(text)
-        if (secretKinds.length > 0) {
-          errors.push(
-            err('secret', `skills/${entry.name}/SKILL.md`, `skill contains secret-like content: ${secretKinds.join(', ')}`),
-          )
-        }
-      } catch {
-        /* readTeamSkills reports missing or unreadable SKILL.md files */
-      }
     }
   }
 
@@ -499,6 +508,8 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
       trustedPolicyHash: normalizedTrusted ?? rawTrusted,
       checked: { pages: checkedPages, skills: checkedSkills },
       errors,
+      warnings,
+      skillTrust,
     },
   }
 }
@@ -550,14 +561,23 @@ export function cmdRemoteTeam(flags, args, cwd, env = process.env) {
             .filter(Boolean)
     const result = validateTeamRepo({ dir, trustedPolicyHash: trusted, changed })
     const { payload } = result
-    const text = payload.ok
-      ? `team repository valid: ${payload.dir} (${payload.checked.pages} page(s), ${payload.checked.skills} skill(s)) policy=${payload.policyHash}`
+    const lines = payload.ok
+      ? [`team repository valid: ${payload.dir} (${payload.checked.pages} page(s), ${payload.checked.skills} skill(s)) policy=${payload.policyHash}`]
       : [
           `team repository invalid: ${payload.dir} (${payload.errors.length} error(s))`,
           ...payload.errors.map(
             (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
           ),
-        ].join('\n')
+        ]
+    if ((payload.warnings ?? []).length > 0) {
+      lines.push(
+        `warnings: ${payload.warnings.length} (heuristic static findings; default warn unless team policy sets policy.skills.staticFindings: block)`,
+        ...payload.warnings.map(
+          (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
+        ),
+      )
+    }
+    const text = lines.join('\n')
     out(payload, flags.json, text)
     if (!payload.ok) process.exitCode = 1
     return

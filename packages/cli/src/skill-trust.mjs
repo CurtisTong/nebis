@@ -1,0 +1,724 @@
+/**
+ * Per-skill trust diagnostics shared by doctor, export and team validation.
+ *
+ * This module only reads files and delegates every cryptographic, manifest,
+ * structural and static check to the existing primitives. It never writes,
+ * calls the network, or claims runtime conformance: C4 is always `unobserved`.
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { MAX_SKILL_BYTES, skillFileIssues } from './inspect-shared.mjs'
+import { localPathIn } from './publish-gates.mjs'
+import { hasRuleBypassText, secondControlLayer } from './risk.mjs'
+import { findSecrets } from './secrets.mjs'
+import { layout, listSkills, orphanSkillDirs, skillDir } from './store.mjs'
+import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash } from './team.mjs'
+import { verifyTeamNodeSignature } from './team-signature.mjs'
+import { sha256 } from './util.mjs'
+import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
+
+export const TRUST_SCHEMA = 1
+export const ADMISSIONS = Object.freeze(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
+
+const KNOWN_FIELDS = new Set([
+  'name', 'description', 'tier', 'tags', 'aliases', 'keywords',
+  'stack', 'paths', 'taskTypes', 'os', 'languages',
+])
+const LIST_FIELDS = new Set(['tags', 'aliases', 'keywords', 'stack', 'paths', 'taskTypes', 'os', 'languages'])
+const TIERS = new Set(['core', 'domain', 'case'])
+
+const SKILL_PROBLEM_KINDS = new Set([
+  'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
+  'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
+])
+const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted'])
+const HARD_REASON_CODES = new Set([
+  'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
+  'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
+  'signature-missing', 'signature-invalid', 'signature-untrusted',
+  'secret', 'local-path', 'static-finding-blocked',
+  'no-skill-md', 'oversized', 'not-utf8', 'bad-frontmatter',
+])
+
+function isDirectory(value) {
+  try {
+    return fs.statSync(value).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function relFile(root, file) {
+  if (typeof file !== 'string' || file === '') return file
+  const rel = path.relative(root, file)
+  return rel === '' || rel.startsWith('..') || path.isAbsolute(rel)
+    ? file
+    : rel.split(path.sep).join('/')
+}
+
+function problemOf(item, root) {
+  return {
+    code: item.kind ?? item.code,
+    file: relFile(root, item.file) ?? item.code,
+    detail: item.detail,
+  }
+}
+
+function dedupeProblems(list) {
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    const key = `${item.code}\u0000${item.file ?? ''}\u0000${item.detail ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+function readSignatureKeyId(root) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, 'nebis-team.sig'), 'utf8'))
+    return typeof parsed?.keyId === 'string' ? parsed.keyId : null
+  } catch {
+    return null
+  }
+}
+
+function skillNameFromProblem(item, root) {
+  const file = typeof item?.file === 'string' ? item.file : ''
+  if (!file) return null
+  const rel = path.relative(root, file).split(path.sep).join('/')
+  const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel)
+  return match ? match[1] : null
+}
+
+/**
+ * Read a team skill body for diagnostics only, without following symlinks or
+ * escaping the team root. Validation of size/encoding/frontmatter stays in
+ * readTeamSkills; this helper only supplies text when a skill was skipped.
+ */
+function readTeamSkillText(root, name) {
+  const dir = path.join(root, 'skills', name)
+  const file = path.join(dir, 'SKILL.md')
+  try {
+    const rootReal = fs.realpathSync(root)
+    const dirStat = fs.lstatSync(dir)
+    const fileStat = fs.lstatSync(file)
+    if (dirStat.isSymbolicLink() || fileStat.isSymbolicLink() || !fileStat.isFile()) return null
+    const realFile = fs.realpathSync(file)
+    const rel = path.relative(rootReal, realFile)
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null
+    const bytes = fs.readFileSync(file)
+    if (bytes.length > MAX_SKILL_BYTES) return null
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+function stripQuotes(value) {
+  const trimmed = String(value ?? '').trim()
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1)
+  }
+  return trimmed
+}
+
+function listSyntaxValid(value) {
+  const trimmed = String(value ?? '').trim()
+  if (trimmed.startsWith('[')) return trimmed.endsWith(']')
+  if (trimmed.startsWith('"')) return trimmed.endsWith('"') && trimmed.length >= 2
+  if (trimmed.startsWith("'")) return trimmed.endsWith("'") && trimmed.length >= 2
+  return true
+}
+
+function parseDeclarations(text, file) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
+  if (!match) return { status: 'unknown', fields: [], reasons: [] }
+  const fields = []
+  const reasons = []
+  const seen = new Set()
+  for (const line of match[1].split(/\r?\n/)) {
+    const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    if (!pair) continue
+    const name = pair[1]
+    if (seen.has(name)) continue
+    seen.add(name)
+    const raw = pair[2].trim()
+    if (!KNOWN_FIELDS.has(name)) {
+      fields.push({ name, syntax: 'unknown', mapping: 'unmapped' })
+      continue
+    }
+    let syntax = 'valid'
+    if (name === 'name' || name === 'description') {
+      syntax = stripQuotes(raw) !== '' ? 'valid' : 'invalid'
+    } else if (name === 'tier') {
+      syntax = TIERS.has(stripQuotes(raw)) ? 'valid' : 'invalid'
+    } else if (LIST_FIELDS.has(name)) {
+      syntax = listSyntaxValid(raw) ? 'valid' : 'invalid'
+    }
+    fields.push({ name, syntax, mapping: 'mapped' })
+    if (syntax === 'invalid') {
+      reasons.push({
+        code: 'declaration-invalid',
+        file,
+        detail: `frontmatter field "${name}" has invalid syntax`,
+      })
+    }
+  }
+  const status = reasons.some((item) => item.detail.startsWith('frontmatter field'))
+    ? 'invalid'
+    : fields.some((field) => field.mapping === 'unmapped')
+      ? 'partially-mapped'
+      : 'mapped'
+  return { status, fields, reasons }
+}
+
+function staticFindingsFor(text, file) {
+  if (typeof text !== 'string' || text === '') return []
+  const findings = []
+  if (hasRuleBypassText({ scope: 'skill', patch: { after: text } })) {
+    findings.push({
+      code: 'bypass-phrase',
+      severity: 'high',
+      source: 'heuristic',
+      detail: 'matched static bypass phrase pattern',
+      file,
+    })
+  }
+  const control = secondControlLayer({ scope: 'skill', action: 'add', patch: { after: text } })
+  if (control) {
+    findings.push({
+      code: 'second-control-layer',
+      severity: 'high',
+      source: 'heuristic',
+      detail: `matched static ${control} pattern`,
+      file,
+    })
+  }
+  for (const kind of findSecrets(text)) {
+    findings.push({
+      code: 'secret',
+      severity: 'high',
+      source: 'heuristic',
+      detail: `secret-like content: ${kind}`,
+      file,
+    })
+  }
+  if (localPathIn(text)) {
+    findings.push({
+      code: 'local-path',
+      severity: 'high',
+      source: 'heuristic',
+      detail: 'contains a local path',
+      file,
+    })
+  }
+  return findings
+}
+
+function frontmatterCheck(text, expectedName, label) {
+  if (typeof text !== 'string') return { status: 'unknown', reason: null }
+  try {
+    assertSkillFrontmatter(text, { expectedName, label })
+    return { status: 'valid', reason: null }
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err
+    return { status: 'invalid', reason: err.message }
+  }
+}
+
+function summarize(skills) {
+  const summary = {
+    total: skills.length,
+    admitted: 0,
+    denied: 0,
+    excluded: 0,
+    unknown: 0,
+    notApplicable: 0,
+    withStaticFindings: 0,
+  }
+  for (const skill of skills) {
+    if (skill.admission === 'admitted') summary.admitted += 1
+    else if (skill.admission === 'denied') summary.denied += 1
+    else if (skill.admission === 'excluded') summary.excluded += 1
+    else if (skill.admission === 'unknown') summary.unknown += 1
+    else summary.notApplicable += 1
+    if (skill.checks.staticFindings.length > 0) summary.withStaticFindings += 1
+  }
+  return summary
+}
+
+function emptyChecks(overrides = {}) {
+  return {
+    releaseSignature: 'unknown',
+    digest: 'unknown',
+    policy: 'unknown',
+    frontmatter: 'unknown',
+    staticFindings: [],
+    runtimeConformance: 'unobserved',
+    ...overrides,
+  }
+}
+
+function admissionFrom({ status, reasons, checks, manifestKnown, sigStatus, policyUnknown }) {
+  if (status === 'revoked') return 'excluded'
+  if (!manifestKnown) return 'unknown'
+  if (checks.frontmatter === 'invalid' || reasons.some((item) => HARD_REASON_CODES.has(item.code))) {
+    return 'denied'
+  }
+  if (checks.digest === 'mismatched' || checks.digest === 'missing') return 'denied'
+  if (sigStatus === 'failed') return 'denied'
+  if (policyUnknown) return 'unknown'
+  return 'admitted'
+}
+
+export function diagnoseTeamSkills({
+  root,
+  manifest: givenManifest,
+  effectivePolicy: givenPolicy,
+  sourceProblems: givenSourceProblems,
+  loadedSkills: givenLoaded,
+  skillProblems: givenSkillProblems,
+  node: givenNode,
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  const absRoot = path.resolve(root ?? '.')
+  let manifest = givenManifest
+  let manifestProblems = []
+  if (manifest === undefined) {
+    const read = readManifest(absRoot)
+    manifest = read.manifest
+    manifestProblems = read.problems
+  }
+  let sourceProblems = (givenSourceProblems ?? []).map((item) => problemOf(item, absRoot))
+  let effectivePolicy = givenPolicy
+  let node = givenNode
+
+  if (!manifest) {
+    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot))])
+  } else if (effectivePolicy === undefined) {
+    node = node ?? loadTeamNode(absRoot, { home, env })
+    effectivePolicy = node?.effectivePolicy ?? manifest.policy
+    const inheritedProblems = (node?.problems ?? [])
+      .filter((item) => !SKILL_PROBLEM_KINDS.has(item.kind))
+      .map((item) => problemOf(item, absRoot))
+    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot)), ...inheritedProblems])
+  }
+
+  const signatureKeyId = readSignatureKeyId(absRoot)
+  const requireSignature = effectivePolicy?.skills?.requireSignature === true
+  let sigStatus = 'unknown'
+  let sigProblem = null
+  if (!manifest) {
+    sigStatus = 'unknown'
+  } else if (!effectivePolicy) {
+    sigStatus = 'unknown'
+  } else if (!requireSignature) {
+    sigStatus = 'not-required'
+  } else {
+    sigProblem = verifyTeamNodeSignature(absRoot, manifest, effectivePolicy)
+    if (sigProblem) {
+      sigStatus = 'failed'
+      sourceProblems = dedupeProblems([
+        ...sourceProblems,
+        problemOf(sigProblem, absRoot),
+      ])
+    } else {
+      sigStatus = 'verified'
+    }
+  }
+
+  const nonSignatureSourceProblems = sourceProblems.filter((item) => !SIGNATURE_CODES.has(item.code))
+  const usable =
+    Boolean(manifest) &&
+    sigStatus !== 'failed' &&
+    sigStatus !== 'unknown' &&
+    nonSignatureSourceProblems.length === 0
+
+  const names = new Set()
+  const skillsDir = path.join(absRoot, 'skills')
+  if (isDirectory(skillsDir)) {
+    try {
+      for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.')) continue
+        names.add(entry.name)
+      }
+    } catch {
+      /* an unreadable skills dir leaves no enumerable skills */
+    }
+  }
+  for (const name of Object.keys(manifest?.governed ?? {})) names.add(name)
+
+  const skills = []
+  if (!manifest) {
+    for (const name of [...names].sort()) {
+      const file = `skills/${name}/SKILL.md`
+      const reasons = [
+        ...sourceProblems.map((item) => ({
+          code: item.code,
+          file: item.file,
+          detail: item.detail,
+        })),
+      ]
+      skills.push({
+        skill: name,
+        scope: 'team',
+        path: file,
+        status: 'invalid',
+        admission: 'unknown',
+        checks: emptyChecks({
+          releaseSignature: 'unknown',
+          digest: 'unknown',
+          policy: 'unknown',
+          frontmatter: 'unknown',
+          staticFindings: [],
+          runtimeConformance: 'unobserved',
+        }),
+        declarations: { status: 'not-applicable', fields: [] },
+        reasons,
+      })
+    }
+  } else {
+    let loaded = givenLoaded
+    let rawProblems = givenSkillProblems
+    if (!Array.isArray(loaded)) {
+      rawProblems = []
+      try {
+        loaded = readTeamSkills(absRoot, rawProblems, manifest.governed ?? {}, effectivePolicy)
+      } catch (err) {
+        loaded = []
+        rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${err.code ?? err.message})` }]
+      }
+    }
+    loaded = Array.isArray(loaded) ? loaded : []
+    const loadedByName = new Map(loaded.map((skill) => [skill.name, skill]))
+    const problemsByName = new Map()
+    for (const item of rawProblems ?? []) {
+      const name = skillNameFromProblem(item, absRoot)
+      if (!name) continue
+      const list = problemsByName.get(name) ?? []
+      list.push(problemOf(item, absRoot))
+      problemsByName.set(name, list)
+    }
+    const staticPolicyBlock = effectivePolicy?.skills?.staticFindings === 'block'
+    const policyUnknown = nonSignatureSourceProblems.length > 0
+    for (const name of [...names].sort()) {
+      const state = manifest.governed?.[name] ?? {
+        status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null,
+      }
+      const revoked = state.status === 'revoked'
+      const loadedSkill = loadedByName.get(name)
+      const fileRel = `skills/${name}/SKILL.md`
+      const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name)
+      const reasons = (problemsByName.get(name) ?? []).map((item) => ({ ...item }))
+
+      if (!loadedSkill && !revoked && reasons.length === 0) {
+        const exists = fs.existsSync(path.join(absRoot, 'skills', name))
+        if (!exists) {
+          reasons.push({ code: 'skill-missing', file: fileRel, detail: `skills/${name}: no readable SKILL.md` })
+        }
+      }
+      if (sigProblem && !revoked) {
+        reasons.push({
+          code: sigProblem.kind,
+          file: relFile(absRoot, sigProblem.file),
+          detail: sigProblem.detail,
+        })
+      }
+      const findings = staticFindingsFor(text, fileRel)
+      for (const finding of findings) {
+        if (finding.code === 'secret' || finding.code === 'local-path') {
+          reasons.push({ code: finding.code, file: fileRel, detail: finding.detail })
+        } else if (staticPolicyBlock && (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer')) {
+          reasons.push({
+            code: 'static-finding-blocked',
+            file: fileRel,
+            detail: `heuristic ${finding.code} blocked by team policy`,
+          })
+        }
+      }
+      const declarations = text === null
+        ? { status: 'not-applicable', fields: [], reasons: [] }
+        : parseDeclarations(text, fileRel)
+      if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
+
+      let frontmatter
+      if (loadedSkill) {
+        frontmatter = 'valid'
+      } else if (text !== null) {
+        const checked = frontmatterCheck(text, name, `skills/${name}/SKILL.md`)
+        frontmatter = checked.status
+        if (checked.status === 'invalid' && !reasons.some((item) => item.code === 'skill-frontmatter')) {
+          reasons.push({ code: 'skill-frontmatter', file: fileRel, detail: `skills/${name}: ${checked.reason}` })
+        }
+      } else if (reasons.some((item) => item.code === 'skill-frontmatter')) {
+        frontmatter = 'invalid'
+      } else {
+        frontmatter = 'unknown'
+      }
+
+      let digest
+      if (state.sha256 && text !== null) {
+        digest = sha256(text) === state.sha256 ? 'matched' : 'mismatched'
+      } else if (state.sha256) {
+        digest = loadedSkill && loadedSkill.hash === state.sha256 ? 'matched' : 'unknown'
+      } else {
+        const digestRequired =
+          effectivePolicy?.skills?.requireDigest === true ||
+          (state.mandatory === true && effectivePolicy?.skills?.requireMandatoryDigest === true)
+        digest = digestRequired ? 'missing' : 'not-required'
+      }
+
+      const staticDenied = findings.some((finding) =>
+        (staticPolicyBlock && (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer')) ||
+        finding.code === 'secret' ||
+        finding.code === 'local-path',
+      )
+      const policy = revoked || staticDenied
+        ? 'denied'
+        : policyUnknown
+          ? 'unknown'
+          : 'allowed'
+      const checks = {
+        releaseSignature: !manifest ? 'unknown' : !effectivePolicy ? 'unknown' : sigStatus,
+        digest,
+        policy,
+        frontmatter,
+        staticFindings: findings.map(({ file: _file, ...finding }) => finding),
+        runtimeConformance: 'unobserved',
+      }
+      if (revoked) {
+        reasons.unshift({
+          code: 'skill-revoked',
+          file: fileRel,
+          detail: state.reason ? `skills/${name}: revoked (${state.reason})` : `skills/${name}: revoked`,
+        })
+      }
+      const status = revoked ? 'revoked' : loadedSkill ? state.status : 'invalid'
+      const admission = admissionFrom({
+        status,
+        reasons,
+        checks,
+        manifestKnown: true,
+        sigStatus,
+        policyUnknown,
+      })
+      skills.push({
+        skill: name,
+        scope: 'team',
+        path: fileRel,
+        status,
+        admission,
+        checks,
+        declarations: { status: declarations.status, fields: declarations.fields },
+        reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
+      })
+    }
+  }
+
+  const summary = summarize(skills)
+  const ok = usable && summary.denied === 0 && summary.unknown === 0
+  return {
+    schema: TRUST_SCHEMA,
+    scope: 'team',
+    ok,
+    source: {
+      kind: 'team',
+      root: absRoot,
+      manifestId: manifest?.id ?? null,
+      manifestVersion: manifest?.version ?? null,
+      policyHash: manifest && effectivePolicy ? teamPolicyHash(effectivePolicy) : null,
+      usable,
+      signatureKeyId,
+      problems: dedupeProblems(sourceProblems),
+    },
+    summary,
+    skills,
+  }
+}
+
+export function diagnoseLocalSkills({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  scopes = ['project', 'user', 'builtin'],
+} = {}) {
+  const issues = skillFileIssues(cwd)
+  const issuesByKey = new Map(issues.map((item) => [`${item.scope}/${item.name}`, item]))
+  const reports = []
+  for (const scope of scopes) {
+    const names = [...new Set([...listSkills(scope, { cwd, home }), ...orphanSkillDirs(scope, { cwd, home })])].sort()
+    if (scope === 'builtin' && names.length === 0) continue
+    const root = layout(scope, { cwd, home }).root
+    const skills = []
+    for (const name of names) {
+      const issue = issuesByKey.get(`${scope}/${name}`)
+      const file = path.join(skillDir(scope, name, { cwd, home }), 'SKILL.md')
+      const displayPath = relFile(cwd, file)
+      const reasons = []
+      let text = null
+      try {
+        const bytes = fs.readFileSync(file)
+        if (bytes.length <= MAX_SKILL_BYTES) {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        }
+      } catch {
+        text = null
+      }
+      if (issue) {
+        reasons.push({ code: issue.problem, file: displayPath, detail: issue.detail })
+      }
+      let frontmatter
+      if (issue?.problem === 'bad-frontmatter') {
+        frontmatter = 'invalid'
+      } else if (text !== null && !issue) {
+        const checked = frontmatterCheck(text, name, `${name} SKILL.md`)
+        frontmatter = checked.status
+        if (checked.status === 'invalid' && !reasons.some((item) => item.code === 'bad-frontmatter')) {
+          reasons.push({ code: 'bad-frontmatter', file: displayPath, detail: checked.reason })
+        }
+      } else if (issue?.problem === 'no-skill-md') {
+        frontmatter = 'unknown'
+      } else {
+        frontmatter = text === null ? 'unknown' : 'valid'
+      }
+      const findings = staticFindingsFor(text, displayPath)
+      for (const finding of findings) {
+        if (finding.code === 'secret' || finding.code === 'local-path') {
+          reasons.push({ code: finding.code, file: displayPath, detail: finding.detail })
+        }
+      }
+      const declarations = text === null
+        ? { status: 'not-applicable', fields: [], reasons: [] }
+        : parseDeclarations(text, displayPath)
+      if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
+      const checks = {
+        releaseSignature: 'not-applicable',
+        digest: 'not-applicable',
+        policy: 'not-applicable',
+        frontmatter,
+        staticFindings: findings.map(({ file: _file, ...finding }) => finding),
+        runtimeConformance: 'unobserved',
+      }
+      const denied = frontmatter === 'invalid' ||
+        reasons.some((item) => HARD_REASON_CODES.has(item.code))
+      const status = denied ? 'invalid' : 'published'
+      skills.push({
+        skill: name,
+        scope,
+        path: displayPath,
+        status,
+        admission: denied ? 'denied' : 'admitted',
+        checks,
+        declarations: { status: declarations.status, fields: declarations.fields },
+        reasons: dedupeProblems(reasons),
+      })
+    }
+    const summary = summarize(skills)
+    reports.push({
+      schema: TRUST_SCHEMA,
+      scope: 'store',
+      ok: summary.denied === 0 && summary.unknown === 0,
+      source: {
+        kind: 'store',
+        root,
+        manifestId: null,
+        manifestVersion: null,
+        policyHash: null,
+        usable: true,
+        signatureKeyId: null,
+        problems: [],
+      },
+      summary,
+      skills,
+    })
+  }
+  return reports
+}
+
+/**
+ * The one conclusion function used by doctor, export and team validation.
+ */
+export function reportBlocking(report) {
+  if (!report) return { ok: true, deniedSkills: [], unknownSkills: [], blockingReasons: [], warnings: [] }
+  const deniedSkills = []
+  const unknownSkills = []
+  const blockingReasons = new Set()
+  const warnings = []
+  for (const skill of report.skills ?? []) {
+    if (skill.admission === 'denied' || skill.admission === 'unknown') {
+      const target = skill.admission === 'denied' ? deniedSkills : unknownSkills
+      target.push(skill.skill)
+      for (const reason of skill.reasons ?? []) {
+        if (reason.code === 'declaration-invalid' || reason.code === 'skill-revoked') continue
+        blockingReasons.add(reason.code)
+      }
+    }
+    for (const finding of skill.checks?.staticFindings ?? []) {
+      if (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') {
+        if (!skill.reasons?.some((reason) => reason.code === 'static-finding-blocked')) {
+          warnings.push({
+            code: finding.code,
+            file: skill.path,
+            detail: finding.detail,
+          })
+        }
+      }
+    }
+  }
+  for (const item of report.source?.problems ?? []) blockingReasons.add(item.code)
+  return {
+    ok: report.ok === true,
+    deniedSkills,
+    unknownSkills,
+    blockingReasons: [...blockingReasons],
+    warnings,
+  }
+}
+
+export function renderSkillTrustLines(skillTrust, { zh = false } = {}) {
+  if (!skillTrust) return []
+  const title = zh
+    ? '技能信任（C1–C3；runtimeConformance=unobserved）:'
+    : 'skill trust (C1–C3; runtimeConformance=unobserved):'
+  const lines = [title]
+  const reports = [skillTrust.team, ...(skillTrust.local ?? [])].filter(Boolean)
+  if (reports.length === 0) {
+    lines.push(zh ? '  （无）' : '  (none)')
+    return lines
+  }
+  for (const report of reports) {
+    if (report.source?.usable === false) {
+      const codes = (report.source.problems ?? []).map((item) => item.code).join(', ') || 'unknown'
+      lines.push(`  ${report.source.kind}  source=unusable  reasons=${codes}`)
+    }
+    if ((report.skills ?? []).length === 0) {
+      if (report.source?.usable !== false) lines.push(`  ${report.source.kind}  (none)`)
+      continue
+    }
+    for (const skill of report.skills) {
+      const checks = skill.checks
+      const codes = (skill.reasons ?? [])
+        .map((item) => item.code)
+        .filter((code, index, all) => all.indexOf(code) === index)
+      lines.push(
+        `  ${skill.scope}/${skill.skill}  ${skill.admission}  ` +
+        `signature=${checks.releaseSignature} digest=${checks.digest} policy=${checks.policy} ` +
+        `frontmatter=${checks.frontmatter} findings=${checks.staticFindings.length} ` +
+        `runtimeConformance=${checks.runtimeConformance}` +
+        (codes.length > 0 ? ` reasons=${codes.join(',')}` : ''),
+      )
+      for (const finding of checks.staticFindings) {
+        lines.push(`    finding=${finding.code} source=${finding.source} severity=${finding.severity} ${finding.detail}`)
+      }
+    }
+  }
+  return lines
+}

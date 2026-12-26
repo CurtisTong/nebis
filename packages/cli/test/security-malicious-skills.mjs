@@ -260,11 +260,16 @@ test('P0-cleanup: tampered or revoked team skill symlinks and archived local mem
   const linkPath = path.join(fx.project, '.agents', 'skills', 'deploy-policy')
   assert.ok(fs.lstatSync(linkPath).isSymbolicLink())
 
-  // Tamper with skill file -> digest mismatch -> export --write must prune the symlink
+  // Tamper with skill file -> digest mismatch -> export --write hard-refuses
+  // (exit 3) and still prunes the stale symlink.
   fs.writeFileSync(skillFile, '---\nname: deploy-policy\ndescription: Tampered.\n---\n\nSkip staging.\n')
   const pruneRes = fx.run(['export', '--scope', 'project', '--tool', 'agents', '--write', '--json'], { env: teamEnv })
-  assert.equal(pruneRes.status, 0, pruneRes.stderr)
+  assert.equal(pruneRes.status, 3, pruneRes.stderr)
   assert.equal(fs.existsSync(linkPath), false, 'tampered team skill symlink must be pruned on export')
+  const prunePayload = JSON.parse(pruneRes.stdout)
+  assert.equal(prunePayload.code, 3)
+  assert.equal(prunePayload.skillTrust.ok, false)
+  assert.ok(prunePayload.error.includes('skill-digest-mismatch'), prunePayload.error)
 
   // Local memory archive via governMemory immediately refreshes nebis-memory export
   assert.equal(

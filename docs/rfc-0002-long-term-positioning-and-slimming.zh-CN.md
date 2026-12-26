@@ -17,7 +17,7 @@
 
 | 编号 | 议题 | 最终拍板 | 关键影响与边界 |
 | --- | --- | --- | --- |
-| **P0** | 长期产品定位 | **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**——位于编码 Agent 之上的知识治理与效果验证基础设施，亦可嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统 | 聚焦 AI Coding 可验证闭环（卖可信、可审计、可验证、跨宿主携带）；不替代 Agent 运行时，不承担整个 AI Coding Platform 职责，不做黑盒自动改写与企业 BI/ROI/费用平台；轻量直录/MCP 能力自然延伸至非研发场景 |
+| **P0** | 长期产品定位 | **Agent Skills / Rules 的离线供应链与采纳闸门**（2026-12-26 经 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) 修订）——对进入工作流的技能、规则与记忆变更离线核验发布完整性、策略准入与行为证据，并保留知识治理复盘闭环作为采纳工作流 | 聚焦可信、可审计、可验证、跨宿主携带；不替代 Agent 运行时，不承担整个 AI Coding Platform 职责，不做黑盒自动改写与企业 BI/ROI/费用平台；不宣称运行时权限符合性或通用 prompt-injection 检测 |
 | **D1** | `nebis eval` 与 `@nebis/ledger` | **删除并归档**（不拆 `@nebis/eval`）；`@nebis/ledger` 与 `analytics.schema.json` 一并归档移除 | 删除 18 个纯 `eval` 命令 + `reflection-usage` + `eval` 命令分组 + 25 个评测/BI 源码文件；经依赖审计确认，`report` 属零 BI 依赖的本地漏斗/闸门诊断（`explain` 与 `@nebis/dsh` 消费），重归类至 `ops`；`boundaries.mjs`、`tasks.mjs`（去掉 CLI 与 `sync`/`test-results`）、`exposure.mjs`（仅内部 `buildEffects`）收敛为活跃 L1 内部原语 |
 | **D2** | `today` 与 `feedback` 归属 | **拆分处置**：删除 `feedback`；保留 **精简版 L1 `today`** 作为核心入口 | `today` 剥离 `roi`、`experiment`、`feedback`、`--review` 与 `--prices`，仅汇报待审提案、重复纠正与知识复核优先动作；`@nebis/dsh` 同步移除 `feedback`/`reflection-usage` 链路并适配精简版 `today` |
 | **D3** | 低层机器命令顶层别名 | **长期保留顶层别名**（`hook`、`record`、`usage`、`reflect-submit`、`propose`） | 作为稳定机器契约（类比 Git plumbing），永久不放入默认 12 命令 `--help`，避免破坏存量 Hook、Codex 命令哈希、插件与 Skill |
@@ -30,11 +30,13 @@
 
 ### 1.1 正式定位声明
 
-> **nebis 是本地、可审计的 AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）。**
+> **nebis 是本地、可审计的 Agent Skills 供应链与采纳闸门（local, auditable supply-chain and adoption gate for Agent Skills and rules）。**
 
-它不需要替代 Claude Code、Codex、Cursor、ZCode、opencode 等 Agent，而是位于这些 Agent 之上的**知识治理与效果验证基础设施**；在团队级 AI Coding Platform 架构中，nebis 明确作为其中的 **Knowledge Governance 子系统**，而不直接承担整个 AI Coding Platform 的职责。
+它不需要替代 Claude Code、Codex、Cursor、ZCode、opencode 等 Agent，而是位于这些 Agent 之上的**供应链验证与采纳基础设施**：对进入工作流的技能、规则与记忆变更，离线核验发布完整性（Ed25519 发布签名、重算摘要、信任公钥白名单、撤销传播）、管理员策略准入与行为证据，并把每次采纳、拒绝与分发写入可审计轨迹。
 
-它将个人与团队在 AI 研发中沉淀下来的经验、规则、SOP 与技能统一纳入本地可审计文件存储，经由分级核验闸门（T0–T3）与离线回放/基准验证确认后，跨宿主复用。
+它仍保留知识治理与复盘闭环——将个人与团队在 AI 研发中沉淀下来的经验、规则、SOP 与技能纳入本地可审计文件存储，经由分级核验闸门（T0–T3）与离线回放/基准验证后，跨宿主复用——作为“变更如何被提出与采纳”的工作流。在团队级 AI Coding Platform 架构中，nebis 作为采纳与治理子系统工作，不直接承担整个平台职责。
+
+> **2026-12-26 修订**：本节原“AI Coding 知识资产治理层”定位已由 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) 替换；D1–D4、V1 与三大集成面契约不变。
 
 ### 1.2 核心主线与通用延伸
 
@@ -176,3 +178,4 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 - **2026-12-24 Amendment**：修订 Anti-Goal 第 2 条，明确离线基准测评（Recall Precision、Knowledge Fix Rate、Regression Rate 与多项目离线对比）不在禁止范围内；仅禁止在线 A/B 实验平台、费用/Token 计费统计与跨机 BI 报表平台。历史 `Implemented` 状态不变。
 - **2026-12-24 Positioning Convergence Amendment**：将 P0 主定位收敛为 **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**，明确其作为编码 Agent 之上的知识治理与效果验证基础设施，以及团队级 AI Coding Platform 中的 **Knowledge Governance 子系统**（不承担整个平台职责），并固化 Git+CI 门禁、MCP/宿主分发与数据消费三大集成契约面；非研发/职能场景调整为轻量通用能力的自然延伸。
 - **2026-12-24 Team CI Amendment（SPEC-08）**：在既有 `remote` 分组下新增 `team`（`policy-hash` / `validate`）作为通用团队仓库 CI 校验入口，`remote` 分组由 4 项增至 5 项（总叶子命令 43 个），默认 12 核心命令与 3 分组结构不变。
+- **2026-12-26 RFC-0003 Amendment**：P0 产品定位由 **AI Coding 知识资产治理层** 调整为 **Agent Skills / Rules 的离线供应链与采纳闸门**（详见 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)）；知识治理复盘闭环保留为采纳工作流，D1–D4、V1、命令面与离线红线不变。
