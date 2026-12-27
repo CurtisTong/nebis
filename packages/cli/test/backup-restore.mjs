@@ -58,6 +58,7 @@ test('P0-04: project backup excludes locks/temp, previews first and restores all
   fs.writeFileSync(path.join(store, 'publish', 'locks', 'job.lock'), 'lock\n')
   fs.mkdirSync(path.join(store, '.tx'), { recursive: true })
   fs.writeFileSync(path.join(store, '.tx', 'active.json'), '{"txId":"x"}\n')
+  fs.writeFileSync(path.join(store, '.tx', 'ledger-append.lock'), '123 1 token\n')
   fs.writeFileSync(path.join(store, 'memory.jsonl.tmp-123-abc'), 'temp\n')
   const outside = path.join(fx.root, 'outside.txt')
   fs.writeFileSync(outside, 'outside\n')
@@ -82,6 +83,7 @@ test('P0-04: project backup excludes locks/temp, previews first and restores all
   assert.equal(skipped['.lock.steal'], 'lock')
   assert.equal(skipped['publish/locks'], 'lock')
   assert.equal(skipped['.tx/active.json'], 'active-transaction')
+  assert.equal(skipped['.tx/ledger-append.lock'], 'lock')
   assert.equal(skipped['memory.jsonl.tmp-123-abc'], 'temp')
   assert.equal(skipped['linked-file.txt'], 'symlink')
   // A live lock would block the writer's own lock; the backup writer's lock is
@@ -98,7 +100,7 @@ test('P0-04: project backup excludes locks/temp, previews first and restores all
   assert.ok(manifest.excludedPatterns.includes('.lock'))
   const manifestPaths = manifest.entries.map((entry) => entry.path)
   for (const forbidden of [
-    '.lock', '.lock.steal', 'publish/locks/job.lock', '.tx/active.json',
+    '.lock', '.lock.steal', 'publish/locks/job.lock', '.tx/active.json', '.tx/ledger-append.lock',
     'memory.jsonl.tmp-123-abc', 'linked-file.txt',
   ]) assert.ok(!manifestPaths.includes(forbidden), `snapshot includes excluded ${forbidden}`)
   assert.ok(!fs.existsSync(path.join(backupDir, 'store', '.lock')))
@@ -129,7 +131,7 @@ test('P0-04: project backup excludes locks/temp, previews first and restores all
   const extraFile = path.join(store, 'new-after-backup.txt')
   fs.writeFileSync(extraFile, 'newer data must survive restore\n')
   // Clean the volatile fixtures so restore does not hit a pending transaction.
-  for (const name of ['.lock', '.lock.steal', 'publish/locks/job.lock', '.tx/active.json', 'memory.jsonl.tmp-123-abc', 'linked-file.txt']) {
+  for (const name of ['.lock', '.lock.steal', 'publish/locks/job.lock', '.tx/active.json', '.tx/ledger-append.lock', 'memory.jsonl.tmp-123-abc', 'linked-file.txt']) {
     fs.rmSync(path.join(store, name), { force: true })
   }
 

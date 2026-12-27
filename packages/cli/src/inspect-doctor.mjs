@@ -681,7 +681,7 @@ export function cmdDoctor(flags, cwd) {
     vanishedMerges,
     reflectionDue: Boolean(batch),
   }
-  const defects = attachDefectDiagnoses(plainDefects, { lang: 'en', rows })
+  const defects = attachDefectDiagnoses(plainDefects, { lang: 'en', rows, kernelOnPath })
   const diagnostics = collectDiagnostics(rows, plainDefects, { lang: 'en', kernelOnPath })
   const zh = chineseText(flags)
   const diagnosticsZh = zh ? collectDiagnostics(rows, plainDefects, { lang: 'zh', kernelOnPath }) : null

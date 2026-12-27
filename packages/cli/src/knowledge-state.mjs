@@ -67,7 +67,7 @@ function expiresSoon(validUntil, today, windowDays) {
   return delta >= 0 && delta <= windowDays
 }
 
-function normalizeWindow(value) {
+export function normalizeExpiryWindow(value) {
   const days = Number(value)
   return Number.isSafeInteger(days) && days >= 1 && days <= 365 ? days : 7
 }
@@ -89,7 +89,7 @@ export function projectCapturedState() {
 export function projectMemoryState(entry, { today = null, expiryWindowDays = 7, policyAction = null } = {}) {
   if (!entry || typeof entry !== 'object') throw new TypeError('projectMemoryState needs a memory entry')
   const day = todayOf(today)
-  const windowDays = normalizeWindow(expiryWindowDays)
+  const windowDays = normalizeExpiryWindow(expiryWindowDays)
   const lifecycle = lifecycleOf(entry, day)
   const status = typeof entry.status === 'string' ? entry.status : null
   const validFrom = typeof entry.validFrom === 'string' ? entry.validFrom : null

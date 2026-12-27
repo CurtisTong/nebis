@@ -173,8 +173,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const effectiveTaskType = taskType ?? classifyTask(text)
   const appContext = { activeStacks, paths: contextPaths, taskType: effectiveTaskType }
   const todayStr = new Date(now).toISOString().slice(0, 10)
-  const expiryWindowDays = Number.isSafeInteger(config?.KNOWLEDGE_EXPIRY_WINDOW_DAYS)
-    ? config.KNOWLEDGE_EXPIRY_WINDOW_DAYS
+  const configuredExpiryDays = config?.KNOWLEDGE_EXPIRY_WINDOW_DAYS
+  const expiryWindowDays = Number.isSafeInteger(configuredExpiryDays) && configuredExpiryDays >= 1 && configuredExpiryDays <= 365
+    ? configuredExpiryDays
     : DEFAULTS.KNOWLEDGE_EXPIRY_WINDOW_DAYS
   const pool = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
@@ -480,9 +481,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const total = pruned.length
   const hits = pruned.slice(0, limit).map((hit) => {
     const seed = detailSeeds.get(hit)
-    return seed
-      ? { ...hit, details: buildRecallDetails({ seed, hit, now, expiryWindowDays }) }
-      : hit
+    if (!seed) return hit
+    const policyAction = hit.ranking?.source === 'manual' && hit.ranking.reason === 'pause' ? 'pause' : null
+    return { ...hit, details: buildRecallDetails({ seed, hit, now, expiryWindowDays, policyAction }) }
   })
   return { hits, total, warnings, knownClaims }
 }

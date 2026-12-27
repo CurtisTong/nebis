@@ -22,6 +22,7 @@ export const BACKUP_EXCLUDED = Object.freeze([
   '.lock',
   '.lock.steal',
   '.tx/active.json',
+  '.tx/ledger-append.lock',
   'publish/locks/',
   '*.tmp-*',
   '*.tmp',
@@ -53,6 +54,7 @@ export function backupSkipReason(rel) {
   const base = segments.at(-1) ?? ''
   if (base === '.lock' || base === '.lock.steal') return 'lock'
   if (posix === '.tx/active.json') return 'active-transaction'
+  if (posix === '.tx/ledger-append.lock') return 'lock'
   if (segments[0] === 'publish' && segments[1] === 'locks') return 'lock'
   if (base.includes('.tmp-') || base.endsWith('.tmp')) return 'temp'
   return null
@@ -147,7 +149,18 @@ export function writeBackup({ root, backupDir, scope, kernelVersion = null, crea
     for (const entry of collected.entries) {
       const target = path.join(storeDir, ...entry.path.split('/'))
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
-      const bytes = fs.readFileSync(path.join(root, ...entry.path.split('/')))
+      let bytes
+      try {
+        bytes = fs.readFileSync(path.join(root, ...entry.path.split('/')))
+      } catch (err) {
+        throw new BackupError(`store changed during backup (cannot read ${entry.path}: ${err.code ?? err.message}); retry when the store is idle`)
+      }
+      // walkStore hashed the file before the lock-protected copy. A concurrent
+      // append (hooks can write the ledger without the store lock) would
+      // otherwise publish a manifest that no longer matches store/.
+      if (bytes.length !== entry.size || sha256Bytes(bytes) !== entry.sha256) {
+        throw new BackupError(`store changed during backup (${entry.path} changed after it was scanned); retry when the store is idle`)
+      }
       fs.writeFileSync(target, bytes, { mode: entry.mode || 0o600 })
       fs.chmodSync(target, entry.mode || 0o600)
     }

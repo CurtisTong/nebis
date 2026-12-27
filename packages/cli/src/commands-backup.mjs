@@ -19,7 +19,7 @@ function formatBytes(bytes) {
 }
 
 function defaultTarget(scope, home, now = new Date()) {
-  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+  const stamp = now.toISOString().replace(/[-:.]/g, '')
   return path.join(home, '.nebis-backups', `nebis-${scope}-${stamp}`)
 }
 
@@ -103,14 +103,19 @@ export function cmdRestore(flags, args, cwd) {
     }
     const scope = manifestScope
     const root = layout(scope, { cwd, home }).root
-    const plan = planRestore({ backupDir, root })
-    if (flags.write && plan.pendingTransaction) {
-      throw new BackupError(
-        `store has an unfinished transaction journal at ${path.join(root, '.tx', 'active.json')}; ` +
-          'run `nebis doctor --recover-tx --write` before restoring',
-      )
+    const freshPlan = () => {
+      const plan = planRestore({ backupDir, root })
+      if (flags.write && plan.pendingTransaction) {
+        throw new BackupError(
+          `store has an unfinished transaction journal at ${path.join(root, '.tx', 'active.json')}; ` +
+            'run `nebis doctor --recover-tx --write` before restoring',
+        )
+      }
+      return plan
     }
-    const result = flags.write ? withStoreLock(scope, () => applyRestore({ plan, backupDir }), { cwd, home }) : plan
+    const result = flags.write
+      ? withStoreLock(scope, () => applyRestore({ plan: freshPlan(), backupDir }), { cwd, home })
+      : freshPlan()
     const changed = result.changes.filter((entry) => entry.action !== 'unchanged')
     const lines = [
       result.dryRun ? 'restore plan (dry run — add --write to apply)' : 'restore complete',

@@ -314,7 +314,7 @@ function itemDetail(item) {
 }
 
 /** Diagnosis for one entry of a `doctor --json` defect group. */
-function defectDiagnosisCore(key, item, index, { lang = 'en', rows = [] } = {}) {
+function defectDiagnosisCore(key, item, index, { lang = 'en', rows = [], kernelOnPath = true } = {}) {
   const label = LABELS[key] ?? key
   const zh = lang === 'zh'
 
@@ -422,11 +422,11 @@ function defectDiagnosisCore(key, item, index, { lang = 'en', rows = [] } = {}) 
   }
   if (key === 'configuredNeverTriggered' && typeof item === 'string') {
     const row = rows.find((entry) => entry.id === item)
-    if (row) return adapterDiagnosis(row, { lang })
+    if (row) return adapterDiagnosis(row, { lang, kernelOnPath })
   }
   if (key === 'pluginNotInstalled' && typeof item === 'string') {
     const row = rows.find((entry) => entry.id === item)
-    if (row) return adapterDiagnosis(row, { lang })
+    if (row) return adapterDiagnosis(row, { lang, kernelOnPath })
   }
 
   const detail = itemDetail(item)
@@ -458,7 +458,7 @@ function isObject(value) {
 }
 
 /** Return a copy of `defects` with `.diagnosis` attached to object entries. */
-export function attachDefectDiagnoses(defects, { lang = 'en', rows = [] } = {}) {
+export function attachDefectDiagnoses(defects, { lang = 'en', rows = [], kernelOnPath = true } = {}) {
   const next = {}
   for (const [key, value] of Object.entries(defects)) {
     if (!Array.isArray(value)) {
@@ -466,7 +466,7 @@ export function attachDefectDiagnoses(defects, { lang = 'en', rows = [] } = {}) 
       continue
     }
     next[key] = value.map((item, index) => {
-      const diagnosis = defectDiagnosis(key, item, index, { lang, rows })
+      const diagnosis = defectDiagnosis(key, item, index, { lang, rows, kernelOnPath })
       return isObject(item) ? { ...item, diagnosis } : item
     })
   }
@@ -488,7 +488,7 @@ export function collectDiagnostics(rows, defects, { lang = 'en', kernelOnPath = 
   for (const [key, value] of Object.entries(defects)) {
     if (!Array.isArray(value)) continue
     value.forEach((item, index) => {
-      const diagnosis = defectDiagnosis(key, item, index, { lang, rows })
+      const diagnosis = defectDiagnosis(key, item, index, { lang, rows, kernelOnPath })
       diagnostics.push({
         ...diagnosis,
         source: 'defect',

@@ -22,7 +22,7 @@
 
 | 路径/模式 | 原因 | 预览/清单中的标记 |
 | --- | --- | --- |
-| `.lock`、`.lock.steal` | 运行时互斥锁，恢复旧锁会卡死写入 | `skipped[].reason = "lock"` |
+| `.lock`、`.lock.steal`、`.tx/ledger-append.lock` | 运行时互斥锁，恢复旧锁会卡死写入 | `skipped[].reason = "lock"` |
 | `publish/locks/` | 发布队列的瞬时锁 | `reason = "lock"` |
 | `.tx/active.json` | 正在进行的存储事务日志，应通过 `doctor --recover-tx` 处理 | `reason = "active-transaction"` |
 | `*.tmp-*`、`*.tmp` | 原子写入的临时文件（如 `memory.jsonl.tmp-<pid>-...`） | `reason = "temp"` |

@@ -3,6 +3,7 @@ import { allAdapters, observationSource } from './adapters.mjs'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.mjs'
 import { exposureWindow, versionedId } from './exposure-key.mjs'
 import { governanceReview } from './governance.mjs'
+import { manualPolicies } from './govern-policy.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildImprove } from './improve.mjs'
 import { isFixture, lifecycleOf } from './lifecycle.mjs'
@@ -442,6 +443,20 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     : 7
   const projectStacks = new Set(recallStackTags(config.RECALL_STACK_TAGS) ?? [])
   const healthByName = new Map((health?.skills ?? []).map((item) => [item.name, item]))
+  const policies = (() => {
+    try { return manualPolicies(scope, cwd) }
+    catch { return new Map() }
+  })()
+  // Historical versions keep their stored status (retired/superseded/rolled_back)
+  // even though `current` only indexes active/expired rows.
+  const memoryByKnowledgeId = new Map()
+  try {
+    for (const row of readMemory(scope, { cwd, onError: () => warnings.add('Unreadable memory data.') })) {
+      if (!row || typeof row !== 'object' || isFixture(row) || (row.scope && row.scope !== scope)) continue
+      if (typeof row.id !== 'string' || typeof row.claim !== 'string') continue
+      memoryByKnowledgeId.set(`memory:${row.id}@${memoryHash(row)}`, row)
+    }
+  } catch { /* inventory already reports unreadable memory */ }
   const issueFlags = new Map()
   for (const issue of issues) {
     const candidates = Array.isArray(issue.candidates) && issue.candidates.length
@@ -555,15 +570,17 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     const nextCommand = recommendedAction
       ? decayCommand(scope, recommendedAction, id, ordered, validUntil, context)
       : null
+    const policyAction = policies.get(id)?.action ?? null
+    const memoryRecord = isMemory ? (memory ?? memoryByKnowledgeId.get(id) ?? null) : null
     const knowledgeState = isMemory
-      ? (memory
-          ? projectKnowledgeState('memory', memory, { today, expiryWindowDays: expiryDays })
+      ? (memoryRecord
+          ? projectKnowledgeState('memory', memoryRecord, { today, expiryWindowDays: expiryDays, policyAction })
           : {
-              ...projectMemoryState({ status: 'merged' }, { today, expiryWindowDays: expiryDays }),
+              ...projectMemoryState({ status: 'merged' }, { today, expiryWindowDays: expiryDays, policyAction }),
               ...(version.state === 'expired' ? { state: 'Archived', reason: 'expired' } : {}),
               verification: projectVerification(null),
             })
-      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly })
+      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly, policyAction })
     return {
       ...version,
       knowledgeState,

@@ -7,6 +7,7 @@ import { VERSION, loadConfig } from './cli-core.mjs'
 import { normalizeBeforeAfter, safeEvidence, skillVersionHistory, memoryVersionHistory } from './assets-ui-diff.mjs'
 import { conflictsSummary } from './conflicts.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, descriptionOf, tierOf } from './export.mjs'
+import { manualPolicies } from './govern-policy.mjs'
 import { effectivenessPenalties, healthSummary } from './health.mjs'
 import { buildAuditReport } from './inspect-audit.mjs'
 import { buildKnowledgeReview } from './knowledge-review.mjs'
@@ -238,6 +239,11 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
   const opts = { cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}) }
   const paths = layout(scope, opts)
   const storeExists = exists(paths.root)
+  const today = new Date(now).toISOString().slice(0, 10)
+  const policyMap = (() => {
+    try { return manualPolicies(scope, cwd) }
+    catch { return new Map() }
+  })()
   const warnings = []
   const onError = (err) => warnings.push(oneLine(`${err.file ? path.basename(err.file) : 'store'}: ${err.message}`))
 
@@ -320,7 +326,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: bounds.when ?? '', notWhen: bounds.notWhen ?? '' }),
       versions: memoryVersionHistory(entry, rawMemory),
       knowledgeState: {
-        ...projectMemoryState(entry, { today: new Date(now).toISOString().slice(0, 10) }),
+        ...projectMemoryState(entry, {
+          today,
+          policyAction: policyMap.get(`memory:${entry.id}@${memoryHash(entry)}`)?.action ?? null,
+        }),
         verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
       },
       audit: {
@@ -343,6 +352,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
     }
     const skill = readSkill(scope, name, opts)
     if (!skill) continue
+    const skillHash = skill.hash.slice(0, 12)
     const { meta, body } = parseFrontmatter(skill.text)
     const proposal = latestMergedBySkill.get(name) ?? null
     const { tier, tierDetail } = tierForSkill(proposal, locale)
@@ -376,7 +386,9 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       copyPrompt: buildCopyPrompt(name, body || skill.text, 'playbook', locale),
       versions: skillVersionHistory(scope, name, skill, mergedProposals, latestMergedBySkill.get(name) ?? null, opts),
       knowledgeState: {
-        ...projectSkillState({ status: 'active' }),
+        ...projectSkillState({ status: 'active' }, {
+          policyAction: policyMap.get(`skill:${name}@${skillHash}`)?.action ?? null,
+        }),
         verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
       },
       audit: {
@@ -384,7 +396,7 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
         rawKind: meta.tier ?? 'skill',
         scope,
         proposalId: proposal?.id ?? null,
-        hash: skill.hash.slice(0, 12),
+        hash: skillHash,
         forced: Boolean(proposal?.forced),
         status: 'active',
       },

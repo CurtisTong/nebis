@@ -6,7 +6,7 @@
  * private filesystem paths or evidence session IDs.
  */
 import { dayOf } from './lifecycle.mjs'
-import { projectMemoryState, projectSkillState } from './knowledge-state.mjs'
+import { normalizeExpiryWindow, projectMemoryState, projectSkillState } from './knowledge-state.mjs'
 
 export const RECALL_CONTRACT = Object.freeze({ name: 'nebis.recall', version: 1 })
 
@@ -42,7 +42,8 @@ function reviewOf(seed) {
   }
 }
 
-export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7 }) {
+export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, policyAction = null }) {
+  const windowDays = normalizeExpiryWindow(expiryWindowDays)
   const version = hit.version ?? null
   const knowledgeId = hit.knowledgeId ?? `${seed.kind}:${seed.id}@${version}`
   const match = hit.match ?? null
@@ -57,7 +58,7 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7 }) {
   const matchedPaths = strings(hit.matchedPaths ?? declared.matchedPaths)
   const validFrom = seed.validFrom ?? null
   const validUntil = seed.validUntil ?? null
-  const soon = seed.kind === 'memory' && expiresSoon(validUntil, now, expiryWindowDays)
+  const soon = seed.kind === 'memory' && expiresSoon(validUntil, now, windowDays)
   const confidence = typeof hit.confidence === 'number' ? hit.confidence : (typeof seed.confidence === 'number' ? seed.confidence : null)
 
   const notices = []
@@ -74,9 +75,9 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7 }) {
   const projectedState = seed.kind === 'memory'
     ? projectMemoryState(
         { status: seed.review?.status ?? 'merged', validFrom, validUntil },
-        { today: now, expiryWindowDays },
+        { today: now, expiryWindowDays: windowDays, policyAction },
       ).state
-    : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }).state
+    : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }, { policyAction }).state
   const readCommand = `nebis usage ${seed.kind} ${seed.id}${seed.scope === 'project' ? '' : ` --scope ${seed.scope}`}`
   return {
     knowledgeId,

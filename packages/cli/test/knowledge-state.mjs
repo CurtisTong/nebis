@@ -20,6 +20,8 @@ import {
   projectVerification,
   summarizeKnowledgeStates,
 } from '../src/knowledge-state.mjs'
+import { memoryHash } from '../src/store.mjs'
+import { sha256 } from '../src/util.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const TODAY = '2026-12-27'
@@ -213,4 +215,69 @@ test('SPEC-19: CLI status/recall/knowledge/ui share the same projection and do n
   const html = run(['ui', '--html'])
   assert.equal(html.status, 0, html.stderr)
   assert.match(html.stdout, /nebis-data/)
+})
+
+test('SPEC-19: governance pause is projected consistently across status/recall/knowledge/ui', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-knowledge-paused-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  for (const key of Object.keys(env)) if (/^NEBIS_/.test(key)) delete env[key]
+  for (const key of ['DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR', 'NEBIS_REMOTE_PROVIDER']) delete env[key]
+  const run = (args) =>
+    spawnSync(process.execPath, [BIN, ...args], { cwd: project, env, encoding: 'utf8', timeout: 30000 })
+  const json = (args) => {
+    const result = run([...args, '--json'])
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    return JSON.parse(result.stdout)
+  }
+  assert.equal(run(['init', '--scope', 'project', '--json']).status, 0)
+  const store = path.join(project, '.nebis')
+  const row = { id: 'm-paused', ts: '2026-12-20T00:00:00.000Z', status: 'merged', claim: 'pauseproj governed memory rule' }
+  fs.writeFileSync(path.join(store, 'memory.jsonl'), `${JSON.stringify(row)}\n`)
+  const skillDir = path.join(store, 'skills', 'pauseproj-skill')
+  fs.mkdirSync(skillDir, { recursive: true })
+  const skillText = '---\nname: pauseproj-skill\ndescription: pauseproj governed skill\n---\nBody.\n'
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), skillText)
+  const memoryId = `memory:${row.id}@${memoryHash(row)}`
+  const skillId = `skill:pauseproj-skill@${sha256(skillText).slice(0, 12)}`
+
+  const governArgs = [
+    'knowledge', 'govern', '--scope', 'project', '--action', 'pause',
+    '--id', memoryId, '--id', skillId, '--reason', 'temporary pause', '--json',
+  ]
+  const preview = json(governArgs)
+  assert.equal(preview.written, false)
+  const applied = json([...governArgs, '--write', '--review-token', preview.reviewToken])
+  assert.equal(applied.written, true)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(store, 'memory.jsonl'), 'utf8').trim()).status, 'merged')
+
+  const status = json(['status'])
+  const projectRow = status.scopes.find((item) => item.scope === 'project')
+  assert.deepEqual(projectRow.knowledgeStates, {
+    Captured: 0, Proposed: 0, Active: 0, Expiring: 0, Paused: 2, Archived: 0, Revoked: 0,
+  })
+
+  const recall = json(['recall', 'pauseproj', '--limit', '10'])
+  const pausedIds = new Set([memoryId, skillId])
+  const found = recall.hits.filter((hit) => pausedIds.has(hit.knowledgeId))
+  assert.equal(found.length, 2, JSON.stringify(recall.hits.map((hit) => hit.knowledgeId)))
+  for (const hit of found) assert.equal(hit.details.lifecycle.projectedState, 'Paused')
+
+  const knowledge = json(['knowledge', '--days', '30'])
+  for (const id of pausedIds) {
+    const version = knowledge.versions.find((item) => item.knowledgeId === id)
+    assert.ok(version, `missing knowledge version ${id}`)
+    assert.equal(version.knowledgeState.state, 'Paused')
+  }
+
+  const ui = json(['ui'])
+  for (const id of ['m-paused', 'skill:pauseproj-skill']) {
+    const asset = ui.assets.find((item) => item.id === id)
+    assert.ok(asset, `missing ui asset ${id}`)
+    assert.equal(asset.knowledgeState.state, 'Paused')
+  }
 })
