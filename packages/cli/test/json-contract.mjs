@@ -172,6 +172,8 @@ export const JSON_CONTRACT = {
       'reflectWouldOpen', 'learnableInWindow', 'team',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
+    // `scopes[].knowledgeStates` (SPEC-19) is nested under `scopes`, which is
+    // already allowed; no top-level key was added.
     probes: [
       ['scopes[].channels', 'object'],
       ['scopes[].channels.capture.captured', 'number'],

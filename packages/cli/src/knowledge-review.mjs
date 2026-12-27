@@ -6,6 +6,7 @@ import { governanceReview } from './governance.mjs'
 import { buildGaps } from './gaps.mjs'
 import { buildImprove } from './improve.mjs'
 import { isFixture, lifecycleOf } from './lifecycle.mjs'
+import { projectKnowledgeState, projectMemoryState, projectSkillState, projectVerification } from './knowledge-state.mjs'
 import { resolveLocale } from './locale.mjs'
 import { fingerprintsFor, origin, projectOf } from './observations.mjs'
 import { buildPatterns, genericFailure } from './patterns.mjs'
@@ -554,8 +555,18 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     const nextCommand = recommendedAction
       ? decayCommand(scope, recommendedAction, id, ordered, validUntil, context)
       : null
+    const knowledgeState = isMemory
+      ? (memory
+          ? projectKnowledgeState('memory', memory, { today, expiryWindowDays: expiryDays })
+          : {
+              ...projectMemoryState({ status: 'merged' }, { today, expiryWindowDays: expiryDays }),
+              ...(version.state === 'expired' ? { state: 'Archived', reason: 'expired' } : {}),
+              verification: projectVerification(null),
+            })
+      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly })
     return {
       ...version,
+      knowledgeState,
       decay: {
         status,
         reasonCodes: ordered,

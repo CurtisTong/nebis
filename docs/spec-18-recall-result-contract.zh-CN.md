@@ -84,6 +84,7 @@
   },
   "lifecycle": {
     "state": "active | scheduled | expired | retired | rolled_back | superseded | proposed | published | deprecated | ...",
+    "projectedState": "Captured | Proposed | Active | Expiring | Paused | Archived | Revoked",
     "validFrom": "YYYY-MM-DD | null",
     "validUntil": "YYYY-MM-DD | null",
     "expiringSoon": false
@@ -105,7 +106,7 @@
 - **`reason`**：`code` 区分普通匹配与团队强制策略（`mandatory-policy`）；`channels` 由现有 `match` 与强制策略派生（有词面分记 `lexical`、语义分记 `semantic`、别名命中记 `alias`、强制策略记 `mandatory`）；`ranking` 沿用既有排序解释对象（可能为 `null`）。
 - **`applicability`**：来自记忆行或技能 frontmatter 的 `when`/`notWhen`/`paths`/`taskTypes`/`os`/`stack`/`languages`；`matchedPaths` 来自本次应用范围命中；数组始终存在。
 - **`provenance.review`**：只暴露已有元数据，不新造“已验证”结论。记忆包含 `status`、`proposalId`、`proposalHash`、`evidenceCount`、`verificationTier`、`promoted`（仅布尔）；技能包含 `status`、`mandatory`、`packageDigest`、`expectedHash`、`packageCoverage`。`recordedAt` 取已有记录时间，不存在则为 `null`。
-- **`lifecycle.state`**：记忆沿用 `lifecycleOf` 结果（active/scheduled/expired/retired/rolled_back/superseded/proposed），技能沿用团队/本地状态（如 published/deprecated，或 active）；不把 `Verified` 与生命周期混为一谈。`expiringSoon` 仅在 `validUntil` 落入 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 窗口时置真（沿用 SPEC-10 口径）。
+- **`lifecycle.state`**：记忆沿用 `lifecycleOf` 结果（active/scheduled/expired/retired/rolled_back/superseded/proposed），技能沿用团队/本地状态（如 published/deprecated，或 active）；不把 `Verified` 与生命周期混为一谈。`expiringSoon` 仅在 `validUntil` 落入 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 窗口时置真（沿用 SPEC-10 口径）。`lifecycle.projectedState` 由 [SPEC-19](./spec-19-unified-knowledge-state-projection.zh-CN.md) 的统一投影层给出七态对外值（当前召回结果通常为 `Active` 或 `Expiring`），原 `state` 字段保持不变。
 - **`notices`**：当前可确定时给出 `conflict`（存在冲突规则，仍按既有逻辑过滤/保留）、`expiring-soon`、`low-confidence`（置信度低于 0.45）；无提示时为空数组。
 - **`feedback`**：只提供本地反馈入口说明与 `nebis usage` 读取命令，`recorded` 预留给后续反馈闭环（P1-08），`recall` 本身不写入任何反馈或曝光记录。
 

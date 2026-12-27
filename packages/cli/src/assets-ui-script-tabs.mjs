@@ -67,6 +67,10 @@ export const ASSETS_CLIENT_TABS = `
     var auditItems = [
       'id: ' + asset.id,
       'tier: ' + asset.tier,
+      'state: ' + (asset.knowledgeState ? asset.knowledgeState.state : '—'),
+      'verification: ' + (asset.knowledgeState && asset.knowledgeState.verification
+        ? asset.knowledgeState.verification.level + (asset.knowledgeState.verification.verified ? ' (verified)' : ' (unverified)')
+        : '—'),
       'kind: ' + (asset.audit ? asset.audit.storageKind : asset.kind),
       'hash: ' + (asset.audit && asset.audit.hash ? asset.audit.hash : '—'),
       'proposal: ' + (asset.audit && asset.audit.proposalId ? asset.audit.proposalId : '—'),

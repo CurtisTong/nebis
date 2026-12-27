@@ -6,6 +6,7 @@
  * private filesystem paths or evidence session IDs.
  */
 import { dayOf } from './lifecycle.mjs'
+import { projectMemoryState, projectSkillState } from './knowledge-state.mjs'
 
 export const RECALL_CONTRACT = Object.freeze({ name: 'nebis.recall', version: 1 })
 
@@ -70,6 +71,12 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7 }) {
     notices.push({ code: 'low-confidence', severity: 'info', message: `Confidence ${confidence} is low; verify before relying on it.` })
   }
 
+  const projectedState = seed.kind === 'memory'
+    ? projectMemoryState(
+        { status: seed.review?.status ?? 'merged', validFrom, validUntil },
+        { today: now, expiryWindowDays },
+      ).state
+    : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }).state
   const readCommand = `nebis usage ${seed.kind} ${seed.id}${seed.scope === 'project' ? '' : ` --scope ${seed.scope}`}`
   return {
     knowledgeId,
@@ -111,6 +118,7 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7 }) {
     },
     lifecycle: {
       state: seed.lifecycleState ?? seed.rawStatus ?? 'active',
+      projectedState,
       validFrom,
       validUntil,
       expiringSoon: soon,

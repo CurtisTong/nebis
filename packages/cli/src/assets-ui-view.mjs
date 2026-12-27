@@ -11,6 +11,8 @@ import { effectivenessPenalties, healthSummary } from './health.mjs'
 import { buildAuditReport } from './inspect-audit.mjs'
 import { buildKnowledgeReview } from './knowledge-review.mjs'
 import { activeMemory } from './lifecycle.mjs'
+import { projectCapturedState, projectMemoryState, projectProposalState, projectSkillState, projectVerification } from './knowledge-state.mjs'
+import { verificationStatusOf } from './proposal-validate.mjs'
 import { evaluateMandatoryBudget } from './recall.mjs'
 import { isLearnable } from './record.mjs'
 import {
@@ -317,6 +319,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
         : (zh ? '建议先补充来源或移除本机路径后再分享' : 'Add evidence and strip local paths before sharing'),
       copyPrompt: buildCopyPrompt(title, claim, 'rule', locale, { when: bounds.when ?? '', notWhen: bounds.notWhen ?? '' }),
       versions: memoryVersionHistory(entry, rawMemory),
+      knowledgeState: {
+        ...projectMemoryState(entry, { today: new Date(now).toISOString().slice(0, 10) }),
+        verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
+      },
       audit: {
         storageKind: 'memory',
         rawKind: entry.kind ?? 'memory',
@@ -369,6 +375,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
         : (zh ? '建议先补充前后对比案例或通过实测后再分享' : 'Add a before/after example or replay check before sharing'),
       copyPrompt: buildCopyPrompt(name, body || skill.text, 'playbook', locale),
       versions: skillVersionHistory(scope, name, skill, mergedProposals, latestMergedBySkill.get(name) ?? null, opts),
+      knowledgeState: {
+        ...projectSkillState({ status: 'active' }),
+        verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
+      },
       audit: {
         storageKind: 'skill',
         rawKind: meta.tier ?? 'skill',
@@ -417,6 +427,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
       beforeAfter: normalizeBeforeAfter(p.beforeAfter ?? (p.patch?.before && p.patch?.after ? { before: p.patch.before, after: p.patch.after } : null)),
       batchId: p.batch ?? null,
       commandHint: `nebis proposal show ${p.id} && nebis proposal accept ${p.id}`,
+      knowledgeState: {
+        ...projectProposalState(p, { bucket: 'pending' }),
+        verification: projectVerification(verificationStatusOf(p)),
+      },
       draftProposal: p,
     })
   }
@@ -466,6 +480,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
           beforeAfter: null,
           batchId: batchMeta.id,
           commandHint: 'nebis reflect --compact',
+          knowledgeState: {
+            ...projectCapturedState(),
+            verification: projectVerification(null),
+          },
           draftProposal: {
             id: draftId,
             scope: 'memory',
@@ -502,6 +520,10 @@ export function buildAssetView(scope, cwd, { days = 30, now = Date.now(), locale
           tierDetail: zh ? '团队已发布' : 'team published',
           status: skill.status ?? 'published',
           copyPrompt: buildCopyPrompt(skill.name, body || skill.text || '', 'playbook', locale),
+          knowledgeState: {
+            ...projectSkillState({ status: skill.status ?? 'published' }),
+            verification: projectVerification(null),
+          },
         }
       }),
     }

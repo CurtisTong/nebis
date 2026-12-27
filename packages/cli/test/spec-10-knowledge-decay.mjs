@@ -308,7 +308,9 @@ test('historical skill health uses its own version evidence and historical revis
 test('knowledge govern flag form previews, confirms, archives, restores, revises expiry, and rejects bad input', (t) => {
   const { cwd, store, run } = sandbox(t)
   const base = { scope: 'project', status: 'merged', kind: 'rule', ts: iso(3), evidence: [{ session: 's', step: 1, signal: 'S1' }] }
-  const rowA = { ...base, id: 'm-a', claim: 'First governed rule.', validUntil: day(2) }
+  // CLI governance validates against the real current day; keep the fixture future-dated.
+  const futureDay = (daysFromNow) => new Date(Date.now() + daysFromNow * 86400000).toISOString().slice(0, 10)
+  const rowA = { ...base, id: 'm-a', claim: 'First governed rule.', validUntil: futureDay(2) }
   const rowB = { ...base, id: 'm-b', claim: 'Second governed rule.' }
   const rows = [rowA, rowB]
   writeJsonl(path.join(store, 'memory.jsonl'), rows)

@@ -23,6 +23,7 @@
 - [SPEC-16：企业内化治理控制面（策略扩展、离线审计导出与宿主导出预检）](./spec-16-enterprise-governance-control-plane.zh-CN.md)：RFC-0003 阶段 2 实现与契约记录（采用门槛仍待试点/反馈清单验证）：技能/签名者白黑名单、审批豁免、`report --skill-admissions` 离线审计、CI 模板与宿主导出预检。
 - [SPEC-17：技能整包完整性、统一准入结果与防篡改审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)：整包 `packageDigest`、`requirePackageDigest`、统一 `admissionResult`、ledger 哈希链与锚点、证据可信等级、跨宿主一致性 E2E 与三个工作流说明。
 - [SPEC-18：Recall 结果契约（叠加字段）](./spec-18-recall-result-contract.zh-CN.md)：`recall --json` / `--preview --json` 的 `contract` 与逐条 `details`（内容、召回理由、适用范围、来源/版本/审核记录、生命周期、提示与反馈入口），默认文本/预算/曝光副作用不变。
+- [SPEC-19：统一知识状态转换规则与投影层](./spec-19-unified-knowledge-state-projection.zh-CN.md)：不改存储格式的七态生命周期投影（Captured/Proposed/Active/Expiring/Paused/Archived/Revoked）、正交验证属性、状态转换与归档/暂停/回滚/撤销语义，以及 CLI/UI 一致性。
 - [阶段 2 后续规划：采用门槛验证与阶段 3 决策（2026-12-26）](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)：后续轨道 A–D、试点证据要求、状态跟踪与门槛达成后的阶段 3 决策流程。
 - [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md)：确认可用性/有用性/可信性方案调整，P0 修复、P1 增强与 P2 暂缓任务、验收标准及状态跟踪。
 - [社区调研备忘：Agent Skills 安全生态演进与 nebis 后续任务（2026-12-26）](./research-2026-12-26-agent-skills-security-community.zh-CN.md)：社区信号、整包完整性缺口与后续候选优先级（P0 整包摘要、P1 扫描/执行证据接入、P2 C4/AEOP）。

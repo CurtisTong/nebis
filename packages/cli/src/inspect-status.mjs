@@ -11,6 +11,8 @@ import { chineseText } from './locale.mjs'
 import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
 import { isLearnable } from './record.mjs'
 import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
+import { projectMemoryState, projectProposalState, projectSkillState, summarizeKnowledgeStates } from './knowledge-state.mjs'
+import { manualPolicies } from './govern-policy.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
 import { ValidationError, assertSkillFrontmatter } from './validate.mjs'
@@ -33,6 +35,26 @@ export function cmdStatus(flags, cwd) {
     const merged = rows.filter((entry) => entry && entry.status === 'merged')
     const lifecycle = lifecycleSummary(rows)
     const active = merged.filter((entry) => lifecycleOf(entry) === 'active')
+    // SPEC-19 unified state projection (additive; storage enums stay unchanged).
+    const policyMap = (() => {
+      try { return manualPolicies(scope, cwd) }
+      catch { return new Map() }
+    })()
+    const skillNames = listSkills(scope, { cwd })
+    const pendingProposals = listProposals(scope, 'pending', { cwd, onError: () => {} })
+    const knowledgeStates = summarizeKnowledgeStates([
+      ...rows.filter((entry) => entry && typeof entry === 'object').map((entry) => projectMemoryState(entry, {
+        policyAction: policyMap.get(`memory:${entry.id}@${memoryHash(entry)}`)?.action ?? null,
+      })),
+      ...pendingProposals.map((proposal) => projectProposalState(proposal, { bucket: 'pending' })),
+      ...skillNames.map((name) => {
+        let hash = ''
+        try { hash = readSkill(scope, name, { cwd })?.hash?.slice(0, 12) ?? '' } catch { /* unreadable skill */ }
+        return projectSkillState({ status: 'active' }, {
+          policyAction: hash ? policyMap.get(`skill:${name}@${hash}`)?.action ?? null : null,
+        })
+      }),
+    ])
     // The user store aggregates repositories, so "3 claims" means something
     // different there than in a project store. Say how many projects they came
     // from, and how many are cross-project conclusions.
@@ -55,12 +77,13 @@ export function cmdStatus(flags, cwd) {
       scope,
       root,
       exists: exists(root),
-      skills: listSkills(scope, { cwd }).length,
+      skills: skillNames.length,
       // `memory` answers "how many claims are active", which is what a reader
       // expects; superseded/rolled_back rows are history and are counted
       // separately instead of inflating the number.
       memory: active.length,
       memoryRows: rows.length,
+      knowledgeStates,
       // The rest of the life: kept in the store, not in the agent's context.
       memoryLifecycle: {
         active: lifecycle.active,
