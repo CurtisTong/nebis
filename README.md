@@ -157,6 +157,7 @@ nebis improve --days 30            # Draft skill fixes for repeated post-read si
 
 - **Automatic recall**: Preview budget and matches before wiring with `nebis recall --preview --task-type bugfix -- "query"`. Enable optional sources (`RECALL_SOURCES`) or local synonyms (`RECALL_SEMANTIC_GROUPS`) in `.nebis/config.json`.
 - **Filter recall by tech stack**: Set `RECALL_STACK_TAGS` in `.nebis/config.json` (e.g. `["react", "typescript"]`) to keep out memory and skills that explicitly belong to other stacks; general knowledge with no stack label still recalls.
+- **Explain recall results**: `nebis recall --json` and `nebis recall --preview --json` add a stable `contract` (`nebis.recall` v1) and per-item `details` (content, recall reason/channels, applicability, provenance/version/review metadata, lifecycle state, notices for conflict/expiry/low confidence, and a feedback entry) without changing default text, budgets, ranking or `--preview` exposure side effects; see [SPEC-18](docs/spec-18-recall-result-contract.zh-CN.md).
 - **Inspect health, version diffs, and audit in the UI**: Both the offline `nebis ui --write` page and local `nebis-ui` include "Health & conflicts", inline version diffs (with evidence/replay summaries), and "Audit & retirement" views. `nebis-ui` supports two-step preview/apply write-back (`reviewToken`, never `--force`) for knowledge governance and audit rollback.
 - **Repeated corrections**: Inspect cross-session correction patterns with `nebis corrections --json`, review decisions via `nebis corrections review --json`, and check follow-up recurrence with `nebis recurrence <id>`.
 
@@ -367,6 +368,8 @@ Exit codes: `0` success, `1` runtime error, `2` bad invocation, `3` rule refusal
 ## Retention
 
 `nebis gc --write` prunes aged queue files (`QUEUE_RETENTION_DAYS`), surplus skill versions (`VERSION_RETENTION`), old replay runs/closed batches/reports, and expired `usage.jsonl` entries while preserving active memory, skills, open batches, and rollback-pinned versions/runs. Pruned summary counts are preserved in `stats/daily.jsonl`.
+
+Store snapshots use the `ops` subcommands `nebis ops backup [dir]` (preview; add `--write` to create) and `nebis ops restore <dir>` (preview; add `--write` to apply). They are not new top-level commands: backups live outside the store, carry a SHA-256 manifest, exclude lock/temp files and never overwrite an existing backup; restore verifies the manifest first and leaves files absent from the backup untouched. See the [backup and restore guide](docs/guides/backup-restore.zh-CN.md).
 
 ## The audit trail
 

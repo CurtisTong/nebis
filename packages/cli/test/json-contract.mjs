@@ -186,11 +186,11 @@ export const JSON_CONTRACT = {
   },
   doctor: {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team'],
-    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
+    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
   },
   'doctor --skills': {
     required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'skillTrust'],
-    allowed: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
+    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust'],
     probes: [
       ['skillTrust.schema', 'number'],
       ['skillTrust.ok', 'boolean'],
@@ -601,14 +601,16 @@ export const JSON_CONTRACT = {
   },
   'recall --preview': {
     required: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'decision', 'total', 'truncated', 'warnings'],
-    allowed: ['text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'mandatoryBudget', 'decision', 'total', 'truncated', 'warnings'],
-    probes: [['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'], ['total', 'number'], ['truncated', 'boolean'],
+    allowed: ['contract', 'text', 'selected', 'bytes', 'headerBytes', 'estimatedTokens', 'limit', 'policy', 'mandatoryBudget', 'decision', 'total', 'truncated', 'warnings'],
+    probes: [['contract.name', 'string'], ['contract.version', 'number'], ['contract.mode', 'enum:search|preview'],
+      ['text', 'string|null'], ['selected', 'array'], ['estimatedTokens', 'number'], ['total', 'number'], ['truncated', 'boolean'],
       ['decision.action', 'enum:inject|skip'], ['decision.reason', 'string'], ['decision.skipped', 'object']],
   },
   recall: {
     required: ['hits', 'limit', 'total', 'truncated', 'warnings'],
-    allowed: ['hits', 'limit', 'total', 'truncated', 'warnings'],
-    probes: [['hits', 'array'], ['limit', 'number'], ['total', 'number'], ['truncated', 'boolean'], ['warnings', 'array']],
+    allowed: ['contract', 'hits', 'limit', 'total', 'truncated', 'warnings'],
+    probes: [['contract.name', 'string'], ['contract.version', 'number'], ['contract.mode', 'enum:search|preview'],
+      ['hits', 'array'], ['limit', 'number'], ['total', 'number'], ['truncated', 'boolean'], ['warnings', 'array']],
   },
   'reflect-submit --check': {
     required: ['supported'], allowed: ['supported'], probes: [['supported', 'boolean']],

@@ -26,7 +26,7 @@
 
 通用建议：
 
-1. 修改或移动 `.nebis/`、`~/.nebis/` 文件前先复制一份备份（例如 `cp -R .nebis .nebis.bak-$(date +%Y%m%d-%H%M%S)`）。
+1. 修改或移动 `.nebis/`、`~/.nebis/` 文件前先做可校验备份：`nebis ops backup <存储外目录>` 预览，再加 `--write` 创建；详见[备份、恢复与误操作保护规程](./backup-restore.zh-CN.md)。紧急情况下也可粗略 `cp -R .nebis .nebis.bak-$(date +%Y%m%d-%H%M%S)`，但该手工副本不包含完整性清单。
 2. 优先预览再写入：`doctor --repair-ledger`、`doctor --recover-tx`、`export`、`adapters --apply` 不加 `--write` 都是预览。
 3. 所有恢复完成后重新运行 `nebis doctor --json`；不要只看一次退出码就认为修复完成。
 

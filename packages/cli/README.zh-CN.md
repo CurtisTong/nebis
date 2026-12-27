@@ -44,6 +44,10 @@ nebis demo --locale zh
 
 配置优先级：`builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/config.json`（团队模式下 `nebis-team.json` 的 `policy` 块**强制覆盖**本机同名安全与发布开关及 `policy.skills.*`，fail-closed）。团队 `policy.skills` 支持 `requireDigest`、`requireMandatoryDigest`、`requireSignature` 与 `trustedPublicKeys`（Ed25519 发布签名校验）、`verification`、`verificationRules` 与 `staticFindings`（缺省 `"warn"`，可设 `"block"`）。完整参数见 `nebis --help`。SDK 使用方可导入 `@nebis/cli`：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`；基准评估器只保留在 `benchmarks/`。
 
+`recall --json` 与 `recall --preview --json` 新增 `contract: { name: "nebis.recall", version: 1, mode: "search"|"preview" }` 及逐条叠加 `details`（内容、召回理由/通道、适用范围、来源/审核元数据、生命周期、提示与反馈入口），默认文本、预算、排序与预览曝光副作用不变；见 [SPEC-18](../../docs/spec-18-recall-result-contract.zh-CN.md)。
+
+存储备份/恢复为 `ops` 分组限定子命令（`nebis ops backup [目录]`、`nebis ops restore <目录>`；默认预览，`--write` 确认；带 SHA-256 清单，排除锁/临时文件，不覆盖已有备份，恢复保留备份中不存在的新文件）。
+
 机器错误输出：带 `--json` 失败时保留 `{ error, code }` 并新增稳定 `errorCode`（如 `ERR_LEDGER_TORN`、`ERR_TX_PENDING`、`ERR_TX_CORRUPT`、`ERR_MEMORY_TORN`、`ERR_EVIDENCE_*`）。`nebis init` 与 `doctor` 会检测残缺的 `ledger.jsonl` 末尾但不修改它；修复请运行 `nebis doctor --repair-ledger --write`，无法解析的字节会归档到 `.ledger-quarantine/`。隔离归档默认保留，`doctor` 与 `gc` 不会自动清理，仅在审计审阅后手动删除。
 
 > 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。

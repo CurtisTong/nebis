@@ -36,7 +36,7 @@ export function commandFlagError(command, flags, args) {
     file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge'],
     tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
     source: ['hook', 'record', 'usage', 'import'],
-    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor'],
+    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'backup', 'restore', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor'],
     force: ['proposal', 'publish', 'promote', 'knowledge'],
     all: ['export', 'proposal', 'publish'],
     rollback: ['audit', 'schedule', 'knowledge'],

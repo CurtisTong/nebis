@@ -28,6 +28,7 @@ import { cmdAdapters } from './commands-adapters.mjs'
 import { cmdExport } from './commands-export.mjs'
 import { cmdRecord, cmdHook, reportHookSkip } from './commands-hook.mjs'
 import { cmdGc, cmdInit } from './commands-maintenance.mjs'
+import { cmdBackup, cmdRestore } from './commands-backup.mjs'
 import { cmdReplay } from './commands-replay.mjs'
 import { cmdSchedule } from './commands-schedule.mjs'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.mjs'
@@ -71,7 +72,7 @@ const COMMAND_GROUPS = {
   ops: {
     status: 'active',
     description: 'Store initialization, adapter wiring, maintenance, audit, diagnostics and low-level hooks.',
-    commands: ['init', 'adapters', 'doctor', 'gc', 'audit', 'schedule', 'trace', 'explain', 'report', 'usage', 'hook', 'record', 'reflect-submit'],
+    commands: ['init', 'adapters', 'doctor', 'gc', 'backup', 'restore', 'audit', 'schedule', 'trace', 'explain', 'report', 'usage', 'hook', 'record', 'reflect-submit'],
   },
 }
 
@@ -84,6 +85,8 @@ Usage: nebis <command> [options]
   ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, report, hook
 
   init                    create the store for a scope (default: project)
+  ops backup [dir]        preview or create a store backup outside the store (--write)
+  ops restore <dir>       preview or restore a store backup (--write, preview first)
   add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
@@ -429,6 +432,11 @@ async function dispatch(command, flags, args, cwd) {
       die(`unknown ${command} subcommand: ${oneLine(sub)} (known: ${group.commands.join(', ')})`, 2)
     }
     if (command === 'remote' && sub === 'team') return (await import('./team-validate.mjs')).cmdRemoteTeam(flags, rest, cwd)
+    if (command === 'ops' && (sub === 'backup' || sub === 'restore')) {
+      const error = commandFlagError(sub, flags, rest)
+      if (error) die(error, 2)
+      return sub === 'backup' ? cmdBackup(flags, rest, cwd) : cmdRestore(flags, rest, cwd)
+    }
     return dispatch(sub, flags, rest, cwd)
   }
   const error = commandFlagError(command, flags, args)

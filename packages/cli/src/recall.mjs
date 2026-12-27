@@ -7,7 +7,8 @@ import { conflictFilter } from './conflicts.mjs'
 import { rankingFor } from './ranking-policy.mjs'
 import { manualPolicies } from './govern-policy.mjs'
 import { DEFAULTS, recallSources, recallStackTags, recallTaskTypes, semanticGroups } from './risk.mjs'
-import { activeMemory, isFixture } from './lifecycle.mjs'
+import { activeMemory, isFixture, lifecycleOf } from './lifecycle.mjs'
+import { buildRecallDetails, recallContract } from './recall-contract.mjs'
 import { chineseText } from './locale.mjs'
 import { findProjectRoot } from './scope.mjs'
 import { exposureKey, sessionHistory, appendExposure, versionedId } from './exposure-key.mjs'
@@ -171,6 +172,10 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const contextPaths = extractContextPaths(text, paths)
   const effectiveTaskType = taskType ?? classifyTask(text)
   const appContext = { activeStacks, paths: contextPaths, taskType: effectiveTaskType }
+  const todayStr = new Date(now).toISOString().slice(0, 10)
+  const expiryWindowDays = Number.isSafeInteger(config?.KNOWLEDGE_EXPIRY_WINDOW_DAYS)
+    ? config.KNOWLEDGE_EXPIRY_WINDOW_DAYS
+    : DEFAULTS.KNOWLEDGE_EXPIRY_WINDOW_DAYS
   const pool = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
   const seenClaims = new Set()
@@ -198,7 +203,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       // an on-disk index if those regress or active rows outgrow the
       // documented scale (README "Scale and memory-index deferral").
       const rows = readMemory(scope, { cwd, onError: () => warnings.push(`${scope}: unreadable memory`) })
-      const active = activeMemory(rows, new Date(now).toISOString().slice(0, 10))
+      const active = activeMemory(rows, todayStr)
         .filter((entry) => !isFixture(entry) && typeof entry.claim === 'string' && typeof entry.id === 'string')
       // 自动召回在去重前固定同分顺序，手动查询保留原有的逆序。
       if (documents) active.sort((a, b) => a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
@@ -224,8 +229,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         }
         const hasApplicability = entry.applicability !== undefined || entry.paths !== undefined ||
           entry.taskTypes !== undefined || entry.os !== undefined || entry.languages !== undefined
+        const declaredApplicability = normalizeApplicability(entry)
         const applicability = hasApplicability
-          ? evaluateApplicability(normalizeApplicability(entry), appContext)
+          ? evaluateApplicability(declaredApplicability, appContext)
           : { applicable: true, boost: 1 }
         if (!applicability.applicable) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
@@ -237,6 +243,32 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
         pool.push({
           doc: { title: [tags.join(' '), when].filter(Boolean).join(' '), text: claim, aliases },
           key,
+          fullText: claim,
+          detailsSeed: {
+            kind: 'memory',
+            id: entry.id,
+            scope,
+            lifecycleState: lifecycleOf(entry, todayStr),
+            validFrom: typeof entry.validFrom === 'string' ? entry.validFrom : null,
+            validUntil: typeof entry.validUntil === 'string' ? entry.validUntil : null,
+            when: when || null,
+            notWhen: notWhen || null,
+            applicability: { ...declaredApplicability, matchedPaths: applicability.matchedPaths ?? [] },
+            confidence,
+            recordedAt: typeof entry.ts === 'string' ? entry.ts : null,
+            review: {
+              status: entry.status ?? 'merged',
+              proposalId: typeof entry.proposal === 'string' ? entry.proposal : null,
+              proposalHash: typeof entry.proposalHash === 'string' ? entry.proposalHash : null,
+              evidenceCount: Array.isArray(entry.evidence) ? entry.evidence.length : 0,
+              verificationTier: typeof entry.verificationTier === 'string' ? entry.verificationTier : null,
+              promoted: promotedMemory(entry),
+              mandatory: false,
+              packageDigest: null,
+              expectedHash: null,
+              packageCoverage: null,
+            },
+          },
           versionOf: () => hashOf(),
           meta: {
             kind: 'memory',
@@ -291,9 +323,10 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       const isPolicy = scope === 'team' && (skill.mandatory === true || skill.kind === 'policy')
       const isMandatory = scope === 'team' && skill.mandatory === true
       if (!isMandatory && !stackAllowed(activeStacks, declaredSkillStacks(body))) continue
+      const declaredApplicability = declaredSkillApplicability(body)
       const applicability = isMandatory
         ? { applicable: true, boost: 1 }
-        : evaluateApplicability(declaredSkillApplicability(body), appContext)
+        : evaluateApplicability(declaredApplicability, appContext)
       if (!applicability.applicable) continue
       documents?.push({ kind: 'skill', scope, id: name, text: body })
       const description = descriptionOf(body)
@@ -301,9 +334,38 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       const rawSkillConf = declaredSkillConfidence(body)
       const confidence = resolveConfidence({ confidence: rawSkillConf }, { kind: 'skill', scope, mandatory: isMandatory })
       const explicitConfidence = rawSkillConf !== undefined || isMandatory
+      const rawStatus = skill.status ?? 'active'
       pool.push({
         doc: { title: name, text: description, aliases: skillAliases },
         key: null,
+        fullText: body,
+        detailsSeed: {
+          kind: 'skill',
+          id: name,
+          scope,
+          tier: tierOf(body),
+          rawStatus,
+          lifecycleState: rawStatus,
+          validFrom: null,
+          validUntil: null,
+          when: null,
+          notWhen: null,
+          applicability: { ...declaredApplicability, matchedPaths: applicability.matchedPaths ?? [] },
+          confidence,
+          recordedAt: null,
+          review: {
+            status: rawStatus,
+            proposalId: null,
+            proposalHash: null,
+            evidenceCount: 0,
+            verificationTier: null,
+            promoted: false,
+            mandatory: isMandatory,
+            packageDigest: typeof skill.packageDigest === 'string' ? skill.packageDigest : null,
+            expectedHash: typeof skill.expectedHash === 'string' ? skill.expectedHash : null,
+            packageCoverage: typeof skill.packageCoverage === 'string' ? skill.packageCoverage : null,
+          },
+        },
         meta: {
           kind: 'skill',
           assetClass: isPolicy ? 'policy' : 'knowledge',
@@ -323,10 +385,24 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
     }
   }
 
+  // SPEC-18: mark active guidance involved in a detected conflict so the recall
+  // overlay can warn without changing selection or ranking behaviour.
+  const conflictDocs = pool.map((item) => ({
+    kind: item.meta.kind,
+    scope: item.meta.scope,
+    id: item.meta.id,
+    text: item.fullText,
+  }))
+  const blockedByConflict = conflictFilter(conflictDocs)
+  for (const item of pool) {
+    item.detailsSeed.conflict = blockedByConflict({ kind: item.meta.kind, scope: item.meta.scope, id: item.meta.id })
+  }
+
   // Offline Hybrid Retrieval across the active candidate pool
   const scores = scoreHybridDocuments(text, pool.map((p) => p.doc), { automatic: Boolean(documents), groups })
   const candidates = []
   const matchedClaimKeys = new Set()
+  const detailSeeds = new Map()
   for (let i = 0; i < pool.length; i += 1) {
     const { key, meta, versionOf } = pool[i]
     const relevance = scores[i]
@@ -335,11 +411,14 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (matchedClaimKeys.has(key)) continue
       matchedClaimKeys.add(key)
     }
-    candidates.push({
+    const candidate = {
       ...meta,
       ...(versionOf ? { version: versionOf() } : {}),
       ...relevance,
-    })
+    }
+    candidate.knowledgeId = `${candidate.kind}:${candidate.id}@${candidate.version}`
+    detailSeeds.set(candidate, pool[i].detailsSeed)
+    candidates.push(candidate)
   }
 
   for (const hit of candidates) {
@@ -399,7 +478,13 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       : sorted
 
   const total = pruned.length
-  return { hits: pruned.slice(0, limit), total, warnings, knownClaims }
+  const hits = pruned.slice(0, limit).map((hit) => {
+    const seed = detailSeeds.get(hit)
+    return seed
+      ? { ...hit, details: buildRecallDetails({ seed, hit, now, expiryWindowDays }) }
+      : hit
+  })
+  return { hits, total, warnings, knownClaims }
 }
 
 // 只在本轮 additionalContext 中使用固定提示头，诊断、会话和计量信息留在预览中。
@@ -524,6 +609,11 @@ function selectContext(prompt, scope, cwd, config, key, now, warnings, flags = {
       estimatedTokens: estimate(rowBytes),
       score: hit.score,
       scope: hit.scope,
+      id: hit.id,
+      kind: hit.kind,
+      version: hit.version,
+      text: hit.text,
+      ...(hit.details ? { details: hit.details } : {}),
       ...(hit.assetClass === 'policy' ? { assetClass: 'policy' } : {}),
       ...(mandatoryPolicy ? { mandatory: true } : {}),
       ...(hit.match ? { match: hit.match } : {}),
@@ -683,7 +773,7 @@ export function cmdRecall(flags, args, cwd) {
       zh ? `${bytes}/${p.maxBytes} 字节（提示头 ${headerBytes}） · 约 ${estimatedTokens}/${p.maxTokens} Token · 会话剩余 ${p.remainingSessionBytes}/${p.sessionBytes} 字节` :
         `${bytes}/${p.maxBytes} bytes (${headerBytes} header) · ~${estimatedTokens}/${p.maxTokens} tokens (${p.tokenEstimate}) · ${p.remainingSessionBytes}/${p.sessionBytes} session bytes available`,
       ...warnings]
-    return out({ ...output, limit: p.limit, warnings: [...warnings] }, flags.json, lines.join('\n'))
+    return out({ contract: recallContract('preview'), ...output, limit: p.limit, warnings: [...warnings] }, flags.json, lines.join('\n'))
   }
   const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'team', 'user', 'builtin']
   const config = loadConfig(cwd)
@@ -695,5 +785,5 @@ export function cmdRecall(flags, args, cwd) {
     return `[${hit.scope}/${badge}] ${hit.id} — ${hit.text}${bounds}${hit.file ? ` → ${oneLine(hit.file)}` : ''}`
   })
   if (!hits.length) lines.push('No matching knowledge.')
-  out({ hits, limit, total, truncated: total > hits.length, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
+  out({ contract: recallContract('search'), hits, limit, total, truncated: total > hits.length, warnings }, flags.json, [...lines, ...warnings.map((w) => `! ${w}`)].join('\n'))
 }

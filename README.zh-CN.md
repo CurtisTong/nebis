@@ -159,6 +159,7 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
+- **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/spec-18-recall-result-contract.zh-CN.md)。
 - **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 
@@ -371,6 +372,8 @@ nebis remote provider doctor
 ## 保留
 
 `nebis gc --write` 按保留期清理过期队列（`QUEUE_RETENTION_DAYS`）、多余技能版本（`VERSION_RETENTION`）、旧回放记录、已关闭批次、报告及过期 `usage.jsonl`，同时保留当前记忆、技能、未关闭批次及回滚依赖的历史版本，并将被清理的汇总计数写入 `stats/daily.jsonl`。
+
+存储快照使用 `ops` 分组子命令：`nebis ops backup [目录]`（预览，加 `--write` 创建）与 `nebis ops restore <目录>`（预览，加 `--write` 应用），不新增顶层命令。备份目录位于存储之外，带 SHA-256 清单，不备份锁/临时文件，且不覆盖已有备份；恢复先校验清单，并保留备份中不存在的新文件。详见[备份、恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md)。
 
 ## 审计线索
 

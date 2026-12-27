@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PLAN-2026-12-26-PRODUCT-CAPABILITY |
-| **状态** | Active（方案已确认并拆解；P0-01、P0-02、P0-03 已完成，其余任务未开始） |
+| **状态** | Active（方案已确认并拆解；P0-01、P0-02、P0-03、P0-04、P0-05 已完成，其余任务未开始） |
 | **编写日期** | 2026-12-26 |
 | **基线** | `e30903d`（工作区另含 SPEC-17 未提交实现） |
 | **承接文档** | [PLAN-2026-12-26-POST-PHASE2](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [RFC-0002](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) · [SPEC-10](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) ~ [SPEC-17](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) |
@@ -155,8 +155,8 @@
 | P0-01 安装与初始化统一 | 已完成（2026-12-27） | 无 | `scripts/verify-install.mjs`、`npm run verify:install`、根 README 与 `packages/nebis/README*.md`、`packages/cli/README*.md` | 两条路径在隔离 `HOME` 下自动验证；npx 文档补齐 `--write` 与显式 `--command` |
 | P0-02 Doctor 可执行诊断 | 已完成（2026-12-27） | P0-01 | `packages/cli/src/doctor-diagnosis.mjs`、`packages/cli/test/doctor-diagnosis.mjs` | 适配器 verdict、对象型 defect 及顶层 `diagnostics[]` 均含原因/影响/修复建议/`nextCommand`/`expectedExitCode`；中英文文本同步；修复命令在隔离夹具中验证退出码 0 |
 | P0-03 错误恢复矩阵 | 已完成（2026-12-27） | P0-02 | `docs/guides/recovery.zh-CN.md`、`packages/cli/test/recovery-matrix.mjs`、`diagnosis.guide` 映射 | 覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务卡住、账本残行/链失败、记忆损坏、权限/锁超时与不可用技能；每场景含症状/原因/影响/恢复步骤/验证命令并有隔离 HOME 回归测试 |
-| P0-04 数据安全备份/恢复 | 未开始 | 无 | — | 待指定 |
-| P0-05 Recall 结果契约 | 未开始 | 无 | — | 先立 SPEC |
+| P0-04 数据安全备份/恢复 | 已完成（2026-12-27） | 无 | `packages/cli/src/backup.mjs`、`commands-backup.mjs`、`docs/guides/backup-restore.zh-CN.md`、`packages/cli/test/backup-restore.mjs`、RFC-0002 Backup/Restore Amendment | `nebis ops backup` / `ops restore` 分组子命令；默认预览、`--write` 确认；SHA-256 清单、排除锁/临时文件、不覆盖已有备份、恢复保留额外新文件；隔离 HOME 恢复记忆/提案/技能/账本/配置 |
+| P0-05 Recall 结果契约 | 已完成（2026-12-27） | 无 | `docs/spec-18-recall-result-contract.zh-CN.md`、`packages/cli/src/recall-contract.mjs`、`packages/cli/test/recall-contract.mjs` | `contract` + `hits[]`/`selected[]` 的 `details` 叠加字段；默认文本/预算/排序/`--preview` 曝光副作用不变；记忆与技能来源/版本/审核/生命周期/冲突/过期/低置信度/反馈入口均有测试 |
 | P0-06 宿主等级与真实 E2E | 未开始 | 无 | — | 首批三宿主 |
 | P0-07 版本兼容矩阵 | 未开始 | P0-06 | — | 待指定 |
 | P0-08 首次闭环与 15 分钟验收 | 未开始 | P0-01/02/05 | — | 待真实试用 |
@@ -182,3 +182,5 @@
 - **2026-12-27**：P0-01 完成：统一 `@nebis/cli` 全局安装与 `@nebis/nebis` npx 两条路径的说明，修正 npx 钩子接入缺少 `--write` 与误导性“等价”表述，并新增 `scripts/verify-install.mjs`（接入 `npm test`）自动打包、隔离安装并验证 `--version`、`init`、`setup`/`adapters --write`、`demo` 与中英文命令一致性。
 - **2026-12-27**：P0-02 完成：新增 `doctor-diagnosis.mjs`，为适配器 verdict 与常见 defect（不在 PATH、configured-never-triggered、MCP 配置无效、present-but-unconfigured、事务卡住/损坏、账本残行与哈希链失败）提供中英文结构化 `reason`/`impact`/`remediation`/`nextCommand`/`expectedExitCode`；保留全部旧字段，并在隔离夹具中执行可自动修复命令验证退出码与缺陷消除。
 - **2026-12-27**：P0-03 完成：新增 `docs/guides/recovery.zh-CN.md` 错误恢复矩阵与运营手册（每场景含症状/原因/影响/恢复步骤/验证命令），`doctor` 诊断新增 `guide` 字段并在中英文文本中链接对应锚点；新增 `recovery-matrix` 隔离回归测试覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务日志、账本残行/哈希链、记忆损坏、权限/锁与不可用技能。
+- **2026-12-27**：P0-04 完成：先修订 RFC-0002，在既有 `ops` 分组下新增仅限分组的 `backup` / `restore` 子命令（不新增顶层命令）；新增 `backup.mjs`/`commands-backup.mjs`、备份恢复手册与隔离 `HOME` 回归测试，覆盖预览确认、SHA-256 校验、锁/临时文件排除、不覆盖既有备份、不删除额外新文件及记忆/提案/技能/账本/配置恢复。
+- **2026-12-27**：P0-05 完成：新增 SPEC-18，定义并实现 `recall --json` / `--preview --json` 的 `contract` 与逐条 `details` 叠加字段（内容、召回理由/通道、适用范围、来源/版本/审核记录、生命周期、冲突/过期/低置信度提示、反馈入口）；默认文本、预算、排序与 `--preview` 曝光副作用保持不变，并新增契约回归测试与文档/平台集成契约同步。

@@ -149,13 +149,14 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 
 ---
 
-## 4. 命令面终态（43 个叶子命令 · 12 核心 + 3 分组）
+## 4. 命令面终态（45 个叶子命令 · 12 核心 + 3 分组）
 
 - **12 个核心命令（`nebis --help`）**：`add`、`today`、`recall`、`status`、`ui`、`import`、`reflect`、`proposal`、`export`、`setup`、`mcp`、`demo`。
 - **3 个命令分组**：
   - `asset`（14）：`skills`、`knowledge`、`propose`、`proposal`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence`
   - `remote`（5）：`provider`、`publish`、`pull`、`promote`、`team`
-  - `ops`（13）：`init`、`adapters`、`doctor`、`gc`、`audit`、`schedule`、`trace`、`explain`、`report`、`usage`、`hook`、`record`、`reflect-submit`
+  - `ops`（15）：`init`、`adapters`、`doctor`、`gc`、`backup`、`restore`、`audit`、`schedule`、`trace`、`explain`、`report`、`usage`、`hook`、`record`、`reflect-submit`
+- **分组限定子命令**：`backup`、`restore` 仅通过 `nebis ops backup` / `nebis ops restore` 调用，不新增顶层命令，也不进入顶层命令分发 `switch`；用于本地存储备份/恢复，默认先预览、`--write` 确认，拒绝覆盖既有备份，不备份锁/临时文件，恢复不删除备份中不存在的新文件。
 - **独立 UI 启动命令**：`nebis-ui`（指向 `packages/cli/ui/server.mjs`）。
 - **已移除**：`eval` 分组、18 个原 `eval` 命令、`reflection-usage`、`@nebis/ledger`。
 
@@ -179,3 +180,4 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 - **2026-12-24 Positioning Convergence Amendment**：将 P0 主定位收敛为 **AI Coding 知识资产治理层（AI Coding Knowledge Governance Layer）**，明确其作为编码 Agent 之上的知识治理与效果验证基础设施，以及团队级 AI Coding Platform 中的 **Knowledge Governance 子系统**（不承担整个平台职责），并固化 Git+CI 门禁、MCP/宿主分发与数据消费三大集成契约面；非研发/职能场景调整为轻量通用能力的自然延伸。
 - **2026-12-24 Team CI Amendment（SPEC-08）**：在既有 `remote` 分组下新增 `team`（`policy-hash` / `validate`）作为通用团队仓库 CI 校验入口，`remote` 分组由 4 项增至 5 项（总叶子命令 43 个），默认 12 核心命令与 3 分组结构不变。
 - **2026-12-26 RFC-0003 Amendment**：P0 产品定位由 **AI Coding 知识资产治理层** 调整为 **Agent Skills / Rules 的离线供应链与采纳闸门**（详见 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)）；知识治理复盘闭环保留为采纳工作流，D1–D4、V1、命令面与离线红线不变。
+- **2026-12-27 Backup/Restore Amendment（P0-04）**：在既有 `ops` 分组下新增 `backup` 与 `restore` 两个分组限定子命令（不新增顶层命令，不改默认 12 核心命令与 3 分组结构），为本地 `${project}/.nebis` 与 `~/.nebis` 提供先预览、`--write` 确认的离线备份/恢复；`ops` 由 13 项增至 15 项，总叶子命令 45 个。备份排除锁文件、事务活动日志与临时文件；恢复前校验 SHA-256 清单，不删除备份中不存在的新文件，避免静默覆盖更新数据。
