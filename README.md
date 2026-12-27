@@ -135,7 +135,7 @@ After finishing a real session, run `nebis doctor --json` and check your host’
 
 Note: manual `nebis record` defaults to `source: "agent"` and does not verify host hook activation.
 
-`doctor --json` also adds a `diagnosis` object to every adapter row and object defect entry, plus a top-level `diagnostics[]` list. Each diagnosis carries a stable `code`, `severity`, `reason`, `impact`, `remediation`, and — when an executable command can safely address it — `nextCommand` with `expectedExitCode` (`null` when the repair must be manual, such as invalid JSON or a broken ledger hash chain). The terminal output prints the same fields in English or `--locale zh`. Existing fields are unchanged, and doctor never runs a remediation command automatically.
+`doctor --json` also adds a `diagnosis` object to every adapter row and object defect entry, plus a top-level `diagnostics[]` list. Each diagnosis carries a stable `code`, `severity`, `reason`, `impact`, `remediation`, a `guide` link to the offline [recovery manual](docs/guides/recovery.zh-CN.md), and — when an executable command can safely address it — `nextCommand` with `expectedExitCode` (`null` when the repair must be manual, such as invalid JSON or a broken ledger hash chain). The terminal output prints the same fields in English or `--locale zh`. Existing fields are unchanged, and doctor never runs a remediation command automatically. The recovery manual maps install/PATH failures, hooks that never trigger, invalid MCP configs, export exit code `3`, stuck transactions, torn or broken ledgers, damaged memory, permission/lock timeouts and unusable skills to symptoms, causes, impact, recovery steps and verification commands.
 
 ## Daily workflows
 

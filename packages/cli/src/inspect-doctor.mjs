@@ -21,7 +21,7 @@ import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.mjs'
-import { adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.mjs'
+import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.mjs'
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
@@ -723,6 +723,7 @@ export function cmdDoctor(flags, cwd) {
         remediation: 'No action needed.',
         nextCommand: null,
         expectedExitCode: null,
+        guide: `${RECOVERY_GUIDE}#doctor-diagnostics`,
       }
     : (() => {
         const entry = diagnostics.find((item) => item.key === 'kernelNotOnPath')
@@ -734,6 +735,7 @@ export function cmdDoctor(flags, cwd) {
           remediation: entry.remediation,
           nextCommand: entry.nextCommand,
           expectedExitCode: entry.expectedExitCode,
+          guide: entry.guide,
         }
       })()
   const asText = zh

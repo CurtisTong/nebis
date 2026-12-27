@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PLAN-2026-12-26-PRODUCT-CAPABILITY |
-| **状态** | Active（方案已确认并拆解；P0-01、P0-02 已完成，其余任务未开始） |
+| **状态** | Active（方案已确认并拆解；P0-01、P0-02、P0-03 已完成，其余任务未开始） |
 | **编写日期** | 2026-12-26 |
 | **基线** | `e30903d`（工作区另含 SPEC-17 未提交实现） |
 | **承接文档** | [PLAN-2026-12-26-POST-PHASE2](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [RFC-0002](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) · [SPEC-10](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) ~ [SPEC-17](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) |
@@ -154,7 +154,7 @@
 | --- | --- | --- | --- | --- |
 | P0-01 安装与初始化统一 | 已完成（2026-12-27） | 无 | `scripts/verify-install.mjs`、`npm run verify:install`、根 README 与 `packages/nebis/README*.md`、`packages/cli/README*.md` | 两条路径在隔离 `HOME` 下自动验证；npx 文档补齐 `--write` 与显式 `--command` |
 | P0-02 Doctor 可执行诊断 | 已完成（2026-12-27） | P0-01 | `packages/cli/src/doctor-diagnosis.mjs`、`packages/cli/test/doctor-diagnosis.mjs` | 适配器 verdict、对象型 defect 及顶层 `diagnostics[]` 均含原因/影响/修复建议/`nextCommand`/`expectedExitCode`；中英文文本同步；修复命令在隔离夹具中验证退出码 0 |
-| P0-03 错误恢复矩阵 | 未开始 | P0-02 | — | 待指定 |
+| P0-03 错误恢复矩阵 | 已完成（2026-12-27） | P0-02 | `docs/guides/recovery.zh-CN.md`、`packages/cli/test/recovery-matrix.mjs`、`diagnosis.guide` 映射 | 覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务卡住、账本残行/链失败、记忆损坏、权限/锁超时与不可用技能；每场景含症状/原因/影响/恢复步骤/验证命令并有隔离 HOME 回归测试 |
 | P0-04 数据安全备份/恢复 | 未开始 | 无 | — | 待指定 |
 | P0-05 Recall 结果契约 | 未开始 | 无 | — | 先立 SPEC |
 | P0-06 宿主等级与真实 E2E | 未开始 | 无 | — | 首批三宿主 |
@@ -181,3 +181,4 @@
 - **2026-12-26**：初版。确认能力方案边界调整（并入既有路线、两条价值工作流与共享底座、状态投影层、Recall 叠加契约、L1–L3 验证分级、文档命名适配），并完成 P0/P1/P2 任务拆解与状态跟踪表。
 - **2026-12-27**：P0-01 完成：统一 `@nebis/cli` 全局安装与 `@nebis/nebis` npx 两条路径的说明，修正 npx 钩子接入缺少 `--write` 与误导性“等价”表述，并新增 `scripts/verify-install.mjs`（接入 `npm test`）自动打包、隔离安装并验证 `--version`、`init`、`setup`/`adapters --write`、`demo` 与中英文命令一致性。
 - **2026-12-27**：P0-02 完成：新增 `doctor-diagnosis.mjs`，为适配器 verdict 与常见 defect（不在 PATH、configured-never-triggered、MCP 配置无效、present-but-unconfigured、事务卡住/损坏、账本残行与哈希链失败）提供中英文结构化 `reason`/`impact`/`remediation`/`nextCommand`/`expectedExitCode`；保留全部旧字段，并在隔离夹具中执行可自动修复命令验证退出码与缺陷消除。
+- **2026-12-27**：P0-03 完成：新增 `docs/guides/recovery.zh-CN.md` 错误恢复矩阵与运营手册（每场景含症状/原因/影响/恢复步骤/验证命令），`doctor` 诊断新增 `guide` 字段并在中英文文本中链接对应锚点；新增 `recovery-matrix` 隔离回归测试覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务日志、账本残行/哈希链、记忆损坏、权限/锁与不可用技能。

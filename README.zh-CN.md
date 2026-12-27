@@ -137,7 +137,7 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 注意：手工 `nebis record` 默认来源为 `agent`，不能用来证明宿主钩子已生效。
 
-`doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`reason`、`impact`、`remediation`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。
+`doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`reason`、`impact`、`remediation`、指向离线[错误恢复手册](docs/guides/recovery.zh-CN.md)对应条目的 `guide`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。错误恢复手册逐条列出安装/PATH 失败、Hook 未触发、MCP 配置无效、导出退出码 `3`、事务卡住、账本残行或哈希链失败、记忆损坏、权限/锁超时与不可用技能的症状、原因、影响、恢复步骤和验证命令。
 
 ## 日常工作流
 

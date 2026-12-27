@@ -12,6 +12,7 @@
  * are additive (`row.diagnosis`, `defect.diagnosis`, top-level `diagnostics`).
  */
 import { PROBLEM_GROUPS } from './inspect-shared.mjs'
+import { oneLine } from './util.mjs'
 
 const SETUP_TOOLS = new Set(['claude-code', 'codex', 'zcode'])
 
@@ -44,6 +45,39 @@ export const doctorAdvice = {
 }
 
 const LABELS = Object.fromEntries(PROBLEM_GROUPS)
+
+/** Relative path (with anchor) to the recovery manual shipped in this repo. */
+export const RECOVERY_GUIDE = 'docs/guides/recovery.zh-CN.md'
+
+const GUIDE_BY_CODE = {
+  'not-on-path': 'install-failed',
+  'configured-never-triggered': 'hook-not-triggered',
+  'configured-mcp-awaiting-use': 'hook-not-triggered',
+  'present-but-unconfigured': 'present-but-unconfigured',
+  'mcp-config-invalid': 'mcp-config-invalid',
+  'plugin-not-installed': 'install-failed',
+  'plugin-installed-unconfigured': 'hook-not-triggered',
+  'absent': 'doctor-diagnostics',
+  'live': 'doctor-diagnostics',
+  'pending-transaction': 'transaction-pending',
+  'ledger-torn': 'ledger-torn',
+  'ledger-chain-mismatch': 'ledger-chain',
+}
+
+const GUIDE_BY_KEY = {
+  unreadableMemory: 'memory-corrupted',
+  mergeConflicts: 'memory-corrupted',
+  droppedTurns: 'permission-lock',
+  unusableSkills: 'unusable-skill',
+  teamKnowledge: 'export-exit-3',
+  danglingTeamLinks: 'export-exit-3',
+  mandatoryTeamOverrides: 'export-exit-3',
+}
+
+function withGuide(diagnosis, key) {
+  const anchor = GUIDE_BY_CODE[diagnosis.code] ?? GUIDE_BY_KEY[key] ?? GUIDE_BY_KEY[diagnosis.code] ?? 'doctor-diagnostics'
+  return { ...diagnosis, guide: `${RECOVERY_GUIDE}#${anchor}` }
+}
 
 const EN_ADVICE = {
   kernelNotOnPath: 'Install the CLI globally or re-wire hooks with an absolute --command',
@@ -102,7 +136,7 @@ function adapterVerb(row) {
 }
 
 /** Diagnosis for one adapter row from `doctor --json`. */
-export function adapterDiagnosis(row, { kernelOnPath = true, lang = 'en' } = {}) {
+function adapterDiagnosisCore(row, { kernelOnPath = true, lang = 'en' } = {}) {
   const verdict = row.verdict ?? row.status ?? 'absent'
   const label = row.label ?? row.id
   const { setup, apply, plugin } = adapterVerb(row)
@@ -269,6 +303,10 @@ export function adapterDiagnosis(row, { kernelOnPath = true, lang = 'en' } = {})
   }
 }
 
+export function adapterDiagnosis(row, options = {}) {
+  return withGuide(adapterDiagnosisCore(row, options), null)
+}
+
 function itemDetail(item) {
   if (item === null || item === undefined) return ''
   if (typeof item === 'string') return item
@@ -276,7 +314,7 @@ function itemDetail(item) {
 }
 
 /** Diagnosis for one entry of a `doctor --json` defect group. */
-export function defectDiagnosis(key, item, index, { lang = 'en', rows = [] } = {}) {
+function defectDiagnosisCore(key, item, index, { lang = 'en', rows = [] } = {}) {
   const label = LABELS[key] ?? key
   const zh = lang === 'zh'
 
@@ -411,6 +449,10 @@ export function defectDiagnosis(key, item, index, { lang = 'en', rows = [] } = {
   }
 }
 
+export function defectDiagnosis(key, item, index, options = {}) {
+  return withGuide(defectDiagnosisCore(key, item, index, options), key)
+}
+
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -476,30 +518,31 @@ export function renderDiagnosisLines(diagnostics, lang = 'en') {
       if (diag.code === 'mcp-config-invalid') return false
       return true
     }
-    return ['not-on-path', 'mcp-config-invalid', 'pending-transaction', 'ledger-torn', 'ledger-chain-mismatch'].includes(diag.code)
+    return !['configuredNeverTriggered', 'pluginNotInstalled'].includes(diag.key)
   })
   if (visible.length === 0) return []
   const targetOf = (diag) => {
-    if (diag.source === 'adapter') return diag.adapterId
+    if (diag.source === 'adapter') return oneLine(diag.adapterId)
     const parts = [diag.key]
     if (diag.target?.scope) parts.push(diag.target.scope)
     if (diag.target?.id) parts.push(diag.target.id)
     if (diag.target?.value) parts.push(diag.target.value)
     if (diag.target?.file) parts.push(diag.target.file)
-    return parts.filter(Boolean).join(' ')
+    return oneLine(parts.filter(Boolean).join(' '))
   }
   const lines = [zh ? '诊断建议：' : 'diagnostics:']
   for (const diag of visible) {
     lines.push(zh
-      ? `  [${diag.code}] ${targetOf(diag)}：${diag.reason}`
-      : `  [${diag.code}] ${targetOf(diag)}: ${diag.reason}`)
-    lines.push(zh ? `    影响：${diag.impact}` : `    impact: ${diag.impact}`)
-    lines.push(zh ? `    修复：${diag.remediation}` : `    remediation: ${diag.remediation}`)
+      ? `  [${oneLine(diag.code)}] ${targetOf(diag)}：${oneLine(diag.reason)}`
+      : `  [${oneLine(diag.code)}] ${targetOf(diag)}: ${oneLine(diag.reason)}`)
+    lines.push(zh ? `    影响：${oneLine(diag.impact)}` : `    impact: ${oneLine(diag.impact)}`)
+    lines.push(zh ? `    修复：${oneLine(diag.remediation)}` : `    remediation: ${oneLine(diag.remediation)}`)
+    if (diag.guide) lines.push(zh ? `    手册：${oneLine(diag.guide)}` : `    guide: ${oneLine(diag.guide)}`)
     if (diag.nextCommand) {
       const exit = diag.expectedExitCode === null || diag.expectedExitCode === undefined
         ? ''
         : zh ? `（预期退出码 ${diag.expectedExitCode}）` : ` (expected exit ${diag.expectedExitCode})`
-      lines.push(zh ? `    下一步：${diag.nextCommand}${exit}` : `    nextCommand: ${diag.nextCommand}${exit}`)
+      lines.push(zh ? `    下一步：${oneLine(diag.nextCommand)}${exit}` : `    nextCommand: ${oneLine(diag.nextCommand)}${exit}`)
     }
   }
   return lines
