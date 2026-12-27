@@ -20,7 +20,7 @@ Expect a `0/3 → 3/3` replay result and one pending proposal; temporary files a
 
 To start using nebis in a project:
 
-1. **Install & connect a host**: `npm i -g @nebis/cli`, then see [Install](#install).
+1. **Install & connect a host**: `npm i -g @nebis/cli` (or run `npx @nebis/nebis` directly), then see [Install](#install).
 2. **Verify a managed skill catalogue**: point `NEBIS_TEAM_DIR` at a team Git repository with `nebis-team.json`, then run `nebis remote team validate` or `nebis doctor --skills --json` to check per-skill release digests, whole-skill `packageDigest` coverage (every regular file under `skills/<name>/`, no symlinks; `policy.skills.requirePackageDigest` can require it), Ed25519 signatures, trusted keys, revoked skills, team policy (including skill/signer allow/deny lists and time-bounded static-finding approvals), frontmatter, and heuristic static findings offline. `nebis export --write`, `export --pack --write` and automatic host-export hooks apply the same admission gate before writing host-visible content and refuse non-compliant team sources with exit code 3 (cleaning stale links and recording a `skill:admission` ledger event; no `--force` bypass); every trust report also carries the shared `admissionResult` contract (`decision`, `artifactDigest`, `policyDigest`, `checks`, `timestamp`). `nebis export --pack` verifies the package digest against the exact archive bytes, and `ledger.jsonl` records are hash-chained (`seq`, `eventId`, `prevHash`, `hash`) with legacy anchoring; `nebis doctor` and `nebis report --skill-admissions --json|--write` fail closed on a broken chain and produce the offline JSON/self-contained HTML audit report without adding a top-level command.
 3. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
 4. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--when <text>`, `--not-when <text>`, `--tags a,b`, `--aliases a,b`, `--valid-until YYYY-MM-DD` for memory applicability bounds and recall aliases; `--skill <name>` for a playbook; `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes (`proposal show` reports explicit verification status and related-rule hints; `knowledge` reports retire suggestions), `nebis ui --write` for the offline AI asset library page (`nebis-ui` for the local `127.0.0.1` write-back bridge; its preview export shows the plan before `--write`), or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent.
@@ -67,9 +67,17 @@ nebis export --write                Expose skills and memory to the host
 
 ## Install
 
-### Connect a host
+Requires **Node.js 20+**. Two package names are easy to confuse: `@nebis/cli` is the kernel that provides the `nebis` command; `@nebis/nebis` is only the `npx` entry point, version-locked to the kernel.
 
-Install the CLI globally (`npm i -g @nebis/cli`) and run from your project root (add `--scope user` for personal wiring):
+### Install globally and connect a host
+
+```bash
+npm i -g @nebis/cli
+nebis --version
+nebis init
+```
+
+`nebis init` creates the `.nebis/` store in your project root (`nebis setup --write` also initializes it on demand). Then run from your project root (add `--scope user` for personal wiring):
 
 | Host | Recommended setup | Default scope |
 |---|---|---|
@@ -82,16 +90,18 @@ Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --to
 
 - **Codex CLI**: After `--write`, open Codex and run `/hooks` to trust the hook (and re-trust if `--command` changes).
 - **ZCode**: Check workspace hook trust in ZCode settings after `--write`.
-- **Without global install (`npx`)**: Supply an explicit hook command so the host does not need `nebis` on `PATH`:
+- **Without global install (`npx`)**: `npx @nebis/nebis` is only available in that process, so the host shell cannot find `nebis`; supply an explicit `--command` and preview before adding `--write` (do not run `setup --write` through `npx` without `--command`):
 
 ```bash
+npx @nebis/nebis --version
 npx @nebis/nebis init
 npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code"
+npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code" --write
 ```
 
 ### Test local packages before installation
 
-Verify the local workspace build in an isolated temporary directory:
+`npm run verify:install` automates the pack-and-install check below and covers `--version`, `init`, `setup` / `adapters --write` and `demo` for both the global and `npx` paths in an isolated `HOME`. To reproduce the local workspace build manually in an isolated temporary directory:
 
 ```bash
 (
@@ -124,6 +134,8 @@ After finishing a real session, run `nebis doctor --json` and check your host’
 | `plugin-installed-unconfigured` | Plugin installed but not registered; follow the plugin README. |
 
 Note: manual `nebis record` defaults to `source: "agent"` and does not verify host hook activation.
+
+`doctor --json` also adds a `diagnosis` object to every adapter row and object defect entry, plus a top-level `diagnostics[]` list. Each diagnosis carries a stable `code`, `severity`, `reason`, `impact`, `remediation`, and — when an executable command can safely address it — `nextCommand` with `expectedExitCode` (`null` when the repair must be manual, such as invalid JSON or a broken ledger hash chain). The terminal output prints the same fields in English or `--locale zh`. Existing fields are unchanged, and doctor never runs a remediation command automatically.
 
 ## Daily workflows
 

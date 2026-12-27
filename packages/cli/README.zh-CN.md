@@ -4,7 +4,7 @@
 
 `@nebis/cli` 是 nebis（Agent Skills / Rules 的离线供应链与采纳闸门）的本地命令行内核，负责校验团队发布签名与摘要、采集会话信号、校验提案和生成报告；不调用模型、不发起网络连接，也不保存凭据。
 
-需要 **Node.js 20+**。全局安装并在临时目录体验闭环：
+需要 **Node.js 20+**。全局安装并在临时目录体验闭环（也可以不安装，直接运行 `npx @nebis/nebis`；npx 下的钩子接入见主 README）：
 
 ```bash
 npm i -g @nebis/cli

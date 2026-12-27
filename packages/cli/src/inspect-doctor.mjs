@@ -21,6 +21,7 @@ import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.mjs'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.mjs'
+import { adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.mjs'
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
@@ -241,6 +242,7 @@ export function cmdDoctor(flags, cwd) {
     }
   }
 
+  const kernelOnPath = resolveOnPath('nebis')
   const rows = reports.map((r) => {
     const isMcp = r.mechanism === 'mcp'
     const recorded = isMcp ? agentObservedByTool.get(r.id) ?? 0 : observedByTool.get(r.id) ?? 0
@@ -284,6 +286,7 @@ export function cmdDoctor(flags, cwd) {
       ...(note ? { note } : {}),
     }
   })
+  for (const row of rows) row.diagnosis = adapterDiagnosis(row, { kernelOnPath, lang: 'en' })
 
   const activeScope = defaultWriteScope({ cwd })
   const budgetUsage = skillDescriptionUsage(activeScope, cwd, config, {
@@ -543,7 +546,6 @@ export function cmdDoctor(flags, cwd) {
     .filter((proposal) => readSkill(activeScope, proposal.target, { cwd }) !== null)
     .map((proposal) => ({ id: proposal.id, target: proposal.target }))
 
-  const kernelOnPath = resolveOnPath('nebis')
   const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
   const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
   // An adapter that is wired but not fully verified is the one worth saying out
@@ -641,7 +643,7 @@ export function cmdDoctor(flags, cwd) {
       advice: 'ledger.jsonl hash chain does not verify; keep the file for audit and investigate before appending new records',
     })
   }
-  const defects = {
+  const plainDefects = {
     incompleteLedgers,
     ledgerIntegrity,
     // Not on PATH means every wired hook fails silently: the loop records
@@ -679,6 +681,10 @@ export function cmdDoctor(flags, cwd) {
     vanishedMerges,
     reflectionDue: Boolean(batch),
   }
+  const defects = attachDefectDiagnoses(plainDefects, { lang: 'en', rows })
+  const diagnostics = collectDiagnostics(rows, plainDefects, { lang: 'en', kernelOnPath })
+  const zh = chineseText(flags)
+  const diagnosticsZh = zh ? collectDiagnostics(rows, plainDefects, { lang: 'zh', kernelOnPath }) : null
   const problemSummary = summarizeProblems(defects)
   const skillTrust = flags.skills
     ? (() => {
@@ -708,8 +714,30 @@ export function cmdDoctor(flags, cwd) {
         }
       })()
     : null
-  const asText = chineseText(flags)
-    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust })
+  const kernelDiagnosis = kernelOnPath
+    ? {
+        code: 'kernel-on-path',
+        severity: 'ok',
+        reason: 'nebis resolves on PATH; hooked hosts can invoke the CLI.',
+        impact: 'None; host hooks can reach the CLI.',
+        remediation: 'No action needed.',
+        nextCommand: null,
+        expectedExitCode: null,
+      }
+    : (() => {
+        const entry = diagnostics.find((item) => item.key === 'kernelNotOnPath')
+        return {
+          code: entry.code,
+          severity: entry.severity,
+          reason: entry.reason,
+          impact: entry.impact,
+          remediation: entry.remediation,
+          nextCommand: entry.nextCommand,
+          expectedExitCode: entry.expectedExitCode,
+        }
+      })()
+  const asText = zh
+    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics: diagnosticsZh })
     : doctorTextEn({
         kernelOnPath,
         rows,
@@ -729,6 +757,7 @@ export function cmdDoctor(flags, cwd) {
         defects,
         dropsByReason,
         skillTrust,
+        diagnostics,
       })
 
   out(
@@ -741,6 +770,7 @@ export function cmdDoctor(flags, cwd) {
         // dead and every adapter reports configured-never-triggered forever.
         pathWarning: kernelOnPath ? null : KERNEL_PATH_WARNING,
         pathAdvice: kernelOnPath ? null : KERNEL_PATH_ADVICE,
+        diagnosis: kernelDiagnosis,
       },
       adapters: rows,
       budget,
@@ -748,6 +778,7 @@ export function cmdDoctor(flags, cwd) {
       reflectionDue: Boolean(batch),
       batch: summarizeBatch(batch),
       defects,
+      diagnostics,
       problems: problemSummary,
       // The external level as its own field, not only as a defect when it is
       // broken: a script asking "is team knowledge available here" should not

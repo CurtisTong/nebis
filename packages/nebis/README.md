@@ -9,16 +9,32 @@ The bare name `nebis` is refused by npm as too similar to existing packages (`re
 `@nebis/cli`. This package exists only to make that invocation work and to pin
 a compatible kernel version.
 
+Try the offline loop without installing anything:
+
 ```bash
-npx @nebis/nebis init
-npx @nebis/nebis doctor
+npx @nebis/nebis demo --locale en
 ```
 
-Equivalent to:
+Initialize a project:
+
+```bash
+npx @nebis/nebis --version
+npx @nebis/nebis init
+```
+
+`npx` is temporary: the host shell cannot resolve `nebis` later, so host hooks
+need an explicit `--command` and `--write`:
+
+```bash
+npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code" --write
+```
+
+For global use, install the kernel instead:
 
 ```bash
 npm i -g @nebis/cli
 nebis init
+nebis setup --tool claude-code --write
 ```
 
 MIT. See the [main README](https://github.com/CurtisTong/nebis#readme).

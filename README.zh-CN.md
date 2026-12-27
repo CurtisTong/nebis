@@ -20,7 +20,7 @@ npx @nebis/nebis demo --locale zh
 
 在项目中使用 nebis：
 
-1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`，按[安装](#安装)连接宿主。
+1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），按[安装](#安装)连接宿主。
 2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、整包 `packageDigest` 覆盖（`skills/<name>/` 下全部普通文件，拒绝符号链接；可用 `policy.skills.requirePackageDigest` 要求必填）、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）；每份信任报告还携带统一 `admissionResult` 契约（`decision`、`artifactDigest`、`policyDigest`、`checks`、`timestamp`）。`nebis export --pack` 用实际归档字节复核整包摘要，`ledger.jsonl` 记录带 `seq`、`eventId`、`prevHash`、`hash` 哈希链并对旧账本写入一次锚点；`nebis doctor` 与 `nebis report --skill-admissions --json|--write` 在链校验失败时 fail closed，并生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
 3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
 4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
@@ -69,9 +69,17 @@ nebis export --write                将记忆与技能导出到宿主目录
 
 ## 安装
 
-### 连接宿主
+需要 **Node.js 20+**。两个包名不要混淆：`@nebis/cli` 是带 `nebis` 命令的内核；`@nebis/nebis` 只是与内核同版本绑定的 `npx` 引导入口。
 
-全局安装 CLI（`npm i -g @nebis/cli`），在项目根目录执行（加 `--scope user` 可配置个人全局作用域）：
+### 全局安装并连接宿主
+
+```bash
+npm i -g @nebis/cli
+nebis --version
+nebis init
+```
+
+`nebis init` 在项目根目录创建 `.nebis/` 存储（`nebis setup --write` 也会按需初始化）。随后在项目根目录执行（加 `--scope user` 可配置个人全局作用域）：
 
 | 宿主 | 推荐接入方式 | 默认作用域 |
 |---|---|---|
@@ -84,16 +92,18 @@ nebis export --write                将记忆与技能导出到宿主目录
 
 - **Codex CLI**：写入后在 Codex 中运行 `/hooks` 信任该钩子（修改 `--command` 后需重新信任）。
 - **ZCode**：写入后请在 ZCode 设置中核对工作区钩子信任状态。
-- **不全局安装（直接使用 `npx`）**：显式传入完整 `--command`，避免宿主环境找不到 `nebis`：
+- **不全局安装（直接使用 `npx`）**：`npx @nebis/nebis` 只在本次进程临时生效，宿主 shell 找不到 `nebis`，因此必须显式传入完整 `--command`；先不加 `--write` 预览，确认后再加 `--write` 落盘（不要在没有 `--command` 时用 `npx` 运行 `setup --write`）：
 
 ```bash
+npx @nebis/nebis --version
 npx @nebis/nebis init
 npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code"
+npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "npx -y @nebis/cli hook --tool claude-code" --write
 ```
 
 ### 发布前验证本地打包产物
 
-在隔离临时目录验证当前仓库构建结果：
+`npm run verify:install` 会自动执行下面的打包安装检查，并在隔离 `HOME` 中覆盖全局安装与 `npx` 两条路径的 `--version`、`init`、`setup` / `adapters --write` 与 `demo`。手动复现当前仓库构建结果：
 
 ```bash
 (
@@ -126,6 +136,8 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 | `plugin-installed-unconfigured` | 插件已安装但未注册；按对应插件 README 完成配置。 |
 
 注意：手工 `nebis record` 默认来源为 `agent`，不能用来证明宿主钩子已生效。
+
+`doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`reason`、`impact`、`remediation`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。
 
 ## 日常工作流
 

@@ -4,6 +4,7 @@
 import { verificationBadge } from './adapters.mjs'
 import { VERSION } from './cli-core.mjs'
 import { KERNEL_PATH_ADVICE } from './inspect-shared.mjs'
+import { renderDiagnosisLines } from './doctor-diagnosis.mjs'
 import { renderSkillTrustLines } from './skill-trust.mjs'
 import { batchAge } from './store.mjs'
 import { oneLine } from './util.mjs'
@@ -27,6 +28,7 @@ export function doctorTextEn({
   defects,
   dropsByReason,
   skillTrust,
+  diagnostics = [],
 }) {
   const {
     mergeConflicts,
@@ -367,6 +369,7 @@ export function doctorTextEn({
           '',
         ]
       : []),
+    ...renderDiagnosisLines(diagnostics, 'en'),
     ...rows
       .filter((r) => r.notes.length > 0 || r.status !== 'configured')
       .flatMap((r) => [`${r.label}:`, ...r.notes.map((n) => `  - ${n}`), ...(r.resume ? [`  resume: ${r.resume}`] : [])]),
