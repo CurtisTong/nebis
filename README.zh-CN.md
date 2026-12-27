@@ -44,7 +44,7 @@ npx @nebis/nebis demo --locale zh
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
 - **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
-- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
+- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
 ## 三个工作流
@@ -173,7 +173,7 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
-- **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/spec-18-recall-result-contract.zh-CN.md)。
+- **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/archive/spec-18-recall-result-contract.zh-CN.md)。
 - **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 

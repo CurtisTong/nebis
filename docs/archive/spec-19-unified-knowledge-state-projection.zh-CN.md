@@ -6,7 +6,7 @@
 | **状态** | Implemented（2026-12-27） |
 | **编写日期** | 2026-12-27 |
 | **基线** | `4a40f1c` |
-| **承接文档** | [PLAN-2026-12-26-PRODUCT-CAPABILITY](./plan-2026-12-26-product-capability-remediation.zh-CN.md) §1.3 · [SPEC-10](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) · [SPEC-18](./spec-18-recall-result-contract.zh-CN.md) |
+| **承接文档** | [PLAN-2026-12-26-PRODUCT-CAPABILITY](../plan-2026-12-26-product-capability-remediation.zh-CN.md) §1.3 · [SPEC-10](../spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) · [SPEC-18](./spec-18-recall-result-contract.zh-CN.md) |
 | **实现** | `packages/cli/src/knowledge-state.mjs`、`packages/cli/test/knowledge-state.mjs` |
 
 ## 1. 目标与边界

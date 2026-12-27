@@ -6,7 +6,7 @@
 | **状态** | Implemented（2026-12-27） |
 | **编写日期** | 2026-12-27 |
 | **基线** | `d28798f`（P0-03 完成；P0-04 同批实现） |
-| **承接文档** | [PLAN-2026-12-26-PRODUCT-CAPABILITY](./plan-2026-12-26-product-capability-remediation.zh-CN.md) · [SPEC-13](./spec-13-platform-integration-contracts-and-registry-metadata.zh-CN.md) · [SPEC-10](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) |
+| **承接文档** | [PLAN-2026-12-26-PRODUCT-CAPABILITY](../plan-2026-12-26-product-capability-remediation.zh-CN.md) · [SPEC-13](../spec-13-platform-integration-contracts-and-registry-metadata.zh-CN.md) · [SPEC-10](../spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) |
 | **适用范围** | `nebis recall --json`（手动检索）与 `nebis recall --preview --json`（自动召回预算预览） |
 
 ## 1. 目标与非目标

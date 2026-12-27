@@ -6,7 +6,7 @@
 | **状态** | Active（2026-12-27 建立，对应 P0-09） |
 | **适用版本** | CLI 0.6.8 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **适用范围** | 能力边界、宿主支持等级、`静态发现 / 运行时观测` 区别、本地账本与备份边界，以及未实现或未验证事项 |
-| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **口径约定**：本文集中列出当前已知限制与不保证事项，供 README、验证记录与试点说明统一引用。对外措辞只使用“已核验 / 未验证 / 启发式发现 / 未观测”等可追溯口径。本内核不宣称技能安全，不宣称运行时合规已证明，也不宣称通用 prompt-injection 已检测；这些能力未在当前离线内核中实现或验证。
 

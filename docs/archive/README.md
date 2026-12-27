@@ -30,6 +30,13 @@
 - [workbuddy-integration-design.zh-CN.md](./workbuddy-integration-design.zh-CN.md)：WorkBuddy 接入执行方案设计。
 - [workbuddy-validation-2026-12-21.md](./workbuddy-validation-2026-12-21.md)：WorkBuddy 5.13.2 实机验证记录。
 
+## 已完成的规划与实现记录
+
+- [SPEC-18：Recall 结果契约（叠加字段）](./spec-18-recall-result-contract.zh-CN.md)：P0-05 已完成实现记录（2026-12-27）；`recall --json` / `--preview --json` 的 `contract` 与 `details` 叠加字段、默认文本/预算/曝光副作用边界。
+- [SPEC-19：统一知识状态转换规则与投影层](./spec-19-unified-knowledge-state-projection.zh-CN.md)：P1-01 已完成实现记录（2026-12-27）；七态生命周期投影、正交验证属性、状态转换与归档/暂停/回滚/撤销语义、CLI/UI 一致性。
+
+> P0-01~P0-09 与 P1-01 的当前完成状态、证据与后续未开始任务仍以[产品可用性与能力补齐任务拆解](../plan-2026-12-26-product-capability-remediation.zh-CN.md)为准；上面归档的是已经完成的实现规格记录，引用具体行为时请同时核对当前源码与测试。
+
 ## 已被替代的方案
 
 - [rfc-0.7-positioning-and-slimming.zh-CN.md](./rfc-0.7-positioning-and-slimming.zh-CN.md)：0.7.x 阶段性定位与瘦身方案；已由

@@ -6,7 +6,7 @@
 | **状态** | Active（2026-12-27；对应 P0-08，维护者隔离自动演练通过，真实新用户人工试用未执行） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 15 分钟内从安装走到首次可复现的 Capture → Proposal → Review → Recall |
-| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
@@ -279,7 +279,7 @@ nebis recall "内部包 离线测试" --json
   - `provenance.review.proposalId` 指向你在 Review 阶段接受的提案 ID，`provenance.review.status` 为 `"merged"`；
   - `lifecycle.state` 为 `"active"`（不是草稿或被归档）；
   - `notices`（冲突/过期/低置信度提示，本例应为空）与 `feedback.readCommand`（形如 `nebis usage memory m-…`）。
-- 默认文本输出与预算/排序不变；机器消费请用 `--json`。完整字段契约见 [SPEC-18](../spec-18-recall-result-contract.zh-CN.md)。
+- 默认文本输出与预算/排序不变；机器消费请用 `--json`。完整字段契约见 [SPEC-18](../archive/spec-18-recall-result-contract.zh-CN.md)。
 
 ### 7.2 自动召回预览（无曝光副作用）
 
