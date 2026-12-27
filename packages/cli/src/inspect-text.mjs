@@ -43,6 +43,7 @@ export function statusTextZh(data, activeRow) {
     `计数  ${scopeLabels[activeScope]}作用域自上次复盘以来共 ${counter.n} 个任务`,
     tokens && (tokens.in || tokens.out) && `令牌  输入 ${tokens.in}，输出 ${tokens.out}，仅统计最近 ${tokens.retentionDays} 天内保留的记录（自 ${tokens.from?.slice(0, 10) ?? '未知日期'} 起）`,
     reflectWouldOpen ? `复盘  有 ${learnableInWindow} 条可学习记录，下次运行 nebis reflect 将创建批次` : reflectionText(batch),
+    ...((data.lifecycle?.nextActions ?? []).map((item) => `下一步  ${item.stage}  ${item.command}`)),
     drops?.count && `近 7 天丢失 ${drops.count} 个回合，最近一次 ${drops.last ?? '未知'}，${drops.current ? '仍在丢失，请运行 nebis doctor' : '之后已恢复记录'}`,
     ...scopes.filter((s) => s.memoryUnreadable).map((s) => `警告  ${s.root}/memory.jsonl 有无法读取的记录，统计不完整。`),
     ...data.configWarnings.map((item) => `配置值无效，已使用默认值  ${item.file}  ${item.key} = ${JSON.stringify(item.value)}`),

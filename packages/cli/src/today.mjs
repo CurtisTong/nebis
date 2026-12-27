@@ -1,6 +1,7 @@
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { correctionCount } from './corrections.mjs'
 import { buildKnowledgeReview, knowledgeActionsZh } from './knowledge-review.mjs'
+import { readReflectionState } from './lifecycle-flow.mjs'
 import { chineseText } from './locale.mjs'
 import { listProposals } from './store.mjs'
 import { oneLine } from './text.mjs'
@@ -37,6 +38,23 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
     warnings.add('Unable to verify knowledge review.')
   }
 
+  let reflection = { due: false, batchId: null, records: 0, learnableInWindow: 0, reflectWouldOpen: false }
+  try {
+    const state = readReflectionState(scope, {
+      cwd,
+      onWarning: () => warnings.add('Unable to verify the reflection batch or queue.'),
+    })
+    reflection = {
+      due: Boolean(state.batch),
+      batchId: state.batch?.id ?? null,
+      records: Array.isArray(state.batch?.records) ? state.batch.records.length : 0,
+      learnableInWindow: state.learnableInWindow,
+      reflectWouldOpen: state.reflectWouldOpen,
+    }
+  } catch {
+    warnings.add('Unable to verify the reflection batch or queue.')
+  }
+
   const actions = []
   if (proposals.length) {
     actions.push({
@@ -50,6 +68,22 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
       action: 'review-corrections',
       count: corrections,
       command: `nebis corrections --scope ${scope}`,
+    })
+  }
+  if (reflection.due) {
+    actions.push({
+      action: 'reflect',
+      count: reflection.records,
+      batchId: reflection.batchId,
+      command: `nebis reflect --compact --scope ${scope}`,
+      reason: 'reflection-batch-open',
+    })
+  } else if (reflection.reflectWouldOpen && reflection.learnableInWindow > 0) {
+    actions.push({
+      action: 'reflect',
+      count: reflection.learnableInWindow,
+      command: `nebis reflect --compact --scope ${scope}`,
+      reason: 'learnable-records-waiting',
     })
   }
   for (const item of knowledge.priority) {
@@ -72,6 +106,7 @@ export async function buildToday(scope, cwd, { now = Date.now(), days = 30 } = {
     corrections,
     retireSuggestions: Array.isArray(knowledge.retireSuggestions) ? knowledge.retireSuggestions.length : 0,
     priority: knowledge.priority,
+    reflection,
     actions,
     warnings: [...warnings],
   }
@@ -88,6 +123,7 @@ export async function cmdToday(flags, args, cwd) {
     ...knowledgeActionsZh,
     'review-proposals': '审阅待处理提案',
     'review-corrections': '核对重复纠正',
+    reflect: '处理复盘批次',
   }
   const lines = [
     t(

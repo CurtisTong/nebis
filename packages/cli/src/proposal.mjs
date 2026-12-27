@@ -39,6 +39,7 @@ import {
   verificationStatusOf,
 } from './proposal-validate.mjs'
 import { classifyEvidenceTier, summarizeEvidenceTrust } from './evidence-trust.mjs'
+import { projectKnowledgeState, summarizeKnowledgeStates } from './knowledge-state.mjs'
 
 export { verificationStatusOf, claimWords, applyMemoryHistory, applyRejectionHistory, checkProposalLimit, noProposalHere, skillFence, judgeProposal, settledCopy, PATCH_PREVIEW_LINES, PATCH_PREVIEW_CHARS, previewPatch, replayRunHistory, hydrateReplay, measuredCommands, inheritedSkill } from './proposal-validate.mjs'
 export { acceptAllInteractively } from './proposal-apply.mjs'
@@ -64,6 +65,20 @@ export function cmdProposal(flags, args, cwd) {
     const merged = read('merged')
     const rejected = read('rejected')
     const rolledBack = read('rolled_back')
+    const withKnowledgeState = (items, bucket) => items.map((proposal) => ({
+      ...proposal,
+      knowledgeState: projectKnowledgeState('proposal', proposal, {
+        bucket,
+        verification: verificationStatusOf(proposal),
+      }),
+    }))
+    const pendingOut = withKnowledgeState(pending, 'pending')
+    const mergedOut = withKnowledgeState(merged, 'merged')
+    const rejectedOut = withKnowledgeState(rejected, 'rejected')
+    const rolledBackOut = withKnowledgeState(rolledBack, 'rolled_back')
+    const knowledgeStates = summarizeKnowledgeStates(
+      [...pendingOut, ...mergedOut, ...rejectedOut, ...rolledBackOut].map((proposal) => proposal.knowledgeState),
+    )
     const elsewhere = pendingInOtherScopes(scope, cwd)
     // Each proposal is judged on its own run, but a reviewer reads them together:
     // three proposals that each cleared a one-sided test are not three independent
@@ -92,10 +107,11 @@ export function cmdProposal(flags, args, cwd) {
         // exact confusion this kernel's own code hit once. `storeScope` is the
         // unambiguous one, and every `scope` field below keeps its old meaning.
         storeScope: scope,
-        pending,
-        merged,
-        rejected,
-        rolledBack,
+        pending: pendingOut,
+        merged: mergedOut,
+        rejected: rejectedOut,
+        rolledBack: rolledBackOut,
+        knowledgeStates,
         elsewhere,
         notes,
         // `bucket` makes the count attributable: "rejected (0)" while a file sits
@@ -230,6 +246,11 @@ export function cmdProposal(flags, args, cwd) {
     const evidenceTrust = summarizeEvidenceTrust(evidenceProvenance, {
       replayVerified: verificationStatus.status === 'verified-replay',
     })
+    const knowledgeState = projectKnowledgeState('proposal', found, {
+      bucket: found.bucket,
+      verification: verificationStatus,
+    })
+    const verificationLabel = `${knowledgeState.verification.level}${knowledgeState.verification.verified ? ' (verified)' : ''}`
     const verificationLine = verificationRequired
       ? `verification required: ${verificationRequired.required}${verificationRequired.ruleIndex !== null ? ` (rule #${verificationRequired.ruleIndex})` : ' (store config)'}`
       : null
@@ -265,6 +286,7 @@ export function cmdProposal(flags, args, cwd) {
         ...(notes.length > 0 ? { notes } : {}),
         ...(verificationRequired ? { verificationRequired } : {}),
         verificationStatus,
+        knowledgeState,
         ...(related.length > 0 ? { related } : {}),
       },
       flags.json,
@@ -286,6 +308,7 @@ export function cmdProposal(flags, args, cwd) {
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
         verificationLine,
         verificationStatusLine,
+        `knowledge state: ${knowledgeState.state} (verification ${verificationLabel})`,
         ...(related.length > 0
           ? [
               'related (check for conflicts):',

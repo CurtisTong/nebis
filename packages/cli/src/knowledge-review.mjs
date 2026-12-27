@@ -12,6 +12,7 @@ import { resolveLocale } from './locale.mjs'
 import { fingerprintsFor, origin, projectOf } from './observations.mjs'
 import { buildPatterns, genericFailure } from './patterns.mjs'
 import { judgeProposal } from './proposal.mjs'
+import { verificationStatusOf } from './proposal-validate.mjs'
 import { rankingFor } from './ranking-policy.mjs'
 import { buildHealth } from './health.mjs'
 import { buildEffects } from './exposure.mjs'
@@ -447,6 +448,30 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
     try { return manualPolicies(scope, cwd) }
     catch { return new Map() }
   })()
+  const mergedProposals = (() => {
+    try {
+      return listProposals(scope, 'merged', {
+        cwd,
+        onError: () => warnings.add('Incomplete proposal history.'),
+      })
+    } catch {
+      warnings.add('Incomplete proposal history.')
+      return []
+    }
+  })()
+  const mergedById = new Map()
+  const mergedByMemoryId = new Map()
+  const mergedBySkillHash = new Map()
+  for (const proposal of mergedProposals) {
+    if (!proposal || typeof proposal !== 'object') continue
+    if (typeof proposal.id === 'string') mergedById.set(proposal.id, proposal)
+    if (proposal.scope === 'memory' && typeof proposal.memoryId === 'string') {
+      mergedByMemoryId.set(proposal.memoryId, proposal)
+    }
+    if (proposal.scope === 'skill' && typeof proposal.target === 'string' && typeof proposal.afterHash === 'string') {
+      mergedBySkillHash.set(`${proposal.target}@${proposal.afterHash}`, proposal)
+    }
+  }
   // Historical versions keep their stored status (retired/superseded/rolled_back)
   // even though `current` only indexes active/expired rows.
   const memoryByKnowledgeId = new Map()
@@ -572,15 +597,23 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
       : null
     const policyAction = policies.get(id)?.action ?? null
     const memoryRecord = isMemory ? (memory ?? memoryByKnowledgeId.get(id) ?? null) : null
+    const linkedProposal = isMemory
+      ? (memoryRecord
+          ? (typeof memoryRecord.proposal === 'string' ? mergedById.get(memoryRecord.proposal) : null) ??
+            mergedByMemoryId.get(memoryRecord.id) ??
+            null
+          : null)
+      : (name && skillHash ? mergedBySkillHash.get(`${name}@${skillHash}`) ?? null : null)
+    const verification = linkedProposal ? verificationStatusOf(linkedProposal) : null
     const knowledgeState = isMemory
       ? (memoryRecord
-          ? projectKnowledgeState('memory', memoryRecord, { today, expiryWindowDays: expiryDays, policyAction })
+          ? projectKnowledgeState('memory', memoryRecord, { today, expiryWindowDays: expiryDays, policyAction, verification })
           : {
               ...projectMemoryState({ status: 'merged' }, { today, expiryWindowDays: expiryDays, policyAction }),
               ...(version.state === 'expired' ? { state: 'Archived', reason: 'expired' } : {}),
-              verification: projectVerification(null),
+              verification: projectVerification(verification),
             })
-      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly, policyAction })
+      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly, policyAction, verification })
     return {
       ...version,
       knowledgeState,
@@ -787,7 +820,8 @@ export async function cmdKnowledgeReview(flags, args, cwd) {
     const basis = zh ? ({ estimate: '估算价', scenario: '情景价' }[tasks.basis] ?? '价格依据未知') : tasks.basis
     lines.push(`${v.knowledgeId}  ${label(v.action)}  ${zh ? '注入' : 'exposed'} ${v.effects?.sessions ?? 0}  ${zh ? '读取' : 'read'} ${v.readSessions}  ` +
       `${zh ? '凭证采用' : 'adopted'} ${adoption?.adopted ?? '—'}  ${zh ? '验收通过' : 'accepted'} ${tasks.acceptance.accepted}/${tasks.acceptance.known}  ` +
-      `${zh ? '复发率' : 'recurrence'} ${adoption?.recurrenceRate ?? '—'}  ${basis} ${tasks.currency ?? ''} ${tasks.amount ?? '—'}`)
+      `${zh ? '复发率' : 'recurrence'} ${adoption?.recurrenceRate ?? '—'}  ${basis} ${tasks.currency ?? ''} ${tasks.amount ?? '—'}  ` +
+      `${v.knowledgeState.state}/${v.knowledgeState.verification.level}${v.knowledgeState.verification.verified ? ' (verified)' : ''}`)
     for (const r of v.ranking) lines.push(`  ${r.taskType ?? 'global'}  ${r.reason}  ${r.tasks} ${zh ? '个独立任务' : 'independent tasks'}  ×${r.factor}`)
   }
   for (const f of result.workflows) {

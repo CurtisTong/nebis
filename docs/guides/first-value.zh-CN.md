@@ -3,14 +3,14 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | FIRST-VALUE |
-| **状态** | Active（2026-12-27；对应 P0-08，维护者隔离自动演练通过，真实新用户人工试用未执行） |
+| **状态** | Active（2026-12-27；对应 P0-08 与 P1-02，维护者隔离自动演练通过，真实新用户人工试用未执行） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 15 分钟内从安装走到首次可复现的 Capture → Proposal → Review → Recall |
 | **相关入口** | [README 快速上手](../../README.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
-> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 只是回放演示，本指南的路径不依赖 `demo`。
+> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 只是回放演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
 
 ---
 
@@ -31,6 +31,19 @@
 - **Recall**：从已合入的有效知识中检索；`recall --json` 是只读检索，`export --write` 把生成技能暴露给宿主。`recall --preview` 不产生曝光副作用，也不代表真实宿主自动召回已被验证。
 
 > **常见误读**：`Verified` / `unverified` 是提案验证状态，不等于内容一定正确；`Active` 是生命周期状态，不等于适用于所有项目；被 `recall` 命中也不代表应该被 Agent 采用。边界口径见 [§1.3](../plan-2026-12-26-product-capability-remediation.zh-CN.md)。
+
+### 1.1 六阶段状态、下一步提示与失败回退（P1-02）
+
+| 阶段 | 常用命令 | 可见状态 / 投影 | 下一步提示与失败回退 |
+| --- | --- | --- | --- |
+| **Capture** | `nebis record --source plugin\|agent`、`nebis add --draft`、`nebis import --draft --write`、宿主 `hook` / MCP `capture` | 队列记录 `Captured`；`status --json` 的 `lifecycle.stages.capture` 显示采集/可学习记录数 | 达到触发条件时 `record` 返回 `reflect: true`；非法输入/密钥/满额按退出码拒绝，不伪造来源 |
+| **Reflect** | `nebis reflect --compact --json`、`nebis reflect`、`nebis reflect --done`、`nebis reflect --cancel` | 批次 `due`/`batchId`/`records`/`attempts`；`status` 的 `lifecycle.stages.reflect` 与 `today` 的 `reflection`/`reflect` 动作 | 批次内可零提案（`--done` 返回 `produced: 0`），或 `--cancel` 丢弃；`reflect` 返回下一步 `nextCommand` |
+| **Propose** | `nebis propose --file proposal.json`、`add --draft`、`import --draft --write` | 待审提案 `Proposed`；`propose`/`proposal list`/`proposal show` 带 `knowledgeState` | 无证据提案退出码 `3` 且不落盘；超待审上限先审阅/拒绝旧提案 |
+| **Verify** | `nebis proposal show <id> --json`、`nebis replay run <task> --allow-unsafe-local`（本地显式） | `verificationStatus` 与 `knowledgeState.verification` 正交展示：`L1` 结构材料、`L2` 指定任务/回放行为验证、`unverified`、`not-applicable` | 不伪造 `L3`；缺失证据/验证材料或闸门不通过时 `accept` 退出码 `3`，不要用 `--force` 绕过结构性检查 |
+| **Review** | `nebis today`、`proposal list` / `show`、`proposal accept` / `reject` / `rollback` | `Proposed` → `Active`/`Paused`/`Expiring`；拒绝 → `Archived`；回滚 → `Revoked` | 默认 `AUTO_MERGE_MEMORY_ADD: false`；`reject` 保留原因，`rollback` 恢复前态并刷新已导出的 `nebis-memory` |
+| **Recall** | `nebis recall --json`、`recall --preview --json`、`export --write`、`audit [--rollback]` | `details.lifecycle.projectedState`、`details.provenance.review`、`status.scopes[].knowledgeStates` 与 `knowledge --json` 的 `knowledgeState` 一致 | 状态与审计记录（`ledger.jsonl` 的 `proposal:*`/`memory:rollback`）一致；`recall --preview` 不产生曝光副作用 |
+
+`status --json` 新增只读的 `lifecycle.stages`（Capture/Reflect/Propose/Verify/Review/Recall 计数或状态）与 `nextActions[]`；`status` 文本也会输出 `next:` / `下一步` 提示。它们只读取既有存储与投影，不新增顶层命令，也不改变默认策略、排序或存储格式。
 
 ---
 
@@ -415,7 +428,10 @@ EOF
 )
 ```
 
-自动化回归：`node --test packages/cli/test/first-value.mjs`（已接入 `npm test`）。它重复上述步骤并断言每步的 JSON 成功判定、宿主可见文件、`recall --json` 契约、doctor 诊断字段、备份清单，以及“手工采集不产生真实宿主 Hook 证据”。
+自动化回归：
+
+- `node --test packages/cli/test/first-value.mjs`（已接入 `npm test`）重复上述步骤并断言每步的 JSON 成功判定、宿主可见文件、`recall --json` 契约、doctor 诊断字段、备份清单，以及“手工采集不产生真实宿主 Hook 证据”。
+- `node --test packages/cli/test/knowledge-lifecycle.mjs`（已接入 `npm test`）在隔离临时目录与独立 `HOME`/`USERPROFILE` 中运行完整 Knowledge Lifecycle 剧本：Capture（`record`/`add`/`import`）→ Reflect（批次触发/读取/关闭/零提案/取消）→ Propose（有效提案与缺失证据退出码 `3`）→ Verify（L1 与真实本地回放 L2，不伪造 L3）→ Review（`today`/`proposal show`/`reject`/`accept`）→ Recall（`--json`/`--preview` 契约与 `projectedState`）→ 导出宿主可见文件 → `proposal rollback` 与 `audit --rollback`，并核对状态投影与账本事件一致。它也是维护者隔离自动测试，不是真实宿主 E2E。
 
 ---
 
@@ -433,3 +449,4 @@ EOF
 ## 11. 修订记录
 
 - **2026-12-27**：初版（P0-08）。新增从安装到 Capture → Proposal → Review → Recall 的可复现步骤、成功判定、常见卡点与隔离演练脚本；明确人工/Agent 入口与真实宿主 Hook 的证据边界，衔接 P0-02 `doctor` 诊断、P0-03 恢复手册、P0-04 备份/恢复与 P0-05 Recall 契约；记录维护者隔离演练耗时与真实新用户试用未执行。
+- **2026-12-27（P1-02）**：补充六阶段 Knowledge Lifecycle 状态/下一步提示与失败回退速查（Capture → Reflect → Propose → Verify → Review → Recall），链接 `status.lifecycle`、`today.reflection`、`proposal knowledgeState`、L1/L2/L3 边界与 `packages/cli/test/knowledge-lifecycle.mjs` 端到端隔离剧本；明确该测试不是真实宿主 E2E、真实新用户试用或 L3 效果验证。

@@ -11,7 +11,9 @@ import { chineseText } from './locale.mjs'
 import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks } from './export.mjs'
 import { isLearnable } from './record.mjs'
 import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.mjs'
-import { projectMemoryState, projectProposalState, projectSkillState, summarizeKnowledgeStates } from './knowledge-state.mjs'
+import { projectMemoryState, projectProposalState, projectSkillState, projectVerification, summarizeKnowledgeStates } from './knowledge-state.mjs'
+import { verificationStatusOf } from './proposal-validate.mjs'
+import { buildLifecycleOverview } from './lifecycle-flow.mjs'
 import { manualPolicies } from './govern-policy.mjs'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.mjs'
 import { loadTeam } from './team.mjs'
@@ -42,6 +44,12 @@ export function cmdStatus(flags, cwd) {
     })()
     const skillNames = listSkills(scope, { cwd })
     const pendingProposals = listProposals(scope, 'pending', { cwd, onError: () => {} })
+    const pendingLevels = { L1: 0, L2: 0, L3: 0, unverified: 0, 'not-applicable': 0 }
+    for (const proposal of pendingProposals) {
+      const level = projectVerification(verificationStatusOf(proposal)).level
+      if (Object.hasOwn(pendingLevels, level)) pendingLevels[level] += 1
+    }
+    const pendingVerification = { total: pendingProposals.length, byLevel: pendingLevels }
     const knowledgeStates = summarizeKnowledgeStates([
       ...rows.filter((entry) => entry && typeof entry === 'object').map((entry) => projectMemoryState(entry, {
         policyAction: policyMap.get(`memory:${entry.id}@${memoryHash(entry)}`)?.action ?? null,
@@ -84,6 +92,8 @@ export function cmdStatus(flags, cwd) {
       memory: active.length,
       memoryRows: rows.length,
       knowledgeStates,
+      pendingProposals: pendingProposals.length,
+      pendingVerification,
       // The rest of the life: kept in the store, not in the agent's context.
       memoryLifecycle: {
         active: lifecycle.active,
@@ -193,6 +203,18 @@ export function cmdStatus(flags, cwd) {
     return readQueueSince(activeScope, since, { cwd, onError: () => {} }).filter(isLearnable).length
   })()
   const reflectWouldOpen = !batch && learnableInWindow > 0
+  const lifecycle = buildLifecycleOverview({
+    scope: activeScope,
+    batch,
+    learnableInWindow,
+    reflectWouldOpen,
+    pendingProposals: activeRow?.pendingProposals ?? 0,
+    pendingVerification: activeRow?.pendingVerification ?? null,
+    captured: activeRow?.channels?.capture?.captured ?? 0,
+    dropped: activeRow?.drops?.count ?? 0,
+    activeMemory: activeRow?.memory ?? 0,
+    skills: activeRow?.skills ?? 0,
+  })
   // The team level is a read-only external source, but "is it there and is it
   // healthy" belongs in the one command people run to see the state of the
   // loop: a store can be perfectly healthy while the skills it exports are
@@ -223,6 +245,7 @@ export function cmdStatus(flags, cwd) {
     reflectWouldOpen,
     learnableInWindow,
     batch: summarizeBatch(batch),
+    lifecycle,
     config,
     configErrors: configErrors(cwd),
     configWarnings: configValueWarnings(cwd),
@@ -297,6 +320,7 @@ export function cmdStatus(flags, cwd) {
               : `drops: ${activeRow.drops.count} in the last 7 days, the newest ${activeRow.drops.last ?? 'unknown'} — recorded turns after that, so the loop recovered`,
           ]
         : []),
+      ...lifecycle.nextActions.map((item) => `next: ${item.stage} — ${item.command}`),
       ...payload.scopes.some((entry) => entry.memoryUnreadable > 0)
         ? [
             '',

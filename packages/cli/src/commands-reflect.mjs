@@ -475,7 +475,12 @@ export function cmdReflect(flags, cwd) {
           : `auto-export (${MEMORY_SKILL}): skipped (${autoExport.reason}); run \`nebis export --write\` to review`,
       )
     }
-    out({ closed: true, id: batch.id, reason, produced, autoMerge, ...(autoExport ? { autoExport } : {}) }, flags.json, lines.join('\n'))
+    const nextCommand = reason === 'cancelled'
+      ? null
+      : produced > 0
+        ? `nebis proposal list --scope ${scope}`
+        : 'nebis add "<rule>" --draft'
+    out({ closed: true, id: batch.id, reason, produced, autoMerge, ...(autoExport ? { autoExport } : {}), nextCommand }, flags.json, lines.join('\n'))
     return
   }
 
@@ -497,7 +502,7 @@ export function cmdReflect(flags, cwd) {
     const records = readQueueSince(scope, since, { cwd, onError: () => {} })
     if (!records.some(isLearnable)) {
       out(
-        { due: false, reason: 'no-learnable-record', counter: counter.n, records: records.length },
+        { due: false, reason: 'no-learnable-record', counter: counter.n, records: records.length, nextCommand: null },
         flags.json,
         `no reflection due (${counter.n} task(s) in window, no S1/S2)`,
       )
@@ -541,7 +546,8 @@ export function cmdReflect(flags, cwd) {
     'Write the proposals, run `nebis propose --file ...` for each, then `nebis reflect --done`.',
   ].join('\n')
   const result = flags.compact ? { batch: summarizeBatch(batch), repeated } : { batch }
-  out({ due: true, ...result, records }, flags.json, text)
+  const nextCommand = `nebis propose --file <proposal.json> --scope ${scope}`
+  out({ due: true, ...result, records, nextCommand }, flags.json, text)
   } finally {
     release()
   }

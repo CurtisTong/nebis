@@ -68,7 +68,7 @@
 - **召回是离线可解释检索**：`recall` 只使用本地词面、同义词组、别名、任务类型与技术栈过滤等既有因子，不引入 embedding、向量库、网络或模型重排。`recall --json` / `--preview --json` 的 `contract` 与 `details` 解释已有因素，但召回命中不代表内容正确、适用于当前项目，也不代表 Agent 应该采用；`Verified`（提案验证状态）与 `Active`（生命周期）同样不是正确性保证。
 - **自动合入默认关闭**：`AUTO_MERGE_MEMORY_ADD` 默认 `false`，所有提案默认需要人工 `proposal accept`。显式开启后也只自动合入低风险、声明与推导置信度至少 `medium`、证据来自独立可信观测的新增记忆，且存在冲突或其他技能改动时不自动导出；技能新增/修改/退役、记忆修改/退役一律不自动合入。包含凭据或试图覆盖团队强制策略技能的提案为 `critical`，不能被自动合入或由 `--force` 绕过。
 - **反馈不会静默改变排序**：`usage` / `health` / `corrections` 等反馈只作为本地可追溯记录；负反馈不会自动调整召回权重，必须通过 `nebis knowledge govern --action demote|pause`（预览后以 `reviewToken` + `--write` 确认）显式治理。把反馈自动转化为知识改进（P1-08）尚未实现，也没有自动知识生成或自学习闭环。
-- **知识生命周期尚未全覆盖**：当前只实现既有记忆/技能/提案状态与 `knowledge` 治理操作；`Captured / Proposed / Verified / Active / Expiring / Paused / Archived / Revoked` 的统一状态投影、跨状态自动转换、冲突/重复知识自动修复、效果验证分级（L1/L2/L3）与用户反馈闭环属于后续 P1/Spec 范围，未在当前版本承诺。历史评测/BI 命令（`eval` 分组、`reflection-usage`、`@nebis/ledger`）已按 RFC-0002 移除。
+- **知识生命周期已补闭环入口但仍有未完成项**：P1-01/P1-02 已实现 `Captured / Proposed / Active / Expiring / Paused / Archived / Revoked` 七态只读投影（`status`/`recall`/`knowledge`/`proposal`/`ui` 共享，验证属性 L1/L2/L3 与生命周期正交展示）以及 Capture → Reflect → Propose → Verify → Review → Recall 的既有命令闭环、阶段状态与下一步提示；`packages/cli/test/knowledge-lifecycle.mjs` 用隔离临时目录与本地回放覆盖正常路径、零提案、缺失证据、拒绝、回滚与审计一致性。**仍未完成/不承诺**：不做一次性数据迁移或自动跨状态转换，不自动修复冲突/重复知识；L3 效果验证（基线对照/真实任务评估）与用户反馈自动转改进项属于后续 P1 任务且未实现；L1 仅表示结构材料存在、L2 仅表示指定任务/回放上的行为验证，二者都不代表内容正确、安全或真实任务收益；生命周期剧本测试是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或真实效果验证。历史评测/BI 命令（`eval` 分组、`reflection-usage`、`@nebis/ledger`）已按 RFC-0002 移除。
 - **存储规模与导出上限**：`memory.jsonl` 是扁平追加文件，不维护派生索引，召回在内存中解析与过滤；当前性能上限见 `packages/cli/test/perf-recall.mjs`（20k 有效记忆行、80k 账本行夹具）。`nebis-memory` 最多渲染 `100` 条有效记忆，单条超过 `500` 字符会截断；`tier: domain` / `case` 技能通过 `nebis-index` 按需索引而非直接链接。派生记忆索引暂缓引入，待真实存储或性能数据超出夹具再评估。
 - **团队协作与治理边界**：团队仓库为只读来源，写入命令拒绝 `--scope team`；没有内置多团队 RBAC、审批流控制面或中心化服务。`nebis-team.json` 策略可强制覆盖同名本机配置，但不能把本机配置放宽为团队策略未允许的行为；多团队协作规范与完整审批流仍留待后续任务。
 
@@ -85,3 +85,4 @@
 ## 7. 修订记录
 
 - **2026-12-27（P0-09）**：建立集中已知局限清单，覆盖静态启发式与运行时未观测、四级宿主支持等级与未验证/预览项、夹具测试与真实宿主 E2E 边界、本地账本/备份/恢复范围、Windows/容器/网络/模型边界、召回/反馈/知识生命周期/存储规模限制、文档试用与发布边界；与 `README.md` / `README.zh-CN.md`、`docs/testing/product-validation.zh-CN.md`、`docs/testing/version-compatibility.zh-CN.md` 口径保持一致，并由 `packages/cli/test/docs-sync.mjs` 守卫。
+- **2026-12-27（P1-01/P1-02）**：更新知识生命周期边界：七态投影与闭环入口已实现并有隔离自动剧本测试；仍需明确 L1/L2/L3 边界、无自动跨状态转换/冲突自动修复/反馈自动改进，且维护者测试不等于真实宿主 E2E 或真实效果验证。

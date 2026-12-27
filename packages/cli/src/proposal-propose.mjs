@@ -5,6 +5,7 @@ import { ValidationError, assertProposalShape, assertProposalSkillName } from '.
 import { StoreRecoveryError, acquireStoreLock, assertNoPendingStoreTx, listProposals, memoryHash, memoryWrites, readMemory, readSkill, writeProposal } from './store.mjs'
 import { oneLine } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
+import { projectKnowledgeState } from './knowledge-state.mjs'
 import {
   applyMemoryHistory,
   applyRejectionHistory,
@@ -13,6 +14,7 @@ import {
   inheritedSkill,
   proposalUsage,
   settledCopy,
+  verificationStatusOf,
 } from './proposal-validate.mjs'
 
 export function cmdPropose(flags, args, cwd) {
@@ -162,14 +164,26 @@ export function cmdPropose(flags, args, cwd) {
     )
     // `storeScope`, so the payload never leaves the reader guessing whether `scope`
     // is the kind of change or the store. `scope` keeps its documented meaning.
-    const lines = [`${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`]
+    const knowledgeState = projectKnowledgeState('proposal', saved, {
+      bucket: 'pending',
+      verification: verificationStatusOf(saved),
+    })
+    const lines = [
+      `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`,
+      `state: ${knowledgeState.state} · verification ${knowledgeState.verification.level}${knowledgeState.verification.verified ? ' (verified)' : ''}`,
+    ]
     if (related.length > 0) {
       lines.push('related (check for conflicts):')
       for (const item of related) {
         lines.push(`  [${item.scope}/${item.kind}] ${item.id} (score=${item.score}) — ${oneLine(item.text)}`)
       }
     }
-    out({ ...saved, storeScope: scope }, flags.json, lines.join('\n'))
+    const payload = {
+      ...saved,
+      storeScope: scope,
+      knowledgeState,
+    }
+    out(payload, flags.json, lines.join('\n'))
   } finally {
     release()
   }

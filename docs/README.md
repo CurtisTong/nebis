@@ -5,7 +5,7 @@
 
 ## 使用与试点
 
-- [首次使用闭环与 15 分钟验收指南](./guides/first-value.zh-CN.md)：从安装到 Capture → Proposal → Review → Recall 的可复现路径（`add`/`import`/`today`/`proposal`/`export`/`recall`）、每步成功判定、常见卡点、隔离演练与证据边界。
+- [首次使用闭环与 15 分钟验收指南](./guides/first-value.zh-CN.md)：从安装到 Capture → Reflect → Propose → Verify → Review → Recall 的可复现路径（`add`/`import`/`record`/`reflect`/`propose`/`proposal`/`today`/`export`/`recall`/`audit`）、各阶段状态与下一步提示、每步成功判定、失败回退（零提案/拒绝/回滚）、常见卡点、隔离演练与证据边界。
 - [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、团队策略、发布/回读流程与 CI 校验入口（含 [PR 门禁模板](./templates/team-repo-pr-gate.yml)）。
 - [错误恢复矩阵与运营手册](./guides/recovery.zh-CN.md)：安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务/账本/记忆损坏、权限与锁超时等场景的症状、原因、影响、恢复步骤与验证命令；`doctor` 诊断的 `guide` 字段链接到对应条目。
 - [存储备份、恢复与误操作保护规程](./guides/backup-restore.zh-CN.md)：`nebis ops backup` / `ops restore` 的预览、确认、清单校验、排除锁/临时文件、不覆盖既有备份与不删除额外新文件的边界，含可重复隔离演练与既有保护机制核对表。
@@ -48,4 +48,4 @@
 
 - [归档文档索引](./archive/README.md)
 - [SPEC-18（已归档）：Recall 结果契约（叠加字段）](./archive/spec-18-recall-result-contract.zh-CN.md)：P0-05 已完成的实现记录；当前召回行为以源码、测试与 README 为准。
-- [SPEC-19（已归档）：统一知识状态转换规则与投影层](./archive/spec-19-unified-knowledge-state-projection.zh-CN.md)：P1-01 已完成的实现记录；当前投影行为以源码、测试与 README 为准。
+- [SPEC-19（已归档）：统一知识状态转换规则与投影层](./archive/spec-19-unified-knowledge-state-projection.zh-CN.md)：P1-01 已完成的实现记录；当前投影行为以源码、测试与 README 为准；P1-02 的生命周期闭环见计划与 `packages/cli/test/knowledge-lifecycle.mjs`。

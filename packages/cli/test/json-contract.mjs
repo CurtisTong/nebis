@@ -111,9 +111,11 @@ export const JSON_CONTRACT = {
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
   today: {
-    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'actions', 'warnings'],
-    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'actions', 'warnings'],
-    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['retireSuggestions', 'number'], ['priority', 'array'], ['actions', 'array'], ['warnings', 'string[]']],
+    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'reflection', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'reflection', 'actions', 'warnings'],
+    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['retireSuggestions', 'number'], ['priority', 'array'],
+      ['reflection.due', 'boolean'], ['reflection.batchId', 'string|null'], ['reflection.records', 'number'], ['reflection.learnableInWindow', 'number'],
+      ['reflection.reflectWouldOpen', 'boolean'], ['actions', 'array'], ['warnings', 'string[]']],
   },
   knowledge: {
     required: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
@@ -165,15 +167,16 @@ export const JSON_CONTRACT = {
   status: {
     required: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow', 'config', 'team',
+      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'config', 'team',
     ],
     allowed: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow', 'team',
+      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'team',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
     // `scopes[].knowledgeStates` (SPEC-19) is nested under `scopes`, which is
-    // already allowed; no top-level key was added.
+    // already allowed; `lifecycle` is the additive P1-02 stage summary and
+    // next-step hint layer.
     probes: [
       ['scopes[].channels', 'object'],
       ['scopes[].channels.capture.captured', 'number'],
@@ -184,6 +187,15 @@ export const JSON_CONTRACT = {
       ['scopes[].channels.recall.sessionsWithRecall', 'number'],
       ['scopes[].channels.recall.usageEvents', 'number'],
       ['scopes[].channels.recall.injectionRate', 'number|null'],
+      ['lifecycle.stages.capture.recorded', 'number'],
+      ['lifecycle.stages.reflect.due', 'boolean'],
+      ['lifecycle.stages.propose.pending', 'number'],
+      ['lifecycle.stages.verify.pending', 'number'],
+      ['lifecycle.stages.verify.levels.L1', 'number'],
+      ['lifecycle.stages.verify.levels.L2', 'number'],
+      ['lifecycle.stages.review.pending', 'number'],
+      ['lifecycle.stages.recall.activeMemory', 'number'],
+      ['lifecycle.nextActions', 'array'],
     ],
   },
   doctor: {
@@ -217,29 +229,39 @@ export const JSON_CONTRACT = {
   // `scope` on a proposal is the *kind* of change (skill/memory); `storeScope` is
   // the store it lives in. Both are present so the two can never be confused.
   propose: {
-    required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence'],
+    required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence', 'knowledgeState'],
     allowed: [
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
       'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'applicability', 'related',
+      'knowledgeState',
+    ],
+    probes: [
+      ['knowledgeState.state', 'enum:Captured|Proposed|Active|Expiring|Paused|Archived|Revoked'],
+      ['knowledgeState.verification.level', 'enum:L1|L2|L3|unverified|not-applicable'],
+      ['knowledgeState.verification.verified', 'boolean'],
     ],
   },
   // `notes` is always present (an empty array when there is nothing to say), so
   // it is part of the shape a script can rely on rather than an occasional key.
   'proposal list': {
-    required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable', 'notes'],
-    allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'elsewhere', 'unreadable', 'notes'],
+    required: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'knowledgeStates', 'elsewhere', 'unreadable', 'notes'],
+    allowed: ['storeScope', 'pending', 'merged', 'rejected', 'rolledBack', 'knowledgeStates', 'elsewhere', 'unreadable', 'notes'],
+    probes: [['knowledgeStates', 'object'], ['knowledgeStates.Proposed', 'number'], ['knowledgeStates.Active', 'number']],
   },
   // `measured` is the commands the cited replay run executed. The gate proves a
   // body was present, not that the commands read it, so the commands are part of
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
-    required: ['bucket', 'storeScope', 'proposal'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'measured', 'evidenceProvenance', 'evidenceTrust', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
+    required: ['bucket', 'storeScope', 'proposal', 'knowledgeState'],
+    allowed: ['bucket', 'storeScope', 'proposal', 'knowledgeState', 'measured', 'evidenceProvenance', 'evidenceTrust', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
     probes: [
       ['verificationStatus.status', 'string'],
       ['verificationStatus.level', 'enum:behavioral|structural|unverified|not-applicable'],
       ['verificationStatus.verified', 'boolean'],
       ['verificationStatus.label', 'string'],
+      ['knowledgeState.state', 'enum:Captured|Proposed|Active|Expiring|Paused|Archived|Revoked'],
+      ['knowledgeState.verification.level', 'enum:L1|L2|L3|unverified|not-applicable'],
+      ['knowledgeState.verification.verified', 'boolean'],
       ['evidenceTrust.highest', 'enum:unseen|agent-claim|host-hook|user-confirmed|replay-measured'],
       ['evidenceTrust.schema', 'number'],
     ],
@@ -625,7 +647,7 @@ export const JSON_CONTRACT = {
   },
   reflect: {
     required: ['due', 'records'],
-    allowed: ['due', 'records', 'batch', 'counter', 'reason', 'repeated'],
+    allowed: ['due', 'records', 'batch', 'counter', 'reason', 'repeated', 'nextCommand'],
   },
   // `skipped` carries a `reason` per claim: a claim only one project holds, or one
   // already decided in the user store. Without it `nothing to promote.` covered

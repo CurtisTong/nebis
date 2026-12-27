@@ -62,6 +62,7 @@
 | `packages/cli/test/e2e-host-consistency.mjs` | 把同一份 fixture transcript 直接喂给三个宿主的 `nebis hook`，比较队列/召回/审计结果 | 真实 Claude Code / Codex / Cursor 进程运行 |
 | `packages/cli/test/adapter-contracts.mjs` | 契约元数据、直接调用 hook、模拟 plugin 模块导出 | 真实宿主触发链 |
 | `packages/cli/test/plugins.mjs` | 进程内模拟 DSH/opencode 事件与上下文 | 真实 DSH / opencode 宿主进程 |
+| `packages/cli/test/knowledge-lifecycle.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE`，用 `record`/`add`/`import`、本地显式回放、`proposal`/`export`/`recall`/`audit` 跑 Knowledge Lifecycle 正常与回退路径 | 真实宿主触发/采集（记录来源仍是 `plugin`/`agent`/`human`），也不是真实新用户试用或 L3 效果评估 |
 | `packages/cli/test/zcode-desktop.mjs` | 可选的真机 ZCode 桌面端测试（回环模型桩） | 不能替代当前 P0-06 三宿主的新鲜证据；且不属于 `npm test` 默认执行 |
 
 这些测试仍有价值：它们防止内核在无宿主环境下回归；但 README、支持等级和验证记录中不得称其为“真实宿主 E2E”。
@@ -169,3 +170,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-27**：建立文档（P0-06）。定义四级支持等级、三宿主首批正式承诺矩阵、夹具测试与真实 E2E 边界；记录 Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4 的真实宿主版本、日期、命令与脱敏证据；记录 opencode 2.6.x headless 记录子进程修复及 Cursor 降级为预览（仅配置生成）。
 - **2026-12-27（P0-07）**：新增[版本兼容矩阵](./version-compatibility.zh-CN.md)交叉索引，集中承载工作区包版本关系、全部宿主组合与 Node.js 基线；未新增或改写任何宿主实测证据，真实/夹具边界保持 P0-06 口径。
 - **2026-12-27（P0-09）**：核对并完善 P0-06 宿主验证证据与 P0-07 版本矩阵、`VERIFICATION` 元数据及 README 中英文表述的一致性；补充已知局限、首次闭环指南链接，并在缺口表区分 Windows 实机未验证、Node 22 单机实测与 CI 矩阵、真实新用户试用未执行；夹具测试/真实宿主 E2E/历史证据边界保持不变。
+- **2026-12-27（P1-02）**：在夹具测试清单中登记 `packages/cli/test/knowledge-lifecycle.mjs`，明确它是隔离维护者自动剧本，不是真实宿主 E2E 或 L3 效果验证；未新增或改写任何宿主实测证据。

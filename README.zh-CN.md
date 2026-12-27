@@ -31,7 +31,7 @@ npx @nebis/nebis demo --locale zh
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），按[安装](#安装)连接宿主。
 2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、整包 `packageDigest` 覆盖（`skills/<name>/` 下全部普通文件，拒绝符号链接；可用 `policy.skills.requirePackageDigest` 要求必填）、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）；每份信任报告还携带统一 `admissionResult` 契约（`decision`、`artifactDigest`、`policyDigest`、`checks`、`timestamp`）。`nebis export --pack` 用实际归档字节复核整包摘要，`ledger.jsonl` 记录带 `seq`、`eventId`、`prevHash`、`hash` 哈希链并对旧账本写入一次锚点；`nebis doctor` 与 `nebis report --skill-admissions --json|--write` 在链校验失败时 fail closed，并生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
 3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。
+4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。`status --json` 以只读 `lifecycle.stages` 与 `nextActions` 展示 Capture → Reflect → Propose → Verify → Review → Recall 阶段状态与下一步；`today` 在存在待处理复盘批次或可学习记录时给出 `reflect` 动作；`propose`/`proposal list`/`proposal show` 输出 SPEC-19 `knowledgeState`（生命周期投影 + 正交 L1/L2 验证等级），`knowledge --json` 的版本验证等级从已合入提案推导。以上是维护者隔离测试覆盖的生命周期视图，不证明内容正确、运行时安全或 L3 效果。
 5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
@@ -158,7 +158,9 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 ### 今日待办
 
 ```bash
-nebis today                        # 查看待审提案、重复纠正与知识复核优先动作
+nebis today                        # 查看待审提案、重复纠正、知识复核动作，以及批次待处理时的 reflect 动作
+nebis status --json                # 查看生命周期阶段、知识状态计数、nextActions 与通道指标
+nebis reflect --compact --json     # 打开/读取复盘批次（返回 nextCommand）
 ```
 
 ### 排查重复失败、召回与规则健康度
@@ -175,6 +177,7 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
 - **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/archive/spec-18-recall-result-contract.zh-CN.md)。
 - **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
+- **知识生命周期可见性与失败回退**：`status --json` / 文本给出 Capture → Reflect → Propose → Verify → Review → Recall 的阶段状态（`lifecycle.stages`）与下一步命令（`nextActions`）；`today` 在批次待处理或存在可学习记录时加入 `reflect` 动作；`reflect` 返回下一步 `nextCommand`；`propose` / `proposal list` / `proposal show` 共享七态 `knowledgeState` 与正交验证等级；`knowledge --json` 版本从已合入提案推导验证等级。零提案关闭、取消、缺失证据拒绝（退出码 `3`）、`proposal rollback`、`audit --rollback` 与导出/召回回退由隔离维护者剧本 `packages/cli/test/knowledge-lifecycle.mjs` 覆盖（不是真实宿主 E2E，也不是 L3 效果验证）。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 
 ### 知识治理与审计
