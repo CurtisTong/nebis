@@ -4,7 +4,7 @@
 | --- | --- |
 | **适用版本** | CLI 0.6.x（离线内核，零网络、零模型调用、无常驻进程） |
 | **受众** | 维护者、试点负责人、日常运营者 |
-| **相关入口** | `nebis doctor --json`、`nebis doctor --locale zh`、[故障诊断计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关入口** | `nebis doctor --json`、`nebis doctor --locale zh`、[首次使用闭环指南](./first-value.zh-CN.md)、[故障诊断计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **怎么用**：`nebis doctor --json` 的每个 `diagnosis` 与 `diagnostics[]` 条目都带有 `guide` 字段，指向本手册对应小节（例如 `docs/guides/recovery.zh-CN.md#transaction-pending`）；终端输出也会打印 `guide:` / `手册：` 行。本手册只提供人工可执行的恢复步骤，`doctor` 永远不会自动执行修复命令。
 

@@ -8,9 +8,17 @@
 
 nebis is a local, auditable **supply-chain and adoption gate for Agent Skills and rules**. It verifies that skill releases and changes entering your workflow carry offline, checkable evidence: a trusted Ed25519 release signature with a recomputed manifest digest, policy admission under a managed team catalogue, and behavior evidence for proposed changes. Every adoption, refusal, and distribution is recorded in an append-only ledger. It sits above coding agents (Claude Code, Codex, Cursor, ZCode, opencode, etc.) without replacing them, and it still keeps the capture → reflection → proposal workflow for turning observed failures and user corrections into reviewed rules, playbooks, and skills. It runs standalone or as the adoption subsystem of a team AI Coding Platform. The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
 
+## Problem, audience and value
+
+**The problem.** Rules and skills reach coding agents as files copied between sessions, projects and hosts. A passing install or a valid signature does not by itself show what changed since review, which team policy admitted the release, what evidence supports a proposed behavior change, or which version is active and can be rolled back. Unreviewed changes and pasted chat instructions leave no auditable trail.
+
+**Who it is for.** Maintainers and small teams running Claude Code, Codex CLI or opencode with shared rules and skills; platform engineers embedding the kernel as an adoption subsystem through the Git+CI, MCP/host and data contracts; and individuals who want an offline, local-first store with no cloud account. It is not for users expecting runtime sandboxing, a general prompt-injection scanner, autonomous skill generation, or a hosted SaaS control plane.
+
+**The value.** The kernel gates skill releases and proposed changes with offline, checkable evidence, keeps every capture, refusal, merge and rollback in a hash-chained local ledger, and turns captured failures and corrections into reviewed rules, playbooks and skills. The kernel makes no model calls, opens no network connections and adopts nothing without review by default.
+
 ## Quick start
 
-Requires **Node.js 20+**. Try the full loop in an isolated temporary directory without touching your project:
+Requires **Node.js 20+**. For the complete 15-minute first-value path—install → capture → proposal → review → export → recall—with expected results, success checks and troubleshooting, follow the [first-value guide](docs/guides/first-value.zh-CN.md) (Chinese; the commands are copy-pasteable). To try the replay demo in an isolated temporary directory without touching your project:
 
 ```bash
 npx @nebis/nebis demo --locale en
@@ -28,12 +36,13 @@ To start using nebis in a project:
 
 ## Contents
 
-- **Start** — [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
+- **Start** — [Problem, audience and value](#problem-audience-and-value) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
 - **Daily use** — [Daily workflows](#daily-workflows) · [Adoption paths](#adoption-paths) · [Commands](#commands)
 - **Architecture & trust** — [Host support levels](#host-support-levels) · [Version compatibility](#version-compatibility) · [Knowledge levels](#knowledge-levels) · [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted)
 - **Safety & gating** — [What the gate proves, and what it does not](#what-the-gate-proves-and-what-it-does-not) · [Risk and the gate](#risk-and-the-gate)
 - **Operations** — [Promotion](#promotion) · [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability and funnel reports](#observability-and-funnel-reports) · [Concurrency and corrupt files](#concurrency-and-corrupt-files)
 - **Boundaries** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
+- **Documentation** — [First-value guide](docs/guides/first-value.zh-CN.md) · [Recovery manual](docs/guides/recovery.zh-CN.md) · [Backup & restore](docs/guides/backup-restore.zh-CN.md) · [Recall contract](docs/spec-18-recall-result-contract.zh-CN.md) · [Host validation record](docs/testing/product-validation.zh-CN.md) · [Version compatibility](docs/testing/version-compatibility.zh-CN.md) · [Known limitations](docs/product/known-limitations.zh-CN.md) · [Docs index](docs/README.md)
 - **Project** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
 
 ## Three workflows
@@ -67,7 +76,7 @@ nebis export --write                Expose skills and memory to the host
 
 ## Install
 
-Requires **Node.js 20+**. Two package names are easy to confuse: `@nebis/cli` is the kernel that provides the `nebis` command; `@nebis/nebis` is only the `npx` entry point, version-locked to the kernel.
+Requires **Node.js 20+**. Two package names are easy to confuse: `@nebis/cli` is the kernel that provides the `nebis` command; `@nebis/nebis` is only the `npx` entry point, version-locked to the kernel. For the complete install → capture → proposal → review → export → recall walkthrough with success checks, see the [first-value guide](docs/guides/first-value.zh-CN.md).
 
 ### Install globally and connect a host
 
@@ -140,7 +149,7 @@ After finishing a real session, run `nebis doctor --json` and check your host’
 
 Note: manual `nebis record` defaults to `source: "agent"` and does not verify host hook activation.
 
-`doctor --json` also adds a `diagnosis` object to every adapter row and object defect entry, plus a top-level `diagnostics[]` list. Each diagnosis carries a stable `code`, `severity`, `reason`, `impact`, `remediation`, a `guide` link to the offline [recovery manual](docs/guides/recovery.zh-CN.md), and — when an executable command can safely address it — `nextCommand` with `expectedExitCode` (`null` when the repair must be manual, such as invalid JSON or a broken ledger hash chain). The terminal output prints the same fields in English or `--locale zh`. Existing fields are unchanged, and doctor never runs a remediation command automatically. The recovery manual maps install/PATH failures, hooks that never trigger, invalid MCP configs, export exit code `3`, stuck transactions, torn or broken ledgers, damaged memory, permission/lock timeouts and unusable skills to symptoms, causes, impact, recovery steps and verification commands.
+`doctor --json` also adds a `diagnosis` object to every adapter row and object defect entry, plus a top-level `diagnostics[]` list. Each diagnosis carries a stable `code`, `severity`, `source`, `target`, `reason`, `impact`, `remediation`, a `guide` link to the offline [recovery manual](docs/guides/recovery.zh-CN.md), and — when an executable command can safely address it — `nextCommand` with `expectedExitCode` (`null` when the repair must be manual, such as invalid JSON or a broken ledger hash chain). The terminal output prints the same fields in English or `--locale zh`. Existing fields are unchanged, and doctor never runs a remediation command automatically. The recovery manual maps install/PATH failures, hooks that never trigger, invalid MCP configs, export exit code `3`, stuck transactions, torn or broken ledgers, damaged memory, permission/lock timeouts and unusable skills to symptoms, causes, impact, recovery steps and verification commands. The [first-value guide](docs/guides/first-value.zh-CN.md) shows how to read these diagnoses after the first capture → review → recall pass.
 
 ## Daily workflows
 
@@ -199,7 +208,17 @@ Choose how strictly proposals are reviewed; these are workflow practices, not mo
 | **Preview (config only)** | Configuration generation exists from documented host schema; no real host run has been observed. |
 | **Unverified** | Listed for discovery only; runtime and schema are not verified locally. |
 
-First-batch stable pilots: **Claude Code, Codex CLI and opencode**. Capability tiers (`T0` / `T0*` / `T1`) describe what a host can do and are only shown for official/auxiliary hosts:
+First-batch stable pilots: **Claude Code, Codex CLI and opencode**.
+
+### Capability tiers
+
+Capability tiers describe what a host can do; they are separate from support levels and never imply verification or commitment:
+
+- `T0`: full hooks, including an end-of-turn hook that can block or continue (Claude Code, Codex CLI).
+- `T0*`: per-turn hooks without `SessionEnd` (ZCode).
+- `T1`: no native end-of-turn hook; plugin or MCP capture (opencode, DeepSeek Harness, WorkBuddy desktop).
+
+Preview and unverified hosts show `—` instead of a tier. A preview host stays **preview (config only)** even if its vendor schema documents hooks; fixture tests and config generation are not real-host evidence.
 
 | Tool | Support level | Capability tier | Why |
 |---|---|---|---|
@@ -226,6 +245,8 @@ A dot (`·`) means not verified locally, not broken. Verification status is main
 | WorkBuddy desktop | ✓ | ✓ | ✓ | ✓ | 5.13.2 (2026-12-21) — MCP config accepted, 3/3 tools enabled, real capture, accepted→export→upload skills, next-task recall hit (historical auxiliary) |
 
 Real-host evidence for the committed hosts (host version, dates, commands and sanitized results) is recorded in [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md). Fixture tests such as `e2e-hosts.mjs`, `e2e-host-consistency.mjs` and `adapter-contracts.mjs` simulate host payloads and are **not** real host E2E evidence. Re-run the opt-in check with `node scripts/verify-host-e2e.mjs <host> --json`.
+
+Exact versions and dates are evidence for those observations only, not a guarantee for untested versions; see [Version compatibility](#version-compatibility) and [Known limitations](docs/product/known-limitations.zh-CN.md).
 
 ## Version compatibility
 
@@ -423,6 +444,8 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 
 ## Known limitations
 
+The consolidated catalogue is [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md). Key boundaries: static findings are heuristic (not runtime conformance or general prompt-injection detection), Windows branches are smoke-tested on macOS only, container replay and real-host checks have the limits below, and feedback never silently reorders recall.
+
 - **Auto-merge scope**: `AUTO_MERGE_MEMORY_ADD` is `false` by default (safe-by-default). When explicitly enabled (`true`), `reflect --done` automatically adopts low-risk memory additions (`scope: memory`, `action: add`) with declared and derived confidence ≥ `medium` backed by independent trusted (`native-hook`/`plugin`) observations, and refreshes `nebis-memory` when no conflicts or other skill changes are pending (`skills`/`amend`/`retire` never auto-merge). Proposals embedding secrets or attempting to shadow a mandatory team policy skill are classified as `critical` and cannot be auto-merged or bypassed with `--force`. In team mode, `nebis-team.json` `policy` force-overrides same-name local `config.json` security and publish switches (local config cannot relax or disable team constraints) and can optionally enforce `policy.skills.verificationRules`, `requireDigest`, offline Ed25519 `requireSignature` (`nebis-registry keygen`, `sign`, `verify`; the kernel recomputes the manifest release digest and trusts only `policy.skills.trustedPublicKeys`, never a local environment key), and `staticFindings: "block"` to turn heuristic `bypass-phrase`/`second-control-layer` warnings into blocking findings (`secret`/`local-path` remain hard red lines). Static findings are labelled `heuristic` and `runtimeConformance` is always `unobserved`; they prove C1–C3 release integrity, policy admission and content diagnostics, not runtime permission conformance or general prompt-injection detection. Multi-file `proposal accept` uses a `.tx/active.json` crash-recovery journal.
 
 `nebis recall -- "keywords"` also accepts `--path <files>` (comma-separated paths) to filter/boost by declared memory/skill `applicability`; `nebis status --json` reports per-scope `channels.capture` / `channels.recall` metrics; the `nebis ui --json` `governance` block summarizes team policy posture, capture/recall channel health, and `ineffectiveSkills` suggestions. Negative feedback never silently reorders recall — it requires an explicit `knowledge govern --action demote|pause` with a `reviewToken`.
@@ -442,6 +465,8 @@ command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is imp
 - **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store); verified auxiliary (historical evidence, not re-run in P0-06).
 - **ZCode**: The optional desktop test (not part of `npm test`; `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, recurrence, health, and uninstall with a loopback model stub; verified auxiliary (historical evidence, not re-run in P0-06).
 - **WorkBuddy desktop**: Verified on WorkBuddy 5.13.2 (macOS): `~/.workbuddy/mcp.json` accepted, first connection trusted in MCP 服务管理, 3/3 tools enabled (`recall`, `capture`, `list_assets`), a real model `capture(write:true)` recorded `tool=workbuddy, source=agent`, and after `proposal accept` + `export --pack workbuddy --write` both zips uploaded via 上传技能 (security scan: no risk) and the next task loaded `nebis-memory` and `recall` hit the new claim. Verified auxiliary (historical evidence, not re-run in P0-06). See [the quickstart](docs/workbuddy-quickstart.zh-CN.md).
+
+Exact versions and dates are recorded with sanitized evidence in [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md) and indexed in [Version compatibility](#version-compatibility); a past run is evidence for that host version and date only. Re-run the script to observe current local status, and keep Windows and untested combinations marked unverified as listed in [Known limitations](docs/product/known-limitations.zh-CN.md).
 
 ### npm: a scope and seven trusted publishers
 

@@ -6,7 +6,7 @@
 | **状态** | Active（2026-12-27 建立，对应 P0-07） |
 | **适用范围** | 工作区 7 个包的版本关系、7 个宿主的支持等级与实测版本、Node.js 基线、已知限制 |
 | **单一事实源** | 包版本与 Node engines：`package.json`、`packages/*/package.json`、`package-lock.json`；宿主元数据：`packages/cli/src/adapters-catalog.mjs`（经 `adapters.mjs` 暴露）；本文档是集中可核对的矩阵视图，由测试校验不得漂移 |
-| **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **口径**：本矩阵只记录可追溯的验证与配置事实。每个正式支持组合都带版本、日期和证据来源；没有证据的宿主或版本只标注为 `preview` / `unverified`（未验证），不得写成已验证、已实测或正式承诺。真实宿主证据使用本地回环模型桩，证明链路触发/采集/处理/返回，不证明真实模型质量或供应商网络。
 
@@ -75,6 +75,8 @@
 7. **opencode 版本差异**：2.x 仅记录轮次，不支持自动召回注入；1.x 的 `server()` 与召回路径保留代码但未重测。
 8. **Node 与模型边界**：Node `<20` 不支持；宿主验证使用本地回环模型桩，不代表真实模型推理质量、真实供应商网络或账号行为，仓库 CI 的离线红线与零运行时依赖不变。
 9. **额外第三方适配器**：通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在本矩阵正式支持范围内，即使声明 `supportLevel` 也需自行验证。
+10. **Windows 未在实机验证**：Windows 分支（目录联接、`cmd.exe`、命令引号与重定向检测）仅在 macOS 下测试覆盖，尚未在真实 Windows 环境运行；具体边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
+11. **静态启发式不等同运行时观测**：静态发现标注 `heuristic`，运行时权限符合性 `runtimeConformance` 固定 `unobserved`；本矩阵中的宿主验证只覆盖链路契约，不代表技能安全、运行时合规或通用 prompt-injection 检测。证据与非目标边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
 
 ## 6. 更新与验证清单
 
@@ -87,3 +89,4 @@
 ## 7. 修订记录
 
 - **2026-12-27（P0-07）**：建立版本兼容矩阵；集中列出 7 个工作区包的 lockstep / 独立 SemVer 关系与当前版本、7 个宿主的支持等级/能力层级/实测版本/验证日期/证据来源、Node.js 基线（全部包声明 `>=20`，CI Node 20/22，发布 Node 24）与已知限制；新增 `packages/cli/test/version-compatibility.mjs` 自动核对矩阵与包清单、锁文件、适配器元数据、README 和文档引用。
+- **2026-12-27（P0-09）**：补充 Windows 实机未验证、静态启发式与 `runtimeConformance: unobserved` 口径及[已知局限与能力边界](../product/known-limitations.zh-CN.md)链接，与 P0-06 验证记录和根 README 中英文保持一致；未新增或改写宿主实测证据。

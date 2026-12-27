@@ -4,7 +4,7 @@
 | --- | --- |
 | **适用版本** | CLI 0.6.x（离线内核，零网络、零模型调用、无常驻进程） |
 | **适用存储** | 项目级 `.nebis/` 与用户级 `~/.nebis/` |
-| **相关入口** | `nebis ops backup`、`nebis ops restore`、`doctor`、`gc`、[错误恢复手册](./recovery.zh-CN.md) |
+| **相关入口** | `nebis ops backup`、`nebis ops restore`、`doctor`、`gc`、[首次使用闭环指南](./first-value.zh-CN.md)、[错误恢复手册](./recovery.zh-CN.md) |
 
 > **原则**：备份与恢复都先预览、再加 `--write` 确认；不覆盖既有备份；不备份锁文件和临时文件；恢复只写入备份清单中的文件，不删除备份之外的新文件，避免静默覆盖更新数据。
 

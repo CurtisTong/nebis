@@ -8,9 +8,17 @@
 
 nebis 是一个本地、可审计的 **Agent Skills / Rules 供应链与采纳闸门**。它核验进入工作流的技能发布与变更是否带有离线可查的证据：由策略信任的 Ed25519 发布签名与重算后的清单摘要、管理员托管目录下的策略准入，以及变更提案的行为证据；每一次采纳、拒绝与分发都写入只追加的审计轨迹。它位于 Claude Code、Codex、Cursor、ZCode、opencode 等编码智能体之上而不替代它们，并保留从失败与用户纠正出发、经复盘与提案形成可审阅规则/SOP/技能的闭环；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
 
+## 问题定位、适合谁与价值
+
+**问题定位。** 规则与技能以文件形式在会话、项目与宿主之间复制流转。安装成功或签名有效本身并不能说明：审阅之后改了什么、哪条团队策略批准了这次发布、提案的行为证据是什么，以及当前生效的是哪个可回滚版本。未经审阅的改动和直接粘贴的聊天指令也不会留下可审计的轨迹。
+
+**适合谁。** 使用 Claude Code、Codex CLI 或 opencode 并需要共享规则与技能的个人、维护者与小团队；通过 Git+CI、MCP/宿主与数据契约把内核作为采纳子系统嵌入的平台工程师；以及希望使用离线、本地优先且无需云账号存储的个人用户。它不适合期待运行时沙箱、通用 prompt-injection 扫描器、自主技能生成或托管 SaaS 控制面的用户。
+
+**价值。** nebis 用离线可核验的证据把住技能发布与变更提案，把每次采集、拒绝、合入与回滚记入哈希链本地账本，并把采集到的失败与纠正沉淀为经人工审阅的规则、SOP 与技能。内核不调用模型、不发起联网请求，默认不会在未经审阅时采纳任何改动。
+
 ## 快速上手
 
-需要 **Node.js 20+**。先在隔离的临时目录体验完整闭环，不会改动当前项目：
+需要 **Node.js 20+**。完整 15 分钟首次价值路径（安装 → 采集 → 提案 → 审阅 → 导出 → 召回）、每步成功判定与常见卡点见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。先在隔离临时目录体验不改动当前项目的回放演示：
 
 ```bash
 npx @nebis/nebis demo --locale zh
@@ -30,12 +38,13 @@ npx @nebis/nebis demo --locale zh
 
 ## 目录
 
-- **起步** —— [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
+- **起步** —— [问题定位、适合谁与价值](#问题定位适合谁与价值) · [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
 - **日常使用** —— [日常工作流](#日常工作流) · [采用路径](#采用路径) · [命令概览](#命令概览)
 - **架构与信任** —— [宿主支持等级](#宿主支持等级) · [版本兼容矩阵](#版本兼容矩阵) · [知识层级](#知识层级) · [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信)
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
 - **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
+- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
 ## 三个工作流
@@ -69,7 +78,7 @@ nebis export --write                将记忆与技能导出到宿主目录
 
 ## 安装
 
-需要 **Node.js 20+**。两个包名不要混淆：`@nebis/cli` 是带 `nebis` 命令的内核；`@nebis/nebis` 只是与内核同版本绑定的 `npx` 引导入口。
+需要 **Node.js 20+**。两个包名不要混淆：`@nebis/cli` 是带 `nebis` 命令的内核；`@nebis/nebis` 只是与内核同版本绑定的 `npx` 引导入口。完整安装 → 采集 → 提案 → 审阅 → 导出 → 召回演练与每步成功判定见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。
 
 ### 全局安装并连接宿主
 
@@ -142,7 +151,7 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 注意：手工 `nebis record` 默认来源为 `agent`，不能用来证明宿主钩子已生效。
 
-`doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`reason`、`impact`、`remediation`、指向离线[错误恢复手册](docs/guides/recovery.zh-CN.md)对应条目的 `guide`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。错误恢复手册逐条列出安装/PATH 失败、Hook 未触发、MCP 配置无效、导出退出码 `3`、事务卡住、账本残行或哈希链失败、记忆损坏、权限/锁超时与不可用技能的症状、原因、影响、恢复步骤和验证命令。
+`doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`source`、`target`、`reason`、`impact`、`remediation`、指向离线[错误恢复手册](docs/guides/recovery.zh-CN.md)对应条目的 `guide`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。错误恢复手册逐条列出安装/PATH 失败、Hook 未触发、MCP 配置无效、导出退出码 `3`、事务卡住、账本残行或哈希链失败、记忆损坏、权限/锁超时与不可用技能的症状、原因、影响、恢复步骤和验证命令。[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 演示了首次采集 → 审阅 → 召回后如何核对这些诊断。
 
 ## 日常工作流
 
@@ -203,7 +212,17 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | **预览（仅配置生成）** | 可依据厂商文档生成配置，但尚未在真实宿主中运行验证。 |
 | **未验证** | 仅用于发现列表，本地未验证运行行为与配置结构。 |
 
-首批稳定试点宿主：**Claude Code、Codex CLI、opencode**。能力层级（`T0` / `T0*` / `T1`）只描述宿主能力，仅在正式承诺/已验证辅助宿主上展示：
+首批稳定试点宿主：**Claude Code、Codex CLI、opencode**。
+
+### 能力层级
+
+能力层级只描述宿主能做什么，与支持等级分开，且不代表已验证或正式承诺：
+
+- `T0`：完整钩子，含可在轮次结束阻塞或续跑的钩子（Claude Code、Codex CLI）。
+- `T0*`：按轮次触发钩子，但没有 `SessionEnd`（ZCode）。
+- `T1`：无原生轮次结束钩子；通过插件或 MCP 采集（opencode、DeepSeek Harness、WorkBuddy 桌面端）。
+
+预览与未验证宿主的能力层级显示 `—`；即使厂商文档描述了 hooks，预览宿主仍保持**预览（仅配置生成）**。夹具测试与配置生成都不构成真实宿主证据。
 
 | 工具 | 支持等级 | 能力层级 | 说明 |
 |---|---|---|---|
@@ -230,6 +249,8 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | WorkBuddy 桌面端 | ✓ | ✓ | ✓ | ✓ | 5.13.2（2026-12-21）—— 配置被识别、3/3 工具启用、真实 capture 记录、接受后导出上架技能并在下一任务召回命中（历史辅助证据） |
 
 正式承诺宿主的真实宿主版本、日期、命令与脱敏证据记录在 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)。`e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs` 等夹具测试使用模拟宿主载荷，**不是**真实宿主 E2E 证据。可用 `node scripts/verify-host-e2e.mjs <host> --json` 重新执行可选验证。
+
+精确版本与日期只对当次观测有效，不代表未测试版本自动成立；详见[版本兼容矩阵](#版本兼容矩阵)与[已知局限](docs/product/known-limitations.zh-CN.md)。
 
 ## 版本兼容矩阵
 
@@ -427,6 +448,8 @@ nebis remote provider doctor
 
 ## 已知局限
 
+集中清单见 [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md)。关键边界：静态发现是启发式的（不是运行时权限符合性证明，也不是通用 prompt-injection 检测），Windows 分支仅在 macOS 下完成测试覆盖，容器回放与真实宿主检查存在下文所述限制，且用户反馈不会静默改变召回排序。
+
 - **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
@@ -443,6 +466,8 @@ nebis remote provider doctor
 - **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）；已验证辅助（历史证据，P0-06 未复跑）。
 - **ZCode**：可选的桌面真机测试（不计入 `npm test`；`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2、复发证据、健康度与卸载流程；已验证辅助（历史证据，P0-06 未复跑）。
 - **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。已验证辅助（历史证据，P0-06 未复跑）。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。
+
+精确版本与日期连同脱敏证据记录在 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)，并汇总于[版本兼容矩阵](#版本兼容矩阵)；过往验证只对该宿主版本与日期有效。当前本机状态请重新运行验证脚本，Windows 与未测试组合仍按[已知局限](docs/product/known-limitations.zh-CN.md)标注为未验证。
 
 ### npm：作用域与七个受信任发布者
 

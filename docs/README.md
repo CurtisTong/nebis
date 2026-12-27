@@ -5,6 +5,7 @@
 
 ## 使用与试点
 
+- [首次使用闭环与 15 分钟验收指南](./guides/first-value.zh-CN.md)：从安装到 Capture → Proposal → Review → Recall 的可复现路径（`add`/`import`/`today`/`proposal`/`export`/`recall`）、每步成功判定、常见卡点、隔离演练与证据边界。
 - [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、团队策略、发布/回读流程与 CI 校验入口（含 [PR 门禁模板](./templates/team-repo-pr-gate.yml)）。
 - [错误恢复矩阵与运营手册](./guides/recovery.zh-CN.md)：安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务/账本/记忆损坏、权限与锁超时等场景的症状、原因、影响、恢复步骤与验证命令；`doctor` 诊断的 `guide` 字段链接到对应条目。
 - [存储备份、恢复与误操作保护规程](./guides/backup-restore.zh-CN.md)：`nebis ops backup` / `ops restore` 的预览、确认、清单校验、排除锁/临时文件、不覆盖既有备份与不删除额外新文件的边界，含可重复隔离演练与既有保护机制核对表。
@@ -12,6 +13,7 @@
 - [WorkBuddy 快速开始](./workbuddy-quickstart.zh-CN.md)：MCP 配置、引导 Skill、审阅与导出上传。
 - [宿主支持等级与真实 E2E 验证记录](./testing/product-validation.zh-CN.md)：正式承诺/已验证辅助/预览（仅配置生成）/未验证四级口径、首批三宿主（Claude Code、Codex CLI、opencode）真实版本/日期/命令/脱敏证据，以及夹具测试与真实宿主 E2E 的区别。
 - [版本兼容矩阵](./testing/version-compatibility.zh-CN.md)：工作区 7 个包的核心 lockstep 与外围独立 SemVer 关系、7 个宿主支持等级/实测版本/验证日期/证据、Node.js `>=20` 基线（CI Node 20/22、发布 Node 24）、已知限制与自动一致性守卫。
+- [已知局限与能力边界](./product/known-limitations.zh-CN.md)：集中说明静态启发式发现与运行时未观测、四级宿主支持等级与未验证/预览项、本地账本与备份边界、Windows/容器/网络/模型/反馈闭环限制，以及文档与发布边界。
 
 ## 架构与规格
 

@@ -3,10 +3,10 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PRODUCT-VALIDATION |
-| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)） |
+| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对） |
 | **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界与后续复核清单 |
 | **单一事实源** | `packages/cli/src/adapters.mjs`（元数据在 `adapters-catalog.mjs`） |
-| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **一句话口径**：`T0 / T0* / T1` 只说明宿主**能做什么**；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
 
@@ -39,6 +39,7 @@
 - 能力层级只描述宿主契约（是否有轮次结束阻塞钩子、是否需要插件）；它不等于支持等级，也不等于验证完成。
 - 夹具测试、`demo`、静态契约检查不得用来补足正式承诺宿主所需的真实 E2E 证据。
 - 真实宿主证据使用本地回环模型桩时，证明的是**宿主触发、钩子/插件运行、记录写入与上下文/响应链路**，不证明真实模型推理质量、真实供应商网络或账号行为。
+- 静态发现与运行时观测分开：技能内容模式发现标注 `heuristic`（启发式），运行时权限符合性 `runtimeConformance` 固定为未观测（`unobserved`）；本记录不覆盖运行时合规、技能安全或通用 prompt-injection 检测，完整口径见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
 
 ---
 
@@ -156,6 +157,9 @@ node scripts/verify-host-e2e.mjs all --json
 | opencode 2.x 自动召回 | 未支持；2.x 仅记录轮次；1.x 召回路径未重测 | 若宿主提供稳定 2.x 注入契约，再单独验证并更新 `recallCapabilities` 与证据。 |
 | opencode 1.x | 兼容代码保留，未在本轮重测 | 取得 1.x 环境后单独记录；未记录前不得外推 1.x 已验证。 |
 | 真实模型/网络 | 本轮使用本地回环模型桩，不覆盖真实供应商网络或模型行为 | 真实模型端到端体验属于独立效果验证，不混入宿主 hook 契约证据。 |
+| Windows 实机 | 未验证；目录联接、`cmd.exe`、命令引号与重定向检测分支已在 macOS 下测试覆盖，尚未在 Windows 运行 | 在真实 Windows 环境按本文件流程复核后再补充证据，不在那之前写成已验证。 |
+| Node.js 基线 | 版本矩阵对照 `engines.node`、CI 与发布配置记录 Node `>=20`；本机实测环境为 Node `v22.23.1`，未在本机复跑 Node 20 或 24 | 其他 Node 版本按 CI 矩阵与[版本兼容矩阵](./version-compatibility.zh-CN.md)记录，不据单机结果外推。 |
+| 真实新用户 15 分钟试用 | 未执行；P0-08 仅完成维护者隔离自动演练，见[首次使用闭环指南](../guides/first-value.zh-CN.md) | 试点阶段补真实用户耗时与反馈，不写成真实用户验证。 |
 | 跨宿主迁移 | P1-04 范围，不在 P0-06 完成声明内 | 按 P1-04 计划在真实三宿主中验证经验迁移、导出与召回。 |
 
 ---
@@ -164,3 +168,4 @@ node scripts/verify-host-e2e.mjs all --json
 
 - **2026-12-27**：建立文档（P0-06）。定义四级支持等级、三宿主首批正式承诺矩阵、夹具测试与真实 E2E 边界；记录 Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4 的真实宿主版本、日期、命令与脱敏证据；记录 opencode 2.6.x headless 记录子进程修复及 Cursor 降级为预览（仅配置生成）。
 - **2026-12-27（P0-07）**：新增[版本兼容矩阵](./version-compatibility.zh-CN.md)交叉索引，集中承载工作区包版本关系、全部宿主组合与 Node.js 基线；未新增或改写任何宿主实测证据，真实/夹具边界保持 P0-06 口径。
+- **2026-12-27（P0-09）**：核对并完善 P0-06 宿主验证证据与 P0-07 版本矩阵、`VERIFICATION` 元数据及 README 中英文表述的一致性；补充已知局限、首次闭环指南链接，并在缺口表区分 Windows 实机未验证、Node 22 单机实测与 CI 矩阵、真实新用户试用未执行；夹具测试/真实宿主 E2E/历史证据边界保持不变。
