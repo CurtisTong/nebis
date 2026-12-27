@@ -132,7 +132,7 @@ check('an adapter root declared by the host is discovered without a project node
   // executing the plugin; availability and the pkg version have to agree.
   const text = run(['doctor'], { cwd: empty, env }).stdout
   const escaped = dshPkgVersion.replace(/\./g, '\\.')
-  if (!new RegExp(`DeepSeek Harness\\s+T1\\s+external\\s+${escaped}`).test(text)) {
+  if (!new RegExp(`DeepSeek Harness\\s+verified-auxiliary\\s+T1\\s+external\\s+${escaped}`).test(text)) {
     throw new Error(`the profile install is not shown in the row:\n${text}`)
   }
   if (!/adapters: 6\/7 available/.test(text)) throw new Error(`availability did not count the profile install:\n${text}`)

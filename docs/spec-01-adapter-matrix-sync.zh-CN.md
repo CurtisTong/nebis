@@ -73,3 +73,10 @@
 2. `docs/archive/value-grill.zh-CN.md` 顶部清晰标明历史基线与 RFC-0002 后的关键差异，不再存在无说明的口径冲突。
 3. 故意修改 `README.zh-CN.md` 中任意宿主的 `✓` 为 `·` 时，守卫测试能够失败报错。
 4. 根目录运行 `npm test` 全部通过。
+
+---
+
+## 5. 后续修订
+
+- **2026-12-27（P0-06）**：在宿主验证矩阵之上新增 `supportLevel`（正式承诺 / 已验证辅助 / 预览（仅配置生成）/ 未验证）与 `evidence[]` 脱敏证据字段；首批稳定试点宿主明确为 Claude Code、Codex CLI、opencode；Cursor 降级为 `preview`（tier 不再展示 T0）；验证矩阵与真实 E2E 记录同步到根 README 中英文与 [docs/testing/product-validation.zh-CN.md](../testing/product-validation.zh-CN.md)。夹具测试仍只作为回归守卫，不冒充真实宿主 E2E。
+- **2026-12-27（P0-07）**：新增[版本兼容矩阵](./testing/version-compatibility.zh-CN.md)，集中列出 7 个工作区包版本关系、7 个宿主支持等级/能力层级/实测版本/验证日期/证据与 Node.js `>=20` 基线；`packages/cli/test/version-compatibility.mjs` 对照 `package.json`/`package-lock.json`/适配器元数据/插件清单/README 自动核对，并断言预览与未验证项不得写成已验证。命令面保持不变。

@@ -1,5 +1,35 @@
 import path from 'node:path'
 
+// Host support levels are intentionally separate from capability tiers (T0/T0*/T1):
+// a tier says what a host can do; a support level says what nebis has actually
+// exercised and promises to keep working. `committed` requires real-host E2E
+// evidence (trigger -> capture -> process -> return) recorded in VERIFICATION.
+export const SUPPORT_LEVELS = {
+  committed: {
+    label: 'Official commitment',
+    labelZh: '正式承诺',
+    definition: 'First-batch stable pilot host; real-host trigger, capture, process and return evidence recorded.',
+  },
+  'verified-auxiliary': {
+    label: 'Verified auxiliary',
+    labelZh: '已验证辅助',
+    definition: 'Has recorded verification evidence but is not one of the first-batch stable pilot commitments.',
+  },
+  preview: {
+    label: 'Preview (config only)',
+    labelZh: '预览（仅配置生成）',
+    definition: 'Configuration generation is available from documented host schema; no real host run has been observed.',
+  },
+  unverified: {
+    label: 'Unverified',
+    labelZh: '未验证',
+    definition: 'Listed for discovery only; neither runtime behaviour nor the configuration schema has been verified locally.',
+  },
+}
+
+/** The first-batch stable pilot hosts from P0-06. */
+export const PILOT_HOSTS = ['claude-code', 'codex', 'opencode']
+
 // 任务前注入和轮次结束记录分开报告。这里描述可用契约，不推断本机已启用或授信。
 export const recallCapabilities = {
   'claude-code': { event: 'UserPromptSubmit', optIn: 'nebis setup --tool claude-code --write' },
@@ -29,6 +59,7 @@ export const BUILTIN_ADAPTERS = [
   {
     id: 'claude-code',
     label: 'Claude Code',
+    supportLevel: 'committed',
     tier: 'T0',
     mechanism: 'config',
     translator: 'claude',
@@ -52,6 +83,7 @@ export const BUILTIN_ADAPTERS = [
   {
     id: 'codex',
     label: 'Codex CLI',
+    supportLevel: 'committed',
     tier: 'T0',
     mechanism: 'config',
     translator: 'generic',
@@ -81,7 +113,7 @@ export const BUILTIN_ADAPTERS = [
     },
     exportTargets: { project: ['.codex', 'skills'], user: ['.codex', 'skills'] },
     notes: [
-      'parsed by Codex 0.172.0 hooks/list: eventName sessionEnd, handlerType command, no warnings',
+      'parsed by Codex 0.179.0 hooks/list: eventName sessionEnd/userPromptSubmit, handlerType command, no warnings',
       'SessionEnd is clamped to 3s, so wiring uses timeout: 3',
       'does not run until trusted in /hooks: a marker hook wrote nothing before trust, under a real codex exec',
       'trust is bound to the command hash, so a new --command needs re-trusting',
@@ -92,7 +124,10 @@ export const BUILTIN_ADAPTERS = [
   {
     id: 'cursor',
     label: 'Cursor',
-    tier: 'T0',
+    supportLevel: 'preview',
+    // Preview only: no capability tier is shown as a commitment until a real
+    // Cursor session has been exercised.
+    tier: null,
     mechanism: 'config',
     translator: 'generic',
     capabilities: {},
@@ -113,6 +148,7 @@ export const BUILTIN_ADAPTERS = [
   {
     id: 'zcode',
     label: 'ZCode',
+    supportLevel: 'verified-auxiliary',
     tier: 'T0*',
     mechanism: 'config',
     translator: 'zcode',
@@ -157,6 +193,7 @@ export const BUILTIN_ADAPTERS = [
   {
     id: 'workbuddy',
     label: 'WorkBuddy',
+    supportLevel: 'verified-auxiliary',
     tier: 'T1',
     mechanism: 'mcp',
     capabilities: {},
@@ -225,6 +262,7 @@ export const KNOWN_EXTERNAL = [
   {
     id: 'deepseek-harness',
     label: 'DeepSeek Harness',
+    supportLevel: 'verified-auxiliary',
     tier: 'T1',
     mechanism: 'plugin',
     translator: 'generic',
@@ -244,6 +282,7 @@ export const KNOWN_EXTERNAL = [
   {
     id: 'opencode',
     label: 'opencode',
+    supportLevel: 'committed',
     tier: 'T1',
     mechanism: 'plugin',
     translator: 'generic',
@@ -256,8 +295,8 @@ export const KNOWN_EXTERNAL = [
     homeFiles: (home) => [path.join(home, '.config', 'opencode', 'plugin', 'nebis.js')],
     resume: 'no blocking end-of-turn hook — records on session execution end or session.idle, or use an external scheduler',
     notes: [
-      'plugin verified on opencode 2.5.0: { id, setup } + event.subscribe for session.execution.* and session.idle, session.context({sessionID}) → flat {type,text} / {type,content,tokens}',
-      'a headless `opencode run` emits execution.succeeded but never session.idle, so both ends of a turn are subscribed and deduped',
+      'plugin verified on opencode 2.6.4: { id, setup } + event.subscribe for session.execution.* and session.idle, session.context({sessionID}) → flat {type,text} / {type,content,tokens}',
+      'a headless `opencode run` emits execution.succeeded but never session.idle, and 2.6.x tears down child processes before async handlers settle; the recorder spawns detached so the one-shot record still lands',
       '1.x path kept for compatibility (server() + session.messages({path:{id}}) → {data:[{info,parts}]}), not re-measured against a 1.x host',
       'plugin: process-internal JS, spawns the kernel on a turn boundary',
       'a failing bash call is status "completed" with metadata.exit',
@@ -277,30 +316,50 @@ export const KNOWN_EXTERNAL = [
 export const VERIFICATION = {
   'claude-code': {
     tier: 'T0',
+    supportLevel: 'committed',
     levels: { schema: true, runtime: true, events: true, e2e: true },
-    testedVersion: '2.1.332',
-    testedAt: '2026-12-21',
-    verifiedOn: 'Claude Code 2.1.332 (real `claude -p` SessionEnd; native transcript)',
+    testedVersion: '2.1.358',
+    testedAt: '2026-12-27',
+    verifiedOn: 'Claude Code 2.1.358 (isolated `claude -p` with loopback model stub; UserPromptSubmit recall + SessionEnd native-hook record)',
+    evidence: [{
+      version: '2.1.358',
+      date: '2026-12-27',
+      command: 'node scripts/verify-host-e2e.mjs claude-code --json',
+      result: 'trigger=UserPromptSubmit+SessionEnd; capture=tool=claude-code source=native-hook; process=doctor live, status counter 1, reflect records 1; return=seeded recall marker reached loopback model request and reply returned SAW_RECALL',
+      model: 'loopback stub (local 127.0.0.1; no real model, credentials or network)',
+      sanitized: true,
+    }],
     gaps: [],
   },
   codex: {
     tier: 'T0',
+    supportLevel: 'committed',
     levels: { schema: true, runtime: true, events: true, e2e: true },
-    testedVersion: '0.172.0',
-    testedAt: '2026-12-21',
+    testedVersion: '0.179.0',
+    testedAt: '2026-12-27',
     verifiedOn:
-      'codex-cli 0.172.0 (a `/hooks`-trusted run recorded a native-hook record end to end, no bypass flag)',
+      'codex-cli 0.179.0 (isolated /hooks-trusted `codex exec` with loopback model stub; recall + native-hook record end to end, no bypass flag)',
+    evidence: [{
+      version: '0.179.0',
+      date: '2026-12-27',
+      command: 'node scripts/verify-host-e2e.mjs codex --json',
+      result: 'trigger=hooks/list trustStatus trusted for sessionEnd+userPromptSubmit; capture=tool=codex source=native-hook; process=doctor live, status counter 1, reflect records 1; return=seeded recall marker reached loopback model request and reply returned SAW_RECALL',
+      model: 'loopback stub (local 127.0.0.1; no real model, credentials or network)',
+      sanitized: true,
+    }],
     // First use on a machine still needs `/hooks` trust — Codex runs an untrusted
     // hook as a no-op and says nothing. That is a setup step, not a gap in what
     // the adapter can do, so it belongs in the notes and not here.
     gaps: [],
   },
   cursor: {
-    tier: 'T0',
+    tier: null,
+    supportLevel: 'preview',
     levels: { schema: false, runtime: false, events: false, e2e: false },
     testedVersion: null,
     testedAt: null,
     verifiedOn: null,
+    evidence: [],
     gaps: [
       'schema: no Cursor install was available: the schema follows the vendor docs and nothing has been run',
       'runtime: no Cursor install was available to run the wired hook',
@@ -310,10 +369,12 @@ export const VERIFICATION = {
   },
   zcode: {
     tier: 'T0*',
+    supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: false, e2e: false },
     testedVersion: '0.18.0',
     testedAt: '2026-12-21',
     verifiedOn: 'ZCode 0.18.0 (real `zcode -p` Stop payload recorded)',
+    evidence: [],
     gaps: [
       'events: Stop alone lacks tool results and corrections. Opt into UserPromptSubmit and PostToolUseFailure with --auto-recall.',
       'e2e: the legacy Stop-only configuration cannot capture learnable failures by itself',
@@ -321,27 +382,40 @@ export const VERIFICATION = {
   },
   'deepseek-harness': {
     tier: 'T1',
+    supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: true, e2e: true },
     testedVersion: '0.2.2-rc.5',
     testedAt: '2026-12-21',
     verifiedOn: 'DeepSeek Harness 0.2.2-rc.5 (plugin on session/event, a real turn recorded)',
+    evidence: [],
     gaps: [],
   },
   opencode: {
     tier: 'T1',
+    supportLevel: 'committed',
     levels: { schema: true, runtime: true, events: true, e2e: true },
-    testedVersion: '2.5.0',
-    testedAt: '2026-12-21',
-    verifiedOn: 'opencode 2.5.0 ({ id, setup } + event.subscribe + session.context); the 1.x server() path is kept but not re-measured',
+    testedVersion: '2.6.4',
+    testedAt: '2026-12-27',
+    verifiedOn: 'opencode 2.6.4 (`opencode run --standalone` with loopback model stub; plugin recorded a plugin record end to end; 1.x server() path kept but not re-measured)',
+    evidence: [{
+      version: '2.6.4',
+      date: '2026-12-27',
+      command: 'node scripts/verify-host-e2e.mjs opencode --json',
+      result: 'trigger=opencode run --standalone loaded .opencode/plugin/nebis.js; capture=tool=opencode source=plugin; process=doctor live, status counter 1, reflect records 1; return=loopback model reply returned STUB_OK (2.x has no automatic recall injection)',
+      model: 'loopback stub (local 127.0.0.1; no real model, credentials or network)',
+      sanitized: true,
+    }],
     gaps: [],
   },
   workbuddy: {
     tier: 'T1',
+    supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: true, e2e: true },
     testedVersion: '5.13.2',
     testedAt: '2026-12-21',
     verifiedOn:
       'WorkBuddy 5.13.2 desktop (real mcp.json accepted and nebis shown green with 3/3 tools; real capture recorded; accepted proposal exported and skills uploaded, then recalled in the next task)',
+    evidence: [],
     gaps: [],
   },
 }

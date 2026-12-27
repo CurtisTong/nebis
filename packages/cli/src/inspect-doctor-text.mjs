@@ -81,10 +81,10 @@ export function doctorTextEn({
         : `${problemSummary.total} — ${problemSummary.groups.map((group) => `${group.label} ${group.count}`).join(', ')}`
     }`,
     '',
-    'adapter            tier  source    pkg version  s r e 2e  status',
+    'adapter            support     tier  source    pkg version  s r e 2e  status',
     ...rows.map(
       (r) =>
-        `${r.label.padEnd(18)} ${r.tier.padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${verificationBadge(r.verification)}   ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
+        `${r.label.padEnd(18)} ${String(r.supportLevel ?? 'unverified').padEnd(11)} ${String(r.tier ?? '—').padEnd(5)} ${r.source.padEnd(9)} ${(r.packageVersion ?? '-').padEnd(12)} ${verificationBadge(r.verification)}   ${r.verdict}${r.lastSeen ? `  last=${r.lastSeen}` : ''}`,
     ),
     ...rows
       .filter((r) => r.verdict === 'configured-mcp-awaiting-use')

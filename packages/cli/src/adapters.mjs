@@ -33,12 +33,18 @@ import path from 'node:path'
  *   e2e      a real host session produced a record that reached the store's
  *            reflection window
  *
+ * Support levels (`committed` / `verified-auxiliary` / `preview` / `unverified`)
+ * are separate from both capability tiers and the four verification levels:
+ * only hosts with real-host trigger -> capture -> process -> return evidence
+ * may be marked `committed`, and preview/unverified hosts must not present a
+ * capability tier as a commitment.
+ *
  * A `false` level carries a `gaps` sentence saying what is missing, so "not
  * verified" is never mistaken for "verified and fine".
  */
 
-import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, VERIFICATION, recallCapabilities } from './adapters-catalog.mjs'
-export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, VERIFICATION } from './adapters-catalog.mjs'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, recallCapabilities } from './adapters-catalog.mjs'
+export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION } from './adapters-catalog.mjs'
 
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
@@ -199,7 +205,8 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null } = {}) {
       const declared = installed.capabilities && typeof installed.capabilities === 'object' ? installed.capabilities : {}
       return {
         ...installed,
-        // 已安装清单可能早于新字段：内核随包声明的能力与保护路径仍然成立。
+        // 已安装清单可能早于新字段：内核随包声明的支持等级、能力与保护路径仍然成立。
+        supportLevel: installed.supportLevel ?? stub.supportLevel,
         capabilities: { ...stub.capabilities, ...declared },
         protectedPaths: [...new Set([
           ...(Array.isArray(stub.protectedPaths) ? stub.protectedPaths : []),
@@ -425,6 +432,7 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   })
   const measured = desktop ? {
     tier: 'T0*',
+    supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: true, e2e: true },
     testedVersion: '4.2.0',
     testedAt: '2026-12-21',
@@ -455,9 +463,17 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
   }
 
   const recall = Object.hasOwn(recallCapabilities, adapter.id) ? recallCapabilities[adapter.id] : { gap: 'No confirmed task hook.' }
+  const supportLevel = measured?.supportLevel ?? adapter.supportLevel ?? 'unverified'
+  const support = SUPPORT_LEVELS[supportLevel] ?? SUPPORT_LEVELS.unverified
+  const supportEvidence = Array.isArray(measured?.evidence)
+    ? measured.evidence.map((entry) => ({ ...entry }))
+    : []
   return {
     id: adapter.id,
     label: adapter.label,
+    supportLevel,
+    supportLabel: support.label,
+    supportLabelZh: support.labelZh,
     tier: adapter.tier,
     mechanism: adapter.mechanism,
     autoRecall: { supported: Boolean(recall.event), event: recall.event ?? null, optIn: recall.optIn ?? null, gap: recall.gap ?? null },
@@ -472,6 +488,7 @@ export function inspect(adapter, { cwd = process.cwd(), home = os.homedir() } = 
     verifiedOn: measured?.verifiedOn ?? adapter.verifiedOn ?? null,
     testedVersion: measured?.testedVersion ?? adapter.testedVersion ?? null,
     testedAt: measured?.testedAt ?? adapter.testedAt ?? null,
+    supportEvidence,
     gaps,
     // How many of the four levels hold. `4/4` and `1/4` are the numbers a reader
     // compares; the booleans are what a script branches on.

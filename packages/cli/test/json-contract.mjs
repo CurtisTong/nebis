@@ -206,8 +206,8 @@ export const JSON_CONTRACT = {
     array: true,
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
     allowed: [
-      'id', 'label', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
-      'verification', 'verified', 'verifiedOn', 'testedVersion', 'testedAt', 'gaps', 'autoRecall',
+      'id', 'label', 'supportLevel', 'supportLabel', 'supportLabelZh', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
+      'verification', 'verified', 'verifiedOn', 'testedVersion', 'testedAt', 'supportEvidence', 'gaps', 'autoRecall',
     ],
   },
   versions: { required: ['versions', 'foreign'], allowed: ['versions', 'foreign'] },

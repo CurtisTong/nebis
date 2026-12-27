@@ -344,7 +344,15 @@ function emit(record, command, commandArgs = [], cwd = undefined) {
     // record; losing it silently is the one failure mode this adapter promises
     // not to have.
     const run = (dir, canRetry) => {
+      // opencode 2.6.x tears down a headless `run` server as soon as the turn
+      // ends and sends SIGTERM to its non-detached children before the async
+      // event handler finishes. Detaching lets the one-shot `nebis record`
+      // child finish writing the queue record after the host exits; it is not a
+      // daemon and still exits on its own (and on the 30s timeout while the
+      // host is alive).
       const child = spawn(command, [...commandArgs, 'record', '--tool', 'opencode', '--source', 'plugin', '--json'], {
+        detached: true,
+        windowsHide: true,
         stdio: ['pipe', 'ignore', 'pipe'],
         // Run where the session lived, so the kernel's project detection does not
         // inherit the server's working directory.

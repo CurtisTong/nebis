@@ -3,6 +3,9 @@
   "version": "0.6.3",
   "description": "opencode adapter for nebis — emits a normalized record on session.idle.",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "main": "nebis.js",
   "exports": {
     ".": "./nebis.js",

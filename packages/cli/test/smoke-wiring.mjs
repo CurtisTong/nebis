@@ -561,14 +561,14 @@ check('each tool gets the hook in its own nesting shape', () => {
   if (!codex.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command?.includes('codex')) throw new Error('codex shape')
 })
 
-check('Codex and Cursor are documented but unrun; ZCode is verified', () => {
-  for (const id of ['codex', 'cursor']) {
+check('Cursor stays config-only preview; verified hosts report their wiring schema', () => {
+  const cursor = JSON.parse(wt(['adapters', '--apply', '--tool', 'cursor'], { env: envWithNebis }).stdout)
+  if (cursor.plans[0].verified !== false) throw new Error('cursor should not claim a real run')
+  if (cursor.plans[0].documented !== true) throw new Error('cursor should be marked documented')
+  for (const id of ['codex', 'zcode']) {
     const out = JSON.parse(wt(['adapters', '--apply', '--tool', id], { env: envWithNebis }).stdout)
-    if (out.plans[0].verified !== false) throw new Error(`${id} should not claim a real run`)
-    if (out.plans[0].documented !== true) throw new Error(`${id} should be marked documented`)
+    if (out.plans[0].verified !== true) throw new Error(`${id} should be marked verified`)
   }
-  const zcode = JSON.parse(wt(['adapters', '--apply', '--tool', 'zcode'], { env: envWithNebis }).stdout)
-  if (zcode.plans[0].verified !== true) throw new Error('zcode should be marked verified')
 })
 
 check('Codex wiring tells the user the hook needs /hooks trust', () => {

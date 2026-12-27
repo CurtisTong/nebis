@@ -495,9 +495,10 @@ export const PLUGIN_INSTALL = {
 
 export const STRATEGIES = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
-  // Codex parses the file but refuses to run an untrusted non-managed hook, so
-  // the plan has to say so instead of leaving the user with a silent no-op.
-  codex: { merge: mergeCodex, unwire: unwireCodex, verified: false, documented: true },
+  // Codex parses the file and, after persisted /hooks trust, runs it for real;
+  // an untrusted non-managed hook is still a silent no-op, so the plan keeps
+  // needsTrust and the /hooks reminder.
+  codex: { merge: mergeCodex, unwire: unwireCodex, verified: true, documented: true },
   cursor: { merge: mergeCursor, unwire: unwireCursor, verified: false, documented: true },
   zcode: { merge: mergeZcode, unwire: unwireZcode, verified: true, documented: true, removalText: zcodeRemovalText },
 }

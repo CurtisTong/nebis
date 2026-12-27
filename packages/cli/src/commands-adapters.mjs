@@ -135,6 +135,8 @@ export function cmdAdapters(flags, cwd) {
     return {
       id: a.id,
       label: a.label,
+      supportLevel: detail?.supportLevel ?? a.supportLevel ?? 'unverified',
+      supportLabel: detail?.supportLabel ?? null,
       tier: a.tier,
       mechanism: a.mechanism,
       source: a.source,
@@ -146,6 +148,7 @@ export function cmdAdapters(flags, cwd) {
       verifiedOn: detail?.verifiedOn ?? null,
       testedVersion: detail?.testedVersion ?? null,
       testedAt: detail?.testedAt ?? null,
+      supportEvidence: detail?.supportEvidence ?? [],
       gaps: detail?.gaps ?? [],
       autoRecall: detail?.autoRecall,
     }
@@ -154,12 +157,13 @@ export function cmdAdapters(flags, cwd) {
     rows,
     flags.json,
     [
-      'id                  tier  mechanism  source    pkg version  s r e 2e',
+      'id                  support     tier  mechanism  source    pkg version  s r e 2e',
       ...rows.map(
         (r) =>
-          `${r.id.padEnd(20)} ${r.tier.padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
+          `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.tier ?? '—').padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
       ),
       '',
+      'support=committed|verified-auxiliary|preview|unverified  (preview/unverified rows show no committed tier)',
       's=schema  r=runtime  e=events  2e=end to end — checks actually performed on this machine',
       'a dot is "not verified", not "broken"; `nebis doctor` names what is missing',
       '',

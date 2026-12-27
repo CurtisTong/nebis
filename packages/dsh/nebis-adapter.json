@@ -1,6 +1,7 @@
 {
   "id": "deepseek-harness",
   "label": "DeepSeek Harness",
+  "supportLevel": "verified-auxiliary",
   "tier": "T1",
   "mechanism": "plugin",
   "capabilities": {

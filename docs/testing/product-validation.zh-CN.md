@@ -1,0 +1,166 @@
+# 宿主支持等级与真实 E2E 验证记录
+
+| 字段 | 内容 |
+| --- | --- |
+| **文档编号** | PRODUCT-VALIDATION |
+| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)） |
+| **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界与后续复核清单 |
+| **单一事实源** | `packages/cli/src/adapters.mjs`（元数据在 `adapters-catalog.mjs`） |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+
+> **一句话口径**：`T0 / T0* / T1` 只说明宿主**能做什么**；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
+
+---
+
+## 1. 支持等级定义
+
+| 支持等级（代码值） | 中文 | 英文 | 含义 |
+| --- | --- | --- | --- |
+| `committed` | **正式承诺** | Official commitment | 首批稳定试点宿主；已记录真实宿主“触发 → 采集 → 处理 → 返回结果”证据，并由 `VERIFICATION` 元数据与测试守卫。 |
+| `verified-auxiliary` | **已验证辅助** | Verified auxiliary | 有历史验证记录，但不属于首批稳定试点承诺；不因历史记录自动升级为正式承诺。 |
+| `preview` | **预览（仅配置生成）** | Preview (config only) | 可依据厂商文档生成配置，但没有真实宿主运行证据；不得展示为 T0 或正式承诺。 |
+| `unverified` | **未验证** | Unverified | 仅用于发现列表；运行行为与配置结构均未在本地验证。 |
+
+首批三个稳定试点宿主为 **Claude Code、Codex CLI、opencode**。当前矩阵：
+
+| 宿主 | 支持等级 | 能力层级 | 状态说明 |
+| --- | --- | --- | --- |
+| Claude Code | 正式承诺 | T0 | 2026-12-27 完成真实宿主验证（2.1.358，回环模型桩）。 |
+| Codex CLI | 正式承诺 | T0 | 2026-12-27 完成真实宿主验证（0.179.0，`/hooks` 持久授信后运行，无绕过参数）。 |
+| opencode | 正式承诺 | T1 | 2026-12-27 完成真实宿主验证（2.6.4，`opencode run --standalone`，修复 headless 退出时记录子进程被终止的问题）。 |
+| ZCode | 已验证辅助 | T0* | 历史证据 0.18.0 / 4.2.0 桌面端回环测试（2026-12-21）；P0-06 未复跑。 |
+| DeepSeek Harness | 已验证辅助 | T1 | 历史证据 0.2.2-rc.5（2026-12-21）；P0-06 未复跑。 |
+| WorkBuddy 桌面端 | 已验证辅助 | T1 | 历史证据 5.13.2（2026-12-21）；P0-06 未复跑。 |
+| Cursor | 预览（仅配置生成） | — | 仅有按厂商文档生成的配置结构；本地无 Cursor 运行证据，不再以 T0 展示。 |
+
+**边界提醒**：
+
+- `Verified` / 4/4 只说明该宿主链路在上述版本和环境下被实际观察到，不代表所有未来版本、操作系统或模型配置都自动成立。
+- 能力层级只描述宿主契约（是否有轮次结束阻塞钩子、是否需要插件）；它不等于支持等级，也不等于验证完成。
+- 夹具测试、`demo`、静态契约检查不得用来补足正式承诺宿主所需的真实 E2E 证据。
+- 真实宿主证据使用本地回环模型桩时，证明的是**宿主触发、钩子/插件运行、记录写入与上下文/响应链路**，不证明真实模型推理质量、真实供应商网络或账号行为。
+
+---
+
+## 2. 夹具测试与真实宿主 E2E 的区别
+
+### 2.1 什么是真实宿主 E2E
+
+一次真实验证必须同时观察到四个阶段：
+
+1. **触发（trigger）**：真实宿主进程（CLI/桌面端）执行会话，并由宿主自己调用已接入的 hook/加载已安装的 plugin。
+2. **采集（capture）**：宿主侧触发后，队列中产生记录，且 `tool` 与 `source` 符合预期（原生钩子为 `native-hook`，插件为 `plugin`）。
+3. **处理（process）**：内核正确解析记录；`nebis doctor --json` 将该宿主标记为 `live`，`status` 计数前进，`reflect --json` 能读到该记录。
+4. **返回结果（return）**：宿主返回模型响应；对支持自动召回的宿主（Claude Code、Codex CLI）还要观察到种子技能的召回标记进入模型请求并影响返回结果。opencode 2.x 当前只记录轮次，不支持自动召回注入，因此只要求真实模型响应返回与记录链路成立，不冒充召回注入已验证。
+
+### 2.2 哪些测试是夹具测试（不是真实宿主 E2E）
+
+| 测试 | 实际做了什么 | 不能证明什么 |
+| --- | --- | --- |
+| `packages/cli/test/e2e-hosts.mjs` | 模拟 Cursor/OpenCode 宿主载荷、直接调用 `nebis hook` 或传入模拟 plugin context | 真实宿主二进制是否加载配置、是否触发 hook/plugin |
+| `packages/cli/test/e2e-host-consistency.mjs` | 把同一份 fixture transcript 直接喂给三个宿主的 `nebis hook`，比较队列/召回/审计结果 | 真实 Claude Code / Codex / Cursor 进程运行 |
+| `packages/cli/test/adapter-contracts.mjs` | 契约元数据、直接调用 hook、模拟 plugin 模块导出 | 真实宿主触发链 |
+| `packages/cli/test/plugins.mjs` | 进程内模拟 DSH/opencode 事件与上下文 | 真实 DSH / opencode 宿主进程 |
+| `packages/cli/test/zcode-desktop.mjs` | 可选的真机 ZCode 桌面端测试（回环模型桩） | 不能替代当前 P0-06 三宿主的新鲜证据；且不属于 `npm test` 默认执行 |
+
+这些测试仍有价值：它们防止内核在无宿主环境下回归；但 README、支持等级和验证记录中不得称其为“真实宿主 E2E”。
+
+---
+
+## 3. 首批正式承诺宿主的真实证据
+
+验证日期：**2026-12-27**（本机 macOS 15.7.7 x86_64，仓库当前源码）。
+验证命令统一为可重复脚本：
+
+```bash
+node scripts/verify-host-e2e.mjs claude-code --json
+node scripts/verify-host-e2e.mjs codex --json
+node scripts/verify-host-e2e.mjs opencode --json
+# 或一次跑三个：
+node scripts/verify-host-e2e.mjs all --json
+```
+
+> 脚本使用临时 `HOME`/`USERPROFILE` 与各宿主配置目录、清除 `NEBIS_*` / `DSH_*` / `OPENCODE*` / `ANTHROPIC_*` / `CLAUDE_*` / `CODEX_*` 环境变量，并只连接 `127.0.0.1` 上的回环模型桩；不提交真实路径、凭据、私有会话内容或完整转录。若宿主可执行文件不在 `PATH`，用 `NEBIS_CLAUDE_BIN` / `NEBIS_CODEX_BIN` / `NEBIS_OPENCODE_BIN` 指定。
+
+### 3.1 Claude Code
+
+| 字段 | 记录 |
+| --- | --- |
+| 宿主版本 | Claude Code `2.1.358`（`claude --version`） |
+| 验证日期 | `2026-12-27` |
+| 命令 | `NEBIS_CLAUDE_BIN=<claude-executable> node scripts/verify-host-e2e.mjs claude-code --json`（`claude` 已在 `PATH` 时可省略环境变量） |
+| 隔离方式 | 临时 `HOME`/`USERPROFILE`、`CLAUDE_CONFIG_DIR=<tmp>`、清除 `ANTHROPIC_*`/`CLAUDE_*`；使用本地回环 Anthropic Messages 桩，无真实模型、凭据或外网 |
+| 脱敏结果 | `trigger=UserPromptSubmit+SessionEnd`；`capture=tool=claude-code source=native-hook`；`process=doctor verdict=live, recorded=1, statusCounter=1, reflectRecords=1`；`return=SAW_RECALL`（种子技能召回标记进入模型请求，返回 `SAW_RECALL`） |
+
+说明：本机全局 npm 安装的旧版 `2.1.228` 原生二进制无法启动，因此本次验证在临时目录隔离安装了 `2.1.358` 后通过 `NEBIS_CLAUDE_BIN` 执行；未修改全局安装。后续复核需要可用的 `claude` 可执行文件。
+
+### 3.2 Codex CLI
+
+| 字段 | 记录 |
+| --- | --- |
+| 宿主版本 | Codex CLI `0.179.0`（`codex --version`） |
+| 验证日期 | `2026-12-27` |
+| 命令 | `node scripts/verify-host-e2e.mjs codex --json` |
+| 隔离方式 | 临时 `HOME`/`USERPROFILE`、`CODEX_HOME=<tmp>`；清除 `OPENAI_*`/`NEBIS_*` 等环境变量；本地回环 Responses 桩 |
+| 授信检查 | 通过 `codex app-server` 的 `hooks/list` 确认写入的 `sessionEnd` 与 `userPromptSubmit` 均被解析，且在临时 `CODEX_HOME/config.toml` 持久化信任后 `trustStatus=trusted`；未使用 `--dangerously-bypass-hook-trust` |
+| 脱敏结果 | `trigger=sessionEnd+userPromptSubmit`；`capture=tool=codex source=native-hook`；`process=doctor verdict=live, recorded=1, statusCounter=1, reflectRecords=1`；`return=SAW_RECALL`（召回标记进入模型请求并返回 `SAW_RECALL`） |
+
+说明：真实用户首次接入仍必须在 Codex 交互界面运行 `/hooks` 完成授信；命令变更后信任哈希变化，需要重新授信。脚本在临时配置中写入同一持久化信任结构只用于隔离验证，不代表 CLI 可以替代 `/hooks` 交互授信。
+
+### 3.3 opencode
+
+| 字段 | 记录 |
+| --- | --- |
+| 宿主版本 | opencode `2.6.4`（`opencode --version`） |
+| 验证日期 | `2026-12-27` |
+| 命令 | `node scripts/verify-host-e2e.mjs opencode --json` |
+| 隔离方式 | 临时 `HOME`/`USERPROFILE` 与独立 `XDG_*` 目录、清除 `OPENCODE*` 环境变量；`opencode run --standalone`；本地回环 Chat Completions 桩 |
+| 脱敏结果 | `trigger=opencode run --standalone` 加载 `.opencode/plugin/nebis.js`；`capture=tool=opencode source=plugin`；`process=doctor verdict=live, recorded=1, statusCounter=1, reflectRecords=1`；`return=STUB_OK`（宿主返回模型响应；2.x 自动召回注入未声明为已验证） |
+
+说明：opencode 2.6.x 在 headless `run` 结束时会对子进程组发送 `SIGTERM`，此前插件异步记录子进程会被提前终止导致队列为空。已在 `packages/opencode/nebis.js` 中把一次性记录子进程设为 detached（不常驻、不联网，仍保留 30 秒超时），并用上述真实 2.6.4 运行确认记录落盘。opencode 2.x 当前仅记录轮次；1.x `server()` 路径保留兼容但未重新实测。
+
+### 3.4 结构化元数据中的证据
+
+同样的版本、日期、命令与脱敏结果保存在 `packages/cli/src/adapters-catalog.mjs` 的 `VERIFICATION[host].evidence[]` 中，并随 `nebis adapters --json` / `nebis doctor --json` 的 `supportLevel`、`supportEvidence` 字段暴露；`packages/cli/test/rfc-guards.mjs` 与 `packages/cli/test/host-support.mjs` 会校验正式承诺宿主必须有完整、脱敏的证据记录。
+
+本文档保留真实宿主 E2E 的证据细节；包版本关系、全部宿主（含预览/未验证项）与 Node.js 基线的集中索引见[版本兼容矩阵](./version-compatibility.zh-CN.md)，两份文档由 `host-support.mjs` 与 `version-compatibility.mjs` 共同守卫。
+
+---
+
+## 4. 后续复核与新增宿主核对清单
+
+1. **确认环境与版本**：运行宿主 `--version`，记录可执行文件是否为真实宿主 CLI/桌面端；不要把模拟器、库调用或夹具当成宿主。
+2. **准备隔离环境**：使用临时 `HOME`/`USERPROFILE`，清除 `NEBIS_*`、`DSH_*`、`OPENCODE*`、`ANTHROPIC_*`、`CLAUDE_*`、`CODEX_*` 等环境变量；不写入个人真实存储。
+3. **执行真实链路**：运行 `node scripts/verify-host-e2e.mjs <host> --json`（或按下文手工步骤）。脚本必须同时通过 trigger、capture、process、return 四项检查；失败时如实记录失败原因，不得改成“已验证”。
+4. **核对返回结果**：确认宿主真实返回模型响应；Claude/Codex 还需确认种子召回标记进入模型请求并影响响应。opencode 2.x 若仍不支持自动召回，需在证据中注明 `recallInjection: not-supported-on-opencode-2.x`。
+5. **脱敏并落档**：只记录宿主版本、日期、命令、隔离方式与脱敏后的结果；禁止提交真实路径、用户名、API Key、私有会话正文或完整对话转录。更新 `VERIFICATION` 的 `testedVersion`、`testedAt`、`verifiedOn`、`evidence` 与 `supportLevel`。
+6. **同步所有矩阵**：同步 `packages/cli/src/adapters-catalog.mjs`、`README.md`、`README.zh-CN.md`、本文件与 `docs/README.md` 索引；必要时更新 [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) 的修订记录。
+7. **测试守卫**：运行受影响 adapter 测试与 `npm test`，确保 `rfc-guards.mjs`、`host-support.mjs`、`smoke.mjs`、`smoke-adapters.mjs` 通过。
+8. **失败即降级**：无法运行或无法观察到完整四段证据时，将支持等级降为 `preview` 或 `unverified`，补齐 `gaps` 与文档说明；不得保留“正式承诺”或未经验证的 T0 展示。
+
+### 4.1 手工复核要点（脚本之外）
+
+- **Claude Code**：`nebis adapters --apply --write --scope user --tool claude-code --auto-recall`；确认真实 `claude -p` 会话后队列有 `tool=claude-code,source=native-hook`，`doctor --json` 为 `live`。
+- **Codex CLI**：写 `~/.codex/hooks.json` 后在 Codex 中运行 `/hooks` 授信；确认真实 `codex exec` 会话有 `tool=codex,source=native-hook` 记录，且未使用绕过授信参数。
+- **opencode**：`nebis adapters --apply --write --scope project --tool opencode` 写出 `.opencode/plugin/nebis.js`；确认 `opencode run --standalone` 会话结束后队列有 `tool=opencode,source=plugin` 记录（记录子进程允许在宿主退出后短暂完成写入）。
+
+---
+
+## 5. 当前缺口与下一步
+
+| 项目 | 当前状态 | 下一步 |
+| --- | --- | --- |
+| Cursor | 预览（仅配置生成），0/4；无本地真实运行 | 取得真实 Cursor 环境后按本文件流程验证；在此之前保持 `supportLevel: "preview"` 且不展示 T0。 |
+| ZCode | 已验证辅助，历史 CLI/桌面证据（2026-12-21），P0-06 未复跑 | 需要时重新运行 `zcode-desktop.mjs` 并补充新鲜证据；不要把桌面回环结果写成三宿主通用结论。 |
+| DeepSeek Harness / WorkBuddy | 已验证辅助，历史证据（2026-12-21），P0-06 未复跑 | 后续版本升级后按清单重新核验并记录版本/日期。 |
+| opencode 2.x 自动召回 | 未支持；2.x 仅记录轮次；1.x 召回路径未重测 | 若宿主提供稳定 2.x 注入契约，再单独验证并更新 `recallCapabilities` 与证据。 |
+| opencode 1.x | 兼容代码保留，未在本轮重测 | 取得 1.x 环境后单独记录；未记录前不得外推 1.x 已验证。 |
+| 真实模型/网络 | 本轮使用本地回环模型桩，不覆盖真实供应商网络或模型行为 | 真实模型端到端体验属于独立效果验证，不混入宿主 hook 契约证据。 |
+| 跨宿主迁移 | P1-04 范围，不在 P0-06 完成声明内 | 按 P1-04 计划在真实三宿主中验证经验迁移、导出与召回。 |
+
+---
+
+## 6. 修订记录
+
+- **2026-12-27**：建立文档（P0-06）。定义四级支持等级、三宿主首批正式承诺矩阵、夹具测试与真实 E2E 边界；记录 Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4 的真实宿主版本、日期、命令与脱敏证据；记录 opencode 2.6.x headless 记录子进程修复及 Cursor 降级为预览（仅配置生成）。
+- **2026-12-27（P0-07）**：新增[版本兼容矩阵](./version-compatibility.zh-CN.md)交叉索引，集中承载工作区包版本关系、全部宿主组合与 Node.js 基线；未新增或改写任何宿主实测证据，真实/夹具边界保持 P0-06 口径。

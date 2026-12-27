@@ -254,3 +254,4 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 - **2026-12-26**：社区调研后修订阶段 3 候选顺序：整包完整性/provenance 列为 P0 前置，增加外部扫描结果适配与执行证据接入契约（P1），C4 降级为 P2 前置后再评估，AEOP 保持最低优先级；详见 [研究备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md)。
 - **2026-12-26**：阶段 1 实现完成（[SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)）：`doctor --skills` 逐技能信任报告、`export` 与 `remote team validate` 统一准入、`policy.skills.staticFindings` 策略与多公钥轮换；阶段 2+ 仍未启动。
 - **2026-12-26**：阶段 2 实现完成（[SPEC-16](./spec-16-enterprise-governance-control-plane.zh-CN.md)）：`policy.skills` 技能/签名者白黑名单、限时静态发现审批豁免、`report --skill-admissions` 离线审计、CI 机器可读信任报告模板与宿主写入前预检；阶段 1→2 采用门槛仍需试点/反馈清单验证，阶段 3 未启动。
+- **2026-12-27**：P0-06 补充宿主支持等级与真实 E2E 证据口径（[product-validation](./testing/product-validation.zh-CN.md)）：首批稳定试点宿主为 Claude Code、Codex CLI、opencode；Cursor 仅为预览（仅配置生成）；真实宿主证据与夹具测试分开记录；本 RFC 的定位、C1–C4 边界与阶段结论不变。

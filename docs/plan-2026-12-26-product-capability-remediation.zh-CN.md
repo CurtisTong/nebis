@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PLAN-2026-12-26-PRODUCT-CAPABILITY |
-| **状态** | Active（方案已确认并拆解；P0-01、P0-02、P0-03、P0-04、P0-05 已完成，其余任务未开始） |
+| **状态** | Active（方案已确认并拆解；P0-01、P0-02、P0-03、P0-04、P0-05、P0-06、P0-07 已完成，其余任务未开始） |
 | **编写日期** | 2026-12-26 |
 | **基线** | `e30903d`（工作区另含 SPEC-17 未提交实现） |
 | **承接文档** | [PLAN-2026-12-26-POST-PHASE2](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [RFC-0002](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) · [SPEC-10](./spec-10-knowledge-decay-scope-and-retirement.zh-CN.md) ~ [SPEC-17](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) |
@@ -157,8 +157,8 @@
 | P0-03 错误恢复矩阵 | 已完成（2026-12-27） | P0-02 | `docs/guides/recovery.zh-CN.md`、`packages/cli/test/recovery-matrix.mjs`、`diagnosis.guide` 映射 | 覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务卡住、账本残行/链失败、记忆损坏、权限/锁超时与不可用技能；每场景含症状/原因/影响/恢复步骤/验证命令并有隔离 HOME 回归测试 |
 | P0-04 数据安全备份/恢复 | 已完成（2026-12-27） | 无 | `packages/cli/src/backup.mjs`、`commands-backup.mjs`、`docs/guides/backup-restore.zh-CN.md`、`packages/cli/test/backup-restore.mjs`、RFC-0002 Backup/Restore Amendment | `nebis ops backup` / `ops restore` 分组子命令；默认预览、`--write` 确认；SHA-256 清单、排除锁/临时文件、不覆盖已有备份、恢复保留额外新文件；隔离 HOME 恢复记忆/提案/技能/账本/配置 |
 | P0-05 Recall 结果契约 | 已完成（2026-12-27） | 无 | `docs/spec-18-recall-result-contract.zh-CN.md`、`packages/cli/src/recall-contract.mjs`、`packages/cli/test/recall-contract.mjs` | `contract` + `hits[]`/`selected[]` 的 `details` 叠加字段；默认文本/预算/排序/`--preview` 曝光副作用不变；记忆与技能来源/版本/审核/生命周期/冲突/过期/低置信度/反馈入口均有测试 |
-| P0-06 宿主等级与真实 E2E | 未开始 | 无 | — | 首批三宿主 |
-| P0-07 版本兼容矩阵 | 未开始 | P0-06 | — | 待指定 |
+| P0-06 宿主等级与真实 E2E | 已完成（2026-12-27） | 无 | `packages/cli/src/adapters-catalog.mjs`、`packages/cli/test/host-support.mjs`、`scripts/verify-host-e2e.mjs`、`docs/testing/product-validation.zh-CN.md`、根 README 中英文矩阵 | 首批正式承诺 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4；ZCode/DSH/WorkBuddy 为已验证辅助（历史证据，P0-06 未复跑）；Cursor 降级为预览（仅配置生成）且不再展示 T0；真实宿主验证脚本使用隔离临时目录与回环模型桩记录脱敏证据 |
+| P0-07 版本兼容矩阵 | 已完成（2026-12-27） | P0-06 | `docs/testing/version-compatibility.zh-CN.md`、`packages/cli/test/version-compatibility.mjs`、根 README 中英文版本兼容章节 | 覆盖 7 包 lockstep/独立 SemVer、7 宿主支持等级/实测版本/日期/证据与 Node `>=20`（CI 20/22、发布 24）；宿主证据沿用 P0-06 边界，未验证/预览项明确标注且测试禁止写成已验证；全部包补齐 `engines.node = ">=20"` |
 | P0-08 首次闭环与 15 分钟验收 | 未开始 | P0-01/02/05 | — | 待真实试用 |
 | P0-09 P0 文档同步 | 未开始 | P0-02~08 | — | 中英文同步 |
 | P1-01 ~ P1-09 | 未开始 | 见 §4 | — | 随试点反馈排序 |
@@ -184,3 +184,5 @@
 - **2026-12-27**：P0-03 完成：新增 `docs/guides/recovery.zh-CN.md` 错误恢复矩阵与运营手册（每场景含症状/原因/影响/恢复步骤/验证命令），`doctor` 诊断新增 `guide` 字段并在中英文文本中链接对应锚点；新增 `recovery-matrix` 隔离回归测试覆盖安装/PATH、Hook 未触发、MCP 配置无效、导出退出码 3、事务日志、账本残行/哈希链、记忆损坏、权限/锁与不可用技能。
 - **2026-12-27**：P0-04 完成：先修订 RFC-0002，在既有 `ops` 分组下新增仅限分组的 `backup` / `restore` 子命令（不新增顶层命令）；新增 `backup.mjs`/`commands-backup.mjs`、备份恢复手册与隔离 `HOME` 回归测试，覆盖预览确认、SHA-256 校验、锁/临时文件排除、不覆盖既有备份、不删除额外新文件及记忆/提案/技能/账本/配置恢复。
 - **2026-12-27**：P0-05 完成：新增 SPEC-18，定义并实现 `recall --json` / `--preview --json` 的 `contract` 与逐条 `details` 叠加字段（内容、召回理由/通道、适用范围、来源/版本/审核记录、生命周期、冲突/过期/低置信度提示、反馈入口）；默认文本、预算、排序与 `--preview` 曝光副作用保持不变，并新增契约回归测试与文档/平台集成契约同步。
+- **2026-12-27**：P0-06 完成：新增四级支持等级（正式承诺/已验证辅助/预览（仅配置生成）/未验证）与 `supportEvidence` 脱敏证据元数据，首批正式承诺宿主 Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4 均经 `scripts/verify-host-e2e.mjs` 在隔离临时目录与回环模型桩下验证“触发→采集→处理→返回结果”；Cursor 降级为预览（仅配置生成）且不再展示 T0；新增 `docs/testing/product-validation.zh-CN.md` 区分夹具测试与真实宿主 E2E 并记录版本/日期/命令/脱敏证据；同步 README 中英文矩阵、docs 索引、SPEC-01/RFC-0003 修订注记与 `host-support` 守卫测试；修复 opencode 2.6.x headless 退出时插件记录子进程被 SIGTERM 中断的问题。
+- **2026-12-27**：P0-07 完成：新增 `docs/testing/version-compatibility.zh-CN.md` 集中版本兼容矩阵（7 个工作区包核心 lockstep 与外围独立 SemVer、7 个宿主支持等级/能力层级/实测版本/验证日期/证据来源、Node `>=20` 与 CI Node 20/22/发布 Node 24、已知限制），全部包补齐 `engines.node = ">=20"` 并同步 `package-lock.json`；新增 `packages/cli/test/version-compatibility.mjs` 自动核对矩阵与 `package.json`/锁文件/适配器元数据/插件清单/README/docs/SPEC 引用，并断言预览与未验证项不得写成已验证；同步中英文 README、docs 索引、product-validation 与 SPEC-01 修订注记，命令面保持不变。

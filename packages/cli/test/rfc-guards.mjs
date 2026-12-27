@@ -441,13 +441,20 @@ test('module graph: packages/cli/src imports are acyclic', () => {
 })
 
 test('SPEC-01: adapter verification matrix is the single source of truth and README tables match it', async () => {
-  const { VERIFICATION } = await import(pathToFileURL(path.join(srcDir, 'adapters.mjs')).href)
+  const { VERIFICATION, SUPPORT_LEVELS, PILOT_HOSTS } = await import(pathToFileURL(path.join(srcDir, 'adapters.mjs')).href)
   const levels = ['schema', 'runtime', 'events', 'e2e']
   const ids = ['claude-code', 'codex', 'cursor', 'zcode', 'deepseek-harness', 'opencode', 'workbuddy']
   assert.deepEqual(Object.keys(VERIFICATION).sort(), [...ids].sort(), 'VERIFICATION lists all 7 hosts')
+  assert.deepEqual([...PILOT_HOSTS].sort(), ['claude-code', 'codex', 'opencode'], 'first-batch pilot hosts are explicit')
   for (const id of ids) {
     const row = VERIFICATION[id]
-    assert.ok(['T0', 'T0*', 'T1'].includes(row.tier), `${id} has a capability tier`)
+    assert.ok(Object.hasOwn(SUPPORT_LEVELS, row.supportLevel), `${id} has a support level`)
+    assert.ok(
+      row.supportLevel === 'committed' || row.supportLevel === 'verified-auxiliary'
+        ? ['T0', 'T0*', 'T1'].includes(row.tier)
+        : row.tier === null,
+      `${id} preview/unverified rows must not expose a committed capability tier`,
+    )
     assert.equal(typeof row.testedVersion === 'string' || row.testedVersion === null, true, `${id} testedVersion`)
     assert.equal(typeof row.testedAt === 'string' || row.testedAt === null, true, `${id} testedAt`)
     if (row.testedAt !== null) assert.match(row.testedAt, /^\d{4}-\d{2}-\d{2}$/, `${id} testedAt is ISO day`)
@@ -460,7 +467,29 @@ test('SPEC-01: adapter verification matrix is the single source of truth and REA
         )
       }
     }
+    if (row.supportLevel === 'committed') {
+      assert.ok(row.testedVersion && row.testedAt && row.verifiedOn, `${id} committed host names version/date/evidence`)
+      assert.deepEqual(row.levels, { schema: true, runtime: true, events: true, e2e: true }, `${id} committed host is 4/4`)
+      assert.equal(row.evidence.length > 0, true, `${id} committed host carries sanitized evidence`)
+      for (const entry of row.evidence) {
+        for (const field of ['version', 'date', 'command', 'result']) {
+          assert.equal(typeof entry[field], 'string', `${id} evidence.${field}`)
+          assert.ok(entry[field].trim().length > 0, `${id} evidence.${field} is empty`)
+        }
+        assert.match(entry.date, /^\d{4}-\d{2}-\d{2}$/, `${id} evidence.date is ISO day`)
+        assert.equal(entry.sanitized, true, `${id} evidence must be sanitized`)
+        for (const secretPath of ['/Users/', '/home/']) {
+          assert.equal(entry.command.includes(secretPath), false, `${id} evidence command leaks a local path`)
+          assert.equal(entry.result.includes(secretPath), false, `${id} evidence result leaks a local path`)
+        }
+      }
+    }
   }
+  for (const id of PILOT_HOSTS) {
+    assert.equal(VERIFICATION[id].supportLevel, 'committed', `${id} is a first-batch committed pilot host`)
+  }
+  assert.equal(VERIFICATION.cursor.supportLevel, 'preview', 'Cursor stays preview (config generation only)')
+  assert.notEqual(VERIFICATION.cursor.tier, 'T0', 'Cursor must not be presented as T0')
   const labels = {
     'Claude Code': 'claude-code',
     'Codex CLI': 'codex',

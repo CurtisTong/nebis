@@ -30,7 +30,7 @@ To start using nebis in a project:
 
 - **Start** — [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
 - **Daily use** — [Daily workflows](#daily-workflows) · [Adoption paths](#adoption-paths) · [Commands](#commands)
-- **Architecture & trust** — [Capability tiers](#capability-tiers) · [Knowledge levels](#knowledge-levels) · [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted)
+- **Architecture & trust** — [Host support levels](#host-support-levels) · [Version compatibility](#version-compatibility) · [Knowledge levels](#knowledge-levels) · [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted)
 - **Safety & gating** — [What the gate proves, and what it does not](#what-the-gate-proves-and-what-it-does-not) · [Risk and the gate](#risk-and-the-gate)
 - **Operations** — [Promotion](#promotion) · [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability and funnel reports](#observability-and-funnel-reports) · [Concurrency and corrupt files](#concurrency-and-corrupt-files)
 - **Boundaries** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
@@ -81,10 +81,15 @@ nebis init
 
 | Host | Recommended setup | Default scope |
 |---|---|---|
-| ZCode, Claude Code | `nebis setup --tool zcode --write` (or `claude-code`) | Project |
-| Codex CLI, Cursor | `nebis init` then `nebis adapters --apply --tool codex --scope project --write` | Project (`init`) / User (`adapters`) |
-| DeepSeek Harness, opencode | `nebis init`, then configure [@nebis/dsh](packages/dsh/README.md) or [@nebis/opencode](packages/opencode/README.md) | Depends on plugin |
-| WorkBuddy desktop | `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy [--write]`; upload skills from `nebis export --pack workbuddy --write` | User (`~/.nebis`) |
+| Claude Code | `nebis setup --tool claude-code --write` (official commitment) | Project |
+| Codex CLI | `nebis init` then `nebis adapters --apply --tool codex --scope project --write` (official commitment; then `/hooks` trust) | Project |
+| opencode | `nebis init` then `nebis adapters --apply --tool opencode --scope project --write`, or configure [@nebis/opencode](packages/opencode/README.md) (official commitment) | Project |
+| ZCode | `nebis setup --tool zcode --write` (verified auxiliary) | Project |
+| DeepSeek Harness | `nebis init`, then configure [@nebis/dsh](packages/dsh/README.md) (verified auxiliary) | Depends on plugin |
+| WorkBuddy desktop | `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy [--write]`; upload skills from `nebis export --pack workbuddy --write` (verified auxiliary) | User (`~/.nebis`) |
+| Cursor | `nebis init` then `nebis adapters --apply --tool cursor --scope project --write` — preview (config generation only; no local host run) | Project |
+
+The first-batch stable pilot hosts are **Claude Code, Codex CLI and opencode** (official commitment). Support levels are separate from capability tiers; [Cursor](docs/testing/product-validation.zh-CN.md) is shown as **preview (config only)** rather than T0 or a committed host. See [Host support levels](#host-support-levels) and the [real-host validation record](docs/testing/product-validation.zh-CN.md).
 
 Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`. WorkBuddy has no public hook surface, so it is MCP-only (`T1`): `capture` is model-called and recorded as `source: "agent"`, never as a native hook. See [the WorkBuddy quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
@@ -185,31 +190,51 @@ Choose how strictly proposals are reviewed; these are workflow practices, not mo
 
 `AUTO_MERGE_MEMORY_ADD` (default `false`, safe-by-default) can be enabled (`true`) to automatically adopt low-risk memory additions (`scope: memory`, `action: add`) with declared and derived confidence ≥ `medium` backed by independent trusted (`native-hook`/`plugin`) observations and safely export `nebis-memory` when there are no conflicts or other pending skill changes; by default every merge requires manual review. Proposals cannot modify `config.json`.
 
-## Capability tiers
+## Host support levels
 
-| Tool | Tier | Why |
-|---|---|---|
-| Claude Code | **T0** | Full hooks; `Stop` exit `2` can continue |
-| Codex CLI | **T0** | Full hooks; `decision:"block"` can continue |
-| Cursor | **T0** | Full hooks; `followup_message` (schema unverified locally) |
-| ZCode | **T0\*** | Per-turn hooks; no `SessionEnd` |
-| opencode | **T1** | No end-of-turn hook; plugin on execution events / `session.idle` |
-| DeepSeek Harness | **T1** | No hooks file; Cordis plugin on `session/event` (`turn/end`) |
-| WorkBuddy desktop | **T1** | MCP-only (`recall` / `capture` / `list_assets`); no public hooks, model-called capture is `source: "agent"` |
+| Support level | Meaning |
+|---|---|
+| **Official commitment** | First-batch stable pilot host with recorded real-host trigger → capture → process → return evidence. |
+| **Verified auxiliary** | Has recorded historical verification evidence, but is not one of the first-batch stable pilot commitments. |
+| **Preview (config only)** | Configuration generation exists from documented host schema; no real host run has been observed. |
+| **Unverified** | Listed for discovery only; runtime and schema are not verified locally. |
+
+First-batch stable pilots: **Claude Code, Codex CLI and opencode**. Capability tiers (`T0` / `T0*` / `T1`) describe what a host can do and are only shown for official/auxiliary hosts:
+
+| Tool | Support level | Capability tier | Why |
+|---|---|---|---|
+| Claude Code | **Official commitment** | **T0** | Full hooks; `Stop` exit `2` can continue |
+| Codex CLI | **Official commitment** | **T0** | Full hooks; `decision:"block"` can continue; `/hooks` trust required once |
+| opencode | **Official commitment** | **T1** | No end-of-turn hook; plugin on execution events / `session.idle` (2.x records turns only) |
+| ZCode | Verified auxiliary | **T0\*** | Per-turn hooks; no `SessionEnd` |
+| DeepSeek Harness | Verified auxiliary | **T1** | No hooks file; Cordis plugin on `session/event` (`turn/end`) |
+| WorkBuddy desktop | Verified auxiliary | **T1** | MCP-only (`recall` / `capture` / `list_assets`); no public hooks, model-called capture is `source: "agent"` |
+| Cursor | **Preview (config only)** | — | Config wiring is generated from vendor docs; hooks fail open and no local Cursor run was observed |
 
 ### What has actually been verified
 
-A dot (`·`) means not verified locally, not broken. Verification status is maintained in `packages/cli/src/adapters.mjs` and checked by tests:
+A dot (`·`) means not verified locally, not broken. Verification status is maintained in `packages/cli/src/adapters.mjs` (backed by `adapters-catalog.mjs`) and checked by tests:
 
 | Tool | schema | runtime | events | end to end | Checked on |
 |---|:--:|:--:|:--:|:--:|---|
-| Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.332 — real `claude -p` SessionEnd & transcript |
-| Codex CLI | ✓ | ✓ | ✓ | ✓ | 0.172.0 — `/hooks`-trusted run recorded a native-hook record end to end |
-| Cursor | · | · | · | · | No local install; follows vendor docs |
-| ZCode | ✓ | ✓ | · | · | 0.18.0 — real `zcode -p` Stop payload recorded (4.2.0 desktop full-event surface detected separately) |
-| opencode | ✓ | ✓ | ✓ | ✓ | 2.5.0 — `event.subscribe` + `session.context`, real S1/S2 record |
-| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 — Cordis plugin recorded a real `turn/end` |
-| WorkBuddy desktop | ✓ | ✓ | ✓ | ✓ | 5.13.2 — MCP config accepted, 3/3 tools enabled, real capture, accepted→export→upload skills, next-task recall hit |
+| Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.358 (2026-12-27) — real `claude -p` + loopback stub; recall + SessionEnd record |
+| Codex CLI | ✓ | ✓ | ✓ | ✓ | 0.179.0 (2026-12-27) — `/hooks`-trusted `codex exec` + loopback stub; recall + native-hook record |
+| Cursor | · | · | · | · | No local install; follows vendor docs (preview config only) |
+| ZCode | ✓ | ✓ | · | · | 0.18.0 (2026-12-21) — `zcode -p` Stop payload; 4.2.0 desktop loopback test (historical auxiliary) |
+| opencode | ✓ | ✓ | ✓ | ✓ | 2.6.4 (2026-12-27) — `opencode run` headless + loopback stub; plugin record end to end |
+| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5 (2026-12-21) — Cordis plugin recorded a real `turn/end` (historical auxiliary) |
+| WorkBuddy desktop | ✓ | ✓ | ✓ | ✓ | 5.13.2 (2026-12-21) — MCP config accepted, 3/3 tools enabled, real capture, accepted→export→upload skills, next-task recall hit (historical auxiliary) |
+
+Real-host evidence for the committed hosts (host version, dates, commands and sanitized results) is recorded in [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md). Fixture tests such as `e2e-hosts.mjs`, `e2e-host-consistency.mjs` and `adapter-contracts.mjs` simulate host payloads and are **not** real host E2E evidence. Re-run the opt-in check with `node scripts/verify-host-e2e.mjs <host> --json`.
+
+## Version compatibility
+
+The centralized [version compatibility matrix](docs/testing/version-compatibility.zh-CN.md) covers package versions, host combinations and the Node.js baseline, and is checked against `package.json`, `package-lock.json` and adapter metadata by `packages/cli/test/version-compatibility.mjs`:
+
+- **Core lockstep**: `@nebis/cli` and `@nebis/nebis` stay on one exact version (`0.6.8`); `@nebis/nebis` pins `@nebis/cli` to that exact version.
+- **Peripheral independent SemVer**: `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry` and `@nebis/provider-gbrain` release independently; a different version from the CLI is expected, not a mismatch.
+- **Node.js**: every workspace package declares `>=20`; CI tests Node `20` and `22`, and the release job runs on Node `24`. Node `<20` is unsupported.
+- **Official host combinations**: Claude Code `2.1.358`, Codex CLI `0.179.0` and opencode `2.6.4`, each verified on `2026-12-27` against the current source with a loopback model stub. Those exact versions are recorded evidence, not a guarantee for untested versions; preview and auxiliary hosts stay marked in the [host validation record](docs/testing/product-validation.zh-CN.md).
 
 ## Knowledge levels
 
@@ -409,13 +434,14 @@ Read-modify-write paths take `.nebis/.lock` (hooks use `timeoutMs: 0` to skip in
 
 ## Verifying on a real host
 
+- **Claude Code, Codex CLI, opencode**: run `node scripts/verify-host-e2e.mjs all --json` (or one host id). It isolates `HOME`/`USERPROFILE` and host config dirs, runs the real host against a local loopback model stub (no real model, credentials or network), and requires trigger → capture → process → return evidence; supply `NEBIS_CLAUDE_BIN`, `NEBIS_CODEX_BIN` or `NEBIS_OPENCODE_BIN` when a binary is not on `PATH`. Current version/date/command evidence is in [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md); fixture tests are not real host evidence.
 - **Codex CLI**: `nebis adapters --apply --write --tool codex` writes `~/.codex/hooks.json`. Trust cannot be granted from a command line; open `codex` and run `/hooks` to trust the hook.
 - **Windows**: Support for directory links (`junction`), The shell (`cmd.exe /d /s /c`), hook
 command quoting (`CommandLineToArgvW`), and redirect detection (`isLink`) is implemented and smoke-tested on macOS, not yet executed on Windows.
-- **Cursor**: `Cursor: nothing to diff against` — hook wiring is `schema documented, not run here`.
-- **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store).
-- **ZCode**: The optional desktop test (not part of `npm test`; `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, recurrence, health, and uninstall with a loopback model stub.
-- **WorkBuddy desktop**: Verified on WorkBuddy 5.13.2 (macOS): `~/.workbuddy/mcp.json` accepted, first connection trusted in MCP 服务管理, 3/3 tools enabled (`recall`, `capture`, `list_assets`), a real model `capture(write:true)` recorded `tool=workbuddy, source=agent`, and after `proposal accept` + `export --pack workbuddy --write` both zips uploaded via 上传技能 (security scan: no risk) and the next task loaded `nebis-memory` and `recall` hit the new claim. See [the quickstart](docs/workbuddy-quickstart.zh-CN.md).
+- **Cursor**: `Cursor: nothing to diff against` — hook wiring is `schema documented, not run here`; Cursor is **preview (config generation only)**, not a T0 or official commitment.
+- **DeepSeek Harness**: `DeepSeek Harness: a real turn` exercised `@nebis/dsh` on 0.2.2-rc.5 (`session/event`, `turn/end`, `$HOME` store); verified auxiliary (historical evidence, not re-run in P0-06).
+- **ZCode**: The optional desktop test (not part of `npm test`; `node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`) verifies hooks, recall, S1/S2, recurrence, health, and uninstall with a loopback model stub; verified auxiliary (historical evidence, not re-run in P0-06).
+- **WorkBuddy desktop**: Verified on WorkBuddy 5.13.2 (macOS): `~/.workbuddy/mcp.json` accepted, first connection trusted in MCP 服务管理, 3/3 tools enabled (`recall`, `capture`, `list_assets`), a real model `capture(write:true)` recorded `tool=workbuddy, source=agent`, and after `proposal accept` + `export --pack workbuddy --write` both zips uploaded via 上传技能 (security scan: no risk) and the next task loaded `nebis-memory` and `recall` hit the new claim. Verified auxiliary (historical evidence, not re-run in P0-06). See [the quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 ### npm: a scope and seven trusted publishers
 
@@ -443,15 +469,15 @@ Releases publish via `.github/workflows/release.yml` using npm **Trusted Publish
 
 Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lockstep-versioned; peripheral packages use independent SemVer (RFC-0002):
 
-| Package | Role |
-|---|---|
-| `@nebis/nebis` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
-| `@nebis/cli` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
-| `@nebis/skill` | `nebis` skill for Agent Skills |
-| `@nebis/dsh` | DeepSeek Harness Cordis plugin |
-| `@nebis/opencode` | opencode plugin |
-| `@nebis/registry` | Offline team knowledge registry |
-| `@nebis/provider-gbrain` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
+| Package | Version | Role |
+|---|---|---|
+| `@nebis/nebis` | `0.6.8` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
+| `@nebis/cli` | `0.6.8` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
+| `@nebis/skill` | `0.6.7` | `nebis` skill for Agent Skills |
+| `@nebis/dsh` | `0.6.5` | DeepSeek Harness Cordis plugin |
+| `@nebis/opencode` | `0.6.3` | opencode plugin |
+| `@nebis/registry` | `0.6.5` | Offline team knowledge registry |
+| `@nebis/provider-gbrain` | `0.6.5` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
 
 ## Releasing
 

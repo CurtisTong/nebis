@@ -4157,9 +4157,10 @@ check('every adapter states how far it has actually been verified', () => {
 
   const text = run(['adapters'], { cwd: work }).stdout
   if (!/s r e 2e/.test(text)) throw new Error('the listing has no verification column')
-  if (!/claude-code\s+T0\s+config\s+builtin\s+\S+\s+\u2713\u2713\u2713\u2713/.test(text)) {
+  if (!/claude-code\s+committed\s+T0\s+config\s+builtin\s+\S+\s+\u2713\u2713\u2713\u2713/.test(text)) {
     throw new Error(`the listing does not show the four levels: ${text}`)
   }
+  if (!/cursor\s+preview\s+—/.test(text)) throw new Error(`Cursor is not shown as config-only preview: ${text}`)
   if (!/a dot is "not verified", not "broken"/.test(text)) throw new Error('the legend is missing')
 
   // `doctor` names the gap only for an adapter that is actually in use: a

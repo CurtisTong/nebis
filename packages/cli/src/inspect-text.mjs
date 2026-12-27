@@ -61,7 +61,7 @@ export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSumma
     `问题  ${problemSummary.total} 项`,
     `PATH  ${kernelOnPath ?? '未找到 nebis'}`,
     team.configured && `团队知识  ${team.usable ? `${team.manifest.name}，${team.skills.length} 个技能` : '不可用'}  ${team.root}`,
-    ...rows.map((r) => `${r.label}  ${r.tier}  ${r.packageVersion ?? '-'}  验证 ${r.verified}/4  ${states[r.verdict] ?? r.verdict}${r.lastSeen ? `  最后记录 ${r.lastSeen}` : ''}`),
+    ...rows.map((r) => `${r.label}  ${r.supportLevel ?? 'unverified'}  ${r.tier ?? '—'}  ${r.packageVersion ?? '-'}  验证 ${r.verified}/4  ${states[r.verdict] ?? r.verdict}${r.lastSeen ? `  最后记录 ${r.lastSeen}` : ''}`),
     `技能  可见 ${budget.skills} 个，描述占用 ${budget.descPct.toFixed(2)}% / ${budget.descBudgetPct}%${budget.descOver ? ' 超出预算' : ''}`,
     `记忆  ${budget.memoryTokens} 个令牌，占用 ${(budget.memoryRatio * 100).toFixed(2)}% / ${(budget.memoryBudgetRatio * 100).toFixed(2)}%${budget.memoryOver ? ' 超出预算' : ''}`,
     budget.memoryDropped && `记忆超出上限，${budget.memoryDropped} 条旧记录未写入技能。`,

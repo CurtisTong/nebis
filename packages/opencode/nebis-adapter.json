@@ -1,6 +1,7 @@
 {
   "id": "opencode",
   "label": "opencode",
+  "supportLevel": "committed",
   "tier": "T1",
   "mechanism": "plugin",
   "capabilities": {
