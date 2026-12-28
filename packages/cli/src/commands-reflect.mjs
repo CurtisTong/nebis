@@ -16,7 +16,7 @@ import { confidenceWordOf } from './lifecycle.mjs'
 import { RiskError, classify, passesGate } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
-import { BATCH_ID, StoreRecoveryError, acquireStoreLock, appendLedger, appendProposalMemory, assertNoPendingStoreTx, closeBatch, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
+import { BATCH_ID, StoreRecoveryError, acquireStoreLock, appendLedger, appendProposalMemory, assertNoPendingStoreTx, beginStoreTx, closeBatch, commitStoreTx, finishStoreTx, layout, listProposals, listSkills, memoryWrites, moveProposal, proposalsSince, readBatch, readCounter, readMemory, readQueueSince, readSkill, summarizeBatch, resetCounter, writeBatch } from './store.mjs'
 import { preflightTeamHostExport } from './skill-admission.mjs'
 import { nowIso, oneLine } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
@@ -372,23 +372,73 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       continue
     }
     const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
-    const entry = appendProposalMemory(scope, proposal, project, { cwd })
-    moveProposal(
+    const policyHash = typeof config?.__teamState?.policyHash === 'string' ? config.__teamState.policyHash : null
+    const memTx = beginStoreTx(
       scope,
-      proposal.id,
-      'pending',
-      'merged',
       {
-        reason: 'auto-merged',
-        risk: 'low',
-        beforeHash: null,
-        afterHash: null,
-        memoryId: entry.id,
-        forced: true,
-        overrode: ['auto-merge'],
+        op: 'proposal.accept',
+        proposalId: proposal.id,
+        proposalScope: 'memory',
+        target: proposal.target,
+        action: proposal.action,
       },
       { cwd },
     )
+    let entry
+    try {
+      entry = appendProposalMemory(scope, proposal, project, { cwd, txId: memTx.txId, opSeq: 1 })
+    } catch (err) {
+      finishStoreTx(scope, { cwd })
+      throw err
+    }
+    const settleMeta = {
+      reason: 'auto-merged',
+      risk: 'low',
+      beforeHash: null,
+      afterHash: null,
+      memoryId: entry.id,
+      ...(policyHash ? { policyHash } : {}),
+      forced: true,
+      overrode: ['auto-merge'],
+    }
+    const committedTx = commitStoreTx(
+      scope,
+      {
+        op: 'proposal.accept',
+        proposalId: proposal.id,
+        proposalScope: 'memory',
+        target: proposal.target,
+        settleMeta,
+      },
+      { cwd },
+    )
+    try {
+      moveProposal(
+        scope,
+        proposal.id,
+        'pending',
+        'merged',
+        {
+          ...settleMeta,
+          txId: committedTx.txId,
+          eventId: `${committedTx.txId}:proposal.merged`,
+        },
+        { cwd },
+      )
+      finishStoreTx(scope, { cwd })
+    } catch (err) {
+      const mergedPath = path.join(layout(scope, { cwd }).merged, `${proposal.id}.json`)
+      let mergedLanded = false
+      try {
+        mergedLanded = fs.statSync(mergedPath).isFile()
+      } catch {
+        mergedLanded = false
+      }
+      if (!mergedLanded) {
+        finishStoreTx(scope, { cwd })
+      }
+      throw err
+    }
     result.merged.push({ id: proposal.id, memoryId: entry.id })
   }
   return result

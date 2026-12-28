@@ -368,8 +368,14 @@ export function appendJsonl(p, value, { mode } = {}) {
 export function writeJsonl(p, values, { mode } = {}) {
   ensureDir(path.dirname(p))
   const text = values.map((value) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
-  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}`
-  fs.writeFileSync(tmp, text, 'utf8')
+  const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const fd = fs.openSync(tmp, 'w', mode ?? 0o666)
+  try {
+    fs.writeSync(fd, text, 0, 'utf8')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
   applyMode(tmp, mode)
   renameIntoPlace(tmp, p)
   return p

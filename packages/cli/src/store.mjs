@@ -154,7 +154,7 @@ export function writeSkill(scope, name, text, { reason = 'update', memoryIds } =
  * Remove a generated skill (currently only `nebis-memory`). The previous body
  * is kept in versions/ first, so export is still reversible.
  */
-export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) {
+export function removeSkill(scope, name, { reason = 'remove', eventId = null } = {}, opts = {}) {
   assertSkillName(name)
   const paths = layout(scope, opts)
   const dir = skillDir(scope, name, opts)
@@ -162,14 +162,77 @@ export function removeSkill(scope, name, { reason = 'remove' } = {}, opts = {}) 
   const file = path.join(dir, 'SKILL.md')
   if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file), writeMode(scope))
   fs.rmSync(dir, { recursive: true, force: true })
-  appendLedger(scope, {
-    ts: nowIso(),
-    scope,
-    event: 'skill:removed',
-    skill: name,
-    reason,
-  }, opts)
+  if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
+    appendLedger(scope, {
+      ts: nowIso(),
+      scope,
+      event: 'skill:removed',
+      skill: name,
+      reason,
+      ...(eventId ? { eventId } : {}),
+    }, opts)
+  }
   return { name, removed: true }
+}
+
+/**
+ * Idempotent skill rollback for crash recovery of a `prepared` transaction.
+ *
+ * Unlike `writeSkill` / `removeSkill`, this never snapshots the aborted
+ * uncommitted body into `versions/` (preserving existing rollback targets) and
+ * skips both disk write and ledger append when the on-disk state already
+ * matches `previousSkillText`.
+ */
+export function rollbackSkillTx(
+  scope,
+  name,
+  previousSkillText,
+  { reason = 'tx:crash-rollback', txId = null, eventId = null } = {},
+  opts = {},
+) {
+  assertSkillName(name)
+  const paths = layout(scope, opts)
+  const dir = skillDir(scope, name, opts)
+  const file = path.join(dir, 'SKILL.md')
+  const current = readSkill(scope, name, opts)
+  if (previousSkillText === null) {
+    if (current === null && !exists(dir)) return { changed: false, action: 'noop' }
+    if (exists(dir)) fs.rmSync(dir, { recursive: true, force: true })
+    if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
+      appendLedger(scope, {
+        ts: nowIso(),
+        scope,
+        event: 'skill:removed',
+        skill: name,
+        reason,
+        ...(txId ? { txId } : {}),
+        ...(eventId ? { eventId } : {}),
+      }, opts)
+    }
+    return { changed: true, action: 'removed' }
+  }
+  if (typeof previousSkillText !== 'string') return { changed: false, action: 'noop' }
+  if (current !== null && current.text === previousSkillText) {
+    return { changed: false, action: 'noop' }
+  }
+  assertSkillBody(previousSkillText, `${name} body`)
+  assertSkillFrontmatter(previousSkillText, { expectedName: name, label: `${name} body` })
+  ensureDir(dir)
+  writeTextAtomic(file, previousSkillText, writeMode(scope))
+  if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
+    appendLedger(scope, {
+      ts: nowIso(),
+      scope,
+      event: 'skill:write',
+      skill: name,
+      reason,
+      before: current ? current.hash.slice(0, 12) : null,
+      after: sha256(previousSkillText).slice(0, 12),
+      ...(txId ? { txId } : {}),
+      ...(eventId ? { eventId } : {}),
+    }, opts)
+  }
+  return { changed: true, action: 'restored' }
 }
 
 /**

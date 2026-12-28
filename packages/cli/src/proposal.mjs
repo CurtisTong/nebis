@@ -14,7 +14,7 @@ import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.mjs'
-import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, assertNoPendingStoreTx, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
+import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, assertNoPendingStoreTx, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, rollbackSkillTx, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.mjs'
 import { refusalOf } from './refusal.mjs'
 import { exists, oneLine, sha256, today } from './util.mjs'
 import { die, out, resolveContext } from './cli-core.mjs'
@@ -361,13 +361,21 @@ export function cmdProposal(flags, args, cwd) {
         handlers: {
           rollback(tx) {
             if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
-              if (tx.previousSkillText === null) {
-                if (readSkill(scope, tx.target, { cwd }) !== null) {
-                  removeSkill(scope, tx.target, { reason: 'tx:crash-rollback' }, { cwd })
-                }
-              } else if (typeof tx.previousSkillText === 'string') {
-                writeSkill(scope, tx.target, tx.previousSkillText, { reason: 'tx:crash-rollback' }, { cwd })
-              }
+              rollbackSkillTx(
+                scope,
+                tx.target,
+                tx.previousSkillText,
+                { reason: 'tx:crash-rollback', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
+                { cwd },
+              )
+            } else if (tx?.op === 'proposal.rollback' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
+              rollbackSkillTx(
+                scope,
+                tx.target,
+                tx.mergedBody ?? null,
+                { reason: 'tx:rollback-undo', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
+                { cwd },
+              )
             }
           },
           rollForward(tx) {
@@ -378,6 +386,13 @@ export function cmdProposal(flags, args, cwd) {
                 eventId: `${tx.txId}:proposal.merged`,
               }
               settleProposalIdempotent(scope, tx.proposalId, 'pending', 'merged', meta, { cwd })
+            } else if (tx?.op === 'proposal.rollback' && typeof tx.proposalId === 'string') {
+              const meta = {
+                ...(tx.settleMeta ?? { reason: 'manual' }),
+                txId: tx.txId,
+                eventId: `${tx.txId}:proposal.rolled_back`,
+              }
+              settleProposalIdempotent(scope, tx.proposalId, 'merged', 'rolled_back', meta, { cwd })
             }
           },
         },
@@ -572,10 +587,10 @@ export function cmdProposal(flags, args, cwd) {
       moveProposal(scope, id, 'pending', 'merged', moveMeta, { cwd })
       finishStoreTx(scope, { cwd })
     } catch (err) {
-      // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文。
+      // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文，
+      // 且保留 committed journal，供下一次 recoverStoreTx 幂等完成清理与账本写入。
       if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
-        finishStoreTx(scope, { cwd })
-        die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Inspect the proposal buckets and ledger.`, 2)
+        die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Run recovery or retry accept to finish settling.`, 2)
       }
       finishStoreTx(scope, { cwd })
       // The change is already in the store and the proposal is not settled. Left

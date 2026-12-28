@@ -13,7 +13,7 @@ import { INDEX_MARKER, INDEX_SKILL, descriptionOf, indexDescription, tierOf } fr
 import { checkConfigValues } from './risk.mjs'
 import { loadTeam } from './team.mjs'
 import { resolveConfig, resolutionOrder } from './scope.mjs'
-import { listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, writeSkill } from './store.mjs'
+import { beginStoreTx, commitStoreTx, finishStoreTx, listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, writeSkill } from './store.mjs'
 import { readJson } from './util.mjs'
 import { out } from './cli-core.mjs'
 
@@ -180,6 +180,7 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
     }
   }
 
+  let txStarted = false
   try {
     // The merged body, kept so a failed settle can put the store back. A skill
     // rollback writes the body first and moves the proposal second; if the move
@@ -219,26 +220,85 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
         }
       }
       mergedBody = current.text
+      beginStoreTx(
+        scope,
+        {
+          op: 'proposal.rollback',
+          proposalId: id,
+          proposalScope: 'skill',
+          target: merged.target,
+          mergedBody,
+          beforeHash: beforeHash ?? null,
+          afterHash: afterHash ?? null,
+        },
+        { cwd },
+      )
+      txStarted = true
       if (beforeHash) {
         const restored = restoreSkill(scope, merged.target, beforeHash, { reason: `rollback:${id}` }, { cwd })
-        if (!restored) return { ok: false, error: `cannot roll back ${id}: version ${beforeHash} not found` }
+        if (!restored) {
+          finishStoreTx(scope, { cwd })
+          txStarted = false
+          return { ok: false, error: `cannot roll back ${id}: version ${beforeHash} not found` }
+        }
       } else {
         removeSkill(scope, merged.target, { reason: `rollback:${id}` }, { cwd })
       }
     } else if (merged.scope === 'memory') {
+      beginStoreTx(
+        scope,
+        {
+          op: 'proposal.rollback',
+          proposalId: id,
+          proposalScope: 'memory',
+          target: merged.target,
+        },
+        { cwd },
+      )
+      txStarted = true
       rollbackMemoryProposal(scope, merged, { cwd })
       memoryChanged = true
     }
+
+    const settleMeta = { reason }
+    const committedTx = txStarted
+      ? commitStoreTx(
+          scope,
+          {
+            op: 'proposal.rollback',
+            proposalId: id,
+            proposalScope: merged.scope,
+            target: merged.target,
+            settleMeta,
+          },
+          { cwd },
+        )
+      : null
+    const moveMeta = committedTx
+      ? { ...settleMeta, txId: committedTx.txId, eventId: `${committedTx.txId}:proposal.rolled_back` }
+      : settleMeta
 
     // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
     // time for every bucket instead of relying on each caller to remember.
     let moved
     try {
-      moved = moveProposal(scope, id, 'merged', 'rolled_back', { reason }, { cwd })
+      moved = moveProposal(scope, id, 'merged', 'rolled_back', moveMeta, { cwd })
+      if (txStarted) {
+        finishStoreTx(scope, { cwd })
+        txStarted = false
+      }
     } catch (err) {
-      // If the proposal already left `merged/`, the move happened and only a
-      // trailing ledger write failed: do not undo the body in that case.
+      // If the proposal already left `merged/` (or landed in `rolled_back/`),
+      // keep the committed journal so the next recovery can finish cleanup/ledger.
       const stillMerged = listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === id)
+      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal) => proposal.id === id)
+      if (landedRolledBack) {
+        throw err
+      }
+      if (txStarted) {
+        finishStoreTx(scope, { cwd })
+        txStarted = false
+      }
       if (merged.scope === 'skill' && stillMerged && mergedBody !== null) {
         try {
           writeSkill(scope, merged.target, mergedBody, { reason: `rollback:${id}:undo` }, { cwd })
@@ -258,6 +318,16 @@ export function rollbackMergedProposal(scope, id, cwd, reason = 'manual') {
     if (!moved) throw new Error('proposal not found in merged')
     return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
   } catch (err) {
+    if (txStarted) {
+      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal) => proposal.id === id)
+      if (!landedRolledBack) {
+        try {
+          finishStoreTx(scope, { cwd })
+        } catch {
+          /* preserve original error */
+        }
+      }
+    }
     return { ok: false, memoryChanged, error: `cannot roll back ${id}: ${err.message}` }
   }
 }

@@ -222,7 +222,7 @@ export const TX_STATES = Object.freeze({
 })
 
 const VALID_TX_PHASES = new Set(['prepared', 'committed'])
-const VALID_TX_OPS = new Set(['proposal.accept'])
+const VALID_TX_OPS = new Set(['proposal.accept', 'proposal.rollback'])
 
 export function validateStoreTx(tx) {
   if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
