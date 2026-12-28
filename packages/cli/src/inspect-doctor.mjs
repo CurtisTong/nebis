@@ -25,7 +25,7 @@ import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnos
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
-import { verifyLedgerIntegrity } from './ledger.mjs'
+import { reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.mjs'
 
 export function cmdDoctor(flags, cwd) {
   if (flags['repair-ledger']) {
@@ -628,20 +628,32 @@ export function cmdDoctor(flags, cwd) {
     })
   }
   const ledgerIntegrity = []
+  const ledgerReconciliation = {}
   for (const scope of ['project', 'user']) {
     const file = layout(scope, { cwd }).ledger
     const info = inspectJsonlTail(file)
-    if (info.state === JSONL_TAIL_STATES.TORN) continue
-    const verified = verifyLedgerIntegrity(file)
-    if (verified.ok) continue
-    ledgerIntegrity.push({
-      scope,
-      file,
-      errorCode: 'ERR_LEDGER_CHAIN',
-      detail: verified.issues.map((item) => `${item.code}@${item.line ?? '?'}: ${item.detail}`).join('; '),
-      issues: verified.issues,
-      advice: 'ledger.jsonl hash chain does not verify; keep the file for audit and investigate before appending new records',
-    })
+    if (info.state !== JSONL_TAIL_STATES.TORN) {
+      const verified = verifyLedgerIntegrity(file)
+      if (!verified.ok) {
+        ledgerIntegrity.push({
+          scope,
+          file,
+          errorCode: 'ERR_LEDGER_CHAIN',
+          detail: verified.issues.map((item) => `${item.code}@${item.line ?? '?'}: ${item.detail}`).join('; '),
+          issues: verified.issues,
+          advice: 'ledger.jsonl hash chain does not verify; keep the file for audit and investigate before appending new records',
+        })
+      }
+    }
+    if (exists(layout(scope, { cwd }).root)) {
+      ledgerReconciliation[scope] = reconcileLedgerWithStore({
+        ledgerFile: file,
+        mergedProposals: listProposals(scope, 'merged', { cwd }),
+        rolledBackProposals: listProposals(scope, 'rolled_back', { cwd }),
+        memoryEntries: readMemory(scope, { cwd }),
+        skills: listSkills(scope, { cwd }),
+      })
+    }
   }
   const plainDefects = {
     incompleteLedgers,
@@ -780,6 +792,7 @@ export function cmdDoctor(flags, cwd) {
       reflectionDue: Boolean(batch),
       batch: summarizeBatch(batch),
       defects,
+      ledgerReconciliation,
       diagnostics,
       problems: problemSummary,
       // The external level as its own field, not only as a defect when it is

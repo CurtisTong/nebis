@@ -420,3 +420,284 @@ export function verifyLedgerIntegrity(file) {
   }
   return base
 }
+
+/* ----------------------------------------------------- ledger checkpoints */
+
+export const LEDGER_CHECKPOINT_FORMAT = 'nebis-ledger-checkpoint/v1'
+export const LEDGER_CHECKPOINT_SCHEMA = 1
+
+function checkpointSigningPayload(checkpoint) {
+  const canonical = {
+    format: checkpoint.format,
+    schema: checkpoint.schema,
+    scope: checkpoint.scope ?? null,
+    mode: checkpoint.mode ?? null,
+    seq: checkpoint.seq ?? null,
+    eventId: checkpoint.eventId ?? null,
+    headHash: checkpoint.headHash ?? null,
+    recordCount: checkpoint.recordCount ?? 0,
+    createdAt: checkpoint.createdAt ?? null,
+    keyId: checkpoint.keyId ?? null,
+  }
+  return `${LEDGER_CHECKPOINT_FORMAT}\n${stableJson(canonical)}`
+}
+
+/**
+ * Create a verifiable checkpoint summarizing the current ledger head.
+ *
+ * A local hash chain alone cannot detect a full-chain rewrite by a local actor
+ * with full write access; exporting and externally anchoring a signed
+ * checkpoint makes full-chain rewrites and truncations detectable.
+ */
+export function createLedgerCheckpoint(file, { scope = 'project', createdAt = nowIso(), keyId = null } = {}) {
+  const verified = verifyLedgerIntegrity(file)
+  if (!verified.ok) {
+    throw new Error(`cannot create checkpoint for damaged ledger: ${verified.issues.map((i) => i.code).join(', ')}`)
+  }
+  let headSeq = 0
+  let headEventId = null
+  if (exists(file) && verified.records > 0) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    const last = lines.length > 0 ? JSON.parse(lines.at(-1)) : null
+    if (typeof last?.seq === 'number') headSeq = last.seq
+    if (typeof last?.eventId === 'string') headEventId = last.eventId
+  }
+  return {
+    format: LEDGER_CHECKPOINT_FORMAT,
+    schema: LEDGER_CHECKPOINT_SCHEMA,
+    scope,
+    mode: verified.mode,
+    seq: headSeq,
+    eventId: headEventId,
+    headHash: verified.headHash,
+    recordCount: verified.records,
+    createdAt,
+    keyId: keyId ?? null,
+    signature: null,
+  }
+}
+
+/**
+ * Sign a ledger checkpoint using an Ed25519 private key (PEM or KeyObject).
+ */
+export function signLedgerCheckpoint(checkpoint, privateKey, { keyId = checkpoint?.keyId ?? null } = {}) {
+  if (!checkpoint || typeof checkpoint !== 'object') {
+    throw new TypeError('checkpoint must be an object')
+  }
+  const unsigned = { ...checkpoint, keyId: keyId ?? null, signature: null }
+  const payload = checkpointSigningPayload(unsigned)
+  const signature = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64')
+  return {
+    ...unsigned,
+    algorithm: 'ed25519',
+    signature,
+  }
+}
+
+/**
+ * Verify a ledger checkpoint's schema, optional Ed25519 signature, and
+ * optional consistency against a local ledger file.
+ *
+ * When `file` is supplied, verifies that the ledger is intact AND contains
+ * the checkpointed `(seq, headHash, eventId)` record without truncation or
+ * chain rewrite.
+ */
+export function verifyLedgerCheckpoint(checkpoint, { publicKeys = null, file = null } = {}) {
+  if (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint)) {
+    return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint must be a JSON object' }
+  }
+  if (checkpoint.format !== LEDGER_CHECKPOINT_FORMAT || checkpoint.schema !== LEDGER_CHECKPOINT_SCHEMA) {
+    return { ok: false, reason: 'checkpoint-format-unsupported', detail: `unsupported checkpoint format/schema` }
+  }
+  if (typeof checkpoint.seq !== 'number' || !Number.isInteger(checkpoint.seq) || checkpoint.seq < 0) {
+    return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint seq must be a non-negative integer' }
+  }
+  if (checkpoint.seq > 0 && (typeof checkpoint.headHash !== 'string' || !/^[0-9a-f]{64}$/.test(checkpoint.headHash))) {
+    return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint headHash must be a 64-char hex sha256' }
+  }
+
+  let signatureVerified = false
+  if (publicKeys !== null) {
+    if (typeof checkpoint.signature !== 'string' || checkpoint.signature.trim() === '') {
+      return { ok: false, reason: 'checkpoint-unsigned', detail: 'checkpoint has no signature' }
+    }
+    let key = null
+    if (typeof publicKeys === 'string' || publicKeys instanceof crypto.KeyObject) {
+      key = publicKeys
+    } else if (publicKeys && typeof publicKeys === 'object') {
+      if (typeof checkpoint.keyId !== 'string' || !Object.hasOwn(publicKeys, checkpoint.keyId)) {
+        return {
+          ok: false,
+          reason: 'checkpoint-untrusted-key',
+          detail: `keyId ${JSON.stringify(checkpoint.keyId)} is not in trusted publicKeys`,
+        }
+      }
+      key = publicKeys[checkpoint.keyId]
+    }
+    if (!key) {
+      return { ok: false, reason: 'checkpoint-untrusted-key', detail: 'no matching public key found' }
+    }
+    const payload = checkpointSigningPayload(checkpoint)
+    let validSig = false
+    try {
+      validSig = crypto.verify(null, Buffer.from(payload, 'utf8'), key, Buffer.from(checkpoint.signature, 'base64'))
+    } catch {
+      validSig = false
+    }
+    if (!validSig) {
+      return { ok: false, reason: 'checkpoint-signature-invalid', detail: 'Ed25519 signature verification failed' }
+    }
+    signatureVerified = true
+  }
+
+  if (file !== null) {
+    const ledgerCheck = verifyLedgerIntegrity(file)
+    if (!ledgerCheck.ok) {
+      return {
+        ok: false,
+        reason: 'checkpoint-ledger-damaged',
+        detail: `ledger integrity failed: ${ledgerCheck.issues.map((i) => i.code).join(', ')}`,
+        signatureVerified,
+      }
+    }
+    if (checkpoint.seq === 0) {
+      return { ok: true, reason: null, detail: null, signatureVerified, ledgerRecords: ledgerCheck.records }
+    }
+    if (!exists(file)) {
+      return { ok: false, reason: 'checkpoint-ledger-truncated', detail: 'ledger file is absent', signatureVerified }
+    }
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    const parsed = lines.map((line) => JSON.parse(line))
+    const match = parsed.find((row) => row && row.seq === checkpoint.seq)
+    if (!match) {
+      return {
+        ok: false,
+        reason: 'checkpoint-ledger-truncated',
+        detail: `ledger does not contain seq ${checkpoint.seq} (possible truncation or reset)`,
+        signatureVerified,
+      }
+    }
+    if (match.hash !== checkpoint.headHash || (checkpoint.eventId && match.eventId !== checkpoint.eventId)) {
+      return {
+        ok: false,
+        reason: 'checkpoint-chain-diverged',
+        detail: `ledger at seq ${checkpoint.seq} has hash ${String(match.hash ?? '').slice(0, 12)}, expected ${checkpoint.headHash.slice(0, 12)} (possible full-chain rewrite)`,
+        signatureVerified,
+      }
+    }
+    return { ok: true, reason: null, detail: null, signatureVerified, ledgerRecords: ledgerCheck.records }
+  }
+
+  return { ok: true, reason: null, detail: null, signatureVerified }
+}
+
+/* ----------------------------------------------------- ledger reconciliation */
+
+const GENERATED_SKILLS = new Set(['nebis-memory', 'nebis-index'])
+
+/**
+ * Reconcile durable store state (merged/rolled-back proposals, active memory
+ * entries, and live skills) against `ledger.jsonl`.
+ *
+ * Pure with respect to store layout: callers supply the parsed store objects
+ * so this module remains a leaf with no import cycle into `store.mjs`.
+ */
+export function reconcileLedgerWithStore({
+  ledgerFile,
+  mergedProposals = [],
+  rolledBackProposals = [],
+  memoryEntries = [],
+  skills = [],
+} = {}) {
+  const mismatches = []
+  const ledgerRows = []
+  if (ledgerFile && exists(ledgerFile)) {
+    const text = fs.readFileSync(ledgerFile, 'utf8')
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue
+      try {
+        ledgerRows.push(JSON.parse(line))
+      } catch {
+        /* JSON parse errors are already reported by verifyLedgerIntegrity */
+      }
+    }
+  }
+
+  const mergedEvents = new Set()
+  const rolledBackEvents = new Set()
+  const memoryEvents = new Set()
+  const skillEvents = new Set()
+  for (const row of ledgerRows) {
+    if (!row || typeof row !== 'object') continue
+    if (row.event === 'proposal:merged' && typeof row.id === 'string') mergedEvents.add(row.id)
+    if (row.event === 'proposal:rolled_back' && typeof row.id === 'string') rolledBackEvents.add(row.id)
+    if ((row.event === 'memory:add' || row.event === 'memory:amend') && typeof row.id === 'string') memoryEvents.add(row.id)
+    if (row.event === 'skill:write' && typeof row.skill === 'string') skillEvents.add(row.skill)
+  }
+
+  const knownProposalIds = new Set()
+  for (const proposal of mergedProposals) {
+    if (!proposal?.id) continue
+    knownProposalIds.add(proposal.id)
+    if (!mergedEvents.has(proposal.id)) {
+      mismatches.push({
+        code: 'missing-merged-event',
+        id: proposal.id,
+        detail: `merged proposal ${proposal.id} has no proposal:merged record in ledger.jsonl`,
+      })
+    }
+  }
+  for (const proposal of rolledBackProposals) {
+    if (!proposal?.id) continue
+    knownProposalIds.add(proposal.id)
+    if (!rolledBackEvents.has(proposal.id)) {
+      mismatches.push({
+        code: 'missing-rollback-event',
+        id: proposal.id,
+        detail: `rolled-back proposal ${proposal.id} has no proposal:rolled_back record in ledger.jsonl`,
+      })
+    }
+  }
+  for (const id of mergedEvents) {
+    if (!knownProposalIds.has(id)) {
+      mismatches.push({
+        code: 'orphan-ledger-merge',
+        id,
+        detail: `ledger records proposal:merged for ${id}, but proposal is absent from merged/ and rolled_back/`,
+      })
+    }
+  }
+  for (const entry of memoryEntries) {
+    if (!entry || entry.status !== 'merged' || typeof entry.id !== 'string') continue
+    const backedByProposal = typeof entry.proposal === 'string' && mergedEvents.has(entry.proposal)
+    if (!memoryEvents.has(entry.id) && !backedByProposal) {
+      mismatches.push({
+        code: 'unrecorded-memory-entry',
+        id: entry.id,
+        detail: `merged memory entry ${entry.id} has no corresponding memory/proposal event in ledger.jsonl`,
+      })
+    }
+  }
+  for (const skillName of skills) {
+    if (typeof skillName !== 'string' || GENERATED_SKILLS.has(skillName)) continue
+    if (!skillEvents.has(skillName)) {
+      mismatches.push({
+        code: 'unrecorded-skill',
+        id: skillName,
+        detail: `live skill ${skillName} has no skill:write record in ledger.jsonl`,
+      })
+    }
+  }
+
+  return {
+    ok: mismatches.length === 0,
+    checked: {
+      ledgerRecords: ledgerRows.length,
+      mergedProposals: mergedProposals.length,
+      rolledBackProposals: rolledBackProposals.length,
+      memoryEntries: memoryEntries.length,
+      skills: skills.filter((s) => !GENERATED_SKILLS.has(s)).length,
+    },
+    mismatches,
+  }
+}
