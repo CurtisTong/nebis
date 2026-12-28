@@ -44,7 +44,7 @@ npx @nebis/nebis demo --locale zh
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
 - **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
-- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
+- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [跨 Agent 复用验证记录](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
 ## 三个工作流
@@ -251,7 +251,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5（2026-12-21）—— Cordis 插件实测写入 `turn/end`（历史辅助证据） |
 | WorkBuddy 桌面端 | ✓ | ✓ | ✓ | ✓ | 5.13.2（2026-12-21）—— 配置被识别、3/3 工具启用、真实 capture 记录、接受后导出上架技能并在下一任务召回命中（历史辅助证据） |
 
-正式承诺宿主的真实宿主版本、日期、命令与脱敏证据记录在 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)。`e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs` 等夹具测试使用模拟宿主载荷，**不是**真实宿主 E2E 证据。可用 `node scripts/verify-host-e2e.mjs <host> --json` 重新执行可选验证。
+正式承诺宿主的真实宿主版本、日期、命令与脱敏证据记录在 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)。同一批正式承诺宿主的跨 Agent 复用证据（同一本地 store 在 Claude Code、Codex CLI、opencode 间迁移/导出并一致召回，含 opencode 2.x 仅手动召回的能力边界）记录在 [docs/testing/cross-agent-reuse-validation.zh-CN.md](docs/testing/cross-agent-reuse-validation.zh-CN.md)。`e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs` 与 `packages/cli/test/cross-agent-reuse.mjs` 等夹具测试使用模拟宿主载荷，**不是**真实宿主 E2E 证据。可用 `node scripts/verify-host-e2e.mjs <host> --json` 与 `node scripts/verify-cross-agent-reuse.mjs all --json` 重新执行可选验证。
 
 精确版本与日期只对当次观测有效，不代表未测试版本自动成立；详见[版本兼容矩阵](#版本兼容矩阵)与[已知局限](docs/product/known-limitations.zh-CN.md)。
 
@@ -464,6 +464,7 @@ nebis remote provider doctor
 ## 在真实宿主上验证
 
 - **Claude Code、Codex CLI、opencode**：运行 `node scripts/verify-host-e2e.mjs all --json`（或单个宿主 id）。脚本隔离 `HOME`/`USERPROFILE` 与宿主配置目录，让真实宿主调用本地回环模型桩（不调用真实模型、不使用凭据或外网），并要求“触发 → 采集 → 处理 → 返回结果”四段证据；宿主不在 `PATH` 时用 `NEBIS_CLAUDE_BIN`、`NEBIS_CODEX_BIN` 或 `NEBIS_OPENCODE_BIN` 指定可执行文件。当前版本/日期/命令证据见 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)；夹具测试不是真实宿主证据。
+- **跨 Agent 知识复用（P1-04）**：运行 `node scripts/verify-cross-agent-reuse.mjs all --json`（或单个宿主 id），把同一本地 store 迁移/导出到三个真实宿主项目，校验同版本召回、过期诱饵排除与跨项目隔离。缺少宿主二进制时如实标记 `skipped`（绝不伪造通过）；离线夹具在 `npm test` 中运行。证据见 [docs/testing/cross-agent-reuse-validation.zh-CN.md](docs/testing/cross-agent-reuse-validation.zh-CN.md)；opencode 2.x 不支持自动召回注入，按手动 CLI 召回记录。
 - **Codex CLI**：`nebis adapters --apply --write --tool codex` 写入 `~/.codex/hooks.json`，需在交互界面运行 `/hooks` 手动信任（命令行无法代为授信）。
 - **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已在 macOS 下完成测试覆盖，尚未在 Windows 实机运行。
 - **Cursor**：配置结构仅依据厂商文档编写，本地无实机安装包对照（`Cursor: nothing to diff against`，`schema documented, not run here`）；定位为**预览（仅配置生成）**，不是 T0 或正式承诺。

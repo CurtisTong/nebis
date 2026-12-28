@@ -13,6 +13,7 @@
 - [WorkBuddy 快速开始](./workbuddy-quickstart.zh-CN.md)：MCP 配置、引导 Skill、审阅与导出上传。
 - [宿主支持等级与真实 E2E 验证记录](./testing/product-validation.zh-CN.md)：正式承诺/已验证辅助/预览（仅配置生成）/未验证四级口径、首批三宿主（Claude Code、Codex CLI、opencode）真实版本/日期/命令/脱敏证据，以及夹具测试与真实宿主 E2E 的区别。
 - [版本兼容矩阵](./testing/version-compatibility.zh-CN.md)：工作区 7 个包的核心 lockstep 与外围独立 SemVer 关系、7 个宿主支持等级/实测版本/验证日期/证据、Node.js `>=20` 基线（CI Node 20/22、发布 Node 24）、已知限制与自动一致性守卫。
+- [跨 Agent 知识复用真实宿主验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)：P1-04 在真实 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 中验证同一 store 规则迁移、宿主导出、召回一致性、过期诱饵与跨项目隔离；记录 opencode 2.x 仅记录轮次不支持自动召回注入的能力差异，以及真实宿主证据与离线夹具测试的边界。
 - [已知局限与能力边界](./product/known-limitations.zh-CN.md)：集中说明静态启发式发现与运行时未观测、四级宿主支持等级与未验证/预览项、本地账本与备份边界、Windows/容器/网络/模型/反馈闭环限制，以及文档与发布边界；明确召回离线基准与 P1-03 提示/过滤边界不代表真实宿主或 L3 效果。
 
 ## 架构与规格
@@ -23,7 +24,7 @@
 - [SPEC-16：企业内化治理控制面（策略扩展、离线审计导出与宿主导出预检）](./spec-16-enterprise-governance-control-plane.zh-CN.md)：RFC-0003 阶段 2 实现与契约记录（采用门槛仍待试点/反馈清单验证）：技能/签名者白黑名单、审批豁免、`report --skill-admissions` 离线审计、CI 模板与宿主导出预检。
 - [SPEC-17：技能整包完整性、统一准入结果与防篡改审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)：整包 `packageDigest`、`requirePackageDigest`、统一 `admissionResult`、ledger 哈希链与锚点、证据可信等级、跨宿主一致性 E2E 与三个工作流说明。
 - [阶段 2 后续规划：采用门槛验证与阶段 3 决策（2026-12-26）](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)：后续轨道 A–D、试点证据要求、状态跟踪与门槛达成后的阶段 3 决策流程。
-- [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md)：确认可用性/有用性/可信性方案调整，P0 修复、P1 增强与 P2 暂缓任务、验收标准及状态跟踪（P0 全部完成，P1-01/02/03 已完成，含 P1-03 离线基准前后指标与门禁）。
+- [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md)：确认可用性/有用性/可信性方案调整，P0 修复、P1 增强与 P2 暂缓任务、验收标准及状态跟踪（P0 全部完成，P1-01/02/03/04 已完成，含 P1-03 离线基准前后指标与门禁与 P1-04 三宿主真实迁移/复用证据）。
 - [社区调研备忘：Agent Skills 安全生态演进与 nebis 后续任务（2026-12-26）](./research-2026-12-26-agent-skills-security-community.zh-CN.md)：社区信号、整包完整性缺口与后续候选优先级（P0 整包摘要、P1 扫描/执行证据接入、P2 C4/AEOP）。
 - [SPEC-PLAN-2026-12-22](./spec-plan-2026-12-22.zh-CN.md)：2026-12-22 Standard Spec 计划与实施记录。
 - [SPEC-01：宿主验证矩阵单一事实源与文档同步](./spec-01-adapter-matrix-sync.zh-CN.md)

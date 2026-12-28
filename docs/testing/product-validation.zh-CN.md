@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PRODUCT-VALIDATION |
-| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对） |
+| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对；P1-04 跨 Agent 复用证据见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)） |
 | **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界与后续复核清单 |
 | **单一事实源** | `packages/cli/src/adapters.mjs`（元数据在 `adapters-catalog.mjs`） |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
@@ -60,6 +60,7 @@
 | --- | --- | --- |
 | `packages/cli/test/e2e-hosts.mjs` | 模拟 Cursor/OpenCode 宿主载荷、直接调用 `nebis hook` 或传入模拟 plugin context | 真实宿主二进制是否加载配置、是否触发 hook/plugin |
 | `packages/cli/test/e2e-host-consistency.mjs` | 把同一份 fixture transcript 直接喂给三个宿主的 `nebis hook`，比较队列/召回/审计结果 | 真实 Claude Code / Codex / Cursor 进程运行 |
+| `packages/cli/test/cross-agent-reuse.mjs` | 隔离临时目录中把同一 store 复制到三个宿主项目，验证导出路径/哈希/重复导出、手动召回一致性、过期诱饵与跨项目隔离，并用模拟 `UserPromptSubmit` 载荷调用 `nebis hook` | 真实 Claude Code / Codex CLI / opencode 进程触发与模型请求注入；真实宿主迁移证据见 `scripts/verify-cross-agent-reuse.mjs` 与[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md) |
 | `packages/cli/test/adapter-contracts.mjs` | 契约元数据、直接调用 hook、模拟 plugin 模块导出 | 真实宿主触发链 |
 | `packages/cli/test/plugins.mjs` | 进程内模拟 DSH/opencode 事件与上下文 | 真实 DSH / opencode 宿主进程 |
 | `packages/cli/test/knowledge-lifecycle.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE`，用 `record`/`add`/`import`、本地显式回放、`proposal`/`export`/`recall`/`audit` 跑 Knowledge Lifecycle 正常与回退路径 | 真实宿主触发/采集（记录来源仍是 `plugin`/`agent`/`human`），也不是真实新用户试用或 L3 效果评估 |
@@ -126,7 +127,7 @@ node scripts/verify-host-e2e.mjs all --json
 
 同样的版本、日期、命令与脱敏结果保存在 `packages/cli/src/adapters-catalog.mjs` 的 `VERIFICATION[host].evidence[]` 中，并随 `nebis adapters --json` / `nebis doctor --json` 的 `supportLevel`、`supportEvidence` 字段暴露；`packages/cli/test/rfc-guards.mjs` 与 `packages/cli/test/host-support.mjs` 会校验正式承诺宿主必须有完整、脱敏的证据记录。
 
-本文档保留真实宿主 E2E 的证据细节；包版本关系、全部宿主（含预览/未验证项）与 Node.js 基线的集中索引见[版本兼容矩阵](./version-compatibility.zh-CN.md)，两份文档由 `host-support.mjs` 与 `version-compatibility.mjs` 共同守卫。
+本文档保留真实宿主 E2E 的证据细节；跨 Agent 知识复用（同一本地 store 迁移、导出、召回与不回退）的真实三宿主证据、opencode 2.x 能力差异和失败诊断见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)（2026-12-28，脚本 `scripts/verify-cross-agent-reuse.mjs`）。包版本关系、全部宿主（含预览/未验证项）与 Node.js 基线的集中索引见[版本兼容矩阵](./version-compatibility.zh-CN.md)，三份文档由 `host-support.mjs`、`version-compatibility.mjs` 与 `cross-agent-reuse.mjs` 测试共同守卫。
 
 ---
 
@@ -162,7 +163,7 @@ node scripts/verify-host-e2e.mjs all --json
 | Windows 实机 | 未验证；目录联接、`cmd.exe`、命令引号与重定向检测分支已在 macOS 下测试覆盖，尚未在 Windows 运行 | 在真实 Windows 环境按本文件流程复核后再补充证据，不在那之前写成已验证。 |
 | Node.js 基线 | 版本矩阵对照 `engines.node`、CI 与发布配置记录 Node `>=20`；本机实测环境为 Node `v22.23.1`，未在本机复跑 Node 20 或 24 | 其他 Node 版本按 CI 矩阵与[版本兼容矩阵](./version-compatibility.zh-CN.md)记录，不据单机结果外推。 |
 | 真实新用户 15 分钟试用 | 未执行；P0-08 仅完成维护者隔离自动演练，见[首次使用闭环指南](../guides/first-value.zh-CN.md) | 试点阶段补真实用户耗时与反馈，不写成真实用户验证。 |
-| 跨宿主迁移 | P1-04 范围，不在 P0-06 完成声明内 | 按 P1-04 计划在真实三宿主中验证经验迁移、导出与召回。 |
+| 跨宿主迁移 | P1-04 已完成（2026-12-28）：真实 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 验证同一 store 迁移/导出与召回一致；opencode 2.x 仍仅记录轮次、手动召回验证 | 证据与边界见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)；若 opencode 未来支持 2.x 自动注入，再单独验证并更新能力声明。 |
 
 ---
 
@@ -173,3 +174,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-27（P0-09）**：核对并完善 P0-06 宿主验证证据与 P0-07 版本矩阵、`VERIFICATION` 元数据及 README 中英文表述的一致性；补充已知局限、首次闭环指南链接，并在缺口表区分 Windows 实机未验证、Node 22 单机实测与 CI 矩阵、真实新用户试用未执行；夹具测试/真实宿主 E2E/历史证据边界保持不变。
 - **2026-12-27（P1-02）**：在夹具测试清单中登记 `packages/cli/test/knowledge-lifecycle.mjs`，明确它是隔离维护者自动剧本，不是真实宿主 E2E 或 L3 效果验证；未新增或改写任何宿主实测证据。
 - **2026-12-28（P1-03）**：在夹具测试清单中登记 `recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs`，明确离线召回质量测试与合成基准门禁不是真实宿主召回注入证据，也不是真实用户或 L3 效果证明；未新增或改写任何宿主实测证据。
+- **2026-12-28（P1-04）**：关联[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)，并在夹具测试清单登记 `packages/cli/test/cross-agent-reuse.mjs`；明确其为离线夹具，真实三宿主迁移/导出/召回/不回退证据由 `scripts/verify-cross-agent-reuse.mjs` 在 2026-12-28 用 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 产生；opencode 2.x 仅记录轮次、不使用自动召回注入声明；P0-06 既有证据与支持等级不变。

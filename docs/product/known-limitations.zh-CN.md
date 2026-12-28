@@ -43,7 +43,8 @@
 | Cursor | 预览（仅配置生成） | — | 未验证；仅依据厂商文档生成配置结构，本地无 Cursor 运行证据，不展示 `T0` 或正式承诺。 |
 
 - **能力层级不是支持承诺**：`T0` / `T0*` / `T1` 只描述宿主可用的钩子/插件/MCP 机制；`preview` 与 `unverified` 宿主不展示能力层级。当前没有宿主标记为 `unverified`，但通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在正式支持范围内。
-- **夹具测试不是真实宿主 E2E**：`packages/cli/test/e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs`、`plugins.mjs` 以及可选 `zcode-desktop.mjs` 使用模拟载荷或回环桩，只守卫内核契约，不能作为真实宿主 E2E 证据；真实宿主验证脚本为 `node scripts/verify-host-e2e.mjs <host> --json`（可选、需要宿主可执行文件）。
+- **夹具测试不是真实宿主 E2E**：`packages/cli/test/e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs`、`plugins.mjs`、`cross-agent-reuse.mjs` 以及可选 `zcode-desktop.mjs` 使用模拟载荷或回环桩，只守卫内核契约，不能作为真实宿主 E2E 证据；真实宿主验证脚本为 `node scripts/verify-host-e2e.mjs <host> --json` 与 `node scripts/verify-cross-agent-reuse.mjs all --json`（均可选、需要宿主可执行文件；缺宿主时跨宿主脚本标记 `skipped` 而非通过）。
+- **跨 Agent 复用的边界**：P1-04 于 2026-12-28 在真实 Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 上验证了同一本地 store 的迁移、导出、同版本召回及过期/跨项目不泄漏，证据见[跨 Agent 知识复用验证记录](../testing/cross-agent-reuse-validation.zh-CN.md)。该结果只覆盖记录版本、日期与隔离回环模型桩环境：Claude Code/Codex CLI 自动召回注入已验证，opencode `2.x` 仅记录轮次、不支持自动召回注入（以宿主导出文件存在与手动 `nebis recall` 验证），不证明真实模型是否采用规则、真实任务收益或 L3 效果；夹具回归测试不能替代真实宿主证据，其他宿主或其他版本仍按未验证处理。
 - **版本与日期边界**：上述正式承诺版本是 2026-12-27 在隔离目录、回环模型桩下的实测记录，不代表其他版本、操作系统或配置自动成立。回环模型桩不覆盖真实模型推理质量、真实供应商网络或账号行为；真实模型体验属于独立效果验证。需要复核时请重新运行验证脚本并更新版本、日期与脱敏证据。
 - **安装与接入边界**：`nebis init` / `nebis setup` / `nebis adapters --apply` 不代替宿主自身的钩子授信步骤（如 Codex 的 `/hooks`、ZCode 的工作区信任）；未授信或命令路径变化时宿主可能静默不触发。
 
@@ -87,3 +88,4 @@
 - **2026-12-27（P0-09）**：建立集中已知局限清单，覆盖静态启发式与运行时未观测、四级宿主支持等级与未验证/预览项、夹具测试与真实宿主 E2E 边界、本地账本/备份/恢复范围、Windows/容器/网络/模型边界、召回/反馈/知识生命周期/存储规模限制、文档试用与发布边界；与 `README.md` / `README.zh-CN.md`、`docs/testing/product-validation.zh-CN.md`、`docs/testing/version-compatibility.zh-CN.md` 口径保持一致，并由 `packages/cli/test/docs-sync.mjs` 守卫。
 - **2026-12-27（P1-01/P1-02）**：更新知识生命周期边界：七态投影与闭环入口已实现并有隔离自动剧本测试；仍需明确 L1/L2/L3 边界、无自动跨状态转换/冲突自动修复/反馈自动改进，且维护者测试不等于真实宿主 E2E 或真实效果验证。
 - **2026-12-28（P1-03）**：更新召回边界：离线相关性/适用性/提示增强已落地并有隔离自动测试与确定性合成基准（`eval:gate` 固定下限）；冲突/暂停/过期/重复不会自动修复或被写成真实效果证明，合成基准不等于真实宿主 E2E、真实用户试用或 L3 效果。
+- **2026-12-28（P1-04）**：补充跨 Agent 复用边界：记录真实三宿主（Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4）迁移/导出/召回/不回退证据仅覆盖当次版本、日期与回环桩；opencode 2.x 仅记录轮次、手动召回验证，不宣称自动召回注入；`packages/cli/test/cross-agent-reuse.mjs` 是离线夹具，真实证据见 `docs/testing/cross-agent-reuse-validation.zh-CN.md`。

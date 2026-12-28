@@ -36,13 +36,13 @@ import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')
-const HOSTS = ['claude-code', 'codex', 'opencode']
+export const HOSTS = ['claude-code', 'codex', 'opencode']
 const ENV_BIN = {
   'claude-code': 'NEBIS_CLAUDE_BIN',
   codex: 'NEBIS_CODEX_BIN',
   opencode: 'NEBIS_OPENCODE_BIN',
 }
-const EXPECTED_SOURCE = {
+export const EXPECTED_SOURCE = {
   'claude-code': 'native-hook',
   codex: 'native-hook',
   opencode: 'plugin',
@@ -85,7 +85,7 @@ function resolveOnPath(name, env = process.env) {
   return null
 }
 
-function resolveHostBinary(host) {
+export function resolveHostBinary(host) {
   const fromEnv = process.env[ENV_BIN[host]]
   if (fromEnv) {
     if (!executableExists(fromEnv)) throw new Error(`${ENV_BIN[host]} does not point to an executable`)
@@ -105,7 +105,7 @@ function resolveHostBinary(host) {
   )
 }
 
-function versionOf(binary) {
+export function versionOf(binary) {
   const res = spawnSync(binary, ['--version'], {
     encoding: 'utf8',
     timeout: 20_000,
@@ -117,7 +117,7 @@ function versionOf(binary) {
   return String(res.stdout ?? res.stderr ?? '').trim().split(/\r?\n/)[0]
 }
 
-function normalizedVersion(host, raw) {
+export function normalizedVersion(host, raw) {
   if (host === 'claude-code') {
     const match = /(\d+\.\d+\.\d+)/.exec(raw)
     if (match) return match[1]
@@ -134,14 +134,14 @@ function normalizedVersion(host, raw) {
   return raw
 }
 
-function sanitize(value, root) {
+export function sanitize(value, root) {
   let text = String(value ?? '')
   text = text.split(root).join('<tmp>')
   text = text.split(os.homedir()).join('~')
   return text.replace(/\s+/g, ' ').trim().slice(0, 400)
 }
 
-function isolatedEnv(root, extra = {}) {
+export function isolatedEnv(root, extra = {}) {
   const home = path.join(root, 'home')
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
@@ -166,7 +166,7 @@ function isolatedEnv(root, extra = {}) {
   return { ...env, ...extra }
 }
 
-function writeNebisWrapper(binDir) {
+export function writeNebisWrapper(binDir) {
   fs.mkdirSync(binDir, { recursive: true })
   if (process.platform === 'win32') {
     fs.writeFileSync(
@@ -185,7 +185,7 @@ function writeNebisWrapper(binDir) {
   }
 }
 
-function runCli(args, { cwd, env, timeout = 30_000 }) {
+export function runCli(args, { cwd, env, timeout = 30_000 }) {
   const res = spawnSync(process.execPath, [cliBin, ...args], {
     cwd,
     env,
@@ -200,7 +200,7 @@ function runCli(args, { cwd, env, timeout = 30_000 }) {
   return res
 }
 
-function runCliJson(args, options) {
+export function runCliJson(args, options) {
   const res = runCli([...args, '--json'], options)
   try {
     return JSON.parse(res.stdout)
@@ -209,7 +209,7 @@ function runCliJson(args, options) {
   }
 }
 
-function runProcess(command, args, { cwd, env, timeout = 45_000 }) {
+export function runProcess(command, args, { cwd, env, timeout = 45_000 }) {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       cwd,
@@ -240,7 +240,7 @@ function sse(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
 }
 
-function startModelStub(marker) {
+export function startModelStub(marker) {
   const requests = []
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST') {
@@ -382,14 +382,14 @@ function startModelStub(marker) {
   })
 }
 
-function wireHost(host, { project, env }) {
+export function wireHost(host, { project, env }) {
   runCli(['init', '--json'], { cwd: project, env })
   const skillDir = path.join(project, '.nebis', 'skills', 'host-e2e-seed')
   fs.mkdirSync(skillDir, { recursive: true })
   return skillDir
 }
 
-function seedSkill(skillDir, host, marker) {
+export function seedSkill(skillDir, host, marker) {
   fs.writeFileSync(
     path.join(skillDir, 'SKILL.md'),
     `---\nname: host-e2e-seed\ndescription: Neon deployment checklist for ${host} E2E (marker ${marker})\n---\n\nUse the neon deployment checklist and report the marker ${marker}.\n`,
@@ -397,7 +397,7 @@ function seedSkill(skillDir, host, marker) {
   )
 }
 
-async function listCodexHooks(codexBin, { project, env }) {
+export async function listCodexHooks(codexBin, { project, env }) {
   const child = spawn(codexBin, ['app-server', '--stdio'], {
     cwd: project,
     env,
@@ -456,7 +456,7 @@ function tomlString(value) {
   return JSON.stringify(String(value))
 }
 
-async function wireCodex(codexBin, { root, project, home, env, port }) {
+export async function wireCodex(codexBin, { root, project, home, env, port }) {
   runCli([
     'adapters', '--apply', '--write', '--scope', 'user', '--tool', 'codex', '--auto-recall', '--json',
   ], { cwd: project, env })
@@ -499,7 +499,7 @@ async function wireCodex(codexBin, { root, project, home, env, port }) {
   return afterTrust.map((hook) => ({ eventName: hook.eventName, trustStatus: hook.trustStatus }))
 }
 
-function readQueueRecords(project) {
+export function readQueueRecords(project) {
   const dir = path.join(project, '.nebis', 'queue')
   if (!fs.existsSync(dir)) return []
   const rows = []
@@ -516,7 +516,7 @@ function readQueueRecords(project) {
   return rows
 }
 
-async function waitFor(predicate, timeoutMs = 8000) {
+export async function waitFor(predicate, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = predicate()
@@ -729,4 +729,6 @@ async function main() {
   process.exitCode = ok ? 0 : 1
 }
 
-await main()
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main()
+}

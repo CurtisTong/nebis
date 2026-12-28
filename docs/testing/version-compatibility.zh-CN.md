@@ -6,7 +6,7 @@
 | **状态** | Active（2026-12-27 建立，对应 P0-07） |
 | **适用范围** | 工作区 7 个包的版本关系、7 个宿主的支持等级与实测版本、Node.js 基线、已知限制 |
 | **单一事实源** | 包版本与 Node engines：`package.json`、`packages/*/package.json`、`package-lock.json`；宿主元数据：`packages/cli/src/adapters-catalog.mjs`（经 `adapters.mjs` 暴露）；本文档是集中可核对的矩阵视图，由测试校验不得漂移 |
-| **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **口径**：本矩阵只记录可追溯的验证与配置事实。每个正式支持组合都带版本、日期和证据来源；没有证据的宿主或版本只标注为 `preview` / `unverified`（未验证），不得写成已验证、已实测或正式承诺。真实宿主证据使用本地回环模型桩，证明链路触发/采集/处理/返回，不证明真实模型质量或供应商网络。
 
@@ -57,6 +57,8 @@
 
 **边界提醒**：首批正式承诺宿主固定为 Claude Code、Codex CLI、opencode；上表版本是已观察到的证据版本，不代表所有未来补丁/次版本自动成立。opencode 1.x 路径保留兼容代码但未重新实测；夹具测试、`demo` 与静态契约检查不构成真实宿主 E2E。第三方或未列入本表的适配器不在正式支持范围内。
 
+**跨 Agent 复用补充（P1-04，2026-12-28）**：在上述三个版本上另以 `node scripts/verify-cross-agent-reuse.mjs all --json` 验证同一本地 store 迁移/导出至 Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 后召回同一知识版本且无过期/跨项目泄漏；Claude Code 与 Codex CLI 自动召回注入成立，opencode 2.x 仅记录轮次并以宿主项目内手动召回验证，详见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)。该补充证据不改变上表支持等级、测试版本或验证日期，也不外推到其他版本。
+
 ## 4. Node.js 兼容矩阵
 
 | 场景 | 版本范围 | 证据 / 配置 | 验证日期 | 限制 |
@@ -90,3 +92,4 @@
 
 - **2026-12-27（P0-07）**：建立版本兼容矩阵；集中列出 7 个工作区包的 lockstep / 独立 SemVer 关系与当前版本、7 个宿主的支持等级/能力层级/实测版本/验证日期/证据来源、Node.js 基线（全部包声明 `>=20`，CI Node 20/22，发布 Node 24）与已知限制；新增 `packages/cli/test/version-compatibility.mjs` 自动核对矩阵与包清单、锁文件、适配器元数据、README 和文档引用。
 - **2026-12-27（P0-09）**：补充 Windows 实机未验证、静态启发式与 `runtimeConformance: unobserved` 口径及[已知局限与能力边界](../product/known-limitations.zh-CN.md)链接，与 P0-06 验证记录和根 README 中英文保持一致；未新增或改写宿主实测证据。
+- **2026-12-28（P1-04）**：补充跨 Agent 知识复用验证链接与三宿主版本边界说明（Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4，2026-12-28；opencode 2.x 仅手动召回），宿主矩阵行的支持等级、实测版本与验证日期保持 P0-06/P0-07 原记录不变。
