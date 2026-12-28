@@ -77,6 +77,11 @@ test('verificationStatusOf: distinguishes verified scripted replay from unverifi
   })
   assert.equal(verifiedSkill.status, 'verified-replay')
   assert.equal(verifiedSkill.verified, true)
+  assert.equal(verifiedSkill.verificationLevel, 'L2')
+  assert.equal(verifiedSkill.evidence.kind, 'replay')
+  assert.equal(verifiedSkill.evidence.runId, 'r-ok')
+  assert.equal(verifiedSkill.evidence.verdict, 'improved')
+  assert.match(verifiedSkill.boundary, /not general effect proof/)
 
   for (const replay of [
     { ...verifiedReplay, verifiable: false },
@@ -100,10 +105,16 @@ test('verificationStatusOf: distinguishes verified scripted replay from unverifi
   assert.equal(beforeAfterOnly.status, 'unverified-before-after')
   assert.equal(beforeAfterOnly.verified, false)
   assert.match(beforeAfterOnly.label, /unverified/)
+  assert.equal(beforeAfterOnly.verificationLevel, 'L1')
+  assert.equal(beforeAfterOnly.evidence.kind, 'before-after')
+  assert.equal(beforeAfterOnly.evidence.distinct, true)
+  assert.match(beforeAfterOnly.boundary, /not behavioral or effect proof/)
 
   const unverifiedSkill = verificationStatusOf({ scope: 'skill', action: 'add' })
   assert.equal(unverifiedSkill.status, 'unverified')
   assert.equal(unverifiedSkill.verified, false)
+  assert.equal(unverifiedSkill.verificationLevel, 'unverified')
+  assert.equal(unverifiedSkill.evidence.kind, 'none')
 
   const retire = verificationStatusOf({ scope: 'memory', action: 'retire' })
   assert.equal(retire.status, 'not-applicable')
@@ -138,7 +149,15 @@ test('proposal show and list explicitly mark before-after skill proposals as unv
 
   const showJson = f.run(['proposal', 'show', id, '--scope', 'project', '--json'])
   assert.equal(showJson.status, 0, showJson.stderr)
-  assert.equal(JSON.parse(showJson.stdout).verificationStatus.status, 'unverified-before-after')
+  const shown = JSON.parse(showJson.stdout)
+  assert.equal(shown.verificationStatus.status, 'unverified-before-after')
+  assert.equal(shown.verificationStatus.verificationLevel, 'L1')
+  assert.equal(shown.verificationStatus.verified, false)
+  assert.equal(shown.verificationStatus.evidence.kind, 'before-after')
+  assert.match(shown.verificationStatus.boundary, /not behavioral or effect proof/)
+  assert.equal(shown.knowledgeState.verification.level, 'L1')
+  assert.equal(shown.knowledgeState.verification.verified, false)
+  assert.equal(shown.knowledgeState.verification.evidence.kind, 'before-after')
 })
 
 test('knowledge-review and today surface retireSuggestions for long-inactive zero-recall rules', async (t) => {

@@ -2,9 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { correctionCandidates, correctionSessions } from './correction-candidates.mjs'
 import { correctionFollowup } from './correction-followup.mjs'
+import { readCorrectionHistory, requireReview } from './correction-history.mjs'
 import { prepareCorrectionProposal, resolveCorrectionBinding } from './correction-proposal.mjs'
-import { projectDigest } from './exposure-key.mjs'
-import { assertNoPendingStoreTx, layout, protectStats, withStoreLock, writeProposal } from './store.mjs'
+import { correctionItemId, ignoredCorrectionItemId } from './feedback-ids.mjs'
+import { assertNoPendingStoreTx, protectStats, withStoreLock, writeProposal } from './store.mjs'
 import { sha256, writeJsonAtomic } from './util.mjs'
 import { die, out, resolvedScope } from './cli-core.mjs'
 
@@ -13,26 +14,6 @@ const digest = (value) => sha256(JSON.stringify(value))
 const id = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)
 const validText = (value, length) => typeof value === 'string' && value.trim() && value.length <= length && !/[\x00-\x1f\x7f]/.test(value)
 const fields = (row, keys) => row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).every((key) => keys.includes(key))
-
-function requireReview(condition) {
-  if (!condition) throw new Error('Invalid or stale correction review. Refresh corrections and verify scope.')
-}
-
-function snapshot(scope, cwd) {
-  const project = projectDigest(cwd)
-  const paths = layout(scope, { cwd })
-  const file = path.join(paths.stats, `corrections-${project}.json`)
-  const info = (name) => fs.lstatSync(name, { throwIfNoEntry: false })
-  for (const dir of [paths.root, paths.stats]) requireReview(info(dir)?.isDirectory() !== false)
-  const stat = info(file)
-  if (!stat) return { project, paths, file, history: [] }
-  requireReview(stat.isFile() && stat.nlink === 1)
-  const { history, hash } = JSON.parse(fs.readFileSync(file, 'utf8'))
-  requireReview(Array.isArray(history) && digest([scope, project, history]) === hash && history.every((item) =>
-    id(item.id) && item.project === project && ['accept', 'ignore', 'check'].includes(item.action) &&
-    Number.isFinite(Date.parse(item.at)) && (!item.proposalId || /^p-\d{8}-\d{3}$/.test(item.proposalId))))
-  return { project, paths, file, history }
-}
 
 async function reviewed(scope, cwd, history, now) {
   return Promise.all(history.filter((row) => row.action === 'accept').map(async (row) => {
@@ -46,7 +27,7 @@ async function reviewed(scope, cwd, history, now) {
 }
 
 async function discover(scope, cwd, now) {
-  const { project, history } = snapshot(scope, cwd)
+  const { project, history } = readCorrectionHistory(scope, cwd)
   const discovery = await correctionCandidates(scope, cwd, { now })
   const settled = new Set(history.map((row) => row.id))
   const candidates = discovery.candidates.filter((row) => row.project === project && !settled.has(row.id))
@@ -61,7 +42,45 @@ export async function buildCorrections(scope, cwd, { now = Date.now() } = {}) {
   const { project, history, candidates, warnings } = await discover(scope, cwd, now)
   const rules = await reviewed(scope, cwd, history, now)
   const ignored = history.filter((row) => row.action === 'ignore').length
-  return { scope, project, candidates, rules, ignored, warnings: [...new Set([...warnings, ...rules.flatMap((r) => r.followup.warnings)])] }
+  const ignoredItems = history.filter((row) => row.action === 'ignore').map((row) => ({
+    id: row.id,
+    itemId: ignoredCorrectionItemId(scope, row.id),
+    feedbackKind: 'rejection',
+    at: row.at,
+    review: {
+      action: 'review-rejection',
+      command: `nebis corrections --scope ${scope}`,
+      trace: `nebis corrections --scope ${scope}`,
+    },
+  })).sort((a, b) => String(b.at).localeCompare(String(a.at)) || a.id.localeCompare(b.id))
+  return {
+    scope,
+    project,
+    candidates: candidates.map((candidate) => ({
+      ...candidate,
+      itemId: correctionItemId(scope, candidate.id),
+      feedbackKind: 'correction',
+      review: {
+        action: 'review-correction',
+        command: `nebis corrections review --scope ${scope} --json`,
+        trace: `nebis corrections --scope ${scope}`,
+      },
+    })),
+    rules: rules.map((rule) => ({
+      ...rule,
+      itemId: correctionItemId(scope, rule.id),
+      feedbackKind: 'correction',
+      review: {
+        action: 'review-decision',
+        command: rule.proposalId ? `nebis proposal show ${rule.proposalId} --scope ${scope}` : `nebis corrections --scope ${scope}`,
+        trace: rule.proposalId ? `nebis trace ${rule.proposalId} --scope ${scope}` : `nebis corrections --scope ${scope}`,
+        recurrence: rule.proposalId ? `nebis recurrence ${rule.proposalId} --scope ${scope}` : null,
+      },
+    })),
+    ignored,
+    ignoredItems,
+    warnings: [...new Set([...warnings, ...rules.flatMap((r) => r.followup.warnings)])],
+  }
 }
 
 function decision(input) {
@@ -88,7 +107,7 @@ export async function reviewCorrection(scope, cwd, input, { write = false, now =
   requireReview(write ? /^[0-9a-f]{64}$/.test(input.reviewToken) : input.reviewToken === undefined)
   const apply = async () => {
     if (write) assertNoPendingStoreTx(scope, { cwd })
-    const { paths, project, file, history } = snapshot(scope, cwd)
+    const { paths, project, file, history } = readCorrectionHistory(scope, cwd)
     const report = await buildCorrections(scope, cwd, { now })
     const check = choice.action === 'check'
     const candidate = (check ? report.rules : report.candidates).find((row) => row.id === choice.id)
@@ -100,7 +119,11 @@ export async function reviewCorrection(scope, cwd, input, { write = false, now =
     if (check) entry.activity = task.activity
     let proposal = null
     if (choice.action === 'accept') {
-      const sessions = await correctionSessions(scope, cwd, candidate, { now })
+      // `buildCorrections` decorates candidates with review metadata; the
+      // session lookup re-discovers the raw candidate and must compare like
+      // with like, so strip the presentation fields before asking.
+      const { itemId, feedbackKind, review, ...identity } = candidate
+      const sessions = await correctionSessions(scope, cwd, identity, { now })
       requireReview(new Set(sessions).size >= 2)
       const { tool, source, fingerprints, evidence, kind } = candidate
       Object.assign(entry, { tool, source, fingerprints, evidence, kind })

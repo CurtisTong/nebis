@@ -70,9 +70,11 @@
 | --- | --- | --- |
 | `verificationStatus.level = "structural"` / `unverified-before-after` / `unverified-evidence-only` | `L1` | 结构/材料存在（如 beforeAfter 两段文本存在且不同、证据字段有效），**不等于执行过行为验证** |
 | `verificationStatus.level = "behavioral"` / `verified-replay` | `L2` | 在指定任务或回放脚本上的行为验证，**不等于通用效果或真实任务收益** |
-| 未来/基线对照效果证据（P1-05 契约扩展） | `L3` | 基线对照 / 真实任务评估的效果验证；当前 `verified` 仅当显式证据成立时为真 |
+| 基线对照效果证据（P1-05 已定义契约，见下方注记） | `L3` | 基线对照 / 真实任务评估的效果验证；当前 `verified` 仅当显式证据成立时为真 |
 | `unverified` / 无验证记录 | `unverified` | 不证明正确、安全或推荐 |
 | `retire`（`not-applicable`） | `not-applicable` | 删除/退役提案不适用验证等级 |
+
+> **P1-05 修订注记（2026-12-28）**：L1/L2/L3 与 T0–T3 的完整对照、证据指针字段、Replay 的 L2 overlay 与 L3 基线对照流程见 [Replay、验证等级与 Promotion 指南](../guides/replay-and-promotion.zh-CN.md)。`verificationStatus` / `knowledgeState.verification` 新增 `verificationLevel`、`boundary`、`evidence`（L2 含 `runId`/`taskId`/`verdict`/`candidateHash`/`taskHash`）；空 `evidence[]` 的 memory 提案不再标为 L1。T2（`before-after`）只对应 L1，T3（`replay`）只对应 L2；当前仓库没有记录在案的真实 L3 结果，mock 基准为 `mock-non-causal`，不构成 L3。
 
 正交规则：同一个版本可以同时是 `Active + L2 (verified=true)`、`Active + unverified`、`Archived + L2` 或 `Revoked + L1`；生命周期转换不改变验证等级，验证等级也不改变生命周期状态。
 

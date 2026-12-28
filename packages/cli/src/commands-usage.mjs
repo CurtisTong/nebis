@@ -12,6 +12,7 @@ import { StoreRecoveryError, acquireStoreLock, appendUsage, assertNoPendingStore
 import { nowIso, oneLine, shortSessionId } from './util.mjs'
 import { EXIT_CODES, die, finish, out, resolveContext } from './cli-core.mjs'
 import { projectDigest } from './exposure-key.mjs'
+import { adoptionItemId } from './feedback-ids.mjs'
 
 function countUnreadableMemory(scope, cwd) {
   let broken = 0
@@ -188,7 +189,21 @@ export function cmdUsage(flags, args, cwd) {
     const summary = new Map()
     for (const record of usage) {
       const key = `${record.kind}:${record.name}`
-      const current = summary.get(key) ?? { kind: record.kind, name: record.name, count: 0, last: null }
+      const current = summary.get(key) ?? {
+        kind: record.kind,
+        name: record.name,
+        count: 0,
+        last: null,
+        itemId: adoptionItemId(scope, record.kind, record.name),
+        feedbackKind: 'adoption',
+        review: {
+          action: 'review-adoption',
+          command: `nebis knowledge --scope ${scope}`,
+          trace: ['skill', 'proposal'].includes(record.kind)
+            ? `nebis trace ${record.name} --scope ${scope}`
+            : `nebis knowledge --scope ${scope}`,
+        },
+      }
       current.count += 1
       if (!current.last || record.ts > current.last) current.last = record.ts
       summary.set(key, current)

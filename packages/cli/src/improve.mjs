@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
+import { healthItemId, improveItemId } from './feedback-ids.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { resolveLocale } from './locale.mjs'
 import { fingerprintsFor, origin, projectOf } from './observations.mjs'
@@ -173,7 +174,22 @@ export function buildImprove(scope, cwd, { days = 30, now = Date.now(), skill, d
     }
   }
   const suggestions = [...groups.values()].filter((g) => g.sessions.size >= 2)
-    .map((g) => suggest(g, draft, zh))
+    .map((g) => {
+      const suggestion = suggest(g, draft, zh)
+      const healthId = healthItemId(scope, g.skill)
+      return {
+        ...suggestion,
+        itemId: improveItemId(scope, g),
+        feedbackKind: g.signal === 'S2' ? 'correction' : 'failure',
+        healthItemId: healthId,
+        review: {
+          action: 'review-draft',
+          command: `nebis improve --skill ${g.skill} --draft --scope ${scope}`,
+          trace: `nebis trace ${g.skill} --scope ${scope}`,
+          health: healthId,
+        },
+      }
+    })
     .sort((a, b) => b.sessions - a.sessions || a.skill.localeCompare(b.skill) || a.fingerprint.localeCompare(b.fingerprint))
   if (!suggestions.length) warnings.add('Insufficient evidence. Verify current-version host reads followed by the same specific signal in at least two distinct sessions.')
   const note = 'Read-only drafts. Post-read associations do not establish causation. Keyword matches are possible review locations only.'

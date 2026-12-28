@@ -95,13 +95,13 @@ export function projectMemoryState(entry, { today = null, expiryWindowDays = 7, 
   const validFrom = typeof entry.validFrom === 'string' ? entry.validFrom : null
   const validUntil = typeof entry.validUntil === 'string' ? entry.validUntil : null
   const soon = lifecycle === 'active' && expiresSoon(validUntil, day, windowDays)
-  const internal = {
+  const detail = {
     status,
     lifecycle,
     ...(policyAction ? { policyAction } : {}),
   }
   const base = {
-    internal,
+    internal: detail,
     validFrom,
     validUntil,
     expiringSoon: soon,
@@ -152,31 +152,31 @@ export function projectProposalState(proposal, { bucket = null } = {}) {
 /** Project a local or team skill (or a stored historical version). */
 export function projectSkillState(skill, { current = true, policyAction = null } = {}) {
   if (skill && typeof skill !== 'object') throw new TypeError('projectSkillState needs a skill object or null')
-  const internal = {
+  const detail = {
     status: skill?.status ?? null,
     current,
     ...(policyAction ? { policyAction } : {}),
   }
   if (current === false) {
-    return { state: INTERNAL_STATE_MAP.skill.historical, reason: 'historical-version', internal: { ...internal, status: skill?.status ?? null, current: false } }
+    return { state: INTERNAL_STATE_MAP.skill.historical, reason: 'historical-version', internal: { ...detail, status: skill?.status ?? null, current: false } }
   }
   const status = typeof skill?.status === 'string' ? skill.status : 'active'
   if (status === 'revoked' || status === 'rolled_back') {
-    return { state: INTERNAL_STATE_MAP.skill.revoked, reason: `skill-${status}`, internal: { ...internal, status } }
+    return { state: INTERNAL_STATE_MAP.skill.revoked, reason: `skill-${status}`, internal: { ...detail, status } }
   }
   if (status === 'deprecated' || status === 'archived' || status === 'retired') {
-    return { state: INTERNAL_STATE_MAP.skill.deprecated, reason: `skill-${status}`, internal: { ...internal, status } }
+    return { state: INTERNAL_STATE_MAP.skill.deprecated, reason: `skill-${status}`, internal: { ...detail, status } }
   }
   if (status === 'proposed' || status === 'pending') {
-    return { state: INTERNAL_STATE_MAP.skill.proposed, reason: 'awaiting-review', internal: { ...internal, status } }
+    return { state: INTERNAL_STATE_MAP.skill.proposed, reason: 'awaiting-review', internal: { ...detail, status } }
   }
   if (policyAction === 'pause') {
-    return { state: 'Paused', reason: 'governance-pause', internal: { ...internal, status } }
+    return { state: 'Paused', reason: 'governance-pause', internal: { ...detail, status } }
   }
   return {
     state: INTERNAL_STATE_MAP.skill[status] ?? INTERNAL_STATE_MAP.skill.active,
     reason: status === 'published' ? 'team-published' : 'current-skill',
-    internal: { ...internal, status },
+    internal: { ...detail, status },
   }
 }
 
@@ -190,7 +190,7 @@ export function projectVerification(verification = null) {
     return { level: 'unverified', verified: false, status: 'unverified', label: 'unverified' }
   }
   const status = typeof verification.status === 'string' ? verification.status : 'unverified'
-  let level = verification.level
+  let level = verification.level ?? verification.verificationLevel
   if (level === 'structural') level = 'L1'
   else if (level === 'behavioral') level = 'L2'
   else if (level === 'effect') level = 'L3'
@@ -204,6 +204,12 @@ export function projectVerification(verification = null) {
     verified: verification.verified === true,
     status,
     label: typeof verification.label === 'string' ? verification.label : status,
+    // Additive P1-05 traceability fields: only passed through when the caller
+    // supplied them, so existing projections keep their exact shape.
+    ...(typeof verification.boundary === 'string' ? { boundary: verification.boundary } : {}),
+    ...(verification.evidence && typeof verification.evidence === 'object' && !Array.isArray(verification.evidence)
+      ? { evidence: verification.evidence }
+      : {}),
   }
 }
 

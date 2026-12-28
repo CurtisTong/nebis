@@ -115,6 +115,24 @@ export function containsPhrase(text, phrase) {
   return false
 }
 
+/**
+ * Deterministic lexical similarity for duplicate guidance hints. Returns the
+ * shared term count, Jaccard similarity, and containment of the shorter text.
+ */
+export function textSimilarity(a, b) {
+  const left = extractTerms(normalizeRecallText(a))
+  const right = extractTerms(normalizeRecallText(b))
+  if (!left.size || !right.size) return { shared: 0, jaccard: 0, containment: 0 }
+  let shared = 0
+  for (const term of left) if (right.has(term)) shared += 1
+  const union = left.size + right.size - shared
+  return {
+    shared,
+    jaccard: union === 0 ? 0 : shared / union,
+    containment: shared / Math.min(left.size, right.size),
+  }
+}
+
 function noteMatches(note, prompt, queryTerms) {
   const text = normalizeRecallText(note)
   if (!text) return { matched: false, overlap: 0, coverage: 0 }

@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { die, loadConfig, out, resolvedScope } from './cli-core.mjs'
 import { INDEX_SKILL, MEMORY_SKILL, unusableSkill } from './export.mjs'
+import { healthItemId } from './feedback-ids.mjs'
+import { buildFeedback } from './feedback-loop.mjs'
 import { isFixture } from './lifecycle.mjs'
 import { isExplicitCorrection, projectOf } from './observations.mjs'
 import { assertDays } from './days.mjs'
@@ -221,10 +223,22 @@ export function buildHealth(scope, cwd, { days = 30, now = Date.now(), home } = 
   if (days > retention) warnings.add('Window exceeds queue or usage retention.')
   const items = inventory(scope, cwd, paths, warnings, now, home)
   const { excluded, incomplete } = observe(scope, cwd, paths, items, start, now, warnings, home)
-  const skills = [...items.values()].map((item) => summarize(item, start, now, incomplete || retention < Math.max(days, 30)))
+  const skills = [...items.values()].map((item) => {
+    const row = summarize(item, start, now, incomplete || retention < Math.max(days, 30))
+    return {
+      ...row,
+      itemId: healthItemId(scope, item.name),
+      review: {
+        action: 'improve',
+        command: `nebis improve --skill ${item.name} --draft --scope ${scope}`,
+        trace: `nebis trace ${item.name} --scope ${scope}`,
+      },
+    }
+  })
   skills.sort((a, b) => Number(b.priority === 'review') - Number(a.priority === 'review') || a.name.localeCompare(b.name))
+  const feedback = buildFeedback(scope, cwd, { days, now, home, skills })
   const note = 'Same-session associations only. Signals do not establish causation. Retained reads may span versions without write history. Missing reads do not prove non-use.'
-  return { scope, window, skills, excluded, warnings: [...warnings], note }
+  return { scope, window, skills, excluded, warnings: [...warnings], feedback, note }
 }
 
 /**
@@ -247,6 +261,8 @@ export function healthSummary(scope, cwd, { days = 30, now = Date.now(), limit =
     lastReadAt: skill.lastReadAt,
     reasons: skill.reasons,
     command: `nebis asset improve ${skill.name}`,
+    itemId: skill.itemId,
+    review: skill.review,
   }))
   return {
     scope: report.scope,
@@ -267,7 +283,7 @@ export function cmdHealth(flags, args, cwd) {
   assertDays(days, 'health')
   const scope = resolvedScope(flags, cwd)
   const report = buildHealth(scope, cwd, { days })
-  const { skills, excluded, warnings, note } = report
+  const { skills, excluded, warnings, feedback, note } = report
   const lines = [`Skill health (${scope}, last ${days}d) · ${excluded} excluded`]
   const rate = (n) => n === null ? 'n/a' : `${Number((n * 100).toFixed(2))}%`
   for (const s of skills) {
@@ -275,5 +291,10 @@ export function cmdHealth(flags, args, cwd) {
       `  ${s.status} · last recorded read ${s.lastReadAt ?? 'n/a'} · ${s.reasons.join(' ')}`)
   }
   if (!skills.length) lines.push('No eligible skills found.')
+  lines.push(`Feedback items: adoption ${feedback.counts.adoption}, rejection ${feedback.counts.rejection}, correction ${feedback.counts.correction}, failure ${feedback.counts.failure}`)
+  for (const item of [...feedback.items].sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open')).slice(0, 5)) {
+    lines.push(`  ${item.status} ${item.kind} ${item.itemId} · ${item.review.command}`)
+  }
+  for (const warning of feedback.warnings) lines.push(`Feedback warning · ${warning}`)
   out(report, flags.json, [...lines, ...warnings, note].join('\n'))
 }

@@ -90,7 +90,7 @@
     "expiringSoon": false
   },
   "notices": [
-    { "code": "conflict | expiring-soon | low-confidence", "severity": "warning | info", "message": "..." }
+    { "code": "conflict | expiring-soon | duplicate | paused | low-confidence", "severity": "warning | info", "message": "..." }
   ],
   "feedback": {
     "readCommand": "nebis usage <kind> <id> [--scope <scope>]",
@@ -107,8 +107,8 @@
 - **`applicability`**：来自记忆行或技能 frontmatter 的 `when`/`notWhen`/`paths`/`taskTypes`/`os`/`stack`/`languages`；`matchedPaths` 来自本次应用范围命中；数组始终存在。
 - **`provenance.review`**：只暴露已有元数据，不新造“已验证”结论。记忆包含 `status`、`proposalId`、`proposalHash`、`evidenceCount`、`verificationTier`、`promoted`（仅布尔）；技能包含 `status`、`mandatory`、`packageDigest`、`expectedHash`、`packageCoverage`。`recordedAt` 取已有记录时间，不存在则为 `null`。
 - **`lifecycle.state`**：记忆沿用 `lifecycleOf` 结果（active/scheduled/expired/retired/rolled_back/superseded/proposed），技能沿用团队/本地状态（如 published/deprecated，或 active）；不把 `Verified` 与生命周期混为一谈。`expiringSoon` 仅在 `validUntil` 落入 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 窗口时置真（沿用 SPEC-10 口径）。`lifecycle.projectedState` 由 [SPEC-19](./spec-19-unified-knowledge-state-projection.zh-CN.md) 的统一投影层给出七态对外值（当前召回结果通常为 `Active` 或 `Expiring`），原 `state` 字段保持不变。
-- **`notices`**：当前可确定时给出 `conflict`（存在冲突规则，仍按既有逻辑过滤/保留）、`expiring-soon`、`low-confidence`（置信度低于 0.45）；无提示时为空数组。
-- **`feedback`**：只提供本地反馈入口说明与 `nebis usage` 读取命令，`recorded` 预留给后续反馈闭环（P1-08），`recall` 本身不写入任何反馈或曝光记录。
+- **`notices`**：当前可确定时给出 `conflict`（存在冲突规则，仍按既有逻辑过滤/保留）、`expiring-soon`、`duplicate`（P1-03 追加：另一条活跃知识共享归一化主张并被去重，保留的条目附提示）、`paused`（治理暂停/非活跃提示）、`low-confidence`（置信度低于 0.45）；无提示时为空数组。提示不改变知识、默认文本或预算。
+- **`feedback`**：只提供本地反馈入口说明与 `nebis usage` 读取命令；`recorded` 仍为 `null`（预留字段，`recall` 本身不写入反馈或曝光记录）。P1-08 的反馈→改进项映射只通过 `usage`/`health`/`improve`/`corrections` 只读提供，不写入 `recall` 结果。
 
 ## 4. 兼容与副作用要求
 

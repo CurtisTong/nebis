@@ -1,0 +1,149 @@
+# 多团队协作与治理规范（P1-06）
+
+| 字段 | 内容 |
+| --- | --- |
+| **文档编号** | TEAM-MULTI-GOVERNANCE-2026-12-28 |
+| **状态** | Active（P1-06 文档与样例仓库演练完成；真实多团队试点反馈尚未收集） |
+| **适用版本** | CLI 0.6.8 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **样例演练** | `node scripts/verify-team-governance.mjs --json`（2026-12-28，27 步全部通过） |
+| **相关文档** | [团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md) · [SPEC-06 团队清单与策略](./spec-06-team-manifest-and-policy.zh-CN.md) · [SPEC-07 发布与技能门禁](./spec-07-team-publish-and-skill-gates.zh-CN.md) · [SPEC-08 CI 校验](./spec-08-team-repo-ci-validation.zh-CN.md) · [SPEC-15 逐技能信任报告](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16 企业内化治理](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [SPEC-17 整包完整性与审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) · [P1 任务拆解](./plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+
+> **边界口径**：nebis 不提供账号体系、RBAC、中心化控制平面或在线审批流。真正的“谁可以改什么、谁批准了什么”由团队使用的 Git 平台（分支保护、PR/MR 审阅、必需检查）和 CI 承担；`nebis-team.json` 的 `policy`、`exemptions.approvedBy`、`ticket` 只是随仓库版本化并接受评审的**声明与留痕**，不是已认证身份或权限服务。本文档与样例演练不构成真实团队采用证据。
+
+## 1. 多团队目录模型
+
+### 1.1 一个团队仓库 = 一个团队知识库
+
+每个团队维护自己的 Git 仓库，目录结构与 [团队 Git 仓库契约](./team-git-repo.zh-CN.md) 相同：
+
+```text
+org-baseline/              # 可选的组织基线（父级）
+  nebis-team.json          # policy + extends 目标 + 可选 mandatory/revoked 技能
+  skills/shared-policy/    # 组织强制策略技能
+  assets/index.json
+
+team-a/                    # 团队 A 的知识库
+  nebis-team.json          # extends: ["../org-baseline"]
+  skills/team-a-skill/     # 团队 A 自己的技能
+  assets/index.json
+
+team-b/                    # 团队 B 的知识库
+  nebis-team.json          # extends: ["../org-baseline"]
+  skills/team-b-skill/
+  assets/index.json
+```
+
+- **多团队 = 多个独立仓库/项目**：一次运行只解析一个 `NEBIS_TEAM_DIR`（或 `config.TEAM_DIR` / `NEBIS_REMOTE_DIR`）。不同团队使用各自的仓库、各自的项目与 CI；nebis 不把多个团队的技能自动合并成一个全局目录，也不做跨团队自动发现。
+- **组织基线通过 `extends` 复用**：子团队 `nebis-team.json` 可声明 `extends: ["../org-baseline", ...]`（最多 4 层，自动防环）。父级策略只能收紧、不能放宽；父级 `mandatory` 技能与 `revoked` 状态向下传播；父级 `allowedSkills` 与子级取交集，`deniedSkills` 取并集。
+- **团队层只读**：`--scope team` 写入一律拒绝（退出码 `2`，`ERR_USAGE`），团队仓库只能通过 Git 变更；本地 `project`/`user` 是成员自己的写入层，不能反向改写团队目录。
+- **跨团队共享的两种方式**：① 在团队仓库之间用 Git PR 把技能/知识页复制或合并到另一个团队仓库；② 通过团队 Git 仓库的 `remote publish` / `pull` 流程共享页面。二者都不改变“一次运行一个团队源”的边界。
+
+### 1.2 目录层级与职责
+
+| 仓库 | 典型职责 | 可包含 | 不应包含 |
+| --- | --- | --- | --- |
+| 组织基线 `org-baseline` | 统一安全策略、强制策略技能、组织级撤销/弃用 | `policy`、`mandatory`/`kind: policy` 技能、`extends` 目标的父策略、撤销列表 | 某个团队的私有项目知识、成员个人笔记 |
+| 团队仓库 `team-a` / `team-b` | 团队自己的技能、知识页与收紧后的策略 | 团队技能、`extends`、更严格的白/黑名单、团队级豁免（须与父级一致才生效） | 放宽父级策略、覆盖父级 mandatory、绕过签名/摘要/凭据/本机路径硬栅栏 |
+| 成员项目 store（`.nebis/`、`~/.nebis/`） | 成员本地提案、审阅、个人经验与导出 | 本地知识、待审提案、本地策略覆盖（团队模式下被团队策略覆盖） | 直接写团队目录、把个人密钥/本机路径写进团队资产 |
+
+## 2. 审核权限边界
+
+nebis 的权限模型是“**Git 权限 + CI 门禁 + 本地人工审阅 + 受限豁免**”，不是内置 RBAC：
+
+| 动作 | 谁负责批准 | nebis 的强制边界 |
+| --- | --- | --- |
+| 修改团队技能/策略/知识页 | Git 平台的分支保护、PR/MR 审阅、CODEOWNERS/必需检查 | `remote team validate` 离线校验；不合规时 `export --write` 退出 `3` 并清理不合规宿主链接；`--force` 不能越过硬栅栏 |
+| 合并本地提案到项目 store | 成员本人（或团队约定的本地审阅流程） | 默认 `AUTO_MERGE_MEMORY_ADD=false`；`proposal accept` 人工确认；技能改动需对应验证（T2 before-after 或 T3 replay） |
+| 团队策略豁免（仅启发式静态发现） | 组织/团队评审人按 Git 流程批准 | 仅 `bypass-phrase` / `second-control-layer` 可豁免；必须写 `approvedBy`/`approvedAt`/`expiresAt`（可选 `ticket`）；不能豁免 secret、本机路径、签名、摘要、frontmatter/结构、撤销或白/黑名单；父级 `block` 时子级单独声明豁免无效，必须在父级同样声明 |
+| 团队技能发布 | 团队负责人 + 发布流程 | `publish.allowSkills`、Replay 隔离与镜像 digest 要求；团队模式拒绝历史自动合入条目；不能 `--force` 绕过 |
+| 团队仓库写入 | 只能通过 Git 提交/PR | `--scope team` 写入退出 `2`；nebis 不直接写团队仓库（目录 provider 的 `remote publish` 只写 clone 的 `assets/`，由人提交推送） |
+| 撤销/退役 | 团队评审后改清单 | `status: revoked/deprecated` 向下传播；被撤销技能被排除且不能导出；不因本地配置放宽 |
+
+**重要限制**：`approvedBy` 只是声明标签，不是已认证身份；`ticket` 只是留痕，不是工单系统集成。若需要真正的身份认证、审批流或职责分离，必须由外部 Git 平台/工单系统提供；nebis 不新增账号/RBAC/在线审批服务。
+
+## 3. 变更流程
+
+### 3.1 团队技能/知识变更（建议流程）
+
+1. 在团队仓库开分支，修改 `skills/<name>/SKILL.md` 或 `assets/` 页面；
+2. 同步更新 `nebis-team.json` 中的 `sha256` / `packageDigest`（如策略要求）；需要签名时重签 `nebis-team.sig`；
+3. 本地运行 `nebis remote team validate --dir . --json`；CI 使用 `--trusted-policy-hash` 与 `--changed <paths>`；
+4. 人工评审（PR/MR）后合并；成员同步仓库；
+5. 成员本地 `export --write` 重新链接宿主可见技能；若策略收紧导致不合规，导出会拒绝（退出码 `3`）并清理链接，需先修复团队源。
+
+### 3.2 策略变更
+
+1. 修改 `nebis-team.json` 的 `policy`（父级/子级按严格继承规则）；
+2. 运行 `nebis remote team policy-hash --dir .` 得到新摘要；
+3. 由维护者在**仓库外**更新 CI 受信变量 `NEBIS_TRUSTED_POLICY_HASH`；
+4. 走 PR/CI；子团队若试图放宽父级策略，合并后的有效策略仍取更严格值，CI 应提示冲突/收紧结果；
+5. 策略变更后，团队技能的 Replay 证据、摘要、签名与豁免可能失效，需重新验证。
+
+### 3.3 豁免与复核
+
+1. 仅在父级与子级都声明同一条豁免（`skill` + `code` 相同、元数据一致）时生效；
+2. 写清 `approvedBy`、`approvedAt`、`expiresAt`、可选 `ticket`；`expiresAt` 到期后自动失效；
+3. 豁免只放宽启发式静态发现，不放宽 secret/本机路径/签名/摘要/撤销/白黑名单；
+4. `nebis report --skill-admissions` 从账本生成离线审计报告（含豁免留痕，不写豁免 reason）；`ledger.jsonl` 哈希链断链时 fail-closed。
+
+### 3.4 撤销、退役与回滚
+
+- 撤销/弃用：在团队清单把技能状态改为 `revoked`/`deprecated`；父级撤销强制传播到子级；成员同步后 `export --write` 清理对应链接。
+- 团队仓库回滚：用 Git revert/回退到上一合规提交，重新运行 `remote team validate` 与 CI；nebis 不提供远程仓库回滚命令。
+- 本地提案回滚：使用 `proposal rollback` / `audit --rollback`（预览确认），不影响团队仓库。
+
+## 4. 样例仓库演练
+
+### 4.1 演练内容
+
+`scripts/verify-team-governance.mjs` 在隔离临时目录创建：
+
+- `org-baseline`：`allowedSkills` 含共享策略、团队 A/B 技能、额外技能与 bypass 测试技能；`deniedSkills: ["blocked-skill"]`；`requireDigest: true`；`staticFindings: "block"`；`shared-policy` 为 mandatory policy 技能；
+- `team-a`：`extends: ["../org-baseline"]`，只允许 `shared-policy` 与 `team-a-skill`；
+- `team-b`：`extends: ["../org-baseline"]`，尝试把 `autoMergeMemoryAdd` 设为 `true`、`staticFindings` 设为 `"warn"`，并允许 `team-b-skill`、`extra-skill`、`bypass`。
+
+脚本依次验证：两团队独立 `policy-hash`/`validate`/`doctor` 目录、`--scope team` 只读、父级白名单交集、父级黑名单、摘要篡改检测与导出拒绝、父级 `staticFindings: block` 传播、子级单独豁免无效、父级批准后豁免生效。
+
+### 4.2 本次结果（2026-12-28）
+
+- 27 步全部通过，`ok: true`；
+- 策略摘要（示例）：`org-baseline` `abdffc6b…`、`team-a` `f9282c7c…`、`team-b` `ce14a6c4…`；
+- 目录：`team-a` 只看到 `shared-policy` + `team-a-skill`；`team-b` 只看到 `shared-policy` + `team-b-skill` + `extra-skill`；
+- `nebis add ... --scope team` 退出码 `2`，`errorCode: ERR_USAGE`；
+- 子级加入父级未允许的 `not-in-parent`：validate 退出 `1`，`admission: denied`；父级 `deniedSkills` 中的 `blocked-skill` 同样被拒绝；
+- 修改 `team-a-skill` 正文后 validate 退出 `1`（`skill-digest-mismatch`），`export --write` 退出 `3`；恢复正文后 validate 通过；
+- 子级 `staticFindings: "warn"` 不能放宽父级 `block`：`bypass` 技能触发 `static-finding-blocked`；子级单独声明豁免仍失败；父级与子级都声明同一豁免后 validate 通过，`bypass` 为 `admitted`，豁免状态 `applied`。
+
+### 4.3 复现
+
+```bash
+node scripts/verify-team-governance.mjs --json
+node --test packages/cli/test/multi-team-governance.mjs
+```
+
+`packages/cli/test/multi-team-governance.mjs` 已接入 `npm test`，作为样例仓库演练的自动回归守卫。
+
+## 5. 与既有 SPEC/测试的对应
+
+| 主题 | 规范/测试 |
+| --- | --- |
+| 清单、策略、严格继承 | [SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)；`packages/cli/test/spec-06-team-policy.mjs`、`policy-precedence.mjs`、`team-policy-snapshot.mjs` |
+| 发布/技能门禁 | [SPEC-07](./spec-07-team-publish-and-skill-gates.zh-CN.md)；`spec-07-team-publish-gates.mjs`、`publish.mjs`、`pull.mjs` |
+| CI 校验 | [SPEC-08](./spec-08-team-repo-ci-validation.zh-CN.md)；`spec-08-team-ci-validate.mjs` |
+| 逐技能信任/准入 | [SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)；`spec-15-skill-trust-report.mjs`、`host-support.mjs` |
+| 策略扩展/豁免/审计 | [SPEC-16](./spec-16-enterprise-governance-control-plane.zh-CN.md)；`spec-16-stage2-governance.mjs`、`next-round-governance.mjs` |
+| 整包完整性/签名/审计链 | [SPEC-17](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)；`spec-17-trust-integrity.mjs`、`ledger-integrity.mjs` |
+| 多团队样例演练 | `scripts/verify-team-governance.mjs`、`packages/cli/test/multi-team-governance.mjs` |
+
+## 6. 限制与未验证
+
+- **不是真实多团队试点**：样例仓库在临时目录中创建，使用本地 Git 之外的直接文件变更模拟评审后的提交；没有真实远程 Git、分支保护、CODEOWNERS、工单系统或团队成员参与。
+- **没有内置 RBAC/在线审批**：权限与审批由外部 Git 平台/CI/工单承担；nebis 只做离线校验、策略执行与审计留痕。
+- **`approvedBy` 不认证身份**：它只是策略声明标签；无法防止有写权限的人伪造批准字段，需由 Git 评审/签名与受控 CI 保护。
+- **跨团队自动发现不在范围内**：一次运行只解析一个团队源；跨团队共享通过 Git 或发布/拉取流程，不提供多租户目录服务。
+- **真实试点反馈未收集**：多团队协作流程、审核职责与变更耗时尚未由真实团队验证；按计划只补文档与样例演练，不扩张策略面或实现新控制面。
+- **不宣称运行时权限符合性**：团队策略证明的是发布完整性、策略准入与内容诊断，不是运行时权限符合、技能安全或通用 prompt-injection 检测。
+
+## 7. 修订记录
+
+- **2026-12-28**：P1-06 完成。新增多团队目录模型、审核权限边界、变更流程、样例仓库演练与限制说明；新增 `scripts/verify-team-governance.mjs` 与 `packages/cli/test/multi-team-governance.mjs`；27 步演练通过；未新增顶层命令、策略字段、RBAC 或在线审批服务；真实团队试点反馈仍未收集。

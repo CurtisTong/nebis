@@ -56,6 +56,7 @@
   - `proposalId`、`appliedAt`、`evidenceCount`（`evidence[]` 按 `(session, step, signal)` 去重计数）；
   - `verificationTier`：T3（提案含 `replay.passed === true` 或可读 replay run 的 `verdict === 'improved'`）/ T2（`beforeAfter.before` 与 `.after` 均非空）/ T1（`evidenceCount > 0`）/ T0（无匹配提案或无证据）；
   - `decayStatus`：`post-read-failing`（匹配的最新 replay run `verdict === 'regressed'`）/ `warning`（T0 或无证据）/ `healthy`。
+- **术语说明（P1-05）**：这里的 T0–T3 是晋级/闸门证据档位，**不是** L1–L3 验证等级。T2（`beforeAfter`）只对应 L1 结构材料；T3（replay）只对应 L2 指定任务上的行为验证，**T3 不等于 L3 效果证明**。L3 需要独立的基线/对照评估，目前没有闸门档位。详见 [Replay、验证等级与 Promotion 指南](./guides/replay-and-promotion.zh-CN.md)。
 - **记忆元数据**：`memory[]` 继续只返回 active 记忆（`status === 'merged'` 且生命周期 active，沿用现规则），每项补充可读取的 `evidence`、`tags`、`when`、`notWhen`、`validFrom`、`validUntil`、`ts`；新增 `memoryAll[]` 保留所有 `merged` 行（含 `expired` / `scheduled`），供衰减与阻断判定。
 - 所有读取拒绝符号链接逃逸与不可读文件（沿用现有 `problems` 上报机制）；元数据不可读时 `decayStatus` 记为 `unknown` 并在 `problems` 记录，不伪造健康状态。
 

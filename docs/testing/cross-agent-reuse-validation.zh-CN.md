@@ -29,7 +29,7 @@
 3. **真实宿主运行**：每个宿主使用独立临时 `HOME`/`USERPROFILE` 与宿主配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`XDG_*`），清除 `NEBIS_*`/`DSH_*`/`OPENCODE*`/`ANTHROPIC_*`/`CLAUDE_*`/`CODEX_*` 环境变量，只连接 `127.0.0.1` 上的回环模型桩；桩只在模型请求体出现规则签名时回复 `SAW_RECALL`，否则回复 `STUB_OK`。提示词 `Please follow the neon deployment checklist: run the canary check before deploying.` **不包含**规则签名，因此模型请求出现签名即证明召回内容进入请求。
    - Claude Code：`claude -p --model stub <prompt>`；
    - Codex CLI：`codex exec --skip-git-repo-check -C <project> --json <prompt>`（`codex app-server` 的 `hooks/list` 校验 `sessionEnd`/`userPromptSubmit` 授信，临时 `CODEX_HOME/config.toml` 写入持久化信任结构，不使用绕过参数）；
-   - opencode：`opencode run --standalone --title "nebis cross-agent reuse" --format json --model local/stub <prompt>`。
+   - opencode：`opencode run --standalone --title "cross-agent reuse" --format json --model local/stub <prompt>`。
 4. **召回与不回退检查**：真实宿主运行前后均在宿主项目执行 `nebis recall <同提示> --json`，要求命中同一条记忆的相同 `knowledgeId`/`version` 且含规则签名；查询过期诱饵签名不得命中、导出的 `nebis-memory` 不得包含过期诱饵；在同临时根目录再建一个独立项目并写入其他项目规则（签名 `NEBIS_XAGENT_OTHER_PROJECT_20261228`），检查宿主项目召回不会读到该规则，而独立项目自身召回可命中。
 
 ---

@@ -409,7 +409,7 @@ test('SPEC-16 approvals waive only heuristic static blocks and never hard fences
   assert.equal(warnReport.skills[0].admission, 'admitted')
   assert.equal(warnReport.skills[0].exemptions[0].status, 'active')
 
-  const secretBody = skillBody('leaky', '', 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789')
+  const secretBody = skillBody('leaky', '', `token ${'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123456789'}`)
   const hardFx = buildTeam(t, {
     policy: { skills: { staticFindings: 'block', exemptions: [{ ...active, skill: 'leaky' }] } },
     skills: { leaky: secretBody },

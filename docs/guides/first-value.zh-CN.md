@@ -6,11 +6,13 @@
 | **状态** | Active（2026-12-28；对应 P0-08、P1-02 与 P1-03，维护者隔离自动演练通过，真实新用户人工试用未执行） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 15 分钟内从安装走到首次可复现的 Capture → Proposal → Review → Recall |
-| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [问题场景与采用路径](../product/problem-scenarios.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
 > **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 只是回放演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
+>
+> 本指南对应[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)中的**场景 1（个人首次闭环）**；团队 Git 知识库、多 Agent 跨宿主共享、回放/提升与保留/审计分别见该文档的场景 3–6。
 
 ---
 
@@ -39,7 +41,7 @@
 | **Capture** | `nebis record --source plugin\|agent`、`nebis add --draft`、`nebis import --draft --write`、宿主 `hook` / MCP `capture` | 队列记录 `Captured`；`status --json` 的 `lifecycle.stages.capture` 显示采集/可学习记录数 | 达到触发条件时 `record` 返回 `reflect: true`；非法输入/密钥/满额按退出码拒绝，不伪造来源 |
 | **Reflect** | `nebis reflect --compact --json`、`nebis reflect`、`nebis reflect --done`、`nebis reflect --cancel` | 批次 `due`/`batchId`/`records`/`attempts`；`status` 的 `lifecycle.stages.reflect` 与 `today` 的 `reflection`/`reflect` 动作 | 批次内可零提案（`--done` 返回 `produced: 0`），或 `--cancel` 丢弃；`reflect` 返回下一步 `nextCommand` |
 | **Propose** | `nebis propose --file proposal.json`、`add --draft`、`import --draft --write` | 待审提案 `Proposed`；`propose`/`proposal list`/`proposal show` 带 `knowledgeState` | 无证据提案退出码 `3` 且不落盘；超待审上限先审阅/拒绝旧提案 |
-| **Verify** | `nebis proposal show <id> --json`、`nebis replay run <task> --allow-unsafe-local`（本地显式） | `verificationStatus` 与 `knowledgeState.verification` 正交展示：`L1` 结构材料、`L2` 指定任务/回放行为验证、`unverified`、`not-applicable` | 不伪造 `L3`；缺失证据/验证材料或闸门不通过时 `accept` 退出码 `3`，不要用 `--force` 绕过结构性检查 |
+| **Verify** | `nebis proposal show <id> --json`、`nebis replay run <task> --allow-unsafe-local`（本地显式） | `verificationStatus` 与 `knowledgeState.verification` 正交展示：`L1` 结构材料、`L2` 指定任务/回放行为验证、`L3` 仅来自记录的基线/对照评估（当前无真实 L3 结果）、`unverified`、`not-applicable`；L1/L2/L3 与 T0–T3 的区别见[指南](./replay-and-promotion.zh-CN.md) | 不伪造 `L3`；缺失证据/验证材料或闸门不通过时 `accept` 退出码 `3`，不要用 `--force` 绕过结构性检查 |
 | **Review** | `nebis today`、`proposal list` / `show`、`proposal accept` / `reject` / `rollback` | `Proposed` → `Active`/`Paused`/`Expiring`；拒绝 → `Archived`；回滚 → `Revoked` | 默认 `AUTO_MERGE_MEMORY_ADD: false`；`reject` 保留原因，`rollback` 恢复前态并刷新已导出的 `nebis-memory` |
 | **Recall** | `nebis recall --json`、`recall --preview --json`、`export --write`、`audit [--rollback]` | `details.lifecycle.projectedState`、`details.provenance.review`、`status.scopes[].knowledgeStates` 与 `knowledge --json` 的 `knowledgeState` 一致 | 状态与审计记录（`ledger.jsonl` 的 `proposal:*`/`memory:rollback`）一致；`recall --preview` 不产生曝光副作用 |
 
@@ -295,6 +297,8 @@ nebis recall "内部包 离线测试" --json
 - 默认文本输出与预算/排序口径保持兼容；机器消费请用 `--json`。完整字段契约见 [SPEC-18](../archive/spec-18-recall-result-contract.zh-CN.md)。
 - P1-03 边界：冲突或治理暂停项会在 `--preview`/hook 自动召回中被拦住（手动 `recall` 保留供人工复核并带提示），过期/未生效/退役/回滚记忆与非活跃技能不会出现在召回中；`notWhen` 反例命中会过滤候选，目录型 `applicability.paths`（如 `packages/web/**`）也匹配只提到目录的查询。这些是离线词面/概念规则，`npm run eval:gate` 的合成基准与 `recall-quality-p103.mjs` 不代表真实宿主召回效果或 L3 任务收益。
 
+> **召回边界（P1-03）**：`notWhen` 是排除边界——查询命中反例时跳过该条，而不是只降低分数；过期规则不会被召回。`--json` 的 `notices` 会提示冲突、重复、暂停与即将过期（`expiring-soon`）知识，`--preview` 对冲突扣留给出警告；这些提示不改变知识本身，也不代表真实宿主的自动注入已经验证。离线指标与剩余限制见 [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md)。
+
 ### 7.2 自动召回预览（无曝光副作用）
 
 ```bash
@@ -318,6 +322,39 @@ nebis recall --preview --task-type simple-qa --json "对外报价 含税 有效�
 </details>
 
 ---
+
+### 7.3 反馈回收：采用、拒绝、纠正与失败（P1-08）
+
+在同一个隔离项目中，本地反馈会被回收为可审阅的改进项，而不会自动改知识：
+
+```bash
+# 采用：记录一次已合入/已读知识的使用（宿主适配器也会自动上报）
+nebis usage memory m-… --scope project --json
+
+# 失败/纠正：宿主记录 S1/S2 后，查看健康度与改进草稿
+nebis health --json
+nebis improve --skill <技能名> --draft --json
+
+# 纠正：查看重复纠正候选；预览后用 reviewToken + --write 才生成待审提案
+nebis corrections --json
+nebis corrections review --json < decision.json
+nebis corrections review --write --json < decision.json
+
+# 拒绝：被拒提案与被忽略的纠正候选会进入 health.feedback 的 rejection 项
+nebis proposal reject <提案ID> --reason "duplicate guidance" --json
+
+# 复核链路
+nebis trace <技能名|提案ID> --json
+nebis knowledge --days 30 --json
+```
+
+**成功判定**：
+
+- `health --json` 含只读 `feedback`：`items[]` 每项带 `itemId`、`kind`（`adoption` / `rejection` / `correction` / `failure`）、`status`、`evidence` 与 `review`（含 `command`，部分含 `trace`/`recurrence`/`explain`）；`counts` 汇总四类数量，`truncated` 报告每类省略数量。
+- `usage --json` 的 `summary[]` 带 `itemId`、`feedbackKind: "adoption"`、`review`；`improve --json` 的 `suggestions[]` 带 `itemId`、`feedbackKind`、`healthItemId`、`review`；`corrections --json` 的 `candidates[]`/`rules[]` 带 `itemId`/`review`，`ignoredItems[]` 列出被忽略候选。同一改进项在不同命令中复用同一 `itemId`。
+- 已接受纠正生成的待审提案带 `feedback: { kind: "correction", candidateId, fingerprints }`，可用 `nebis proposal show` 与 `nebis trace` 追踪。
+- 以上读取命令不写存储、不自动生成提案、不自动合入、不改变 `recall` 排序；`recall --json` 的 `details.feedback.recorded` 仍为 `null`（预留字段，当前不由 `recall` 写入反馈）。原始会话 ID、引用、正文与拒绝理由不会出现在 `feedback` 映射中。
+- 隔离端到端测试 `packages/cli/test/feedback-loop.mjs` 覆盖采用/失败/纠正/拒绝链路、只读快照与排序/自动合入不变；这是维护者隔离测试，不是真实宿主 E2E 或真实效果验证。
 
 ## 8. 收尾检查：doctor 诊断、常见卡点与备份（约 2 分钟）
 
@@ -452,3 +489,5 @@ EOF
 - **2026-12-27**：初版（P0-08）。新增从安装到 Capture → Proposal → Review → Recall 的可复现步骤、成功判定、常见卡点与隔离演练脚本；明确人工/Agent 入口与真实宿主 Hook 的证据边界，衔接 P0-02 `doctor` 诊断、P0-03 恢复手册、P0-04 备份/恢复与 P0-05 Recall 契约；记录维护者隔离演练耗时与真实新用户试用未执行。
 - **2026-12-27（P1-02）**：补充六阶段 Knowledge Lifecycle 状态/下一步提示与失败回退速查（Capture → Reflect → Propose → Verify → Review → Recall），链接 `status.lifecycle`、`today.reflection`、`proposal knowledgeState`、L1/L2/L3 边界与 `packages/cli/test/knowledge-lifecycle.mjs` 端到端隔离剧本；明确该测试不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
 - **2026-12-28（P1-03）**：在 Recall 成功判定中补充 `duplicate`/`paused` 提示与冲突/暂停/过期/非活跃过滤边界、`notWhen` 与目录型 `applicability.paths` 行为，以及离线合成基准不宣称真实宿主/L3 效果的说明；未新增命令或改变默认预算/自动合入策略。
+- **2026-12-28（P1-09）**：在入口链接[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)并注明本指南对应场景 1；既有命令与成功判定不变，真实新用户试用仍未执行。
+- **2026-12-28（P1-05/P1-08）**：Verify 行补充 L3 仅来自记录的基线/对照评估（当前无真实 L3 结果）并链接[Replay、验证等级与 Promotion 指南](./replay-and-promotion.zh-CN.md)；新增 §7.3 反馈回收（`health.feedback` 映射采用/拒绝/纠正/失败到稳定 `itemId` 与 `review`/`trace` 入口，只读、不自动改知识、不改变排序或自动合入）；真实新用户试用仍未执行。

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { generateMemorySkill } from '../src/export.mjs'
 import { governMemory, memoryHistory } from '../src/govern-memory.mjs'
 import { promptContext } from '../src/recall.mjs'
-import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, writeProposal, writeSkill } from '../src/store.mjs'
+import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, rollbackMemoryProposal, writeProposal, writeSkill } from '../src/store.mjs'
 import { rollbackMergedProposal } from '../src/views.mjs'
 
 const now = Date.parse('2026-12-16T10:00:00Z')
@@ -381,6 +381,23 @@ test('回滚写盘后账本追加失败，重试只补账和结算并刷新已�
   assert.deepEqual(bytes(), before)
   assert.equal(fs.readFileSync(paths.ledger, 'utf8').match(/"memory:rollback"/g)?.length, 1)
   assert.ok(!fs.existsSync(path.join(paths.skills, 'nebis-memory', 'SKILL.md')))
+})
+
+test('回滚已写盘并记入账本后再次结算，不重复追加 memory:rollback', (t) => {
+  const { cwd, accept, paths, active } = proposals(t)
+  const a = accept('p-20261216-001', '按日期导出')
+  const mergedFile = path.join(paths.merged, `${a.proposal}.json`)
+  const merged = JSON.parse(fs.readFileSync(mergedFile, 'utf8'))
+  assert.equal(rollbackMemoryProposal('project', merged, { cwd }), 1)
+  const ledgerAfterFirst = fs.readFileSync(paths.ledger, 'utf8')
+  assert.equal(ledgerAfterFirst.match(/"memory:rollback"/g)?.length, 1)
+  const settled = JSON.parse(fs.readFileSync(mergedFile, 'utf8'))
+  assert.match(settled.memoryRollback.after, /^[a-f0-9]{64}$/)
+  // A retry (for example after the later proposal move failed) must settle
+  // once and leave the ledger byte-for-byte unchanged.
+  assert.equal(rollbackMemoryProposal('project', settled, { cwd }), 1)
+  assert.equal(fs.readFileSync(paths.ledger, 'utf8'), ledgerAfterFirst)
+  assert.deepEqual(active(), [])
 })
 
 test('治理修订和归档后拒绝越级回滚原提案，按逆序恢复后才能撤销 amend 和 add', (t) => {

@@ -92,14 +92,34 @@ test('SPEC-19: verification is orthogonal to lifecycle state', () => {
   assert.equal(projectVerification({ status: 'not-applicable', level: 'not-applicable', verified: true }).level, 'not-applicable')
   assert.equal(projectVerification(null).level, 'unverified')
 
+  const withEvidence = projectVerification({
+    status: 'unverified-before-after',
+    level: 'structural',
+    verified: false,
+    boundary: 'L1 structural material only; not behavioral or effect proof',
+    evidence: { kind: 'before-after', distinct: true },
+  })
+  assert.equal(withEvidence.level, 'L1')
+  assert.equal(withEvidence.evidence.kind, 'before-after')
+  assert.match(withEvidence.boundary, /not behavioral or effect proof/)
+  assert.equal(projectVerification({ status: 'verified-replay', verificationLevel: 'L2', verified: true }).level, 'L2')
+
   const active = projectKnowledgeState('memory', { status: 'merged' }, {
     today: TODAY,
-    verification: { status: 'verified-replay', level: 'behavioral', verified: true, label: 'verified (scripted replay)' },
+    verification: {
+      status: 'verified-replay',
+      level: 'behavioral',
+      verified: true,
+      label: 'verified (scripted replay)',
+      evidence: { kind: 'replay', runId: 'r-ok', taskId: 'rt-ok' },
+    },
   })
   assert.equal(active.state, 'Active')
   assert.equal(active.verification.level, 'L2')
   assert.equal(active.verification.verified, true)
-  assert.equal(active.internal.status, 'merged')
+  assert.equal(active.verification.evidence.kind, 'replay')
+  assert.equal(active.verification.evidence.runId, 'r-ok')
+  assert.equal(active['internal'].status, 'merged')
 
   const archived = projectKnowledgeState('memory', { status: 'retired' }, {
     today: TODAY,

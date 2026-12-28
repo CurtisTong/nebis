@@ -31,7 +31,7 @@ npx @nebis/nebis demo --locale zh
 1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），按[安装](#安装)连接宿主。
 2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、整包 `packageDigest` 覆盖（`skills/<name>/` 下全部普通文件，拒绝符号链接；可用 `policy.skills.requirePackageDigest` 要求必填）、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）；每份信任报告还携带统一 `admissionResult` 契约（`decision`、`artifactDigest`、`policyDigest`、`checks`、`timestamp`）。`nebis export --pack` 用实际归档字节复核整包摘要，`ledger.jsonl` 记录带 `seq`、`eventId`、`prevHash`、`hash` 哈希链并对旧账本写入一次锚点；`nebis doctor` 与 `nebis report --skill-admissions --json|--write` 在链校验失败时 fail closed，并生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
 3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。`status --json` 以只读 `lifecycle.stages` 与 `nextActions` 展示 Capture → Reflect → Propose → Verify → Review → Recall 阶段状态与下一步；`today` 在存在待处理复盘批次或可学习记录时给出 `reflect` 动作；`propose`/`proposal list`/`proposal show` 输出 SPEC-19 `knowledgeState`（生命周期投影 + 正交 L1/L2 验证等级），`knowledge --json` 的版本验证等级从已合入提案推导。以上是维护者隔离测试覆盖的生命周期视图，不证明内容正确、运行时安全或 L3 效果。
+4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。`status --json` 以只读 `lifecycle.stages` 与 `nextActions` 展示 Capture → Reflect → Propose → Verify → Review → Recall 阶段状态与下一步；`today` 在存在待处理复盘批次或可学习记录时给出 `reflect` 动作；`propose`/`proposal list`/`proposal show` 输出 SPEC-19 `knowledgeState`（生命周期投影 + 正交 L1/L2/L3 验证等级；L3 仅在记录的基线/对照评估成立时出现），`knowledge --json` 的版本验证等级从已合入提案推导。以上是维护者隔离测试覆盖的生命周期视图，不证明内容正确、运行时安全或 L3 效果。
 5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
@@ -39,19 +39,19 @@ npx @nebis/nebis demo --locale zh
 ## 目录
 
 - **起步** —— [问题定位、适合谁与价值](#问题定位适合谁与价值) · [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
-- **日常使用** —— [日常工作流](#日常工作流) · [采用路径](#采用路径) · [命令概览](#命令概览)
+- **日常使用** —— [日常工作流](#日常工作流) · [采用路径](#采用路径) · [问题场景](docs/product/problem-scenarios.zh-CN.md) · [命令概览](#命令概览)
 - **架构与信任** —— [宿主支持等级](#宿主支持等级) · [版本兼容矩阵](#版本兼容矩阵) · [知识层级](#知识层级) · [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信)
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
 - **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
-- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [跨 Agent 复用验证记录](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
+- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [问题场景](docs/product/problem-scenarios.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [跨 Agent 复用验证记录](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [多团队协作与治理规范](docs/team-multi-team-governance.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
-## 三个工作流
+## 两条核心价值工作流与共享底座
 
-- **Trust（信任）**——技能进入宿主前核验发布完整性、整包摘要、Ed25519 签名与策略准入（`remote team validate`、`doctor --skills`、`export`、`export --pack`）。
-- **Learn（学习）**——从宿主采集失败与纠正，在新会话中复盘，经证据审阅后才合入提案。
-- **Audit（审计）**——把准入、拒绝、合入与回滚记入哈希链账本，并导出离线报告（`report --skill-admissions`、`doctor`）。
+- **Skill Trust Lifecycle（信任）**——技能进入宿主前核验发布完整性、整包摘要、Ed25519 签名与策略准入（`remote team validate`、`doctor --skills`、`export`、`export --pack`）。
+- **Knowledge Lifecycle（学习）**——从宿主采集失败与纠正，在新会话中复盘，经证据审阅后才合入提案。
+- **共享底座（审计与内核）**——两条工作流共用同一离线内核、准入策略、证据模型与哈希链账本，并支持导出离线审计报告（`report --skill-admissions`、`doctor`）。
 
 ## 工作原理
 
@@ -155,6 +155,8 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 
 ## 日常工作流
 
+不确定该走哪条路径时，先看[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md)：个人首次闭环、个人日常维护、多 Agent 跨宿主共享、团队 Git 知识库、回放/提升与保留/审计；每个场景都列出适用/不适用、可复现命令、成功判定、限制与证据边界。下面是这些场景的日常命令切片。
+
 ### 今日待办
 
 ```bash
@@ -162,6 +164,17 @@ nebis today                        # 查看待审提案、重复纠正、知识�
 nebis status --json                # 查看生命周期阶段、知识状态计数、nextActions 与通道指标
 nebis reflect --compact --json     # 打开/读取复盘批次（返回 nextCommand）
 ```
+
+团队与多 Agent 场景的日常检查还包括：
+
+```bash
+nebis doctor --json                        # 宿主 verdict、缺陷与 nextCommand
+nebis doctor --skills --json               # 团队技能目录的逐技能信任报告
+nebis export --write                       # 审阅后刷新宿主可见链接
+nebis remote team validate --dir . --json  # 只读的团队仓库/CI 校验
+```
+
+在真实会话产生记录前，`configured-never-triggered` 属预期；手工 `add`/`import` 不会产生 Hook 证据。见[问题场景](docs/product/problem-scenarios.zh-CN.md) 场景 3–4 与[宿主支持等级](#宿主支持等级)。
 
 ### 排查重复失败、召回与规则健康度
 
@@ -175,10 +188,11 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 
 - **自动召回**：接入前先用 `nebis recall --preview --task-type bugfix -- "关键词"` 预览命中内容与预算；可在 `.nebis/config.json` 配置 `RECALL_SOURCES` 与 `RECALL_SEMANTIC_GROUPS`。
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
-- **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/重复/暂停/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/archive/spec-18-recall-result-contract.zh-CN.md)。召回保持离线可解释：只使用词面/BM25/别名/本地概念组（不引入模型、embedding、向量库或网络），支持 `when`/`notWhen` 反例过滤与目录型 `applicability.paths` glob；冲突或治理暂停项不会进入自动 preview/hook（手动 recall 保留供复核并带提示），过期/未生效/退役/回滚记忆与非活跃技能会被排除。合成离线基准底线在 `benchmarks/gates.mjs` 并由 `npm run eval:gate` 校验，不代表真实宿主或 L3 效果证明。
+- **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/重复/暂停/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/archive/spec-18-recall-result-contract.zh-CN.md)。召回保持离线可解释：只使用词面/BM25/别名/本地概念组（不引入模型、embedding、向量库或网络），支持 `when`/`notWhen` 反例过滤与目录型 `applicability.paths` glob；冲突或治理暂停项不会进入自动 preview/hook（手动 recall 保留供复核并带提示），过期/未生效/退役/回滚记忆与非活跃技能会被排除。合成离线基准底线在 `benchmarks/gates.mjs` 并由 `npm run eval:gate` 校验；改动前后指标见 [docs/testing/recall-quality.zh-CN.md](docs/testing/recall-quality.zh-CN.md)，不代表真实宿主或 L3 效果证明。
 - **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
 - **知识生命周期可见性与失败回退**：`status --json` / 文本给出 Capture → Reflect → Propose → Verify → Review → Recall 的阶段状态（`lifecycle.stages`）与下一步命令（`nextActions`）；`today` 在批次待处理或存在可学习记录时加入 `reflect` 动作；`reflect` 返回下一步 `nextCommand`；`propose` / `proposal list` / `proposal show` 共享七态 `knowledgeState` 与正交验证等级；`knowledge --json` 版本从已合入提案推导验证等级。零提案关闭、取消、缺失证据拒绝（退出码 `3`）、`proposal rollback`、`audit --rollback` 与导出/召回回退由隔离维护者剧本 `packages/cli/test/knowledge-lifecycle.mjs` 覆盖（不是真实宿主 E2E，也不是 L3 效果验证）。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
+- **反馈到改进项**：`nebis health --json` 新增只读 `feedback` 块，把采用（`nebis usage` 读取）、拒绝（被拒提案与被忽略的纠正候选）、纠正（已接受的纠正候选）与失败（含 S1 或显式 S2 会话的技能健康行）映射为带稳定 `itemId`、`review` 命令与 `trace`/`recurrence` 入口的可审阅改进项；`usage --json` 汇总行、`improve --json` 建议与 `corrections --json` 候选/规则/`ignoredItems` 复用同一 `itemId`。该映射仅在本地只读运行：不自动改知识、不生成提案、不自动合入、不改变召回排序，也不复制原始会话、引用、正文或拒绝理由；`recall --json` 的 `details.feedback.recorded` 仍为 `null`（预留字段）。隔离端到端测试见 `packages/cli/test/feedback-loop.mjs`（维护者隔离测试，不是真实宿主 E2E 或效果证明），命令示例见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。
 
 ### 知识治理与审计
 
@@ -188,13 +202,24 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 ```
 
 - 使用 `nebis knowledge inspect` 与 `nebis knowledge govern`（支持 `--action`/`--id`/`--reason` 参数或 JSON stdin；先预览，再用 `reviewToken` + `--write` 确认）修订、合并、降权、暂停、恢复或归档过期/衰减知识版本。
+- **重复/冲突/过期统一维护建议**：`nebis knowledge --json` 的 `governance.items[]` 给出重复（按 `claimKey` 归一，近似重复复用召回相似度阈值）、冲突与过期建议；可合并的记忆重复带可直接预览的 `nextCommand`（近似重复使用 `--text="<merged-body>"` 模板），多目标冲突逐条给出 `commands[]`，被暂停/降权或仅涉及技能的重复保持 `inspect` 只读复核。可合并重复同时以 `action: "merge-duplicate"` 进入 `priority`/`today`（`priority` 仍最多 3 条），`knowledge` 文本列出重复/冲突/过期建议与命令。不会自动修改知识：预览返回 `reviewToken`，`--write` 必须携带，动作记录在 `governance.history` / `audit.governance.memory`；`conflicts`/`stale` 输出结构不变。
 - 运行 `nebis audit --rollback` 可显式回滚过期条目。
 - 将 nebis 嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统（Git+CI 门禁、MCP/宿主分发与数据消费契约）见 [AI Coding Platform 集成契约 v1](docs/platform-integration.zh-CN.md)。
 - 历史评测/BI 命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。
 
 ## 采用路径
 
-按团队习惯选择提案审阅严格度（无需额外配置模式）：
+有三条采用路径；按你的处境选择即可。它们共用同一个本地存储、同一套闸门与同一条审计轨迹，也可以组合使用：
+
+| 路径 | 适合谁 / 何时用 | 从这里开始 | 用到的能力 |
+|---|---|---|---|
+| **个人** | 一个人为项目或 `~/.nebis` 维护本地规则/SOP；不需要先接宿主 | [场景 1](docs/product/problem-scenarios.zh-CN.md) · [首次使用闭环指南](docs/guides/first-value.zh-CN.md) | `init`、`add`/`import`、`today`、`proposal`、`export`、`recall`；`--scope project` 或 `user` |
+| **团队** | 小团队用 Git 仓库共享只读技能/知识并跑离线 CI 校验 | [场景 4](docs/product/problem-scenarios.zh-CN.md) · [团队 Git 仓库契约](docs/team-git-repo.zh-CN.md) | `NEBIS_TEAM_DIR`、`nebis-team.json`、`remote team validate`/`policy-hash`、`publish`/`pull`、外部 provider |
+| **多 Agent** | 一个人或小团队在 Claude Code、Codex CLI、opencode 或 MCP 宿主间复用同一份知识 | [场景 3](docs/product/problem-scenarios.zh-CN.md) · [宿主支持等级](#宿主支持等级) | `setup` / `adapters --apply`、`export --write`、`doctor`、`recall`；各宿主的信任步骤 |
+
+这些路径不提供托管 SaaS 控制面、账号/RBAC、云端同步、自动知识生成或运行时沙箱。团队模式对宿主存储只读：`--scope team` 写入一律拒绝，`nebis-team.json` 的 `policy` 会覆盖本机安全与发布开关。每个场景的适用/不适用见[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md)。
+
+在任一采用路径内，按团队习惯选择提案审阅严格度（无需额外配置模式）：
 
 | 实践方式 | 常用命令 | 行为 |
 |---|---|---|
@@ -269,6 +294,8 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 技能与记忆按优先级读取：**项目**（`<repo>/.nebis`）> **团队**（`TEAM_DIR` / `NEBIS_TEAM_DIR`，只读）> **个人**（`~/.nebis`，`user` 作用域）> **内置**。`nebis skills` 会标出被遮蔽的副本；`nebis export --write` 会链接生效版本并生成 `nebis-memory`（`tier: domain` / `case` 技能另生成按需索引 `nebis-index`）。
 
 团队目录包含 `nebis-team.json` 与 `skills/<name>/SKILL.md`（详见 [references/team-provider.md](packages/skill/skills/nebis/references/team-provider.md) 与 [@nebis/registry](packages/registry/README.zh-CN.md)）。所有写入命令一律拒绝 `--scope team`。
+
+各采用路径用哪一层：个人项目通常用 `project`（跨项目规则放 `user`）；团队额外挂载只读的 `team` 目录；多 Agent 共用同一个 `project`/`user` 存储，并由 `export --write` 把生效副本链接到各宿主。`nebis skills` 会标出被遮蔽的副本。团队源只读，`--scope team` 写入一律拒绝，团队模式下 `policy` 覆盖本机配置。见[问题场景](docs/product/problem-scenarios.zh-CN.md) 场景 3–4 与[团队 Git 仓库契约](docs/team-git-repo.zh-CN.md)。
 
 ### 发布到托管团队知识库
 
@@ -346,8 +373,10 @@ nebis remote provider doctor
 
 ## 闸门证明了什么，又没有证明什么
 
-- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动有它应得的那种验证：默认是一对有效的前后对比，配置要求回放时是与 `sha256(patch.after)` 对得上的 `nebis replay run` 实测结果；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
-- **未证明**：前后对比里的例子有没有代表性、检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益。
+- **已证明**：引用的会话和信号确实存在于保留队列中（`evidence-not-observed` / `evidence-unverifiable`），可选的 `observationId` 会精确核验单条保留观测（`evidence-observation-*`）；技能改动有它应得的那种验证：默认是一对有效的前后对比（**L1** 结构材料），配置要求回放时是与 `sha256(patch.after)` 对得上的 `nebis replay run` 实测结果（**L2** 命名任务卡上的行为验证）；人工编辑受 `baseHash` 保护（`--force` 也不可越过）；配置和风控规则不可被提案篡改（`rule-tampering`）。
+- **未证明**：前后对比里的例子有没有代表性、检测脚本是否真正测对了行为、记忆主张本身是否客观正确，或离线回放通过后在真实任务中一定带来收益；L1 材料与 L2 回放都不构成 L3 效果证明。
+
+`T0–T3` 是闸门/证据档位，不是证明等级：`T0` 无/人工、`T1` 会话证据、`T2` `beforeAfter`（L1）、`T3` replay（L2）。**T2 不是 L2，T3 不是 L3**；L3 需要记录的基线/对照评估。详见 [Replay、验证等级与 Promotion 指南](docs/guides/replay-and-promotion.zh-CN.md)。
 
 另外，团队模式下的发布校验证明的是：托管目录的清单与技能摘要与团队策略信任密钥签发的 Ed25519 签名一致、被撤销的技能已排除、生效策略已被应用；它不证明技能本身安全，也不证明技能运行时遵守其声明的权限。在宿主提供完整工具调用轨迹之前，运行时权限符合性仍属于未观测项。
 
@@ -416,17 +445,21 @@ nebis remote provider doctor
 
 ## 提升
 
-`nebis promote --projects <a,b> --write` 在不调用模型的前提下，将至少两个不同项目库中出现过的相同有效记忆提升至 `~/.nebis/`；个人作用域中曾被回滚的条目默认跳过（除非显式 `--force`）。
+回放与提升的完整走查见[场景 5](docs/product/problem-scenarios.zh-CN.md)。`nebis demo --locale zh` 在隔离临时目录跑一个 `0/3 → 3/3` 回放示例；`nebis replay --examples` 只打印起始任务卡（不写文件）；`nebis replay run <task> --allow-unsafe-local` 执行本地任务卡并记录一次运行；`nebis replay show <run>` 回读该记录。默认 `beforeAfter` 只是 L1 结构材料，`improved` 的 `replay run` 才是命名任务上的 L2 行为验证（`tie`/`regressed` 保持 `unverified`）；L3 效果声明需要记录的基线/对照评估，二者都不蕴含 L3。L1/L2/L3 与 T0–T3 的定义及基线对照流程见[Replay、验证等级与 Promotion 指南](docs/guides/replay-and-promotion.zh-CN.md)。
+
+`nebis promote --projects <a,b> --write` 在不调用模型的前提下，将至少两个不同项目库中出现过的相同有效记忆提升至 `~/.nebis/`；先用 `--json` 预览 `readiness` 与 `blockers`（如 `expired-in-source`），个人作用域中曾被回滚的条目默认跳过（除非显式 `--force`）。提升是显式动作，不是自动合并。
 
 ## 保留
 
-`nebis gc --write` 按保留期清理过期队列（`QUEUE_RETENTION_DAYS`）、多余技能版本（`VERSION_RETENTION`）、旧回放记录、已关闭批次、报告及过期 `usage.jsonl`，同时保留当前记忆、技能、未关闭批次及回滚依赖的历史版本，并将被清理的汇总计数写入 `stats/daily.jsonl`。
+保留策略适用于个人与团队存储。`nebis gc --write` 按保留期清理过期队列（`QUEUE_RETENTION_DAYS`）、多余技能版本（`VERSION_RETENTION`）、旧回放记录、已关闭批次、报告及过期 `usage.jsonl`，同时保留当前记忆、技能、未关闭批次及回滚依赖的历史版本/回放，并将被清理的汇总计数写入 `stats/daily.jsonl`；`.ledger-quarantine/` 隔离归档默认保留，不会自动清理。
 
-存储快照使用 `ops` 分组子命令：`nebis ops backup [目录]`（预览，加 `--write` 创建）与 `nebis ops restore <目录>`（预览，加 `--write` 应用），不新增顶层命令。备份目录位于存储之外，带 SHA-256 清单，不备份锁/临时文件，且不覆盖已有备份；恢复先校验清单，并保留备份中不存在的新文件。详见[备份、恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md)。
+存储快照使用 `ops` 分组子命令：`nebis ops backup [目录]`（预览，加 `--write` 创建）与 `nebis ops restore <目录>`（预览，加 `--write` 应用），不新增顶层命令。备份目录位于存储之外，带 SHA-256 清单，不备份锁/临时文件，且不覆盖已有备份；恢复先校验清单，并保留备份中不存在的新文件。详见[场景 6](docs/product/problem-scenarios.zh-CN.md)与[备份、恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md)；恢复不是清理工具。
 
 ## 审计线索
 
 `ledger.jsonl` 采用只追加写入，记录每次状态变更（`skill:write`、`proposal:*`、`memory:*`、`batch:pruned`、`hook:dropped`、`lock:stale-recovered`、`tx:quarantined`、`ledger:tail-repaired`）。每条新记录带 `seq`、唯一 `eventId`、`prevHash` 与内容 `hash`；首次在旧账本上追加链式记录时写入 `ledger:anchor` 固定旧字节摘要。`nebis doctor` 会报告 `ledgerIntegrity` 缺陷，`nebis report --skill-admissions` 在链校验失败时拒绝生成（退出码 `3`），直接篡改或删除本地 JSON 行不再显示为正常审计。
+
+审计轨迹由所有采用路径共享：团队导出还会记录 `skill:admission` 事件，`nebis report --skill-admissions` 可生成离线审计报告；哈希链校验失败时 fail-closed（退出码 `3`）。`nebis audit` 列出超过 T+7 未使用或强制合入的条目，`nebis audit --rollback` 显式撤销它们；哈希链是本地防篡改证据，不是远端公证。见[场景 6](docs/product/problem-scenarios.zh-CN.md)。
 
 ## 可观测性与漏斗报告
 
@@ -453,7 +486,8 @@ nebis remote provider doctor
 
 集中清单见 [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md)。关键边界：静态发现是启发式的（不是运行时权限符合性证明，也不是通用 prompt-injection 检测），Windows 分支仅在 macOS 下完成测试覆盖，容器回放与真实宿主检查存在下文所述限制，且用户反馈不会静默改变召回排序。
 
-- **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。
+- **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。已记录指标见 [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md)。
+- **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。
 - **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。

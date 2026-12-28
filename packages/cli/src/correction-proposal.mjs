@@ -66,7 +66,11 @@ export function prepareCorrectionProposal(scope, cwd, rule, sessions, { now = Da
     }
     const proposal = { id, ts: date.toISOString(), status: 'proposed', action: 'add', baseHash: null,
       claim: claim.length <= 300 ? claim : `处理「${rule.object}」时的项目操作步骤，详见技能正文。`,
-      evidence, confidence: confidenceWordOf({ evidence }) }
+      evidence,
+      ...(typeof rule.id === 'string' && Array.isArray(rule.fingerprints)
+        ? { feedback: { kind: 'correction', candidateId: rule.id, fingerprints: rule.fingerprints.filter((value) => typeof value === 'string') } }
+        : {}),
+      confidence: confidenceWordOf({ evidence }) }
     const usage = observedSessions(scope, cwd)
     if (rule.solution === 'skill') {
       const target = assertProposalSkillName(`correction-${rule.id}`)

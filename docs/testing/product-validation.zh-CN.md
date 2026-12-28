@@ -141,6 +141,7 @@ node scripts/verify-host-e2e.mjs all --json
 6. **同步所有矩阵**：同步 `packages/cli/src/adapters-catalog.mjs`、`README.md`、`README.zh-CN.md`、本文件与 `docs/README.md` 索引；必要时更新 [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) 的修订记录。
 7. **测试守卫**：运行受影响 adapter 测试与 `npm test`，确保 `rfc-guards.mjs`、`host-support.mjs`、`smoke.mjs`、`smoke-adapters.mjs` 通过。
 8. **失败即降级**：无法运行或无法观察到完整四段证据时，将支持等级降为 `preview` 或 `unverified`，补齐 `gaps` 与文档说明；不得保留“正式承诺”或未经验证的 T0 展示。
+9. **跨 Agent 复用**：需要验证同一 store 规则在三宿主间迁移/导出/召回/不回退时，运行 `node scripts/verify-cross-agent-reuse.mjs all --json`；按[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)记录实际版本、opencode 2.x 仅记录轮次与手动召回验证的能力差异，以及回环模型桩的证据边界。
 
 ### 4.1 手工复核要点（脚本之外）
 
@@ -164,6 +165,8 @@ node scripts/verify-host-e2e.mjs all --json
 | Node.js 基线 | 版本矩阵对照 `engines.node`、CI 与发布配置记录 Node `>=20`；本机实测环境为 Node `v22.23.1`，未在本机复跑 Node 20 或 24 | 其他 Node 版本按 CI 矩阵与[版本兼容矩阵](./version-compatibility.zh-CN.md)记录，不据单机结果外推。 |
 | 真实新用户 15 分钟试用 | 未执行；P0-08 仅完成维护者隔离自动演练，见[首次使用闭环指南](../guides/first-value.zh-CN.md) | 试点阶段补真实用户耗时与反馈，不写成真实用户验证。 |
 | 跨宿主迁移 | P1-04 已完成（2026-12-28）：真实 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 验证同一 store 迁移/导出与召回一致；opencode 2.x 仍仅记录轮次、手动召回验证 | 证据与边界见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)；若 opencode 未来支持 2.x 自动注入，再单独验证并更新能力声明。 |
+| 场景化文档与概念负担用户试用 | 未执行；P1-09 仅完成维护者隔离复现与文档，见[问题场景与采用路径](../product/problem-scenarios.zh-CN.md) | 试点阶段按场景收集真实用户对命令可复制性、耗时与概念负担的反馈，不写成真实用户验证。 |
+| 离线召回质量 | P1-03 为固定合成夹具指标与隔离行为测试，见[Recall 质量与离线回归记录](./recall-quality.zh-CN.md)；不是真实用户收益 | 真实任务/用户效果需单独评估，不把夹具指标写成效果证明。 |
 
 ---
 
@@ -175,3 +178,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-27（P1-02）**：在夹具测试清单中登记 `packages/cli/test/knowledge-lifecycle.mjs`，明确它是隔离维护者自动剧本，不是真实宿主 E2E 或 L3 效果验证；未新增或改写任何宿主实测证据。
 - **2026-12-28（P1-03）**：在夹具测试清单中登记 `recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs`，明确离线召回质量测试与合成基准门禁不是真实宿主召回注入证据，也不是真实用户或 L3 效果证明；未新增或改写任何宿主实测证据。
 - **2026-12-28（P1-04）**：关联[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)，并在夹具测试清单登记 `packages/cli/test/cross-agent-reuse.mjs`；明确其为离线夹具，真实三宿主迁移/导出/召回/不回退证据由 `scripts/verify-cross-agent-reuse.mjs` 在 2026-12-28 用 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 产生；opencode 2.x 仅记录轮次、不使用自动召回注入声明；P0-06 既有证据与支持等级不变。
+- **2026-12-28（P1-09/P1-03）**：在缺口表登记场景化文档/概念负担的真实用户试用未执行，以及离线召回质量为合成夹具指标；未新增或改写任何宿主实测证据，真实宿主 E2E 口径保持不变。

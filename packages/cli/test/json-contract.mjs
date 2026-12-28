@@ -121,6 +121,9 @@ export const JSON_CONTRACT = {
     required: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
     allowed: ['scope', 'window', 'issues', 'versions', 'workflows', 'retireSuggestions', 'priority', 'priorityTotal', 'truncated', 'governance', 'warnings', 'note'],
     probes: [['issues', 'array'], ['versions', 'array'], ['workflows', 'array'], ['retireSuggestions', 'array'], ['priority', 'array'], ['priorityTotal', 'number'], ['truncated', 'boolean'],
+      ['governance.items', 'array'], ['governance.items[].kind', 'enum:negative|conflict|expired|duplicate|stale|uncertain'],
+      ['governance.items[].action', 'enum:merge|revise|archive|inspect|demote|pause|resume'],
+      ['governance.items[].ids', 'string[]'], ['governance.items[].knowledgeStates', 'object'],
       ['versions[].decay', 'object'], ['versions[].decay.status', 'enum:healthy|warning|retire-recommended'],
       ['versions[].decay.reasonCodes', 'string[]'], ['versions[].decay.scopeWarnings', 'string[]']],
   },
@@ -130,9 +133,11 @@ export const JSON_CONTRACT = {
     probes: [['items', 'array']],
   },
   corrections: {
-    required: ['scope', 'project', 'candidates', 'rules', 'ignored', 'warnings'],
-    allowed: ['scope', 'project', 'candidates', 'rules', 'ignored', 'warnings'],
-    probes: [['candidates', 'array'], ['rules', 'array'], ['ignored', 'number']],
+    required: ['scope', 'project', 'candidates', 'rules', 'ignored', 'ignoredItems', 'warnings'],
+    allowed: ['scope', 'project', 'candidates', 'rules', 'ignored', 'ignoredItems', 'warnings'],
+    probes: [['candidates', 'array'], ['rules', 'array'], ['ignored', 'number'], ['ignoredItems', 'array'],
+      ['candidates[].itemId', 'string'], ['candidates[].feedbackKind', 'enum:correction'],
+      ['rules[].itemId', 'string'], ['ignoredItems[].itemId', 'string'], ['ignoredItems[].feedbackKind', 'enum:rejection']],
   },
   patterns: {
     required: ['scope', 'window', 'total', 'groups', 'warnings', 'note'],
@@ -239,6 +244,7 @@ export const JSON_CONTRACT = {
       ['knowledgeState.state', 'enum:Captured|Proposed|Active|Expiring|Paused|Archived|Revoked'],
       ['knowledgeState.verification.level', 'enum:L1|L2|L3|unverified|not-applicable'],
       ['knowledgeState.verification.verified', 'boolean'],
+      ['knowledgeState.verification.evidence.kind', 'enum:before-after|replay|observed-evidence|none|not-applicable'],
     ],
   },
   // `notes` is always present (an empty array when there is nothing to say), so
@@ -257,11 +263,15 @@ export const JSON_CONTRACT = {
     probes: [
       ['verificationStatus.status', 'string'],
       ['verificationStatus.level', 'enum:behavioral|structural|unverified|not-applicable'],
+      ['verificationStatus.verificationLevel', 'enum:L1|L2|L3|unverified|not-applicable'],
       ['verificationStatus.verified', 'boolean'],
       ['verificationStatus.label', 'string'],
+      ['verificationStatus.boundary', 'string'],
+      ['verificationStatus.evidence.kind', 'enum:before-after|replay|observed-evidence|none|not-applicable'],
       ['knowledgeState.state', 'enum:Captured|Proposed|Active|Expiring|Paused|Archived|Revoked'],
       ['knowledgeState.verification.level', 'enum:L1|L2|L3|unverified|not-applicable'],
       ['knowledgeState.verification.verified', 'boolean'],
+      ['knowledgeState.verification.evidence.kind', 'enum:before-after|replay|observed-evidence|none|not-applicable'],
       ['evidenceTrust.highest', 'enum:unseen|agent-claim|host-hook|user-confirmed|replay-measured'],
       ['evidenceTrust.schema', 'number'],
     ],
@@ -288,6 +298,8 @@ export const JSON_CONTRACT = {
       ['ledger.measurements[].candidateHash', 'string|null'],
       ['ledger.measurements[].targetHash', 'string|null'],
       ['pruned', 'number|null'],
+      ['runs[].verification.level', 'enum:L2|unverified'],
+      ['runs[].verification.evidence.kind', 'enum:replay-run'],
     ],
   },
   // The starter cards are a different payload from the listing: `--examples`
@@ -306,7 +318,13 @@ export const JSON_CONTRACT = {
       'started', 'finished',
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
       'taskHash', 'env', 'executor', 'evidence', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
-      'scoreSpec', 'contract',
+      'scoreSpec', 'contract', 'verification',
+    ],
+    probes: [
+      ['verification.level', 'enum:L2|unverified'],
+      ['verification.status', 'enum:behavioral|unverified'],
+      ['verification.evidence.kind', 'enum:replay-run'],
+      ['verification.evidence.runId', 'string'],
     ],
   },
   // `unmanagedReports`: directories in reports/ are outside the retention window,
@@ -510,7 +528,11 @@ export const JSON_CONTRACT = {
   // `retentionDays` here is the usage-log retention; `audit` reports its own
   // window as `windowDays` and the same retention as `usageRetentionDays`. One
   // name used for two quantities in sibling commands was a trap.
-  usage: { required: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'], allowed: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'] },
+  usage: {
+    required: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'],
+    allowed: ['retentionDays', 'summary', 'usage', 'unreadable', 'note'],
+    probes: [['summary[].itemId', 'string'], ['summary[].feedbackKind', 'enum:adoption'], ['summary[].review', 'object']],
+  },
   // `audit` is the T+7 rollback slot (B2). `emit` is the hint a reader follows to
   // turn the plan into a unit; the unit itself is its own response below.
   schedule: {
@@ -565,9 +587,12 @@ export const JSON_CONTRACT = {
     probes: [['total', 'number'], ['truncated', 'boolean'], ['groups', 'array'], ['window.days', 'number']],
   },
   health: {
-    required: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
-    allowed: ['scope', 'window', 'skills', 'excluded', 'warnings', 'note'],
-    probes: [['skills', 'array'], ['excluded', 'number'], ['window.days', 'number']],
+    required: ['scope', 'window', 'skills', 'excluded', 'warnings', 'feedback', 'note'],
+    allowed: ['scope', 'window', 'skills', 'excluded', 'warnings', 'feedback', 'note'],
+    probes: [['skills', 'array'], ['excluded', 'number'], ['window.days', 'number'],
+      ['skills[].itemId', 'string'], ['skills[].review', 'object'],
+      ['feedback', 'object'], ['feedback.items', 'array'], ['feedback.counts.adoption', 'number'],
+      ['feedback.counts.rejection', 'number'], ['feedback.counts.correction', 'number'], ['feedback.counts.failure', 'number']],
   },
   recurrence: {
     required: ['scope', 'proposalId', 'status', 'window', 'fingerprints', 'before', 'after', 'warnings', 'note'],
@@ -577,7 +602,8 @@ export const JSON_CONTRACT = {
   },
   improve: {
     required: ['scope', 'window', 'suggestions', 'warnings', 'note'], allowed: ['scope', 'window', 'suggestions', 'warnings', 'note'],
-    probes: [['suggestions', 'array']],
+    probes: [['suggestions', 'array'], ['suggestions[].itemId', 'string'],
+      ['suggestions[].feedbackKind', 'enum:failure|correction'], ['suggestions[].healthItemId', 'string'], ['suggestions[].review', 'object']],
   },
   setup: {
     required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],

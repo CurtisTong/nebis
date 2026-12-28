@@ -8,7 +8,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { ReplayError, resolveEffectiveReplayPolicy, resolveReplayPath, runReplay, validateReplayTask } from './replay.mjs'
+import { ReplayError, replayVerificationOf, resolveEffectiveReplayPolicy, resolveReplayPath, runReplay, validateReplayTask } from './replay.mjs'
 import { ValidationError } from './validate.mjs'
 import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.mjs'
 import { nowIso, readJson } from './util.mjs'
@@ -53,6 +53,8 @@ export function cmdReplay(flags, args, cwd) {
         ]),
         '',
         '  a run executes these commands; read the card before running it.',
+        '  an improved recorded run is L2 behavioral evidence on its task card, not L3 effect proof;',
+        '  a tie or regressed run stays unverified.',
       ].join('\n'),
     )
     return
@@ -66,6 +68,9 @@ export function cmdReplay(flags, args, cwd) {
     const onError = (err) => broken.push(err)
     const tasks = listReplayTasks(scope, { cwd, onError })
     const runs = listReplayRuns(scope, { cwd, onError })
+    // P1-05: the verification overlay is derived at output time and never
+    // written back to the stored run file.
+    const runsWithVerification = runs.map((run) => ({ ...run, verification: replayVerificationOf(run) }))
     // `replay/runs/` is pruned and the ledger is not, so a run that has aged out
     // still happened, still belongs to one measurement, and is still what "how
     // many attempts did this take" has to count. `ledger` is that history;
@@ -76,7 +81,7 @@ export function cmdReplay(flags, args, cwd) {
     // no longer show, which is the fact the line reports.
     const pruned = ledger === null ? null : Math.max(0, ledger.runs - runs.length)
     out(
-      { tasks, runs, ledger, pruned, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
+      { tasks, runs: runsWithVerification, ledger, pruned, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
       flags.json,
       [
         // Same rule as `proposal list`: a count that silently excludes the files
@@ -85,9 +90,9 @@ export function cmdReplay(flags, args, cwd) {
         ...tasks.map((task) => `  ${task.id}  target=${task.target}  runs=${task.runs ?? 3}`),
         '',
         countHeading(`replay runs`, runs.length, broken, 'runs'),
-        ...runs.map(
+        ...runsWithVerification.map(
           (run) =>
-            `  ${run.id}  ${run.task}  ${run.verdict}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
+            `  ${run.id}  ${run.task}  ${run.verdict}  ${run.verification.level}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
         ),
         // Only when the two disagree: a line that always says "the ledger has the
         // same runs" is a line nobody reads on the day it matters.
@@ -121,7 +126,8 @@ export function cmdReplay(flags, args, cwd) {
       throw err
     }
     if (!run) die(`no replay run ${id}`, 2)
-    out(run, flags.json, JSON.stringify(run, null, 2))
+    const shown = { ...run, verification: replayVerificationOf(run) }
+    out(shown, flags.json, JSON.stringify(shown, null, 2))
     return
   }
 
@@ -249,8 +255,10 @@ export function cmdReplay(flags, args, cwd) {
     // scan is skipped for `--json`: the line is a text-view affordance, and a
     // script that reads the payload should not pay for the whole run directory.
     const history = flags.json ? null : replayRunHistory(scope, record.id, { cwd })
+    const shown = { ...record, verification: replayVerificationOf(record) }
     const text = [
       `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
+      `verification: ${shown.verification.label}`,
       ...(history && history.total > 1
         ? [
             `selection: attempt ${history.attempt} of ${history.total} for this card and body — a repeated run is escalated (run-selected)`,
@@ -262,7 +270,7 @@ export function cmdReplay(flags, args, cwd) {
       '',
       `cite it in a proposal: "replay": { "runId": "${record.id}" }`,
     ].join('\n')
-    out(record, flags.json, text)
+    out(shown, flags.json, text)
     return
   }
 

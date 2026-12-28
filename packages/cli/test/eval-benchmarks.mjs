@@ -81,7 +81,8 @@ test('eval-recall: bilingual + synonym + negative corpus runs cleanly', () => {
   assert.ok(aliasReport.slices.synonym.recallAt3 >= 95, `expected synonym Recall@3 >= 95, got ${aliasReport.slices.synonym.recallAt3}`)
   assert.ok(aliasReport.slices.bilingual.recallAt3 >= 95, `expected bilingual Recall@3 >= 95, got ${aliasReport.slices.bilingual.recallAt3}`)
   assert.ok(aliasReport.falseRecallRate <= 10, `expected alias false recall <= 10%, got ${aliasReport.falseRecallRate}`)
-  assert.ok(baselineReport.recallAt3 < aliasReport.recallAt3, 'alias corpus should improve over baseline')
+  assert.ok(aliasReport.recallAt1 > baselineReport.recallAt1, 'alias corpus should improve Recall@1 over baseline')
+  assert.ok(aliasReport.mrr > baselineReport.mrr, 'alias corpus should improve MRR over baseline')
 })
 
 test('eval-recall: effectiveness benchmark corpus and queries are secret-free', () => {
@@ -185,6 +186,10 @@ test('run-all: schema 1 report includes sliced precision, fix/regression rates, 
   const report = JSON.parse(res.stdout)
   assert.equal(report.schema, 1)
   assert.equal(report.driver, 'mock')
+  assert.equal(report.verification.level, 'not-claimed')
+  assert.equal(report.verification.reason, 'mock-non-causal')
+  assert.equal(report.suites.e2e.verification.reason, 'mock-non-causal')
+  assert.ok(report.suites.recallEffectiveness.distractorSuppressionRate >= 95)
   assert.ok(report.suites.recall.bySlice.lexical && report.suites.recall.bySlice.synonym &&
     report.suites.recall.bySlice.bilingual && report.suites.recall.bySlice.negative)
   assert.ok(report.suites.recallEffectiveness && report.recallEffectiveness)
@@ -212,6 +217,7 @@ test('run-all: --baseline computes deltas, alerts, markdown, and --fail-on-regre
     const previous = structuredClone(current)
     previous.generatedAt = '2026-12-01T00:00:00.000Z'
     previous.suites.recall.recallAt3 = current.suites.recall.recallAt3 + 5
+    previous.suites.recallEffectiveness.precision = current.suites.recallEffectiveness.precision + 5
     previous.suites.e2e.knowledgeFixRate = current.suites.e2e.knowledgeFixRate + 5
     previous.suites.e2e.regressionRate = 0
     previous.projects[0].knowledgeFixRate = current.projects[0].knowledgeFixRate + 5
@@ -226,6 +232,7 @@ test('run-all: --baseline computes deltas, alerts, markdown, and --fail-on-regre
     assert.equal(report.baselineDiff.metrics['suites.recall.recallAt3'].deltaPp, -5)
     assert.ok(Object.hasOwn(report.baselineDiff.metrics, 'suites.recallEffectiveness.recallAt3'))
     assert.ok(report.baselineDiff.alerts.some((alert) => alert.metric === 'suites.recall.recallAt3' && alert.reason === 'quality-drop'))
+    assert.ok(report.baselineDiff.alerts.some((alert) => alert.metric === 'suites.recallEffectiveness.precision' && alert.reason === 'quality-drop'))
     assert.ok(report.baselineDiff.alerts.some((alert) => alert.metric === 'suites.e2e.knowledgeFixRate' && alert.reason === 'quality-drop'))
     assert.ok(fs.existsSync(outPath))
     assert.deepEqual(JSON.parse(fs.readFileSync(outPath, 'utf8')).schema, 1)

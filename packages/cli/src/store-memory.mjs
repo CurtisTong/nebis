@@ -464,11 +464,15 @@ export function rollbackMemoryProposal(scope, { memoryRollback, ...merged }, opt
   const digest = () => sha256(JSON.stringify([scope, merged, target, previous]))
   const current = digest()
   const done = memoryRollback?.after === current
+  let settled = current
   if (matches.length !== (done && retiring ? 0 : 1) || (matches.length && matches[0] !== target)) {
     throw new ValidationError('ambiguous memory proposal history')
   }
   if (done) {
-    if (readJsonl(paths.ledger).some((row) => row?.event === 'memory:rollback' && row.hash === current)) return count
+    // `current` is the post-rollback digest on a retry; legacy rows have no
+    // content digest, so a row for this proposal id is already the settlement.
+    if (readJsonl(paths.ledger).some((row) => row?.event === 'memory:rollback' && row.proposal === id &&
+      (row.memoryRollbackHash === current || row.memoryRollbackHash === undefined))) return count
   } else {
     // 合并时 add 才得到编号，amend 则以替代行编号覆盖原编号。旧库从双向链恢复原目标。
     const original = { ...merged, memoryId: retiring ? memoryId : previous ? merged.sourceMemoryId ?? previous.id : null }
@@ -483,7 +487,8 @@ export function rollbackMemoryProposal(scope, { memoryRollback, ...merged }, opt
     if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
     writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } }, writeMode(scope))
     writeJsonl(paths.memory, entries, writeMode(scope))
+    settled = digest()
   }
-  appendLedger(scope, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, hash: digest() }, opts)
+  appendLedger(scope, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, memoryRollbackHash: settled }, opts)
   return count
 }

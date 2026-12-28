@@ -25,13 +25,21 @@ const KNOWN_LIMITATIONS = 'docs/product/known-limitations.zh-CN.md'
 const PRODUCT_VALIDATION = 'docs/testing/product-validation.zh-CN.md'
 const VERSION_MATRIX = 'docs/testing/version-compatibility.zh-CN.md'
 const PLAN = 'docs/plan-2026-12-26-product-capability-remediation.zh-CN.md'
+const SCENARIO_DOC = 'docs/product/problem-scenarios.zh-CN.md'
+const REPLAY_PROMOTION = 'docs/guides/replay-and-promotion.zh-CN.md'
+const RECALL_QUALITY = 'docs/testing/recall-quality.zh-CN.md'
+const CROSS_AGENT_REUSE = 'docs/testing/cross-agent-reuse-validation.zh-CN.md'
+const TEAM_MULTI_GOVERNANCE = 'docs/team-multi-team-governance.zh-CN.md'
 
 const P0_DOCS = [
   'docs/guides/first-value.zh-CN.md',
   'docs/guides/recovery.zh-CN.md',
   'docs/guides/backup-restore.zh-CN.md',
   'docs/archive/spec-18-recall-result-contract.zh-CN.md',
+  RECALL_QUALITY,
   PRODUCT_VALIDATION,
+  CROSS_AGENT_REUSE,
+  TEAM_MULTI_GOVERNANCE,
   VERSION_MATRIX,
   KNOWN_LIMITATIONS,
   PLAN,
@@ -42,9 +50,14 @@ const README_REQUIRED_DOCS = [
   'docs/guides/recovery.zh-CN.md',
   'docs/guides/backup-restore.zh-CN.md',
   'docs/archive/spec-18-recall-result-contract.zh-CN.md',
+  RECALL_QUALITY,
   PRODUCT_VALIDATION,
+  CROSS_AGENT_REUSE,
+  TEAM_MULTI_GOVERNANCE,
   VERSION_MATRIX,
   KNOWN_LIMITATIONS,
+  SCENARIO_DOC,
+  REPLAY_PROMOTION,
   'docs/README.md',
 ]
 
@@ -53,9 +66,14 @@ const DOCS_INDEX_REQUIRED = [
   'guides/recovery.zh-CN.md',
   'guides/backup-restore.zh-CN.md',
   'testing/product-validation.zh-CN.md',
+  'testing/cross-agent-reuse-validation.zh-CN.md',
   'testing/version-compatibility.zh-CN.md',
+  'testing/recall-quality.zh-CN.md',
   'spec-18-recall-result-contract.zh-CN.md',
   'product/known-limitations.zh-CN.md',
+  'product/problem-scenarios.zh-CN.md',
+  'guides/replay-and-promotion.zh-CN.md',
+  'team-multi-team-governance.zh-CN.md',
   'plan-2026-12-26-product-capability-remediation.zh-CN.md',
 ]
 
@@ -68,6 +86,11 @@ const EXTERNAL_DOCS = [
   'docs/team-git-repo.zh-CN.md',
   'docs/workbuddy-quickstart.zh-CN.md',
   'docs/pilot-feedback-template.zh-CN.md',
+  SCENARIO_DOC,
+  REPLAY_PROMOTION,
+  RECALL_QUALITY,
+  CROSS_AGENT_REUSE,
+  TEAM_MULTI_GOVERNANCE,
   'packages/cli/README.md',
   'packages/cli/README.zh-CN.md',
   'packages/nebis/README.md',
@@ -117,6 +140,12 @@ test('P0-09: README EN/ZH carry positioning, required sections and P0 documentat
     '## Quick start',
     '## Install',
     '## Doctor states',
+    '## Daily workflows',
+    '## Adoption paths',
+    '## Knowledge levels',
+    '## Promotion',
+    '## Retention',
+    '## The audit trail',
     '## Host support levels',
     '### Capability tiers',
     '## Version compatibility',
@@ -128,6 +157,12 @@ test('P0-09: README EN/ZH carry positioning, required sections and P0 documentat
     '## 快速上手',
     '## 安装',
     '## Doctor 状态',
+    '## 日常工作流',
+    '## 采用路径',
+    '## 知识层级',
+    '## 提升',
+    '## 保留',
+    '## 审计线索',
     '## 宿主支持等级',
     '### 能力层级',
     '## 版本兼容矩阵',
@@ -345,6 +380,99 @@ test('P0-09: known-limitations, product-validation, version matrix, READMEs and 
   assert.ok(plan.includes('docs-sync.mjs'))
 })
 
+test('P1-09: problem scenarios cover individual, team and multi-agent paths with honest evidence boundaries', () => {
+  const text = readText(SCENARIO_DOC)
+  for (const needle of ['个人', '团队', '多 Agent', '适用', '不适用', '可复现命令', '成功判定', '限制', '证据边界', '未验证', '真实用户试用']) {
+    assert.ok(text.includes(needle), `problem-scenarios is missing ${needle}`)
+  }
+  const sections = text.split(/^## 场景 \d+/m).slice(1)
+  assert.ok(sections.length >= 4 && sections.length <= 6, `problem-scenarios has ${sections.length} scenarios`)
+  for (const [index, section] of sections.entries()) {
+    assert.match(section, /\*\*适用\*\*/, `scenario ${index + 1} has 适用`)
+    assert.match(section, /\*\*不适用\*\*/, `scenario ${index + 1} has 不适用`)
+    assert.match(section, /\*\*可复现命令\*\*/, `scenario ${index + 1} has reproducible commands`)
+    assert.match(section, /```/, `scenario ${index + 1} has a command block`)
+    assert.match(section, /\*\*成功判定\*\*/, `scenario ${index + 1} has success criteria`)
+    assert.match(section, /\*\*限制\*\*/, `scenario ${index + 1} has limitations`)
+    assert.match(section, /\*\*证据边界\*\*/, `scenario ${index + 1} has an evidence boundary`)
+  }
+  assert.match(text, /真实用户[^\n]*(?:尚未收集|未收集|未执行|未验证)|(?:尚未收集|未收集|未执行|未验证)[^\n]*真实用户/)
+})
+
+test('P1-03: recall quality record contains before/after data, gates and evidence boundaries', () => {
+  const text = readText(RECALL_QUALITY)
+  for (const needle of [
+    '改动前',
+    '改动后',
+    'Recall@3',
+    'Precision',
+    'Distractor Suppression',
+    'eval:gate',
+    'notWhen',
+    '证据边界',
+    '不是真实用户收益',
+    '真实宿主 E2E',
+  ]) {
+    assert.ok(text.includes(needle), `recall-quality record is missing ${needle}`)
+  }
+  const readmeEn = readText('README.md')
+  const readmeZh = readText('README.zh-CN.md')
+  assert.ok(readmeEn.includes(RECALL_QUALITY), 'README.md links the recall quality record')
+  assert.ok(readmeZh.includes(RECALL_QUALITY), 'README.zh-CN.md links the recall quality record')
+})
+
+test('P1-05: replay/promotion guide separates L1–L3 from T0–T3 and marks mock as non-L3', () => {
+  const text = readText(REPLAY_PROMOTION)
+  for (const needle of [
+    'L1',
+    'L2',
+    'L3',
+    'T0',
+    'T1',
+    'T2',
+    'T3',
+    'T2 ≠ L2',
+    'T3 ≠ L3',
+    'mock-non-causal',
+    'not-claimed',
+    'held-out',
+    'baseline',
+    'verification',
+  ]) {
+    assert.ok(text.includes(needle), `replay/promotion guide is missing ${needle}`)
+  }
+  assert.match(text, /beforeAfter[^\n]*L1|L1[^\n]*beforeAfter/)
+  assert.match(text, /mock[^\n]*(?:不是|不得|not)[^\n]*L3|(?:不是|不得|not)[^\n]*L3[^\n]*mock/i)
+  for (const [name, readme] of [['README.md', readText('README.md')], ['README.zh-CN.md', readText('README.zh-CN.md')]]) {
+    assert.match(readme, /T2 (?:is )?not L2|T2 不是 L2|T2 ≠ L2/, `${name} states T2 is not L2`)
+    assert.match(readme, /T3 (?:is )?not L3|T3 不是 L3|T3 ≠ L3/, `${name} states T3 is not L3`)
+  }
+})
+
+test('P1-04/P1-06: cross-agent reuse and multi-team governance records keep real-host and approval boundaries', () => {
+  const cross = readText(CROSS_AGENT_REUSE)
+  for (const needle of [
+    'Claude Code', '2.1.358', 'Codex CLI', '0.179.0', 'opencode', '2.6.4',
+    'SAW_RECALL', 'opencode 2.x', '回环模型桩', '不回退',
+  ]) {
+    assert.ok(cross.includes(needle), `cross-agent reuse record is missing ${needle}`)
+  }
+  assert.match(cross, /真实宿主|真实 Claude Code/)
+  assert.match(cross, /不证明真实模型|不是真实模型|回环模型桩/)
+  assert.ok(exists('scripts/verify-cross-agent-reuse.mjs'), 'cross-agent verification script exists')
+
+  const team = readText(TEAM_MULTI_GOVERNANCE)
+  for (const needle of [
+    '多团队', 'extends', '--scope team', 'approvedBy', '不是已认证身份', 'Git',
+    '27 步', 'verify-team-governance.mjs', '真实试点反馈未收集',
+  ]) {
+    assert.ok(team.includes(needle), `multi-team governance record is missing ${needle}`)
+  }
+  assert.match(team, /没有内置 RBAC|不提供账号体系|不是内置 RBAC/)
+  assert.ok(exists('scripts/verify-team-governance.mjs'), 'team governance rehearsal script exists')
+  assert.ok(exists('packages/cli/test/multi-team-governance.mjs'), 'team governance test exists')
+})
+
 test('P0-09: local markdown links in the synchronized P0 documentation resolve', () => {
   const files = [
     'README.md',
@@ -357,7 +485,12 @@ test('P0-09: local markdown links in the synchronized P0 documentation resolve',
     'docs/guides/recovery.zh-CN.md',
     'docs/guides/backup-restore.zh-CN.md',
     'docs/archive/spec-18-recall-result-contract.zh-CN.md',
+    RECALL_QUALITY,
+    CROSS_AGENT_REUSE,
+    TEAM_MULTI_GOVERNANCE,
     PLAN,
+    SCENARIO_DOC,
+    REPLAY_PROMOTION,
   ]
   const broken = []
   for (const file of files) {

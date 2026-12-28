@@ -15,6 +15,7 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
    - Default corpus: `benchmarks/recall/corpus.json` (12 memory rules + 4 skills, shared with `eval-e2e.mjs`) + `benchmarks/recall/queries.jsonl` (48 queries across `lexical`, `synonym`, `bilingual`, `negative`); `benchmarks/recall/corpus-aliases.json` adds aliases for explicit alias-lift evaluation.
    - Effectiveness stress suite: `benchmarks/recall/corpus-effectiveness.json` (16 memory rules with `when`/`notWhen`/`applicability.paths`/distractor pairs + 4 skills) + `benchmarks/recall/queries-effectiveness.jsonl` (36 queries across `lexical`, `synonym`, `bilingual`, `path_scoped`, `not_when_guard`, `negative`, with `forbidden` distractor labels).
    - Metrics: Recall@1, Recall@3, MRR, nDCG@K, returned-item precision (`relevantReturned / totalReturned` on positive queries, with `avgReturnedOnPos`), False-Recall Rate on negative queries, Distractor Suppression Rate on `forbidden`-guarded queries, average recalled bytes/tokens, and p50/p95 CLI latency in ms.
+   - P1-03 additions: `notWhen` exclusion, trailing `/**` directory matching, curated bilingual concept coverage, and weak-tail pruning. Before/after numbers and evidence boundaries are recorded in [docs/testing/recall-quality.zh-CN.md](../docs/testing/recall-quality.zh-CN.md).
    - `--corpus <path>` and `--queries <path>` override the default fixtures, e.g. `--corpus benchmarks/recall/corpus-effectiveness.json --queries benchmarks/recall/queries-effectiveness.jsonl`. `benchmarks/run-all.mjs` reports `suites.recall`, `suites.recallAliases`, and `suites.recallEffectiveness` separately.
 
 3. **E2E On/Off Comparison (`benchmarks/eval-e2e.mjs`)**
@@ -39,7 +40,20 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
 - `projects[]` runs the built-in multi-stack manifest (`benchmarks/projects/manifest.json`, `backend-api` + `web-ui`, each with at least 2 fix tasks and 2 regression-guard tasks);
 - legacy top-level `corrections` / `recall` / `recallAliases` / `e2e` mirrors remain for existing scripts.
 
+`baselineDiff` tracks `suites.recallEffectiveness` (`recallAt3`, `precision`, `falseRecallRate`, `distractorSuppressionRate`) alongside the baseline/alias recall metrics, so effectiveness regressions appear in the same diff and alerts table.
+
 `baselineDiff.alerts` also emits `baseline-project-missing` (once per project, with its metric paths listed in `missing[]`) when the baseline contains a project absent from the current report; `--fail-on-regression` exits 1 for this alert too. Malformed baselines (`schema !== 1`, non-object `suites`, non-array `projects` or project entries) and malformed `--projects` manifests (duplicate task ids, invalid corpus entries) exit 2. `--markdown --baseline` prints the full `baselineDiff.metrics` delta table, missing metrics and the alerts table.
+
+## Verification levels and baseline comparisons (P1-05)
+
+`eval-e2e.mjs` reports `heldOut` and a `verification` overlay: `mock`/`--simulate-agent` → `not-claimed` (`mock-non-causal`); an external driver on the built-in default tasks → `not-claimed` (`tasks-not-marked-held-out`); an external independent driver on a held-out task set with ≥3 runs/task and recorded off/on counts → `L3` (`verified-effect`, `evidence.kind: "effect-benchmark"`). `run-all.mjs` always runs `driver: "mock"`; its top-level, `suites.e2e` and `e2e` mirror carry `verification` as `not-claimed (mock-non-causal)` and are never an L3 effect proof.
+
+T0–T3 are gate/evidence tiers (T3 replay = L2 behavior), not L1–L3 proof levels. For real effect evidence use the holdout tasks with an external independent driver and record the driver command, task/corpus set, baseline/control (off) and treatment (on) results; see [Replay, verification levels and promotion](../docs/guides/replay-and-promotion.zh-CN.md). Reproducible mock baseline comparison:
+
+```bash
+node benchmarks/run-all.mjs --json --out baseline.json
+node benchmarks/run-all.mjs --json --baseline baseline.json --fail-on-regression
+```
 
 ```bash
 # Run all baselines with multi-project comparison and unified schema

@@ -71,6 +71,13 @@ test('当前版本的跨会话重复指纹才生成建议，只输出候选行�
     assert.equal(s.sessions, 2)
     assert.match(s.fingerprint, /^[a-f0-9]{16}$/)
     assert.ok(s.draft && s.checks.length >= 2)
+    assert.equal(s.itemId, `improve:project:demo@${version}:${s.signal}:${s.fingerprint}`)
+    assert.equal(s.feedbackKind, s.signal === 'S2' ? 'correction' : 'failure')
+    assert.equal(s.healthItemId, 'health:project:demo')
+    assert.equal(s.review.action, 'review-draft')
+    assert.equal(s.review.command, 'nebis improve --skill demo --draft --scope project')
+    assert.equal(s.review.trace, 'nebis trace demo --scope project')
+    assert.equal(s.review.health, 'health:project:demo')
   }
   assert.deepEqual(result.suggestions.find((s) => s.signal === 'S2').lines, [7])
   assert.deepEqual(result.suggestions.find((s) => s.signal === 'S1' && s.lines.length).lines, [6])

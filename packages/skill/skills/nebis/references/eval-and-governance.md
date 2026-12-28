@@ -13,9 +13,10 @@
 
 ## 今日待办、知识治理与重复纠正
 
-- **今日待办（`nebis today`）**：只读汇总当前作用域的待审提案、待处理重复纠正与知识复核优先动作（衰减建议按 `expired` > `post-read-failing` > `conflicting` > `scope-mismatch` > `unused-stale` > `expiring-soon` 排序，最多 3 条知识动作），支持 `--scope`、`--locale zh|en`、`--json`。
-- **知识治理（`nebis knowledge`）**：先运行 `nebis knowledge --days 30 --json` 核对 `governance.first`、`issues`、`versions`（每项含 `decay`：原因码、范围告警、建议动作与可预览 `nextCommand`）、`workflows` 与 `retireSuggestions`（下线建议）。治理前用 `nebis knowledge inspect` 查看本地来源，再用 `nebis knowledge govern`（支持 stdin JSON 或参数式 `--action <merge|revise|archive|restore|pause|demote|resume> --id <versionId> --reason <text> [--text <body>] [--valid-until YYYY-MM-DD] [--reason-codes <codes>] [--context <json>]`）预览，人工核对旧版本与恢复方式后再带 `--review-token` 和 `--write` 落盘，审计轨迹会持久化 `reasonCodes` 与触发窗口快照；缺少证据时保留未知，不凭曝光次数自动改规则。
+- **今日待办（`nebis today`）**：只读汇总当前作用域的待审提案、待处理重复纠正与知识复核优先动作（衰减建议按 `expired` > `post-read-failing` > `conflicting` > `scope-mismatch` > `unused-stale` > `expiring-soon` 排序；可合并的记忆重复以 `kind: "duplicate"`、`action: "merge-duplicate"` 进入优先动作；最多 3 条知识动作），支持 `--scope`、`--locale zh|en`、`--json`。
+- **知识治理（`nebis knowledge`）**：先运行 `nebis knowledge --days 30 --json` 核对 `governance.first`、`governance.items[]`（重复/冲突/过期等建议，含 `nextCommand`、多目标 `commands[]` 与目标 `knowledgeStates`）、`issues`、`versions`（每项含 `decay`：原因码、范围告警、建议动作与可预览 `nextCommand`）、`workflows` 与 `retireSuggestions`（下线建议）。记忆重复按 `claimKey` 归一（忽略句末标点/大小写/空白），近似重复复用召回同阈值；不可合并、被 `pause`/`demote` 策略覆盖或仅涉及技能的重复只给 `inspect` 复核，不生成合并命令。`knowledge` 文本会列出 `duplicate`/`conflict`/`expired` 维护建议与命令。治理前用 `nebis knowledge inspect` 查看本地来源，再用 `nebis knowledge govern`（支持 stdin JSON 或参数式 `--action <merge|revise|archive|restore|pause|demote|resume> --id <versionId> --reason <text> [--text <body>] [--valid-until YYYY-MM-DD] [--reason-codes <codes>] [--context <json>]`）预览，人工核对旧版本与恢复方式后再带 `--review-token` 和 `--write` 落盘，审计轨迹会持久化 `reasonCodes` 与触发窗口快照；缺少证据时保留未知，不凭曝光次数自动改规则，也不自动修改知识。
 - **重复纠正（`nebis corrections`）**：运行 `nebis corrections --json` 查看独立会话的明确纠正，先由用户核对对象、约束与适用范围（不从指纹还原原文）；用 `nebis corrections review --json` 从 stdin 预览，人工确认后再带 `reviewToken` 与 `--write` 落盘。代码、配置与提案另审。
+- **反馈到改进项（P1-08）**：`nebis health --json` 的只读 `feedback` 块把 `usage` 采用、被拒提案/被忽略纠正、已接受纠正与技能失败行映射为带稳定 `itemId` 与 `review`/`trace` 入口的改进项；`improve`/`corrections`/`usage` 复用同一 `itemId`；不自动改知识、不改变排序或自动合入，`recall.details.feedback.recorded` 仍为 `null`（预留）。
 
 ## 排查重复问题、规则冲突与技能质量
 
@@ -25,7 +26,7 @@
 - **模式、过时、冲突与改进草稿**：
   - `nebis patterns --days 30` 只读查看至少两个独立宿主会话的关联指纹、变体与类别，不直接认定共同根因。
   - `nebis stale --days 30 [--file baseline.json]` 只读复核可能过时的指引（`items[]` 用 `knowledgeId` 固定版本，`dependencies` 映射 `package.json` 声明，`files` 映射相对路径到 64 位 SHA-256）。
-  - `nebis conflicts --json` 查看冲突规则与定位行；`nebis skills audit|overlap|optimize [--dir <path>]` 只读检查常驻描述开销、触发重叠与优化建议。
+  - `nebis conflicts --json` 查看冲突规则与定位行（`knowledge --json` 会把冲突映射为版本化建议；多目标冲突逐条给出 `revise` 预览命令，仅技能的冲突保持 `inspect` 复核）；`nebis skills audit|overlap|optimize [--dir <path>]` 只读检查常驻描述开销、触发重叠与优化建议（技能重复不生成 `knowledge govern` 命令）。
   - `nebis improve --skill <name> --draft` 需至少两个独立会话在读取当前版本后首次出现相同具体信号；结合来源、定位行与回归检查人工复核，不直接改技能。
 - **安装、漏斗与追踪**：
   - 验收安装先核对 `nebis --version`，再用 `nebis demo --locale zh` 在临时目录演练完整闭环。
@@ -49,6 +50,8 @@ Run publish only when the user asks you to publish, and never to "share" somethi
 ## T3 回放核验（`nebis replay`：实测，不手填数字）
 
 当配置 `SKILL_VERIFICATION: "replay"` 或技能改动未走默认 T2 `before-after` 核验时，技能提案仅接受内核生成的实测回放记录。任务卡位于 `replay/tasks/<id>.json`：
+
+> **等级边界**：T3 是闸门/证据档位，通过（`improved`）的回放结果是 **L2 行为验证**（只覆盖指定任务卡与脚本），不是 L3 效果证明。`replay run`/`show`/`list --json` 输出 `verification` overlay（`level` 与 `evidence`：`runId`/`taskId`/`verdict`/`candidateHash`/`taskHash`）；仅 `improved` 为 `L2`，`tie`/`regressed` 为 `unverified`。该 overlay 只在输出时派生，不写入 run 文件。L3 需要独立的基线/对照评估（见 [Replay、验证等级与 Promotion 指南](../../../../../docs/guides/replay-and-promotion.zh-CN.md)）。
 
 ```json
 {

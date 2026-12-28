@@ -144,6 +144,17 @@ nebis knowledge govern --scope project \
 - **展示**：`knowledge --json` 的 `governance.history[]` / `governance.policies[]` 透传 `reasonCodes` / `context`；`nebis audit --json` 新增顶层 `governance: { memory: [...], policies: [...] }`（结构同 `memoryHistory` / `policyHistory`，含 `reasonCodes`、`context`、`canRestore`），文本输出追加治理事件行（`<action> <id> reasonCodes=...`）。`test/json-contract.mjs` 同步加入 `governance` 字段。
 - **恢复**：记忆 `archive`/`revise` 可通过 `knowledge govern --action restore` 恢复，`pause`/`demote` 可通过 `--action resume` 恢复；`audit --rollback` 负责既有 T+7 未读合并项回滚并重建 `nebis-memory`。两种恢复均须重新预览 + `reviewToken`，不静默执行。
 
+### 3.7 重复/冲突/过期统一维护建议（P1-07，2026-12-28）
+
+- **重复发现**：记忆重复以 `govern-memory.claimKey`（NFKC + 单行 + 去句末 `。.!?` + 小写）归一化；仅当 `governMemory.combine` 的合并条件满足（同 `project` / `kind` / `validFrom` / `validUntil` / `promotedFrom`，且 `when`/`notWhen` 不冲突）时给出 `duplicate` / `merge`。同一 `claimKey` 但不可合并时给出 `duplicate` / `inspect`（`evidence.reason: "duplicate-incompatible"`）。
+- **近似重复**：在可合并的活跃记忆组内复用 `recall-hybrid.textSimilarity`，阈值与召回重复提示一致：`shared >= 3 && (jaccard >= 0.6 || containment >= 0.85)`；跳过已由 `detectConflicts` 命中的冲突对和仅单侧含否定词的对；每组最多比较 200 条、最多输出 20 条，保证确定性有界。命中给出 `duplicate` / `merge`（`evidence.reason: "similar-claim"` 与 `similarity`），命令带 `--text="<merged-body>"` 模板。
+- **策略覆盖**：`manualPolicies` 中存在 `pause` 或 `demote` 的目标不产生 `merge` 建议，改为 `duplicate` / `inspect`（`evidence.reason: "policy-governed"`、`policyAction`、`policyActions[]`），避免合并生成未带策略的新版本。
+- **冲突**：`governance.items` 的 `conflict` 保持 `revise`；为其中每个记忆版本给出 `commands[]`（单记忆版本为 `nextCommand`），复用 `versions[].decay.nextCommand` 以带上 `reasonCodes` 与 `context`。仅含技能或无法安全执行的技能侧不生成 `knowledge govern` 命令，改为 `inspect` 并给出 `nebis conflicts --scope <scope> --json` 复核命令。
+- **技能重复**：`skills overlap` 的重复/触发重叠保持只读复核（`duplicate` / `inspect`，`nextCommand: nebis skills overlap --scope <scope> --json`），不生成技能合并/修订命令（技能治理需要来源证据与完整正文）。
+- **命令契约**：`governance.items[]` 新增 `nextCommand`（单目标或合并）与 `commands[]`（多目标修订逐条）；命令均为不带 `--write` / `--force` 的预览命令，仅含版本 id、原因与占位符，不含正文。过期/冲突命令由 `decay.nextCommand` 覆盖以保留原因码与窗口快照；`knowledgeStates` 给出目标版本的七态投影。
+- **可见性**：`priority` / `today` 新增 `kind: "duplicate"`、`action: "merge-duplicate"`、`recommendedAction: "merge"`（仅可合并的记忆重复；`priority` 仍最多 3 条）；`knowledge` 文本在 `priority` 之外打印 `duplicate` / `conflict` / `expired` 维护建议及命令。`knowledge --json` 的 `governance.items[]` 为完整列表。
+- **只读与审计**：所有发现与建议只读，不自动修改知识；处理仍走 `knowledge inspect` → `knowledge govern` 预览（`reviewToken`）→ `--write` 确认；记忆合并/修订/归档在 `memory.jsonl` 留痕并经 `governance.history` / `audit.governance.memory` 展示；`memory:rollback` 账本事件以 `memoryRollbackHash` 幂等，重试不会重复追加。
+
 ---
 
 ## 4. 涉及模块与修改清单
@@ -157,6 +168,7 @@ nebis knowledge govern --scope project \
 - [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs) 与 [packages/cli/builtin/defaults.json](../packages/cli/builtin/defaults.json)：新增并校验 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 默认 `7`。
 - [packages/cli/test/json-contract.mjs](../packages/cli/test/json-contract.mjs)：登记 `versions[].decay`、`audit.governance` 等扩展字段。
 - 新增测试 `packages/cli/test/spec-10-knowledge-decay.mjs`：覆盖六类原因码与优先级、范围静态校验四种告警、`today` 排序与上限、参数式 `govern` 预览/确认/拒绝、`reasonCodes`/`context` 审计与恢复、旧 stdin 协议回归；全部使用临时目录与隔离 `HOME`。
+- P1-07 增强（2026-12-28）：[governance.mjs](../packages/cli/src/governance.mjs) 增加重复/近似重复/策略覆盖/命令生成；[knowledge-review.mjs](../packages/cli/src/knowledge-review.mjs) 将可合并重复纳入 `priority`/`today` 并输出维护建议；[govern-memory.mjs](../packages/cli/src/govern-memory.mjs) 导出 `claimKey`；[store-memory.mjs](../packages/cli/src/store-memory.mjs) 的 `rollbackMemoryProposal` 以 `memoryRollbackHash` 记录回滚摘要，保证 `memory:rollback` 重试只追加一次；[governance.mjs 测试](../packages/cli/test/governance.mjs) 与 [knowledge-review.mjs 测试](../packages/cli/test/knowledge-review.mjs) 覆盖预览、确认、审计与策略覆盖。
 
 ---
 
@@ -167,3 +179,4 @@ nebis knowledge govern --scope project \
 3. 参数式 `knowledge govern`：预览（无 `--write`）返回 `reviewToken` 且不改盘；携带正确 `--review-token --write` 后目标条目进入 `paused` / `demoted` / `archived` / 修订产生 `newId` 或待审提案；缺少/篡改/过期 token、未知参数、对技能 `archive` 均按 §3.5 退出码拒绝，且永不接受 `--force`；既有 stdin JSON 调用全部回归通过。
 4. 落盘后的治理事件在 `knowledge --json` 的 `governance` 与 `audit --json` 的 `governance` 中可见 `reasonCodes` 与 `context` 快照；`restore` / `resume` 经预览 + token 可将记忆/策略恢复，`audit --rollback` 既有行为不变。
 5. `node --test packages/cli/test/spec-10-knowledge-decay.mjs`、`node packages/cli/test/rfc-guards.mjs` 与根目录 `npm test` 全部通过。
+6. P1-07：重复/冲突/过期样例在 `knowledge --json` 的 `governance.items[]` / `priority[]` 与 `knowledge` 文本中给出可预览建议；`knowledge govern` 预览不改盘、`--write` 需 `reviewToken` 并留审计；暂停/降权目标的重复不产生合并建议；技能重复保持只读复核。

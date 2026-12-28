@@ -47,6 +47,8 @@
 - 不做在线 A/B 实验、实时流量分桶、费用/Token 计费账单或 BI 报表。
 - 默认 `mock` 驱动继续保持 100% 离线零网络；外部真实模型评估仍通过现有 `--driver "<cmd>"` 显式传入，且 `mock` 结果在报告中持续标注 `mock-non-causal`，不冒充真实因果效果。
 
+> **验证等级说明（P1-05）**：离线基准的 `mock-non-causal` 报告**不是 L3 效果证明**。L3 需要外部独立 driver、声明为 held-out 的任务集、每任务至少 3 次运行，以及记录的基线/对照（off）与处理（on）结果；`benchmarks/eval-e2e.mjs` 报告以 `heldOut` 与 `verification` 叠加字段标注 `not-claimed` 或 `L3`（`mock-non-causal` 永远为 `not-claimed`）。T0–T3 是闸门/证据档位，不是 L1–L3 验证等级（T3 replay 只对应 L2，不是 L3）。详见 [Replay、验证等级与 Promotion 指南](./guides/replay-and-promotion.zh-CN.md)。
+
 ---
 
 ## 3. 核心契约与设计

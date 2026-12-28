@@ -432,6 +432,16 @@ test('P1-02: L2 behavior verification projects consistently and never becomes a 
   const replayRun = fx.json(['replay', 'run', 'rt-l2', '--runs', '3', '--json', '--allow-unsafe-local'])
   assert.equal(replayRun.verdict, 'improved')
   assert.equal(replayRun.candidateHash, hash12(body))
+  assert.equal(replayRun.verification.level, 'L2')
+  assert.equal(replayRun.verification.evidence.runId, replayRun.id)
+  assert.equal(replayRun.verification.evidence.taskId, 'rt-l2')
+  assert.equal(replayRun.verification.evidence.verdict, 'improved')
+  assert.equal(replayRun.verification.evidence.candidateHash, replayRun.candidateHash)
+  assert.equal(replayRun.verification.evidence.taskHash, replayRun.taskHash)
+  const storedReplayRun = JSON.parse(
+    fs.readFileSync(path.join(fx.store, 'replay', 'runs', `${replayRun.id}.json`), 'utf8'),
+  )
+  assert.equal(Object.hasOwn(storedReplayRun, 'verification'), false)
 
   const day = dayStamp()
   const proposalFile = fx.writeProposal('proposal-l2.json', {
@@ -449,12 +459,20 @@ test('P1-02: L2 behavior verification projects consistently and never becomes a 
   assert.equal(proposed.knowledgeState.state, 'Proposed')
   assert.equal(proposed.knowledgeState.verification.level, 'L2')
   assert.equal(proposed.knowledgeState.verification.verified, true)
+  assert.equal(proposed.knowledgeState.verification.evidence.kind, 'replay')
+  assert.equal(proposed.knowledgeState.verification.evidence.runId, replayRun.id)
 
   const shown = fx.json(['proposal', 'show', proposed.id, '--json'])
   assert.equal(shown.verificationStatus.status, 'verified-replay')
   assert.equal(shown.verificationStatus.level, 'behavioral')
+  assert.equal(shown.verificationStatus.verificationLevel, 'L2')
+  assert.equal(shown.verificationStatus.verified, true)
+  assert.equal(shown.verificationStatus.evidence.kind, 'replay')
+  assert.equal(shown.verificationStatus.evidence.runId, replayRun.id)
+  assert.match(shown.verificationStatus.boundary, /not general effect proof/)
   assert.equal(shown.knowledgeState.verification.level, 'L2')
   assert.equal(shown.knowledgeState.verification.verified, true)
+  assert.equal(shown.knowledgeState.verification.evidence.kind, 'replay')
   assert.doesNotMatch(JSON.stringify(shown), /"level":"L3"|"verified-effect"/)
   assert.match(fx.run(['proposal', 'show', proposed.id]).stdout, /verification L2 \(verified\)/)
 
@@ -466,6 +484,8 @@ test('P1-02: L2 behavior verification projects consistently and never becomes a 
   assert.equal(version.knowledgeState.state, 'Active')
   assert.equal(version.knowledgeState.verification.level, 'L2')
   assert.equal(version.knowledgeState.verification.verified, true)
+  assert.equal(version.knowledgeState.verification.evidence.kind, 'replay')
+  assert.equal(version.knowledgeState.verification.evidence.runId, replayRun.id)
   assert.doesNotMatch(JSON.stringify(version), /"level":"L3"|"verified-effect"/)
 
   const recall = fx.json(['recall', 'replay-checked offline procedure', '--json'])

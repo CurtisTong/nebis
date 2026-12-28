@@ -436,7 +436,7 @@ test('I1: the proposal schema lists the fields the validator accepts', () => {
   const schema = JSON.parse(fs.readFileSync(
     path.join(REPO, 'packages', 'skill', 'skills', 'nebis', 'references', 'proposal.schema.json'), 'utf8',
   ))
-  for (const field of ['verification', 'beforeAfter', 'when', 'notWhen']) {
+  for (const field of ['verification', 'beforeAfter', 'when', 'notWhen', 'feedback']) {
     assert.ok(Object.hasOwn(schema.properties, field), `schema is missing ${field}`)
   }
 })

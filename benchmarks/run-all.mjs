@@ -404,6 +404,7 @@ export function buildReport(options = {}) {
     corpus: 'corpus.json',
     driver: e2e.driver,
     causalValidity: e2e.causalValidity ?? 'mock-non-causal',
+    verification: e2e.verification,
     tasks: e2e.tasks,
     runsPerTask: e2e.runsPerTask,
     knowledgeFixRate: e2e.knowledgeFixRate,
@@ -428,6 +429,7 @@ export function buildReport(options = {}) {
     schema: 1,
     generatedAt: new Date().toISOString(),
     driver: 'mock',
+    verification: e2e.verification,
     suites: {
       corrections: correctionsSummary,
       recall: {
@@ -475,6 +477,7 @@ export function buildReport(options = {}) {
         abAttribution: e2e.abAttribution,
         driver: e2e.driver,
         causalValidity: e2e.causalValidity ?? 'mock-non-causal',
+        verification: e2e.verification,
         knowledgeFixRate: e2e.knowledgeFixRate,
         regressionRate: e2e.regressionRate,
         passRateOff: e2e.off.passRate,
@@ -502,6 +505,7 @@ function formatMarkdown(report) {
     `- Schema: ${report.schema}`,
     `- Generated: ${report.generatedAt}`,
     `- Driver: ${report.driver}`,
+    `- Verification: ${report.verification?.level ?? 'not-claimed'}${report.verification?.reason ? ` (${report.verification.reason})` : ''}`,
     '',
     '## Global Suites',
     '',
@@ -556,7 +560,9 @@ function formatText(report) {
     `2. Recall baseline [corpus.json] (${recall.totalQueries}): R@1=${recall.recallAt1}%  R@3=${recall.recallAt3}%  MRR=${recall.mrr}  Precision=${recall.precision}%  FalseRecall=${recall.falseRecallRate}%  AvgTokens=${recall.avgRecalledEstTokens}`,
     `   - lexical R@3=${recall.bySlice.lexical.recallAt3}% P=${recall.bySlice.lexical.precision}%  synonym R@3=${recall.bySlice.synonym.recallAt3}% P=${recall.bySlice.synonym.precision}%  bilingual R@3=${recall.bySlice.bilingual.recallAt3}% P=${recall.bySlice.bilingual.precision}%  negative FalseRecall=${recall.bySlice.negative.falseRecallRate}%`,
     `   + alias lift [corpus-aliases.json]: R@1=${recallAliases.recallAt1}%  R@3=${recallAliases.recallAt3}%  MRR=${recallAliases.mrr}  Precision=${recallAliases.precision}%  FalseRecall=${recallAliases.falseRecallRate}%  AvgTokens=${recallAliases.avgRecalledEstTokens}`,
+    `   + effectiveness [corpus-effectiveness.json]: R@1=${report.suites.recallEffectiveness.recallAt1}%  R@3=${report.suites.recallEffectiveness.recallAt3}%  MRR=${report.suites.recallEffectiveness.mrr}  nDCG@3=${report.suites.recallEffectiveness.ndcgAt3}  Precision=${report.suites.recallEffectiveness.precision}%  FalseRecall=${report.suites.recallEffectiveness.falseRecallRate}%  DistractorSuppression=${report.suites.recallEffectiveness.distractorSuppressionRate}%`,
     `3. E2E mock [corpus.json] (${e2e.tasks}x${e2e.runsPerTask}): FixRate=${e2e.knowledgeFixRate ?? 'n/a'}%  RegressionRate=${e2e.regressionRate}%  Pass ${e2e.off.passRate}% -> ${e2e.on.passRate}%  Recurrence ${e2e.off.recurrenceRate}% -> ${e2e.on.recurrenceRate}%  RuleRecall=${e2e.on.expectedRuleRecallRate}%  TokenOverhead +${e2e.delta.avgTokenOverhead}/run`,
+    `   + verification: ${report.verification?.level ?? 'not-claimed'}${report.verification?.reason ? ` (${report.verification.reason})` : ''}`,
     '',
     `4. Projects (${report.projects.length}):`,
     ...report.projects.map((project) =>

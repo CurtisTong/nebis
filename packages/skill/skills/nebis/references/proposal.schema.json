@@ -267,6 +267,34 @@
       },
       "description": "memory only; up to 12 NFKC-normalized, case-insensitively unique keywords/synonyms/bilingual aliases, each containing at least one letter or digit and no control/format characters"
     },
+    "feedback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "candidateId"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "correction"
+          ]
+        },
+        "candidateId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{24}$"
+        },
+        "fingerprints": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{16}$"
+          }
+        }
+      },
+      "description": "kernel-written link from an accepted correction candidate to the proposal it produced; not authored by the proposer"
+    },
     "related": {
       "type": "array",
       "maxItems": 3,

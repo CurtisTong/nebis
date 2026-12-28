@@ -33,7 +33,7 @@ import { cmdReplay } from './commands-replay.mjs'
 import { cmdSchedule } from './commands-schedule.mjs'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.mjs'
 import { cmdUsage } from './commands-usage.mjs'
-const HELP_SHORT = `nebis ${VERSION}: a local, auditable asset layer for AI collaboration
+const HELP_SHORT = `nebis ${VERSION}: a local, auditable supply-chain and adoption gate for Agent Skills and rules
 
 Usage: nebis <command> [options]
 
@@ -76,7 +76,7 @@ const COMMAND_GROUPS = {
   },
 }
 
-const HELP = `nebis ${VERSION}: a local, auditable asset layer for AI collaboration
+const HELP = `nebis ${VERSION}: a local, auditable supply-chain and adoption gate for Agent Skills and rules
 
 Usage: nebis <command> [options]
 

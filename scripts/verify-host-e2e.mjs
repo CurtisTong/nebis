@@ -105,11 +105,12 @@ export function resolveHostBinary(host) {
   )
 }
 
-export function versionOf(binary) {
+export function versionOf(binary, { env } = {}) {
   const res = spawnSync(binary, ['--version'], {
     encoding: 'utf8',
     timeout: 20_000,
     stdio: ['ignore', 'pipe', 'pipe'],
+    ...(env ? { env } : {}),
   })
   if (res.error || res.status !== 0) {
     throw new Error(`${path.basename(binary)} --version failed: ${res.error?.message ?? res.stderr?.trim() ?? res.status}`)
@@ -528,8 +529,6 @@ export async function waitFor(predicate, timeoutMs = 8000) {
 
 async function verifyHost(host, { keep = false } = {}) {
   const binary = resolveHostBinary(host)
-  const rawVersion = versionOf(binary)
-  const version = normalizedVersion(host, rawVersion)
   const marker = `NEBIS_HOST_E2E_${crypto.randomBytes(6).toString('hex')}`
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `nebis-host-e2e-${host}-`)))
   const home = path.join(root, 'home')
@@ -539,6 +538,9 @@ async function verifyHost(host, { keep = false } = {}) {
   fs.mkdirSync(path.join(project, '.git'), { recursive: true })
   writeNebisWrapper(binDir)
   const env = isolatedEnv(root)
+  // Ask for the version inside the isolated environment: some hosts write
+  // logs or caches under HOME even for `--version`.
+  const version = normalizedVersion(host, versionOf(binary, { env }))
   const extra = {}
   let stub = null
   let teardown = null

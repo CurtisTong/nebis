@@ -21,7 +21,7 @@ const digest = (value) => sha256(JSON.stringify(value))
 const version = (row) => `memory:${row.id}@${memoryHash(row)}`
 const validId = (id) => typeof id === 'string' && id.startsWith('memory:') && versionedId.test(id)
 const validText = (s) => typeof s === 'string' && s.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)
-const claimKey = (s) => oneLine(s).normalize('NFKC').replace(/[。.!?]+$/u, '').toLowerCase()
+export const claimKey = (s) => oneLine(s).normalize('NFKC').replace(/[。.!?]+$/u, '').toLowerCase()
 const validToken = (token) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)
 const actions = ['merge', 'revise', 'archive', 'restore']
 const lifetime = 30 * 60 * 1000

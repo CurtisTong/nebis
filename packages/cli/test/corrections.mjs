@@ -37,13 +37,22 @@ function fixture(t) {
   const data = run(['corrections'])
   assert(data.ok, data.error)
   assert.doesNotMatch(JSON.stringify(data.value), /private-[ab]|0123456789abcdef/)
+  const candidate = data.value.candidates[0]
+  assert.equal(candidate.itemId, `correction:project:${candidate.id}`)
+  assert.equal(candidate.feedbackKind, 'correction')
+  assert.deepEqual(candidate.review, {
+    action: 'review-correction',
+    command: 'nebis corrections review --scope project --json',
+    trace: 'nebis corrections --scope project',
+  })
+  assert.deepEqual(data.value.ignoredItems, [])
   const choice = { id: data.value.candidates[0].id, action: 'accept', sameScope: true,
     object: '生产配置', constraint: '禁止覆盖', text: '保留已有配置文件', solution: 'rule' }
-  return { panel, choice, record, run, store: path.join(cwd, '.nebis') }
+  return { panel, choice, candidate, record, run, store: path.join(cwd, '.nebis') }
 }
 
 test('仅在核对对象和约束后生成待审提案，预览不可重放，后续适用性需确认', async (t) => {
-  const { panel, choice, run, store, record } = fixture(t)
+  const { panel, choice, candidate, run, store, record } = fixture(t)
   const pending = () => fs.readdirSync(path.join(store, 'proposals', 'pending'))
   assert(!(await panel.correctionPreview({ ...choice, sameScope: false })).ok)
   const preview = await panel.correctionPreview(choice)
@@ -53,12 +62,19 @@ test('仅在核对对象和约束后生成待审提案，预览不可重放，�
   assert(saved.ok, saved.error)
   assert.match(saved.value.proposalId, /^p-/)
   assert.deepEqual(pending(), [`${saved.value.proposalId}.json`])
+  const proposal = JSON.parse(fs.readFileSync(path.join(store, 'proposals', 'pending', `${saved.value.proposalId}.json`), 'utf8'))
+  assert.deepEqual(proposal.feedback, { kind: 'correction', candidateId: choice.id, fingerprints: candidate.fingerprints })
   assert(!(await panel.correctionConfirm(preview.value.token)).ok)
   assert(!(await panel.correctionPreview(choice)).ok)
   assert(!run(['today']).value.actions.some((r) => r.action === 'review-corrections'))
   const before = run(['corrections']).value.rules[0]
   assert.equal(before.knowledgeId, null)
   assert.equal(before.followup.summary.known, 0)
+  assert.equal(before.itemId, `correction:project:${choice.id}`)
+  assert.equal(before.feedbackKind, 'correction')
+  assert.equal(before.review.command, `nebis proposal show ${saved.value.proposalId} --scope project`)
+  assert.equal(before.review.trace, `nebis trace ${saved.value.proposalId} --scope project`)
+  assert.equal(before.review.recurrence, `nebis recurrence ${saved.value.proposalId} --scope project`)
   record('private-c')
   const after = run(['corrections']).value.rules[0].followup
   assert.equal(after.tasks.length, 1)
@@ -116,6 +132,12 @@ test('证据变化使确认失效，忽略后不新增提案，损坏的本地�
   assert.equal(run([...args, '--write'], { ...choice, reviewToken: latest.reviewToken }).code, 3)
   assert(run([...args, '--write'], latest).ok)
   assert.equal(run(['corrections']).value.ignored, 1)
+  const ignored = run(['corrections']).value.ignoredItems
+  assert.equal(ignored.length, 1)
+  assert.equal(ignored[0].id, choice.id)
+  assert.equal(ignored[0].itemId, `rejection:project:ignore:${choice.id}`)
+  assert.equal(ignored[0].feedbackKind, 'rejection')
+  assert.equal(ignored[0].review.action, 'review-rejection')
   assert.deepEqual(fs.readdirSync(path.join(store, 'proposals', 'pending')), [])
   const dir = path.join(store, 'stats')
   const file = path.join(dir, fs.readdirSync(dir).find((name) => name.startsWith('corrections-')))

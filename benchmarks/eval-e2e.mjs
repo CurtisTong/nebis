@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 
 import { validateCorpus } from './eval-recall.mjs'
 import { evaluateKnowledgeAB } from './eval-ab.mjs'
+import { classifyEffectEvidence } from '../packages/cli/src/verification-contract.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -331,8 +332,14 @@ export function evaluateE2E({
   limit = 3,
   isolatePerTask = driver !== 'mock',
 } = {}) {
-  const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
+  const tasksText = fs.readFileSync(tasksPath, 'utf8')
+  const tasks = JSON.parse(tasksText)
+  const defaultTasks = JSON.parse(fs.readFileSync(DEFAULT_TASKS, 'utf8'))
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
+  // A held-out task set must be a different set, not the default tasks copied
+  // to another path: compare the parsed content, not just the filename.
+  const sameAsDefaultTasks = JSON.stringify(tasks) === JSON.stringify(defaultTasks)
+  const heldOut = path.resolve(tasksPath) !== path.resolve(DEFAULT_TASKS) && !sameAsDefaultTasks
   if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`tasks must be a non-empty array: ${tasksPath}`)
   const taskIds = new Set()
   for (const [index, task] of tasks.entries()) {
@@ -355,7 +362,7 @@ export function evaluateE2E({
       'mock-non-causal: a deterministic or simulated driver mirrors expected-rule recall and is NOT causal effectiveness evidence; use --driver "<cmd>" with a real independent agent and held-out tasks.',
     )
   }
-  if (path.resolve(tasksPath) === path.resolve(DEFAULT_TASKS) && path.resolve(corpusPath) === path.resolve(DEFAULT_CORPUS)) {
+  if (sameAsDefaultTasks && path.resolve(corpusPath) === path.resolve(DEFAULT_CORPUS)) {
     warnings.push(
       'paired-fixture: default tasks were constructed alongside default corpus; pass --tasks <holdout.json> for held-out evaluation.',
     )
@@ -363,6 +370,20 @@ export function evaluateE2E({
   return {
     driver,
     causalValidity: mock ? 'mock-non-causal' : 'external-driver',
+    // P1-05: a real L3 effect claim needs an external independent driver and a
+    // declared held-out task set; the mock/simulated path is explicitly not L3.
+    heldOut,
+    verification: classifyEffectEvidence({
+      driver,
+      causalValidity: mock ? 'mock-non-causal' : 'external-driver',
+      heldOut,
+      tasks: tasks.length,
+      runsPerTask: runs,
+      off,
+      on,
+      counts: paired.counts,
+      abAttribution: paired.abAttribution,
+    }),
     storeIsolation: isolatePerTask ? 'per-task' : 'per-mode',
     warnings,
     runsPerTask: runs,
@@ -386,6 +407,7 @@ function formatReport(report) {
   const { off, on, delta } = report
   const lines = [
     `E2E Comparison (${report.tasks} tasks x ${report.runsPerTask} runs, driver=${report.driver}, validity=${report.causalValidity}, isolation=${report.storeIsolation})`,
+    `  Verification: ${report.verification?.level === 'L3' ? 'L3 effect evidence (baseline/control)' : `not-claimed (${report.verification?.reason ?? 'not-claimed'})`}`,
     ...(report.warnings?.length ? report.warnings.map((w) => `  WARNING: ${w}`) : []),
     `  Mode  | Pass Rate | Recurrence Rate | Avg Tokens (Recalled) | Rule Recall | Irrelevant Hits`,
     `  ------+-----------+-----------------+-----------------------+-------------+----------------`,

@@ -664,7 +664,7 @@ function buildRetireSuggestions(scope, days, versions) {
   return suggestions
 }
 
-function priorityItems(scope, days, issues, versions, workflows, retireSuggestions = []) {
+function priorityItems(scope, days, issues, versions, workflows, retireSuggestions = [], governance = null) {
   const coveredIds = new Set()
   const decayItems = []
   for (const v of versions) {
@@ -697,6 +697,29 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
   for (const item of decayItems) delete item._rank
 
   const items = []
+  for (const item of governance?.items ?? []) {
+    if (item.kind !== 'duplicate' || item.action !== 'merge' || !item.nextCommand) continue
+    if (!item.ids.every((id) => id.startsWith('memory:'))) continue
+    if (item.ids.some((id) => coveredIds.has(id))) continue
+    for (const id of item.ids) coveredIds.add(id)
+    items.push({
+      kind: 'duplicate',
+      id: item.ids.join(' + '),
+      action: 'merge-duplicate',
+      why: item.evidence?.reason === 'similar-claim'
+        ? 'Similar active knowledge versions may duplicate each other; compare both before merging.'
+        : 'Identical active knowledge versions; merge them into one reviewed version.',
+      evidence: {
+        ids: item.ids,
+        reason: item.evidence?.reason ?? 'duplicate',
+        ...(item.evidence?.similarity === undefined ? {} : { similarity: item.evidence.similarity }),
+      },
+      command: item.nextCommand,
+      nextCommand: item.nextCommand,
+      recommendedAction: 'merge',
+      reasonCodes: [],
+    })
+  }
   for (const f of workflows) {
     if (!f.draft && !f.proposals.some((p) => p.recurrence?.status === 'observed')) continue
     if (coveredIds.has(f.knowledgeId)) continue
@@ -742,7 +765,7 @@ function priorityItems(scope, days, issues, versions, workflows, retireSuggestio
       evidence: { sessions: i.sessions, matchedSessions: i.matchedSessions, knowledgeId: i.knowledgeId },
       command: `nebis gaps --show ${i.fingerprint} --scope ${scope} --days ${days}` })
   }
-  const order = ['review-quality', 'check-recurrence', 'review-expiry', 'suggest-retire', 'inspect-blocker', 'review-proposal', 'inspect-replay',
+  const order = ['review-quality', 'merge-duplicate', 'check-recurrence', 'review-expiry', 'suggest-retire', 'inspect-blocker', 'review-proposal', 'inspect-replay',
     'prepare-replay', 'review-decision', 'review-cost', 'check-recall', 'review-description', 'draft-knowledge', 'check-coverage']
   const sorted = items.sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action))
   const merged = [...decayItems, ...sorted]
@@ -782,15 +805,30 @@ export function buildKnowledgeReview(scope, cwd, { days = 30, now = Date.now() }
   catch { warnings.add('Unable to verify skill health.') }
   const config = loadConfig(cwd)
   const versions = buildDecay({ scope, cwd, now, days, versions: measuredVersions, current, issues, governance, health, config, warnings })
+  const decayCommands = new Map(versions.map((version) => [version.knowledgeId, version.decay?.nextCommand ?? null]))
+  const knowledgeStates = new Map(versions.map((version) => [version.knowledgeId, version.knowledgeState?.state ?? null]))
+  for (const item of governance.items) {
+    item.knowledgeStates = Object.fromEntries(item.ids.map((id) => [id, knowledgeStates.get(id) ?? null]))
+    if (item.kind === 'expired' && item.ids.length === 1) {
+      const command = decayCommands.get(item.ids[0])
+      if (command) item.nextCommand = command
+    } else if (item.kind === 'conflict' && item.action === 'revise') {
+      const memoryIds = item.ids.filter((id) => id.startsWith('memory:'))
+      const commands = memoryIds.map((id) => ({ id, action: 'revise', command: decayCommands.get(id) }))
+        .filter((entry) => entry.command)
+      if (commands.length === 1 && item.ids.length === 1) item.nextCommand = commands[0].command
+      else if (commands.length) item.commands = commands
+    }
+  }
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
   const retireSuggestions = buildRetireSuggestions(scope, days, versions)
-  const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions)
+  const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions, governance)
   return { scope, window: gaps.window, issues, versions, workflows: flows, retireSuggestions, priority: priority.items,
     priorityTotal: priority.total, truncated: priority.total > priority.items.length, governance, warnings: [...warnings],
     note: 'Read-only review. Associations do not establish causation. Task totals exclude mixed versions. Draft links use shared evidence and base hashes. A bound replay is not approval.' }
 }
 
-export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-scope': '核查适用范围', 'suggest-retire': '建议下线长期无效规则', 'review-quality': '核查质量退化', 'check-recurrence': '复查复发情况',
+export const knowledgeActionsZh = { 'review-expiry': '核实有效期', 'review-scope': '核查适用范围', 'suggest-retire': '建议下线长期无效规则', 'review-quality': '核查质量退化', 'merge-duplicate': '合并重复知识', 'check-recurrence': '复查复发情况',
   'review-cost': '核查成本上升', 'review-draft': '复核改进草稿', 'check-coverage': '补充观测证据', 'review-description': '检查技能描述和读取记录',
   'keep-monitoring': '继续观察', 'verify-version': '确认历史版本', 'collect-more-data': '补充独立样本', 'check-recall': '核查召回条件',
   'draft-knowledge': '核实问题并起草知识', 'inspect-blocker': '核实阻塞原因', 'review-proposal': '人工审阅提案', 'review-decision': '复核处理结果',
@@ -814,6 +852,15 @@ export async function cmdKnowledgeReview(flags, args, cwd) {
   const first = result.governance.first
   if (first) lines.push(`${zh ? '优先复核' : 'Review first'} · ${first.kind} · ${first.action} · ${first.ids.join(' + ')}`)
   for (const item of result.priority) lines.push(`- ${label(item.action)}  ${item.command}`)
+  const maintenance = result.governance.items.filter((item) => ['duplicate', 'conflict', 'expired'].includes(item.kind))
+  if (maintenance.length) {
+    lines.push(zh ? `维护建议（${maintenance.length} 条，先预览再确认）` : `Maintenance suggestions (${maintenance.length}; preview before confirming)`)
+    for (const item of maintenance) {
+      if (item.nextCommand) lines.push(`- ${item.kind} · ${item.action} · ${item.ids.join(' + ')}  ${item.nextCommand}`)
+      else if (item.commands?.length) for (const entry of item.commands) lines.push(`- ${item.kind} · ${item.action} · ${entry.id}  ${entry.command}`)
+      else lines.push(`- ${item.kind} · ${item.action} · ${item.ids.join(' + ')}`)
+    }
+  }
   for (const i of result.issues) lines.push(`${i.fingerprint}  ${i.signal}  ${i.sessions} ${zh ? '个会话' : 'sessions'}  ${guidance[i.diagnosis][zh ? 2 : 1]}`)
   for (const v of result.versions) {
     const { tasks, adoption } = v

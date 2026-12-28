@@ -78,6 +78,7 @@ try {
   assert.equal(draft.status, 'proposed')
   assert.equal(draft.scope, 'memory')
   assert.equal(draft.kind, 'rule')
+  assert.deepEqual(draft.feedback, { kind: 'correction', candidateId: 'a'.repeat(24), fingerprints: [] })
   for (const part of ['生产配置', '只读', text]) assert.ok(draft.claim.includes(part))
   assert.equal(draft.risk, 'low')
   assert.equal(draft.confidence, 'medium')

@@ -70,16 +70,22 @@ test('跨轮关联，宿主和 usage 的重复读取只计一次，优先复查�
   const before = snapshot()
   const report = run({ scope: undefined })
   assert.deepEqual(buildHealth('project', cwd, { now: Date.parse(at(0)) }), report)
-  assert.deepEqual(Object.keys(report).sort(), ['excluded', 'note', 'scope', 'skills', 'warnings', 'window'])
+  assert.deepEqual(Object.keys(report).sort(), ['excluded', 'feedback', 'note', 'scope', 'skills', 'warnings', 'window'])
   assert.equal(report.scope, 'project')
   assert.deepEqual(report.window, { days: 30, start: at(30), end: at(0) })
   const [demo, other] = report.skills
   assert.deepEqual(demo, { name: 'demo', sessions: 3, flaggedSessions: 2, failedSessions: 2, failureRate: 0.6667,
-    correctedSessions: 1, correctionRate: 0.3333, lastReadAt: at(1), status: 'observed', priority: 'review', reasons: demo.reasons })
+    correctedSessions: 1, correctionRate: 0.3333, lastReadAt: at(1), status: 'observed', priority: 'review', reasons: demo.reasons,
+    itemId: 'health:project:demo',
+    review: { action: 'improve', command: 'nebis improve --skill demo --draft --scope project', trace: 'nebis trace demo --scope project' } })
   assert.ok(demo.reasons.length)
   assert.equal(other.priority, 'monitor')
   assert.equal(other.correctedSessions, 1)
   assert.match(report.note, /caus/i)
+  assert.deepEqual(report.feedback.counts, { adoption: 1, rejection: 0, correction: 0, failure: 2 })
+  assert.ok(report.feedback.items.some((item) => item.itemId === 'health:project:demo' && item.kind === 'failure' && item.status === 'open'))
+  assert.ok(report.feedback.items.some((item) => item.itemId === 'health:project:other' && item.kind === 'failure' && item.status === 'observed'))
+  assert.ok(report.feedback.items.some((item) => item.itemId === 'adoption:project:skill:demo' && item.kind === 'adoption' && item.evidence.count === 3))
   assert.match(run({ json: false }), /review.*demo.*S1.*66\.67%.*explicit S2.*33\.33%/i)
   assert.deepEqual(snapshot(), before)
 })

@@ -1,7 +1,7 @@
 {
   "name": "@nebis/cli",
   "version": "0.6.8",
-  "description": "The nebis kernel: a local, auditable asset layer for AI collaboration. Zero runtime dependencies, no network calls, no model calls, plain files; remote sync is pluggable via remote-provider/v1.",
+  "description": "The nebis kernel: a local, auditable supply-chain and adoption gate for Agent Skills and rules. Zero runtime dependencies, no network calls, no model calls, plain files; remote sync is pluggable via remote-provider/v1.",
   "type": "module",
   "bin": {
     "nebis": "./bin/nebis.mjs",

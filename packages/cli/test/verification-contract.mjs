@@ -6,9 +6,18 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { runReplay, validateReplayTask, verifyReplayContract } from '../src/replay.mjs'
 import { hydrateReplay, verificationStatusOf } from '../src/proposal-validate.mjs'
+import {
+  GATE_TIERS,
+  VERIFICATION_LEVELS,
+  classifyEffectEvidence,
+  replayVerificationOf,
+  verificationLevelOf,
+} from '../src/verification-contract.mjs'
+import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
 import { classify, passesGate } from '../src/risk.mjs'
 import { initScope, layout, writeReplayRun } from '../src/store.mjs'
 import { sha256 } from '../src/util.mjs'
@@ -200,4 +209,299 @@ test('N-004: evaluator hash fallback matches runtime for default exit, allow_non
   const exitRun = runReplay(exitTask, { cwd: project, config: {} })
   assert.ok(exitRun.contract?.evaluatorHash)
   assert.equal(verifyReplayContract(exitRun, null, project).ok, true, 'default exit score must hash the same in fallback')
+})
+
+test('P1-05: L1 claims carry before-after/observed evidence and are never marked verified', () => {
+  const structural = verificationStatusOf({
+    scope: 'skill',
+    action: 'add',
+    verification: 'before-after',
+    beforeAfter: { before: 'old answer', after: 'new answer' },
+  })
+  assert.equal(structural.level, 'structural', 'legacy level stays for compatibility')
+  assert.equal(structural.verificationLevel, 'L1')
+  assert.equal(structural.verified, false)
+  assert.equal(structural.evidence.kind, 'before-after')
+  assert.equal(structural.evidence.distinct, true)
+  assert.match(structural.boundary, /not behavioral or effect proof/)
+  assert.doesNotMatch(structural.boundary, /behavioral evidence/)
+
+  const identical = verificationStatusOf({
+    scope: 'skill',
+    action: 'add',
+    verification: 'before-after',
+    beforeAfter: { before: 'same', after: 'same' },
+  })
+  assert.equal(identical.verificationLevel, 'L1')
+  assert.equal(identical.verified, false)
+  assert.equal(identical.evidence.distinct, false)
+
+  const emptyMemory = verificationStatusOf({ scope: 'memory', action: 'add', evidence: [] })
+  assert.equal(emptyMemory.status, 'unverified')
+  assert.equal(emptyMemory.verificationLevel, 'unverified')
+  assert.equal(emptyMemory.verified, false)
+  assert.equal(emptyMemory.evidence.kind, 'none')
+
+  const observedMemory = verificationStatusOf({
+    scope: 'memory',
+    action: 'add',
+    evidence: [{ session: 's1', step: 1, signal: 'S1' }],
+  })
+  assert.equal(observedMemory.status, 'unverified-evidence-only')
+  assert.equal(observedMemory.verificationLevel, 'L1')
+  assert.equal(observedMemory.verified, false)
+  assert.deepEqual(observedMemory.evidence, { kind: 'observed-evidence', count: 1 })
+
+  const retire = verificationStatusOf({ scope: 'memory', action: 'retire' })
+  assert.equal(retire.verificationLevel, 'not-applicable')
+  assert.equal(retire.evidence.kind, 'not-applicable')
+})
+
+test('P1-05: L2 claims point at the replay run and never at an effect claim', () => {
+  const body = '---\nname: check-skill\ndescription: check.\n---\n\nBody.\n'
+  const l2 = verificationStatusOf({
+    scope: 'skill',
+    action: 'add',
+    target: 'check-skill',
+    patch: { before: null, after: body },
+    replay: {
+      runId: 'r-ok',
+      verdict: 'improved',
+      runs: 3,
+      runsRequested: 3,
+      runsOverridden: false,
+      score: 'exit',
+      delta: 1,
+      sigma: 0,
+      target: 'check-skill',
+      candidateHash: 'candidate-hash',
+      taskHash: 'task-hash',
+      candidateVerified: true,
+      stale: false,
+      verifiable: true,
+      taskChanged: false,
+      contractChanged: false,
+      baselineUnscored: false,
+      warnings: [],
+      parseErrors: 0,
+      baseline: 0,
+      candidate: 1,
+    },
+  })
+  assert.equal(l2.verificationLevel, 'L2')
+  assert.equal(l2.verified, true)
+  assert.equal(l2.evidence.kind, 'replay')
+  assert.equal(l2.evidence.runId, 'r-ok')
+  assert.equal(l2.evidence.verdict, 'improved')
+  assert.equal(l2.evidence.candidateHash, 'candidate-hash')
+  assert.equal(l2.evidence.taskHash, 'task-hash')
+  assert.match(l2.boundary, /not general effect proof/)
+  assert.doesNotMatch(l2.boundary, /L3 effect evidence/)
+
+  const overlay = replayVerificationOf({
+    id: 'r-1',
+    task: 'rt-check',
+    verdict: 'improved',
+    candidateHash: 'candidate-hash',
+    taskHash: 'task-hash',
+    runs: 3,
+    score: 'exit',
+    evidence: { level: 'isolated' },
+  })
+  assert.equal(overlay.level, 'L2')
+  assert.equal(overlay.status, 'behavioral')
+  assert.equal(overlay.scope, 'task-card')
+  assert.equal(Object.hasOwn(overlay, 'verified'), false, 'a run is evidence, not a gate-approved claim')
+  assert.deepEqual(overlay.evidence, {
+    kind: 'replay-run',
+    runId: 'r-1',
+    taskId: 'rt-check',
+    verdict: 'improved',
+    candidateHash: 'candidate-hash',
+    taskHash: 'task-hash',
+    runs: 3,
+    score: 'exit',
+    isolation: 'isolated',
+  })
+  assert.match(overlay.label, /not L3 effect proof/)
+
+  // A tie or regressed run did not show improved behavior, so it must not keep
+  // an L2 label; the evidence pointer still reaches the recorded run.
+  for (const verdict of ['tie', 'regressed']) {
+    const failed = replayVerificationOf({
+      id: `r-${verdict}`,
+      task: 'rt-check',
+      verdict,
+      candidateHash: 'candidate-hash',
+      taskHash: 'task-hash',
+      runs: 3,
+      score: 'exit',
+      evidence: { level: 'isolated' },
+    })
+    assert.equal(failed.level, 'unverified', `${verdict} must not be L2`)
+    assert.equal(failed.status, 'unverified')
+    assert.equal(failed.scope, 'task-card')
+    assert.equal(failed.evidence.kind, 'replay-run')
+    assert.equal(failed.evidence.verdict, verdict)
+    assert.equal(Object.hasOwn(failed, 'verified'), false)
+  }
+  assert.equal(replayVerificationOf({ id: 'r-unscored', task: 'rt-check', verdict: 'improved', baselineUnscored: true }).level, 'unverified')
+  assert.equal(
+    replayVerificationOf({
+      id: 'r-legacy-unscored',
+      task: 'rt-check',
+      verdict: 'improved',
+      score: 'exit',
+      passes: { baseline: 0, candidate: 3 },
+      baseline: { results: [{ score: 0 }, { score: 0 }, { score: 0 }] },
+    }).level,
+    'unverified',
+  )
+})
+
+test('P1-05: T0–T3 gate tiers stay separate from L1–L3 proof levels', () => {
+  assert.equal(VERIFICATION_LEVELS.L1.name, 'structural')
+  assert.equal(VERIFICATION_LEVELS.L2.name, 'behavioral')
+  assert.equal(VERIFICATION_LEVELS.L3.name, 'effect')
+  assert.equal(GATE_TIERS.T2.proofLevel, 'L1', 'T2 before-after is L1 material, not L2 behavior')
+  assert.equal(GATE_TIERS.T3.proofLevel, 'L2', 'T3 replay is L2 behavior, not L3 effect')
+  assert.notEqual(GATE_TIERS.T3.proofLevel, 'L3')
+  assert.deepEqual(VERIFICATION_LEVELS.L3.gateTiers, [])
+  assert.equal(verificationLevelOf('verified-replay', 'behavioral'), 'L2')
+  assert.equal(verificationLevelOf('verified-effect', 'effect'), 'L3')
+  assert.equal(verificationLevelOf('unverified-before-after', 'structural'), 'L1')
+  assert.equal(verificationLevelOf('unverified', 'unverified'), 'unverified')
+})
+
+test('P1-05: only external, held-out, multi-run baseline/control reports are L3', () => {
+  const mock = classifyEffectEvidence({
+    driver: 'mock',
+    causalValidity: 'mock-non-causal',
+    heldOut: true,
+    tasks: 10,
+    runsPerTask: 3,
+    off: { passRate: 0 },
+    on: { passRate: 90 },
+    counts: { offFailing: 30, fixedOn: 27 },
+  })
+  assert.equal(mock.level, 'not-claimed')
+  assert.equal(mock.verified, false)
+  assert.equal(mock.reason, 'mock-non-causal')
+  assert.doesNotMatch(JSON.stringify(mock), /"level":"L3"/)
+
+  const simulated = classifyEffectEvidence({
+    driver: 'node driver.mjs --simulate-agent',
+    causalValidity: 'external-driver',
+    heldOut: true,
+    tasks: 10,
+    runsPerTask: 3,
+    off: {},
+    on: {},
+    counts: {},
+  })
+  assert.equal(simulated.level, 'not-claimed')
+  assert.equal(simulated.reason, 'mock-non-causal')
+
+  const defaultTasks = classifyEffectEvidence({
+    driver: 'node driver.mjs',
+    causalValidity: 'external-driver',
+    heldOut: false,
+    tasks: 10,
+    runsPerTask: 3,
+    off: {},
+    on: {},
+    counts: {},
+  })
+  assert.equal(defaultTasks.level, 'not-claimed')
+  assert.equal(defaultTasks.reason, 'tasks-not-marked-held-out')
+
+  const tooFew = classifyEffectEvidence({
+    driver: 'node driver.mjs',
+    causalValidity: 'external-driver',
+    heldOut: true,
+    tasks: 1,
+    runsPerTask: 1,
+    off: {},
+    on: {},
+    counts: {},
+  })
+  assert.equal(tooFew.level, 'not-claimed')
+  assert.equal(tooFew.reason, 'tasks-or-runs-insufficient')
+
+  const effect = classifyEffectEvidence({
+    driver: 'node independent-agent.mjs',
+    causalValidity: 'external-driver',
+    heldOut: true,
+    tasks: 10,
+    runsPerTask: 3,
+    off: { passRate: 10 },
+    on: { passRate: 90 },
+    counts: { offFailing: 30, fixedOn: 27, offPassing: 0, regressedOn: 0 },
+  })
+  assert.equal(effect.level, 'L3')
+  assert.equal(effect.status, 'verified-effect')
+  assert.equal(effect.verified, true)
+  assert.equal(effect.evidence.kind, 'effect-benchmark')
+  assert.equal(effect.evidence.heldOut, true)
+  assert.equal(effect.evidence.tasks, 10)
+  assert.equal(effect.evidence.runsPerTask, 3)
+  assert.match(effect.boundary, /not universal correctness/)
+
+  // Empty stats objects are not recorded baseline/control results.
+  const emptyStats = classifyEffectEvidence({
+    driver: 'node driver.mjs',
+    causalValidity: 'external-driver',
+    heldOut: true,
+    tasks: 10,
+    runsPerTask: 3,
+    off: {},
+    on: {},
+    counts: {},
+  })
+  assert.equal(emptyStats.level, 'not-claimed')
+  assert.equal(emptyStats.reason, 'control-or-treatment-missing')
+  const emptyResults = classifyEffectEvidence({
+    driver: 'node driver.mjs',
+    causalValidity: 'external-driver',
+    heldOut: true,
+    tasks: 10,
+    runsPerTask: 3,
+    off: { passRate: 10 },
+    on: { passRate: 90 },
+    counts: {},
+  })
+  assert.equal(emptyResults.level, 'not-claimed')
+  assert.equal(emptyResults.reason, 'results-missing')
+})
+
+test('P1-05: eval-e2e mock report carries the not-claimed verification overlay', () => {
+  const report = evaluateE2E({ runs: 1, driver: 'mock', limit: 1 })
+  assert.equal(report.causalValidity, 'mock-non-causal')
+  assert.equal(report.heldOut, false)
+  assert.equal(report.verification.level, 'not-claimed')
+  assert.equal(report.verification.status, 'not-claimed')
+  assert.equal(report.verification.reason, 'mock-non-causal')
+  assert.equal(report.verification.verified, false)
+  assert.doesNotMatch(JSON.stringify(report.verification), /"level":"L3"/)
+})
+
+test('P1-05: copying the default task set to another path is not held-out', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-heldout-'))
+  try {
+    const defaultPath = fileURLToPath(new URL('../../../benchmarks/e2e/tasks.json', import.meta.url))
+    const copy = path.join(root, 'tasks.json')
+    fs.copyFileSync(defaultPath, copy)
+    const copied = evaluateE2E({ runs: 1, driver: 'mock', limit: 1, tasksPath: copy })
+    assert.equal(copied.heldOut, false)
+    assert.equal(copied.verification.level, 'not-claimed')
+
+    const changed = JSON.parse(fs.readFileSync(defaultPath, 'utf8'))
+    changed[0] = { ...changed[0], id: `${changed[0].id}-holdout` }
+    fs.writeFileSync(copy, JSON.stringify(changed))
+    const holdout = evaluateE2E({ runs: 1, driver: 'mock', limit: 1, tasksPath: copy })
+    assert.equal(holdout.heldOut, true)
+    assert.equal(holdout.verification.level, 'not-claimed')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

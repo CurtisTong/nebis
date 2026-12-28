@@ -7,6 +7,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { replayTaskHash, validateReplayTask, verifyReplayContract } from './replay.mjs'
+import { verificationBoundary, verificationEvidenceOf, verificationLevelOf } from './verification-contract.mjs'
 import { findRelatedAssets } from './recall.mjs'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
@@ -24,10 +25,28 @@ import { loadTeam } from './team.mjs'
  * Honest verification status for a proposal: distinguishes rules backed by a
  * verified scripted replay run from text-only before/after pairs or unverified
  * claims so non-scripted rules are never mistaken for script-verified ones.
+ *
+ * P1-05: the legacy `status`/`level` vocabulary stays for compatibility; the
+ * additive `verificationLevel` (L1/L2/L3), `boundary` and `evidence` fields make
+ * every claim traceable to its proof level and the run/before-after/evidence it
+ * rests on. `verified` is true only when the gate's replay check passed.
  */
+function verificationResult(proposal, { status, level, verified, label }) {
+  const verificationLevel = verificationLevelOf(status, level)
+  return {
+    status,
+    level,
+    verificationLevel,
+    verified,
+    label,
+    boundary: verificationBoundary(verificationLevel),
+    evidence: verificationEvidenceOf(proposal),
+  }
+}
+
 export function verificationStatusOf(proposal) {
   if (proposal?.action === 'retire') {
-    return { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' }
+    return verificationResult(proposal, { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' })
   }
   if (proposal?.scope === 'skill') {
     const replay = proposal.replay
@@ -46,7 +65,12 @@ export function verificationStatusOf(proposal) {
       replay?.contractChanged !== true &&
       passesGate(proposal, {}, replay).pass
     ) {
-      return { status: 'verified-replay', level: 'behavioral', verified: true, label: 'verified (scripted replay)' }
+      return verificationResult(proposal, {
+        status: 'verified-replay',
+        level: 'behavioral',
+        verified: true,
+        label: 'verified (scripted replay)',
+      })
     }
     if (
       !replay &&
@@ -56,24 +80,44 @@ export function verificationStatusOf(proposal) {
       proposal.beforeAfter.before.trim() &&
       proposal.beforeAfter.after.trim()
     ) {
-      return {
+      return verificationResult(proposal, {
         status: 'unverified-before-after',
         level: 'structural',
         verified: false,
         label: 'unverified (before-after only; no check script)',
-      }
+      })
     }
-    return { status: 'unverified', level: 'unverified', verified: false, label: 'unverified (no check script)' }
+    return verificationResult(proposal, {
+      status: 'unverified',
+      level: 'unverified',
+      verified: false,
+      label: 'unverified (no check script)',
+    })
   }
   if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r) => String(r).startsWith('evidence-'))) {
-    return { status: 'unverified', level: 'unverified', verified: false, label: 'unverified (no observed/scripted check)' }
+    return verificationResult(proposal, {
+      status: 'unverified',
+      level: 'unverified',
+      verified: false,
+      label: 'unverified (no observed/scripted check)',
+    })
   }
-  return {
-    status: 'unverified-evidence-only',
-    level: 'structural',
+  // A memory proposal with no evidence[] has no structural material to point at.
+  // Calling it "observed evidence only" (L1) was an overclaim for empty claims.
+  if (Array.isArray(proposal?.evidence) && proposal.evidence.length > 0) {
+    return verificationResult(proposal, {
+      status: 'unverified-evidence-only',
+      level: 'structural',
+      verified: false,
+      label: 'unverified (observed evidence only; no check script)',
+    })
+  }
+  return verificationResult(proposal, {
+    status: 'unverified',
+    level: 'unverified',
     verified: false,
-    label: 'unverified (observed evidence only; no check script)',
-  }
+    label: 'unverified (no evidence)',
+  })
 }
 
 export const claimWords = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
@@ -678,4 +722,3 @@ export function inheritedSkill(scope, name, cwd) {
   }
   return null
 }
-

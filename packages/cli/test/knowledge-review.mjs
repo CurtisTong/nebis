@@ -9,6 +9,7 @@ import { observationSource } from '../src/adapters.mjs'
 import { recordDecision } from '../src/decisions.mjs'
 import { appendExposure, exposureKey } from '../src/exposure.mjs'
 import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
+import { buildToday } from '../src/today.mjs'
 import { memoryHash } from '../src/store.mjs'
 import { appendJsonl, sha256 } from '../src/util.mjs'
 
@@ -259,4 +260,29 @@ test('插件宿主的曝光与读取按 adapter mechanism 配到同一来源', a
     read(session, { tool: 'deepseek-harness', source: 'plugin' })
   }
   assert.equal((await report()).issues[0].diagnosis, 'post-read-failure')
+})
+
+test('P1-07 重复知识建议进入 priority/today 且文本给出可预览合并命令', async (t) => {
+  const { cwd, put, report, run } = sandbox(t)
+  const ts = at(2)
+  const rows = [
+    { id: 'm-dup-a', ts, status: 'merged', claim: '订单导出保留字段顺序' },
+    { id: 'm-dup-b', ts, status: 'merged', claim: '订单导出保留字段顺序。' },
+  ]
+  put('memory.jsonl', rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const review = await report()
+  const item = review.priority.find((entry) => entry.action === 'merge-duplicate')
+  assert.ok(item)
+  assert.equal(item.kind, 'duplicate')
+  assert.equal(item.recommendedAction, 'merge')
+  assert.deepEqual(item.reasonCodes, [])
+  assert.match(item.command, /^nebis knowledge govern --scope project --action merge /)
+  assert.match(item.nextCommand, /--reason "duplicate" --json$/)
+  assert.equal(review.priorityTotal, review.priority.length)
+  const today = await buildToday('project', cwd, { now })
+  assert.ok(today.priority.some((entry) => entry.action === 'merge-duplicate'))
+  assert.ok(today.actions.some((entry) => entry.action === 'merge-duplicate' && entry.command === item.command))
+  const text = run({ json: false, locale: 'zh' })
+  assert.match(text, /合并重复知识/)
+  assert.match(text, /--action merge/)
 })

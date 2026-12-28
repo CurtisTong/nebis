@@ -196,10 +196,9 @@ async function verifyHostReuse(host, { root, source, keep }) {
       : err.code
     throw wrapped
   }
-  const rawVersion = versionOf(binary)
-  const version = normalizedVersion(host, rawVersion)
   const { base, home, project } = prepareBase(root, host)
   const env = setupHostEnv(host, base, home)
+  const version = normalizedVersion(host, versionOf(binary, { env }))
   let stub = null
   let teardown = null
   try {

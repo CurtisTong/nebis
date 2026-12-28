@@ -52,6 +52,7 @@ import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf
 export { ReplayError } from './replay-error.mjs'
 export * from './replay-path.mjs'
 export * from './replay-contract.mjs'
+export * from './verification-contract.mjs'
 export * from './replay-docker.mjs'
 export * from './replay-policy.mjs'
 export * from './replay-stats.mjs'
@@ -710,4 +711,3 @@ export function runReplay(task, { cwd, runs, parentEnv = process.env, config = {
   if (isBaselineUnscored(run)) run.baselineUnscored = true
   return run
 }
-

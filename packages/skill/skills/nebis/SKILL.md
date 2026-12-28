@@ -19,7 +19,7 @@ license: MIT
 | 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次；`lifecycle.stages` 按 Capture→Reflect→Propose→Verify→Review→Recall 给出阶段计数/状态，`nextActions` 给出下一步命令。 |
 | 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`（返回 `nextCommand`），提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（可零提案关闭；`AUTO_MERGE_MEMORY_ADD` 默认关闭，提案保留在待审队列；显式设为 `true` 时，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
-| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`（含 `knowledgeState` 七态投影与正交验证等级 L1/L2）、`nebis explain <id> --json`。`nebis today --json` 在批次待处理或存在可学习记录时给出 `reflect` 动作。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`；回滚用 `proposal rollback <id>`。 |
+| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`（含 `knowledgeState` 七态投影与正交验证等级 L1/L2/L3）、`nebis explain <id> --json`。`nebis today --json` 在批次待处理或存在可学习记录时给出 `reflect` 动作。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`；回滚用 `proposal rollback <id>`。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。同一本地 store 可迁移/导出到多个宿主项目并保持一致（Claude Code / Codex CLI 自动召回；opencode 2.x 仅记录轮次、需手动 `nebis recall`）；真实宿主证据见仓库 `docs/testing/cross-agent-reuse-validation.zh-CN.md`。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。 |
 | 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
@@ -49,14 +49,16 @@ license: MIT
                            宿主技能目录 + nebis ui 资产库
 ```
 
-## 分层核验与风险（T0–T3）
+## 核验档位（T0–T3，与验证等级 L1–L3 分开）
+
+> T0–T3 是**闸门/证据档位**，不是证明能力等级：T2（`before-after`）只对应 L1 结构材料，T3（`replay`）只对应 L2 指定任务上的行为验证；T2 不是 L2，T3 不是 L3。L3 效果需要独立的基线/对照评估，目前没有闸门档位。完整对照见 [Replay、验证等级与 Promotion 指南](../../../../docs/guides/replay-and-promotion.zh-CN.md)。
 
 | 档位 | 适用资产 | 核验要求 |
 | --- | --- | --- |
-| **T0** | 人工直录 / 导入 | CLI/UI 显式录入标记为 `source: "human"`（可正常采纳）；MCP 等 Agent 调用标记为 `source: "agent"`，不冒充内核观测。 |
-| **T1** | 经验 / 口径（`memory`） | 关联真实会话 `evidence[]`（S1/S2）；新增为 `low` 风险，修改/退役为 `high` 风险。 |
-| **T2** | 模板 / SOP（`skill`，默认） | 默认 `SKILL_VERIFICATION: "before-after"`；提案声明 `verification: "before-after"` 且附非空且不同的 `beforeAfter: { before, after }` 对比案例即可通过。 |
-| **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"`、命中要求 `replay` 的 `SKILL_VERIFICATION_RULES`，或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；`exit` 全过且基线有失败，`number` 提升 `> 2 SE`）。 |
+| **T0** | 人工直录 / 导入 | CLI/UI 显式录入标记为 `source: "human"`（可正常采纳）；MCP 等 Agent 调用标记为 `source: "agent"`，不冒充内核观测。没有机器可核验证据时最多是 `unverified`，不是 L1。 |
+| **T1** | 经验 / 口径（`memory`） | 关联真实会话 `evidence[]`（S1/S2）；新增为 `low` 风险，修改/退役为 `high` 风险。最多对应 **L1** 材料。 |
+| **T2** | 模板 / SOP（`skill`，默认） | 默认 `SKILL_VERIFICATION: "before-after"`；提案声明 `verification: "before-after"` 且附非空且不同的 `beforeAfter: { before, after }` 对比案例即可通过。只对应 **L1** 结构材料，**不是 L2**。 |
+| **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"`、命中要求 `replay` 的 `SKILL_VERIFICATION_RULES`，或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；`exit` 全过且基线有失败，`number` 提升 `> 2 SE`）。只对应 **L2** 行为验证，**不是 L3** 效果证明。 |
 
 - **复盘要点**：`due: false` 时直接停止；仅使用当前批次快照，不从实时队列补证据；无足够证据允许零提案；提交前核对 `references/risk-rules.md` 与 `references/proposal.schema.json`，ID 格式为 `p-YYYYMMDD-NNN`（不得复用已结案 ID）。
 - **审阅与回滚**：`nebis proposal show <id> --json` 核对完整正文与 `evidenceProvenance`；接受失败退出码 `3` 时先查 `bucket`，不盲目重试；回滚用 `nebis proposal rollback <id>` 或 `nebis versions <skill> --restore <hash>`。
