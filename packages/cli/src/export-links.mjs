@@ -186,11 +186,56 @@ function danglingLinks(owned, root) {
  * nothing, and because the name no longer appears in the source, `planExport`
  * would never plan it — so the sweep is the only thing that can clean it up.
  */
-export function teamDanglingLinks(teamRoot, targetSkillsRoot) {
-  return danglingLinks(
-    [{ root: path.join(teamRoot, 'skills'), reason: 'the team source no longer has this skill, so this link points at nothing' }],
-    targetSkillsRoot,
-  )
+export function teamDanglingLinks(teamRoot, targetSkillsRoot, { snapshotsRoot = null, activeTeamSkills = null, teamRoots = [] } = {}) {
+  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter(Boolean))]
+  const owned = allTeamRoots.map((r) => ({
+    root: path.join(r, 'skills'),
+    reason: 'the team source no longer has this skill, so this link points at nothing',
+  }))
+  if (snapshotsRoot) {
+    owned.push({
+      root: snapshotsRoot,
+      reason: 'the team export snapshot is gone, so this link points at nothing',
+    })
+  }
+  const found = danglingLinks(owned, targetSkillsRoot)
+  if (snapshotsRoot && Array.isArray(activeTeamSkills) && fs.existsSync(targetSkillsRoot)) {
+    const activeSet = new Set(activeTeamSkills)
+    const seenDest = new Set(found.map((item) => item.dest))
+    const realSnapshots = realOrSelf(snapshotsRoot)
+    let entries
+    try {
+      entries = fs.readdirSync(targetSkillsRoot, { withFileTypes: true })
+    } catch {
+      entries = []
+    }
+    for (const entry of entries) {
+      if (!entry.isSymbolicLink()) continue
+      const dest = path.join(targetSkillsRoot, entry.name)
+      if (seenDest.has(dest)) continue
+      let resolved
+      try {
+        resolved = linkTarget(dest, fs.readlinkSync(dest))
+      } catch {
+        continue
+      }
+      const realResolved = realOrSelf(resolved)
+      const rel = path.relative(realSnapshots, realResolved)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue
+      const parts = rel.split(path.sep)
+      if (parts.length !== 2) continue
+      const skillName = parts[1]
+      if (!activeSet.has(skillName)) {
+        found.push({
+          skill: entry.name,
+          dest,
+          source: resolved,
+          reason: 'the team source no longer has this skill, so this link points at nothing',
+        })
+      }
+    }
+  }
+  return found
 }
 
 const MAX_SKILL_BYTES = 256 * 1024
@@ -262,11 +307,26 @@ export function planExport(
     uninstall = false,
     teamSkills = [],
     teamRoot = null,
+    teamRoots = [],
     tiers = {},
     revokedSkills = [],
   } = {},
 ) {
+  const storeRoot = path.resolve(layout(scope, { cwd, home }).root)
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
+  const snapshotsRoot = path.join(storeRoot, 'exports', 'snapshots')
+  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter(Boolean))]
+  const isSnapshotForSkill = (targetPath, skill) => {
+    const resolved = path.resolve(targetPath)
+    const rel = path.relative(snapshotsRoot, resolved)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
+    const parts = rel.split(path.sep)
+    return parts.length === 2 && parts[1] === skill
+  }
+  const matchesManagedTeamSource = (targetPath, skill) => {
+    if (isSnapshotForSkill(targetPath, skill)) return true
+    return allTeamRoots.some((r) => sameTarget(targetPath, path.join(r, 'skills', skill)))
+  }
   // 先按名称决定来源，再看层级。普通团队技能可被项目同名技能遮蔽，
   // 但声明了 `mandatory: true` 的团队强制技能不可被项目覆盖。
   const owned = new Set(listSkills(scope, { cwd, home }))
@@ -286,6 +346,7 @@ export function planExport(
       .map((skill) => ({
         skill: skill.name,
         source: skill.dir,
+        snapshotSource: skill.packageDigest ? path.join(snapshotsRoot, skill.packageDigest, skill.name) : null,
         level: 'team',
         tier: tierOf(skill.text),
         ...(skill.packageDigest ? { packageDigest: skill.packageDigest } : {}),
@@ -293,16 +354,20 @@ export function planExport(
         ...(skill.kind === 'policy' ? { assetClass: 'policy' } : {}),
       })),
   ]
-  const prunable = [{ root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' }]
-  if (teamRoot) {
+  const prunable = [
+    { root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' },
+    { root: snapshotsRoot, reason: 'the team export snapshot is gone, so this link points at nothing' },
+  ]
+  for (const r of allTeamRoots) {
     prunable.push({
-      root: path.join(teamRoot, 'skills'),
+      root: path.join(r, 'skills'),
       reason: 'the team source no longer has this skill, so this link points at nothing',
     })
   }
   // Skills the provider withdrew. A link created while the skill was published
   // still resolves — the file is on disk — so the dangling sweep cannot see it;
-  // it has to be removed by name.
+  // it has to be removed by name (across direct team roots, inherited extends
+  // roots, and immutable export snapshots).
   const revoked = new Set(Array.isArray(revokedSkills) ? revokedSkills : [])
   const plans = []
   for (const target of targets) {
@@ -314,12 +379,13 @@ export function planExport(
         if (!current) continue
         if (!isLink(dest, current)) continue
         const link = fs.readlinkSync(dest)
-        if (!sameTarget(linkTarget(dest, link), path.join(teamRoot ?? '', 'skills', skill))) continue
+        const resolvedLink = linkTarget(dest, link)
+        if (!matchesManagedTeamSource(resolvedLink, skill)) continue
         plans.push({
           target: target.id,
           label: target.label,
           skill,
-          source: path.join(teamRoot ?? '', 'skills', skill),
+          source: resolvedLink,
           dest,
           action: 'remove',
           level: 'team',
@@ -373,14 +439,68 @@ export function planExport(
         }
         continue
       }
+      const desiredLinkTarget = entry.snapshotSource ?? source
       const planned = planOne({
         target,
         root,
         skill,
-        source,
+        source: desiredLinkTarget,
         dest: path.join(root, skill),
         uninstall,
       })
+      // When uninstalling a team skill, also remove symlinks pointing at older
+      // snapshots or direct team source directories.
+      if (uninstall && entry.level === 'team' && planned.action === 'conflict') {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (current && isLink(dest, current)) {
+          const resolvedLink = linkTarget(dest, fs.readlinkSync(dest))
+          if (matchesManagedTeamSource(resolvedLink, skill)) {
+            plans.push({
+              ...planned,
+              action: 'remove',
+              source: resolvedLink,
+              reason: null,
+              level: 'team',
+            })
+            continue
+          }
+        }
+      }
+      // If a team skill upgrades from a mutable team symlink or older snapshot
+      // to a new immutable snapshot, replace the old managed link atomically.
+      if (!uninstall && entry.level === 'team' && entry.snapshotSource && planned.action === 'conflict') {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (current && isLink(dest, current)) {
+          const resolvedLink = linkTarget(dest, fs.readlinkSync(dest))
+          if (matchesManagedTeamSource(resolvedLink, skill)) {
+            plans.push({
+              target: target.id,
+              label: target.label,
+              root,
+              skill,
+              source: resolvedLink,
+              dest,
+              action: 'remove',
+              level: 'team',
+              reason: 'updating team skill link to immutable export snapshot',
+            })
+            plans.push({
+              ...planned,
+              action: 'create',
+              source,
+              snapshotSource: entry.snapshotSource,
+              reason: null,
+              level: 'team',
+              ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
+              ...(entry.mandatory === true ? { mandatory: true } : {}),
+              ...(entry.assetClass ? { assetClass: entry.assetClass } : {}),
+            })
+            continue
+          }
+        }
+      }
       // If a mandatory team policy replaces an existing nebis store symlink
       // (e.g. project exported a same-name skill before the team marked it
       // mandatory), remove the shadowed store link first and relink to team.
@@ -403,6 +523,8 @@ export function planExport(
           plans.push({
             ...planned,
             action: 'create',
+            source,
+            ...(entry.snapshotSource ? { snapshotSource: entry.snapshotSource } : {}),
             reason: null,
             level: 'team',
             ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
@@ -414,6 +536,8 @@ export function planExport(
       }
       plans.push({
         ...planned,
+        source: entry.snapshotSource ? source : planned.source,
+        ...(entry.snapshotSource ? { snapshotSource: entry.snapshotSource } : {}),
         level: entry.level,
         ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
         ...(entry.mandatory === true ? { mandatory: true } : {}),
@@ -454,8 +578,83 @@ export function planExport(
           note: link.reason,
         })
       }
+      // Also sweep live links to immutable export snapshots whose skill has
+      // been withdrawn from the team source (and is not in the current export).
+      if (!uninstall && fs.existsSync(root)) {
+        const activeExportNames = new Set(entries.map((e) => e.skill))
+        const realSnapshots = realOrSelf(snapshotsRoot)
+        let dirEntries
+        try {
+          dirEntries = fs.readdirSync(root, { withFileTypes: true })
+        } catch {
+          dirEntries = []
+        }
+        for (const dirent of dirEntries) {
+          if (!dirent.isSymbolicLink()) continue
+          const dest = path.join(root, dirent.name)
+          if (plans.some((plan) => plan.dest === dest)) continue
+          let resolved
+          try {
+            resolved = linkTarget(dest, fs.readlinkSync(dest))
+          } catch {
+            continue
+          }
+          const rel = path.relative(realSnapshots, realOrSelf(resolved))
+          if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue
+          const parts = rel.split(path.sep)
+          if (parts.length !== 2) continue
+          if (activeExportNames.has(parts[1])) continue
+          const reason = 'the team source no longer has this skill, so this link points at nothing'
+          plans.push({
+            id: target.id,
+            label: target.label,
+            skill: dirent.name,
+            source: resolved,
+            dest,
+            action: 'remove',
+            level: 'team',
+            reason,
+            note: reason,
+          })
+        }
+      }
     }
   }
   return plans
+}
+
+/**
+ * Detect live host symlinks pointing at team skills that are currently revoked
+ * (across direct team roots, inherited `extends` roots, and immutable export
+ * snapshots).
+ */
+export function findRevokedTeamLinks(teamRoots = [], snapshotsRoot = null, revokedNames = [], targetDir = null) {
+  const revoked = new Set(Array.isArray(revokedNames) ? revokedNames : [])
+  if (revoked.size === 0 || !targetDir || !fs.existsSync(targetDir)) return []
+  const roots = (Array.isArray(teamRoots) ? teamRoots : []).filter(Boolean)
+  const hits = []
+  for (const skill of revoked) {
+    const dest = path.join(targetDir, skill)
+    const current = lstat(dest)
+    if (!current || !isLink(dest, current)) continue
+    const resolved = linkTarget(dest, fs.readlinkSync(dest))
+    const inSnapshots = (() => {
+      if (!snapshotsRoot) return false
+      const rel = path.relative(path.resolve(snapshotsRoot), path.resolve(resolved))
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
+      const parts = rel.split(path.sep)
+      return parts.length === 2 && parts[1] === skill
+    })()
+    const inTeam = roots.some((r) => sameTarget(resolved, path.join(r, 'skills', skill)))
+    if (inSnapshots || inTeam) {
+      hits.push({
+        skill,
+        dest,
+        target: resolved,
+        warning: 'live host symlink points to a revoked team skill; run `nebis export --write` and reload host to clear cached copies',
+      })
+    }
+  }
+  return hits
 }
 

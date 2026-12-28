@@ -66,12 +66,77 @@ export {
 // own target. Every host target comes from `adapters.mjs` (builtin, known and
 // third-party manifests alike): the same registry `doctor` and `adapters` read.
 
+/**
+ * Freeze an admitted team skill into a content-addressed read-only export
+ * snapshot so post-export mutations to the team working tree cannot alter the
+ * files hosts read through the exported symlink.
+ */
+export function materializeTeamSkillSnapshot(sourceDir, snapshotDir, expectedDigest = null) {
+  const pkg = computeSkillPackage(sourceDir)
+  if (!pkg.ok || (expectedDigest && pkg.digest !== expectedDigest)) {
+    return {
+      ok: false,
+      reason: `skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+    }
+  }
+  if (fs.existsSync(snapshotDir)) {
+    const existing = computeSkillPackage(snapshotDir)
+    if (existing.ok && existing.digest === pkg.digest) {
+      return { ok: true, dir: snapshotDir, digest: pkg.digest, reused: true }
+    }
+  }
+  const parent = path.dirname(snapshotDir)
+  fs.mkdirSync(parent, { recursive: true })
+  const stage = path.join(parent, `.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
+  fs.mkdirSync(stage, { recursive: true })
+  try {
+    for (const entry of pkg.files) {
+      const srcFile = path.join(sourceDir, entry.path)
+      const destFile = path.join(stage, entry.path)
+      fs.mkdirSync(path.dirname(destFile), { recursive: true })
+      const bytes = fs.readFileSync(srcFile)
+      fs.writeFileSync(destFile, bytes)
+      try {
+        fs.chmodSync(destFile, 0o444)
+      } catch {
+        /* ignore chmod errors on filesystems without POSIX modes */
+      }
+    }
+    const stagedPkg = computeSkillPackage(stage)
+    if (!stagedPkg.ok || stagedPkg.digest !== pkg.digest) {
+      fs.rmSync(stage, { recursive: true, force: true })
+      return { ok: false, reason: 'skill package changed while materializing immutable export snapshot' }
+    }
+    try {
+      fs.renameSync(stage, snapshotDir)
+    } catch (err) {
+      fs.rmSync(stage, { recursive: true, force: true })
+      if (err?.code === 'EEXIST' || err?.code === 'ENOTEMPTY') {
+        const raced = computeSkillPackage(snapshotDir)
+        if (raced.ok && raced.digest === pkg.digest) {
+          return { ok: true, dir: snapshotDir, digest: pkg.digest, reused: true }
+        }
+      }
+      throw err
+    }
+    return { ok: true, dir: snapshotDir, digest: pkg.digest, reused: false }
+  } catch (err) {
+    try {
+      fs.rmSync(stage, { recursive: true, force: true })
+    } catch {
+      /* best-effort cleanup */
+    }
+    return { ok: false, reason: err?.message ?? String(err) }
+  }
+}
+
 export function applyExport(plan, { write = false } = {}) {
   if (!['create', 'remove'].includes(plan.action)) return { ...plan, applied: false }
   if (!write) return { ...plan, applied: false, dryRun: true }
 
   try {
     if (plan.action === 'create') {
+      const desiredTarget = plan.snapshotSource ?? plan.source
       fs.mkdirSync(path.dirname(plan.dest), { recursive: true })
       if (lstat(plan.dest)) {
         // Two exports can run at once — the plan is computed outside the store lock
@@ -82,7 +147,7 @@ export function applyExport(plan, { write = false } = {}) {
         const points = existing && isLink(plan.dest, existing)
           ? linkTarget(plan.dest, fs.readlinkSync(plan.dest))
           : null
-        if (points && sameTarget(points, plan.source)) {
+        if (points && (sameTarget(points, desiredTarget) || sameTarget(points, plan.source))) {
           return {
             ...plan,
             action: 'unchanged',
@@ -103,11 +168,22 @@ export function applyExport(plan, { write = false } = {}) {
           }
         }
       }
+      if (plan.snapshotSource) {
+        const snap = materializeTeamSkillSnapshot(plan.source, plan.snapshotSource, plan.packageDigest ?? null)
+        if (!snap.ok) {
+          return {
+            ...plan,
+            action: 'error',
+            reason: `not exported: ${snap.reason}`,
+            applied: false,
+          }
+        }
+      }
       // Relative links survive moving the repo (or the home directory) as a
       // unit — but they have to be relative to where the link *really* lives.
       // With a symlinked tool directory (`.agents/skills -> /shared`), a link
       // computed from the lexical path resolved to nothing.
-      const sourceReal = realOrSelf(plan.source)
+      const sourceReal = realOrSelf(desiredTarget)
       // Windows refuses a directory symlink unless Developer Mode is on or the
       // process is elevated, which would make `export` unusable there. A junction
       // needs neither, and needs an absolute target — hence the two branches.
@@ -126,7 +202,7 @@ export function applyExport(plan, { write = false } = {}) {
           const points = existing && isLink(plan.dest, existing)
             ? linkTarget(plan.dest, fs.readlinkSync(plan.dest))
             : null
-          if (points && sameTarget(points, plan.source)) {
+          if (points && (sameTarget(points, desiredTarget) || sameTarget(points, plan.source))) {
             return {
               ...plan,
               action: 'unchanged',
@@ -165,7 +241,7 @@ export function applyExport(plan, { write = false } = {}) {
       // been removed in between (emptying memory removes nebis-memory). A link
       // written now would point at nothing, which is the state the sweep
       // exists to prevent — so undo it here rather than leave it for next run.
-      if (!fs.existsSync(plan.source)) {
+      if (!fs.existsSync(desiredTarget)) {
         fs.rmSync(plan.dest, { force: true })
         return {
           ...plan,

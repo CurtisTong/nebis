@@ -155,14 +155,16 @@ export function cmdExport(flags, cwd) {
       home,
       teamSkills: [],
       teamRoot: team.root ?? null,
+      teamRoots: team.roots ?? [],
       tiers: {},
       revokedSkills: pruneNames,
     }).filter(
       (plan) =>
         plan.action === 'remove' &&
         (plan.level === 'team' ||
-          (team.root && typeof plan.source === 'string' &&
-            plan.source.startsWith(`${path.join(team.root, 'skills')}${path.sep}`))),
+          (team.roots ?? (team.root ? [team.root] : [])).some(
+            (r) => typeof plan.source === 'string' && plan.source.startsWith(`${path.join(r, 'skills')}${path.sep}`),
+          )),
     )
     if (flags.write) {
       try {
@@ -225,6 +227,7 @@ export function cmdExport(flags, cwd) {
       uninstall: flags.uninstall,
       teamSkills: effectiveTeamSkills,
       teamRoot: team.root ?? null,
+      teamRoots: team.roots ?? [],
       tiers,
       revokedSkills: pruneNames,
     }).map((plan) => applyExport(plan, { write: flags.write }))

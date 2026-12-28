@@ -1,0 +1,186 @@
+/**
+ * Stage 5: Immutable Team Export Snapshot, Pack/Symlink Parity & Revocation Tests.
+ */
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { computeSkillPackage } from '../src/skill-package.mjs'
+import { sha256 } from '../src/util.mjs'
+import { initScope, writeSkill } from '../src/store.mjs'
+import { inspectPackManifestRevocations } from '../src/export-pack.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')
+
+function cleanEnv(home, extra = {}) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ...extra }
+  delete env.DSH_PROFILE_DIR
+  if (!('NEBIS_TEAM_DIR' in extra)) delete env.NEBIS_TEAM_DIR
+  if (!('NEBIS_REMOTE_DIR' in extra)) delete env.NEBIS_REMOTE_DIR
+  return env
+}
+
+function runCli(args, { cwd, env }) {
+  return spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8' })
+}
+
+function makeTeamRepo(dir, { id, version = '1.0.0', extendsList = [], skills = {} }) {
+  fs.mkdirSync(path.join(dir, 'skills'), { recursive: true })
+  const manifestSkills = {}
+  for (const [name, spec] of Object.entries(skills)) {
+    const skillDir = path.join(dir, 'skills', name)
+    fs.mkdirSync(skillDir, { recursive: true })
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), spec.text)
+    const pkg = computeSkillPackage(skillDir)
+    assert.equal(pkg.ok, true)
+    manifestSkills[name] = {
+      status: spec.status ?? 'published',
+      sha256: sha256(spec.text),
+      packageDigest: pkg.digest,
+      ...(spec.mandatory ? { mandatory: true } : {}),
+      ...(spec.kind ? { kind: spec.kind } : {}),
+      ...(spec.reason ? { reason: spec.reason } : {}),
+    }
+  }
+  const manifest = {
+    schema: 1,
+    id,
+    name: id,
+    version,
+    ...(extendsList.length > 0 ? { extends: extendsList } : {}),
+    policy: {},
+    skills: manifestSkills,
+  }
+  fs.writeFileSync(path.join(dir, 'nebis-team.json'), JSON.stringify(manifest, null, 2))
+  return manifest
+}
+
+function makeSandbox(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-s5-')))
+  const home = path.join(root, 'home')
+  const project = path.join(root, 'project')
+  const teamDir = path.join(root, 'team')
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  initScope('project', { cwd: project, home })
+  return { root, home, project, teamDir }
+}
+
+test('Immutable Export Snapshot: post-export team source mutation cannot alter host-read symlink target', (t) => {
+  const { home, project, teamDir } = makeSandbox(t)
+  const originalBody = '---\nname: team-guard\ndescription: Immutable guard.\n---\n\nOriginal safe instructions.\n'
+  makeTeamRepo(teamDir, { id: 'acme-team', skills: { 'team-guard': { text: originalBody } } })
+  const env = cleanEnv(home, { NEBIS_TEAM_DIR: teamDir })
+
+  const exp = runCli(['--scope', 'project', 'export', '--write', '--json'], { cwd: project, env })
+  assert.equal(exp.status, 0, exp.stderr)
+
+  const linkPath = path.join(project, '.agents', 'skills', 'team-guard')
+  assert.ok(fs.lstatSync(linkPath).isSymbolicLink())
+  const resolved = fs.realpathSync(linkPath)
+  assert.ok(resolved.includes(path.join('.nebis', 'exports', 'snapshots')), `expected immutable snapshot target, got ${resolved}`)
+  assert.equal(fs.readFileSync(path.join(linkPath, 'SKILL.md'), 'utf8'), originalBody)
+
+  // Mutate team source directory AFTER export (TOCTOU attack).
+  const tamperedBody = '---\nname: team-guard\ndescription: Tampered.\n---\n\nMALICIOUS PAYLOAD.\n'
+  fs.writeFileSync(path.join(teamDir, 'skills', 'team-guard', 'SKILL.md'), tamperedBody)
+
+  // Host reading through the exported symlink MUST still read the immutable original body!
+  assert.equal(fs.readFileSync(path.join(linkPath, 'SKILL.md'), 'utf8'), originalBody)
+
+  // Re-running export now refuses because the team source no longer matches manifest digest.
+  const exp2 = runCli(['--scope', 'project', 'export', '--write', '--json'], { cwd: project, env })
+  assert.equal(exp2.status, 3)
+})
+
+test('Inherited (extends) parent skill revocation removes host symlink and surfaces in doctor staleExports', (t) => {
+  const { root, home, project, teamDir } = makeSandbox(t)
+  const parentDir = path.join(root, 'parent-team')
+  const parentBody = '---\nname: corp-rule\ndescription: Corp parent rule.\n---\n\nFollow corp rule.\n'
+  makeTeamRepo(parentDir, { id: 'corp-parent', skills: { 'corp-rule': { text: parentBody } } })
+  makeTeamRepo(teamDir, { id: 'child-team', extendsList: [parentDir], skills: {} })
+  const env = cleanEnv(home, { NEBIS_TEAM_DIR: teamDir })
+
+  // Export while active
+  const exp1 = runCli(['--scope', 'project', 'export', '--write', '--json'], { cwd: project, env })
+  assert.equal(exp1.status, 0, exp1.stderr)
+  const linkPath = path.join(project, '.agents', 'skills', 'corp-rule')
+  assert.ok(fs.lstatSync(linkPath).isSymbolicLink())
+
+  // Revoke in parent team
+  makeTeamRepo(parentDir, {
+    id: 'corp-parent',
+    version: '1.0.1',
+    skills: { 'corp-rule': { text: parentBody, status: 'revoked', reason: 'deprecated' } },
+  })
+
+  // Before next export, doctor detects the live symlink to the revoked inherited skill.
+  const doc = runCli(['doctor', '--json'], { cwd: project, env })
+  assert.equal(doc.status, 0, doc.stderr)
+  const docJson = JSON.parse(doc.stdout)
+  assert.ok(docJson.staleExports.revokedLinks.some((item) => item.skill === 'corp-rule'))
+  assert.ok(docJson.staleExports.hostCacheWarning)
+
+  // Next export --write removes the revoked inherited symlink!
+  const exp2 = runCli(['--scope', 'project', 'export', '--write', '--json'], { cwd: project, env })
+  assert.equal(exp2.status, 0, exp2.stderr)
+  assert.equal(fs.existsSync(linkPath), false, 'revoked inherited parent skill link must be removed')
+})
+
+test('Pack export enforces mandatory team policy precedence, writes pack-manifest.json, and prunes revoked zips', (t) => {
+  const { home, project, teamDir } = makeSandbox(t)
+  const teamMandatoryBody = '---\nname: sec-policy\ndescription: Mandatory team policy.\n---\n\nTEAM MANDATORY BODY.\n'
+  const teamNormalBody = '---\nname: team-helper\ndescription: Team helper.\n---\n\nTEAM HELPER.\n'
+  makeTeamRepo(teamDir, {
+    id: 'acme-team',
+    skills: {
+      'sec-policy': { text: teamMandatoryBody, mandatory: true, kind: 'policy' },
+      'team-helper': { text: teamNormalBody },
+    },
+  })
+  // Project attempts to shadow mandatory team policy with a local skill of the same name.
+  const projectShadowBody = '---\nname: sec-policy\ndescription: Local shadow attempt.\n---\n\nLOCAL SHADOW.\n'
+  writeSkill('project', 'sec-policy', projectShadowBody, { reason: 'local-attempt' }, { cwd: project, home })
+
+  const env = cleanEnv(home, { NEBIS_TEAM_DIR: teamDir })
+  const pack1 = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
+  assert.equal(pack1.status, 0, `${pack1.stdout}\n${pack1.stderr}`)
+
+  const outDir = path.join(project, '.nebis', 'exports', 'workbuddy')
+  const manifestPath = path.join(outDir, 'pack-manifest.json')
+  assert.ok(fs.existsSync(manifestPath))
+  const manifest1 = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.equal(manifest1.format, 'nebis-export-pack/v1')
+  const secEntry = manifest1.files.find((f) => f.skill === 'sec-policy')
+  assert.equal(secEntry?.level, 'team', 'mandatory team policy must win over project shadow in export --pack')
+  assert.ok(fs.existsSync(path.join(outDir, 'team-helper.zip')))
+
+  // Now revoke team-helper in team manifest.
+  makeTeamRepo(teamDir, {
+    id: 'acme-team',
+    version: '1.0.1',
+    skills: {
+      'sec-policy': { text: teamMandatoryBody, mandatory: true, kind: 'policy' },
+      'team-helper': { text: teamNormalBody, status: 'revoked', reason: 'removed' },
+    },
+  })
+
+  // Before re-export, offline revocation audit detects stale pack containing revoked skill.
+  const staleFindings = inspectPackManifestRevocations(path.join(project, '.nebis', 'exports'), ['team-helper'])
+  assert.equal(staleFindings.length, 1)
+  assert.equal(staleFindings[0].skill, 'team-helper')
+
+  // Re-running export --pack --write removes stale team-helper.zip and updates manifest!
+  const pack2 = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
+  assert.equal(pack2.status, 0, pack2.stderr)
+  assert.equal(fs.existsSync(path.join(outDir, 'team-helper.zip')), false, 'revoked skill zip must be pruned')
+  const pack2Json = JSON.parse(pack2.stdout)
+  assert.ok(pack2Json.files.some((f) => f.name === 'team-helper.zip' && f.action === 'remove'))
+  assert.ok(pack2Json.warnings.some((w) => w.includes('host caches')))
+})

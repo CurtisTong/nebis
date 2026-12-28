@@ -668,6 +668,7 @@ export function loadTeamNode(root, { home = os.homedir(), env = process.env, vis
   const parentRevoked = new Map()
   const parentBlocked = []
   const chain = [manifest.id]
+  const roots = [root]
 
   for (const rel of manifest.extends ?? []) {
     const parentRoot = resolveConfiguredPath(rel, root, home)
@@ -685,9 +686,13 @@ export function loadTeamNode(root, { home = os.homedir(), env = process.env, vis
         blocked: [...parentBlocked],
         effectivePolicy: null,
         chain,
+        roots,
       }
     }
     chain.push(...parent.chain)
+    for (const r of parent.roots ?? [parentRoot]) {
+      if (!roots.includes(r)) roots.push(r)
+    }
     if (parent.effectivePolicy) {
       effectivePolicy = mergeStrictTeamPolicy(parent.effectivePolicy, effectivePolicy)
     }
@@ -768,6 +773,7 @@ export function loadTeamNode(root, { home = os.homedir(), env = process.env, vis
     blocked: [...blockedMap.values()],
     effectivePolicy,
     chain,
+    roots,
   }
 }
 
@@ -785,6 +791,7 @@ function buildLoadedTeam(root, node) {
     configured: true,
     usable: true,
     root,
+    roots: node.roots ?? [root],
     manifest: node.manifest,
     policy: node.effectivePolicy,
     policyHash: teamPolicyHash(node.effectivePolicy ?? node.manifest?.policy ?? {}),
@@ -802,7 +809,7 @@ function buildLoadedTeam(root, node) {
 export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} } = {}) {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
-    return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
+    return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
   }
   const node = loadTeamNode(root, { home, env })
   if (!node.usable) {
@@ -810,6 +817,7 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
       configured: true,
       usable: false,
       root,
+      roots: node.roots ?? [root],
       manifest: null,
       skills: [],
       problems: node.problems,
@@ -834,12 +842,13 @@ export function teamForConfig(config = {}, { cwd = process.cwd(), home = os.home
   if (state) {
     if (state.team) return state.team
     if (state.teamMode !== true) {
-      return { configured: false, usable: false, root: null, manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
+      return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
     }
     return {
       configured: true,
       usable: false,
       root: state.root ?? null,
+      roots: state.root ? [state.root] : [],
       manifest: null,
       skills: [],
       problems: state.problems ?? [],

@@ -427,6 +427,23 @@ export function diagnoseTeamSkills({
     }
     loaded = Array.isArray(loaded) ? loaded : []
     const loadedByName = new Map(loaded.map((skill) => [skill.name, skill]))
+    const inheritedRevokedByName = new Map()
+    if (node && Array.isArray(node.skills)) {
+      for (const inherited of node.skills) {
+        if (!loadedByName.has(inherited.name)) {
+          loadedByName.set(inherited.name, inherited)
+          names.add(inherited.name)
+        }
+      }
+    }
+    if (node && Array.isArray(node.revoked)) {
+      for (const rev of node.revoked) {
+        if (rev?.name && !manifest.governed?.[rev.name]) {
+          inheritedRevokedByName.set(rev.name, rev)
+          names.add(rev.name)
+        }
+      }
+    }
     const problemsByName = new Map()
     let unmappedProblems = false
     for (const item of rawProblems ?? []) {
@@ -452,9 +469,10 @@ export function diagnoseTeamSkills({
     const allowList = Array.isArray(effectivePolicy?.skills?.allowedSkills) ? effectivePolicy.skills.allowedSkills : null
     const allPolicyExemptions = Array.isArray(effectivePolicy?.skills?.exemptions) ? effectivePolicy.skills.exemptions : []
     for (const name of [...names].sort()) {
-      const state = manifest.governed?.[name] ?? {
-        status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null,
-      }
+      const inheritedRev = inheritedRevokedByName.get(name)
+      const state = manifest.governed?.[name] ?? (inheritedRev
+        ? { status: 'revoked', mandatory: false, kind: 'knowledge', sha256: null, reason: inheritedRev.reason ?? null, since: inheritedRev.since ?? null }
+        : { status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null })
       const revoked = state.status === 'revoked'
       const loadedSkill = loadedByName.get(name)
       const fileRel = `skills/${name}/SKILL.md`

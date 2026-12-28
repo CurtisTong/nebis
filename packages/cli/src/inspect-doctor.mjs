@@ -25,6 +25,8 @@ import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnos
 import { doctorTextEn } from './inspect-doctor-text.mjs'
 import { doctorTextZh } from './inspect-text.mjs'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.mjs'
+import { findRevokedTeamLinks } from './export-links.mjs'
+import { inspectPackManifestRevocations } from './export-pack.mjs'
 import { reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.mjs'
 
 export function cmdDoctor(flags, cwd) {
@@ -170,8 +172,16 @@ export function cmdDoctor(flags, cwd) {
       }
     }
     const found = []
+    const snapshotsRoot = path.join(layout('project', { cwd }).root, 'exports', 'snapshots')
+    const activeTeamSkills = (team.skills ?? []).map((s) => s.name)
     for (const root of roots) {
-      for (const link of teamDanglingLinks(team.root, root)) found.push(link)
+      for (const link of teamDanglingLinks(team.root, root, {
+        snapshotsRoot,
+        activeTeamSkills,
+        teamRoots: team.roots ?? [],
+      })) {
+        found.push(link)
+      }
     }
     return found
   })()
@@ -793,6 +803,28 @@ export function cmdDoctor(flags, cwd) {
       batch: summarizeBatch(batch),
       defects,
       ledgerReconciliation,
+      staleExports: (() => {
+        const revokedNames = (team?.revoked ?? []).map((r) => r.name)
+        const snapshotsRoot = path.join(layout('project', { cwd }).root, 'exports', 'snapshots')
+        const revokedLinks = []
+        if (revokedNames.length > 0 && team?.usable) {
+          for (const target of selectTargets({ all: true, cwd })) {
+            const root = targetRoot(target, { scope: 'project', cwd })
+            for (const hit of findRevokedTeamLinks(team.roots ?? (team.root ? [team.root] : []), snapshotsRoot, revokedNames, root)) {
+              revokedLinks.push({ target: target.id, ...hit })
+            }
+          }
+        }
+        const revokedPacks = inspectPackManifestRevocations(path.join(layout('project', { cwd }).root, 'exports'), revokedNames)
+        return {
+          revokedLinks,
+          revokedPacks,
+          hostCacheWarning:
+            revokedLinks.length > 0 || revokedPacks.length > 0
+              ? 'host caches may retain previously loaded/uploaded skills until reloaded; runtimeConformance is unobserved'
+              : null,
+        }
+      })(),
       diagnostics,
       problems: problemSummary,
       // The external level as its own field, not only as a defect when it is

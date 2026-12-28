@@ -105,7 +105,7 @@ export function preflightTeamHostExport({
     home,
     env,
     ...(team.usable
-      ? { manifest: team.manifest, effectivePolicy: team.policy, sourceProblems: [] }
+      ? { manifest: team.manifest, effectivePolicy: team.policy, sourceProblems: [], node: team }
       : {}),
     ...(now !== undefined ? { now } : {}),
   })
