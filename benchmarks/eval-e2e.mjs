@@ -19,7 +19,7 @@
  *   node benchmarks/eval-e2e.mjs [--runs 3] [--driver mock|<cmd>] [--json] [--out <file>]
  */
 
-import { spawnSync } from 'node:child_process'
+import { runCliSync as spawnSync } from './cli-runner.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'

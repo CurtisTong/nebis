@@ -2,10 +2,11 @@
 /**
  * Offline evaluation regression gate for CI.
  *
- * Runs `benchmarks/run-all.mjs --json` and enforces the regression floors
- * defined in SPEC-12 §3.5 (corrections, recall/alias slices, E2E mock, and
- * multi-project datasets). When `--baseline <report.json>` is supplied, the
- * report is also diffed against that baseline with `--fail-on-regression`.
+ * Runs `benchmarks/run-all.mjs --json` and enforces the shared regression
+ * floors in `benchmarks/gates.mjs` (SPEC-12 §3.5 + P1-03 recall quality):
+ * corrections, recall/alias/effectiveness slices, E2E mock, and multi-project
+ * datasets. When `--baseline <report.json>` is supplied, the report is also
+ * diffed against that baseline with `--fail-on-regression`.
  *
  * Usage:
  *   node scripts/check-eval-regression.mjs [--baseline <report.json>]
@@ -14,43 +15,11 @@
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { EVAL_FLOORS as FLOORS } from '../benchmarks/gates.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const RUN_ALL = path.join(ROOT, 'benchmarks', 'run-all.mjs')
-
-// SPEC-12 §3.5 floors.
-const FLOORS = {
-  corrections: {
-    precision: 95,
-    recall: 90,
-    f1: 92,
-  },
-  recall: {
-    recallAt3: 60,
-    lexicalRecallAt3: 95,
-    lexicalPrecision: 60,
-    falseRecallMax: 10,
-  },
-  recallAliases: {
-    recallAt3: 95,
-    synonymRecallAt3: 95,
-    bilingualRecallAt3: 95,
-    falseRecallMax: 10,
-  },
-  e2e: {
-    expectedRuleRecallRate: 85,
-    passRateOn: 85,
-    recurrenceRateMax: 15,
-    knowledgeFixRate: 80,
-    regressionRate: 0,
-  },
-  project: {
-    knowledgeFixRate: 60,
-    regressionRate: 0,
-    falseRecallMax: 20,
-  },
-}
 
 function parseBaseline(argv) {
   let baseline = null
@@ -112,34 +81,69 @@ function main() {
   checkMin('corrections.recall', report.corrections?.recall, FLOORS.corrections.recall)
   checkMin('corrections.f1', report.corrections?.f1, FLOORS.corrections.f1)
 
+  const recall = report.suites?.recall ?? report.recall
+  const recallAliases = report.suites?.recallAliases ?? report.recallAliases
+  const recallEffectiveness = report.suites?.recallEffectiveness ?? report.recallEffectiveness
+
   // 2. Recall baseline + slices
-  checkMin('recall.recallAt3', report.recall?.recallAt3, FLOORS.recall.recallAt3)
-  checkMax('recall.falseRecallRate', report.recall?.falseRecallRate, FLOORS.recall.falseRecallMax)
-  checkMin('recall.bySlice.lexical.recallAt3', report.recall?.bySlice?.lexical?.recallAt3, FLOORS.recall.lexicalRecallAt3)
-  checkMin('recall.bySlice.lexical.precision', report.recall?.bySlice?.lexical?.precision, FLOORS.recall.lexicalPrecision)
-  checkRange('recall.precision', report.recall?.precision)
+  checkMin('recall.recallAt3', recall?.recallAt3, FLOORS.recall.recallAt3)
+  checkMin('recall.mrr', recall?.mrr, FLOORS.recall.mrr)
+  checkMin('recall.ndcgAt3', recall?.ndcgAt3, FLOORS.recall.ndcgAt3)
+  checkMin('recall.precision', recall?.precision, FLOORS.recall.precision)
+  checkMax('recall.falseRecallRate', recall?.falseRecallRate, FLOORS.recall.falseRecallMax)
+  checkMin('recall.bySlice.lexical.recallAt3', recall?.bySlice?.lexical?.recallAt3, FLOORS.recall.lexicalRecallAt3)
+  checkMin('recall.bySlice.lexical.precision', recall?.bySlice?.lexical?.precision, FLOORS.recall.lexicalPrecision)
+  checkRange('recall.precision', recall?.precision)
   for (const slice of ['lexical', 'synonym', 'bilingual']) {
-    checkRange(`recall.bySlice.${slice}.precision`, report.recall?.bySlice?.[slice]?.precision)
+    checkRange(`recall.bySlice.${slice}.precision`, recall?.bySlice?.[slice]?.precision)
   }
-  if (typeof report.recall?.bySlice?.negative?.falseRecallRate !== 'number') {
+  if (typeof recall?.bySlice?.negative?.falseRecallRate !== 'number') {
     failures.push('recall.bySlice.negative.falseRecallRate: expected a number')
   }
 
   // 3. Alias corpus lift
-  checkMin('recallAliases.recallAt3', report.recallAliases?.recallAt3, FLOORS.recallAliases.recallAt3)
+  checkMin('recallAliases.recallAt3', recallAliases?.recallAt3, FLOORS.recallAliases.recallAt3)
   checkMin(
     'recallAliases.bySlice.synonym.recallAt3',
-    report.recallAliases?.bySlice?.synonym?.recallAt3,
+    recallAliases?.bySlice?.synonym?.recallAt3,
     FLOORS.recallAliases.synonymRecallAt3,
   )
   checkMin(
     'recallAliases.bySlice.bilingual.recallAt3',
-    report.recallAliases?.bySlice?.bilingual?.recallAt3,
+    recallAliases?.bySlice?.bilingual?.recallAt3,
     FLOORS.recallAliases.bilingualRecallAt3,
   )
-  checkMax('recallAliases.falseRecallRate', report.recallAliases?.falseRecallRate, FLOORS.recallAliases.falseRecallMax)
+  checkMin('recallAliases.ndcgAt3', recallAliases?.ndcgAt3, FLOORS.recallAliases.ndcgAt3)
+  checkMax('recallAliases.falseRecallRate', recallAliases?.falseRecallRate, FLOORS.recallAliases.falseRecallMax)
 
-  // 4. E2E mock
+  // 4. Recall effectiveness stress suite (P1-03)
+  checkMin('recallEffectiveness.recallAt1', recallEffectiveness?.recallAt1, FLOORS.recallEffectiveness.recallAt1)
+  checkMin('recallEffectiveness.recallAt3', recallEffectiveness?.recallAt3, FLOORS.recallEffectiveness.recallAt3)
+  checkMin('recallEffectiveness.mrr', recallEffectiveness?.mrr, FLOORS.recallEffectiveness.mrr)
+  checkMin('recallEffectiveness.ndcgAt3', recallEffectiveness?.ndcgAt3, FLOORS.recallEffectiveness.ndcgAt3)
+  checkMin('recallEffectiveness.precision', recallEffectiveness?.precision, FLOORS.recallEffectiveness.precision)
+  checkMax(
+    'recallEffectiveness.falseRecallRate',
+    recallEffectiveness?.falseRecallRate,
+    FLOORS.recallEffectiveness.falseRecallMax,
+  )
+  checkMin(
+    'recallEffectiveness.distractorSuppressionRate',
+    recallEffectiveness?.distractorSuppressionRate,
+    FLOORS.recallEffectiveness.distractorSuppressionRate,
+  )
+  checkMin(
+    'recallEffectiveness.bySlice.path_scoped.recallAt3',
+    recallEffectiveness?.bySlice?.path_scoped?.recallAt3,
+    FLOORS.recallEffectiveness.pathScopedRecallAt3,
+  )
+  checkMin(
+    'recallEffectiveness.bySlice.not_when_guard.recallAt3',
+    recallEffectiveness?.bySlice?.not_when_guard?.recallAt3,
+    FLOORS.recallEffectiveness.notWhenGuardRecallAt3,
+  )
+
+  // 5. E2E mock
   checkMin(
     'e2e.on.expectedRuleRecallRate',
     report.e2e?.on?.expectedRuleRecallRate,
@@ -150,7 +154,7 @@ function main() {
   checkMin('e2e.knowledgeFixRate', report.e2e?.knowledgeFixRate, FLOORS.e2e.knowledgeFixRate)
   checkMax('e2e.regressionRate', report.e2e?.regressionRate, FLOORS.e2e.regressionRate)
 
-  // 5. Projects (SPEC-12 requires at least two project benchmarks)
+  // 6. Projects (SPEC-12 requires at least two project benchmarks)
   if (!Array.isArray(report.projects) || report.projects.length < 2) {
     failures.push(`projects: expected at least 2 project benchmarks, got ${Array.isArray(report.projects) ? report.projects.length : 0}`)
   } else {
@@ -161,7 +165,7 @@ function main() {
     }
   }
 
-  // 6. Baseline regression alerts when a baseline report is provided
+  // 7. Baseline regression alerts when a baseline report is provided
   if (baseline) {
     const alerts = report.baselineDiff?.alerts
     if (!Array.isArray(alerts)) {
@@ -180,8 +184,10 @@ function main() {
   }
 
   process.stdout.write(
-    `nebis eval regression gate PASS: recall R@3=${report.recall.recallAt3}% P=${report.recall.precision}% ` +
-      `bilingual R@3=${report.recall.bySlice.bilingual.recallAt3}% FalseRecall=${report.recall.falseRecallRate}% ` +
+    `nebis eval regression gate PASS: recall R@3=${recall.recallAt3}% P=${recall.precision}% ` +
+      `bilingual R@3=${recall.bySlice.bilingual.recallAt3}% FalseRecall=${recall.falseRecallRate}% ` +
+      `effectiveness R@3=${recallEffectiveness.recallAt3}% P=${recallEffectiveness.precision}% ` +
+      `suppression=${recallEffectiveness.distractorSuppressionRate}% ` +
       `FixRate=${report.e2e.knowledgeFixRate}% projects=${report.projects.map((p) => `${p.id}:${p.knowledgeFixRate}%`).join(',')}\n`,
   )
 }

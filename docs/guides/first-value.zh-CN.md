@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | FIRST-VALUE |
-| **状态** | Active（2026-12-27；对应 P0-08 与 P1-02，维护者隔离自动演练通过，真实新用户人工试用未执行） |
+| **状态** | Active（2026-12-28；对应 P0-08、P1-02 与 P1-03，维护者隔离自动演练通过，真实新用户人工试用未执行） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 15 分钟内从安装走到首次可复现的 Capture → Proposal → Review → Recall |
 | **相关入口** | [README 快速上手](../../README.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
@@ -291,8 +291,9 @@ nebis recall "内部包 离线测试" --json
   - `applicability`：`when` / `notWhen` / paths / taskTypes / stack；
   - `provenance.review.proposalId` 指向你在 Review 阶段接受的提案 ID，`provenance.review.status` 为 `"merged"`；
   - `lifecycle.state` 为 `"active"`（不是草稿或被归档）；
-  - `notices`（冲突/过期/低置信度提示，本例应为空）与 `feedback.readCommand`（形如 `nebis usage memory m-…`）。
-- 默认文本输出与预算/排序不变；机器消费请用 `--json`。完整字段契约见 [SPEC-18](../archive/spec-18-recall-result-contract.zh-CN.md)。
+  - `notices`（`conflict`/`duplicate`/`paused`/`expiring-soon`/`low-confidence` 提示，本例应为空）与 `feedback.readCommand`（形如 `nebis usage memory m-…`）。
+- 默认文本输出与预算/排序口径保持兼容；机器消费请用 `--json`。完整字段契约见 [SPEC-18](../archive/spec-18-recall-result-contract.zh-CN.md)。
+- P1-03 边界：冲突或治理暂停项会在 `--preview`/hook 自动召回中被拦住（手动 `recall` 保留供人工复核并带提示），过期/未生效/退役/回滚记忆与非活跃技能不会出现在召回中；`notWhen` 反例命中会过滤候选，目录型 `applicability.paths`（如 `packages/web/**`）也匹配只提到目录的查询。这些是离线词面/概念规则，`npm run eval:gate` 的合成基准与 `recall-quality-p103.mjs` 不代表真实宿主召回效果或 L3 任务收益。
 
 ### 7.2 自动召回预览（无曝光副作用）
 
@@ -450,3 +451,4 @@ EOF
 
 - **2026-12-27**：初版（P0-08）。新增从安装到 Capture → Proposal → Review → Recall 的可复现步骤、成功判定、常见卡点与隔离演练脚本；明确人工/Agent 入口与真实宿主 Hook 的证据边界，衔接 P0-02 `doctor` 诊断、P0-03 恢复手册、P0-04 备份/恢复与 P0-05 Recall 契约；记录维护者隔离演练耗时与真实新用户试用未执行。
 - **2026-12-27（P1-02）**：补充六阶段 Knowledge Lifecycle 状态/下一步提示与失败回退速查（Capture → Reflect → Propose → Verify → Review → Recall），链接 `status.lifecycle`、`today.reflection`、`proposal knowledgeState`、L1/L2/L3 边界与 `packages/cli/test/knowledge-lifecycle.mjs` 端到端隔离剧本；明确该测试不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
+- **2026-12-28（P1-03）**：在 Recall 成功判定中补充 `duplicate`/`paused` 提示与冲突/暂停/过期/非活跃过滤边界、`notWhen` 与目录型 `applicability.paths` 行为，以及离线合成基准不宣称真实宿主/L3 效果的说明；未新增命令或改变默认预算/自动合入策略。

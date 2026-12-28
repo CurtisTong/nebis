@@ -63,6 +63,7 @@
 | `packages/cli/test/adapter-contracts.mjs` | 契约元数据、直接调用 hook、模拟 plugin 模块导出 | 真实宿主触发链 |
 | `packages/cli/test/plugins.mjs` | 进程内模拟 DSH/opencode 事件与上下文 | 真实 DSH / opencode 宿主进程 |
 | `packages/cli/test/knowledge-lifecycle.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE`，用 `record`/`add`/`import`、本地显式回放、`proposal`/`export`/`recall`/`audit` 跑 Knowledge Lifecycle 正常与回退路径 | 真实宿主触发/采集（记录来源仍是 `plugin`/`agent`/`human`），也不是真实新用户试用或 L3 效果评估 |
+| `packages/cli/test/recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE` 的召回边界测试，以及确定性合成语料上的离线召回/效果压力集与 `eval:gate` 回归门禁 | 真实宿主实际召回注入、真实用户任务效果、真实模型收益或 L3 因果证明；合成基准只固定离线回归下限 |
 | `packages/cli/test/zcode-desktop.mjs` | 可选的真机 ZCode 桌面端测试（回环模型桩） | 不能替代当前 P0-06 三宿主的新鲜证据；且不属于 `npm test` 默认执行 |
 
 这些测试仍有价值：它们防止内核在无宿主环境下回归；但 README、支持等级和验证记录中不得称其为“真实宿主 E2E”。
@@ -171,3 +172,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-27（P0-07）**：新增[版本兼容矩阵](./version-compatibility.zh-CN.md)交叉索引，集中承载工作区包版本关系、全部宿主组合与 Node.js 基线；未新增或改写任何宿主实测证据，真实/夹具边界保持 P0-06 口径。
 - **2026-12-27（P0-09）**：核对并完善 P0-06 宿主验证证据与 P0-07 版本矩阵、`VERIFICATION` 元数据及 README 中英文表述的一致性；补充已知局限、首次闭环指南链接，并在缺口表区分 Windows 实机未验证、Node 22 单机实测与 CI 矩阵、真实新用户试用未执行；夹具测试/真实宿主 E2E/历史证据边界保持不变。
 - **2026-12-27（P1-02）**：在夹具测试清单中登记 `packages/cli/test/knowledge-lifecycle.mjs`，明确它是隔离维护者自动剧本，不是真实宿主 E2E 或 L3 效果验证；未新增或改写任何宿主实测证据。
+- **2026-12-28（P1-03）**：在夹具测试清单中登记 `recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs`，明确离线召回质量测试与合成基准门禁不是真实宿主召回注入证据，也不是真实用户或 L3 效果证明；未新增或改写任何宿主实测证据。

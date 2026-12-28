@@ -46,11 +46,12 @@ const BUILTIN_BILINGUAL_CONCEPTS = [
   ['timezone', 'utc', 'iso 8601', 'iso-8601', '时区'],
   ['symlink', 'symbolic link', 'lstat', 'realpath', '符号链接', '软链接', '路径穿越'],
   ['atomic write', 'rename', '原子写入', '半截'],
-  ['loopback', 'localhost', '127.0.0.1', 'cors', '监听地址', '跨源'],
+  ['loopback', 'localhost', '127.0.0.1', 'cors', '监听地址', '跨源', 'local debug', 'dev server', 'developer laptop', 'web dashboard', 'companion ui', 'local http'],
   ['cents', 'payment', 'prices', '金额', '价格', '浮点数', '精度丢失', '小数点'],
   ['tmpdir', 'temporary home', 'personal stores', 'isolated temporary', '个人目录', '隔离本机'],
   ['ddl', 'locking', 'table lock', 'add an index', '锁表', '大表', '加索引'],
-  ['quotation', 'commercial quotation', '报价单', '商务报价', '含税'],
+  ['quotation', 'commercial quotation', '报价单', '商务报价', '含税', '价格明细', '甲方', '必填条款'],
+  ['incident', 'postmortem', 'root cause', '故障', '复盘', '根因', '事后总结'],
 ]
 
 export function normalizeRecallText(text, automatic = false) {
@@ -114,6 +115,45 @@ export function containsPhrase(text, phrase) {
   return false
 }
 
+function noteMatches(note, prompt, queryTerms) {
+  const text = normalizeRecallText(note)
+  if (!text) return { matched: false, overlap: 0, coverage: 0 }
+  const terms = extractTerms(text)
+  if (text.length >= 2 && containsPhrase(prompt, text)) {
+    return { matched: true, overlap: Math.max(1, terms.size), coverage: 1 }
+  }
+  if (!terms.size || !queryTerms.size) return { matched: false, overlap: 0, coverage: 0 }
+  let overlap = 0
+  for (const term of terms) if (queryTerms.has(term)) overlap += 1
+  const coverage = Number((overlap / terms.size).toFixed(3))
+  return { matched: overlap >= 2 && coverage >= 0.75, overlap, coverage }
+}
+
+/**
+ * Offline applicability notes (`when` / `notWhen`). A query that strongly
+ * matches a rule's counter-example is not applicable; a strong `when` match
+ * receives a small, bounded boost. Pure lexical/semantic-term matching, with
+ * no model or network calls.
+ */
+export function evaluateApplicationNotes({ when = '', notWhen = '' } = {}, queryText = '', { automatic = false } = {}) {
+  const prompt = normalizeRecallText(queryText, automatic)
+  const queryTerms = extractTerms(prompt)
+  if (!queryTerms.size) return { applicable: true, boost: 1, reason: null, overlap: 0, coverage: 0 }
+  if (typeof notWhen === 'string' && notWhen.trim()) {
+    const check = noteMatches(notWhen, prompt, queryTerms)
+    if (check.matched) {
+      return { applicable: false, boost: 0, reason: 'not-when-match', matchedNote: 'notWhen', ...check }
+    }
+  }
+  if (typeof when === 'string' && when.trim()) {
+    const check = noteMatches(when, prompt, queryTerms)
+    if (check.matched) {
+      return { applicable: true, boost: 1.1, reason: 'when-match', matchedNote: 'when', ...check }
+    }
+  }
+  return { applicable: true, boost: 1, reason: null, overlap: 0, coverage: 0 }
+}
+
 // ---------------------------------------------------------------------------
 // Knowledge Applicability
 // ---------------------------------------------------------------------------
@@ -153,10 +193,13 @@ export function globToRegExp(pattern) {
 }
 
 export function matchGlob(pattern, filePath) {
-  const target = normalizeSlash(filePath)
-  const pat = normalizeSlash(pattern)
+  const target = normalizeSlash(filePath).replace(/\/+$/, '')
+  const pat = normalizeSlash(pattern).replace(/\/+$/, '')
   if (!target || !pat) return false
   if (globToRegExp(pat).test(target)) return true
+  // A directory-scoped glob such as `packages/web/**` also matches the
+  // directory path itself when a prompt mentions only `packages/web`.
+  if (pat.endsWith('/**') && target === pat.slice(0, -3)) return true
   // Bare basename patterns like `*.sql` or `Dockerfile` also match nested paths.
   if (!pat.includes('/')) {
     return globToRegExp(pat).test(path.posix.basename(target))
@@ -435,7 +478,10 @@ export function scoreHybridDocuments(queryText, docs, { automatic = false, group
         if (!stated.some(present) && phrases.some(present)) bilingualHits += 1
       }
     }
-    const bilingualScore = Math.min(3, bilingualHits * 1.5)
+    // Keep one concept below the default automatic minScore (2) so a single
+    // loose bridge cannot trigger auto-recall on its own; multiple independent
+    // concepts reinforce each other (1.75 each, capped at 4).
+    const bilingualScore = Math.min(4, bilingualHits * 1.75)
     const semanticScore = Number((matchedGroups.length * 2 + aliasScore + bilingualScore).toFixed(3))
 
     // Hybrid fusion: preserve backward-compatible score magnitude while letting

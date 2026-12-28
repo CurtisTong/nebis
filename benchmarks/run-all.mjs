@@ -199,6 +199,10 @@ function availableMetrics(...reports) {
     'suites.recall.recallAt3',
     'suites.recall.precision',
     'suites.recall.falseRecallRate',
+    'suites.recallEffectiveness.recallAt3',
+    'suites.recallEffectiveness.precision',
+    'suites.recallEffectiveness.falseRecallRate',
+    'suites.recallEffectiveness.distractorSuppressionRate',
     'suites.e2e.knowledgeFixRate',
     'suites.e2e.regressionRate',
     'suites.e2e.passRateOn',
@@ -218,6 +222,9 @@ function availableMetrics(...reports) {
 const QUALITY_METRICS = new Set([
   'suites.recall.recallAt3',
   'suites.recall.precision',
+  'suites.recallEffectiveness.recallAt3',
+  'suites.recallEffectiveness.precision',
+  'suites.recallEffectiveness.distractorSuppressionRate',
   'suites.e2e.knowledgeFixRate',
   'suites.e2e.passRateOn',
 ])
@@ -376,6 +383,23 @@ export function buildReport(options = {}) {
     slices: recallAliases.slices,
     bySlice: recallAliases.slices,
   }
+  const recallEffectivenessSummary = {
+    corpus: 'corpus-effectiveness.json',
+    queries: 'queries-effectiveness.jsonl',
+    totalQueries: recallEffectiveness.totalQueries,
+    recallAt1: recallEffectiveness.recallAt1,
+    recallAt3: recallEffectiveness.recallAt3,
+    mrr: recallEffectiveness.mrr,
+    ndcgAt3: recallEffectiveness.ndcgAt3,
+    precision: recallEffectiveness.precision,
+    precisionAtReturned: recallEffectiveness.precisionAtReturned,
+    avgReturnedOnPos: recallEffectiveness.avgReturnedOnPos,
+    falseRecallRate: recallEffectiveness.falseRecallRate,
+    distractorSuppressionRate: recallEffectiveness.distractorSuppressionRate,
+    avgRecalledEstTokens: recallEffectiveness.avgRecalledEstTokens,
+    slices: recallEffectiveness.slices,
+    bySlice: recallEffectiveness.slices,
+  }
   const e2eSummary = {
     corpus: 'corpus.json',
     driver: e2e.driver,
@@ -464,6 +488,7 @@ export function buildReport(options = {}) {
     corrections: correctionsSummary,
     recall: recallSummary,
     recallAliases: recallAliasSummary,
+    recallEffectiveness: recallEffectivenessSummary,
     e2e: e2eSummary,
   }
   if (baseline) report.baselineDiff = baselineDiff(report, baseline)
@@ -484,6 +509,7 @@ function formatMarkdown(report) {
     '| --- | --- | ---: |',
     `| corrections | Precision / Recall / F1 | ${report.suites.corrections.precision} / ${report.suites.corrections.recall} / ${report.suites.corrections.f1} |`,
     `| recall | Recall@3 / Precision / False Recall | ${report.suites.recall.recallAt3} / ${report.suites.recall.precision} / ${report.suites.recall.falseRecallRate} |`,
+    `| recallEffectiveness | Recall@3 / Precision / False Recall / Distractor Suppression | ${report.suites.recallEffectiveness.recallAt3} / ${report.suites.recallEffectiveness.precision} / ${report.suites.recallEffectiveness.falseRecallRate} / ${report.suites.recallEffectiveness.distractorSuppressionRate} |`,
     `| e2e | Fix Rate / Regression Rate / Pass ON | ${report.suites.e2e.knowledgeFixRate ?? 'n/a'} / ${report.suites.e2e.regressionRate} / ${report.suites.e2e.passRateOn} |`,
     '',
     '## Projects',

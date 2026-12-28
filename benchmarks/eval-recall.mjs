@@ -10,7 +10,7 @@
  *   node benchmarks/eval-recall.mjs [--corpus <path>] [--queries <path>] [--limit 3] [--json] [--show-errors <n>]
  */
 
-import { spawnSync } from 'node:child_process'
+import { runCliSync as spawnSync } from './cli-runner.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'

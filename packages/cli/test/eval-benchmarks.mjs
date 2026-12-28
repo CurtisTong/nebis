@@ -187,6 +187,10 @@ test('run-all: schema 1 report includes sliced precision, fix/regression rates, 
   assert.equal(report.driver, 'mock')
   assert.ok(report.suites.recall.bySlice.lexical && report.suites.recall.bySlice.synonym &&
     report.suites.recall.bySlice.bilingual && report.suites.recall.bySlice.negative)
+  assert.ok(report.suites.recallEffectiveness && report.recallEffectiveness)
+  for (const key of ['recallAt1', 'recallAt3', 'mrr', 'ndcgAt3', 'precision', 'falseRecallRate', 'distractorSuppressionRate']) {
+    assert.equal(report.recallEffectiveness[key], report.suites.recallEffectiveness[key], `mirror mismatch: ${key}`)
+  }
   assert.equal(report.suites.e2e.regressionRate, 0)
   assert.ok(report.suites.e2e.knowledgeFixRate >= 80)
   assert.ok(report.projects.length >= 2)
@@ -220,6 +224,7 @@ test('run-all: --baseline computes deltas, alerts, markdown, and --fail-on-regre
     const report = JSON.parse(res.stdout)
     assert.equal(report.baselineDiff.baselineGeneratedAt, previous.generatedAt)
     assert.equal(report.baselineDiff.metrics['suites.recall.recallAt3'].deltaPp, -5)
+    assert.ok(Object.hasOwn(report.baselineDiff.metrics, 'suites.recallEffectiveness.recallAt3'))
     assert.ok(report.baselineDiff.alerts.some((alert) => alert.metric === 'suites.recall.recallAt3' && alert.reason === 'quality-drop'))
     assert.ok(report.baselineDiff.alerts.some((alert) => alert.metric === 'suites.e2e.knowledgeFixRate' && alert.reason === 'quality-drop'))
     assert.ok(fs.existsSync(outPath))

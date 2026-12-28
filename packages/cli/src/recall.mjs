@@ -19,6 +19,7 @@ import { exists, sha256 } from './util.mjs'
 import {
   confidenceFactor,
   evaluateApplicability,
+  evaluateApplicationNotes,
   extractContextPaths,
   normalizeApplicability,
   resolveConfidence,
@@ -180,6 +181,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   const pool = []
   const seenSkills = new Set([INDEX_SKILL, MEMORY_SKILL])
   const seenClaims = new Set()
+  const duplicateClaimKeys = new Set()
   const knownClaims = new Set()
   const warnings = []
   const weights = new Map()
@@ -222,12 +224,20 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
           return cachedHash
         }
         if (seen?.size && seen.has(historyId(scopes[0], scope, `memory:${entry.id}@${hashOf()}`))) knownClaims.add(key)
-        if (!claim || !key || seenClaims.has(key)) continue
+        if (!claim || !key) continue
+        if (seenClaims.has(key)) {
+          duplicateClaimKeys.add(key)
+          continue
+        }
         const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === 'string') : []
         if (activeStacks.size > 0) {
           const declared = tags.length > 0 || Array.isArray(entry.stack) ? declaredMemoryStacks(entry, tags) : []
           if (!stackAllowed(activeStacks, declared)) continue
         }
+        const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
+        const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
+        const noteApplicability = evaluateApplicationNotes({ when, notWhen }, text, { automatic: Boolean(documents) })
+        if (!noteApplicability.applicable) continue
         const hasApplicability = entry.applicability !== undefined || entry.paths !== undefined ||
           entry.taskTypes !== undefined || entry.os !== undefined || entry.languages !== undefined
         const declaredApplicability = normalizeApplicability(entry)
@@ -236,8 +246,6 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
           : { applicable: true, boost: 1 }
         if (!applicability.applicable) continue
         documents?.push({ kind: 'memory', scope, id: entry.id, text: entry.claim })
-        const when = typeof entry.when === 'string' ? oneLine(entry.when).trim() : ''
-        const notWhen = typeof entry.notWhen === 'string' ? oneLine(entry.notWhen).trim() : ''
         const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter((a) => typeof a === 'string') : []
         const confidence = resolveConfidence(entry, { kind: 'memory', scope })
         const explicitConfidence = entry.confidence !== undefined || ['T2', 'T3'].includes(String(entry.verificationTier ?? '').toUpperCase())
@@ -280,7 +288,7 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
             truncated: claim.length > 500,
             confidence,
             explicitConfidence,
-            applicabilityBoost: applicability.boost,
+            applicabilityBoost: applicability.boost * noteApplicability.boost,
             ...(applicability.matchedPaths ? { matchedPaths: applicability.matchedPaths } : {}),
             ...(when ? { when } : {}),
             ...(notWhen ? { notWhen } : {}),
@@ -309,7 +317,9 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
       if (seenSkills.has(name)) continue
       // 先确定同名技能的来源，不能因某个旧版本更匹配就绕过覆盖关系。
       seenSkills.add(name)
-      if (skill.status === 'deprecated') continue
+      // Inactive skill states (archived/revoked/proposed/historical) must not
+      // enter recall; only current active/published skills are eligible.
+      if (['deprecated', 'archived', 'historical', 'revoked', 'rolled_back', 'retired', 'proposed', 'pending'].includes(skill.status)) continue
       const sourceRoot = team ? (skill.sourceRoot ?? team.root) : layout(scope, { cwd }).root
       if (documents && (team || scope === 'builtin') && !withinSkillSource(sourceRoot, file)) {
         warnings.push(`${scope}: skipped skill outside source directory`)
@@ -402,15 +412,21 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
   // Offline Hybrid Retrieval across the active candidate pool
   const scores = scoreHybridDocuments(text, pool.map((p) => p.doc), { automatic: Boolean(documents), groups })
   const candidates = []
-  const matchedClaimKeys = new Set()
+  const matchedClaimKeys = new Map()
+  const candidateClaimKeys = new Map()
   const detailSeeds = new Map()
   for (let i = 0; i < pool.length; i += 1) {
     const { key, meta, versionOf } = pool[i]
     const relevance = scores[i]
     if (!relevance.score && !(documents && meta.mandatory === true)) continue
     if (key) {
-      if (matchedClaimKeys.has(key)) continue
-      matchedClaimKeys.add(key)
+      const primary = matchedClaimKeys.get(key)
+      if (primary) {
+        duplicateClaimKeys.add(key)
+        const primarySeed = detailSeeds.get(primary)
+        if (primarySeed) primarySeed.duplicate = true
+        continue
+      }
     }
     const candidate = {
       ...meta,
@@ -419,7 +435,18 @@ function lookup(text, cwd, scopes, limit, { now = Date.now(), documents, seen, t
     }
     candidate.knowledgeId = `${candidate.kind}:${candidate.id}@${candidate.version}`
     detailSeeds.set(candidate, pool[i].detailsSeed)
+    if (key) {
+      matchedClaimKeys.set(key, candidate)
+      candidateClaimKeys.set(candidate, key)
+    }
     candidates.push(candidate)
+  }
+  // Cross-scope duplicates removed during pool construction still need a
+  // duplicate hint on the surviving item for manual review.
+  for (const hit of candidates) {
+    const seed = detailSeeds.get(hit)
+    const key = candidateClaimKeys.get(hit)
+    if (seed && key && duplicateClaimKeys.has(key)) seed.duplicate = true
   }
 
   for (const hit of candidates) {

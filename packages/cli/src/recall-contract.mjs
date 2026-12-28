@@ -61,9 +61,28 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, polic
   const soon = seed.kind === 'memory' && expiresSoon(validUntil, now, windowDays)
   const confidence = typeof hit.confidence === 'number' ? hit.confidence : (typeof seed.confidence === 'number' ? seed.confidence : null)
 
+  const projectedState = seed.kind === 'memory'
+    ? projectMemoryState(
+        { status: seed.review?.status ?? 'merged', validFrom, validUntil },
+        { today: now, expiryWindowDays: windowDays, policyAction },
+      ).state
+    : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }, { policyAction }).state
+
   const notices = []
   if (seed.conflict === true) {
     notices.push({ code: 'conflict', severity: 'warning', message: 'Conflicts with another active rule; review with nebis conflicts.' })
+  }
+  if (seed.duplicate === true) {
+    notices.push({ code: 'duplicate', severity: 'info', message: 'Another active item shares this normalized claim and was deduplicated; review duplicates before relying on it.' })
+  }
+  if (projectedState === 'Paused') {
+    notices.push({
+      code: 'paused',
+      severity: 'warning',
+      message: policyAction === 'pause'
+        ? 'Paused by governance policy; withheld from automatic recall and available only for manual review.'
+        : 'Not currently active; withheld from automatic recall.',
+    })
   }
   if (soon) {
     notices.push({ code: 'expiring-soon', severity: 'info', message: `Valid until ${validUntil}; review or extend before it expires.` })
@@ -71,13 +90,6 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, polic
   if (confidence !== null && confidence < 0.45) {
     notices.push({ code: 'low-confidence', severity: 'info', message: `Confidence ${confidence} is low; verify before relying on it.` })
   }
-
-  const projectedState = seed.kind === 'memory'
-    ? projectMemoryState(
-        { status: seed.review?.status ?? 'merged', validFrom, validUntil },
-        { today: now, expiryWindowDays: windowDays, policyAction },
-      ).state
-    : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }, { policyAction }).state
   const readCommand = `nebis usage ${seed.kind} ${seed.id}${seed.scope === 'project' ? '' : ` --scope ${seed.scope}`}`
   return {
     knowledgeId,
