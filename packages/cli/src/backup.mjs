@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { exists, sha256Bytes } from './util.mjs'
+import { JSONL_TAIL_STATES, inspectJsonlTail, reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.mjs'
 
 export const BACKUP_FORMAT = 'nebis.backup'
 export const BACKUP_SCHEMA = 1
@@ -305,7 +306,7 @@ function currentFiles(root) {
 }
 
 /** Compute a restore plan from a verified backup without touching the store. */
-export function planRestore({ backupDir, root }) {
+export function planRestore({ backupDir, root, exact = false }) {
   const verified = readBackup(backupDir)
   const { manifest } = verified
   const targetFiles = currentFiles(root)
@@ -326,7 +327,7 @@ export function planRestore({ backupDir, root }) {
   }
   const inBackup = new Set(manifest.entries.map((entry) => entry.path))
   const extra = [...targetFiles.values()]
-    .filter((entry) => !inBackup.has(entry.path))
+    .filter((entry) => !inBackup.has(entry.path) && !entry.path.startsWith('.restore-quarantine/'))
     .sort((a, b) => a.path.localeCompare(b.path))
   const counts = {
     create: changes.filter((entry) => entry.action === 'create').length,
@@ -336,6 +337,7 @@ export function planRestore({ backupDir, root }) {
   }
   return {
     dryRun: true,
+    mode: exact ? 'exact' : 'safe',
     scope: manifest.scope,
     root,
     backupDir: verified.backupDir,
@@ -372,7 +374,103 @@ function writeBufferAtomic(target, bytes, mode) {
 }
 
 /** Apply a previously computed restore plan. Extra current files are never deleted. */
-export function applyRestore({ plan, backupDir }) {
+/**
+ * Check Store, Ledger, and Proposal consistency after a restore completes.
+ */
+export function verifyRestoredStoreConsistency({ root }) {
+  const storeIssues = []
+  const proposalIssues = []
+  const ledgerFile = path.join(root, 'ledger.jsonl')
+  const memoryFile = path.join(root, 'memory.jsonl')
+
+  const memoryEntries = []
+  if (exists(memoryFile)) {
+    const tail = inspectJsonlTail(memoryFile)
+    if (tail.state === JSONL_TAIL_STATES.TORN) {
+      storeIssues.push({ code: 'memory-torn-tail', file: 'memory.jsonl', detail: `${tail.tailBytes} incomplete trailing byte(s)` })
+    }
+    const rawLines = fs.readFileSync(memoryFile, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    for (let i = 0; i < rawLines.length; i += 1) {
+      try {
+        memoryEntries.push(JSON.parse(rawLines[i]))
+      } catch (err) {
+        storeIssues.push({ code: 'memory-invalid-json', file: 'memory.jsonl', line: i + 1, detail: err.message })
+      }
+    }
+  }
+
+  const readProposalBucket = (bucket) => {
+    const dir = path.join(root, 'proposals', bucket)
+    if (!exists(dir)) return []
+    const items = []
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue
+      try {
+        items.push(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')))
+      } catch (err) {
+        proposalIssues.push({ code: 'proposal-invalid-json', file: `proposals/${bucket}/${name}`, detail: err.message })
+      }
+    }
+    return items
+  }
+
+  const mergedProposals = readProposalBucket('merged')
+  const rolledBackProposals = readProposalBucket('rolled_back')
+  const skillsDir = path.join(root, 'skills')
+  const skills = exists(skillsDir)
+    ? fs.readdirSync(skillsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && exists(path.join(skillsDir, d.name, 'SKILL.md')))
+        .map((d) => d.name)
+    : []
+  const skillSet = new Set(skills)
+  const memoryIds = new Set(memoryEntries.map((m) => m?.id).filter(Boolean))
+
+  for (const p of mergedProposals) {
+    if (p.scope === 'skill' && typeof p.target === 'string' && !skillSet.has(p.target)) {
+      proposalIssues.push({
+        code: 'merged-skill-missing',
+        id: p.id,
+        detail: `merged proposal ${p.id} references skill ${p.target}, which is absent from skills/`,
+      })
+    }
+    if (p.scope === 'memory' && typeof p.memoryId === 'string' && !memoryIds.has(p.memoryId)) {
+      proposalIssues.push({
+        code: 'merged-memory-missing',
+        id: p.id,
+        detail: `merged proposal ${p.id} references memoryId ${p.memoryId}, which is absent from memory.jsonl`,
+      })
+    }
+  }
+
+  const ledgerTail = inspectJsonlTail(ledgerFile)
+  const ledgerVerify = verifyLedgerIntegrity(ledgerFile)
+  const reconciliation = reconcileLedgerWithStore({
+    ledgerFile,
+    mergedProposals,
+    rolledBackProposals,
+    memoryEntries,
+    skills,
+  })
+
+  const storeOk = storeIssues.length === 0
+  const proposalsOk = proposalIssues.length === 0
+  const ledgerOk = ledgerTail.state !== JSONL_TAIL_STATES.TORN && ledgerVerify.ok && reconciliation.ok
+
+  return {
+    ok: storeOk && proposalsOk && ledgerOk,
+    store: { ok: storeOk, issues: storeIssues },
+    proposals: { ok: proposalsOk, issues: proposalIssues },
+    ledger: {
+      ok: ledgerOk,
+      tailState: ledgerTail.state,
+      mode: ledgerVerify.mode,
+      issues: ledgerVerify.issues,
+      reconciliation,
+    },
+  }
+}
+
+export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }) {
   const verified = readBackup(backupDir)
   const byPath = new Map(verified.manifest.entries.map((entry) => [entry.path, entry]))
   let written = 0
@@ -389,5 +487,30 @@ export function applyRestore({ plan, backupDir }) {
     writeBufferAtomic(target, bytes, entry.mode)
     written += 1
   }
-  return { ...plan, dryRun: false, written: true, restored: written }
+  const quarantinedExtra = []
+  let quarantineDir = null
+  if (exact && Array.isArray(plan.extra) && plan.extra.length > 0) {
+    const stamp = `${Date.now().toString(36)}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`
+    quarantineDir = path.join(plan.root, '.restore-quarantine', stamp)
+    for (const extra of plan.extra) {
+      assertSafeTarget(plan.root, extra.path)
+      const src = path.join(plan.root, ...extra.path.split('/'))
+      if (!exists(src)) continue
+      const dest = path.join(quarantineDir, ...extra.path.split('/'))
+      fs.mkdirSync(path.dirname(dest), { recursive: true })
+      fs.renameSync(src, dest)
+      quarantinedExtra.push(extra.path)
+    }
+  }
+  const consistency = verifyRestoredStoreConsistency({ root: plan.root })
+  return {
+    ...plan,
+    dryRun: false,
+    written: true,
+    mode: exact ? 'exact' : 'safe',
+    restored: written,
+    quarantinedExtra,
+    quarantineDir,
+    consistency,
+  }
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, layout, listProposals } from './store.mjs'
+import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, assertNoPendingStoreTx, layout, listProposals } from './store.mjs'
 import { oneLine } from './text.mjs'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.mjs'
 import { summarizeQueue } from './views.mjs'
@@ -211,7 +211,7 @@ function pinnedVersions(scope, opts, paths, onError) {
       if (reachable.has(fromProposal)) pinned.add(entry.before)
       continue
     }
-    if (reason.startsWith('restore:')) pinned.add(entry.before)
+    if (reason.startsWith('restore:') || reason.startsWith('rollback:')) pinned.add(entry.before)
   }
   return pinned
 }
@@ -404,6 +404,9 @@ export function applyGc(plan, { write = false } = {}) {
       stats: { file: plan.stats?.file ?? null, planned: plan.stats?.rows?.length ?? 0, recorded: 0 },
     }
   }
+  // Enforce the pending-transaction fence inside applyGc itself so direct
+  // programmatic callers cannot bypass the CLI-level guard.
+  assertNoPendingStoreTx(plan.scope, { cwd: plan.cwd, home: plan.home })
   const removed = []
   const warnings = [...(plan.warnings ?? [])]
   // Deleting a batch deletes the only record that it produced nothing, and a
@@ -423,22 +426,26 @@ export function applyGc(plan, { write = false } = {}) {
     alreadyRecorded.add('*')
   }
   for (const file of plan.plans.batches ?? []) {
+    let batch
     try {
-      const batch = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (typeof batch?.produced !== 'number') continue
-      if (alreadyRecorded.has('*') || alreadyRecorded.has(batch.id)) continue
-      appendLedger(plan.scope, {
-        ts: nowIso(),
-        scope: plan.scope,
-        event: 'batch:pruned',
-        id: batch.id ?? null,
-        produced: batch.produced,
-        records: Array.isArray(batch.records) ? batch.records.length : 0,
-      }, { cwd: plan.cwd, home: plan.home })
-      alreadyRecorded.add(batch.id)
+      batch = JSON.parse(fs.readFileSync(file, 'utf8'))
     } catch {
       /* a batch that cannot be read leaves no verdict behind */
+      continue
     }
+    if (typeof batch?.produced !== 'number') continue
+    if (alreadyRecorded.has('*') || alreadyRecorded.has(batch.id)) continue
+    // Ledger write failure (e.g. torn tail) must fail closed rather than
+    // silently deleting the batch without recording its verdict.
+    appendLedger(plan.scope, {
+      ts: nowIso(),
+      scope: plan.scope,
+      event: 'batch:pruned',
+      id: batch.id ?? null,
+      produced: batch.produced,
+      records: Array.isArray(batch.records) ? batch.records.length : 0,
+    }, { cwd: plan.cwd, home: plan.home })
+    alreadyRecorded.add(batch.id)
   }
   for (const files of Object.values(plan.plans)) {
     for (const file of files) {

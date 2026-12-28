@@ -92,9 +92,10 @@ export function cmdBackup(flags, args, cwd) {
 }
 
 export function cmdRestore(flags, args, cwd) {
-  if (args.length !== 1) die('usage: nebis ops restore <backup-dir> [--scope project|user] [--write] [--json]', 2)
+  if (args.length !== 1) die('usage: nebis ops restore <backup-dir> [--scope project|user] [--exact] [--write] [--json]', 2)
   const home = os.homedir()
   const backupDir = path.resolve(cwd, args[0])
+  const exact = Boolean(flags.exact)
   try {
     const verified = readBackup(backupDir)
     const manifestScope = verified.manifest.scope
@@ -104,7 +105,7 @@ export function cmdRestore(flags, args, cwd) {
     const scope = manifestScope
     const root = layout(scope, { cwd, home }).root
     const freshPlan = () => {
-      const plan = planRestore({ backupDir, root })
+      const plan = planRestore({ backupDir, root, exact })
       if (flags.write && plan.pendingTransaction) {
         throw new BackupError(
           `store has an unfinished transaction journal at ${path.join(root, '.tx', 'active.json')}; ` +
@@ -114,25 +115,36 @@ export function cmdRestore(flags, args, cwd) {
       return plan
     }
     const result = flags.write
-      ? withStoreLock(scope, () => applyRestore({ plan: freshPlan(), backupDir }), { cwd, home })
+      ? withStoreLock(scope, () => applyRestore({ plan: freshPlan(), backupDir, exact }), { cwd, home })
       : freshPlan()
     const changed = result.changes.filter((entry) => entry.action !== 'unchanged')
+    const modeLabel = result.mode === 'exact' ? 'exact (extra files quarantined)' : 'safe (extra files preserved)'
     const lines = [
-      result.dryRun ? 'restore plan (dry run — add --write to apply)' : 'restore complete',
+      result.dryRun ? `restore plan (${modeLabel}, dry run — add --write to apply)` : `restore complete (${modeLabel})`,
       `scope: ${scope}`,
       `backup: ${backupDir} (created ${result.manifest.createdAt ?? 'unknown'})`,
       `target: ${root}`,
-      `changes: create ${result.counts.create}, update ${result.counts.update}, unchanged ${result.counts.unchanged}, preserved extra ${result.counts.extra}`,
+      `changes: create ${result.counts.create}, update ${result.counts.update}, unchanged ${result.counts.unchanged}, ${result.mode === 'exact' ? 'quarantine' : 'preserved'} extra ${result.counts.extra}`,
       ...changed.map((entry) => `  ${entry.action} ${entry.path} (${entry.size} bytes${entry.action === 'update' ? `, was ${entry.currentSize} bytes` : ''})`),
       ...(result.extra.length > 0
         ? [
-            'preserved (not in backup; left untouched to avoid deleting newer data):',
+            result.mode === 'exact'
+              ? 'extra files (not in backup; moved to .restore-quarantine/ in exact mode):'
+              : 'preserved (not in backup; left untouched in safe mode — use --exact to quarantine them):',
             ...result.extra.map((entry) => `  ${entry.path} (${entry.size} bytes)`),
           ]
         : []),
       ...(result.pendingTransaction
         ? [
             `WARNING — target has an unfinished transaction journal at ${path.join(root, '.tx', 'active.json')}; --write will refuse until \`nebis doctor --recover-tx --write\` runs`,
+          ]
+        : []),
+      ...(!result.dryRun && result.consistency
+        ? [
+            `post-restore consistency: ${result.consistency.ok ? 'ok' : 'issues detected'} ` +
+              `(store=${result.consistency.store.ok ? 'ok' : result.consistency.store.issues.length}, ` +
+              `proposals=${result.consistency.proposals.ok ? 'ok' : result.consistency.proposals.issues.length}, ` +
+              `ledger=${result.consistency.ledger.ok ? 'ok' : 'mismatch/damaged'})`,
           ]
         : []),
       ...(result.dryRun
@@ -142,6 +154,7 @@ export function cmdRestore(flags, args, cwd) {
     out(
       {
         dryRun: result.dryRun,
+        mode: result.mode,
         scope,
         root,
         backupDir,
@@ -150,6 +163,9 @@ export function cmdRestore(flags, args, cwd) {
         counts: result.counts,
         changes: result.changes,
         extra: result.extra,
+        quarantinedExtra: result.dryRun ? [] : (result.quarantinedExtra ?? []),
+        quarantineDir: result.dryRun ? null : (result.quarantineDir ?? null),
+        consistency: result.dryRun ? null : (result.consistency ?? null),
         pendingTransaction: result.pendingTransaction,
         verified: true,
         written: !result.dryRun,

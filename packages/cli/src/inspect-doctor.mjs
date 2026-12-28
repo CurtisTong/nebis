@@ -658,9 +658,9 @@ export function cmdDoctor(flags, cwd) {
     if (exists(layout(scope, { cwd }).root)) {
       ledgerReconciliation[scope] = reconcileLedgerWithStore({
         ledgerFile: file,
-        mergedProposals: listProposals(scope, 'merged', { cwd }),
-        rolledBackProposals: listProposals(scope, 'rolled_back', { cwd }),
-        memoryEntries: readMemory(scope, { cwd }),
+        mergedProposals: listProposals(scope, 'merged', { cwd, onError: () => {} }),
+        rolledBackProposals: listProposals(scope, 'rolled_back', { cwd, onError: () => {} }),
+        memoryEntries: readMemory(scope, { cwd, onError: () => {} }),
         skills: listSkills(scope, { cwd }),
       })
     }

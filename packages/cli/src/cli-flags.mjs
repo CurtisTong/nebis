@@ -12,6 +12,7 @@ export function commandFlagError(command, flags, args) {
     html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
     'recover-tx': 'doctor',
     'repair-ledger': 'doctor',
+    exact: 'restore',
     skills: 'doctor',
     'skill-admissions': 'report',
   }

@@ -86,7 +86,7 @@ Usage: nebis <command> [options]
 
   init                    create the store for a scope (default: project)
   ops backup [dir]        preview or create a store backup outside the store (--write)
-  ops restore <dir>       preview or restore a store backup (--write, preview first)
+  ops restore <dir>       preview or restore a store backup (--write, --exact)
   add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
@@ -189,6 +189,7 @@ Options:
   --verify                with publish status: ask the team brain whether each page is still there
   --recover-tx            with doctor: preview or quarantine (--write) a stuck/corrupted transaction journal
   --repair-ledger         with doctor: preview or repair (--write) a torn ledger.jsonl final line
+  --exact                 with ops restore: quarantine extra files not in the backup into .restore-quarantine/
   --skills                with doctor: include the per-skill trust report (JSON and text)
   --skill-admissions      with report: include the offline skill admission audit from ledger.jsonl
   --show <hash>           with gaps: show up to 3 local session references
@@ -256,7 +257,7 @@ function assertNoRepeatedFlags(argv) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--exact', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name) && name !== '--changed' && name !== '--id') {
@@ -363,6 +364,7 @@ export async function main(argv = process.argv.slice(2)) {
         verify: { type: 'boolean', default: false },
         'recover-tx': { type: 'boolean', default: false },
         'repair-ledger': { type: 'boolean', default: false },
+        exact: { type: 'boolean', default: false },
         skills: { type: 'boolean', default: false },
         'skill-admissions': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
