@@ -300,7 +300,9 @@ function buildRecord(item, session, cwd, ts, source = 'human') {
   )
 }
 
-function buildDraftProposal(item, id, session, ts) {
+function buildDraftProposal(item, id, session, ts, observationId = null) {
+  const evidenceEntry = { session, step: 1, signal: 'S2' }
+  if (typeof observationId === 'string' && observationId !== '') evidenceEntry.observationId = observationId
   const base = {
     ts,
     id,
@@ -310,7 +312,7 @@ function buildDraftProposal(item, id, session, ts) {
     confidence: item.confidence,
     kind: item.kind,
     claim: item.claim,
-    evidence: [{ session, step: 1, signal: 'S2' }],
+    evidence: [evidenceEntry],
   }
   if (item.beforeAfter) base.beforeAfter = item.beforeAfter
   if (item.scope === 'memory') {
@@ -405,7 +407,7 @@ export async function cmdImport(flags, args, cwd, readStdin) {
     const record = buildRecord(item, session, cwd, ts, source)
     let proposal = null
     if (draft) {
-      proposal = buildDraftProposal(item, previewIds[idx], session, ts)
+      proposal = buildDraftProposal(item, previewIds[idx], session, ts, record.id)
       try {
         assertProposalShape(proposal)
       } catch (err) {

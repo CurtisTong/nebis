@@ -108,6 +108,9 @@ escalation from a serious one without opening the file.
   belongs to a different session than the evidence entry declares.
 - `evidence-observation-signal-mismatch(<id:signal>)`: the cited observation
   did not contain the signal the evidence entry claims.
+- `evidence-not-independent(<sessions-or-tasks>)`: multiple evidence entries
+  share the same session or task id; duplicate citations from one session/task
+  do not count as independent evidence and do not inflate derived confidence.
 - `replay-candidate-unbound`: the run named no candidate body at all (no
   `candidate.artifact` in the card, or a run written before the field), so
   nothing ties its numbers to the patch. `--force` still lets a human decide.

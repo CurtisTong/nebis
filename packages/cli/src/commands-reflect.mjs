@@ -12,7 +12,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { MEMORY_SKILL, applyExport, generateIndexSkill, generateMemorySkill, planExport, selectTargets, targetRoot, tierOf } from './export.mjs'
 import { isLearnable, summarize } from './record.mjs'
-import { confidenceWordOf } from './lifecycle.mjs'
+import { activeMemory, confidenceWordOf, isFixture } from './lifecycle.mjs'
+import { detectConflicts } from './conflicts.mjs'
+import { writeJsonAtomic } from './util.mjs'
 import { RiskError, classify, passesGate } from './risk.mjs'
 import { discoverProjectRoot, findProjectRoot } from './scope.mjs'
 import { ValidationError, assertProposalShape } from './validate.mjs'
@@ -268,8 +270,55 @@ function autoExportMemory(scope, config, cwd) {
   }
 }
 
+function quarantinePendingProposal(scope, proposal, reason, cwd) {
+  const paths = layout(scope, { cwd })
+  const file = path.join(paths.pending, `${proposal.id}.json`)
+  if (!fs.existsSync(file)) return false
+  const existing = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (existing?.quarantine?.reason === reason) return false
+  const at = nowIso()
+  const updated = {
+    ...existing,
+    quarantine: {
+      reason,
+      at,
+      source: 'auto-merge',
+    },
+  }
+  writeJsonAtomic(file, updated, { fsync: true })
+  appendLedger(
+    scope,
+    {
+      ts: at,
+      scope,
+      event: 'proposal:quarantined',
+      id: proposal.id,
+      reason,
+      source: 'auto-merge',
+    },
+    { cwd },
+  )
+  return true
+}
+
+function activeMemoryConflictKeys(scope, proposal, entries) {
+  const docs = []
+  for (const row of activeMemory(entries)) {
+    if (isFixture(row) || typeof row.claim !== 'string' || typeof row.id !== 'string') continue
+    docs.push({ kind: 'memory', scope, id: row.id, text: row.claim })
+  }
+  docs.push({ kind: 'memory', scope, id: proposal.id, text: String(proposal.claim ?? '') })
+  const conflicts = detectConflicts(docs).filter((item) =>
+    item.sources.some((src) => src.id === proposal.id),
+  )
+  return [...new Set(conflicts.map((item) => item.key))]
+}
+
 export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null) {
-  const teamMode = config?.teamMode === true || config?.teamPolicyInvalid === true
+  if (config?.teamPolicyInvalid === true) {
+    return { enabled: false, merged: [], skipped: [] }
+  }
+  const teamMode = config?.teamMode === true
   // Team policy wins over both local config and a plugin's `submission.auto`:
   // an invalid or disallowed team policy always disables auto-merge.
   const enabled =
@@ -282,7 +331,9 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
   if (!result.enabled) return result
   const openedAt = Date.parse(batch?.created ?? '')
   if (!Number.isFinite(openedAt)) return result
-  const candidates = submission?.candidates ?? listProposals(scope, 'pending', { cwd }).filter((proposal) => {
+  const allPending = listProposals(scope, 'pending', { cwd })
+  const pendingSkills = allPending.filter((proposal) => proposal.scope === 'skill')
+  const candidates = submission?.candidates ?? allPending.filter((proposal) => {
     const when = Date.parse(proposal?.ts ?? '')
     return Number.isFinite(when) && when >= openedAt && proposal.scope === 'memory' && proposal.action === 'add'
   })
@@ -291,7 +342,10 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
   const usage = submission?.usage ?? observedSessions(scope, cwd)
   const observed = observedSessionSet(usage)
   for (const proposal of candidates) {
-    const skip = (reason) => result.skipped.push({ id: proposal.id, reason })
+    const skip = (reason, { quarantine = false } = {}) => {
+      if (quarantine) quarantinePendingProposal(scope, proposal, reason, cwd)
+      result.skipped.push({ id: proposal.id, reason })
+    }
     try {
       assertProposalShape(proposal)
     } catch (err) {
@@ -300,6 +354,11 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
         continue
       }
       throw err
+    }
+    if (pendingSkills.length > 0) {
+      const ids = pendingSkills.slice(0, 3).map((item) => oneLine(item.id)).join(', ')
+      skip(`pending-skill-changes(${ids})`, { quarantine: true })
+      continue
     }
     const declared = proposal.confidence
     if (declared !== 'medium' && declared !== 'high') {
@@ -322,7 +381,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       ),
     ]
     if (unseen.length > 0) {
-      skip(`evidence-not-observed(${unseen.slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
+      skip(`evidence-not-observed(${unseen.slice(0, 3).map((session) => oneLine(session)).join(', ')})`, { quarantine: true })
       continue
     }
     // A declared confidence is the author's own word, and this is the one path
@@ -335,7 +394,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
       ? submissionSkipReason(proposal, submission)
       : evidenceSkipReason(proposal, usage, batch)
     if (blocked) {
-      skip(blocked)
+      skip(blocked, { quarantine: true })
       continue
     }
     const derived = confidenceWordOf(proposal)
@@ -343,7 +402,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
     // a mechanical signal or at least two observations, from independent
     // trusted sessions. A `high` declaration still has to be earned.
     if (derived === 'low' || (declared === 'high' && derived !== 'high')) {
-      skip(`confidence-not-earned(${derived})`)
+      skip(`confidence-not-earned(${derived})`, { quarantine: true })
       continue
     }
     let risk
@@ -353,17 +412,22 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
         skip('interrupted-memory-change')
         continue
       }
+      const conflictKeys = activeMemoryConflictKeys(scope, proposal, entries)
+      if (conflictKeys.length > 0) {
+        skip(`memory-conflict(${conflictKeys.slice(0, 3).map((key) => oneLine(key)).join(', ')})`, { quarantine: true })
+        continue
+      }
       if (!submission) applyMemoryHistory(proposal, entries)
       risk = classify(proposal, config, usage, { cwd })
     } catch (err) {
       if (err instanceof RiskError) {
-        skip(`risk-refused(${oneLine(err.message)})`)
+        skip(`risk-refused(${oneLine(err.message)})`, { quarantine: true })
         continue
       }
       throw err
     }
     if (risk.risk !== 'low') {
-      skip(`risk-${risk.risk}(${risk.escalate.join(', ') || 'rule'})`)
+      skip(`risk-${risk.risk}(${risk.escalate.join(', ') || 'rule'})`, { quarantine: true })
       continue
     }
     const gate = passesGate(proposal, config, null)

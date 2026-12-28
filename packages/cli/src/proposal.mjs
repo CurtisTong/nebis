@@ -200,9 +200,18 @@ export function cmdProposal(flags, args, cwd) {
     // judgements about content.
     const observed = observedSessions(scope, cwd)
     const evidenceProvenance = (Array.isArray(found.evidence) ? found.evidence : []).map((entry) => {
-      const counts = observed.observedLayerCounts?.[entry?.session]?.[entry?.signal] ?? {}
+      const exactId = typeof entry?.observationId === 'string' && entry.observationId !== '' ? entry.observationId : null
+      const exactRecord = exactId && observed.observedRecords && Object.hasOwn(observed.observedRecords, exactId)
+        ? observed.observedRecords[exactId]
+        : null
+      const counts = exactRecord
+        ? { [exactRecord.source ?? 'unknown']: 1 }
+        : exactId
+          ? {}
+          : (observed.observedLayerCounts?.[entry?.session]?.[entry?.signal] ?? {})
       const observedTotal = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0)
       return {
+        ...(exactId ? { observationId: exactId } : {}),
         session: entry?.session ?? null,
         step: entry?.step ?? null,
         signal: entry?.signal ?? null,
@@ -240,6 +249,9 @@ export function cmdProposal(flags, args, cwd) {
       notes.push(
         `team replay policy changed since this run was recorded (run ${runReplayPolicyHash.slice(0, 12)} vs current ${currentReplayPolicyHash.slice(0, 12)}); verify isolation and verification requirements before accepting`,
       )
+    }
+    if (found.quarantine && typeof found.quarantine === 'object') {
+      notes.push(`auto-merge quarantined (${found.quarantine.reason ?? 'unknown'} at ${found.quarantine.at ?? 'unknown'}); review before accepting`)
     }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
     const verificationStatus = verificationStatusOf(found)

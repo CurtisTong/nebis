@@ -82,10 +82,47 @@ export function lifecycleSummary(entries, today = null) {
  * `replay` is accepted for future use and deliberately unused: a replay measures
  * a skill body, and a memory claim has none.
  */
-export function confidenceOf(entry) {
+/**
+ * Deduplicate proposal evidence by independent session (and taskId when
+ * present) so multiple citations from the same session or task cannot inflate
+ * derived confidence.
+ */
+export function independentEvidenceOf(entry) {
   const evidence = Array.isArray(entry?.evidence) ? entry.evidence.filter(Boolean) : []
-  const observations = evidence.length
-  const mechanical = evidence.some((item) => item.signal === 'S1')
+  const seenSessions = new Set()
+  const seenTasks = new Set()
+  const independent = []
+  let duplicateSessions = 0
+  let duplicateTasks = 0
+  for (const item of evidence) {
+    const session = typeof item?.session === 'string' && item.session.trim() !== '' ? item.session.trim() : null
+    const taskId = typeof item?.taskId === 'string' && item.taskId.trim() !== '' ? item.taskId.trim() : null
+    if (session && seenSessions.has(session)) {
+      duplicateSessions += 1
+      continue
+    }
+    if (taskId && seenTasks.has(taskId)) {
+      duplicateTasks += 1
+      continue
+    }
+    if (session) seenSessions.add(session)
+    if (taskId) seenTasks.add(taskId)
+    independent.push(item)
+  }
+  return {
+    evidence,
+    independent,
+    duplicateSessions,
+    duplicateTasks,
+    distinctSessions: seenSessions.size,
+    distinctTasks: seenTasks.size,
+  }
+}
+
+export function confidenceOf(entry) {
+  const { evidence, independent, duplicateSessions, duplicateTasks } = independentEvidenceOf(entry)
+  const observations = independent.length
+  const mechanical = independent.some((item) => item.signal === 'S1')
   const projects = Array.isArray(entry?.promotedFrom) ? entry.promotedFrom.filter(Boolean).length : 0
   let score = 0.25 + 0.1 * Math.min(observations, 4)
   if (mechanical) score += 0.1
@@ -96,7 +133,14 @@ export function confidenceOf(entry) {
   score = Math.min(0.95, Math.max(0.05, score))
   return {
     confidence: Number(score.toFixed(2)),
-    basis: { observations, mechanical, projects },
+    basis: {
+      observations,
+      rawObservations: evidence.length,
+      duplicateSessions,
+      duplicateTasks,
+      mechanical,
+      projects,
+    },
   }
 }
 
@@ -116,6 +160,28 @@ export function confidenceWordOf(entry) {
   if (confidence >= 0.7) return 'high'
   if (confidence >= 0.45) return 'medium'
   return 'low'
+}
+
+const CONFIDENCE_RANK = Object.freeze({ low: 0, medium: 1, high: 2 })
+
+/**
+ * Distinguish a proposal's declared confidence from its evidence-derived
+ * confidence without altering the proposal object.
+ */
+export function evaluateConfidence(entry) {
+  const declared = typeof entry?.confidence === 'string' && entry.confidence in CONFIDENCE_RANK
+    ? entry.confidence
+    : 'low'
+  const derivedResult = confidenceOf(entry)
+  const derived = confidenceWordOf(entry)
+  const overclaimed = CONFIDENCE_RANK[declared] > CONFIDENCE_RANK[derived]
+  return {
+    declared,
+    derived,
+    score: derivedResult.confidence,
+    overclaimed,
+    basis: derivedResult.basis,
+  }
 }
 
 /**

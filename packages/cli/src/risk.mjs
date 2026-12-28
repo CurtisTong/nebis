@@ -9,6 +9,8 @@
  * risk-gates; this module keeps classification and re-exports the public API.
  */
 import { oneLine } from './text.mjs'
+import { evaluateConfidence } from './lifecycle.mjs'
+import { evaluateEvidenceIndependence } from './evidence-trust.mjs'
 import { hasValidBeforeAfter } from './validate.mjs'
 import { observedSessionMembership } from './observed.mjs'
 import { DEFAULTS, resolveSkillVerification, validateBudget } from './risk-config.mjs'
@@ -365,12 +367,30 @@ export function classify(proposal, config = {}, usage = {}, opts = {}) {
       escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
     }
   }
+  const evidenceList = Array.isArray(proposal.evidence) ? proposal.evidence : []
+  const independence = evaluateEvidenceIndependence(evidenceList, usage.observedRecords)
+  if (evidenceList.length > 1 && !independence.independent) {
+    const dupes = [...independence.duplicateSessions, ...independence.duplicateTasks]
+      .slice(0, 3)
+      .map((item) => oneLine(item))
+      .join(', ')
+    escalate.push(`evidence-not-independent(${dupes})`)
+  }
+  const confidenceSummary = evaluateConfidence(proposal)
   const budget = validateBudget(usage, cfg)
   if (!budget.ok) escalate.push(budget.reason)
   if (critical) risk = 'critical'
   else if (escalate.length > 0) risk = 'high'
 
-  return { risk, escalate }
+  return {
+    risk,
+    escalate,
+    confidenceAssessment: {
+      declared: confidenceSummary.declared,
+      derived: confidenceSummary.derived,
+      overclaimed: confidenceSummary.overclaimed,
+    },
+  }
 }
 
 export function hasRuleBypassText(proposal) {
