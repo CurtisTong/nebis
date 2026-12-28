@@ -129,6 +129,16 @@ node scripts/verify-host-e2e.mjs all --json
 
 本文档保留真实宿主 E2E 的证据细节；跨 Agent 知识复用（同一本地 store 迁移、导出、召回与不回退）的真实三宿主证据、opencode 2.x 能力差异和失败诊断见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)（2026-12-28，脚本 `scripts/verify-cross-agent-reuse.mjs`）。包版本关系、全部宿主（含预览/未验证项）与 Node.js 基线的集中索引见[版本兼容矩阵](./version-compatibility.zh-CN.md)，三份文档由 `host-support.mjs`、`version-compatibility.mjs` 与 `cross-agent-reuse.mjs` 测试共同守卫。
 
+### 3.5 本机真实项目接入实测补充（2026-12-28，脱敏）
+
+2026-12-28 在本机真实开发项目（路径与会话 ID 均已脱敏）使用当前源码版 CLI 与真实宿主完成三宿主接入复核：
+
+| 宿主 | 接入内容与脱敏结果 | 边界说明 |
+| --- | --- | --- |
+| Claude Code | 项目级 `.claude/settings.json`（`UserPromptSubmit` / `PostToolUse` / `SessionEnd`）+ `.claude/skills/nebis-memory` 导出；真实会话后 `doctor --json` 刷新为 `verdict=live`；`report --skill-admissions --json` 验证账本哈希链与团队准入事件（`warnings: []`）。 | 维护者本机真实项目复核，不替代或改写 P0-06 隔离回环 E2E 基线，不构成 L3 效果证明。 |
+| opencode | 项目级 `.opencode/plugin/nebis.js` + `.opencode/skill/nebis-memory` 导出；新会话原生加载项目版 `nebis-memory`，轮次结束后队列写入 `source=plugin, tool=opencode, usageKind=turn` 及完整 token 统计，`doctor --skills --json` 刷新为 `verdict=live`。 | opencode 2.x 不支持自动召回注入，知识复用来自宿主原生加载 `.opencode/skill/`；插件默认调用 `PATH` 上的 `nebis`（可用 `NEBIS_CMD` / `NEBIS_CMD_ARGS` 指定版本）。 |
+| Codex CLI | `0.180.0`：项目级 `.codex/hooks.json`（`UserPromptSubmit` / `SessionEnd`，`timeout: 3`）+ `.codex/skills/nebis-memory` 导出；`recall --preview` 命中规则，`doctor` 显示已配置与准入。 | 项目级新命令变更后仍须在交互界面运行 `/hooks` 授信，再跑新会话确认项目级 Hook 触发；本次不改写 P0-06 的 `0.179.0` 隔离基线记录。 |
+
 ---
 
 ## 4. 后续复核与新增宿主核对清单
@@ -145,9 +155,10 @@ node scripts/verify-host-e2e.mjs all --json
 
 ### 4.1 手工复核要点（脚本之外）
 
-- **Claude Code**：`nebis adapters --apply --write --scope user --tool claude-code --auto-recall`；确认真实 `claude -p` 会话后队列有 `tool=claude-code,source=native-hook`，`doctor --json` 为 `live`。
-- **Codex CLI**：写 `~/.codex/hooks.json` 后在 Codex 中运行 `/hooks` 授信；确认真实 `codex exec` 会话有 `tool=codex,source=native-hook` 记录，且未使用绕过授信参数。
-- **opencode**：`nebis adapters --apply --write --scope project --tool opencode` 写出 `.opencode/plugin/nebis.js`；确认 `opencode run --standalone` 会话结束后队列有 `tool=opencode,source=plugin` 记录（记录子进程允许在宿主退出后短暂完成写入）。
+- **Claude Code**：`nebis setup --tool claude-code --scope project --write`（或 `--scope user`）与 `nebis export --tool claude-code --write`；确认真实会话后队列有 `tool=claude-code,source=native-hook`，`doctor --json` 为 `live`。
+- **Codex CLI**：写入 `.codex/hooks.json`（或 `~/.codex/hooks.json`）后必须在 Codex 交互界面运行 `/hooks` 授信（命令变更后需重新授信）；确认真实 `codex exec` 或交互会话有 `tool=codex,source=native-hook` 记录，且未使用绕过授信参数。若在受限沙箱内运行 `setup --write`，原子临时文件写入可能被拦截，可先预览再在允许项目写入的环境中落盘。
+- **opencode**：`nebis adapters --apply --write --scope project --tool opencode` 写出 `.opencode/plugin/nebis.js`，再运行 `nebis export --tool opencode --scope project --write` 导出至 `.opencode/skill/` 供 2.x 原生加载；确认会话结束后队列有 `tool=opencode,source=plugin` 记录（记录子进程允许在宿主退出后短暂完成写入）。插件默认调用 `PATH` 上的 `nebis`，本地源码调试时需确认 `PATH` 指向一致或通过 `NEBIS_CMD` / `NEBIS_CMD_ARGS` 指定。
+- **避免双层作用域重复触发**：Claude Code、Codex CLI 与 opencode 均会同时加载项目级与用户级配置（例如 `.claude/settings.json` 与 `~/.claude/settings.json`）；正式使用时建议按习惯只保留一层，避免同一轮次重复注入或重复入队。
 
 ---
 
@@ -179,3 +190,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-28（P1-03）**：在夹具测试清单中登记 `recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs`，明确离线召回质量测试与合成基准门禁不是真实宿主召回注入证据，也不是真实用户或 L3 效果证明；未新增或改写任何宿主实测证据。
 - **2026-12-28（P1-04）**：关联[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)，并在夹具测试清单登记 `packages/cli/test/cross-agent-reuse.mjs`；明确其为离线夹具，真实三宿主迁移/导出/召回/不回退证据由 `scripts/verify-cross-agent-reuse.mjs` 在 2026-12-28 用 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 产生；opencode 2.x 仅记录轮次、不使用自动召回注入声明；P0-06 既有证据与支持等级不变。
 - **2026-12-28（P1-09/P1-03）**：在缺口表登记场景化文档/概念负担的真实用户试用未执行，以及离线召回质量为合成夹具指标；未新增或改写任何宿主实测证据，真实宿主 E2E 口径保持不变。
+- **2026-12-28**：新增 §3.5 本机真实项目接入实测补充（脱敏记录 Claude Code、opencode 与 Codex CLI `0.180.0` 接入复核与边界），并在 §4.1 补充双层作用域并存、opencode `.opencode/skill/` 原生加载与 `PATH` 核对、Codex `/hooks` 授信与沙箱写盘要点；不改写 P0-06 隔离回环 E2E 基线与宿主支持等级。

@@ -105,6 +105,8 @@ nebis init
 写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`T1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
 - **Codex CLI**：写入后在 Codex 中运行 `/hooks` 信任该钩子（修改 `--command` 后需重新信任）。
+- **opencode**：运行 `nebis export --tool opencode --write` 将 `nebis-memory` 与技能导出到 `.opencode/skill/` 供 2.x 原生加载（2.x 仅通过插件记录轮次；插件默认调用 `PATH` 上的 `nebis`，可通过 `NEBIS_CMD` / `NEBIS_CMD_ARGS` 覆盖）。
+- **避免项目级与用户级重复触发**：Claude Code、Codex CLI 与 opencode 会同时加载项目级与用户级配置；除刻意双写外，每个宿主建议只保留其中一层接线。
 - **ZCode**：写入后请在 ZCode 设置中核对工作区钩子信任状态。
 - **不全局安装（直接使用 `npx`）**：`npx @nebis/nebis` 只在本次进程临时生效，宿主 shell 找不到 `nebis`，因此必须显式传入完整 `--command`；先不加 `--write` 预览，确认后再加 `--write` 落盘（不要在没有 `--command` 时用 `npx` 运行 `setup --write`）：
 

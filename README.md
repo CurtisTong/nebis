@@ -103,6 +103,8 @@ The first-batch stable pilot hosts are **Claude Code, Codex CLI and opencode** (
 Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`. WorkBuddy has no public hook surface, so it is MCP-only (`T1`): `capture` is model-called and recorded as `source: "agent"`, never as a native hook. See [the WorkBuddy quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 - **Codex CLI**: After `--write`, open Codex and run `/hooks` to trust the hook (and re-trust if `--command` changes).
+- **opencode**: Run `nebis export --tool opencode --write` so opencode 2.x loads `nebis-memory` and skills natively from `.opencode/skill/` (2.x records turns via plugin only; the plugin invokes `nebis` on `PATH` unless `NEBIS_CMD` / `NEBIS_CMD_ARGS` are set).
+- **Avoid duplicate hooks across scopes**: Claude Code, Codex CLI and opencode load both project and user configs when both exist; keep one scope wired per host unless you intentionally want both active.
 - **ZCode**: Check workspace hook trust in ZCode settings after `--write`.
 - **Without global install (`npx`)**: `npx @nebis/nebis` is only available in that process, so the host shell cannot find `nebis`; supply an explicit `--command` and preview before adding `--write` (do not run `setup --write` through `npx` without `--command`):
 
