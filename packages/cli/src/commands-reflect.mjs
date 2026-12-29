@@ -369,7 +369,7 @@ export function autoMergeMemoryAdds(scope, batch, config, cwd, submission = null
     // human. An empty retained queue cannot vouch for anything, so it is not
     // "nothing contradicted the claim" — there is no evidence at all.
     if (observed.size === 0) {
-      skip('no-observed-session')
+      skip('no-observed-session', { quarantine: true })
       continue
     }
     const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []

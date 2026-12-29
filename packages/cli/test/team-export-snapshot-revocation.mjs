@@ -29,7 +29,7 @@ function runCli(args, { cwd, env }) {
   return spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8' })
 }
 
-function makeTeamRepo(dir, { id, version = '1.0.0', extendsList = [], skills = {} }) {
+function makeTeamRepo(dir, { id, version = '1.0.0', extendsList = [], policy = {}, skills = {} }) {
   fs.mkdirSync(path.join(dir, 'skills'), { recursive: true })
   const manifestSkills = {}
   for (const [name, spec] of Object.entries(skills)) {
@@ -53,7 +53,7 @@ function makeTeamRepo(dir, { id, version = '1.0.0', extendsList = [], skills = {
     name: id,
     version,
     ...(extendsList.length > 0 ? { extends: extendsList } : {}),
-    policy: {},
+    policy,
     skills: manifestSkills,
   }
   fs.writeFileSync(path.join(dir, 'nebis-team.json'), JSON.stringify(manifest, null, 2))
@@ -161,6 +161,17 @@ test('Pack export enforces mandatory team policy precedence, writes pack-manifes
   assert.equal(secEntry?.level, 'team', 'mandatory team policy must win over project shadow in export --pack')
   assert.ok(fs.existsSync(path.join(outDir, 'team-helper.zip')))
 
+  // A single-skill export must not truncate the manifest's view of the other
+  // zips that remain in the pack directory.
+  const single = runCli(
+    ['--scope', 'project', 'export', '--pack', 'workbuddy', '--skill', 'sec-policy', '--write', '--json'],
+    { cwd: project, env },
+  )
+  assert.equal(single.status, 0, `${single.stdout}\n${single.stderr}`)
+  const manifestAfterSingle = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.ok(manifestAfterSingle.files.some((f) => f.skill === 'sec-policy'))
+  assert.ok(manifestAfterSingle.files.some((f) => f.skill === 'team-helper'), 'single-skill export must retain other manifest entries')
+
   // Now revoke team-helper in team manifest.
   makeTeamRepo(teamDir, {
     id: 'acme-team',
@@ -183,4 +194,77 @@ test('Pack export enforces mandatory team policy precedence, writes pack-manifes
   const pack2Json = JSON.parse(pack2.stdout)
   assert.ok(pack2Json.files.some((f) => f.name === 'team-helper.zip' && f.action === 'remove'))
   assert.ok(pack2Json.warnings.some((w) => w.includes('host caches')))
+  const manifest2 = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.ok(manifest2.files.some((f) => f.skill === 'sec-policy'))
+  assert.ok(!manifest2.files.some((f) => f.skill === 'team-helper'), 'manifest must drop the pruned revoked zip')
+
+  // Put team-helper back, export it, then deny it. Admission refusal must remove
+  // the denied zip and update the manifest so the pack is not reported stale.
+  makeTeamRepo(teamDir, {
+    id: 'acme-team',
+    version: '1.0.2',
+    skills: {
+      'sec-policy': { text: teamMandatoryBody, mandatory: true, kind: 'policy' },
+      'team-helper': { text: teamNormalBody },
+    },
+  })
+  const pack3 = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
+  assert.equal(pack3.status, 0, `${pack3.stdout}\n${pack3.stderr}`)
+  assert.ok(fs.existsSync(path.join(outDir, 'team-helper.zip')))
+  const manifestBeforeRefusal = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.ok(manifestBeforeRefusal.files.some((f) => f.skill === 'team-helper'))
+
+  makeTeamRepo(teamDir, {
+    id: 'acme-team',
+    version: '1.0.3',
+    policy: { skills: { deniedSkills: ['team-helper'] } },
+    skills: {
+      'sec-policy': { text: teamMandatoryBody, mandatory: true, kind: 'policy' },
+      'team-helper': { text: teamNormalBody },
+    },
+  })
+  const refused = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
+  assert.equal(refused.status, 3, `${refused.stdout}\n${refused.stderr}`)
+  const refusedJson = JSON.parse(refused.stdout)
+  assert.ok(refusedJson.files.some((f) => f.name === 'team-helper.zip' && f.action === 'remove'))
+  assert.equal(fs.existsSync(path.join(outDir, 'team-helper.zip')), false, 'denied skill zip must be pruned on refusal')
+  const manifestRefused = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.ok(manifestRefused.files.some((f) => f.skill === 'sec-policy'))
+  assert.ok(!manifestRefused.files.some((f) => f.skill === 'team-helper'), 'manifest must drop the refused zip')
+  assert.equal(
+    manifestRefused.manifestVersion,
+    manifestBeforeRefusal.manifestVersion,
+    'refusal manifest update must preserve prior manifestVersion instead of attributing legacy zips to the refused policy',
+  )
+  assert.equal(
+    manifestRefused.policyHash,
+    manifestBeforeRefusal.policyHash,
+    'refusal manifest update must preserve prior policyHash instead of attributing legacy zips to the refused policy',
+  )
+  assert.equal(
+    inspectPackManifestRevocations(path.join(project, '.nebis', 'exports'), ['team-helper']).length,
+    0,
+    'a removed zip must not be reported as a stale pack',
+  )
+
+  // If a denied zip cannot be removed (e.g. replaced by a symlink triggering
+  // packOutputFileError), the manifest must retain the entry so revocation
+  // audit does not miss the remaining file on disk.
+  fs.writeFileSync(manifestPath, JSON.stringify(manifestBeforeRefusal, null, 2) + '\n')
+  const decoyTarget = path.join(project, 'decoy.zip')
+  fs.writeFileSync(decoyTarget, 'decoy')
+  fs.symlinkSync(decoyTarget, path.join(outDir, 'team-helper.zip'))
+  const refusedUnremoved = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
+  assert.equal(refusedUnremoved.status, 3, `${refusedUnremoved.stdout}\n${refusedUnremoved.stderr}`)
+  assert.equal(fs.lstatSync(path.join(outDir, 'team-helper.zip')).isSymbolicLink(), true, 'symlinked zip is not deleted')
+  const manifestStillTracked = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.ok(
+    manifestStillTracked.files.some((f) => f.skill === 'team-helper'),
+    'manifest must keep entries for zips that were not actually removed',
+  )
+  assert.equal(
+    inspectPackManifestRevocations(path.join(project, '.nebis', 'exports'), ['team-helper']).length,
+    1,
+    'unremoved zip must still be reported as a stale pack',
+  )
 })

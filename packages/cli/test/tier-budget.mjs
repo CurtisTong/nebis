@@ -105,6 +105,26 @@ test('降级不会删除第三方路径，执行计划前会再次核对链接�
   assert.ok(fs.lstatSync(dest).isDirectory())
 })
 
+test('项目常驻副本接管已导出的团队快照链接，移除项目副本后恢复团队快照', (t) => {
+  const { store, links, write, exportSkills } = fixture(t)
+  write('shared', 'core', '团队', 'team')
+  exportSkills('--write')
+  const dest = path.join(links, 'shared')
+  const snapshots = fs.realpathSync(path.join(store, 'exports', 'snapshots'))
+  assert.ok(fs.realpathSync(dest).startsWith(`${snapshots}${path.sep}`))
+
+  write('shared', 'core', '项目')
+  const takeover = exportSkills()
+  assert.ok(takeover.plans.some((plan) => plan.skill === 'shared' && plan.action === 'remove' && plan.source.includes('snapshots')))
+  assert.ok(takeover.plans.some((plan) => plan.skill === 'shared' && plan.action === 'create' && plan.level === 'project'))
+  exportSkills('--write')
+  assert.equal(fs.realpathSync(dest), fs.realpathSync(path.join(store, 'skills', 'shared')))
+
+  fs.rmSync(path.join(store, 'skills', 'shared'), { recursive: true, force: true })
+  exportSkills('--write')
+  assert.ok(fs.realpathSync(dest).startsWith(`${snapshots}${path.sep}`))
+})
+
 test('14 个按需技能在首次导出前后都只占一个索引，新增常驻技能不会超限', (t) => {
   const { links, write, run, propose, exportSkills } = fixture(t)
   for (let i = 0; i < 14; i++) write(`area-${i}`, 'domain', 'x'.repeat(650))

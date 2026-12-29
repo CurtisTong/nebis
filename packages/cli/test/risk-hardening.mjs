@@ -134,12 +134,19 @@ test('P1-1: mandatory team skills cannot be overridden by project in export, rec
     fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${desc}\n---\n\nProject body.\n`)
   }
 
-  // 1. Export: mandatory skill links to team dir; optional skill links to project dir
+  // 1. Export: mandatory skill links to an immutable team snapshot; optional skill links to project dir
   const exp = f.run(['export', '--write', '--json'], { env })
   assert.equal(exp.status, 0, exp.stderr)
   const secLink = fs.realpathSync(path.join(f.project, '.agents', 'skills', 'sec-policy'))
   const optLink = fs.realpathSync(path.join(f.project, '.agents', 'skills', 'opt-guide'))
-  assert.equal(secLink, fs.realpathSync(path.join(teamDir, 'skills', 'sec-policy')))
+  assert.ok(
+    secLink.startsWith(`${fs.realpathSync(path.join(f.project, '.nebis', 'exports', 'snapshots'))}${path.sep}`),
+    `mandatory team skill must link to its immutable snapshot, got ${secLink}`,
+  )
+  assert.equal(
+    fs.readFileSync(path.join(secLink, 'SKILL.md'), 'utf8'),
+    fs.readFileSync(path.join(teamDir, 'skills', 'sec-policy', 'SKILL.md'), 'utf8'),
+  )
   assert.equal(optLink, fs.realpathSync(path.join(f.project, '.nebis', 'skills', 'opt-guide')))
 
   // 2. Recall: mandatory skill resolves to team scope; optional resolves to project scope

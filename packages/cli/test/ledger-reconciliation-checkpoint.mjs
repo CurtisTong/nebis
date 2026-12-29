@@ -39,7 +39,7 @@ function makeSandbox(t) {
   return { root, project, paths: layout('project', { cwd: project }) }
 }
 
-test('Ledger reconciliation: clean store reconciles ok, and detects missing events, orphans, and unrecorded skills/memory', (t) => {
+test('Ledger reconciliation: clean store reconciles ok, and detects missing merged events and unrecorded skills', (t) => {
   const { project, paths } = makeSandbox(t)
   const proposal = {
     id: 'p-20261228-301',
@@ -87,6 +87,32 @@ test('Ledger reconciliation: clean store reconciles ok, and detects missing even
   const codes = drifted.mismatches.map((m) => m.code)
   assert.ok(codes.includes('unrecorded-skill'))
   assert.ok(codes.includes('missing-merged-event'))
+})
+
+test('Ledger reconciliation: an active promoted memory entry is backed by memory:promote', (t) => {
+  const { paths } = makeSandbox(t)
+  const entry = {
+    id: 'm-20261228-777',
+    status: 'merged',
+    claim: 'Promoted across two projects.',
+    kind: 'rule',
+    project: null,
+    promotedFrom: ['/repo/a', '/repo/b'],
+  }
+  appendLedgerRecord(paths.ledger, {
+    ts: '2026-12-28T00:00:04.000Z',
+    scope: 'project',
+    event: 'memory:promote',
+    id: entry.id,
+    claim: entry.claim,
+    projects: entry.promotedFrom,
+  })
+  const result = reconcileLedgerWithStore({
+    ledgerFile: paths.ledger,
+    memoryEntries: [entry],
+  })
+  assert.equal(result.ok, true, JSON.stringify(result.mismatches))
+  assert.deepEqual(result.mismatches, [])
 })
 
 test('Ledger checkpoints: Ed25519 signing/verification and full-chain rewrite detection boundary', (t) => {

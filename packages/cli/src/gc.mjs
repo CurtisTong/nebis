@@ -204,14 +204,26 @@ function pinnedVersions(scope, opts, paths, onError) {
       .filter(Boolean),
   )
   for (const entry of ledger) {
-    if (typeof entry?.before !== 'string') continue
-    const reason = typeof entry.reason === 'string' ? entry.reason : ''
+    const reason = typeof entry?.reason === 'string' ? entry.reason : ''
+    const hasBefore = typeof entry?.before === 'string'
     const fromProposal = /proposal:([^\s]+)/.exec(reason)?.[1]
     if (fromProposal) {
-      if (reachable.has(fromProposal)) pinned.add(entry.before)
+      if (hasBefore && reachable.has(fromProposal)) pinned.add(entry.before)
       continue
     }
-    if (reason.startsWith('restore:') || reason.startsWith('rollback:')) pinned.add(entry.before)
+    if (reason.startsWith('restore:')) {
+      if (hasBefore) pinned.add(entry.before)
+      // A real `proposal rollback` writes `restore:<targetHash> (rollback:<id>)`.
+      // Pin the restored target too, not only the body that was replaced, so
+      // retention cannot prune a version a rollback still names even when
+      // `before` was null (restoring a previously deleted skill).
+      if (reason.includes('(rollback:')) {
+        const target = /^restore:([a-f0-9]{12})\b/.exec(reason)?.[1]
+        if (target) pinned.add(target)
+      }
+      continue
+    }
+    if (hasBefore && reason.startsWith('rollback:')) pinned.add(entry.before)
   }
   return pinned
 }
@@ -421,9 +433,9 @@ export function applyGc(plan, { write = false } = {}) {
       if (entry?.event === 'batch:pruned' && typeof entry.id === 'string') alreadyRecorded.add(entry.id)
     }
   } catch {
-    /* an unreadable ledger cannot tell us what is recorded; writing nothing is
-       safer than writing duplicates */
-    alreadyRecorded.add('*')
+    /* Keep the recorded set empty. An unreadable ledger must not look like
+       "everything was already recorded": the batch verdict append below then
+       fails closed before any batch file is deleted. */
   }
   for (const file of plan.plans.batches ?? []) {
     let batch
@@ -434,7 +446,7 @@ export function applyGc(plan, { write = false } = {}) {
       continue
     }
     if (typeof batch?.produced !== 'number') continue
-    if (alreadyRecorded.has('*') || alreadyRecorded.has(batch.id)) continue
+    if (alreadyRecorded.has(batch.id)) continue
     // Ledger write failure (e.g. torn tail) must fail closed rather than
     // silently deleting the batch without recording its verdict.
     appendLedger(plan.scope, {

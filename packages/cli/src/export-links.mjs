@@ -317,8 +317,8 @@ export function planExport(
   const snapshotsRoot = path.join(storeRoot, 'exports', 'snapshots')
   const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter(Boolean))]
   const isSnapshotForSkill = (targetPath, skill) => {
-    const resolved = path.resolve(targetPath)
-    const rel = path.relative(snapshotsRoot, resolved)
+    const resolved = realOrSelf(targetPath)
+    const rel = path.relative(realOrSelf(snapshotsRoot), resolved)
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
     const parts = rel.split(path.sep)
     return parts.length === 2 && parts[1] === skill
@@ -399,9 +399,13 @@ export function planExport(
       if (!uninstall && entry.tier !== 'core') {
         const dest = path.join(root, skill)
         if (!isLink(dest, lstat(dest))) continue
-        // 旧链接可能来自被项目遮蔽的团队副本，只清理导出器直接指向的来源。
+        // 旧链接可能来自被项目遮蔽的团队副本、团队源目录或历史不可变快照；
+        // 只清理导出器直接指向的来源。
         const teamSource = teamByName.get(skill)?.dir
-        const previous = [source, teamSource].find((candidate) => candidate && linksToSource(dest, candidate))
+        const resolvedLink = linkTarget(dest, fs.readlinkSync(dest))
+        const previous =
+          [source, teamSource].find((candidate) => candidate && linksToSource(dest, candidate)) ??
+          (matchesManagedTeamSource(resolvedLink, skill) ? resolvedLink : null)
         if (!previous) continue
         const reason = `loaded on demand (${entry.tier}) via ${INDEX_SKILL}`
         plans.push({
@@ -501,6 +505,40 @@ export function planExport(
           }
         }
       }
+      // A project copy wins over an optional team copy. If the current link
+      // still points at a team source or an older snapshot, replace it rather
+      // than treating our previous export as a foreign conflict.
+      if (!uninstall && entry.level === 'project' && planned.action === 'conflict') {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (current && isLink(dest, current)) {
+          const resolvedLink = linkTarget(dest, fs.readlinkSync(dest))
+          if (matchesManagedTeamSource(resolvedLink, skill)) {
+            plans.push({
+              target: target.id,
+              label: target.label,
+              root,
+              skill,
+              source: resolvedLink,
+              dest,
+              action: 'remove',
+              level: 'team',
+              reason: 'project copy now shadows the team skill',
+              note: 'project copy now shadows the team skill',
+            })
+            plans.push({
+              ...planned,
+              action: 'create',
+              source,
+              reason: null,
+              level: entry.level,
+              ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
+              note: 'shadows the team copy',
+            })
+            continue
+          }
+        }
+      }
       // If a mandatory team policy replaces an existing nebis store symlink
       // (e.g. project exported a same-name skill before the team marked it
       // mandatory), remove the shadowed store link first and relink to team.
@@ -530,6 +568,39 @@ export function planExport(
             ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
             mandatory: true,
             note: 'mandatory team policy overrides project copy',
+          })
+          continue
+        }
+      }
+      // Once a shadowing project copy is gone, the team copy becomes the
+      // effective one again. Replace the stale link into the project store
+      // (which may now resolve to nothing) with the team skill's link.
+      if (!uninstall && entry.level === 'team' && planned.action === 'conflict') {
+        const dest = path.join(root, skill)
+        const current = lstat(dest)
+        if (current && isLink(dest, current) && linksToSource(dest, path.join(storeSkills, skill))) {
+          plans.push({
+            target: target.id,
+            label: target.label,
+            root,
+            skill,
+            source: path.join(storeSkills, skill),
+            dest,
+            action: 'remove',
+            level: scope,
+            reason: 'team copy now takes precedence over the removed project copy',
+            note: 'team copy now takes precedence',
+          })
+          plans.push({
+            ...planned,
+            action: 'create',
+            source,
+            ...(entry.snapshotSource ? { snapshotSource: entry.snapshotSource } : {}),
+            reason: null,
+            level: 'team',
+            ...(entry.packageDigest ? { packageDigest: entry.packageDigest } : {}),
+            ...(entry.mandatory === true ? { mandatory: true } : {}),
+            ...(entry.assetClass ? { assetClass: entry.assetClass } : {}),
           })
           continue
         }
@@ -657,4 +728,3 @@ export function findRevokedTeamLinks(teamRoots = [], snapshotsRoot = null, revok
   }
   return hits
 }
-

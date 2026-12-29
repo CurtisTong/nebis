@@ -74,6 +74,9 @@ test('Evidence independence: duplicate sessions and duplicate taskIds do not inf
   assert.equal(evalConf.declared, 'high')
   assert.equal(evalConf.derived, 'low')
   assert.equal(evalConf.overclaimed, true)
+  const undeclared = evaluateConfidence({ evidence: [{ session: 's1', step: 1, signal: 'S2' }] })
+  assert.equal(undeclared.declared, null)
+  assert.equal(undeclared.overclaimed, false)
 
   const sameTask = {
     confidence: 'medium',
@@ -251,4 +254,34 @@ test('Auto-merge quarantines memory adds when conflicts or pending skill changes
   const quarantinedClean = listProposals('project', 'pending', { cwd: project }).find((p) => p.id === cleanMemoryProposal.id)
   assert.ok(quarantinedClean?.quarantine)
   assert.equal(readMemory('project', { cwd: project }).filter((m) => m.proposal === cleanMemoryProposal.id).length, 0)
+
+  // 4. With no retained session at all, evidence cannot be verified: the
+  // proposal is quarantined rather than silently passing over.
+  const empty = makeSandbox(t)
+  const emptyBatch = { id: 'b-20261228-test02', created: new Date(Date.now() - 5000).toISOString(), records: [] }
+  writeBatch('project', emptyBatch, { cwd: empty.project })
+  const noObservedProposal = {
+    id: 'p-20261228-204',
+    ts: new Date().toISOString(),
+    scope: 'memory',
+    action: 'add',
+    target: 'memory',
+    kind: 'fact',
+    claim: 'No retained session can vouch for this.',
+    confidence: 'medium',
+    evidence: [{ session: 'unknown', step: 1, signal: 'S2' }],
+  }
+  writeProposal('project', noObservedProposal, { cwd: empty.project })
+  const resNoObserved = autoMergeMemoryAdds('project', emptyBatch, { AUTO_MERGE_MEMORY_ADD: true }, empty.project, {
+    auto: true,
+    candidates: [noObservedProposal],
+    usage: { observedSessions: [], observedSignals: {}, observedSources: {}, observedRecords: {} },
+  })
+  assert.equal(resNoObserved.merged.length, 0)
+  assert.equal(resNoObserved.skipped[0].reason, 'no-observed-session')
+  const quarantinedNoObserved = listProposals('project', 'pending', { cwd: empty.project }).find((p) => p.id === noObservedProposal.id)
+  assert.ok(quarantinedNoObserved?.quarantine)
+  assert.equal(quarantinedNoObserved.quarantine.reason, 'no-observed-session')
+  const emptyLedger = readJsonl(layout('project', { cwd: empty.project }).ledger)
+  assert.equal(emptyLedger.filter((r) => r.event === 'proposal:quarantined' && r.id === noObservedProposal.id).length, 1)
 })

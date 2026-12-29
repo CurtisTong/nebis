@@ -184,13 +184,20 @@ test('P0-policy: mandatory team policy cannot be bypassed by project config, pre
   assert.equal(effective.AUTO_MERGE_MEMORY_ADD, false)
   assert.equal(effective.TEAM_REQUIRE_MANDATORY_SKILL_DIGEST, true)
 
-  // 2. Re-running export replaces the pre-existing project symlink with the mandatory team policy symlink
+  // 2. Re-running export replaces the pre-existing project symlink with the mandatory team policy snapshot
   const exp = fx.run(['export', '--scope', 'project', '--tool', 'agents', '--write', '--json'], { env: teamEnv })
   assert.equal(exp.status, 0, exp.stderr)
   assert.ok(fs.lstatSync(exportedLink).isSymbolicLink())
+  const exportedReal = fs.realpathSync(exportedLink)
+  const projectSnapshots = fs.realpathSync(path.join(fx.project, '.nebis', 'exports', 'snapshots'))
   assert.ok(
-    fs.realpathSync(exportedLink).startsWith(fs.realpathSync(teamDir)),
-    'mandatory team policy must replace pre-existing project symlink',
+    exportedReal.startsWith(`${projectSnapshots}${path.sep}`),
+    `mandatory team policy must replace pre-existing project symlink with an immutable snapshot, got ${exportedReal}`,
+  )
+  assert.equal(
+    fs.readFileSync(path.join(exportedLink, 'SKILL.md'), 'utf8'),
+    teamSkillBody,
+    'mandatory team policy snapshot must serve the team body',
   )
 
   // 3. Automatic promptContext injects mandatory team policy even with zero lexical overlap and tight limit

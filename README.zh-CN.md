@@ -455,7 +455,7 @@ nebis remote provider doctor
 
 保留策略适用于个人与团队存储。`nebis gc --write` 按保留期清理过期队列（`QUEUE_RETENTION_DAYS`）、多余技能版本（`VERSION_RETENTION`）、旧回放记录、已关闭批次、报告及过期 `usage.jsonl`，同时保留当前记忆、技能、未关闭批次及回滚依赖的历史版本/回放，并将被清理的汇总计数写入 `stats/daily.jsonl`；`.ledger-quarantine/` 隔离归档默认保留，不会自动清理。
 
-存储快照使用 `ops` 分组子命令：`nebis ops backup [目录]`（预览，加 `--write` 创建）与 `nebis ops restore <目录>`（预览，加 `--write` 应用），不新增顶层命令。备份目录位于存储之外，带 SHA-256 清单，不备份锁/临时文件，且不覆盖已有备份；恢复先校验清单，并保留备份中不存在的新文件。详见[场景 6](docs/product/problem-scenarios.zh-CN.md)与[备份、恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md)；恢复不是清理工具。
+存储快照使用 `ops` 分组子命令：`nebis ops backup [目录]`（预览，加 `--write` 创建）与 `nebis ops restore <目录>`（预览，默认 Safe 模式加 `--write` 保留额外文件，加 `--exact --write` 将备份中不存在的额外文件移入可逆的 `.restore-quarantine/<stamp>/`），不新增顶层命令。备份目录位于存储之外，带 SHA-256 清单，不备份锁/临时文件，且不覆盖已有备份；恢复前校验清单并在恢复后自动校验 Store/Ledger/Proposal 一致性。详见[场景 6](docs/product/problem-scenarios.zh-CN.md)与[备份、恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md)。
 
 ## 审计线索
 
@@ -495,7 +495,7 @@ nebis remote provider doctor
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。通过 `nebis replay run` 执行未隔离的 `local` 回放必须显式传入 `--allow-unsafe-local`；打开 `REPLAY_REQUIRE_ISOLATION` 后，即使传入该参数，解析为本地执行器的任务也会在启动任何命令前被拒绝。Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。
 - **记忆与导出上限**：`nebis-memory` 最多渲染 `100` 条有效记忆且单条超过 `500` 字符截断为 `…`；`tier: domain`/`case` 技能通过 `nebis-index` 按需索引而不直接链接。
-- **技能整包与账本边界**：未包含 `packageDigest` 的旧清单仍只按 `SKILL.md` 校验，直至团队固定整包摘要（可用 `requirePackageDigest` 强制）；`export --pack` 会把已核验字节封入归档，宿主导出在建立链接前后都会复核整包，但符号链接指向的团队源在链接建立后仍可能被本机改动（请使用 `export --pack`，或把团队检出视为不可变且受访问控制的输入）。账本哈希链可检测首次链式追加后的改动（旧记录会先锚定），它属于本地防篡改证据，不等同于远端公证服务。
+- **技能整包与账本边界**：未包含 `packageDigest` 的旧清单仍只按 `SKILL.md` 校验，直至团队固定整包摘要（可用 `requirePackageDigest` 强制）；`export --write` 在建立宿主链接前会将已核验的团队技能冻结复制到只读快照 `<store>/exports/snapshots/<packageDigest>/<skill>/`，`export --pack --write` 会把已核验字节封入归档并写出 `pack-manifest.json`（`nebis doctor --json` 同时输出 `staleExports` 检出撤销残留与 `ledgerReconciliation` 检出 Store↔Ledger 漂移）。账本哈希链可检测首次链式追加后的改动（旧记录会先锚定），它属于本地防篡改证据，不等同于远端公证服务（如需检测整链重写或截断，可配合外置保存的 Ed25519 签名 `nebis-ledger-checkpoint/v1` Checkpoint 校验）。
 
 ## 在真实宿主上验证
 

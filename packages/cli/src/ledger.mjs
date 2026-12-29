@@ -631,7 +631,12 @@ export function reconcileLedgerWithStore({
     if (!row || typeof row !== 'object') continue
     if (row.event === 'proposal:merged' && typeof row.id === 'string') mergedEvents.add(row.id)
     if (row.event === 'proposal:rolled_back' && typeof row.id === 'string') rolledBackEvents.add(row.id)
-    if ((row.event === 'memory:add' || row.event === 'memory:amend') && typeof row.id === 'string') memoryEvents.add(row.id)
+    if (
+      (row.event === 'memory:add' || row.event === 'memory:amend' || row.event === 'memory:promote') &&
+      typeof row.id === 'string'
+    ) {
+      memoryEvents.add(row.id)
+    }
     if (row.event === 'skill:write' && typeof row.skill === 'string') skillEvents.add(row.skill)
   }
 

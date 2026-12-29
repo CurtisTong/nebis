@@ -202,6 +202,24 @@ function writeBufferAtomic(file, buffer) {
   }
 }
 
+function readPackManifest(outDir) {
+  const manifestPath = path.join(outDir, 'pack-manifest.json')
+  if (!fs.existsSync(manifestPath)) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function writePackManifestFile(outDir, manifest) {
+  const manifestPath = path.join(outDir, 'pack-manifest.json')
+  const manifestErr = packOutputFileError(manifestPath)
+  if (manifestErr) die(manifestErr, 5)
+  writeBufferAtomic(manifestPath, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'))
+}
+
 export function cmdExportPack(flags, cwd) {
   const home = os.homedir()
   const pack = String(flags.pack ?? '').trim()
@@ -240,6 +258,10 @@ export function cmdExportPack(flags, cwd) {
   const safetyBase = customOut ? path.dirname(outDir) : storeRoot
   const dirError = packPathError(outDir, safetyBase, { checkBase: customOut })
   if (dirError) die(dirError, 5)
+  const priorManifest = readPackManifest(outDir)
+  const priorManifestFiles = Array.isArray(priorManifest?.files)
+    ? priorManifest.files.filter((item) => item && typeof item.name === 'string')
+    : []
 
   const config = loadConfig(base, home)
   const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'export-pack' })
@@ -264,6 +286,20 @@ export function cmdExportPack(flags, cwd) {
           removedOnRefusal.push({ name: `${skillName}.zip`, kind: 'team-skill', action: 'remove', bytes: 0, applied: true })
         }
       }
+    }
+    // A refusal deletes denied/revoked zips. Keep the manifest in step with what
+    // was actually removed from disk (never drop files that failed to delete),
+    // and preserve the prior manifest's policy metadata so remaining legacy
+    // packs are not misattributed to the refused policy.
+    if (flags.write && priorManifest && removedOnRefusal.length > 0) {
+      const removedZipNames = new Set(removedOnRefusal.map((item) => item.name))
+      const remaining = priorManifestFiles.filter((item) => !removedZipNames.has(item.name))
+      writePackManifestFile(outDir, {
+        ...priorManifest,
+        pack,
+        scope,
+        files: remaining,
+      })
     }
     const refusalMessage =
       `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
@@ -445,17 +481,9 @@ export function cmdExportPack(flags, cwd) {
   const plannedNames = new Set(planned.map((entry) => entry.name))
   const staleRemovals = []
   if (selectedSkill === null && fs.existsSync(outDir)) {
-    const priorManifestPath = path.join(outDir, 'pack-manifest.json')
     const priorTracked = new Set()
-    if (fs.existsSync(priorManifestPath)) {
-      try {
-        const prior = JSON.parse(fs.readFileSync(priorManifestPath, 'utf8'))
-        for (const item of prior?.files ?? []) {
-          if (typeof item?.name === 'string' && item.name.endsWith('.zip')) priorTracked.add(item.name)
-        }
-      } catch {
-        /* ignore unreadable prior manifest */
-      }
+    for (const item of priorManifestFiles) {
+      if (item.name.endsWith('.zip')) priorTracked.add(item.name)
     }
     for (const r of teamForPack.revoked ?? []) {
       if (typeof r?.name === 'string') priorTracked.add(`${r.name}.zip`)
@@ -490,6 +518,27 @@ export function cmdExportPack(flags, cwd) {
 
   // Write pack-manifest.json alongside the zips so revocation/staleness of
   // already-generated packs can be audited offline by doctor/operators.
+  // Full exports rebuild the tracked set; a single-skill export keeps the other
+  // still-present entries so it does not truncate the audit view of the pack.
+  const manifestFiles = new Map()
+  if (selectedSkill !== null) {
+    for (const item of priorManifestFiles) {
+      if (!item.name.endsWith('.zip')) continue
+      if (!fs.existsSync(path.join(outDir, item.name))) continue
+      manifestFiles.set(item.name, item)
+    }
+  }
+  for (const stale of staleRemovals) manifestFiles.delete(stale.name)
+  for (const entry of zipFiles) {
+    manifestFiles.set(entry.name, {
+      name: entry.name,
+      kind: entry.kind,
+      skill: entry.skill ?? entry.name.replace(/\.zip$/, ''),
+      level: entry.level ?? scope,
+      packageDigest: entry.packageDigest ?? null,
+      zipSha256: sha256Bytes(entry.buffer),
+    })
+  }
   const packManifest = {
     format: 'nebis-export-pack/v1',
     schema: 1,
@@ -498,14 +547,7 @@ export function cmdExportPack(flags, cwd) {
     teamId: teamForPack.manifest?.id ?? null,
     manifestVersion: teamForPack.manifest?.version ?? null,
     policyHash: teamForPack.policyHash ?? null,
-    files: zipFiles.map((entry) => ({
-      name: entry.name,
-      kind: entry.kind,
-      skill: entry.skill ?? entry.name.replace(/\.zip$/, ''),
-      level: entry.level ?? scope,
-      packageDigest: entry.packageDigest ?? null,
-      zipSha256: sha256Bytes(entry.buffer),
-    })),
+    files: [...manifestFiles.values()],
   }
 
   if (flags.write) {
@@ -538,10 +580,7 @@ export function cmdExportPack(flags, cwd) {
       fs.rmSync(stale.file, { force: true })
       stale.applied = true
     }
-    const manifestPath = path.join(outDir, 'pack-manifest.json')
-    const manifestErr = packOutputFileError(manifestPath)
-    if (manifestErr) die(manifestErr, 5)
-    writeBufferAtomic(manifestPath, Buffer.from(`${JSON.stringify(packManifest, null, 2)}\n`, 'utf8'))
+    writePackManifestFile(outDir, packManifest)
   }
 
   const allFiles = [...generated, ...staleRemovals]
@@ -599,13 +638,16 @@ export function inspectPackManifestRevocations(exportsDir, revokedNames = []) {
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
       for (const file of manifest?.files ?? []) {
+        if (typeof file?.name !== 'string') continue
         const skill = file?.skill ?? (typeof file?.name === 'string' ? file.name.replace(/\.zip$/, '') : null)
         if (skill && revoked.has(skill)) {
+          const zipFile = path.join(exportsDir, dirent.name, file.name)
+          if (!fs.existsSync(zipFile)) continue
           findings.push({
             pack: manifest.pack ?? dirent.name,
             skill,
             manifestPath,
-            zipFile: path.join(exportsDir, dirent.name, file.name),
+            zipFile,
             warning: 'previously exported pack includes a revoked skill; re-run `nebis export --pack <id> --write` and re-upload to clear host cache',
           })
         }
@@ -616,4 +658,3 @@ export function inspectPackManifestRevocations(exportsDir, revokedNames = []) {
   }
   return findings
 }
-

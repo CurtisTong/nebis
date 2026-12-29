@@ -197,7 +197,9 @@ export function rollbackSkillTx(
   const current = readSkill(scope, name, opts)
   if (previousSkillText === null) {
     if (current === null && !exists(dir)) return { changed: false, action: 'noop' }
-    if (exists(dir)) fs.rmSync(dir, { recursive: true, force: true })
+    // Record the compensation before removing the directory. If recovery dies
+    // between the two, the next attempt sees the eventId already recorded and
+    // finishes the removal without duplicating the ledger row.
     if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
       appendLedger(scope, {
         ts: nowIso(),
@@ -209,6 +211,7 @@ export function rollbackSkillTx(
         ...(eventId ? { eventId } : {}),
       }, opts)
     }
+    if (exists(dir)) fs.rmSync(dir, { recursive: true, force: true })
     return { changed: true, action: 'removed' }
   }
   if (typeof previousSkillText !== 'string') return { changed: false, action: 'noop' }
@@ -217,8 +220,8 @@ export function rollbackSkillTx(
   }
   assertSkillBody(previousSkillText, `${name} body`)
   assertSkillFrontmatter(previousSkillText, { expectedName: name, label: `${name} body` })
-  ensureDir(dir)
-  writeTextAtomic(file, previousSkillText, writeMode(scope))
+  // Same write-ahead ordering as the remove path: the eventId makes a retry
+  // finish the disk write without appending the compensation twice.
   if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
     appendLedger(scope, {
       ts: nowIso(),
@@ -232,6 +235,8 @@ export function rollbackSkillTx(
       ...(eventId ? { eventId } : {}),
     }, opts)
   }
+  ensureDir(dir)
+  writeTextAtomic(file, previousSkillText, writeMode(scope))
   return { changed: true, action: 'restored' }
 }
 

@@ -17,6 +17,7 @@ import {
   initScope,
   layout,
   moveProposal,
+  restoreSkill,
   skillVersions,
   writeProposal,
   writeSkill,
@@ -49,22 +50,65 @@ function makeSandbox(t) {
   return { root, home, project, env: cleanEnv(home), paths: layout('project', { cwd: project, home }) }
 }
 
-test('GC protection: applyGc refuses pending tx directly, pins rollback versions, and fails closed on torn ledger before deleting batches', (t) => {
+test('GC protection: applyGc refuses pending tx directly, pins rollback targets, and fails closed on torn/corrupt ledger before deleting batches', (t) => {
   const { project, paths } = makeSandbox(t)
 
-  // 1. Seed skill versions including a rollback:<id> write, then tighten VERSION_RETENTION=1.
+  // 1. Seed skill versions and perform a real proposal-rollback restore, then
+  // tighten VERSION_RETENTION=1. Retention alone would prune the oldest version.
   const v1 = '---\nname: gc-skill\ndescription: v1.\n---\n\nV1.\n'
   const v2 = '---\nname: gc-skill\ndescription: v2.\n---\n\nV2.\n'
   const v3 = '---\nname: gc-skill\ndescription: v3.\n---\n\nV3.\n'
+  const v4 = '---\nname: gc-skill\ndescription: v4.\n---\n\nV4.\n'
   const w1 = writeSkill('project', 'gc-skill', v1, { reason: 'seed-v1' }, { cwd: project })
-  const w2 = writeSkill('project', 'gc-skill', v2, { reason: 'rollback:p-20261228-901' }, { cwd: project })
-  writeSkill('project', 'gc-skill', v3, { reason: 'seed-v3' }, { cwd: project })
-  const rollbackPinnedHash = w2.before // v1 hash referenced by rollback:p-20261228-901
-  assert.equal(rollbackPinnedHash, w1.after)
+  const w2 = writeSkill('project', 'gc-skill', v2, { reason: 'seed-v2' }, { cwd: project })
+  const w3 = writeSkill('project', 'gc-skill', v3, { reason: 'seed-v3' }, { cwd: project })
+  const w4 = writeSkill('project', 'gc-skill', v4, { reason: 'seed-v4' }, { cwd: project })
+  const rollbackTarget = w1.after
+  const restored = restoreSkill('project', 'gc-skill', rollbackTarget, { reason: 'rollback:p-20261228-901' }, { cwd: project })
+  assert.ok(restored)
+  assert.equal(restored.skill.after, rollbackTarget)
+  const versionsByAge = skillVersions('project', 'gc-skill', { cwd: project })
+  assert.equal(versionsByAge.length, 4)
+  for (const version of versionsByAge) {
+    const stamp = version.hash === w1.after
+      ? new Date(Date.now() - 4 * 86400000)
+      : version.hash === w2.after
+        ? new Date(Date.now() - 3 * 86400000)
+        : version.hash === w3.after
+          ? new Date(Date.now() - 2 * 86400000)
+          : new Date(Date.now() - 86400000)
+    fs.utimesSync(version.file, stamp, stamp)
+  }
 
   const plan = planGc('project', { config: { VERSION_RETENTION: 1 }, cwd: project })
   const plannedDeletes = (plan.plans.versions ?? []).map((f) => path.basename(f, '.md'))
-  assert.ok(!plannedDeletes.includes(rollbackPinnedHash), 'rollback-referenced version must be pinned by GC')
+  assert.ok(!plannedDeletes.includes(rollbackTarget), 'rollback target version must be pinned by GC')
+  assert.ok(plannedDeletes.includes(w2.after), 'ordinary older versions must still be pruned')
+  assert.ok(!plannedDeletes.includes(w4.after), 'the body replaced by the rollback restore stays pinned')
+
+  // 1b. A rollback restore performed when the live skill was absent (`before: null`)
+  // must still pin the restored target version.
+  const delSkillV1 = '---\nname: deleted-skill\ndescription: v1.\n---\n\nDeleted V1.\n'
+  const delSkillV2 = '---\nname: deleted-skill\ndescription: v2.\n---\n\nDeleted V2.\n'
+  const dw1 = writeSkill('project', 'deleted-skill', delSkillV1, { reason: 'seed-del-v1' }, { cwd: project })
+  const dw2 = writeSkill('project', 'deleted-skill', delSkillV2, { reason: 'seed-del-v2' }, { cwd: project })
+  fs.rmSync(path.join(paths.skills, 'deleted-skill'), { recursive: true, force: true })
+  const restoredDeleted = restoreSkill('project', 'deleted-skill', dw1.after, { reason: 'rollback:p-20261228-903' }, { cwd: project })
+  assert.ok(restoredDeleted)
+  assert.equal(restoredDeleted.skill.before, null)
+  for (const version of skillVersions('project', 'deleted-skill', { cwd: project })) {
+    const stamp = version.hash === dw1.after
+      ? new Date(Date.now() - 4 * 86400000)
+      : new Date(Date.now() - 86400000)
+    fs.utimesSync(version.file, stamp, stamp)
+  }
+  const deletedPlan = planGc('project', { config: { VERSION_RETENTION: 1 }, cwd: project })
+  const deletedPlannedDeletes = (deletedPlan.plans.versions ?? []).map((f) => path.basename(f, '.md'))
+  assert.ok(
+    !deletedPlannedDeletes.includes(dw1.after),
+    'rollback target must stay pinned even when before was null (skill was deleted before restore)',
+  )
+  assert.ok(deletedPlannedDeletes.includes(dw2.after) || !deletedPlannedDeletes.includes(dw1.after))
 
   // 2. Programmatic applyGc({ write: true }) enforces pending tx guard directly.
   beginStoreTx('project', {
@@ -72,7 +116,7 @@ test('GC protection: applyGc refuses pending tx directly, pins rollback versions
     proposalId: 'p-20261228-902',
     proposalScope: 'skill',
     target: 'gc-skill',
-    previousSkillText: v3,
+    previousSkillText: v1,
   }, { cwd: project })
   assert.throws(() => applyGc(plan, { write: true }), StoreRecoveryError)
   fs.rmSync(path.join(paths.root, '.tx', 'active.json'), { force: true })
@@ -89,6 +133,13 @@ test('GC protection: applyGc refuses pending tx directly, pins rollback versions
   assert.equal(batchPlan.plans.batches.length, 1)
   assert.throws(() => applyGc(batchPlan, { write: true }), ValidationError)
   assert.ok(fs.existsSync(oldBatchFile), 'batch file must NOT be deleted when ledger append fails')
+
+  // 4. A mid-file corrupt ledger also fails closed before deleting old batches.
+  fs.writeFileSync(paths.ledger, '{"event":"ok"}\n{not-json}\n')
+  const corruptPlan = planGc('project', { config: { BATCH_RETENTION_DAYS: 30 }, cwd: project })
+  assert.equal(corruptPlan.plans.batches.length, 1)
+  assert.throws(() => applyGc(corruptPlan, { write: true }), /corrupt JSONL/)
+  assert.ok(fs.existsSync(oldBatchFile), 'batch file must NOT be deleted when the ledger is corrupt')
 })
 
 test('Backup/Restore: Safe Restore preserves extra files and reports drift; Exact Restore quarantines extra files and achieves full consistency', (t) => {

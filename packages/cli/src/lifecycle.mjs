@@ -169,12 +169,12 @@ const CONFIDENCE_RANK = Object.freeze({ low: 0, medium: 1, high: 2 })
  * confidence without altering the proposal object.
  */
 export function evaluateConfidence(entry) {
-  const declared = typeof entry?.confidence === 'string' && entry.confidence in CONFIDENCE_RANK
+  const declared = typeof entry?.confidence === 'string' && Object.hasOwn(CONFIDENCE_RANK, entry.confidence)
     ? entry.confidence
-    : 'low'
+    : null
   const derivedResult = confidenceOf(entry)
   const derived = confidenceWordOf(entry)
-  const overclaimed = CONFIDENCE_RANK[declared] > CONFIDENCE_RANK[derived]
+  const overclaimed = declared !== null && CONFIDENCE_RANK[declared] > CONFIDENCE_RANK[derived]
   return {
     declared,
     derived,

@@ -54,3 +54,5 @@
 - [归档文档索引](./archive/README.md)
 - [SPEC-18（已归档）：Recall 结果契约（叠加字段）](./archive/spec-18-recall-result-contract.zh-CN.md)：P0-05 已完成的实现记录；当前召回行为以源码、测试与 README 为准。
 - [SPEC-19（已归档）：统一知识状态转换规则与投影层](./archive/spec-19-unified-knowledge-state-projection.zh-CN.md)：P1-01 已完成的实现记录；当前投影行为以源码、测试与 README 为准；P1-02 的生命周期闭环见计划与 `packages/cli/test/knowledge-lifecycle.mjs`。
+- [SPEC-20（已归档）：信任生命周期加固（事务恢复、证据隔离、账本对账、不可变快照与恢复一致性）](./archive/spec-20-trust-lifecycle-hardening.zh-CN.md)：2026-12-28 已完成的实现记录；当前行为以源码、测试与 README 为准。
+- [信任生命周期加固工程记录（已归档）](./archive/trust-lifecycle-hardening.md)：SPEC-20 的 10 模块现状核对、分阶段改造、测试矩阵与证据边界。

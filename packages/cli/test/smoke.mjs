@@ -4070,8 +4070,8 @@ check('the team level is read-only, shadowed by the project, and exported', () =
     throw new Error('an unconfigured source still printed a team line')
   }
 
-  // Export links the team skill from its own directory, and the project copy
-  // wins the name clash with a note saying so.
+  // Export links the team skill from an immutable snapshot, and the project
+  // copy wins the name clash with a note saying so.
   const out = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
   const shared = out.plans.find((plan) => plan.skill === 'shared')
   if (shared.level !== 'project') throw new Error(`shared level=${shared.level}`)
@@ -4080,7 +4080,9 @@ check('the team level is read-only, shadowed by the project, and exported', () =
   if (only.level !== 'team') throw new Error(`team-only level=${only.level}`)
   if (!path.resolve(only.source).startsWith(path.resolve(teamDir))) throw new Error(`source=${only.source}`)
   const link = fs.readlinkSync(path.join(dir, '.agents', 'skills', 'team-only'))
-  if (!link.includes('team-src')) throw new Error(`the link points at ${link}`)
+  if (!link.includes(path.join('exports', 'snapshots')) || !link.endsWith('team-only')) {
+    throw new Error(`the link points at ${link}`)
+  }
 
   // Nothing wrote to the source.
   const before = fs.readdirSync(path.join(teamDir, 'skills')).sort().join(',')
@@ -7216,4 +7218,3 @@ check('a proposal cannot target the generated memory skill', () => {
 })
 
 finish()
-

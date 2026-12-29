@@ -387,6 +387,60 @@ test('FI-5 & FI-7: crash mid-recovery and repeated recovery are strictly idempot
   assert.equal(verifyLedgerIntegrity(layout('project', { cwd: project }).ledger).ok, true)
 })
 
+test('FI-8: prepared add rollback finishes directory removal after its compensation was recorded', (t) => {
+  const { project } = makeSandbox(t)
+  const body = '---\nname: fi-add-mid\ndescription: add mid-recovery.\n---\n\nUncommitted body.\n'
+  const tx = beginStoreTx('project', {
+    op: 'proposal.accept',
+    proposalId: 'p-20261228-010',
+    proposalScope: 'skill',
+    target: 'fi-add-mid',
+    previousSkillText: null,
+  }, { cwd: project })
+  writeSkill('project', 'fi-add-mid', body, { reason: 'proposal:p-20261228-010' }, { cwd: project })
+
+  // Simulate an earlier recovery attempt that recorded the compensation and
+  // died before removing the directory.
+  appendLedger('project', {
+    ts: new Date().toISOString(),
+    scope: 'project',
+    event: 'skill:removed',
+    skill: 'fi-add-mid',
+    reason: 'tx:crash-rollback',
+    txId: tx.txId,
+    eventId: `${tx.txId}:tx.rollback`,
+  }, { cwd: project })
+
+  const rec = recoverStoreTx('project', {
+    cwd: project,
+    handlers: {
+      rollback(pendingTx) {
+        rollbackSkillTx('project', pendingTx.target, pendingTx.previousSkillText, {
+          reason: 'tx:crash-rollback',
+          txId: pendingTx.txId,
+          eventId: `${pendingTx.txId}:tx.rollback`,
+        }, { cwd: project })
+      },
+    },
+  })
+  assert.equal(rec.recovered, true)
+  assert.equal(readSkill('project', 'fi-add-mid', { cwd: project }), null)
+  assert.equal(readPendingStoreTx('project', { cwd: project }), null)
+  const ledger = readJsonl(layout('project', { cwd: project }).ledger)
+  assert.equal(ledger.filter((r) => r.eventId === `${tx.txId}:tx.rollback`).length, 1)
+  assert.equal(ledger.filter((r) => r.event === 'skill:removed' && r.skill === 'fi-add-mid' && r.txId === tx.txId).length, 1)
+  assert.equal(verifyLedgerIntegrity(layout('project', { cwd: project }).ledger).ok, true)
+
+  const again = rollbackSkillTx('project', 'fi-add-mid', null, {
+    reason: 'tx:crash-rollback',
+    txId: tx.txId,
+    eventId: `${tx.txId}:tx.rollback`,
+  }, { cwd: project })
+  assert.deepEqual(again, { changed: false, action: 'noop' })
+  const ledgerEnd = readJsonl(layout('project', { cwd: project }).ledger)
+  assert.equal(ledgerEnd.filter((r) => r.eventId === `${tx.txId}:tx.rollback`).length, 1)
+})
+
 test('FI-6: two processes concurrently recovering a crashed committed transaction converge without duplicates', async (t) => {
   const { project, env } = makeSandbox(t)
   seedObservation(project, 'sess-tx-1')

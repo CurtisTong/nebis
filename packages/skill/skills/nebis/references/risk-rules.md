@@ -333,8 +333,9 @@ amend or retire is high) rather than by a noise floor.
 - 仅限 `scope: memory`、`action: add`（绝不自动合入 `amend`、`retire` 或任何技能变更）；
 - 声明且内核推导的置信度至少为 `medium`（机械信号 S1 或至少两条独立会话证据；声明 `high` 仍须推导也为 `high`，仅自报高置信度会被跳过，原因 `confidence-not-earned`）；
 - `classify` 返回 `low` 风险且无任何升级项（无重复、无复活退役项、无遮蔽、无超预算或夸大证据）；
-- 每条引用的会话都存在于留存队列中（空队列不背书任何主张）、互不重复（独立会话）、来源为 `plugin` 或 `native-hook`，且 S2 证据不仅由弱反馈构成。
-- 合入后记为 `forced: true` / `overrode: ['auto-merge']`（与人工覆盖同形，可在 `nebis audit` 中审计，并可通过 `proposal rollback <id>` 撤销）。未通过自动审核的提案留在 `pending` 并记入 `autoMerge.skipped` 与跳过原因；`reflect --cancel` 不合入任何提案。
+- 每条引用的会话都存在于留存队列中（空队列不背书任何主张）、互不重复（独立会话，且同一 `taskId` 也不重复计入独立证据）、来源为 `plugin` 或 `native-hook`，且 S2 证据不仅由弱反馈构成。
+- 存在无效团队策略（`teamPolicyInvalid`）、与活跃记忆冲突（`memory-conflict`）或待审技能变更（`pending-skill-changes`）时直接拦截。
+- 合入后记为 `forced: true` / `overrode: ['auto-merge']`（与人工覆盖同形，可在 `nebis audit` 中审计，并可通过 `proposal rollback <id>` 撤销）。未通过自动审核的提案留在 `pending` 并记入 `autoMerge.skipped` 与跳过原因；命中证据/风险/冲突/空队列/待审技能等安全拦截的提案同时写入 `quarantine: { reason, at, source: 'auto-merge' }` 元数据并追加 `proposal:quarantined` 账本事件；`reflect --cancel` 不合入任何提案。
 - 自动导出：通用 CLI 在 `reflect --done` 自动合入成功后，以及 DSH 全自动流程中，仅在无冲突、无记忆截断/丢弃且仅涉及 `nebis-memory` 新建或更新时自动导出；存在冲突或其他技能变更时跳过导出并留待人工审阅。
 
 `nebis replay run` executes the commands in the task card. On the host that is

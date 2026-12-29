@@ -34,6 +34,8 @@
 
 - [SPEC-18：Recall 结果契约（叠加字段）](./spec-18-recall-result-contract.zh-CN.md)：P0-05 已完成实现记录（2026-12-27）；`recall --json` / `--preview --json` 的 `contract` 与 `details` 叠加字段、默认文本/预算/曝光副作用边界。
 - [SPEC-19：统一知识状态转换规则与投影层](./spec-19-unified-knowledge-state-projection.zh-CN.md)：P1-01 已完成实现记录（2026-12-27）；七态生命周期投影、正交验证属性、状态转换与归档/暂停/回滚/撤销语义、CLI/UI 一致性。
+- [SPEC-20：信任生命周期加固（事务恢复、证据隔离、账本对账、不可变快照与恢复一致性）](./spec-20-trust-lifecycle-hardening.zh-CN.md)：已完成实现记录（2026-12-28，基线 `f6aba75`）；两阶段事务故障恢复、证据独立性与自动合并隔离、Store↔Ledger 对账与 Ed25519 Checkpoint、团队导出不可变快照与 pack manifest、GC 与恢复一致性。
+- [信任生命周期加固工程记录](./trust-lifecycle-hardening.md)：SPEC-20 的 10 模块现状核对、分阶段改造方案、测试矩阵与证据边界。
 
 > P0-01~P0-09 与 P1-01 的当前完成状态、证据与后续未开始任务仍以[产品可用性与能力补齐任务拆解](../plan-2026-12-26-product-capability-remediation.zh-CN.md)为准；上面归档的是已经完成的实现规格记录，引用具体行为时请同时核对当前源码与测试。
 
