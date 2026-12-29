@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | RFC-0004 |
-| **状态** | Draft（已按 2026-12-29 仓库实测修订，待启动 Phase 0） |
+| **状态** | 已完成（2026-12-29，Phase 0–4 与类型硬化均已落地，见提交 `c4a322c..e5f200f`；实施记录见 [ts-migration-handoff.zh-CN.md](./ts-migration-handoff.zh-CN.md)） |
 | **编写日期** | 2026-12-29 |
 | **基线提交** | `456bb13`（v0.6.8，含 SPEC-20 收尾） |
 | **相关文档** | [AGENTS.md](../AGENTS.md) · [RFC-0002](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) · [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) · [docs/README.md](./README.md) · [SPEC-14](./spec-14-ui-version-diff-audit-and-rollback.zh-CN.md) · [.github/workflows/test.yml](../.github/workflows/test.yml) · [.github/workflows/release.yml](../.github/workflows/release.yml) · [.github/scripts/release.mjs](../.github/scripts/release.mjs) |

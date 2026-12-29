@@ -72,11 +72,11 @@
 3. **技能包无版本绑定**：`@nebis/skill` 通过 Agent Skills 仓库分发，与特定 CLI 版本没有依赖约束；使用前应先确认 `nebis --version` 与文档一致。
 4. **宿主版本证据仅覆盖已验证版本**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 的正式承诺基于 2026-12-27 的隔离验证；更高或更低版本未验证，不得外推。Codex 新命令需在 `/hooks` 重新授信。
 5. **已验证辅助宿主状态区分**：ZCode、WorkBuddy 仍保持 2026-12-21 历史证据（未在 P0-06 复跑）；DeepSeek Harness 已于 2026-12-29 在隔离的 `0.4.0-rc.1` 桌面端复核 `autoRecall` 注入与 `turn/end` 采集（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`），仍保持 `verified-auxiliary` 不自动升级为正式承诺。
-7. **opencode 版本差异**：2.x 仅记录轮次，不支持自动召回注入；1.x 的 `server()` 与召回路径保留代码但未重测。
-8. **Node 与模型边界**：Node `<20` 不支持；宿主验证使用本地回环模型桩，不代表真实模型推理质量、真实供应商网络或账号行为，仓库 CI 的离线红线与零运行时依赖不变。
-9. **额外第三方适配器**：通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在本矩阵正式支持范围内，即使声明 `supportLevel` 也需自行验证。
-10. **Windows 未在实机验证**：Windows 分支（目录联接、`cmd.exe`、命令引号与重定向检测）仅在 macOS 下测试覆盖，尚未在真实 Windows 环境运行；具体边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
-11. **静态启发式不等同运行时观测**：静态发现标注 `heuristic`，运行时权限符合性 `runtimeConformance` 固定 `unobserved`；本矩阵中的宿主验证只覆盖链路契约，不代表技能安全、运行时合规或通用 prompt-injection 检测。证据与非目标边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
+6. **opencode 版本差异**：2.x 仅记录轮次，不支持自动召回注入；1.x 的 `server()` 与召回路径保留代码但未重测。
+7. **Node 与模型边界**：Node `<20` 不支持；宿主验证使用本地回环模型桩，不代表真实模型推理质量、真实供应商网络或账号行为，仓库 CI 的离线红线与零运行时依赖不变。
+8. **额外第三方适配器**：通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在本矩阵正式支持范围内，即使声明 `supportLevel` 也需自行验证。
+9. **Windows 未在实机验证**：Windows 分支（目录联接、`cmd.exe`、命令引号与重定向检测）仅在 macOS 下测试覆盖，尚未在真实 Windows 环境运行；具体边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
+10. **静态启发式不等同运行时观测**：静态发现标注 `heuristic`，运行时权限符合性 `runtimeConformance` 固定 `unobserved`；本矩阵中的宿主验证只覆盖链路契约，不代表技能安全、运行时合规或通用 prompt-injection 检测。证据与非目标边界见[已知局限与能力边界](../product/known-limitations.zh-CN.md)。
 
 ## 6. 更新与验证清单
 

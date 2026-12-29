@@ -172,9 +172,9 @@
 - [docs/README.md](./README.md)：索引补充 `platform-integration.zh-CN.md`。
 - 新增 `packages/cli/test/platform-contracts.mjs`：端到端契约守卫测试，并登记到根 `package.json` `test` 脚本。
 - [packages/registry/src/store.ts](../packages/registry/src/store.ts)：元数据读取补充 `owner` 等字段的 schema 兼容（若需要）。
-- [packages/registry/src/plan.mjs](../packages/registry/src/plan.mjs)：`buildManifest` / `previousGovernance` 保留与写出可选 `owner`，兼容 `schema: 1` 旧清单。
+- [packages/registry/src/plan.ts](../packages/registry/src/plan.ts)：`buildManifest` / `previousGovernance` 保留与写出可选 `owner`，兼容 `schema: 1` 旧清单。
 - [packages/registry/src/cli.ts](../packages/registry/src/cli.ts)：解析 `--owner <skill=owner>`（`plan`/`publish`）与 `status --from <receipts>`，输出 `owner` 与 `consumers`，校验失败退出码 `2`/`3`。
-- [packages/registry/src/governance.mjs](../packages/registry/src/governance.mjs)：导出技能级 `skillConsumers(release, receipts)` 聚合函数并在 `feedback` / `status` 复用。
+- [packages/registry/src/governance.ts](../packages/registry/src/governance.ts)：导出技能级 `skillConsumers(release, receipts)` 聚合函数并在 `feedback` / `status` 复用。
 - [packages/registry/README.md](../packages/registry/README.md) & [packages/registry/README.zh-CN.md](../packages/registry/README.zh-CN.md)：补充 `owner`、`status --from` 与 `skillConsumers` 说明。
 - [packages/cli/test/json-contract.mjs](../packages/cli/test/json-contract.mjs)：同步 SPEC-10/12 新增字段（如尚未登记）。
 - 若 `validate --json` 现有 `errors[].detail` 与文档不一致，以代码现状 `detail` 为准并修正文档，不改字段名以保持 v1 兼容。

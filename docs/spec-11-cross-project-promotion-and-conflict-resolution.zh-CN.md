@@ -15,7 +15,7 @@
 
 在多项目团队协作中，单项目沉淀出的高价值规则/技能需要晋升到团队共享层，而不同项目独立演化出的同名技能则经常出现正文分歧。
 
-当前 [packages/registry/src/store.ts](../packages/registry/src/store.ts)、[packages/registry/src/plan.mjs](../packages/registry/src/plan.mjs) 与 [packages/registry/src/publish.mjs](../packages/registry/src/publish.mjs) 已有基础判定：
+当前 [packages/registry/src/store.ts](../packages/registry/src/store.ts)、[packages/registry/src/plan.ts](../packages/registry/src/plan.ts) 与 [packages/registry/src/publish.ts](../packages/registry/src/publish.ts) 已有基础判定：
 
 - 2 个以上 store 正文逐字节一致 → 发布，并记录来源与 `provenance`；
 - 多个 store 正文不一致 → 报告冲突及双方哈希，退出码 `5`（绝不自动二选一）；
@@ -170,10 +170,10 @@
 ## 4. 涉及模块与修改清单
 
 - [packages/registry/src/store.ts](../packages/registry/src/store.ts)：扩展只读元数据（`skills[].meta`、`memory[]` 字段、`memoryAll[]`），保持现有字段与错误处理向后兼容。
-- [packages/registry/src/plan.mjs](../packages/registry/src/plan.mjs)：生成 `promotions[]`、`conflicts[].copies[]` / `diffs[]`、读取与校验 `--resolution`（导出 `loadResolution` / `applyResolutions` 等纯函数便于测试），在 `buildManifest` 中写入 `resolutions` 并纳入摘要。
-- [packages/registry/src/publish.mjs](../packages/registry/src/publish.mjs)：确保未解决冲突或 digest 漂移时绝不调用写盘/清理；支持 `defer` 保留已发布正文、`deprecate` 移除正文与 `pick` 写入胜出正文。
+- [packages/registry/src/plan.ts](../packages/registry/src/plan.ts)：生成 `promotions[]`、`conflicts[].copies[]` / `diffs[]`、读取与校验 `--resolution`（导出 `loadResolution` / `applyResolutions` 等纯函数便于测试），在 `buildManifest` 中写入 `resolutions` 并纳入摘要。
+- [packages/registry/src/publish.ts](../packages/registry/src/publish.ts)：确保未解决冲突或 digest 漂移时绝不调用写盘/清理；支持 `defer` 保留已发布正文、`deprecate` 移除正文与 `pick` 写入胜出正文。
 - [packages/registry/src/cli.ts](../packages/registry/src/cli.ts)：解析 `--resolution`（`plan` / `publish` 允许），输出 `promotions`、`conflicts`、`resolution` 字段与对应文本，退出码 `0` / `2` / `5` 按 §3.4。
-- [packages/registry/src/governance.mjs](../packages/registry/src/governance.mjs)：`verifyRelease` / `feedback` 与 manifest `resolutions`、`owner` 等新增字段兼容（保持 `schema: 1` 向后兼容）。
+- [packages/registry/src/governance.ts](../packages/registry/src/governance.ts)：`verifyRelease` / `feedback` 与 manifest `resolutions`、`owner` 等新增字段兼容（保持 `schema: 1` 向后兼容）。
 - [packages/cli/src/commands-skills.ts](../packages/cli/src/commands-skills.ts)：`promote` 输出 `readiness` / `blockers` / `sources` 并对齐阻断口径。
 - [packages/registry/README.md](../packages/registry/README.md) & [packages/registry/README.zh-CN.md](../packages/registry/README.zh-CN.md)：补充晋级评估与 `--resolution` 用法、退出码与示例。
 - 测试：在 `packages/registry/test/registry.mjs` 新增晋级 readiness、冲突 diff、`--resolution`（pick 成功 / digest 漂移 / defer / deprecate / 未覆盖 / 非法文件）用例；在 `packages/cli/test/spec-11-promote-readiness.mjs` 覆盖 CLI promote 对齐口径。
