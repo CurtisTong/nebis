@@ -275,7 +275,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | Cursor | · | · | · | · | 本地无安装包；依据厂商文档编写（仅配置生成预览） |
 | ZCode | ✓ | ✓ | · | · | 0.18.0（2026-12-21）—— `zcode -p` Stop 载荷；4.2.0 桌面端回环测试（历史辅助证据） |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.6.4（2026-12-27）—— `opencode run` 无头模式 + 回环桩；插件端到端写入记录 |
-| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.2.2-rc.5（2026-12-21）—— Cordis 插件实测写入 `turn/end`（历史辅助证据） |
+| DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.4.0-rc.1（2026-12-29）—— Cordis 插件（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`）实测 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集（已验证辅助） |
 | WorkBuddy 桌面端 | ✓ | ✓ | ✓ | ✓ | 5.13.2（2026-12-21）—— 配置被识别、3/3 工具启用、真实 capture 记录、接受后导出上架技能并在下一任务召回命中（历史辅助证据） |
 
 正式承诺宿主的真实宿主版本、日期、命令与脱敏证据记录在 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)。同一批正式承诺宿主的跨 Agent 复用证据（同一本地 store 在 Claude Code、Codex CLI、opencode 间迁移/导出并一致召回，含 opencode 2.x 仅手动召回的能力边界）记录在 [docs/testing/cross-agent-reuse-validation.zh-CN.md](docs/testing/cross-agent-reuse-validation.zh-CN.md)。`e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs` 与 `packages/cli/test/cross-agent-reuse.mjs` 等夹具测试使用模拟宿主载荷，**不是**真实宿主 E2E 证据。可用 `node scripts/verify-host-e2e.mjs <host> --json` 与 `node scripts/verify-cross-agent-reuse.mjs all --json` 重新执行可选验证。
@@ -504,7 +504,7 @@ nebis remote provider doctor
 - **Codex CLI**：`nebis adapters --apply --write --tool codex` 写入 `~/.codex/hooks.json`，需在交互界面运行 `/hooks` 手动信任（命令行无法代为授信）。
 - **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已在 macOS 下完成测试覆盖，尚未在 Windows 实机运行。
 - **Cursor**：配置结构仅依据厂商文档编写，本地无实机安装包对照（`Cursor: nothing to diff against`，`schema documented, not run here`）；定位为**预览（仅配置生成）**，不是 T0 或正式承诺。
-- **DeepSeek Harness**：已在 DSH 0.2.2-rc.5 上完成真实轮次实测（`session/event`、`turn/end`、`$HOME` 存储）；已验证辅助（历史证据，P0-06 未复跑）。
+- **DeepSeek Harness**：已在 DSH 0.4.0-rc.1 桌面端 profile（`@nebis/dsh@0.6.5`、`@nebis/cli@0.6.8`、启用 `autoRecall: true`）完成实测（`2026-12-29`）：`agent/pre-step` 命中并注入 3 条活跃用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`nebis doctor --json` 返回 `verdict=live` 且 `ledgerReconciliation` 通过（已验证辅助）。
 - **ZCode**：可选的桌面真机测试（不计入 `npm test`；`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2、复发证据、健康度与卸载流程；已验证辅助（历史证据，P0-06 未复跑）。
 - **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。已验证辅助（历史证据，P0-06 未复跑）。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 

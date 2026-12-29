@@ -187,8 +187,15 @@ test('P0-07: host matrix matches adapter metadata, dates, evidence and P0-06 sup
       assert.match(status, /product-validation\.zh-CN\.md/, `${id} committed row links the validation record`)
       assert.doesNotMatch(status, /未复跑/, `${id} committed row is fresh evidence`)
     } else if (supportLevel === 'verified-auxiliary') {
-      assert.match(status, /历史/, `${id} auxiliary row is marked historical`)
-      assert.match(status, /未复跑/, `${id} auxiliary row says P0-06 did not re-run it`)
+      if (Array.isArray(verification.evidence) && verification.evidence.length > 0) {
+        const evidence = verification.evidence[0]
+        assert.equal(codeToken(row[3]), evidence.version, `${id} auxiliary row version matches first evidence record`)
+        assert.equal(codeToken(row[4]), evidence.date, `${id} auxiliary row date matches first evidence record`)
+        assert.match(status, /实测/, `${id} refreshed auxiliary row states it was exercised`)
+      } else {
+        assert.match(status, /历史/, `${id} auxiliary row is marked historical`)
+        assert.match(status, /未复跑/, `${id} auxiliary row says P0-06 did not re-run it`)
+      }
       assert.doesNotMatch(status, /正式承诺/, `${id} auxiliary row is not written as an official commitment`)
     } else {
       assert.ok(['preview', 'unverified'].includes(supportLevel), `${id} uses preview/unverified`)

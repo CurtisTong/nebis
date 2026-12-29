@@ -45,7 +45,7 @@ export const recallCapabilities = {
   },
   'deepseek-harness': {
     event: 'agent/pre-step', optIn: 'autoRecall: true in @nebis/dsh config',
-    gap: 'Requires the DSH enter decision with user messages. Tested with local middleware fixtures.',
+    gap: 'Opt-in via autoRecall: true; verified on DSH 0.4.0-rc.1 desktop session (3 memories injected into stats/recalls) and local middleware fixtures.',
   },
   workbuddy: {
     gap: 'MCP-only desktop host: no pre-request context injection or hooks; the model must call recall/capture through the nebis-workbuddy skill or project instruction.',
@@ -384,10 +384,17 @@ export const VERIFICATION = {
     tier: 'T1',
     supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: true, e2e: true },
-    testedVersion: '0.2.2-rc.5',
-    testedAt: '2026-12-21',
-    verifiedOn: 'DeepSeek Harness 0.2.2-rc.5 (plugin on session/event, a real turn recorded)',
-    evidence: [],
+    testedVersion: '0.4.0-rc.1',
+    testedAt: '2026-12-29',
+    verifiedOn: 'DeepSeek Harness 0.4.0-rc.1 (desktop profile with @nebis/dsh@0.6.5 + @nebis/cli@0.6.8; agent/pre-step autoRecall injected 3 user memories and session/event turn/end recorded a live plugin observation)',
+    evidence: [{
+      version: '0.4.0-rc.1',
+      date: '2026-12-29',
+      command: 'dsh --version && nebis doctor --json (desktop profile with @nebis/dsh@0.6.5, @nebis/cli@0.6.8, autoRecall: true)',
+      result: 'trigger=agent/pre-step+session/event(turn/end); recall=stats/recalls recorded 3 injected user memories (~142 tokens); capture=queue recorded tool=deepseek-harness source=plugin; process=doctor verdict live, ledgerReconciliation ok',
+      model: 'local desktop session (sanitized metadata only; no credentials or transcript bodies committed)',
+      sanitized: true,
+    }],
     gaps: [],
   },
   opencode: {
