@@ -123,7 +123,7 @@ export function planBackup({ root, backupDir, scope, createdAt = new Date().toIS
   }
   const collected = walkStore(root)
   return {
-    dryRun: true,
+    dryRun: true as const,
     scope,
     root,
     backupDir,
@@ -184,7 +184,7 @@ export function writeBackup({ root, backupDir, scope, kernelVersion = null, crea
     fs.renameSync(staging, backupDir)
     return {
       ...collected,
-      dryRun: false,
+      dryRun: false as const,
       scope,
       root,
       backupDir,

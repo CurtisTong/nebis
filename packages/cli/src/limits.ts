@@ -78,6 +78,6 @@ export const FUTURE_TOLERANCE_MS = 60_000
 export const TOOL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 
 /** True when `value` is a string with the shared tool/adapter id shape. */
-export function isValidToolId(value: any) {
+export function isValidToolId(value: unknown): boolean {
   return typeof value === 'string' && TOOL_ID_PATTERN.test(value)
 }

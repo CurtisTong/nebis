@@ -3,6 +3,36 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type {
+  EvidenceRef,
+  SkillMeta,
+  StoreData,
+  StoreMemoryRecord,
+  StoreProblem,
+  StoreSkillRecord,
+} from './types.js'
+
+interface MergedSkillProposal {
+  id?: string
+  scope?: string
+  target: string
+  afterHash: string
+  appliedAt?: string
+  ts?: string
+  evidence?: unknown[]
+  beforeAfter?: { before?: unknown; after?: unknown }
+  replay?: { passed?: boolean; runId?: string }
+  patch?: { after?: string }
+  [key: string]: unknown
+}
+
+function errDetail(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code
+  }
+  return err instanceof Error ? err.message : String(err)
+}
+
 /**
  * Reading a nebis store from the outside.
  *
@@ -54,7 +84,7 @@ export function computeDirPackageDigest(root: string) {
     let names: string[]
     try {
       names = fs.readdirSync(dir).sort()
-    } catch (err: any) {
+    } catch {
       issues.push(`unreadable:${rel || '.'}`)
       return
     }
@@ -157,12 +187,12 @@ export function unusable(text: unknown, name: string): string | null {
 }
 
 /** The day a claim stops applying, if it says. */
-function untilOf(entry: any): string | null {
+function untilOf(entry: Record<string, unknown> | null | undefined): string | null {
   const value = typeof entry?.validUntil === 'string' ? entry.validUntil : null
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null
 }
 
-function fromOf(entry: any): string | null {
+function fromOf(entry: Record<string, unknown> | null | undefined): string | null {
   const value = typeof entry?.validFrom === 'string' ? entry.validFrom : null
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null
 }
@@ -171,19 +201,21 @@ function evidenceKeysOf(evidence: unknown): string[] {
   if (!Array.isArray(evidence)) return []
   const keys = new Set<string>()
   for (const item of evidence) {
-    if (!item || typeof item !== 'object' || typeof item.session !== 'string') continue
-    keys.add(JSON.stringify([item.session, item.step ?? null, item.signal ?? null]))
+    if (!item || typeof item !== 'object') continue
+    const rec = item as EvidenceRef
+    if (typeof rec.session !== 'string') continue
+    keys.add(JSON.stringify([rec.session, rec.step ?? null, rec.signal ?? null]))
   }
   return [...keys]
 }
 
-function readMergedProposals(root: string, problems: any[] = []): any[] {
+function readMergedProposals(root: string, problems: StoreProblem[] = []): MergedSkillProposal[] {
   const dir = path.join(root, 'proposals', 'merged')
-  let stat
+  let stat: fs.Stats | undefined
   try {
     stat = fs.lstatSync(dir, { throwIfNoEntry: false })
-  } catch (err: any) {
-    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: err.code ?? err.message })
+  } catch (err: unknown) {
+    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: errDetail(err) })
     return []
   }
   if (!stat) return []
@@ -196,27 +228,27 @@ function readMergedProposals(root: string, problems: any[] = []): any[] {
   let names: string[]
   try {
     names = fs.readdirSync(dir)
-  } catch (err: any) {
-    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: err.code ?? err.message })
+  } catch (err: unknown) {
+    problems.push({ kind: 'unreadable-proposals', name: 'proposals/merged', detail: errDetail(err) })
     return []
   }
-  const proposals: any[] = []
+  const proposals: MergedSkillProposal[] = []
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     const file = path.join(dir, name)
     try {
       if (!fs.lstatSync(file).isFile()) continue
-      const proposal = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const proposal = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<MergedSkillProposal> | null
       if (proposal?.scope !== 'skill' || typeof proposal.target !== 'string') continue
       const after = typeof proposal.patch?.after === 'string' ? sha256(proposal.patch.after).slice(0, 12) : null
       const afterHash = typeof proposal.afterHash === 'string' && /^[a-f0-9]{12}$/.test(proposal.afterHash)
         ? proposal.afterHash : after
       if (!afterHash) continue
-      proposals.push({ ...proposal, afterHash })
-    } catch (err: any) {
+      proposals.push({ ...proposal, target: proposal.target, afterHash })
+    } catch (err: unknown) {
       // SPEC-11 §3.1: unreadable metadata is reported and decays to `unknown`,
       // never silently treated as "no proposal" (which would look healthy).
-      problems.push({ kind: 'unreadable-proposal', name, detail: err.code ?? err.message })
+      problems.push({ kind: 'unreadable-proposal', name, detail: errDetail(err) })
     }
   }
   return proposals.sort((a, b) =>
@@ -224,23 +256,23 @@ function readMergedProposals(root: string, problems: any[] = []): any[] {
     String(b.id ?? '').localeCompare(String(a.id ?? '')))
 }
 
-function replayVerdict(root: string, proposal: any): { passed: boolean; verdict: string | null } | null {
+function replayVerdict(root: string, proposal: MergedSkillProposal): { passed: boolean; verdict: string | null } | null {
   if (proposal?.replay?.passed === true) return { passed: true, verdict: 'improved' }
   const runId = proposal?.replay?.runId
   if (typeof runId !== 'string' || !/^r-[a-z0-9][a-z0-9-]{0,63}$/.test(runId)) return null
   const file = path.join(root, 'replay', 'runs', `${runId}.json`)
   try {
     if (!fs.lstatSync(file).isFile()) return null
-    const run = JSON.parse(fs.readFileSync(file, 'utf8'))
-    const verdict = ['improved', 'tie', 'regressed'].includes(run?.verdict) ? run.verdict : null
+    const run = JSON.parse(fs.readFileSync(file, 'utf8')) as { verdict?: string; passed?: boolean } | null
+    const verdict = typeof run?.verdict === 'string' && ['improved', 'tie', 'regressed'].includes(run.verdict) ? run.verdict : null
     return { passed: run?.passed === true || verdict === 'improved', verdict }
   } catch {
     return null
   }
 }
 
-function skillMeta(root: string, skill: any, proposals: any[], metadataUnreadable = false) {
-  const match = proposals.find((proposal: any) => proposal.target === skill.name && proposal.afterHash === skill.hash.slice(0, 12))
+function skillMeta(root: string, skill: StoreSkillRecord, proposals: MergedSkillProposal[], metadataUnreadable = false): SkillMeta {
+  const match = proposals.find((proposal) => proposal.target === skill.name && proposal.afterHash === skill.hash.slice(0, 12))
   if (!match) {
     return {
       proposalId: null,
@@ -281,9 +313,9 @@ function within(root: string, target: string): boolean {
  * and a memory claim is project context whose project is part of what it means.
  * The report is how a registry decides what to promote, not something it copies.
  */
-export function readStore(root: string, { today = new Date().toISOString().slice(0, 10) }: { today?: string } = {}) {
-  const skills = new Map<string, any>()
-  const problems: any[] = []
+export function readStore(root: string, { today = new Date().toISOString().slice(0, 10) }: { today?: string } = {}): StoreData {
+  const skills = new Map<string, StoreSkillRecord>()
+  const problems: StoreProblem[] = []
   let rootReal: string
   try {
     rootReal = fs.realpathSync(root)
@@ -315,8 +347,8 @@ export function readStore(root: string, { today = new Date().toISOString().slice
           continue
         }
         text = readSkillText(file)
-      } catch (err: any) {
-        problems.push({ kind: 'unreadable-skill', name: entry.name, detail: err.code ?? err.message })
+      } catch (err: unknown) {
+        problems.push({ kind: 'unreadable-skill', name: entry.name, detail: errDetail(err) })
         continue
       }
       const problem = unusable(text, entry.name)
@@ -324,20 +356,20 @@ export function readStore(root: string, { today = new Date().toISOString().slice
         problems.push({ kind: 'unusable-skill', name: entry.name, detail: problem })
         continue
       }
-      const skill: { name: string; text: string; hash: string; meta?: any } = { name: entry.name, text, hash: sha256(text) }
+      const skill: StoreSkillRecord = { name: entry.name, text, hash: sha256(text) }
       skill.meta = skillMeta(root, skill, proposals, metadataUnreadable)
       skills.set(entry.name, skill)
     }
   }
 
-  const memory: any[] = []
-  const memoryAll: any[] = []
+  const memory: StoreMemoryRecord[] = []
+  const memoryAll: StoreMemoryRecord[] = []
   const memoryFile = path.join(root, 'memory.jsonl')
-  let memoryStat: any = null
+  let memoryStat: fs.Stats | undefined
   try {
     memoryStat = fs.lstatSync(memoryFile, { throwIfNoEntry: false })
-  } catch (err: any) {
-    problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: err.code ?? err.message })
+  } catch (err: unknown) {
+    problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: errDetail(err) })
   }
   if (memoryStat) {
     let lines: string[]
@@ -354,30 +386,35 @@ export function readStore(root: string, { today = new Date().toISOString().slice
       } else {
         lines = fs.readFileSync(memoryFile, 'utf8').split('\n')
       }
-    } catch (err: any) {
-      problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: err.code ?? err.message })
+    } catch (err: unknown) {
+      problems.push({ kind: 'unreadable-memory', name: 'memory.jsonl', detail: errDetail(err) })
       lines = []
     }
     for (const line of lines) {
       if (!line.trim()) continue
-      let entry: any
+      let rawEntry: unknown
       try {
-        entry = JSON.parse(line)
+        rawEntry = JSON.parse(line)
       } catch {
         // A torn tail is normal in a live store; anything else is reported.
         problems.push({ kind: 'unreadable-memory-row', name: 'memory.jsonl', detail: 'invalid JSON' })
         continue
       }
-      if (!entry || entry.status !== 'merged') continue
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      const entry = rawEntry as Record<string, unknown>
+      if (entry.status !== 'merged') continue
       const claim = typeof entry.claim === 'string' ? entry.claim.trim() : ''
       if (!claim) continue
       const from = fromOf(entry)
       const until = untilOf(entry)
-      const lifecycle = until && until < today ? 'expired' : from && from > today ? 'scheduled' : 'active'
-      const record = {
-        id: entry.id ?? null, claim, kind: entry.kind ?? 'fact',
-        evidence: Array.isArray(entry.evidence) ? entry.evidence : [],
-        ...(Array.isArray(entry.tags) ? { tags: entry.tags } : {}),
+      const lifecycle: 'active' | 'expired' | 'scheduled' =
+        until && until < today ? 'expired' : from && from > today ? 'scheduled' : 'active'
+      const record: StoreMemoryRecord = {
+        id: typeof entry.id === 'string' ? entry.id : null,
+        claim,
+        kind: typeof entry.kind === 'string' ? entry.kind : 'fact',
+        evidence: Array.isArray(entry.evidence) ? (entry.evidence as EvidenceRef[]) : [],
+        ...(Array.isArray(entry.tags) ? { tags: entry.tags as string[] } : {}),
         ...(typeof entry.when === 'string' ? { when: entry.when } : {}),
         ...(typeof entry.notWhen === 'string' ? { notWhen: entry.notWhen } : {}),
         ...(typeof entry.validFrom === 'string' ? { validFrom: entry.validFrom } : {}),

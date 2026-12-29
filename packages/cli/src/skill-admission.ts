@@ -11,60 +11,160 @@ import os from 'node:os'
 import { diagnoseTeamSkills, reportBlocking } from './skill-trust.js'
 import { teamForConfig } from './team.js'
 
-export const ADMISSION_SOURCES = Object.freeze(['export', 'export-pack', 'auto-export'])
+export type AdmissionSource = 'export' | 'export-pack' | 'auto-export'
+
+export const ADMISSION_SOURCES: readonly AdmissionSource[] = Object.freeze([
+  'export',
+  'export-pack',
+  'auto-export',
+] as const)
+
+export interface AdmissionExemptionEntry {
+  code: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+}
+
+export interface AdmissionDecisionRecord {
+  skill: string
+  admission: string
+  reasons: string[]
+  exemptions?: AdmissionExemptionEntry[]
+}
+
+export interface AdmissionLedgerRecord {
+  [key: string]: unknown
+  ts: string
+  scope: string | undefined
+  event: 'skill:admission'
+  source: AdmissionSource
+  teamId: string | null
+  policyHash: string | null
+  ok: boolean
+  summary: Record<string, unknown> | null
+  decisions: AdmissionDecisionRecord[]
+  sourceProblems?: string[]
+}
+
+interface TrustSkillReasonLike {
+  code: string
+}
+
+interface TrustSkillExemptionLike {
+  status?: string
+  code: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+}
+
+interface TrustSkillEntryLike {
+  skill: string
+  admission: string
+  reasons?: readonly TrustSkillReasonLike[]
+  exemptions?: readonly TrustSkillExemptionLike[]
+}
+
+interface TrustReportLike {
+  ok?: boolean
+  summary?: Record<string, unknown> | null
+  source?: {
+    manifestId?: string | null
+    policyHash?: string | null
+    problems?: ReadonlyArray<{ code: string }>
+  } | null
+  skills?: readonly TrustSkillEntryLike[]
+}
+
+export interface BuildAdmissionLedgerRecordOptions {
+  scope?: string
+  source?: string
+  report?: TrustReportLike | null
+  now?: number
+}
+
+export interface TeamResolutionLike {
+  configured?: boolean
+  usable?: boolean
+  root?: string | null
+  manifest?: unknown
+  policy?: unknown
+  [key: string]: unknown
+}
+
+export interface PreflightTeamHostExportOptions {
+  config?: Record<string, unknown>
+  scope?: string
+  cwd?: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+  source?: string
+  now?: number
+  team?: TeamResolutionLike | null
+}
 
 const EMPTY_BLOCKING = Object.freeze({
   ok: true,
-  deniedSkills: [],
-  unknownSkills: [],
-  blockingReasons: [],
-  warnings: [],
+  deniedSkills: [] as string[],
+  unknownSkills: [] as string[],
+  blockingReasons: [] as unknown[],
+  warnings: [] as unknown[],
 })
 
 /** Build the append-only `skill:admission` ledger record from a TrustReport. */
-export function buildAdmissionLedgerRecord({ scope, source = 'export', report, now = Date.now() }: any = {}) {
-  if (!ADMISSION_SOURCES.includes(source)) {
+export function buildAdmissionLedgerRecord({
+  scope,
+  source = 'export',
+  report,
+  now = Date.now(),
+}: BuildAdmissionLedgerRecordOptions = {}): AdmissionLedgerRecord {
+  if (!ADMISSION_SOURCES.includes(source as AdmissionSource)) {
     throw new Error(`unknown skill admission source: ${source}`)
   }
-  const decisions = [...(report?.skills ?? [])]
-    .map((skill: any) => {
-      const decision: any = {
+  const typedSource = source as AdmissionSource
+  const decisions: AdmissionDecisionRecord[] = [...(report?.skills ?? [])]
+    .map((skill: TrustSkillEntryLike) => {
+      const decision: AdmissionDecisionRecord = {
         skill: skill.skill,
         admission: skill.admission,
         reasons: [
           ...new Set(
             (skill.reasons ?? [])
-              .map((item: any) => item.code)
-              .filter((code: any) => code !== 'declaration-invalid'),
+              .map((item: TrustSkillReasonLike) => item.code)
+              .filter((code: string) => code !== 'declaration-invalid'),
           ),
         ].sort(),
       }
-      const exemptions = (skill.exemptions ?? [])
-        .filter((entry: any) => entry.status === 'applied')
-        .map((entry: any) => ({
+      const exemptions: AdmissionExemptionEntry[] = (skill.exemptions ?? [])
+        .filter((entry: TrustSkillExemptionLike) => entry.status === 'applied')
+        .map((entry: TrustSkillExemptionLike) => ({
           code: entry.code,
           approvedBy: entry.approvedBy,
           approvedAt: entry.approvedAt,
           expiresAt: entry.expiresAt,
           ...(entry.ticket ? { ticket: entry.ticket } : {}),
         }))
-        .sort((a: any, b: any) => a.code.localeCompare(b.code))
+        .sort((a: AdmissionExemptionEntry, b: AdmissionExemptionEntry) => a.code.localeCompare(b.code))
       if (exemptions.length > 0) decision.exemptions = exemptions
       return decision
     })
-    .sort((a: any, b: any) => a.skill.localeCompare(b.skill))
+    .sort((a: AdmissionDecisionRecord, b: AdmissionDecisionRecord) => a.skill.localeCompare(b.skill))
+  const sourceProblems = report?.source?.problems ?? []
   return {
     ts: new Date(now).toISOString(),
     scope,
     event: 'skill:admission',
-    source,
+    source: typedSource,
     teamId: report?.source?.manifestId ?? null,
     policyHash: report?.source?.policyHash ?? null,
     ok: report?.ok === true,
     summary: report?.summary ?? null,
     decisions,
-    ...((report?.source?.problems ?? []).length > 0
-      ? { sourceProblems: [...new Set(report.source.problems.map((item: any) => item.code))] }
+    ...(sourceProblems.length > 0
+      ? { sourceProblems: [...new Set(sourceProblems.map((item) => item.code))] }
       : {}),
   }
 }
@@ -85,7 +185,7 @@ export function preflightTeamHostExport({
   source = 'export',
   now,
   team: givenTeam,
-}: any = {}) {
+}: PreflightTeamHostExportOptions = {}) {
   const team =
     givenTeam ??
     (scope === 'project'
@@ -93,7 +193,7 @@ export function preflightTeamHostExport({
       : { configured: false, usable: false, root: null })
   if (scope !== 'project' || !team.configured) {
     return {
-      applicable: false,
+      applicable: false as const,
       skillTrust: null,
       blocking: { ...EMPTY_BLOCKING },
       ledgerRecord: null,
@@ -111,7 +211,7 @@ export function preflightTeamHostExport({
   })
   const blocking = reportBlocking(report)
   return {
-    applicable: true,
+    applicable: true as const,
     skillTrust: report,
     blocking,
     ledgerRecord: buildAdmissionLedgerRecord({

@@ -38,7 +38,7 @@
 | Codex CLI | 正式承诺 | `T0` | `0.179.0`（2026-12-27，`/hooks` 授信后的 `codex exec` + 回环模型桩）；首次使用需在宿主内手动授信。 |
 | opencode | 正式承诺 | `T1` | `2.6.4`（2026-12-27，`opencode run --standalone` + 回环模型桩）；2.x 仅记录轮次，不支持自动召回注入，1.x 路径保留但未重测。 |
 | ZCode | 已验证辅助 | `T0*` | 历史证据 `0.18.0` / 桌面端 `4.2.0`（2026-12-21）；P0-06/P0-07 未复跑。 |
-| DeepSeek Harness | 已验证辅助 | `T1` | `0.4.0-rc.1`（2026-12-29，桌面端实测 `@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`、`autoRecall: true` 注入 3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测）；保持已验证辅助定位，不作为正式承诺。 |
+| DeepSeek Harness | 已验证辅助 | `T1` | `0.4.0-rc.1`（2026-12-29，隔离桌面端实测 `@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩：3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测）；保持已验证辅助定位，不作为正式承诺。 |
 | WorkBuddy 桌面端 | 已验证辅助 | `T1` | 历史证据 `5.13.2`（2026-12-21）；MCP-only，无公开 hooks，模型主动 `capture` 记为 `source: "agent"`；P0-06/P0-07 未复跑。 |
 
 - **能力层级不是支持承诺**：`T0` / `T0*` / `T1` 只描述宿主可用的钩子/插件/MCP 机制；`preview` 与 `unverified` 宿主不展示能力层级。当前没有宿主标记为 `unverified`，但通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在正式支持范围内。

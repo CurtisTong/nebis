@@ -84,7 +84,7 @@ export function buildEffects(scope: any, cwd: any, { days = 30, now = Date.now()
       matches.push(session)
       ids.set(event.session, matches)
     }
-    fixedBytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
+    fixedBytes += Number.isSafeInteger(event.headerBytes) && (event.headerBytes ?? 0) > 0 ? event.headerBytes! : 0
     for (const item of event.items) {
       const id = sourceId(item)
       const versions = sessions.get(key).versions

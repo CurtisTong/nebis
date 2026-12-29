@@ -42,8 +42,34 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { createDoctor } from './gbrain-doctor.js'
+import { createDoctor, type RoutingInfo } from './gbrain-doctor.js'
 import { oneLine, resolveOnPath } from './util.js'
+
+export interface TeamHit {
+  slug?: string
+  title?: string
+  chunk_text?: string
+  content?: string
+  updated_at?: string
+  updatedAt?: string
+  frontmatter?: {
+    nebis_proposal?: string
+    nebis_hash?: string
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+function errnoCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code
+  }
+  return undefined
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 
 export const PROVIDER_ID = 'gbrain'
 export const PROVIDER_LABEL = 'team gbrain (gbrain-put-smart + gbrain-query-smart)'
@@ -152,8 +178,8 @@ export function readRouting({ home = os.homedir() }: { home?: string } = {}) {
   let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
-  } catch (err: any) {
-    return { file, present: false, enabled: null, installState: null, whoami: null, url: null, credentials: null, error: err.code ?? err.message }
+  } catch (err: unknown) {
+    return { file, present: false, enabled: null, installState: null, whoami: null, url: null, credentials: null, error: errnoCode(err) ?? errorMessage(err) }
   }
   // Order matters: a value like `whoami: "someone"   # e.g. name@example` has its
   // closing quote before the comment, so stripping quotes first leaves them on
@@ -194,12 +220,13 @@ export function readRouting({ home = os.homedir() }: { home?: string } = {}) {
  * has to carry a user id (or the routing file a `whoami`) and not be marked
  * `_broken` by a previous failed refresh. The token itself is never returned.
  */
-export function readCredentials({ home = os.homedir(), routing = null }: { home?: string; routing?: any } = {}) {
+export function readCredentials({ home = os.homedir(), routing = null }: { home?: string; routing?: RoutingInfo | null } = {}) {
   const file = paths({ home }).oauthCache
-  let parsed: any
+  let parsed: Record<string, unknown>
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-  } catch (err: any) {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+    parsed = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  } catch (err: unknown) {
     return {
       file,
       present: false,
@@ -207,7 +234,7 @@ export function readCredentials({ home = os.homedir(), routing = null }: { home?
       expiresAt: null,
       expired: null,
       userBound: false,
-      error: err.code === 'ENOENT' ? 'missing' : err.message,
+      error: errnoCode(err) === 'ENOENT' ? 'missing' : errorMessage(err),
     }
   }
   const expiresAt = Number(parsed.expires_at)
@@ -264,7 +291,7 @@ export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 
   // integer or the default — never a caller-supplied string.
   const bounded = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 10
   const started = Date.now()
-  const result: any = spawnSync(wrapper, ['--list', term, '--limit', String(bounded)], {
+  const result = spawnSync(wrapper, ['--list', term, '--limit', String(bounded)], {
     encoding: 'utf8',
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
@@ -273,7 +300,7 @@ export function listPages({ home = os.homedir(), env = process.env, timeoutMs = 
   })
   const durationMs = Date.now() - started
   if (result.error) {
-    const timedOut = result.error.code === 'ETIMEDOUT' || result.signal === 'SIGKILL'
+    const timedOut = errnoCode(result.error) === 'ETIMEDOUT' || result.signal === 'SIGKILL'
     return {
       ok: false,
       teamSeen: false,
@@ -343,7 +370,7 @@ export function parseTeamHits(text: unknown) {
   const objectStart = body.indexOf('{')
   const objectEnd = body.lastIndexOf('}')
   if (objectStart >= 0 && objectEnd > objectStart) candidates.push(body.slice(objectStart, objectEnd + 1))
-  let parsed: any = null
+  let parsed: unknown = null
   for (const candidate of candidates) {
     try {
       parsed = JSON.parse(candidate)
@@ -352,20 +379,24 @@ export function parseTeamHits(text: unknown) {
       /* try the next slice */
     }
   }
-  if (parsed === null) return { hits: [], error: 'the team section is not JSON' }
-  const list = Array.isArray(parsed)
+  if (parsed === null) return { hits: [] as TeamHit[], error: 'the team section is not JSON' }
+  const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  const list: unknown[] | null = Array.isArray(parsed)
     ? parsed
-    : Array.isArray(parsed?.results)
-      ? parsed.results
-      : Array.isArray(parsed?.hits)
-        ? parsed.hits
-        : Array.isArray(parsed?.data)
-          ? parsed.data
-          : parsed && typeof parsed === 'object' && typeof parsed.slug === 'string'
-            ? [parsed]
+    : Array.isArray(obj?.results)
+      ? obj.results
+      : Array.isArray(obj?.hits)
+        ? obj.hits
+        : Array.isArray(obj?.data)
+          ? obj.data
+          : obj && typeof obj.slug === 'string'
+            ? [obj]
             : null
-  if (!list) return { hits: [], error: 'the team section has no hit list' }
-  return { hits: list.filter((hit: any) => hit && typeof hit === 'object'), error: null }
+  if (!list) return { hits: [] as TeamHit[], error: 'the team section has no hit list' }
+  return {
+    hits: list.filter((hit): hit is TeamHit => Boolean(hit && typeof hit === 'object')),
+    error: null,
+  }
 }
 
 function tail(text: unknown, limit = 400): string {
@@ -390,7 +421,7 @@ export function query({ text = '', home = os.homedir(), env = process.env, timeo
   const wrapper = resolveWrappers({ home, env }).query
   if (!wrapper) return { ok: false, teamSeen: false, failure: 'missing-wrapper', hits: [], detail: 'the query wrapper is not installed', stderrTail: '' }
   const started = Date.now()
-  const result: any = spawnSync(wrapper, ['--limit', String(limit), text], {
+  const result = spawnSync(wrapper, ['--limit', String(limit), text], {
     encoding: 'utf8',
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
@@ -399,13 +430,14 @@ export function query({ text = '', home = os.homedir(), env = process.env, timeo
   })
   const durationMs = Date.now() - started
   if (result.error) {
+    const timedOut = errnoCode(result.error) === 'ETIMEDOUT' || result.signal === 'SIGKILL'
     return {
       ok: false,
       teamSeen: false,
-      failure: result.error.code === 'ETIMEDOUT' || result.signal === 'SIGKILL' ? 'timeout' : 'error',
-      hits: [],
+      failure: timedOut ? 'timeout' : 'error',
+      hits: [] as TeamHit[],
       durationMs,
-      detail: result.error.code === 'ETIMEDOUT' || result.signal === 'SIGKILL' ? `team query timed out after ${Math.round(timeoutMs / 1000)}s` : String(result.error.message ?? result.error),
+      detail: timedOut ? `team query timed out after ${Math.round(timeoutMs / 1000)}s` : String(result.error.message ?? result.error),
       stderrTail: tail(result.stderr),
     }
   }
@@ -442,7 +474,7 @@ export function query({ text = '', home = os.homedir(), env = process.env, timeo
   }
 }
 
-const markerText = (hit: any) =>
+const markerText = (hit: TeamHit) =>
   `${hit?.chunk_text ?? ''}\n${hit?.content ?? ''}\n${JSON.stringify(hit?.frontmatter ?? {})}`
 
 /**
@@ -453,7 +485,7 @@ const markerText = (hit: any) =>
  * frontmatter key, the `nebis_proposal:` line, and the provenance backtick in
  * the closing line.
  */
-const ownsProposal = (hit: any, proposalId: string) => {
+const ownsProposal = (hit: TeamHit, proposalId: string) => {
   if (hit?.frontmatter?.nebis_proposal === proposalId) return true
   const text = `${hit?.chunk_text ?? ''}\n${hit?.content ?? ''}`
   const escaped = proposalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -497,10 +529,10 @@ export function verify({ proposalId = '', bodyHash = '', slug = '', home = os.ho
     return { state: 'unreachable', consulted: true, detail: first.detail, remote: null, durationMs: first.durationMs }
   }
 
-  const owns = first.hits.filter((hit: any) => ownsProposal(hit, proposalId))
+  const owns = first.hits.filter((hit) => ownsProposal(hit, proposalId))
   if (owns.length > 0) {
     const confirmed = owns.find(
-      (hit: any) =>
+      (hit) =>
         hit?.frontmatter?.nebis_hash === bodyHash ||
         new RegExp(`sha256:${bodyHash}(?![0-9a-f])`).test(markerText(hit)),
     )
@@ -533,7 +565,7 @@ export function verify({ proposalId = '', bodyHash = '', slug = '', home = os.ho
   // semantic dedup leaves behind if the merge lost the provenance line: from
   // here it is indistinguishable from somebody else writing about us, and both
   // deserve a person rather than a second page.
-  const mentions = first.hits.filter((hit: any) => markerText(hit).includes(proposalId))
+  const mentions = first.hits.filter((hit) => markerText(hit).includes(proposalId))
   if (mentions.length > 0) {
     return {
       state: 'conflict',
@@ -558,11 +590,11 @@ export function verify({ proposalId = '', bodyHash = '', slug = '', home = os.ho
   // which is ordered by `updated_at` and therefore shows it first. Only consulted
   // when the caller says a write just happened — without that anchor a page seen
   // in the recent list proves nothing about this attempt.
-  const taken = second.hits.find((hit: any) => hit?.slug === slug)
+  const taken = second.hits.find((hit) => hit?.slug === slug)
   if (!taken && writtenAfter) {
     const floor = Date.parse(writtenAfter)
     const listing = listPages({ home, env, timeoutMs })
-    const page = listing.ok ? listing.pages.find((entry: any) => entry?.slug === slug) : null
+    const page = listing.ok ? listing.pages.find((entry) => entry?.slug === slug) : null
     const at = page ? Date.parse(page.updated_at ?? page.updatedAt ?? '') : NaN
     // Clock skew between this machine and the team brain is real (the wrapper
     // stamps the page server-side), and a page written *before* this attempt is
@@ -668,7 +700,7 @@ export function publish({ body = '', slug = '', type = 'convention', home = os.h
     return { ok: false, rc: null, timedOut: false, durationMs: 0, stderrTail: '', detail: 'the put wrapper is not installed' }
   }
   const started = Date.now()
-  const result: any = spawnSync(wrapper, ['--slug', slug, '--type', type], {
+  const result = spawnSync(wrapper, ['--slug', slug, '--type', type], {
     input: body,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -677,7 +709,7 @@ export function publish({ body = '', slug = '', type = 'convention', home = os.h
     env: { ...env, GBS_POLICY: env.GBS_POLICY ?? 'mandatory_dual' },
   })
   const durationMs = Date.now() - started
-  const timedOut = result.error?.code === 'ETIMEDOUT' || result.signal === 'SIGKILL'
+  const timedOut = errnoCode(result.error) === 'ETIMEDOUT' || result.signal === 'SIGKILL'
   const rc = typeof result.status === 'number' ? result.status : null
   const stderr = String(result.stderr ?? '')
   const refusal = typeof rc === 'number' && rc !== 0 ? TERMINAL_REFUSALS.find((entry) => stderr.includes(entry.needle)) : null

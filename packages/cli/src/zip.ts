@@ -25,13 +25,27 @@ for (let n = 0; n < 256; n += 1) {
   CRC_TABLE[n] = c >>> 0
 }
 
-export function crc32(buffer: any) {
+export interface ZipEntryInput {
+  name: string
+  data?: Buffer | Uint8Array | string | null
+}
+
+interface PreparedZipEntry {
+  nameBytes: Buffer
+  data: Buffer
+  crc: number
+  method: 0 | 8
+  payload: Buffer
+  offset: number
+}
+
+export function crc32(buffer: Uint8Array | Buffer): number {
   let c = 0xffffffff
   for (const byte of buffer) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8)
   return (c ^ 0xffffffff) >>> 0
 }
 
-function assertEntryName(name: any) {
+function assertEntryName(name: unknown): string {
   if (typeof name !== 'string' || name.length === 0 || name.length > 255) {
     throw new Error(`invalid zip entry name: ${JSON.stringify(name)}`)
   }
@@ -39,23 +53,27 @@ function assertEntryName(name: any) {
     throw new Error(`zip entry name must be a relative POSIX path: ${JSON.stringify(name)}`)
   }
   const segments = name.split('/')
-  if (segments.some((segment: any) => segment === '' || segment === '.' || segment === '..')) {
+  if (segments.some((segment: string) => segment === '' || segment === '.' || segment === '..')) {
     throw new Error(`zip entry name must not contain empty, . or .. segments: ${JSON.stringify(name)}`)
   }
   return name
 }
 
 /** Build a deterministic ZIP archive from `[{ name, data }]`. */
-export function createZip(entries: any) {
+export function createZip(entries: readonly ZipEntryInput[]): Buffer {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('createZip requires at least one entry')
   }
-  const seen = new Set()
-  const prepared = entries.map((entry: any) => {
+  const seen = new Set<string>()
+  const prepared: PreparedZipEntry[] = entries.map((entry: ZipEntryInput) => {
     const name = assertEntryName(entry?.name)
     if (seen.has(name)) throw new Error(`duplicate zip entry: ${name}`)
     seen.add(name)
-    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data ?? ''), 'utf8')
+    const data = Buffer.isBuffer(entry.data)
+      ? entry.data
+      : entry.data instanceof Uint8Array
+        ? Buffer.from(entry.data)
+        : Buffer.from(String(entry.data ?? ''), 'utf8')
     const nameBytes = Buffer.from(name, 'utf8')
     const crc = crc32(data)
     const deflated = deflateRawSync(data, { level: 9 })
@@ -75,7 +93,7 @@ export function createZip(entries: any) {
     entry.offset = offset
     offset += 30 + entry.nameBytes.length + entry.payload.length
   }
-  const centralSize = prepared.reduce((sum: any, entry: any) => sum + 46 + entry.nameBytes.length, 0)
+  const centralSize = prepared.reduce((sum: number, entry: PreparedZipEntry) => sum + 46 + entry.nameBytes.length, 0)
   const total = offset + centralSize + 22
   const output = Buffer.alloc(total)
   let at = 0

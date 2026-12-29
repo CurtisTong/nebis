@@ -25,7 +25,7 @@
  * whatever it is given. The JSON views keep the original text: this is about what
  * a line-oriented renderer may claim, not about rewriting what was stored.
  */
-export function oneLine(value: any, max: any = 0) {
+export function oneLine(value: unknown, max: number = 0): string {
   const text = String(value ?? '')
     // C0/C1 controls, DEL, and the Unicode line and paragraph separators.
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
@@ -46,13 +46,13 @@ export function oneLine(value: any, max: any = 0) {
  * `skipFenced` is for skill bodies, where a fenced example of a conflict is a
  * legitimate thing to write. JSON and JSONL have no such shape.
  */
-export function conflictMarker(text: any, { skipFenced = false }: any = {}) {
+export function conflictMarker(text: unknown, { skipFenced = false }: { skipFenced?: boolean } = {}): number {
   const lines = String(text ?? '').split('\n')
   // CommonMark has two fence characters. Only backticks were tracked, so a
   // `~~~` block documenting a merge conflict was read as a real conflict and
   // the skill was refused by export/doctor. A closing fence must use the same
   // character, be at least as long, and carry no info string.
-  let fence = null
+  let fence: { char: string; length: number } | null = null
   let start = 0
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]

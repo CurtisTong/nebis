@@ -8,16 +8,65 @@ import path from 'node:path'
 
 import { sha256 } from './util.js'
 
-function problem(kind: any, file: any, detail: any) {
+export interface SignatureProblem {
+  kind: string
+  file: string
+  detail: string
+}
+
+export interface SignatureFailure {
+  kind: string
+  detail: string
+}
+
+export interface TeamManifestSkillState {
+  status?: string
+  sha256?: string
+  [key: string]: unknown
+}
+
+export interface TeamManifestRaw {
+  schema?: number
+  id?: string
+  version?: string
+  digest?: string
+  publishedAt?: string
+  skills?: Record<string, TeamManifestSkillState | undefined>
+  [key: string]: unknown
+}
+
+export interface SignatureEnvelope {
+  schema?: number
+  algorithm?: string
+  signature?: string
+  id?: string
+  version?: string
+  digest?: string
+  [key: string]: unknown
+}
+
+export interface TeamSignaturePolicy {
+  skills?: {
+    requireSignature?: boolean
+    trustedPublicKeys?: readonly (string | crypto.KeyObject)[]
+    deniedPublicKeys?: readonly (string | crypto.KeyObject)[]
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+function problem(kind: string, file: string, detail: string): SignatureProblem {
   return { kind, file, detail }
 }
 
-function sortedObjectHash(value: any) {
-  return sha256(JSON.stringify(value, (_: any, v: any) =>
-    v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map((key: any) => [key, v[key]]))
-      : v,
-  ))
+function sortedObjectHash(value: unknown): string {
+  return sha256(JSON.stringify(value, (_: string, v: unknown) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const record = v as Record<string, unknown>
+      return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]))
+    }
+    return v
+  }))
 }
 
 /**
@@ -25,22 +74,25 @@ function sortedObjectHash(value: any) {
  * sha256 over {schema,id,version,metadataHash,skills}, so a manifest edited
  * after signing is rejected even if its `digest` field was left untouched.
  */
-export function canonicalReleaseDigest(raw: any) {
-  const { schema, id, version, digest, publishedAt, ...metadata } = raw
+export function canonicalReleaseDigest(raw: TeamManifestRaw): string {
+  const { schema, id, version, digest: _digest, publishedAt: _publishedAt, ...metadata } = raw
   const skills = Object.fromEntries(
-    (Object.entries(metadata.skills ?? {}) as Array<[string, any]>)
-      .filter(([, state]: [string, any]) => state && state.status !== 'revoked' && typeof state.sha256 === 'string')
-      .map(([name, state]: [string, any]) => [name, state.sha256]),
+    Object.entries(metadata.skills ?? {})
+      .filter((entry): entry is [string, TeamManifestSkillState & { sha256: string }] => {
+        const state = entry[1]
+        return Boolean(state && state.status !== 'revoked' && typeof state.sha256 === 'string')
+      })
+      .map(([name, state]) => [name, state.sha256]),
   )
   const metadataHash = sortedObjectHash(metadata)
   return sortedObjectHash({ schema, id, version, metadataHash, skills })
 }
 
-function signatureFailure(kind: any, detail: any) {
+function signatureFailure(kind: string, detail: string): SignatureFailure {
   return { kind, detail }
 }
 
-export function publicKeyFingerprint(pem: any) {
+export function publicKeyFingerprint(pem: string | Buffer | crypto.KeyObject): string | null {
   try {
     const key = crypto.createPublicKey(pem)
     const der = key.export({ type: 'spki', format: 'der' })
@@ -60,44 +112,58 @@ export function publicKeyFingerprint(pem: any) {
  * object or raw signature JSON text. Returns null when valid, otherwise
  * `{ kind, detail }`; callers map this onto their file-scoped problem shape.
  */
-export function verifyManifest(manifest: any, trustedKeys: any, { envelope, manifestFile = 'nebis-team.json', deniedKeys = [] }: any = {}) {
-  let parsed = envelope
+export function verifyManifest(
+  manifest: unknown,
+  trustedKeys: readonly (string | Buffer | crypto.KeyObject)[] | unknown,
+  {
+    envelope,
+    manifestFile = 'nebis-team.json',
+    deniedKeys = [],
+  }: {
+    envelope?: SignatureEnvelope | string | unknown
+    manifestFile?: string
+    deniedKeys?: readonly (string | Buffer | crypto.KeyObject)[] | unknown
+  } = {},
+): SignatureFailure | null {
+  let parsedRaw: unknown = envelope
   if (typeof envelope === 'string') {
     try {
-      parsed = JSON.parse(envelope)
+      parsedRaw = JSON.parse(envelope)
     } catch {
       return signatureFailure('signature-invalid', 'nebis-team.sig is not valid JSON')
     }
   }
-  const isManifestObject = manifest && typeof manifest === 'object' && !Array.isArray(manifest)
-  const actualDigest = isManifestObject ? canonicalReleaseDigest(manifest) : null
-  if (!isManifestObject || typeof manifest.digest !== 'string' || manifest.digest !== actualDigest) {
+  const isManifestObject = Boolean(manifest && typeof manifest === 'object' && !Array.isArray(manifest))
+  const manifestObj = isManifestObject ? (manifest as TeamManifestRaw) : null
+  const actualDigest = manifestObj ? canonicalReleaseDigest(manifestObj) : null
+  if (!manifestObj || typeof manifestObj.digest !== 'string' || manifestObj.digest !== actualDigest) {
     return signatureFailure(
       'signature-invalid',
       `${manifestFile} digest does not match its recomputed release digest`,
     )
   }
+  const parsed = parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)
+    ? (parsedRaw as SignatureEnvelope)
+    : null
   if (
     !parsed ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
     parsed.schema !== 1 ||
     parsed.algorithm !== 'ed25519' ||
     typeof parsed.signature !== 'string' ||
-    parsed.id !== manifest.id ||
-    parsed.version !== manifest.version ||
+    parsed.id !== manifestObj.id ||
+    parsed.version !== manifestObj.version ||
     parsed.digest !== actualDigest
   ) {
     return signatureFailure('signature-invalid', `nebis-team.sig envelope does not match ${manifestFile}`)
   }
   // Trust anchors come only from the team policy; a local environment variable
   // must not be able to add a trusted signer in team mode.
-  const keys = Array.isArray(trustedKeys) ? trustedKeys : []
-  const deniedList = Array.isArray(deniedKeys) ? deniedKeys : []
+  const keys = Array.isArray(trustedKeys) ? (trustedKeys as Array<string | Buffer | crypto.KeyObject>) : []
+  const deniedList = Array.isArray(deniedKeys) ? (deniedKeys as Array<string | Buffer | crypto.KeyObject>) : []
   const deniedFingerprints = new Set(
-    deniedList.map((pem: any) => publicKeyFingerprint(pem)).filter(Boolean),
+    deniedList.map((pem) => publicKeyFingerprint(pem)).filter((fp): fp is string => Boolean(fp)),
   )
-  const effectiveKeys = keys.filter((pem: any) => {
+  const effectiveKeys = keys.filter((pem) => {
     const fingerprint = publicKeyFingerprint(pem)
     return fingerprint === null || !deniedFingerprints.has(fingerprint)
   })
@@ -139,19 +205,24 @@ export function verifyManifest(manifest: any, trustedKeys: any, { envelope, mani
   )
 }
 
-export function verifyTeamNodeSignature(root: any, manifest: any, effectivePolicy: any, manifestFile: any = 'nebis-team.json') {
+export function verifyTeamNodeSignature(
+  root: string,
+  _manifest: unknown,
+  effectivePolicy: TeamSignaturePolicy | null | undefined,
+  manifestFile = 'nebis-team.json',
+): SignatureProblem | null {
   if (effectivePolicy?.skills?.requireSignature !== true) return null
   const sigFile = path.join(root, 'nebis-team.sig')
   if (!fs.existsSync(sigFile)) {
     return problem('signature-missing', sigFile, 'team policy requires a verified nebis-team.sig release signature')
   }
-  let envelope: any
+  let envelope: unknown
   try {
     envelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'))
   } catch {
     return problem('signature-invalid', sigFile, 'nebis-team.sig is not valid JSON')
   }
-  let raw: any
+  let raw: unknown
   try {
     raw = JSON.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'))
   } catch {

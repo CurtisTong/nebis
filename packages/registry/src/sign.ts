@@ -72,19 +72,26 @@ export function signRelease(
   return { file: sigFile, written: write, envelope }
 }
 
-export function verifyReleaseSignature(outDir: string, { publicKeys = [] }: { publicKeys?: any } = {}) {
+export function verifyReleaseSignature(
+  outDir: string,
+  { publicKeys = [] }: { publicKeys?: readonly string[] | Record<string, string> } = {},
+) {
   const verified = verifyRelease(outDir)
   const sigFile = path.join(outDir, SIGNATURE_FILE)
   const stat = fs.lstatSync(sigFile, { throwIfNoEntry: false })
   if (!stat || !stat.isFile()) {
     throw new RegistryError(`missing signature file: ${SIGNATURE_FILE}`)
   }
-  let envelope: any
+  let rawEnvelope: unknown
   try {
-    envelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'))
+    rawEnvelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'))
   } catch {
     throw new RegistryError(`invalid signature JSON: ${SIGNATURE_FILE}`)
   }
+  const envelope =
+    rawEnvelope && typeof rawEnvelope === 'object' && !Array.isArray(rawEnvelope)
+      ? (rawEnvelope as Record<string, unknown>)
+      : null
   if (
     !envelope ||
     envelope.schema !== 1 ||

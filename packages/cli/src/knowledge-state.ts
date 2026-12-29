@@ -8,7 +8,9 @@
  */
 import { dayOf, lifecycleOf } from './lifecycle.js'
 
-export const KNOWLEDGE_STATES = Object.freeze([
+export type KnowledgeState = 'Captured' | 'Proposed' | 'Active' | 'Expiring' | 'Paused' | 'Archived' | 'Revoked'
+
+export const KNOWLEDGE_STATES: readonly KnowledgeState[] = Object.freeze([
   'Captured',
   'Proposed',
   'Active',
@@ -16,10 +18,17 @@ export const KNOWLEDGE_STATES = Object.freeze([
   'Paused',
   'Archived',
   'Revoked',
-])
+] as KnowledgeState[])
+
+interface InternalStateMap {
+  memory: Record<string, KnowledgeState>
+  proposal: Record<string, KnowledgeState>
+  skill: Record<string, KnowledgeState>
+  captured: { queued: KnowledgeState }
+}
 
 /** Internal enum values mapped to the external projection, for docs/tests. */
-export const INTERNAL_STATE_MAP: any = Object.freeze({
+export const INTERNAL_STATE_MAP: InternalStateMap = Object.freeze({
   memory: Object.freeze({
     proposed: 'Proposed',
     merged_active: 'Active',
@@ -53,27 +62,30 @@ export const INTERNAL_STATE_MAP: any = Object.freeze({
   }),
 })
 
-function todayOf(value: any) {
-  if (typeof value === 'string' && dayOf(value)) return dayOf(value)
+function todayOf(value: unknown): string {
+  if (typeof value === 'string') {
+    const day = dayOf(value)
+    if (typeof day === 'string' && day) return day
+  }
   if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString().slice(0, 10)
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString().slice(0, 10)
   return new Date().toISOString().slice(0, 10)
 }
 
-function expiresSoon(validUntil: any, today: any, windowDays: any) {
+function expiresSoon(validUntil: unknown, today: string, windowDays: number): boolean {
   const until = dayOf(validUntil)
   if (!until) return false
   const delta = Math.round((Date.parse(`${until}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)
   return delta >= 0 && delta <= windowDays
 }
 
-export function normalizeExpiryWindow(value: any) {
+export function normalizeExpiryWindow(value: unknown): number {
   const days = Number(value)
   return Number.isSafeInteger(days) && days >= 1 && days <= 365 ? days : 7
 }
 
 /** Project an internal queue/observation record that has not become a proposal. */
-export function projectCapturedState(_record: any = undefined, _options: any = undefined) {
+export function projectCapturedState(_record: unknown = undefined, _options: unknown = undefined) {
   return {
     state: INTERNAL_STATE_MAP.captured.queued,
     reason: 'queued-observation',
@@ -86,14 +98,18 @@ export function projectCapturedState(_record: any = undefined, _options: any = u
  * exact version (`pause` makes a merged active claim Paused; `demote` does not
  * change lifecycle).
  */
-export function projectMemoryState(entry: any, { today = null, expiryWindowDays = 7, policyAction = null }: any = {}) {
+export function projectMemoryState(
+  entry: unknown,
+  { today = null, expiryWindowDays = 7, policyAction = null }: { today?: unknown; expiryWindowDays?: unknown; policyAction?: unknown } = {},
+) {
   if (!entry || typeof entry !== 'object') throw new TypeError('projectMemoryState needs a memory entry')
+  const item = entry as Record<string, unknown>
   const day = todayOf(today)
   const windowDays = normalizeExpiryWindow(expiryWindowDays)
   const lifecycle = lifecycleOf(entry, day)
-  const status = typeof entry.status === 'string' ? entry.status : null
-  const validFrom = typeof entry.validFrom === 'string' ? entry.validFrom : null
-  const validUntil = typeof entry.validUntil === 'string' ? entry.validUntil : null
+  const status = typeof item.status === 'string' ? item.status : null
+  const validFrom = typeof item.validFrom === 'string' ? item.validFrom : null
+  const validUntil = typeof item.validUntil === 'string' ? item.validUntil : null
   const soon = lifecycle === 'active' && expiresSoon(validUntil, day, windowDays)
   const detail = {
     status,
@@ -134,14 +150,18 @@ export function projectMemoryState(entry: any, { today = null, expiryWindowDays 
 }
 
 /** Project a proposal record (pending/merged/rejected/rolled_back buckets). */
-export function projectProposalState(proposal: any, { bucket = null }: any = {}) {
+export function projectProposalState(
+  proposal: unknown,
+  { bucket = null }: { bucket?: string | null } = {},
+) {
   if (!proposal || typeof proposal !== 'object') throw new TypeError('projectProposalState needs a proposal')
-  const rawStatus = typeof proposal.status === 'string' ? proposal.status : null
+  const item = proposal as Record<string, unknown>
+  const rawStatus = typeof item.status === 'string' ? item.status : null
   const key = bucket ??
-    (['pending', 'merged', 'rejected', 'rolled_back'].includes(rawStatus) ? rawStatus :
-      ['proposed', 'draft', 'pending'].includes(rawStatus) ? 'pending' :
+    (rawStatus !== null && ['pending', 'merged', 'rejected', 'rolled_back'].includes(rawStatus) ? rawStatus :
+      rawStatus !== null && ['proposed', 'draft', 'pending'].includes(rawStatus) ? 'pending' :
         rawStatus === 'active' ? 'merged' : rawStatus)
-  const state = INTERNAL_STATE_MAP.proposal[key] ?? INTERNAL_STATE_MAP.proposal.pending
+  const state = (key !== null ? INTERNAL_STATE_MAP.proposal[key] : undefined) ?? INTERNAL_STATE_MAP.proposal.pending
   return {
     state,
     reason: key === 'pending' ? 'awaiting-review' : `proposal-${key}`,
@@ -150,17 +170,21 @@ export function projectProposalState(proposal: any, { bucket = null }: any = {})
 }
 
 /** Project a local or team skill (or a stored historical version). */
-export function projectSkillState(skill: any, { current = true, policyAction = null }: any = {}) {
+export function projectSkillState(
+  skill: unknown,
+  { current = true, policyAction = null }: { current?: boolean; policyAction?: unknown } = {},
+) {
   if (skill && typeof skill !== 'object') throw new TypeError('projectSkillState needs a skill object or null')
+  const item = (skill ?? {}) as Record<string, unknown>
   const detail = {
-    status: skill?.status ?? null,
+    status: item.status ?? null,
     current,
     ...(policyAction ? { policyAction } : {}),
   }
   if (current === false) {
-    return { state: INTERNAL_STATE_MAP.skill.historical, reason: 'historical-version', internal: { ...detail, status: skill?.status ?? null, current: false } }
+    return { state: INTERNAL_STATE_MAP.skill.historical, reason: 'historical-version', internal: { ...detail, status: item.status ?? null, current: false } }
   }
-  const status = typeof skill?.status === 'string' ? skill.status : 'active'
+  const status = typeof item.status === 'string' ? item.status : 'active'
   if (status === 'revoked' || status === 'rolled_back') {
     return { state: INTERNAL_STATE_MAP.skill.revoked, reason: `skill-${status}`, internal: { ...detail, status } }
   }
@@ -185,12 +209,13 @@ export function projectSkillState(skill: any, { current = true, policyAction = n
  * structural (L1), behavioral (L2) and effect (L3) evidence remain separate
  * from whether a rule is Active, Expiring, Paused, Archived or Revoked.
  */
-export function projectVerification(verification: any = null) {
+export function projectVerification(verification: unknown = null) {
   if (!verification || typeof verification !== 'object') {
     return { level: 'unverified', verified: false, status: 'unverified', label: 'unverified' }
   }
-  const status = typeof verification.status === 'string' ? verification.status : 'unverified'
-  let level = verification.level ?? verification.verificationLevel
+  const item = verification as Record<string, unknown>
+  const status = typeof item.status === 'string' ? item.status : 'unverified'
+  let level: unknown = item.level ?? item.verificationLevel
   if (level === 'structural') level = 'L1'
   else if (level === 'behavioral') level = 'L2'
   else if (level === 'effect') level = 'L3'
@@ -198,41 +223,46 @@ export function projectVerification(verification: any = null) {
   else if (status === 'verified-effect') level = 'L3'
   else if (status === 'unverified-before-after' || status === 'unverified-evidence-only') level = 'L1'
   else if (status === 'not-applicable' || level === 'not-applicable') level = 'not-applicable'
-  else if (!['L1', 'L2', 'L3'].includes(level)) level = 'unverified'
+  else if (typeof level !== 'string' || !['L1', 'L2', 'L3'].includes(level)) level = 'unverified'
+  const projectedLevel = typeof level === 'string' ? level : 'unverified'
   return {
-    level,
-    verified: verification.verified === true,
+    level: projectedLevel,
+    verified: item.verified === true,
     status,
-    label: typeof verification.label === 'string' ? verification.label : status,
+    label: typeof item.label === 'string' ? item.label : status,
     // Additive P1-05 traceability fields: only passed through when the caller
     // supplied them, so existing projections keep their exact shape.
-    ...(typeof verification.boundary === 'string' ? { boundary: verification.boundary } : {}),
-    ...(verification.evidence && typeof verification.evidence === 'object' && !Array.isArray(verification.evidence)
-      ? { evidence: verification.evidence }
+    ...(typeof item.boundary === 'string' ? { boundary: item.boundary } : {}),
+    ...(item.evidence && typeof item.evidence === 'object' && !Array.isArray(item.evidence)
+      ? { evidence: item.evidence }
       : {}),
   }
 }
 
 /** Combined external state + orthogonal verification for CLI/UI projections. */
-export function projectKnowledgeState(kind: any, record: any, options: any = {}) {
-  let projected: any
-  if (kind === 'memory') projected = projectMemoryState(record, options)
-  else if (kind === 'proposal') projected = projectProposalState(record, options)
-  else if (kind === 'skill') projected = projectSkillState(record, options)
+export function projectKnowledgeState(
+  kind: string,
+  record: unknown,
+  options: { verification?: unknown } & Record<string, unknown> = {},
+): { state: string; reason: string; internal: Record<string, unknown>; verification: ReturnType<typeof projectVerification>; [key: string]: unknown } {
+  let projected: Record<string, unknown>
+  if (kind === 'memory') projected = projectMemoryState(record, options as { today?: unknown; expiryWindowDays?: unknown; policyAction?: unknown })
+  else if (kind === 'proposal') projected = projectProposalState(record, options as { bucket?: string | null })
+  else if (kind === 'skill') projected = projectSkillState(record, options as { current?: boolean; policyAction?: unknown })
   else if (kind === 'captured') projected = projectCapturedState(record, options)
   else throw new TypeError(`unknown knowledge kind: ${kind}`)
   return {
     ...projected,
     verification: projectVerification(options.verification ?? null),
-  }
+  } as { state: string; reason: string; internal: Record<string, unknown>; verification: ReturnType<typeof projectVerification>; [key: string]: unknown }
 }
 
 /** Initialize/aggregate external lifecycle state counts. */
-export function summarizeKnowledgeStates(items: any = []) {
-  const counts = Object.fromEntries(KNOWLEDGE_STATES.map((state: any) => [state, 0]))
+export function summarizeKnowledgeStates(items: unknown[] = []) {
+  const counts = Object.fromEntries(KNOWLEDGE_STATES.map((state) => [state, 0])) as Record<string, number>
   for (const item of items) {
-    const state = typeof item === 'string' ? item : item?.state
-    if (Object.hasOwn(counts, state)) counts[state] += 1
+    const state = typeof item === 'string' ? item : (item && typeof item === 'object' ? (item as { state?: unknown }).state : undefined)
+    if (typeof state === 'string' && Object.hasOwn(counts, state)) counts[state] += 1
   }
   return counts
 }

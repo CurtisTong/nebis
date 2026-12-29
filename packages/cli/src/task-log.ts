@@ -14,7 +14,7 @@ import { sha256 } from './util.js'
 // `tool` is a plain identifier, not a closed set of hosts: the shared shape
 // in limits.mjs matches the write side (import/exposure-key), dots included,
 // so a third-party adapter id never becomes an unreadable boundary.
-export const validTool = isValidToolId
+export const validTool = (value: unknown): value is string => isValidToolId(value)
 const types = ['simple-qa', 'bugfix', 'complex-dev', 'default', 'review', 'test']
 const digest = (value: any) => sha256(value).slice(0, 24)
 const validHash = (value: any) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)

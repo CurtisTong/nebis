@@ -101,7 +101,7 @@ export function billingOf(value: any) {
   return { provider, model, input, cacheRead, cacheWrite, output }
 }
 
-export function hostIdDigest(value: any) {
+export function hostIdDigest(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || Number.isSafeInteger(value) ? sha256(String(value)).slice(0, 24) : null
 }
 

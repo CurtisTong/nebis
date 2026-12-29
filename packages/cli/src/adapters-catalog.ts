@@ -45,7 +45,7 @@ export const recallCapabilities = {
   },
   'deepseek-harness': {
     event: 'agent/pre-step', optIn: 'autoRecall: true in @nebis/dsh config',
-    gap: 'Opt-in via autoRecall: true; verified on DSH 0.4.0-rc.1 desktop session (3 memories injected into stats/recalls) and local middleware fixtures.',
+    gap: 'Opt-in via autoRecall: true; verified on DSH 0.4.0-rc.1 desktop session with @nebis/dsh@0.6.6 + @nebis/cli@0.6.9 (3 memories injected into stats/recalls) and local middleware fixtures.',
   },
   workbuddy: {
     gap: 'MCP-only desktop host: no pre-request context injection or hooks; the model must call recall/capture through the nebis-workbuddy skill or project instruction.',
@@ -386,13 +386,13 @@ export const VERIFICATION = {
     levels: { schema: true, runtime: true, events: true, e2e: true },
     testedVersion: '0.4.0-rc.1',
     testedAt: '2026-12-29',
-    verifiedOn: 'DeepSeek Harness 0.4.0-rc.1 (desktop profile with @nebis/dsh@0.6.5 + @nebis/cli@0.6.8; agent/pre-step autoRecall injected 3 user memories and session/event turn/end recorded a live plugin observation)',
+    verifiedOn: 'DeepSeek Harness 0.4.0-rc.1 (isolated desktop profile with @nebis/dsh@0.6.6 + @nebis/cli@0.6.9; agent/pre-step autoRecall injected 3 user memories and session/event turn/end recorded a live plugin observation)',
     evidence: [{
       version: '0.4.0-rc.1',
       date: '2026-12-29',
-      command: 'dsh --version && nebis doctor --json (desktop profile with @nebis/dsh@0.6.5, @nebis/cli@0.6.8, autoRecall: true)',
-      result: 'trigger=agent/pre-step+session/event(turn/end); recall=stats/recalls recorded 3 injected user memories (~142 tokens); capture=queue recorded tool=deepseek-harness source=plugin; process=doctor verdict live, ledgerReconciliation ok',
-      model: 'local desktop session (sanitized metadata only; no credentials or transcript bodies committed)',
+      command: 'dsh --version && nebis doctor --json (isolated desktop profile with @nebis/dsh@0.6.6, @nebis/cli@0.6.9, autoRecall: true, local loopback model stub)',
+      result: 'trigger=agent/pre-step+session/event(turn/end); recall=stats/recalls recorded 3 injected user memories (158 bytes / 40 estimated tokens each); capture=queue recorded tool=deepseek-harness source=plugin; process=doctor verdict live, ledgerReconciliation ok',
+      model: 'local loopback model stub in an isolated desktop profile (sanitized metadata only; no credentials or transcript bodies committed)',
       sanitized: true,
     }],
     gaps: [],

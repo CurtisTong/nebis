@@ -12,7 +12,7 @@ import { die } from './cli-core.js'
  * saying the window had been ignored — the reader believed a number that was not
  * the one they asked for.
  */
-export function assertDays(value: any, command: any) {
+export function assertDays(value: unknown, command: string): void {
   if (value === undefined) return
   const number = Number(value)
   if (!Number.isInteger(number) || number < 1 || number > 3650) {

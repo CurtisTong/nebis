@@ -1,4 +1,11 @@
 import { packageDigestFromFiles, skillHash } from './store.js'
+import type {
+  PublishPlan,
+  ReleaseSnapshot,
+  SkillGovernanceEntry,
+  SkillVersionHistoryEntry,
+  TeamManifest,
+} from './types.js'
 
 export const SCHEMA = 1
 
@@ -12,9 +19,9 @@ export function bumpSkillVersion(prevVersion: unknown, kind = 'minor'): string {
   return `${major}.${minor + 1}.0`
 }
 
-function nextSkillVersion(prior: any, hash: string) {
-  const prevHistory = Array.isArray(prior?.history)
-    ? prior.history.filter((h: any) => h && typeof h.version === 'string' && typeof h.sha256 === 'string')
+function nextSkillVersion(prior: SkillGovernanceEntry | undefined, hash: string): { version: string; history: SkillVersionHistoryEntry[] } {
+  const prevHistory: SkillVersionHistoryEntry[] = Array.isArray(prior?.history)
+    ? prior.history.filter((h): h is SkillVersionHistoryEntry => Boolean(h && typeof h.version === 'string' && typeof h.sha256 === 'string'))
     : []
   if (prior?.sha256 === hash && typeof prior?.version === 'string') {
     const history = prevHistory.length > 0 ? prevHistory : [{ version: prior.version, sha256: hash }]
@@ -30,17 +37,17 @@ function nextSkillVersion(prior: any, hash: string) {
 }
 
 export function buildManifest({ plan, previous = null, id, name, version, description = null, publishedAt = null, owners = null }: {
-  plan: any
-  previous?: any
-  id?: string
-  name?: string
-  version?: string
+  plan: PublishPlan
+  previous?: TeamManifest | null
+  id?: string | null
+  name?: string | null
+  version?: string | null
   description?: string | null
   publishedAt?: string | null
   owners?: Record<string, string> | null
-}) {
-  const skills: Record<string, any> = {}
-  const ownerFor = (skillName: string) => {
+}): TeamManifest & { digest: string } {
+  const skills: Record<string, SkillGovernanceEntry> = {}
+  const ownerFor = (skillName: string): string | undefined => {
     if (owners && Object.hasOwn(owners, skillName)) return owners[skillName]
     const prior = previous?.skills?.[skillName]?.owner
     return typeof prior === 'string' ? prior : undefined
@@ -49,7 +56,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     // A previous decision of `deprecated` is a human's judgement about a skill
     // that still exists; keep it rather than resetting to `published`.
     const prior = previous?.skills?.[item.name]
-    const state = item.previousStatus === 'deprecated'
+    const state: SkillGovernanceEntry = item.previousStatus === 'deprecated'
       ? prior ?? { status: 'deprecated' }
       : {
           status: 'published',
@@ -94,20 +101,20 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   // plan skipped it; if it is in no store at all, the decision still has to be
   // in the manifest, because the skill can come back from an old checkout and
   // the next publish must refuse it again.
-  for (const [skillName, state] of Object.entries(previous?.skills ?? {}) as Array<[string, any]>) {
+  for (const [skillName, state] of Object.entries(previous?.skills ?? {})) {
     if (state?.status !== 'revoked') continue
     if (Object.hasOwn(skills, skillName)) continue
     const owner = ownerFor(skillName)
     skills[skillName] = { ...governanceState(state), ...(owner ? { owner } : {}) }
   }
-  const provenance: Record<string, any> = Object.fromEntries(
-    plan.publish.map((item: any) => [item.name, { stores: item.stores, evidence: item.evidence }]),
+  const provenance: Record<string, unknown> = Object.fromEntries(
+    plan.publish.map((item) => [item.name, { stores: item.stores, evidence: item.evidence }]),
   )
   for (const item of plan.deferred ?? []) {
     const prior = previous?.provenance?.[item.name]
     if (prior !== undefined && !Object.hasOwn(provenance, item.name)) provenance[item.name] = prior
   }
-  const manifest: any = {
+  const manifest: TeamManifest = {
     schema: SCHEMA,
     id,
     name,
@@ -125,13 +132,13 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   const resolutions = { ...(previous?.resolutions ?? {}), ...(plan.resolutions ?? {}) }
   if (Object.keys(resolutions).length > 0) {
     manifest.resolutions = Object.fromEntries(
-      Object.keys(resolutions).sort().map((name) => [name, resolutions[name]]),
+      Object.keys(resolutions).sort().map((key) => [key, resolutions[key]]),
     )
   }
   return { ...manifest, digest: releaseDigest(snapshot(manifest)) }
 }
 
-function governanceState({ status, mandatory, kind, reason, since, version, history }: any) {
+function governanceState({ status, mandatory, kind, reason, since, version, history }: SkillGovernanceEntry): SkillGovernanceEntry {
   return {
     status,
     ...(mandatory === true ? { mandatory: true } : {}),
@@ -144,27 +151,34 @@ function governanceState({ status, mandatory, kind, reason, since, version, hist
 }
 
 // 对象按键排序，数组保序。发布时间不参与审批，来源路径和治理信息只以摘要进入收据。
-function hashJson(value: any): string {
-  return skillHash(JSON.stringify(value, (_, v) =>
-    v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
-      : v,
-  ))
+function hashJson(value: unknown): string {
+  return skillHash(JSON.stringify(value, (_: string, v: unknown) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const obj = v as Record<string, unknown>
+      return Object.fromEntries(Object.keys(obj).sort().map((key) => [key, obj[key]]))
+    }
+    return v
+  }))
 }
 
-export function snapshot(manifest: any) {
-  const { schema, id, version, digest, publishedAt, ...metadata } = manifest
-  const skills = Object.fromEntries(Object.entries(metadata.skills)
-    .filter(([, state]: [string, any]) => state.status !== 'revoked' && typeof state.sha256 === 'string')
-    .map(([name, state]: [string, any]) => [name, state.sha256]))
+export function snapshot(manifest: TeamManifest): ReleaseSnapshot {
+  const { schema, id, version, digest: _digest, publishedAt: _publishedAt, ...metadata } = manifest
+  const skills = Object.fromEntries(
+    Object.entries(metadata.skills ?? {})
+      .filter((entry): entry is [string, SkillGovernanceEntry & { sha256: string }] => {
+        const state = entry[1]
+        return Boolean(state && state.status !== 'revoked' && typeof state.sha256 === 'string')
+      })
+      .map(([name, state]) => [name, state.sha256]),
+  )
   return { schema, id, version, metadataHash: hashJson(metadata), skills }
 }
 
-export function releaseDigest({ schema, id, version, metadataHash, skills }: any): string {
+export function releaseDigest({ schema, id, version, metadataHash, skills }: ReleaseSnapshot): string {
   return hashJson({ schema, id, version, metadataHash, skills })
 }
 
 /** A manifest string with sorted keys at the top level, so it diffs cleanly. */
-export function manifestText(manifest: any): string {
+export function manifestText(manifest: TeamManifest): string {
   return `${JSON.stringify(manifest, null, 2)}\n`
 }

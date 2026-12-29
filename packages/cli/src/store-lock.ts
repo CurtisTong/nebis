@@ -30,9 +30,105 @@ import {
   assertVersionHash,
 } from './validate.js'
 import { refusalOf } from './refusal.js'
-import { JSONL_TAIL_STATES, appendLedgerRecord, assertJsonlComplete, inspectJsonlTail, repairLedgerTail } from './ledger.js'
+import {
+  JSONL_TAIL_STATES,
+  appendLedgerRecord,
+  assertJsonlComplete,
+  inspectJsonlTail,
+  repairLedgerTail,
+  type FileModeOption,
+  type LedgerRecordInput,
+} from './ledger.js'
 
 export { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail }
+
+export interface StoreScopeOptions {
+  cwd?: string
+  home?: string
+  [key: string]: unknown
+}
+
+export interface StaleLockInfo {
+  lockPath?: string
+  ownerPid?: number | null
+  ownerKnown?: boolean
+  ageMs?: number | null
+  reason?: string
+}
+
+export interface StoreLockOptions extends StoreScopeOptions {
+  timeoutMs?: number
+  staleMs?: number
+  onStale?: (info: StaleLockInfo) => void
+}
+
+export interface StoreLayoutPaths {
+  root: string
+  config: string
+  memory: string
+  skills: string
+  queue: string
+  counter: string
+  proposals: string
+  pending: string
+  merged: string
+  rejected: string
+  rolledBack: string
+  ledger: string
+  usage: string
+  batch: string
+  batches: string
+  replayTasks: string
+  replayRuns: string
+  publish: string
+  publishJobs: string
+  publishLocks: string
+  publishLog: string
+  reports: string
+  versions: string
+  exports: string
+  stats: string
+}
+
+export type TxState = (typeof TX_STATES)[keyof typeof TX_STATES]
+export type TxPhase = 'prepared' | 'committed'
+export type TxOp = 'proposal.accept' | 'proposal.rollback'
+
+export interface StoreTxRecord {
+  txId: string
+  phase: TxPhase
+  op: TxOp
+  startedAt?: string
+  committedAt?: string
+  proposalId?: string
+  proposalScope?: string
+  target?: string
+  action?: string
+  [key: string]: unknown
+}
+
+export interface StoreTxInspection {
+  state: TxState
+  file: string
+  tx: StoreTxRecord | null
+  error: string | null
+}
+
+export interface RecoverStoreTxHandlers {
+  rollForward?: (tx: StoreTxRecord) => void
+  rollback?: (tx: StoreTxRecord) => void
+}
+
+function errnoCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code
+  }
+  return undefined
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 
 /**
  * The store is plain files. No database, no daemon, no network.
@@ -40,11 +136,11 @@ export { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail }
  */
 
 /** Private files for the user store (0700 root + 0600 files); project files keep the umask. */
-export function writeMode(scope: any) {
+export function writeMode(scope: string | null | undefined): FileModeOption {
   return scope === 'user' ? { mode: 0o600 } : {}
 }
 
-export function layout(scope: any, opts: any) {
+export function layout(scope: string, opts?: StoreScopeOptions): StoreLayoutPaths {
   const root = scopeRoot(scope, opts)
   return {
     root,
@@ -112,8 +208,8 @@ usage.jsonl
 
 /** The entries of that file, for callers that have to compare a store's list. */
 export const MACHINE_LOCAL_ENTRIES = MACHINE_LOCAL_IGNORE.split('\n')
-  .map((line: any) => line.trim())
-  .filter((line: any) => line !== '' && !line.startsWith('#'))
+  .map((line) => line.trim())
+  .filter((line) => line !== '' && !line.startsWith('#'))
 
 /**
  * Write the machine-local ignore rules, or add the ones a store is missing.
@@ -123,7 +219,7 @@ export const MACHINE_LOCAL_ENTRIES = MACHINE_LOCAL_IGNORE.split('\n')
  * the missing lines keeps the file the user's: rewording it would discard the
  * rules they added.
  */
-function ensureMachineIgnore(root: any, scope: any = null) {
+function ensureMachineIgnore(root: string, scope: string | null = null): void {
   const file = path.join(root, '.gitignore')
   let current = ''
   if (exists(file)) {
@@ -138,17 +234,17 @@ function ensureMachineIgnore(root: any, scope: any = null) {
     writeText(file, MACHINE_LOCAL_IGNORE, writeMode(scope))
     return
   }
-  const lines = new Set(current.split('\n').map((line: any) => line.trim()))
-  const missing = MACHINE_LOCAL_ENTRIES.filter((entry: any) => !lines.has(entry))
+  const lines = new Set(current.split('\n').map((line) => line.trim()))
+  const missing = MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry))
   if (missing.length === 0) return
   writeText(file, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`, writeMode(scope))
 }
 
 // sync 或 experiment 可能先于 init 写入。只在新统计目录内创建忽略规则，不覆盖项目文件。
-export function protectStats(dir: any) {
+export function protectStats(dir: string): void {
   const file = path.join(dir, '.gitignore')
-  try { fs.writeFileSync(file, '*\n', { flag: 'wx', mode: 0o600 }) } catch (error: any) {
-    if (error.code !== 'EEXIST' || !fs.lstatSync(file).isFile()) throw error
+  try { fs.writeFileSync(file, '*\n', { flag: 'wx', mode: 0o600 }) } catch (error: unknown) {
+    if (errnoCode(error) !== 'EEXIST' || !fs.lstatSync(file).isFile()) throw error
   }
 }
 
@@ -157,7 +253,7 @@ export function protectStats(dir: any) {
  * Every ledger write goes through here; `appendJsonl` on a partial final line
  * would splice two records into a line that no later reader can parse.
  */
-export function appendLedger(scope: any, record: any, opts: any = {}) {
+export function appendLedger(scope: string, record: LedgerRecordInput, opts: StoreScopeOptions = {}): string {
   const paths = layout(scope, opts)
   assertJsonlComplete(paths.ledger)
   appendLedgerRecord(paths.ledger, record, writeMode(scope))
@@ -165,11 +261,11 @@ export function appendLedger(scope: any, record: any, opts: any = {}) {
 }
 
 /** Record a stale-lock recovery in the store ledger without ever failing the lock. */
-function withStaleLockAudit(scope: any, opts: any) {
+function withStaleLockAudit(scope: string, opts: StoreLockOptions): StoreLockOptions {
   const callerOnStale = typeof opts.onStale === 'function' ? opts.onStale : null
   return {
     ...opts,
-    onStale(info: any) {
+    onStale(info: StaleLockInfo) {
       try {
         appendLedger(scope, {
           ts: nowIso(),
@@ -177,7 +273,7 @@ function withStaleLockAudit(scope: any, opts: any) {
           event: 'lock:stale-recovered',
           lock: path.basename(info.lockPath ?? '.lock'),
           ownerPid: info.ownerPid ?? null,
-          ageMs: Number.isFinite(info.ageMs) ? Math.max(0, Math.round(info.ageMs)) : null,
+          ageMs: typeof info.ageMs === 'number' && Number.isFinite(info.ageMs) ? Math.max(0, Math.round(info.ageMs)) : null,
           reason: info.reason ?? 'stale',
         }, opts)
       } catch {
@@ -191,13 +287,13 @@ function withStaleLockAudit(scope: any, opts: any) {
 }
 
 /** Serialize read-modify-write sequences for one scope. */
-export function withStoreLock(scope: any, fn: any, opts: any = {}) {
+export function withStoreLock<T>(scope: string, fn: () => T, opts: StoreLockOptions = {}): T {
   const paths = layout(scope, opts)
   ensureStoreRoot(scope, paths.root)
   return withFileLock(path.join(paths.root, '.lock'), fn, withStaleLockAudit(scope, opts))
 }
 
-export function acquireStoreLock(scope: any, opts: any = {}) {
+export function acquireStoreLock(scope: string, opts: StoreLockOptions = {}) {
   const paths = layout(scope, opts)
   ensureStoreRoot(scope, paths.root)
   return acquireFileLock(path.join(paths.root, '.lock'), withStaleLockAudit(scope, opts))
@@ -206,8 +302,8 @@ export function acquireStoreLock(scope: any, opts: any = {}) {
 /* ----------------------------------------------------- store tx journal */
 
 export class StoreRecoveryError extends Error {
-  txState: any
-  constructor(message: string, options?: any) {
+  txState: TxState | null
+  constructor(message: string, options?: ErrorOptions & { txState?: TxState | null }) {
     super(message, options)
     this.name = 'StoreRecoveryError'
     this.txState = options?.txState ?? null
@@ -220,32 +316,33 @@ export const TX_STATES = Object.freeze({
   CORRUPT: 'CORRUPT',
   INVALID: 'INVALID',
   UNKNOWN: 'UNKNOWN',
-})
+} as const)
 
-const VALID_TX_PHASES = new Set(['prepared', 'committed'])
-const VALID_TX_OPS = new Set(['proposal.accept', 'proposal.rollback'])
+const VALID_TX_PHASES = new Set<string>(['prepared', 'committed'])
+const VALID_TX_OPS = new Set<string>(['proposal.accept', 'proposal.rollback'])
 
-export function validateStoreTx(tx: any) {
+export function validateStoreTx(tx: unknown): StoreTxRecord {
   if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
     throw new StoreRecoveryError('transaction journal is invalid: expected a JSON object', { txState: TX_STATES.INVALID })
   }
-  if (typeof tx.txId !== 'string' || tx.txId.trim() === '') {
+  const obj = tx as Record<string, unknown>
+  if (typeof obj.txId !== 'string' || obj.txId.trim() === '') {
     throw new StoreRecoveryError('transaction journal is missing a valid txId', { txState: TX_STATES.INVALID })
   }
-  if (typeof tx.phase !== 'string' || !VALID_TX_PHASES.has(tx.phase)) {
-    throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`, {
+  if (typeof obj.phase !== 'string' || !VALID_TX_PHASES.has(obj.phase)) {
+    throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(obj.phase)}`, {
       txState: TX_STATES.UNKNOWN,
     })
   }
-  if (typeof tx.op !== 'string' || !VALID_TX_OPS.has(tx.op)) {
-    throw new StoreRecoveryError(`transaction journal has unsupported op: ${JSON.stringify(tx.op)}`, {
+  if (typeof obj.op !== 'string' || !VALID_TX_OPS.has(obj.op)) {
+    throw new StoreRecoveryError(`transaction journal has unsupported op: ${JSON.stringify(obj.op)}`, {
       txState: TX_STATES.UNKNOWN,
     })
   }
-  return tx
+  return obj as StoreTxRecord
 }
 
-export function txJournalPath(scope: any, opts: any = {}) {
+export function txJournalPath(scope: string, opts: StoreScopeOptions = {}): string {
   return path.join(layout(scope, opts).root, '.tx', 'active.json')
 }
 
@@ -253,47 +350,47 @@ export function txJournalPath(scope: any, opts: any = {}) {
  * Inspect the transaction journal without mutating it, distinguishing
  * ABSENT, VALID, CORRUPT, INVALID and UNKNOWN states explicitly.
  */
-export function inspectStoreTx(scope: any, opts: any = {}) {
+export function inspectStoreTx(scope: string, opts: StoreScopeOptions = {}): StoreTxInspection {
   const file = txJournalPath(scope, opts)
   if (!exists(file)) {
     return { state: TX_STATES.ABSENT, file, tx: null, error: null }
   }
-  let parsed: any
+  let parsed: unknown
   try {
     parsed = readJson(file)
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
       state: TX_STATES.CORRUPT,
       file,
       tx: null,
-      error: `transaction journal is corrupted (${error.message}); inspect ${file} before retrying`,
+      error: `transaction journal is corrupted (${errorMessage(error)}); inspect ${file} before retrying`,
     }
   }
   try {
     const tx = validateStoreTx(parsed)
     return { state: TX_STATES.VALID, file, tx, error: null }
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
       state: error instanceof StoreRecoveryError && error.txState ? error.txState : TX_STATES.INVALID,
       file,
       tx: null,
-      error: error.message,
+      error: errorMessage(error),
     }
   }
 }
 
-export function readPendingStoreTx(scope: any, opts: any = {}) {
+export function readPendingStoreTx(scope: string, opts: StoreScopeOptions = {}): StoreTxRecord | null {
   const info = inspectStoreTx(scope, opts)
   if (info.state === TX_STATES.ABSENT) return null
   if (info.state === TX_STATES.VALID) return info.tx
-  throw new StoreRecoveryError(info.error, { txState: info.state })
+  throw new StoreRecoveryError(info.error ?? 'transaction journal is invalid', { txState: info.state })
 }
 
 /**
  * Guard non-proposal write paths from mutating a store that still has an
  * unfinished or corrupted transaction journal left behind by a prior crash.
  */
-export function assertNoPendingStoreTx(scope: any, opts: any = {}) {
+export function assertNoPendingStoreTx(scope: string, opts: StoreScopeOptions = {}): null {
   const tx = readPendingStoreTx(scope, opts)
   if (!tx) return null
   throw new StoreRecoveryError(
@@ -303,46 +400,44 @@ export function assertNoPendingStoreTx(scope: any, opts: any = {}) {
   )
 }
 
-export function beginStoreTx(scope: any, record: any, opts: any = {}) {
+export function beginStoreTx(scope: string, record: Record<string, unknown>, opts: StoreScopeOptions = {}): StoreTxRecord {
   // Never overwrite an unresolved, corrupted or unknown transaction journal.
   assertNoPendingStoreTx(scope, opts)
   const file = txJournalPath(scope, opts)
-  const tx = {
+  const tx = validateStoreTx({
     txId: `tx-${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
     phase: 'prepared',
     startedAt: nowIso(),
     ...record,
-  }
-  validateStoreTx(tx)
+  })
   writeJsonAtomic(file, tx, { ...writeMode(scope), fsync: true })
   return tx
 }
 
-export function commitStoreTx(scope: any, patch: any = {}, opts: any = {}) {
+export function commitStoreTx(scope: string, patch: Record<string, unknown> = {}, opts: StoreScopeOptions = {}): StoreTxRecord {
   const file = txJournalPath(scope, opts)
   const current = readPendingStoreTx(scope, opts) ?? {
     txId: `tx-${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
     startedAt: nowIso(),
   }
-  const updated = {
+  const updated = validateStoreTx({
     ...current,
     ...patch,
     phase: 'committed',
     committedAt: nowIso(),
-  }
-  validateStoreTx(updated)
+  })
   writeJsonAtomic(file, updated, { ...writeMode(scope), fsync: true })
   return updated
 }
 
-export function finishStoreTx(scope: any, opts: any = {}) {
+export function finishStoreTx(scope: string, opts: StoreScopeOptions = {}): { cleaned: true; existed: boolean } {
   const file = txJournalPath(scope, opts)
   try {
     fs.unlinkSync(file)
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') return { cleaned: true, existed: false }
+  } catch (error: unknown) {
+    if (errnoCode(error) === 'ENOENT') return { cleaned: true, existed: false }
     throw new StoreRecoveryError(
-      `failed to clean up transaction journal ${file} (${error?.code ?? error?.message ?? error})`,
+      `failed to clean up transaction journal ${file} (${errnoCode(error) ?? errorMessage(error)})`,
       { cause: error },
     )
   }
@@ -354,7 +449,7 @@ export function finishStoreTx(scope: any, opts: any = {}) {
  * unknown transaction journal. Preserves the original bytes under
  * `.tx/quarantine/`, writes a diagnostic sidecar, and records an audit row.
  */
-export function quarantineStoreTx(scope: any, { reason = 'manual-recovery', ...opts }: any = {}) {
+export function quarantineStoreTx(scope: string, { reason = 'manual-recovery', ...opts }: StoreScopeOptions & { reason?: string } = {}) {
   const info = inspectStoreTx(scope, opts)
   if (info.state === TX_STATES.ABSENT) {
     return { quarantined: false, state: TX_STATES.ABSENT, originalFile: info.file, archivedFile: null, diagnosticFile: null }
@@ -410,7 +505,10 @@ export function quarantineStoreTx(scope: any, { reason = 'manual-recovery', ...o
  *     incomplete -> run `rollForward(tx)` idempotently, then clear the journal.
  *   - `CORRUPT` / `INVALID` / `UNKNOWN`: fail-closed without deleting the journal.
  */
-export function recoverStoreTx(scope: any, { cwd, home, handlers = {} }: any = {}) {
+export function recoverStoreTx(
+  scope: string,
+  { cwd, home, handlers = {} }: StoreScopeOptions & { handlers?: RecoverStoreTxHandlers } = {},
+) {
   const tx = readPendingStoreTx(scope, { cwd, home })
   if (!tx) return { recovered: false, action: null, txId: null }
   if (tx.phase === 'committed') {
@@ -440,7 +538,7 @@ export function recoverStoreTx(scope: any, { cwd, home, handlers = {} }: any = {
  * read-only on purpose, and re-granting the owner write bit would silently
  * undo that (a 0555 user store must stay a permission error).
  */
-function ensureStoreRoot(scope: any, root: any) {
+function ensureStoreRoot(scope: string, root: string): void {
   const created = !exists(root)
   ensureDir(root)
   if (!created || scope !== 'user') return
@@ -451,7 +549,7 @@ function ensureStoreRoot(scope: any, root: any) {
   }
 }
 
-export function initScope(scope: any, opts: any = {}) {
+export function initScope(scope: string, opts: StoreScopeOptions = {}): { created: boolean; root: string } {
   const paths = layout(scope, opts)
   const created = !exists(paths.root)
   for (const dir of [

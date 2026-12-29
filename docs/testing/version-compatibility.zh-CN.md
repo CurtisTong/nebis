@@ -42,7 +42,7 @@
 | Codex CLI (`codex`) | `committed` 正式承诺 | `T0` | `0.179.0` | `2026-12-27` | 已实测（`/hooks` 授信后的真实宿主 + 回环模型桩）：`node scripts/verify-host-e2e.mjs codex --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#32-codex-cli)。 |
 | opencode (`opencode`) | `committed` 正式承诺 | `T1` | `2.6.4` | `2026-12-27` | 已实测（`opencode run --standalone` + 回环模型桩）：`node scripts/verify-host-e2e.mjs opencode --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#33-opencode)。2.x 仅记录轮次，不支持自动召回注入。 |
 | ZCode (`zcode`) | `verified-auxiliary` 已验证辅助 | `T0*` | `0.18.0` | `2026-12-21` | 历史辅助证据：`zcode -p` Stop 载荷；4.2.0 桌面端回环测试；P0-06 未复跑。 |
-| DeepSeek Harness (`deepseek-harness`) | `verified-auxiliary` 已验证辅助 | `T1` | `0.4.0-rc.1` | `2026-12-29` | 桌面端实测（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`、`autoRecall: true`）：`agent/pre-step` 注入 3 条记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入实时轮次观测，`doctor` `ledgerReconciliation` 通过。 |
+| DeepSeek Harness (`deepseek-harness`) | `verified-auxiliary` 已验证辅助 | `T1` | `0.4.0-rc.1` | `2026-12-29` | 隔离桌面端实测（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）：`agent/pre-step` 注入 3 条记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入实时轮次观测，`doctor` `ledgerReconciliation` 通过。 |
 | WorkBuddy 桌面端 (`workbuddy`) | `verified-auxiliary` 已验证辅助 | `T1` | `5.13.2` | `2026-12-21` | 历史辅助证据：MCP 配置被接受、3/3 工具启用、真实 capture 与导出上架；P0-06 未复跑。 |
 
 **四级支持等级定义**（`SUPPORT_LEVELS`）：
@@ -71,7 +71,7 @@
 2. **插件与 CLI 无自动版本协商**：`@nebis/dsh`、`@nebis/opencode` 通过 `PATH`/显式命令调用 CLI，未声明 peer dependency；CLI 过旧时可能缺少插件调用的命令。DSH 会在 CLI 版本低于插件版本时提示，opencode 没有此类提示。
 3. **技能包无版本绑定**：`@nebis/skill` 通过 Agent Skills 仓库分发，与特定 CLI 版本没有依赖约束；使用前应先确认 `nebis --version` 与文档一致。
 4. **宿主版本证据仅覆盖已验证版本**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 的正式承诺基于 2026-12-27 的隔离验证；更高或更低版本未验证，不得外推。Codex 新命令需在 `/hooks` 重新授信。
-5. **已验证辅助宿主状态区分**：ZCode、WorkBuddy 仍保持 2026-12-21 历史证据（未在 P0-06 复跑）；DeepSeek Harness 已于 2026-12-29 在 `0.4.0-rc.1` 桌面端复核 `autoRecall` 注入与 `turn/end` 采集，仍保持 `verified-auxiliary` 不自动升级为正式承诺。
+5. **已验证辅助宿主状态区分**：ZCode、WorkBuddy 仍保持 2026-12-21 历史证据（未在 P0-06 复跑）；DeepSeek Harness 已于 2026-12-29 在隔离的 `0.4.0-rc.1` 桌面端复核 `autoRecall` 注入与 `turn/end` 采集（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`），仍保持 `verified-auxiliary` 不自动升级为正式承诺。
 7. **opencode 版本差异**：2.x 仅记录轮次，不支持自动召回注入；1.x 的 `server()` 与召回路径保留代码但未重测。
 8. **Node 与模型边界**：Node `<20` 不支持；宿主验证使用本地回环模型桩，不代表真实模型推理质量、真实供应商网络或账号行为，仓库 CI 的离线红线与零运行时依赖不变。
 9. **额外第三方适配器**：通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在本矩阵正式支持范围内，即使声明 `supportLevel` 也需自行验证。

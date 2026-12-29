@@ -17,7 +17,7 @@
  */
 
 /** The languages the kernel has words for. */
-export const LOCALES = ['en', 'zh']
+export const LOCALES = ['en', 'zh'] as const
 
 /** The language used when nothing else says. */
 export const DEFAULT_LOCALE = 'en'
@@ -30,12 +30,12 @@ export const DEFAULT_LOCALE = 'en'
  * `null` rather than a silent fallback, because a reader who asked for a
  * language and got another one has no way to know.
  */
-export function normalizeLocale(value: any) {
+export function normalizeLocale(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const tag = value.trim().replace(/_/g, '-').toLowerCase()
   if (tag === '') return null
   const base = tag.split('-')[0]
-  return LOCALES.includes(base) ? base : null
+  return (LOCALES as readonly string[]).includes(base) ? base : null
 }
 
 /**
@@ -45,12 +45,15 @@ export function normalizeLocale(value: any) {
  * the order a reader expects: an explicit setting for this tool, then the
  * session's language, then the shell's.
  */
-export function resolveLocale(flag: any = undefined, env: any = undefined) {
+export function resolveLocale(
+  flag: unknown = undefined,
+  env: Record<string, string | undefined> | undefined = undefined,
+): string {
   if (typeof flag === 'string' && flag.trim() !== '') {
     const named = normalizeLocale(flag)
     if (named !== null) return named
   }
-  const source = env ?? (typeof process === 'undefined' ? {} : (process.env ?? {}))
+  const source: Record<string, string | undefined> = env ?? (typeof process === 'undefined' ? {} : (process.env ?? {}))
   for (const key of ['NEBIS_LANG', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
     const found = normalizeLocale(source[key])
     if (found !== null) return found
@@ -59,17 +62,21 @@ export function resolveLocale(flag: any = undefined, env: any = undefined) {
 }
 
 /** The sentence a reader can act on, in the language they are reading in. */
-export function pick(entry: any, locale: any = DEFAULT_LOCALE) {
+export function pick(entry: unknown, locale: string = DEFAULT_LOCALE): string | null {
   if (entry === null || entry === undefined) return null
   if (typeof entry === 'string') return entry
-  return entry[locale] ?? entry[DEFAULT_LOCALE] ?? null
+  if (typeof entry !== 'object') return null
+  const values = entry as Record<string, unknown>
+  const localized = values[locale]
+  const fallback = values[DEFAULT_LOCALE]
+  return typeof localized === 'string' ? localized : typeof fallback === 'string' ? fallback : null
 }
 
-export function chineseText(flags: any) {
+export function chineseText(flags: { json?: unknown; locale?: unknown }): boolean {
   return !flags.json && resolveLocale(flags.locale) === 'zh'
 }
 
-const fsAdvice = {
+const fsAdvice: Record<string, string> = {
   EACCES: '无法访问存储或工具目录，请检查读写权限',
   EPERM: '操作被拒绝，请检查目录权限',
   EROFS: '文件系统只读，请改用可写目录',
@@ -79,8 +86,10 @@ const fsAdvice = {
   ENAMETOOLONG: '路径过长，请缩短后重试',
 }
 
-export function chineseError(line: any, err: any) {
-  if (Object.hasOwn(fsAdvice, err?.code)) return (fsAdvice as any)[err.code] + (err.path ? ` (${err.path})` : '')
+export function chineseError(line: string, err: { code?: unknown; path?: unknown } | null | undefined): string {
+  if (typeof err?.code === 'string' && Object.hasOwn(fsAdvice, err.code)) {
+    return fsAdvice[err.code] + (err.path ? ` (${err.path})` : '')
+  }
   if (line.startsWith('invalid --scope:')) return `作用域无效，请使用 --scope project 或 --scope user（${line.slice(16).trim()}）`
   if (line.startsWith('invalid --locale:')) return '语言无效，请使用 --locale en 或 --locale zh'
   if (line.startsWith('refusing project scope')) return '主目录仅支持用户作用域，请进入项目目录或指定 --scope user'

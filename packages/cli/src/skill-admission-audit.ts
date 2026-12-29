@@ -12,36 +12,147 @@ import { JSONL_TAIL_STATES, inspectJsonlTail, verifyLedgerIntegrity } from './le
 import { layout } from './store.js'
 import { exists, sha256Bytes } from './util.js'
 
-const ADMISSIONS = new Set(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
+export type SkillAdmissionVerdict = 'admitted' | 'denied' | 'excluded' | 'unknown' | 'not-applicable'
+
+const ADMISSIONS = new Set<string>(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
 const SUMMARY_KEYS = [
   'total', 'admitted', 'denied', 'excluded', 'unknown', 'notApplicable', 'withStaticFindings',
-]
+] as const
+
+export interface NormalizedExemption {
+  code: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+}
+
+export interface NormalizedDecision {
+  skill: string
+  admission: SkillAdmissionVerdict
+  reasons: string[]
+  exemptions?: NormalizedExemption[]
+}
+
+export interface NormalizedAdmissionEvent {
+  ts: string | null
+  source: string | null
+  teamId: string | null
+  policyHash: string | null
+  ok: boolean
+  summary: Partial<Record<(typeof SUMMARY_KEYS)[number], number>> | null
+  decisions: NormalizedDecision[]
+}
+
+export interface SkillAuditWarning {
+  code: string
+  line?: number
+  detail: string
+}
+
+export interface SkillAuditExemptionSummary extends NormalizedExemption {
+  count: number
+  lastTs: string | null
+}
+
+export interface SkillAuditBySkillRow {
+  skill: string
+  admitted: number
+  denied: number
+  excluded: number
+  unknown: number
+  lastAdmission: SkillAdmissionVerdict
+  lastTs: string | null
+  reasons: Array<{ code: string; count: number }>
+  exemptions: SkillAuditExemptionSummary[]
+}
+
+export interface SkillAdmissionsReport {
+  schema: 1
+  source: {
+    scope: string
+    file: 'ledger.jsonl'
+    sha256: string | null
+    eventsScanned: number
+    admissionEvents: number
+    outsideWindow: number
+  }
+  window: {
+    days: number | undefined
+    since: string
+    until: string
+  }
+  summary: {
+    events: number
+    admitted: number
+    denied: number
+    excluded: number
+    unknown: number
+    decisions: number
+    skills: number
+    exemptedDecisions: number
+  }
+  events: NormalizedAdmissionEvent[]
+  bySkill: SkillAuditBySkillRow[]
+  warnings: SkillAuditWarning[]
+}
+
+export interface BuildSkillAdmissionsReportOptions {
+  scope?: string
+  cwd?: string
+  home?: string
+  sinceMs?: number
+  untilMs?: number
+  days?: number
+}
+
+interface SkillAccumulatorExemption extends SkillAuditExemptionSummary {
+  _lastMs: number
+}
+
+interface SkillAccumulatorRow {
+  skill: string
+  admitted: number
+  denied: number
+  excluded: number
+  unknown: number
+  lastAdmission: SkillAdmissionVerdict
+  lastTs: string | null
+  lastMs: number
+  reasons: Map<string, number>
+  exemptions: Map<string, SkillAccumulatorExemption>
+}
 
 export class SkillAuditError extends Error {
-  constructor(message: any, options: any = undefined) {
+  constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'SkillAuditError'
   }
 }
 
-function plainObject(value: any) {
+function plainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function normalizeSummary(summary: any) {
+function normalizeSummary(summary: unknown): Partial<Record<(typeof SUMMARY_KEYS)[number], number>> | null {
   if (!plainObject(summary)) return null
-  const out: any = {}
+  const out: Partial<Record<(typeof SUMMARY_KEYS)[number], number>> = {}
   for (const key of SUMMARY_KEYS) {
-    if (typeof summary[key] === 'number' && Number.isFinite(summary[key])) out[key] = summary[key]
+    const val = summary[key]
+    if (typeof val === 'number' && Number.isFinite(val)) out[key] = val
   }
   return Object.keys(out).length > 0 ? out : null
 }
 
-function normalizeExemption(entry: any) {
+function normalizeExemption(entry: unknown): NormalizedExemption | null {
   if (!plainObject(entry)) return null
   if (typeof entry.code !== 'string' || entry.code === '') return null
-  for (const key of ['approvedBy', 'approvedAt', 'expiresAt']) {
-    if (typeof entry[key] !== 'string' || entry[key] === '') return null
+  if (
+    typeof entry.approvedBy !== 'string' || entry.approvedBy === '' ||
+    typeof entry.approvedAt !== 'string' || entry.approvedAt === '' ||
+    typeof entry.expiresAt !== 'string' || entry.expiresAt === ''
+  ) {
+    return null
   }
   return {
     code: entry.code,
@@ -52,26 +163,27 @@ function normalizeExemption(entry: any) {
   }
 }
 
-function normalizeEvent(record: any) {
+function normalizeEvent(record: unknown): NormalizedAdmissionEvent | null {
   if (!plainObject(record) || !Array.isArray(record.decisions)) return null
-  const decisions: any[] = []
+  const decisions: NormalizedDecision[] = []
   for (const raw of record.decisions) {
     if (!plainObject(raw)) return null
     if (typeof raw.skill !== 'string' || raw.skill === '') return null
-    if (!ADMISSIONS.has(raw.admission)) return null
-    if (!Array.isArray(raw.reasons) || raw.reasons.some((code: any) => typeof code !== 'string')) return null
-    const decision: any = {
+    if (typeof raw.admission !== 'string' || !ADMISSIONS.has(raw.admission)) return null
+    if (!Array.isArray(raw.reasons) || raw.reasons.some((code: unknown) => typeof code !== 'string')) return null
+    const decision: NormalizedDecision = {
       skill: raw.skill,
-      admission: raw.admission,
-      reasons: [...new Set(raw.reasons)].sort(),
+      admission: raw.admission as SkillAdmissionVerdict,
+      reasons: [...new Set(raw.reasons as string[])].sort(),
     }
     if (raw.exemptions !== undefined) {
       if (!Array.isArray(raw.exemptions)) return null
-      const exemptions = raw.exemptions.map(normalizeExemption)
-      if (exemptions.some((entry: any) => entry === null)) return null
-      if (exemptions.length > 0) {
-        decision.exemptions = exemptions.sort(
-          (a: any, b: any) =>
+      const parsedExemptions = raw.exemptions.map(normalizeExemption)
+      if (parsedExemptions.some((entry): entry is null => entry === null)) return null
+      const validExemptions = parsedExemptions as NormalizedExemption[]
+      if (validExemptions.length > 0) {
+        decision.exemptions = validExemptions.sort(
+          (a, b) =>
             a.code.localeCompare(b.code) ||
             a.approvedBy.localeCompare(b.approvedBy) ||
             a.expiresAt.localeCompare(b.expiresAt),
@@ -93,7 +205,17 @@ function normalizeEvent(record: any) {
   }
 }
 
-function emptyReport({ scope, days, since, until }: any): any {
+function emptyReport({
+  scope,
+  days,
+  since,
+  until,
+}: {
+  scope: string
+  days: number | undefined
+  since: string
+  until: string
+}): SkillAdmissionsReport {
   return {
     schema: 1,
     source: {
@@ -122,13 +244,13 @@ function emptyReport({ scope, days, since, until }: any): any {
 }
 
 export function buildSkillAdmissionsReport({
-  scope,
+  scope = 'project',
   cwd = process.cwd(),
   home = os.homedir(),
-  sinceMs,
+  sinceMs = 0,
   untilMs = Date.now(),
   days,
-}: any = {}) {
+}: BuildSkillAdmissionsReportOptions = {}): SkillAdmissionsReport {
   const since = new Date(sinceMs).toISOString()
   const until = new Date(untilMs).toISOString()
   const report = emptyReport({ scope, days, since, until })
@@ -151,7 +273,7 @@ export function buildSkillAdmissionsReport({
   const integrity = verifyLedgerIntegrity(ledgerFile)
   if (!integrity.ok) {
     throw new SkillAuditError(
-      `ledger.jsonl hash-chain verification failed (${integrity.issues.slice(0, 3).map((item: any) => item.code).join(', ')}); ` +
+      `ledger.jsonl hash-chain verification failed (${integrity.issues.slice(0, 3).map((item) => item.code).join(', ')}); ` +
         'refusing to generate an audit report from a tampered or damaged ledger',
     )
   }
@@ -159,19 +281,20 @@ export function buildSkillAdmissionsReport({
   report.source.sha256 = sha256Bytes(bytes)
   const text = bytes.toString('utf8')
   const lines = text.split('\n')
-  const bySkill = new Map()
+  const bySkill = new Map<string, SkillAccumulatorRow>()
   const summary = report.summary
   const warnings = report.warnings
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
     if (line.trim() === '') continue
-    let record: any
+    let record: unknown
     try {
       record = JSON.parse(line)
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
       throw new SkillAuditError(
-        `ledger.jsonl is corrupt at line ${index + 1}: ${err.message}; ` +
+        `ledger.jsonl is corrupt at line ${index + 1}: ${msg}; ` +
           'run `nebis doctor --repair-ledger --write` after inspecting the torn tail',
       )
     }
@@ -207,7 +330,7 @@ export function buildSkillAdmissionsReport({
       else if (decision.admission === 'denied') summary.denied += 1
       else if (decision.admission === 'excluded') summary.excluded += 1
       else if (decision.admission === 'unknown') summary.unknown += 1
-      if (decision.exemptions?.length > 0) summary.exemptedDecisions += 1
+      if ((decision.exemptions?.length ?? 0) > 0) summary.exemptedDecisions += 1
       let row = bySkill.get(decision.skill)
       if (!row) {
         row = {
@@ -219,8 +342,8 @@ export function buildSkillAdmissionsReport({
           lastAdmission: decision.admission,
           lastTs: event.ts,
           lastMs: Number.isFinite(parsedTs) ? parsedTs : -Infinity,
-          reasons: new Map(),
-          exemptions: new Map(),
+          reasons: new Map<string, number>(),
+          exemptions: new Map<string, SkillAccumulatorExemption>(),
         }
         bySkill.set(decision.skill, row)
       }
@@ -260,7 +383,7 @@ export function buildSkillAdmissionsReport({
   }
 
   report.bySkill = [...bySkill.values()]
-    .map((row: any) => ({
+    .map((row): SkillAuditBySkillRow => ({
       skill: row.skill,
       admitted: row.admitted,
       denied: row.denied,
@@ -269,18 +392,18 @@ export function buildSkillAdmissionsReport({
       lastAdmission: row.lastAdmission,
       lastTs: row.lastTs,
       reasons: [...row.reasons.entries()]
-        .map(([code, count]: any) => ({ code, count }))
-        .sort((a: any, b: any) => a.code.localeCompare(b.code)),
+        .map(([code, count]) => ({ code, count }))
+        .sort((a, b) => a.code.localeCompare(b.code)),
       exemptions: [...row.exemptions.values()]
-        .map(({ _lastMs, ...entry }: any) => entry)
+        .map(({ _lastMs: _ignored, ...entry }) => entry)
         .sort(
-          (a: any, b: any) =>
+          (a, b) =>
             a.code.localeCompare(b.code) ||
             a.approvedBy.localeCompare(b.approvedBy) ||
             a.expiresAt.localeCompare(b.expiresAt),
         ),
     }))
-    .sort((a: any, b: any) => a.skill.localeCompare(b.skill))
+    .sort((a, b) => a.skill.localeCompare(b.skill))
   report.summary.skills = report.bySkill.length
   return report
 }

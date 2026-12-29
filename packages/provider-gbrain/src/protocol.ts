@@ -20,16 +20,39 @@ import * as gbrain from './gbrain.js'
 
 export const PROTOCOL_SCHEMA = 1
 
+interface ProtocolRequestPayload {
+  probe?: boolean
+  text?: string
+  term?: string
+  limit?: number
+  proposalId?: string
+  bodyHash?: string
+  slug?: string
+  writtenAfter?: string | null
+  body?: string
+  type?: string
+}
+
+interface ProtocolRequest {
+  schema?: number
+  action?: string
+  payload?: ProtocolRequestPayload
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
 /**
  * Answer one protocol request.
  *
  * `env` / `home` are parameters so tests can drive the dispatcher in-process;
  * the CLI bin leaves them at `process.env` / `os.homedir()`.
  */
-export function handleRequest(request: any, { env = process.env }: { env?: NodeJS.ProcessEnv } = {}) {
-  const req = request && typeof request === 'object' ? request : {}
+export function handleRequest(request: unknown, { env = process.env }: { env?: NodeJS.ProcessEnv } = {}) {
+  const req: ProtocolRequest = request && typeof request === 'object' ? (request as ProtocolRequest) : {}
   const { action, payload = {} } = req
-  const body = payload && typeof payload === 'object' ? payload : {}
+  const body: ProtocolRequestPayload = payload && typeof payload === 'object' ? payload : {}
   switch (action) {
     case 'detect': {
       const detected = gbrain.detect({ env })
@@ -99,19 +122,19 @@ export async function runProtocol({ stdin = process.stdin, stdout = process.stdo
     process.exitCode = 1
     return
   }
-  let request
+  let request: unknown
   try {
     request = JSON.parse(text)
-  } catch (err: any) {
-    stdout.write(JSON.stringify({ ok: false, detail: `invalid JSON: ${err.message}` }) + '\n')
+  } catch (err: unknown) {
+    stdout.write(JSON.stringify({ ok: false, detail: `invalid JSON: ${errorMessage(err)}` }) + '\n')
     process.exitCode = 1
     return
   }
-  let response
+  let response: unknown
   try {
     response = handleRequest(request, { env })
-  } catch (err: any) {
-    response = { ok: false, detail: `provider-gbrain failed: ${err?.message ?? err}` }
+  } catch (err: unknown) {
+    response = { ok: false, detail: `provider-gbrain failed: ${errorMessage(err)}` }
   }
   stdout.write(JSON.stringify(response) + '\n')
 }

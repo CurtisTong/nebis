@@ -8,12 +8,45 @@ import { conflictMarker, oneLine } from './text.js'
 
 export { conflictMarker, oneLine }
 
-export function ensureDir(dir: any) {
+export interface WriteFileOptions {
+  mode?: number
+  fsync?: boolean
+}
+
+export interface StaleLockEvent {
+  lockPath: string
+  ownerPid: number | null
+  ownerKnown: boolean
+  ageMs: number | null
+  reason: 'dead-owner' | 'stale-age'
+}
+
+export interface FileLockOptions {
+  timeoutMs?: number
+  staleMs?: number
+  onStale?: (event: StaleLockEvent) => void
+}
+
+export interface ReadJsonlOptions {
+  sinceMs?: number
+}
+
+function errorCode(err: unknown): string | undefined {
+  return err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : undefined
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+export function ensureDir(dir: string): string {
   fs.mkdirSync(dir, { recursive: true })
   return dir
 }
 
-export function exists(p: any) {
+export function exists(p: string): boolean {
   try {
     fs.accessSync(p)
     return true
@@ -22,31 +55,32 @@ export function exists(p: any) {
   }
 }
 
-export function readJson(p: any, fallback: any = null) {
-  let text: any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches JSON.parse default until all callers pass T
+export function readJson<T = any>(p: string, fallback: unknown = null): T {
+  let text: string
   try {
     text = fs.readFileSync(p, 'utf8')
-  } catch (err: any) {
+  } catch (err: unknown) {
     // A missing file has a caller-provided default. A corrupt one must not be
     // indistinguishable from "nothing happened".
-    if (err.code === 'ENOENT') return fallback
+    if (errorCode(err) === 'ENOENT') return fallback as T
     throw err
   }
   try {
-    return JSON.parse(text)
-  } catch (err: any) {
+    return JSON.parse(text) as T
+  } catch (err: unknown) {
     // A merge conflict is a corrupt file too, but "Unexpected token '<'" sends
     // the reader to their JSON when the cause is an unresolved merge.
     const conflict = conflictMarker(text)
     throw new Error(
       conflict
         ? `corrupt JSON in ${p}: a git merge conflict is left in this file (<<<<<<< at line ${conflict}); resolve it and re-run`
-        : `corrupt JSON in ${p}: ${err.message}`,
+        : `corrupt JSON in ${p}: ${errorMessage(err)}`,
     )
   }
 }
 
-export function writeJson(p: any, value: any, opts: any = {}) {
+export function writeJson(p: string, value: unknown, opts: WriteFileOptions = {}): string {
   return writeJsonAtomic(p, value, opts)
 }
 
@@ -61,23 +95,24 @@ export function writeJson(p: any, value: any, opts: any = {}) {
  * the fix landed in `writeTextAtomic` only while `writeJsonAtomic` kept the
  * delete-then-rename path and `writeJsonl` had no handling at all.
  */
-function renameIntoPlace(tmp: any, p: any) {
+function renameIntoPlace(tmp: string, p: string): void {
   try {
     fs.renameSync(tmp, p)
     return
-  } catch (err: any) {
-    if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+  } catch (err: unknown) {
+    const code = errorCode(err)
+    if (!code || !['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(code)) {
       cleanup(tmp)
       throw err
     }
   }
-  let last = null
+  let last: unknown = null
   for (let attempt = 0; attempt < 5; attempt += 1) {
     sleepMs(20)
     try {
       fs.renameSync(tmp, p)
       return
-    } catch (retryErr: any) {
+    } catch (retryErr: unknown) {
       last = retryErr
     }
   }
@@ -92,12 +127,12 @@ function renameIntoPlace(tmp: any, p: any) {
  * write can leave a truncated JSON file that `readJson` silently treats as
  * missing, which is indistinguishable from "nothing happened".
  */
-function applyMode(file: any, mode: any) {
+function applyMode(file: string, mode?: number): void {
   if (!mode) return
   try { fs.chmodSync(file, mode) } catch { /* Windows ACLs are not POSIX modes */ }
 }
 
-function writeFileSyncMaybeFsync(file: any, content: any, fsync: any = false) {
+function writeFileSyncMaybeFsync(file: string, content: string, fsync = false): void {
   if (!fsync) {
     fs.writeFileSync(file, content, 'utf8')
     return
@@ -111,7 +146,7 @@ function writeFileSyncMaybeFsync(file: any, content: any, fsync: any = false) {
   }
 }
 
-export function writeJsonAtomic(p: any, value: any, { mode, fsync = false }: any = {}) {
+export function writeJsonAtomic(p: string, value: unknown, { mode, fsync = false }: WriteFileOptions = {}): string {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   writeFileSyncMaybeFsync(tmp, JSON.stringify(value, null, 2) + '\n', fsync)
@@ -120,14 +155,14 @@ export function writeJsonAtomic(p: any, value: any, { mode, fsync = false }: any
   return p
 }
 
-export function writeText(p: any, text: any, { mode }: any = {}) {
+export function writeText(p: string, text: string, { mode }: WriteFileOptions = {}): string {
   ensureDir(path.dirname(p))
   fs.writeFileSync(p, text, 'utf8')
   applyMode(p, mode)
   return p
 }
 
-export function writeTextAtomic(p: any, text: any, { mode, fsync = false }: any = {}) {
+export function writeTextAtomic(p: string, text: string, { mode, fsync = false }: WriteFileOptions = {}): string {
   ensureDir(path.dirname(p))
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   writeFileSyncMaybeFsync(tmp, text, fsync)
@@ -137,7 +172,7 @@ export function writeTextAtomic(p: any, text: any, { mode, fsync = false }: any 
 }
 
 /** Remove a temp file, ignoring a failure: the caller is already throwing. */
-function cleanup(file: any) {
+function cleanup(file: string): void {
   try {
     fs.unlinkSync(file)
   } catch {
@@ -147,10 +182,10 @@ function cleanup(file: any) {
 
 /* ------------------------------------------------------------------ locks */
 
-const heldLocks = new Map()
+const heldLocks = new Map<string, string>()
 let exitHookInstalled = false
 
-function releaseAllLocks() {
+function releaseAllLocks(): void {
   for (const [lock, token] of heldLocks) {
     try {
       // Do not delete a lock that a stale-breaker already replaced.
@@ -162,7 +197,7 @@ function releaseAllLocks() {
   heldLocks.clear()
 }
 
-function sleepMs(ms: any) {
+function sleepMs(ms: number): void {
   // Synchronous CLI, zero dependencies: block without a busy loop.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
@@ -178,16 +213,16 @@ function sleepMs(ms: any) {
  * we judged stale. The marker is removed in `finally`; a marker left by a
  * crashed stealer is aged out so it cannot wedge the lock forever.
  */
-function removeStaleLock(lockPath: any, observed: any) {
+function removeStaleLock(lockPath: string, observed: string): boolean {
   const claimPath = `${lockPath}.steal`
-  let fd = null
+  let fd: number | null = null
   try {
     fd = fs.openSync(claimPath, 'wx')
     fs.writeSync(fd, `${process.pid} ${Date.now()}\n`)
     fs.closeSync(fd)
     fd = null
-  } catch (err: any) {
-    if (err.code === 'EEXIST') {
+  } catch (err: unknown) {
+    if (errorCode(err) === 'EEXIST') {
       try {
         const stat = fs.statSync(claimPath)
         if (Date.now() - stat.mtimeMs > 5000) fs.unlinkSync(claimPath)
@@ -202,7 +237,7 @@ function removeStaleLock(lockPath: any, observed: any) {
     return false
   }
   try {
-    let current: any
+    let current: string
     try {
       current = fs.readFileSync(lockPath, 'utf8')
     } catch {
@@ -230,7 +265,10 @@ function removeStaleLock(lockPath: any, observed: any) {
  * plugin waiting on `record` cannot afford thirty. Waiting that long turns a
  * concurrent write into a stalled agent turn.
  */
-export function acquireFileLock(lockPath: any, { timeoutMs = 2000, staleMs = 30000, onStale }: any = {}) {
+export function acquireFileLock(
+  lockPath: string,
+  { timeoutMs = 2000, staleMs = 30000, onStale }: FileLockOptions = {},
+): () => void {
   const key = path.resolve(lockPath)
   ensureDir(path.dirname(lockPath))
   if (!exitHookInstalled) {
@@ -262,16 +300,16 @@ export function acquireFileLock(lockPath: any, { timeoutMs = 2000, staleMs = 300
           /* already gone or replaced */
         }
       }
-    } catch (err: any) {
-      if (err.code !== 'EEXIST') throw err
+    } catch (err: unknown) {
+      if (errorCode(err) !== 'EEXIST') throw err
       // The owner decides: a dead owner is broken at once, a live one is only
       // overruled after `staleMs`. Age alone is not enough — a legitimate writer
       // that happens to take longer than the wait window would otherwise have
       // its lock stolen while it is still working, and two writers would run.
       let ownerAlive = false
       let ownerKnown = false
-      let ownerPid = null
-      let observed = null
+      let ownerPid: number | null = null
+      let observed: string | null = null
       try {
         observed = fs.readFileSync(lockPath, 'utf8')
         const owner = Number(observed.trim().split(/\s+/)[0])
@@ -281,16 +319,16 @@ export function acquireFileLock(lockPath: any, { timeoutMs = 2000, staleMs = 300
           try {
             process.kill(owner, 0)
             ownerAlive = true
-          } catch (killErr: any) {
+          } catch (killErr: unknown) {
             // ESRCH: no such process → dead. EPERM: it exists but is not ours.
-            ownerAlive = killErr.code !== 'ESRCH'
+            ownerAlive = errorCode(killErr) !== 'ESRCH'
           }
         }
       } catch {
         /* lock is being written or disappeared */
       }
       if (observed !== null) {
-        let age = null
+        let age: number | null = null
         try {
           age = Date.now() - fs.statSync(lockPath).mtimeMs
         } catch {
@@ -342,32 +380,34 @@ export function acquireFileLock(lockPath: any, { timeoutMs = 2000, staleMs = 300
   }
 }
 
-export function withFileLock(lockPath: any, fn: any, opts: any = {}) {
+export function withFileLock<T>(lockPath: string, fn: () => T, opts: FileLockOptions = {}): T {
   const release = acquireFileLock(lockPath, opts)
-  let result: any
+  let result: T
   try {
     result = fn()
-  } catch (err: any) {
+  } catch (err: unknown) {
     release()
     throw err
   }
   // An async callback keeps the lock until its promise settles; sync callers
   // keep the original return value and release path.
-  if (result && typeof result.then === 'function') return Promise.resolve(result).finally(release)
+  if (result && typeof (result as { then?: unknown }).then === 'function') {
+    return Promise.resolve(result).finally(release) as unknown as T
+  }
   release()
   return result
 }
 
-export function appendJsonl(p: any, value: any, { mode }: any = {}) {
+export function appendJsonl(p: string, value: unknown, { mode }: WriteFileOptions = {}): string {
   ensureDir(path.dirname(p))
   fs.appendFileSync(p, JSON.stringify(value) + '\n', 'utf8')
   applyMode(p, mode)
   return p
 }
 
-export function writeJsonl(p: any, values: any, { mode }: any = {}) {
+export function writeJsonl(p: string, values: readonly unknown[], { mode }: WriteFileOptions = {}): string {
   ensureDir(path.dirname(p))
-  const text = values.map((value: any) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
+  const text = values.map((value: unknown) => JSON.stringify(value)).join('\n') + (values.length > 0 ? '\n' : '')
   const tmp = `${p}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const fd = fs.openSync(tmp, 'w', mode ?? 0o666)
   try {
@@ -381,13 +421,13 @@ export function writeJsonl(p: any, values: any, { mode }: any = {}) {
   return p
 }
 
-export function readJsonl(p: any, { sinceMs }: any = {}) {
+export function readJsonl<T = any>(p: string, { sinceMs }: ReadJsonlOptions = {}): T[] {
   if (!exists(p)) return []
   const text = fs.readFileSync(p, 'utf8')
   const lines = text.split('\n')
   const endsWithNewline = text.endsWith('\n')
-  const records: any[] = []
-  const since = Number.isFinite(sinceMs) ? sinceMs : null
+  const records: T[] = []
+  const since = typeof sinceMs === 'number' && Number.isFinite(sinceMs) ? sinceMs : null
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
     if (line.trim() === '') continue
@@ -402,8 +442,8 @@ export function readJsonl(p: any, { sinceMs }: any = {}) {
       }
     }
     try {
-      records.push(JSON.parse(line))
-    } catch (err: any) {
+      records.push(JSON.parse(line) as T)
+    } catch (err: unknown) {
       // A conflict defeats the torn-tail rule: the file was written whole by a
       // merge, not cut short by a kill -9, and every line after it fails too.
       const conflict = conflictMarker(text)
@@ -414,7 +454,7 @@ export function readJsonl(p: any, { sinceMs }: any = {}) {
       }
       // A kill -9 during append can tear only the final, unterminated line.
       if (index === lines.length - 1 && !endsWithNewline) continue
-      throw new Error(`corrupt JSONL in ${p} at line ${index + 1}: ${err.message}`)
+      throw new Error(`corrupt JSONL in ${p} at line ${index + 1}: ${errorMessage(err)}`)
     }
   }
   return records
@@ -427,26 +467,26 @@ export function readJsonl(p: any, { sinceMs }: any = {}) {
  * what a namespaced id looks like — collapse into one session, and evidence is
  * tied to a session id.
  */
-export function shortSessionId(value: any) {
+export function shortSessionId(value: unknown): string {
   const text = String(value ?? 'unknown')
   if (text.length <= MAX_SESSION_ID_LENGTH) return text
   return `${text.slice(0, MAX_SESSION_ID_LENGTH - 9)}~${sha256(text).slice(0, 8)}`
 }
 
-export function sha256(text: any) {
+export function sha256(text: string | Buffer | Uint8Array): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
 /** Hash raw bytes: a version file must name itself by what is in it. */
-export function sha256Bytes(buffer: any) {
+export function sha256Bytes(buffer: Buffer | Uint8Array | string): string {
   return createHash('sha256').update(buffer).digest('hex')
 }
 
-export function today(date: any = new Date()) {
+export function today(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10)
 }
 
-export function nowIso(date: any = new Date()) {
+export function nowIso(date: Date = new Date()): string {
   return date.toISOString()
 }
 
@@ -457,7 +497,7 @@ export function nowIso(date: any = new Date()) {
  * hook fails silently forever and doctor can only ever report
  * configured-never-triggered: so wiring refuses to write such a command.
  */
-export function resolveOnPath(name: any, env: any = process.env) {
+export function resolveOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const isWindows = process.platform === 'win32'
   const sep = isWindows ? ';' : ':'
   const exts = isWindows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : ['']

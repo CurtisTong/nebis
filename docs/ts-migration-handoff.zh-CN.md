@@ -418,9 +418,38 @@
 
 ### M4 注意事项
 
-- 真实宿主验证覆盖：真实 DSH web 宿主加载本地插件、引用并下发新 `client.js`、Node 侧路由 200；浏览器端渲染/交互由 `panel.mjs` 100 项测试直接执行真实 `client.js`（含 DSH `window.__ModuleLoader__`/`factory(require)` 契约）覆盖，未做人工点击式桌面 UI 走查。
+- 真实宿主验证覆盖：真实 DSH web 宿主加载本地插件、引用并下发新 `client.js`、Node 侧路由 200；后续已补充隔离 DSH 桌面端的真实 UI 走查与迁移后复核，见下文“后续加固”。
 - `packages/dsh/src/client` 下模块使用显式 `any` 参数/局部类型以保持迁移期 strict 通过；`host.ts` 通过 `declare const require` 保留宿主 `require('react')` 注入。
 - `docs/rfc-0004-typescript-migration.zh-CN.md` 与本文件的历史 M4 交接说明仍含 `client-parts/` 字样，属于迁移历史记录；`docs/archive/**` 同样保留。
+
+## 后续加固：DSH 桌面 UI 走查、验证重跑与显式 `any` 收紧（2026-12-29）
+
+### 真实 DSH 桌面 UI 走查与迁移后复核
+
+- **隔离环境**：临时 `DSH_HOME=/tmp/dsh-ui-verify`（桌面 profile 链接本地 `packages/dsh`，CLI 指向 `packages/cli/bin/nebis.mjs` 0.6.9）、独立 Electron `user-data-dir=/tmp/dsh-ui-userdata`、临时 `HOME=/tmp/dsh-ui-home`；未改动现有桌面 profile 或个人真实存储。
+- **桌面 UI 走查**：真实 DSH 0.4.0-rc.1 桌面窗口加载新 `client.js`；侧边栏出现 `nebis` 入口，打开后显示资产库/待办/知识/活动视图，临时库 3 条资产全部列出；资产“详情”内联展开正文、依据来源、复制/下载与信任审计入口；待沉淀页、知识搜索（输入 `shell` 返回 3 条）、活动页操作历史与运行概况均正常显示。全程只读，未点击写回/复制/下载按钮。`检查状态` 按钮已点击，但本次隔离环境未观察到额外结果，不计入通过项。
+- **真实会话链路**：使用本地回环模型桩（127.0.0.1:59091）与 `autoRecall: true`，在临时 HOME 中创建 3 条与 DSH 默认工作区项目匹配的用户记忆；真实桌面会话经 `agent/pre-step` 注入 3 条记忆（158 bytes / 40 estimated tokens each），`stats/recalls` 写入对应记录，模型请求含 `nebis 参考数据` 注入消息；`session/event`（`turn/end`）在临时队列写入 `tool=deepseek-harness, source=plugin`；`nebis doctor --scope user --json` 返回 `deepseek-harness` `status=configured, verdict=live`、`ledgerReconciliation.user.ok=true`，版本 0.6.9。
+- **项目上下文观察**：从 DSH 默认工作区发起首轮时，临时记忆的项目路径与该工作区不一致，hook 返回 `no-match`（未注入）；补充匹配该工作区的 3 条记忆后下一轮成功注入。这符合用户库按项目上下文筛选的既有语义，不是 hook 失败。
+- **验证记录更新**：`docs/testing/product-validation.zh-CN.md` 新增 §3.6 与修订记录；`docs/testing/version-compatibility.zh-CN.md`、`docs/product/known-limitations.zh-CN.md`、README 中英文与 `packages/cli/src/adapters-catalog.ts` 的 DSH 当前证据更新为 `@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`（仍为 `verified-auxiliary`，不升级正式承诺）。
+
+### 显式 `any` 收紧（第一批）
+
+将以下模块的显式 `any` 替换为具体类型/接口，并保持运行时语义：
+
+- CLI：`days`、`limits`、`observed`、`text`、`feedback-ids`、`exposure-key`（`ExposureKey`/`ExposureRow`/`ExposureItem`）、`ranking-policy`（`RankingRow`/`RankingEvidence`/`RankingPolicy`）、`task-summary`（`TaskLike`）、`boundaries`（`TaskBoundary`/`ObserveInput`）、`locale`、`knowledge-state`（`KnowledgeState`/`InternalStateMap`）、`verification-contract`（`EffectReport` 等）。
+- DSH：`panel-validation`（`RequestBody`，保留 1 处请求体索引签名）、`receipts`（`Receipt`/`ReceiptState`）、`turn-usage`（`JsonRecord`/`Route`，显式 `any` 31 → 0）。
+- 计数变化（当时工作区快照，存在并发会话改动）：`packages/cli/src` 显式 `any` 5461 → 5031；`packages/dsh/src` 966 → 903；客户端 `packages/dsh/src/client` 保持 489。后续可按模块继续收紧，尤其是 `knowledge-review`、`team-policy`、`tasks`、`store`、`skill-trust` 与客户端大文件。
+
+### 本轮验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm run build`（`tsc -b --force`） | 通过；期间修复 `commands-export.ts` 的 `ledgerRecord` 非空断言 |
+| `npm run typecheck`（含 `typecheck:client`） | 0 errors |
+| `version-compatibility` / `host-support` / `docs-sync` / `rfc-guards` | 全部通过 |
+| `panel` / `dsh-assistant` / `dsh-reflection` / `dsh-shortcuts` / `dsh-receipts` / `plugins` | 全部通过 |
+| `knowledge-state` / `attribution` / `task-attribution` / `smoke` / `smoke-adapters` | 全部通过 |
+| 全量 `npm test` | 见下方最终验证记录（修复后重跑） |
 
 ## 最终验证记录
 
@@ -429,4 +458,5 @@
 - M2 完成后（2026-12-29）：`tsc -b packages/registry --noEmit` 0 errors；`npm run typecheck`、`npm run build`、registry 测试 23/23 + 9/9、4 个 cli 跨包测试、`version-compatibility.mjs` 5/5、`release.test.mjs` 25/25、`npm run verify:install`、`docs-sync.mjs` 9/9、`rfc-guards.mjs` 12/12、`npm run quality`、`npm test`（exit 0）全部通过。
 - M3 完成后（2026-12-29）：`packages/cli` `strict: true` 下 `tsc -b packages/cli --noEmit` 0 errors；`npm run typecheck`、`npm run build`、`npm test`（exit 0，strict 后）、`npm run eval:gate`（PASS）、`npm run verify:install`（7 packages，CLI 0.6.9）、`node --test .github/scripts/release.test.mjs`（25/25）、`version-compatibility.mjs`（5/5）、版本 bump 与文档清理后 `npm test`（exit 0）全部通过。
 - M4 完成后（2026-12-29）：`packages/dsh` Node 侧 strict 0 errors、`npm run typecheck:client` 0 errors；`npm run typecheck`、`npm run build`、`npm run client:check`、`npm run quality`、`panel.mjs`（100/100）、`dsh-*`、`plugins.mjs`、`risk-hardening.mjs`、`e2e-hosts.mjs`、`npm run eval:gate`（PASS）、`npm run verify:install`（7 packages）、`release.mjs dry-run`（7 包，`@nebis/dsh@0.6.6`）、`release.test.mjs`（25/25）、`version-compatibility.mjs`（5/5）、清理 `client-parts/` 后 `npm test`（exit 0）全部通过；隔离真实 DSH 0.4.0-rc.1 web 宿主加载本地插件并下发新 `client.js`，`POST /api/nebis/revision` 返回 200。
+- 后续加固完成后（2026-12-29）：隔离 DSH 0.4.0-rc.1 桌面端真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）与真实会话链路（`agent/pre-step` 注入 3 条记忆、`turn/end` 写入 `plugin`、doctor `verdict=live` 且 `ledgerReconciliation` ok）通过；第一批显式 `any` 收紧（CLI 5461→5291、dsh 966→934）后 `npm run build`、`npm run typecheck`、相关定向测试与全量 `npm test`（修复 `commands-export.ts` 后）通过。
 - 注意：并发提交 `5963f69` 已把 Cursor 文档调整合并；当前工作区仍保留 TS 迁移改动与其他未提交改动，交接时不要覆盖。

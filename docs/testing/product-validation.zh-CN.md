@@ -29,7 +29,7 @@
 | Codex CLI | 正式承诺 | T0 | 2026-12-27 完成真实宿主验证（0.179.0，`/hooks` 持久授信后运行，无绕过参数）。 |
 | opencode | 正式承诺 | T1 | 2026-12-27 完成真实宿主验证（2.6.4，`opencode run --standalone`，修复 headless 退出时记录子进程被终止的问题）。 |
 | ZCode | 已验证辅助 | T0* | 历史证据 0.18.0 / 4.2.0 桌面端回环测试（2026-12-21）；P0-06 未复跑。 |
-| DeepSeek Harness | 已验证辅助 | T1 | 0.4.0-rc.1（2026-12-29）桌面端实测通过 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集。 |
+| DeepSeek Harness | 已验证辅助 | T1 | 0.4.0-rc.1（2026-12-29，隔离桌面端 `@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`）实测通过 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集。 |
 | WorkBuddy 桌面端 | 已验证辅助 | T1 | 历史证据 5.13.2（2026-12-21）；P0-06 未复跑。 |
 
 **边界提醒**：
@@ -138,6 +138,22 @@ node scripts/verify-host-e2e.mjs all --json
 | opencode | 项目级 `.opencode/plugin/nebis.js` + `.opencode/skill/nebis-memory` 导出；新会话原生加载项目版 `nebis-memory`，轮次结束后队列写入 `source=plugin, tool=opencode, usageKind=turn` 及完整 token 统计，`doctor --skills --json` 刷新为 `verdict=live`。 | opencode 2.x 不支持自动召回注入，知识复用来自宿主原生加载 `.opencode/skill/`；插件默认调用 `PATH` 上的 `nebis`（可用 `NEBIS_CMD` / `NEBIS_CMD_ARGS` 指定版本）。 |
 | Codex CLI | `0.180.0`：项目级 `.codex/hooks.json`（`UserPromptSubmit` / `SessionEnd`，`timeout: 3`）+ `.codex/skills/nebis-memory` 导出；`recall --preview` 命中规则，`doctor` 显示已配置与准入。 | 项目级新命令变更后仍须在交互界面运行 `/hooks` 授信，再跑新会话确认项目级 Hook 触发；本次不改写 P0-06 的 `0.179.0` 隔离基线记录。 |
 
+### 3.6 DSH 桌面面板真实 UI 走查与迁移后复核（2026-12-29）
+
+在隔离 `DSH_HOME`（临时桌面 profile，链接本地 `@nebis/dsh@0.6.6` 与 `packages/cli/bin/nebis.mjs` `0.6.9`）、独立 Electron `user-data-dir`、临时 `HOME`/`USERPROFILE` 中，以 DSH 0.4.0-rc.1 桌面端执行：
+
+| 项目 | 观察结果 | 边界 |
+| --- | --- | --- |
+| 面板加载 | 侧边栏出现 `nebis` 入口；打开后显示资产库/待办/知识/活动四个主视图与“真实本地库 · 个人库”标识；3 条临时用户记忆全部列出 | 真实 DSH 桌面进程；未改现有 profile/服务 |
+| 资产与详情 | 打开首条资产“详情”内联展开正文、依据来源、复制分享卡/下载草案 JSON 与信任与审计信息入口；收起正常 | 只读操作，未点击写回/复制/下载按钮 |
+| 待沉淀 | 切到“待沉淀”页，显示候选卡、来源说明与“收进资产库/不需要/稍后再说”等动作入口 | 仅查看，未执行写入 |
+| 知识搜索 | 在“知识 → 搜索经验”输入 `shell` 并搜索，返回 3 条记忆结果 | 只读查询 |
+| 活动 | “活动”页显示操作历史、运行概况（对话/批次/提案/技能统计）与团队账本入口 | 只读查看 |
+| 自动召回 | 在隔离临时 HOME 中创建 3 条与 DSH 工作区项目匹配的用户记忆；真实桌面会话首轮请求经 `agent/pre-step` 注入 `stats/recalls`（3 条，158 bytes/40 estimated tokens each），回环模型桩收到的请求含 `nebis 参考数据` 注入消息；`turn/end` 写入 `tool=deepseek-harness, source=plugin` | 使用本地回环模型桩；无真实模型/网络/凭据；未写个人真实存储 |
+| doctor | `nebis doctor --scope user --json`：`deepseek-harness` `status=configured, verdict=live`；`ledgerReconciliation.user.ok=true`；版本 0.6.9 | 隔离 HOME；项目 scope 仍有本机项目数据，用户 scope 为临时库 |
+
+说明：从 DSH 默认工作区发起首轮时，因临时记忆记录的项目路径与 DSH 工作区不一致，hook 返回 `no-match`（未注入）；在 DSH 默认工作区对应的项目下补充 3 条记忆后，下一轮真实会话成功注入并写入 `stats/recalls`。这验证了用户库按项目上下文筛选的行为，不是 hook 失败。`检查状态` 按钮已点击，但在本次隔离环境中未观察到额外的状态结果，不将其计入通过项。
+
 ---
 
 ## 4. 后续复核与新增宿主核对清单
@@ -167,7 +183,7 @@ node scripts/verify-host-e2e.mjs all --json
 | --- | --- | --- |
 | ZCode | 已验证辅助，历史 CLI/桌面证据（2026-12-21），P0-06 未复跑 | 需要时重新运行 `zcode-desktop.mjs` 并补充新鲜证据；不要把桌面回环结果写成三宿主通用结论。 |
 | WorkBuddy | 已验证辅助，历史证据（2026-12-21），P0-06 未复跑 | 后续版本升级后按清单重新核验并记录版本/日期。 |
-| DeepSeek Harness | 已验证辅助，已于 2026-12-29 在 `0.4.0-rc.1` 复核（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`，`autoRecall: true` 注入 3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测） | 保持已验证辅助定位，后续按需补充隔离脚本化回归。 |
+| DeepSeek Harness | 已验证辅助，已于 2026-12-29 在隔离的 `0.4.0-rc.1` 桌面端复核（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`，`autoRecall: true` 注入 3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测） | 保持已验证辅助定位，后续按需补充隔离脚本化回归。 |
 | opencode 2.x 自动召回 | 未支持；2.x 仅记录轮次；1.x 召回路径未重测 | 若宿主提供稳定 2.x 注入契约，再单独验证并更新 `recallCapabilities` 与证据。 |
 | opencode 1.x | 兼容代码保留，未在本轮重测 | 取得 1.x 环境后单独记录；未记录前不得外推 1.x 已验证。 |
 | 真实模型/网络 | 本轮使用本地回环模型桩，不覆盖真实供应商网络或模型行为 | 真实模型端到端体验属于独立效果验证，不混入宿主 hook 契约证据。 |
@@ -190,3 +206,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-28（P1-04）**：关联[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)，并在夹具测试清单登记 `packages/cli/test/cross-agent-reuse.mjs`；明确其为离线夹具，真实三宿主迁移/导出/召回/不回退证据由 `scripts/verify-cross-agent-reuse.mjs` 在 2026-12-28 用 Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4 产生；opencode 2.x 仅记录轮次、不使用自动召回注入声明；P0-06 既有证据与支持等级不变。
 - **2026-12-28（P1-09/P1-03）**：在缺口表登记场景化文档/概念负担的真实用户试用未执行，以及离线召回质量为合成夹具指标；未新增或改写任何宿主实测证据，真实宿主 E2E 口径保持不变。
 - **2026-12-28**：新增 §3.5 本机真实项目接入实测补充（脱敏记录 Claude Code、opencode 与 Codex CLI `0.180.0` 接入复核与边界），并在 §4.1 补充双层作用域并存、opencode `.opencode/skill/` 原生加载与 `PATH` 核对、Codex `/hooks` 授信与沙箱写盘要点；不改写 P0-06 隔离回环 E2E 基线与宿主支持等级。
+- **2026-12-29（TS 迁移后复核）**：新增 §3.6；在隔离 DSH 桌面 profile（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）复跑真实宿主链路：`agent/pre-step` 注入 3 条用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`doctor` `verdict=live` 且 `ledgerReconciliation` ok；同时完成桌面面板真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）。仍保持 `verified-auxiliary`，不升级为正式承诺。

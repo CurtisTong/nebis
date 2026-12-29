@@ -9,9 +9,35 @@ import { appendJsonl, sha256, shortSessionId } from './util.js'
 // 曝光键与曝光日志：recall 的 L1 记录路径和统计模块共享的最小层。
 // 只依赖存储、范围、生命周期与工具函数，不反向依赖 exposure.mjs 或任何统计逻辑。
 const day = 86400000
-const digest = (value: any) => sha256(value).slice(0, 24)
-export const sourceId = (item: any) => item.scope ? `${item.scope}:${item.knowledgeId}` : item.knowledgeId
-const directory = (scope: any, cwd: any) => path.join(layout(scope, { cwd }).stats, 'recalls')
+interface ExposureItem {
+  knowledgeId: string
+  bytes: number
+  estimatedTokens: number
+  scope?: string
+}
+
+export interface ExposureKey {
+  tool: string
+  session: string
+  project: string
+  taskId?: unknown
+}
+
+interface ExposureRow {
+  ts: string
+  tool: string
+  session: string
+  project: string
+  scope?: string
+  taskId?: string | null
+  headerBytes?: number
+  items: ExposureItem[]
+}
+
+const digest = (value: string): string => sha256(value).slice(0, 24)
+export const sourceId = (item: { scope?: string; knowledgeId: string }): string =>
+  item.scope ? `${item.scope}:${item.knowledgeId}` : item.knowledgeId
+const directory = (scope: string, cwd: string): string => path.join(layout(scope, { cwd }).stats, 'recalls')
 export const versionedId = /^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
 // `tool` is a plain identifier, not a closed set of hosts: any id accepted by
 // the shared limits.mjs shape matches the write side (import.mjs), dots
@@ -19,18 +45,25 @@ export const versionedId = /^(?:memory:[a-zA-Z0-9][\w-]{0,63}|skill:[a-z0-9][a-z
 // unreadable history row later.
 
 // 只保存会话与所在项目的摘要，不保存提示、正文、原始会话 ID 或机器路径。
-export function projectDigest(cwd: any) {
+export function projectDigest(cwd: string): string {
   return digest(findProjectRoot(cwd) ?? path.resolve(cwd))
 }
 
-export function exposureKey(tool: any, session: any, cwd: any) {
+export function exposureKey(tool: string, session: unknown, cwd: string): ExposureKey | null {
   if (!tool || typeof session !== 'string' || !session.trim()) return null
   return { tool, session: digest(shortSessionId(session)), project: projectDigest(cwd) }
 }
 
-export function appendExposure(scope: any, cwd: any, key: any, selected: any, now: any, headerBytes: any = 0) {
+export function appendExposure(
+  scope: string,
+  cwd: string,
+  key: ExposureKey,
+  selected: ExposureItem[],
+  now: number,
+  headerBytes = 0,
+): void {
   const ts = new Date(now).toISOString()
-  const items = selected.map(({ knowledgeId, bytes, estimatedTokens, scope: source }: any) => ({
+  const items = selected.map(({ knowledgeId, bytes, estimatedTokens, scope: source }) => ({
     knowledgeId, bytes, estimatedTokens, ...(source && source !== scope ? { scope: source } : {}),
   }))
   const { tool, session, project, taskId } = key
@@ -38,10 +71,16 @@ export function appendExposure(scope: any, cwd: any, key: any, selected: any, no
   appendJsonl(path.join(directory(scope, cwd), `${ts.slice(0, 10)}.jsonl`), { ts, tool, session, project, ...task, headerBytes, items })
 }
 
-export function exposureWindow(scope: any, cwd: any, start: any, now: any, warnings: any) {
-  const rows: any[] = []
+export function exposureWindow(
+  scope: string,
+  cwd: string,
+  start: number,
+  now: number,
+  warnings: { add(message: string): unknown },
+): ExposureRow[] {
+  const rows: ExposureRow[] = []
   const dir = directory(scope, cwd)
-  let files: any
+  let files: string[]
   try {
     files = fs.readdirSync(dir)
   } catch (err: any) {
@@ -58,7 +97,7 @@ export function exposureWindow(scope: any, cwd: any, start: any, now: any, warni
       if (text && !text.endsWith('\n')) warnings.add('Incomplete recall history tail.')
       for (const line of text.split('\n')) {
         if (!line.trim()) continue
-        let row: any
+        let row: ExposureRow
         try { row = JSON.parse(line) } catch {
           warnings.add('Skipped invalid recall entries.')
           continue
@@ -79,20 +118,26 @@ export function exposureWindow(scope: any, cwd: any, start: any, now: any, warni
       warnings.add('Skipped an unreadable day of recall history.')
     }
   }
-  return rows.sort((a: any, b: any) => Date.parse(a.ts) - Date.parse(b.ts))
+  return rows.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
 }
 
-export function sessionHistory(scope: any, cwd: any, key: any, now: any, warnings: any) {
+export function sessionHistory(
+  scope: string,
+  cwd: string,
+  key: ExposureKey,
+  now: number,
+  warnings: { add(message: string): unknown },
+): { seen: Set<string>; bytes: number; incomplete: boolean } {
   const start = now - day
-  const seen = new Set()
+  const seen = new Set<string>()
   let bytes = 0
   // 只用曝光日志判断额度是否可信，读取记录的告警不影响已消耗字节数。
-  const historyWarnings = new Set()
+  const historyWarnings = new Set<string>()
   const events = exposureWindow(scope, cwd, start, now, historyWarnings)
   for (const warning of historyWarnings) warnings.add(warning)
   for (const event of events) {
     if (sessionKey(event) !== sessionKey(key)) continue
-    bytes += Number.isSafeInteger(event.headerBytes) && event.headerBytes > 0 ? event.headerBytes : 0
+    bytes += Number.isSafeInteger(event.headerBytes) && Number(event.headerBytes) > 0 ? Number(event.headerBytes) : 0
     for (const item of event.items) {
       bytes += item.bytes
       seen.add(sourceId(item))
@@ -109,4 +154,5 @@ export function sessionHistory(scope: any, cwd: any, key: any, now: any, warning
   return { seen, bytes, incomplete: historyWarnings.size > 0 }
 }
 
-export const sessionKey = (r: any) => JSON.stringify([r.tool, r.project, r.session])
+export const sessionKey = (r: { tool?: unknown; project?: unknown; session?: unknown }): string =>
+  JSON.stringify([r.tool, r.project, r.session])

@@ -125,7 +125,7 @@ export function cmdExport(flags: any, cwd: any) {
   const effectiveTeamSkills = flags.uninstall || !admittedNames
     ? (team.skills ?? [])
     : (team.skills ?? []).filter((skill: any) => admittedNames.has(skill.name))
-  const admissionLedgerRecord = () => preflight.ledgerRecord
+  const admissionLedgerRecord = () => preflight.ledgerRecord!
 
   // Which skills load every turn and which wait for a matching task. The tier
   // lives in the body's frontmatter, so it travels with the skill — including a
@@ -172,7 +172,8 @@ export function cmdExport(flags: any, cwd: any) {
           scope,
           () => {
             assertNoPendingStoreTx(scope, { cwd: base, home })
-            appendLedger(scope, admissionLedgerRecord(), { cwd: base, home })
+            const record = admissionLedgerRecord()
+            if (record) appendLedger(scope, record, { cwd: base, home })
             results = cleanupPlans.map((plan: any) => applyExport(plan, { write: true }))
           },
           { cwd: base, home },
@@ -199,7 +200,8 @@ export function cmdExport(flags: any, cwd: any) {
     const generateSkills = () => {
       if (flags.write) assertNoPendingStoreTx(scope, { cwd: base, home })
       if (flags.write && !flags.uninstall && teamTrust) {
-        appendLedger(scope, admissionLedgerRecord(), { cwd: base, home })
+        const record = admissionLedgerRecord()
+        if (record) appendLedger(scope, record, { cwd: base, home })
       }
       const generatedIndex = flags.uninstall
         ? { name: INDEX_SKILL, entries: 0, retained: true }

@@ -11,39 +11,84 @@ import { sha256 } from './util.js'
 
 export const ADMISSION_RESULT_SCHEMA = 1
 
-function check(name: any, passed: any, reason: any) {
+export interface AdmissionCheck {
+  name: string
+  passed: boolean
+  reason?: string
+}
+
+export interface AdmissionSkillReason {
+  code?: string
+  [key: string]: unknown
+}
+
+export interface AdmissionSkillReport {
+  skill: string
+  admission?: string
+  packageCoverage?: string
+  packageDigest?: string | null
+  skillSha256?: string | null
+  checks?: {
+    releaseSignature?: string
+    digest?: string
+    policy?: string
+    frontmatter?: string
+    runtimeConformance?: string
+    [key: string]: unknown
+  }
+  reasons?: readonly AdmissionSkillReason[]
+  [key: string]: unknown
+}
+
+export interface AdmissionTrustReportInput {
+  ok?: boolean
+  skills?: readonly AdmissionSkillReport[]
+  source?: {
+    kind?: string
+    manifestId?: string | null
+    policyHash?: string | null
+    problems?: readonly AdmissionSkillReason[]
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+function check(name: string, passed: unknown, reason?: string): AdmissionCheck {
   return { name, passed: Boolean(passed), ...(reason ? { reason } : {}) }
 }
 
-function skillChecks(skill: any) {
+function skillChecks(skill: AdmissionSkillReport): AdmissionCheck[] {
   const name = `skill:${skill.skill}`
   const checks = skill.checks ?? {}
-  const reasons = (skill.reasons ?? []).map((item: any) => item.code).filter(Boolean)
+  const reasons = (skill.reasons ?? []).map((item) => item.code).filter((code): code is string => Boolean(code))
   return [
     check(`${name}:releaseSignature`, checks.releaseSignature === 'verified' || checks.releaseSignature === 'not-required', `releaseSignature=${checks.releaseSignature ?? 'unknown'}`),
     check(`${name}:digest`, checks.digest === 'matched' || checks.digest === 'not-required', `digest=${checks.digest ?? 'unknown'}`),
-    check(`${name}:package`, skill.packageCoverage !== 'invalid' && !reasons.some((code: any) => code.startsWith('skill-package-')), skill.packageCoverage === 'package' ? undefined : `packageCoverage=${skill.packageCoverage ?? 'unavailable'}`),
+    check(`${name}:package`, skill.packageCoverage !== 'invalid' && !reasons.some((code) => code.startsWith('skill-package-')), skill.packageCoverage === 'package' ? undefined : `packageCoverage=${skill.packageCoverage ?? 'unavailable'}`),
     check(`${name}:policy`, checks.policy === 'allowed' || checks.policy === 'not-applicable', `policy=${checks.policy ?? 'unknown'}`),
     check(`${name}:frontmatter`, checks.frontmatter === 'valid' || checks.frontmatter === 'not-applicable', `frontmatter=${checks.frontmatter ?? 'unknown'}`),
-    check(`${name}:staticFindings`, !reasons.includes('static-finding-blocked'), reasons.filter((code: any) => code === 'static-finding-blocked').join(',') || undefined),
+    check(`${name}:staticFindings`, !reasons.includes('static-finding-blocked'), reasons.filter((code) => code === 'static-finding-blocked').join(',') || undefined),
     check(`${name}:runtimeConformance`, checks.runtimeConformance !== 'observed-violation', `runtimeConformance=${checks.runtimeConformance ?? 'unobserved'}`),
   ]
 }
 
-export function buildAdmissionResult(report: any, { now = Date.now() }: any = {}) {
-  const skills = [...(report?.skills ?? [])].sort((a: any, b: any) => String(a.skill).localeCompare(String(b.skill)))
-  const decisions = skills.map((skill: any) => ({
+export function buildAdmissionResult(
+  report: AdmissionTrustReportInput | null | undefined,
+  { now = Date.now() }: { now?: number } = {},
+) {
+  const skills = [...(report?.skills ?? [])].sort((a, b) => String(a.skill).localeCompare(String(b.skill)))
+  const decisions = skills.map((skill) => ({
     skill: skill.skill,
     admission: skill.admission,
     artifactDigest: skill.packageDigest ?? skill.skillSha256 ?? null,
-    reasons: [...new Set((skill.reasons ?? []).map((item: any) => item.code).filter(Boolean))].sort(),
+    reasons: [...new Set((skill.reasons ?? []).map((item) => item.code).filter((code): code is string => Boolean(code)))].sort(),
   }))
-  const artifactDigest = `sha256:${sha256(JSON.stringify(decisions.map((item: any) => [item.skill, item.artifactDigest]))) }`
+  const artifactDigest = `sha256:${sha256(JSON.stringify(decisions.map((item) => [item.skill, item.artifactDigest]))) }`
   const sourceProblems = report?.source?.problems ?? []
   const hasManifestSource = report?.source?.kind !== 'team' || (report?.source?.manifestId !== null && report?.source?.manifestId !== undefined)
-  const decision =
+  const decision: 'admit' | 'deny' =
     report?.ok === true &&
-    skills.every((skill: any) => skill.admission === 'admitted' || skill.admission === 'excluded' || skill.admission === 'not-applicable') &&
+    skills.every((skill) => skill.admission === 'admitted' || skill.admission === 'excluded' || skill.admission === 'not-applicable') &&
     sourceProblems.length === 0
       ? 'admit'
       : 'deny'
@@ -52,9 +97,9 @@ export function buildAdmissionResult(report: any, { now = Date.now() }: any = {}
     decision,
     artifactDigest,
     policyDigest: report?.source?.policyHash ?? null,
-    evidenceRefs: [],
+    evidenceRefs: [] as string[],
     checks: [
-      check('source:manifest', hasManifestSource && sourceProblems.length === 0, sourceProblems.map((item: any) => item.code).join(',') || undefined),
+      check('source:manifest', hasManifestSource && sourceProblems.length === 0, sourceProblems.map((item) => item.code).filter(Boolean).join(',') || undefined),
       ...skills.flatMap(skillChecks),
     ],
     decisions,

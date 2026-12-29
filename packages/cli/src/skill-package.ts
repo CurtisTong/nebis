@@ -26,18 +26,59 @@ export const PACKAGE_DIGEST_PREFIX = 'nebis-skill-package/v1\n'
 export const MAX_PACKAGE_FILES = 512
 export const MAX_PACKAGE_BYTES = 8 * 1024 * 1024
 
-export function packageDigestFromFiles(files: any = []) {
+export interface PackageFileInput {
+  path: string
+  data: Buffer | string | Uint8Array
+}
+
+export interface PackageFileMeta {
+  path: string
+  bytes: number
+  sha256: string
+}
+
+interface PackageFileEntry extends PackageFileMeta {
+  data: Buffer
+}
+
+export interface PackageIssue {
+  code: string
+  file: string
+  detail: string
+}
+
+export interface SkillPackageResult {
+  ok: boolean
+  digest: string | null
+  files: PackageFileMeta[]
+  totalBytes: number
+  issues: PackageIssue[]
+}
+
+export interface SkillPackageOptions {
+  maxFiles?: number
+  maxBytes?: number
+}
+
+function errDetail(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code
+  }
+  return err instanceof Error ? err.message : String(err)
+}
+
+export function packageDigestFromFiles(files: readonly PackageFileInput[] = []): string {
   const entries = [...files]
-    .map((file: any) => ({
+    .map((file) => ({
       path: String(file.path).replace(/\\/g, '/'),
       sha256: sha256Bytes(Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data)),
     }))
-    .sort((a: any, b: any) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  const text = entries.map((entry: any) => `${entry.sha256}  ${entry.path}\n`).join('')
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const text = entries.map((entry) => `${entry.sha256}  ${entry.path}\n`).join('')
   return `sha256:${sha256Bytes(Buffer.from(PACKAGE_DIGEST_PREFIX + text, 'utf8'))}`
 }
 
-function issue(code: any, file: any, detail: any) {
+function issue(code: string, file: string, detail: string): PackageIssue {
   return { code, file, detail }
 }
 
@@ -47,26 +88,29 @@ function issue(code: any, file: any, detail: any) {
  * Returns `{ ok, digest, files, totalBytes, issues }`. On any issue `digest` is
  * null: there is no partial package digest to compare against a manifest.
  */
-export function computeSkillPackage(root: any, { maxFiles = MAX_PACKAGE_FILES, maxBytes = MAX_PACKAGE_BYTES }: any = {}) {
-  const files: any[] = []
-  const issues: any[] = []
+export function computeSkillPackage(
+  root: string,
+  { maxFiles = MAX_PACKAGE_FILES, maxBytes = MAX_PACKAGE_BYTES }: SkillPackageOptions = {},
+): SkillPackageResult {
+  const files: PackageFileEntry[] = []
+  const issues: PackageIssue[] = []
   let totalBytes = 0
-  let rootStat: any
+  let rootStat: fs.Stats
   try {
     rootStat = fs.lstatSync(root)
-  } catch (err: any) {
-    return { ok: false, digest: null, files: [], totalBytes: 0, issues: [issue('package-missing', root, `skill directory cannot be read (${err.code ?? err.message})`)] }
+  } catch (err: unknown) {
+    return { ok: false, digest: null, files: [], totalBytes: 0, issues: [issue('package-missing', root, `skill directory cannot be read (${errDetail(err)})`)] }
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     return { ok: false, digest: null, files: [], totalBytes: 0, issues: [issue('package-invalid', root, 'skill root must be a real directory, not a symlink or file')] }
   }
   const rootReal = fs.realpathSync(root)
-  const walk = (dir: any, rel: any) => {
-    let names: any
+  const walk = (dir: string, rel: string) => {
+    let names: string[]
     try {
       names = fs.readdirSync(dir).sort()
-    } catch (err: any) {
-      issues.push(issue('package-unreadable', rel || '.', `directory cannot be read (${err.code ?? err.message})`))
+    } catch (err: unknown) {
+      issues.push(issue('package-unreadable', rel || '.', `directory cannot be read (${errDetail(err)})`))
       return
     }
     for (const name of names) {
@@ -76,11 +120,11 @@ export function computeSkillPackage(root: any, { maxFiles = MAX_PACKAGE_FILES, m
       }
       const full = path.join(dir, name)
       const relPath = rel ? `${rel}/${name}` : name
-      let stat: any
+      let stat: fs.Stats
       try {
         stat = fs.lstatSync(full)
-      } catch (err: any) {
-        issues.push(issue('package-unreadable', relPath, `entry cannot be read (${err.code ?? err.message})`))
+      } catch (err: unknown) {
+        issues.push(issue('package-unreadable', relPath, `entry cannot be read (${errDetail(err)})`))
         continue
       }
       if (stat.isSymbolicLink()) {
@@ -109,35 +153,39 @@ export function computeSkillPackage(root: any, { maxFiles = MAX_PACKAGE_FILES, m
         issues.push(issue('package-too-large', relPath, `skill package exceeds ${maxBytes} bytes`))
         return
       }
-      let data: any
+      let data: Buffer
       try {
         data = fs.readFileSync(full)
-      } catch (err: any) {
-        issues.push(issue('package-unreadable', relPath, `file cannot be read (${err.code ?? err.message})`))
+      } catch (err: unknown) {
+        issues.push(issue('package-unreadable', relPath, `file cannot be read (${errDetail(err)})`))
         continue
       }
       files.push({ path: relPath, data, bytes: data.length, sha256: sha256Bytes(data) })
     }
   }
   walk(root, '')
-  if (!files.some((file: any) => file.path === 'SKILL.md')) {
+  if (!files.some((file) => file.path === 'SKILL.md')) {
     issues.push(issue('package-missing-skill-md', 'SKILL.md', 'skill package has no SKILL.md'))
   }
   if (issues.length > 0) {
-    return { ok: false, digest: null, files: files.map(({ data: _data, ...meta }: any) => meta), totalBytes, issues }
+    return { ok: false, digest: null, files: files.map(({ data: _data, ...meta }) => meta), totalBytes, issues }
   }
   const digest = packageDigestFromFiles(files)
   return {
     ok: true,
     digest,
-    files: files.map(({ data: _data, ...meta }: any) => meta),
+    files: files.map(({ data: _data, ...meta }) => meta),
     totalBytes,
     issues: [],
   }
 }
 
 /** Verify a computed package digest against a manifest pin. */
-export function verifySkillPackage(root: any, expectedDigest: any, opts: any = {}) {
+export function verifySkillPackage(
+  root: string,
+  expectedDigest: string | null | undefined,
+  opts: SkillPackageOptions = {},
+) {
   const pkg = computeSkillPackage(root, opts)
   if (!pkg.ok) return { ...pkg, expected: expectedDigest ?? null, matched: false }
   if (typeof expectedDigest === 'string' && expectedDigest !== '') {

@@ -18,9 +18,11 @@ export const EVIDENCE_TIERS = Object.freeze([
   'host-hook',
   'user-confirmed',
   'replay-measured',
-])
+] as const)
 
-export const EVIDENCE_TIER_RANK = Object.freeze({
+export type EvidenceTier = (typeof EVIDENCE_TIERS)[number]
+
+export const EVIDENCE_TIER_RANK: Readonly<Record<EvidenceTier, number>> = Object.freeze({
   unseen: 0,
   'agent-claim': 1,
   'host-hook': 2,
@@ -28,12 +30,49 @@ export const EVIDENCE_TIER_RANK = Object.freeze({
   'replay-measured': 4,
 })
 
+export interface EvidenceLayerCounts {
+  'native-hook'?: number
+  plugin?: number
+  human?: number
+  agent?: number
+  [key: string]: number | undefined
+}
+
+export interface ClassifyEvidenceTierInput {
+  layers?: EvidenceLayerCounts
+  observed?: number
+  replayVerified?: boolean
+  userConfirmed?: boolean
+}
+
+export interface EvidenceProvenanceEntry {
+  tier?: string
+  [key: string]: unknown
+}
+
+export interface EvidenceItemRef {
+  observationId?: string
+  session?: string
+  taskId?: string
+  [key: string]: unknown
+}
+
+export interface ObservedRecordRef {
+  session?: string
+  taskId?: string
+  [key: string]: unknown
+}
+
+function isEvidenceTier(value: unknown): value is EvidenceTier {
+  return typeof value === 'string' && (EVIDENCE_TIERS as readonly string[]).includes(value)
+}
+
 export function classifyEvidenceTier({
   layers = {},
   observed = 0,
   replayVerified = false,
   userConfirmed = false,
-}: any = {}) {
+}: ClassifyEvidenceTierInput = {}): EvidenceTier {
   if (replayVerified) return 'replay-measured'
   const native = Number(layers['native-hook'] ?? 0)
   const plugin = Number(layers.plugin ?? 0)
@@ -46,20 +85,28 @@ export function classifyEvidenceTier({
   return 'unseen'
 }
 
-export function summarizeEvidenceTrust(entries: any[] = [], { replayVerified = false }: any = {}) {
-  const counts: any = {}
-  for (const tier of EVIDENCE_TIERS) counts[tier] = 0
+export function summarizeEvidenceTrust(
+  entries: readonly EvidenceProvenanceEntry[] = [],
+  { replayVerified = false }: { replayVerified?: boolean } = {},
+) {
+  const counts: Record<EvidenceTier, number> = {
+    unseen: 0,
+    'agent-claim': 0,
+    'host-hook': 0,
+    'user-confirmed': 0,
+    'replay-measured': 0,
+  }
   for (const entry of entries) {
-    const tier = EVIDENCE_TIERS.includes(entry?.tier) ? entry.tier : 'unseen'
+    const tier: EvidenceTier = isEvidenceTier(entry?.tier) ? entry.tier : 'unseen'
     counts[tier] += 1
   }
-  let highest = 'unseen'
+  let highest: EvidenceTier = 'unseen'
   for (const tier of EVIDENCE_TIERS) {
-    if ((counts[tier] ?? 0) > 0 && ((EVIDENCE_TIER_RANK as any)[tier] ?? 0) > ((EVIDENCE_TIER_RANK as any)[highest] ?? 0)) {
+    if (counts[tier] > 0 && EVIDENCE_TIER_RANK[tier] > EVIDENCE_TIER_RANK[highest]) {
       highest = tier
     }
   }
-  if (replayVerified && ((EVIDENCE_TIER_RANK as any)['replay-measured'] ?? 0) > ((EVIDENCE_TIER_RANK as any)[highest] ?? 0)) {
+  if (replayVerified && EVIDENCE_TIER_RANK['replay-measured'] > EVIDENCE_TIER_RANK[highest]) {
     highest = 'replay-measured'
   }
   return {
@@ -74,15 +121,18 @@ export function summarizeEvidenceTrust(entries: any[] = [], { replayVerified = f
  * Evaluate whether a proposal's evidence entries come from independent
  * sessions (and tasks, when taskId is recorded).
  */
-export function evaluateEvidenceIndependence(evidence: any = [], observedRecords: any = {}) {
-  const items = Array.isArray(evidence) ? evidence.filter(Boolean) : []
-  const sessions = new Map()
-  const tasks = new Map()
-  const duplicateSessions = new Set()
-  const duplicateTasks = new Set()
+export function evaluateEvidenceIndependence(
+  evidence: readonly (EvidenceItemRef | null | undefined)[] | unknown = [],
+  observedRecords: Record<string, ObservedRecordRef | undefined> | null | undefined = {},
+) {
+  const items = Array.isArray(evidence) ? (evidence.filter(Boolean) as EvidenceItemRef[]) : []
+  const sessions = new Map<string, number>()
+  const tasks = new Map<string, number>()
+  const duplicateSessions = new Set<string>()
+  const duplicateTasks = new Set<string>()
   for (const item of items) {
     const rec = typeof item?.observationId === 'string' && observedRecords && Object.hasOwn(observedRecords, item.observationId)
-      ? observedRecords[item.observationId]
+      ? observedRecords[item.observationId] ?? null
       : null
     const session = typeof item?.session === 'string' && item.session.trim() !== ''
       ? item.session.trim()

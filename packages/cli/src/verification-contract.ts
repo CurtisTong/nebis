@@ -72,8 +72,8 @@ export const GATE_TIERS = Object.freeze({
 })
 
 /** Map the legacy status/level vocabulary onto the L1–L3 proof labels. */
-export function verificationLevelOf(status: any, level: any) {
-  if (['L1', 'L2', 'L3', 'unverified', 'not-applicable'].includes(level)) return level
+export function verificationLevelOf(status: unknown, level: unknown): string {
+  if (typeof level === 'string' && ['L1', 'L2', 'L3', 'unverified', 'not-applicable'].includes(level)) return level
   if (level === 'structural') return 'L1'
   if (level === 'behavioral') return 'L2'
   if (level === 'effect') return 'L3'
@@ -85,7 +85,7 @@ export function verificationLevelOf(status: any, level: any) {
 }
 
 /** Human-readable boundary for a projected level. */
-export function verificationBoundary(level: any) {
+export function verificationBoundary(level: unknown): string {
   if (level === 'L1') return VERIFICATION_LEVELS.L1.boundary
   if (level === 'L2') return VERIFICATION_LEVELS.L2.boundary
   if (level === 'L3') return VERIFICATION_LEVELS.L3.boundary
@@ -98,35 +98,44 @@ export function verificationBoundary(level: any) {
  * It contains identifiers/hashes only, never the before/after body or a raw
  * evidence session transcript.
  */
-export function verificationEvidenceOf(proposal: any) {
+export function verificationEvidenceOf(proposal: unknown) {
   if (!proposal || typeof proposal !== 'object') return { kind: 'none' }
-  if (proposal.action === 'retire') return { kind: 'not-applicable' }
-  const replay = proposal.replay
+  const p = proposal as {
+    action?: unknown
+    replay?: unknown
+    scope?: unknown
+    verification?: unknown
+    beforeAfter?: { before?: unknown; after?: unknown }
+    evidence?: unknown
+  }
+  if (p.action === 'retire') return { kind: 'not-applicable' }
+  const replay = p.replay
   if (replay && typeof replay === 'object') {
+    const r = replay as Record<string, unknown>
     return {
       kind: 'replay',
-      runId: typeof replay.runId === 'string' ? replay.runId : null,
-      taskId: typeof replay.task === 'string' ? replay.task : (typeof replay.taskId === 'string' ? replay.taskId : null),
-      verdict: typeof replay.verdict === 'string' ? replay.verdict : null,
-      candidateHash: typeof replay.candidateHash === 'string' ? replay.candidateHash : null,
-      taskHash: typeof replay.taskHash === 'string' ? replay.taskHash : null,
+      runId: typeof r.runId === 'string' ? r.runId : null,
+      taskId: typeof r.task === 'string' ? r.task : (typeof r.taskId === 'string' ? r.taskId : null),
+      verdict: typeof r.verdict === 'string' ? r.verdict : null,
+      candidateHash: typeof r.candidateHash === 'string' ? r.candidateHash : null,
+      taskHash: typeof r.taskHash === 'string' ? r.taskHash : null,
     }
   }
   if (
-    proposal.scope === 'skill' &&
-    proposal.verification === 'before-after' &&
-    typeof proposal.beforeAfter?.before === 'string' &&
-    typeof proposal.beforeAfter?.after === 'string' &&
-    proposal.beforeAfter.before.trim() &&
-    proposal.beforeAfter.after.trim()
+    p.scope === 'skill' &&
+    p.verification === 'before-after' &&
+    typeof p.beforeAfter?.before === 'string' &&
+    typeof p.beforeAfter?.after === 'string' &&
+    p.beforeAfter.before.trim() &&
+    p.beforeAfter.after.trim()
   ) {
     return {
       kind: 'before-after',
-      distinct: proposal.beforeAfter.before !== proposal.beforeAfter.after,
+      distinct: p.beforeAfter.before !== p.beforeAfter.after,
     }
   }
-  if (Array.isArray(proposal.evidence) && proposal.evidence.length > 0) {
-    return { kind: 'observed-evidence', count: proposal.evidence.length }
+  if (Array.isArray(p.evidence) && p.evidence.length > 0) {
+    return { kind: 'observed-evidence', count: p.evidence.length }
   }
   return { kind: 'none' }
 }
@@ -141,20 +150,30 @@ export function verificationEvidenceOf(proposal: any) {
  * does not show improved behavior, so it stays `unverified` with the run still
  * reachable through `evidence` instead of keeping an L2 label.
  */
-export function replayVerificationOf(run: any) {
-  const verdict = typeof run?.verdict === 'string' ? run.verdict : null
+export function replayVerificationOf(run: unknown) {
+  const r = (run ?? {}) as {
+    verdict?: unknown
+    id?: unknown
+    task?: unknown
+    candidateHash?: unknown
+    taskHash?: unknown
+    runs?: unknown
+    score?: unknown
+    evidence?: { level?: unknown }
+  }
+  const verdict = typeof r.verdict === 'string' ? r.verdict : null
   const evidence = {
     kind: 'replay-run',
-    runId: typeof run?.id === 'string' ? run.id : null,
-    taskId: typeof run?.task === 'string' ? run.task : null,
+    runId: typeof r.id === 'string' ? r.id : null,
+    taskId: typeof r.task === 'string' ? r.task : null,
     verdict,
-    candidateHash: typeof run?.candidateHash === 'string' ? run.candidateHash : null,
-    taskHash: typeof run?.taskHash === 'string' ? run.taskHash : null,
-    runs: Number.isInteger(run?.runs) ? run.runs : null,
-    score: typeof run?.score === 'string' ? run.score : null,
+    candidateHash: typeof r.candidateHash === 'string' ? r.candidateHash : null,
+    taskHash: typeof r.taskHash === 'string' ? r.taskHash : null,
+    runs: Number.isInteger(r.runs) ? r.runs : null,
+    score: typeof r.score === 'string' ? r.score : null,
     // The run's `evidence.level` is the isolation level (local/container/isolated),
     // not a verification level; keep the name explicit here.
-    isolation: typeof run?.evidence?.level === 'string' ? run.evidence.level : null,
+    isolation: typeof r.evidence?.level === 'string' ? r.evidence.level : null,
   }
   const improved = verdict === 'improved' && !isBaselineUnscored(run ?? {})
   if (!improved) {
@@ -177,7 +196,7 @@ export function replayVerificationOf(run: any) {
   }
 }
 
-function notClaimed(reason: any, extra: any = {}) {
+function notClaimed(reason: string, extra: Record<string, unknown> = {}) {
   return {
     level: 'not-claimed',
     status: 'not-claimed',
@@ -188,9 +207,30 @@ function notClaimed(reason: any, extra: any = {}) {
   }
 }
 
-function hasNumericStats(value: any) {
+function hasNumericStats(value: unknown): boolean {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    Object.values(value).some((entry: any) => typeof entry === 'number' && Number.isFinite(entry))
+    Object.values(value as Record<string, unknown>).some((entry) => typeof entry === 'number' && Number.isFinite(entry))
+}
+
+interface EffectReport {
+  causalValidity?: unknown
+  driver?: unknown
+  heldOut?: unknown
+  tasks?: unknown
+  taskCount?: unknown
+  runsPerTask?: unknown
+  control?: unknown
+  treatment?: unknown
+  off?: unknown
+  on?: unknown
+  counts?: unknown
+  results?: unknown
+  baseline?: unknown
+  baselineRef?: unknown
+  baselineGeneratedAt?: unknown
+  suites?: { e2e?: EffectReport }
+  e2e?: EffectReport
+  [key: string]: unknown
 }
 
 /**
@@ -201,12 +241,13 @@ function hasNumericStats(value: any) {
  * plus treatment results. Anything less is explicitly `not-claimed` so a mock
  * benchmark can never be written up as an effect proof.
  */
-export function classifyEffectEvidence(report: any) {
+export function classifyEffectEvidence(report: unknown) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
     return notClaimed('missing-report')
   }
-  const causalValidity = report.causalValidity ?? report.suites?.e2e?.causalValidity ?? report.e2e?.causalValidity ?? null
-  const driver = report.driver ?? report.e2e?.driver ?? report.suites?.e2e?.driver ?? null
+  const r = report as EffectReport
+  const causalValidity = r.causalValidity ?? r.suites?.e2e?.causalValidity ?? r.e2e?.causalValidity ?? null
+  const driver = r.driver ?? r.e2e?.driver ?? r.suites?.e2e?.driver ?? null
   const mock =
     driver === 'mock' ||
     causalValidity === 'mock-non-causal' ||
@@ -217,30 +258,30 @@ export function classifyEffectEvidence(report: any) {
   if (causalValidity !== 'external-driver' || typeof driver !== 'string' || !driver.trim()) {
     return notClaimed('causal-validity-unproven', { causalValidity, driver })
   }
-  if (report.heldOut !== true) {
+  if (r.heldOut !== true) {
     return notClaimed('tasks-not-marked-held-out', { causalValidity, driver })
   }
-  const tasks = Number(report.tasks ?? report.taskCount ?? report.e2e?.tasks)
-  const runsPerTask = Number(report.runsPerTask ?? report.e2e?.runsPerTask)
+  const tasks = Number(r.tasks ?? r.taskCount ?? r.e2e?.tasks)
+  const runsPerTask = Number(r.runsPerTask ?? r.e2e?.runsPerTask)
   if (!Number.isFinite(tasks) || tasks < 1 || !Number.isFinite(runsPerTask) || runsPerTask < 3) {
     return notClaimed('tasks-or-runs-insufficient', { causalValidity, driver, tasks, runsPerTask })
   }
-  const control = report.control ?? report.off ?? report.e2e?.off ?? null
-  const treatment = report.treatment ?? report.on ?? report.e2e?.on ?? null
+  const control = r.control ?? r.off ?? r.e2e?.off ?? null
+  const treatment = r.treatment ?? r.on ?? r.e2e?.on ?? null
   if (!hasNumericStats(control) || !hasNumericStats(treatment)) {
     return notClaimed('control-or-treatment-missing', { causalValidity, driver, tasks, runsPerTask })
   }
-  const results = report.counts ?? report.results ?? report.e2e?.counts ?? report.suites?.e2e?.counts ?? null
+  const results = r.counts ?? r.results ?? r.e2e?.counts ?? r.suites?.e2e?.counts ?? null
   if (!hasNumericStats(results)) {
     return notClaimed('results-missing', { causalValidity, driver, tasks, runsPerTask })
   }
   const baselineRef =
-    typeof report.baseline === 'string'
-      ? report.baseline
-      : typeof report.baselineRef === 'string'
-        ? report.baselineRef
-        : typeof report.baselineGeneratedAt === 'string'
-          ? report.baselineGeneratedAt
+    typeof r.baseline === 'string'
+      ? r.baseline
+      : typeof r.baselineRef === 'string'
+        ? r.baselineRef
+        : typeof r.baselineGeneratedAt === 'string'
+          ? r.baselineGeneratedAt
           : null
   return {
     level: 'L3',

@@ -15,8 +15,37 @@ const dependencyFiles = ['package.json', 'package-lock.json', 'npm-shrinkwrap.js
   'bun.lock', 'bun.lockb', 'pyproject.toml', 'requirements.txt', 'poetry.lock', 'uv.lock', 'go.mod', 'go.sum',
   'Cargo.toml', 'Cargo.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile', 'Gemfile.lock', 'composer.lock']
 
+interface RankingEvidence {
+  regressedTasks?: number
+  improvedPairs?: number
+  bothPassedTasks?: number
+  metric?: string
+  grossSaved?: number
+  medianSaved?: number
+  basis?: string
+  currency?: string | null
+}
+
+interface RankingRow {
+  knowledgeId: string
+  taskType?: string
+  tasks: number
+  reason: string
+  factor?: number
+  manualOnly?: boolean
+  evidence?: RankingEvidence
+}
+
+interface RankingPolicy {
+  format: string
+  created: string
+  taskType?: string
+  dependencies?: string
+  items: RankingRow[]
+}
+
 // 仅核对项目根目录的依赖清单，不跟随链接，也不把清单正文写进快照。
-export function dependencyFingerprint(cwd: any) {
+export function dependencyFingerprint(cwd: string): string {
   const root = discoverProjectRoot(cwd)
   const entries: any[] = []
   for (const name of dependencyFiles) {
@@ -35,48 +64,48 @@ export const minTasks = 3
 export const minRegressedTasks = 2
 export const strongEvidence = 5
 export const costs = ['tokens', 'humanMinutes', 'corrections']
-export const taskTypes = recallTaskTypes.filter((type: any) => type !== 'auto')
-export const fileFor = (scope: any, cwd: any, taskType: any) => path.join(layout(scope, { cwd }).stats,
+export const taskTypes: string[] = recallTaskTypes.filter((type: unknown): type is string => type !== 'auto')
+export const fileFor = (scope: string, cwd: string, taskType?: string): string => path.join(layout(scope, { cwd }).stats,
   taskType ? `recall-ranking.${taskType}.json` : 'recall-ranking.json')
 
-export function factor(reason: any, evidence: any) {
+export function factor(reason: string, evidence: RankingEvidence): number {
   if (['improved', 'lower-cost'].includes(reason)) return 1.25
-  if (reason === 'regressed') return evidence.regressedTasks >= strongEvidence ? 0.75 : 0.9
-  if (reason === 'higher-cost') return evidence.bothPassedTasks >= strongEvidence ? 0.75 : 0.9
+  if (reason === 'regressed') return (evidence.regressedTasks ?? 0) >= strongEvidence ? 0.75 : 0.9
+  if (reason === 'higher-cost') return (evidence.bothPassedTasks ?? 0) >= strongEvidence ? 0.75 : 0.9
   return 1
 }
 
-function validItem(row: any, legacy: any) {
+function validItem(row: Partial<RankingRow>, legacy: boolean): boolean {
   if (typeof row?.knowledgeId !== 'string' || !versionedId.test(row.knowledgeId) || row.taskType !== undefined ||
-      !Number.isSafeInteger(row.tasks) || row.tasks < minTasks) return false
+      !Number.isSafeInteger(row.tasks) || (row.tasks ?? 0) < minTasks) return false
   const { reason, evidence, tasks } = row
   if (row.manualOnly !== undefined) {
     if (row.manualOnly !== true || legacy || row.factor !== 0.75 || !evidence) return false
     const allRegressed = reason === 'regressed' && evidence.regressedTasks === tasks && evidence.bothPassedTasks === 0
-    const allCostlier = reason === 'higher-cost' && evidence.bothPassedTasks === tasks && ['tokens', 'money'].includes(evidence.metric)
+    const allCostlier = reason === 'higher-cost' && evidence.bothPassedTasks === tasks && ['tokens', 'money'].includes(evidence.metric ?? '')
     if (!allRegressed && !allCostlier) return false
   }
-  if (legacy) return (['regressed', 'higher-cost'].includes(reason) && row.factor === 0.75) ||
-    (['improved', 'lower-cost'].includes(reason) && row.factor === 1.25)
-  if (!evidence || row.factor === 1 || row.factor !== factor(reason, evidence)) return false
+  if (legacy) return (['regressed', 'higher-cost'].includes(reason ?? '') && row.factor === 0.75) ||
+    (['improved', 'lower-cost'].includes(reason ?? '') && row.factor === 1.25)
+  if (!evidence || row.factor === 1 || row.factor !== factor(reason ?? '', evidence)) return false
   const { regressedTasks, improvedPairs, bothPassedTasks, metric, grossSaved, medianSaved, basis, currency } = evidence
   if (basis !== undefined || currency !== undefined || metric === 'money') {
     if (basis !== 'estimate' || (currency !== null && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))) return false
     if (metric === 'tokens' || (metric === 'money' && currency === null)) return false
   }
   if (metric === undefined && (grossSaved !== undefined || medianSaved !== undefined)) return false
-  if (![regressedTasks, improvedPairs, bothPassedTasks].every((n: any) => Number.isSafeInteger(n) && n >= 0) ||
-      regressedTasks > tasks || bothPassedTasks > tasks) return false
-  if (metric !== undefined && (![...costs, 'money'].includes(metric) || !Number.isFinite(grossSaved) || grossSaved >= 0 ||
-      !Number.isFinite(medianSaved) || medianSaved >= 0)) return false
-  if (reason === 'regressed') return regressedTasks >= minRegressedTasks && !improvedPairs
+  if (![regressedTasks, improvedPairs, bothPassedTasks].every((n) => Number.isSafeInteger(n) && (n ?? 0) >= 0) ||
+      (regressedTasks ?? 0) > (tasks ?? 0) || (bothPassedTasks ?? 0) > (tasks ?? 0)) return false
+  if (metric !== undefined && (![...costs, 'money'].includes(metric) || grossSaved === undefined || !Number.isFinite(grossSaved) || grossSaved >= 0 ||
+      medianSaved === undefined || !Number.isFinite(medianSaved) || medianSaved >= 0)) return false
+  if (reason === 'regressed') return (regressedTasks ?? 0) >= minRegressedTasks && !improvedPairs
   if (regressedTasks) return false
-  if (reason === 'improved') return improvedPairs > 0
-  if (improvedPairs || bothPassedTasks < minTasks) return false
+  if (reason === 'improved') return (improvedPairs ?? 0) > 0
+  if (improvedPairs || (bothPassedTasks ?? 0) < minTasks) return false
   return reason === (metric ? 'higher-cost' : 'lower-cost')
 }
 
-export function readPolicy(scope: any, cwd: any, taskType: any) {
+export function readPolicy(scope: string, cwd: string, taskType?: string): RankingPolicy | null {
   const missing = Symbol()
   const data = readJson(fileFor(scope, cwd, taskType), missing)
   if (data === missing) return null
@@ -86,13 +115,20 @@ export function readPolicy(scope: any, cwd: any, taskType: any) {
       (typeof data.dependencies === 'string' && /^[a-f0-9]{64}$/.test(data.dependencies))))
   if (!recognized || data.taskType !== taskType || typeof data.created !== 'string' ||
       !Number.isFinite(Date.parse(data.created)) || !Array.isArray(data.items) ||
-      !data.items.every((row: any) => validItem(row, legacy)) || new Set(data.items.map((row: any) => row.knowledgeId)).size !== data.items.length) {
+      !data.items.every((row: unknown) => validItem(row as Partial<RankingRow>, legacy)) ||
+      new Set(data.items.map((row: { knowledgeId?: unknown }) => row.knowledgeId)).size !== data.items.length) {
     throw new Error('Unrecognized ranking file.')
   }
-  return data
+  return data as RankingPolicy
 }
 
-export function snapshotItems(scope: any, cwd: any, taskType: any, warnings: any, now: any) {
+export function snapshotItems(
+  scope: string,
+  cwd: string,
+  taskType: string | undefined,
+  warnings: { push(message: string): unknown },
+  now: number,
+): RankingRow[] {
   const label = taskType ? `${scope}/${taskType}` : scope
   try {
     const data = readPolicy(scope, cwd, taskType)
@@ -113,11 +149,17 @@ export function snapshotItems(scope: any, cwd: any, taskType: any, warnings: any
   }
 }
 
-export function rankingFor(scope: any, cwd: any, warnings: any, now: any = Date.now(), taskType: any) {
+export function rankingFor(
+  scope: string,
+  cwd: string,
+  warnings: { push(message: string): unknown },
+  now: number = Date.now(),
+  taskType?: string,
+): Map<string, RankingRow> {
   if (!['project', 'user'].includes(scope)) return new Map()
-  const weights = new Map(snapshotItems(scope, cwd, undefined, warnings, now).map((row: any) => [row.knowledgeId, row]))
+  const weights = new Map<string, RankingRow>(snapshotItems(scope, cwd, undefined, warnings, now).map((row) => [row.knowledgeId, row]))
   // 场景只覆盖同版本的整条决策，不能继承全局的暂停标记或叠乘系数。
-  if (taskTypes.includes(taskType)) {
+  if (taskType !== undefined && taskTypes.includes(taskType)) {
     for (const row of snapshotItems(scope, cwd, taskType, warnings, now)) weights.set(row.knowledgeId, { ...row, taskType })
   }
   return weights

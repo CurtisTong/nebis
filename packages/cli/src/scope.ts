@@ -13,18 +13,35 @@ import { checkConfigValues } from './risk.js'
  * are adapters' business, and only ever as an export target.
  */
 
-export const SCOPES = ['project', 'user', 'builtin']
+export type ScopeName = 'project' | 'user' | 'builtin'
 
-export function builtinRoot() {
+export interface ScopeOptions {
+  cwd?: string
+  home?: string
+}
+
+export interface ConfigSource {
+  scope: ScopeName
+  file: string
+  error?: string
+}
+
+export interface ResolvedConfig extends Record<string, unknown> {
+  __sources: ConfigSource[]
+}
+
+export const SCOPES: readonly ScopeName[] = ['project', 'user', 'builtin']
+
+export function builtinRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'builtin')
 }
 
-export function userRoot(home: any = os.homedir()) {
+export function userRoot(home: string = os.homedir()): string {
   return path.join(home, '.nebis')
 }
 
 /** macOS aliases (/var -> /private/var) must not create a second path identity. */
-function realPath(p: any) {
+function realPath(p: string): string {
   try {
     return fs.realpathSync(p)
   } catch {
@@ -32,7 +49,7 @@ function realPath(p: any) {
   }
 }
 
-function isInside(parent: any, child: any) {
+function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child)
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
@@ -47,7 +64,7 @@ function isInside(parent: any, child: any) {
  * need a path to put a store in use `discoverProjectRoot`; callers that need to
  * name an origin use this and drop the null.
  */
-export function findProjectRoot(cwd: any = process.cwd(), { home = os.homedir() }: any = {}) {
+export function findProjectRoot(cwd: string = process.cwd(), { home = os.homedir() }: { home?: string } = {}): string | null {
   const start = realPath(cwd)
   const homeDir = realPath(home)
   const underHome = isInside(homeDir, start)
@@ -88,15 +105,15 @@ export function findProjectRoot(cwd: any = process.cwd(), { home = os.homedir() 
  * `findProjectRoot` when the question is "which project is this", not "where
  * does the store go".
  */
-export function discoverProjectRoot(cwd: any = process.cwd(), { home = os.homedir() }: any = {}) {
+export function discoverProjectRoot(cwd: string = process.cwd(), { home = os.homedir() }: { home?: string } = {}): string {
   return findProjectRoot(cwd, { home }) ?? realPath(cwd)
 }
 
-export function projectRoot(cwd: any = process.cwd(), home: any = os.homedir()) {
+export function projectRoot(cwd: string = process.cwd(), home: string = os.homedir()): string {
   return path.join(discoverProjectRoot(cwd, { home }), '.nebis')
 }
 
-export function scopeRoot(scope: any, { cwd = process.cwd(), home = os.homedir() }: any = {}) {
+export function scopeRoot(scope: string, { cwd = process.cwd(), home = os.homedir() }: ScopeOptions = {}): string {
   switch (scope) {
     case 'project':
       return projectRoot(cwd, home)
@@ -110,22 +127,25 @@ export function scopeRoot(scope: any, { cwd = process.cwd(), home = os.homedir()
 }
 
 /** Roots in resolution order (most specific first). */
-export function resolutionOrder(opts: any = {}) {
-  return SCOPES.map((scope: any) => ({ scope, root: scopeRoot(scope, opts) }))
+export function resolutionOrder(opts: ScopeOptions = {}): Array<{ scope: ScopeName; root: string }> {
+  return SCOPES.map((scope: ScopeName) => ({ scope, root: scopeRoot(scope, opts) }))
 }
 
 /**
  * Merge defaults across scopes: builtin < user < project.
  * Plain shallow merge: nested config objects are expected to be flat.
  */
-export function resolveConfig({ cwd = process.cwd(), home = os.homedir() }: any = {}) {
-  const merged: Record<string, any> = {}
-  const sources: any[] = []
+export function resolveConfig({ cwd = process.cwd(), home = os.homedir() }: ScopeOptions = {}): ResolvedConfig {
+  const merged: Record<string, unknown> = {}
+  const sources: ConfigSource[] = []
   // The builtin file is the fallback for a key whose override is unusable.
   const builtinFile = path.join(scopeRoot('builtin', { cwd, home }), 'defaults.json')
-  const defaults = (() => {
+  const defaults: Record<string, unknown> = (() => {
     try {
-      return JSON.parse(fs.readFileSync(builtinFile, 'utf8'))
+      const parsed: unknown = JSON.parse(fs.readFileSync(builtinFile, 'utf8'))
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {}
     } catch {
       return {}
     }
@@ -135,8 +155,10 @@ export function resolveConfig({ cwd = process.cwd(), home = os.homedir() }: any 
     const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
     if (!fs.existsSync(file)) continue
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-      Object.assign(merged, parsed)
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        Object.assign(merged, parsed as Record<string, unknown>)
+      }
       sources.push({ scope, file })
     } catch {
       // a corrupt scope must not take down the whole resolution
@@ -152,8 +174,7 @@ export function resolveConfig({ cwd = process.cwd(), home = os.homedir() }: any 
     else delete merged[problem.key]
   }
 
-  merged.__sources = sources
-  return merged
+  return Object.assign(merged, { __sources: sources })
 }
 
 /**
@@ -162,7 +183,7 @@ export function resolveConfig({ cwd = process.cwd(), home = os.homedir() }: any 
  * Default is project: it is reviewable, travels with the repo, and is the
  * smaller blast radius.
  */
-export function defaultWriteScope({ cwd = process.cwd(), home = os.homedir() }: any = {}) {
+export function defaultWriteScope({ cwd = process.cwd(), home = os.homedir() }: ScopeOptions = {}): 'project' | 'user' {
   const root = discoverProjectRoot(cwd, { home })
   if (root === realPath(home)) return 'user'
   return fs.existsSync(projectRoot(cwd, home)) ? 'project' : 'user'
@@ -173,7 +194,7 @@ export function defaultWriteScope({ cwd = process.cwd(), home = os.homedir() }: 
  * longer project-specific. No command calls this yet; promotion is listed as a
  * known limitation in the README.
  */
-export function shouldPromote(entries: any, minProjects: any = 2) {
-  const projects = new Set(entries.map((e: any) => e.project).filter(Boolean))
+export function shouldPromote(entries: ReadonlyArray<{ project?: string | null }>, minProjects = 2): boolean {
+  const projects = new Set(entries.map((e) => e.project).filter(Boolean))
   return projects.size >= minProjects
 }

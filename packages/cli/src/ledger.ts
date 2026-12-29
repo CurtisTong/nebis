@@ -21,11 +21,121 @@ export const JSONL_TAIL_STATES = Object.freeze({
   ABSENT: 'ABSENT',
   COMPLETE: 'COMPLETE',
   TORN: 'TORN',
-})
+} as const)
+
+export type JsonlTailState = (typeof JSONL_TAIL_STATES)[keyof typeof JSONL_TAIL_STATES]
+
+export interface JsonlTailInfo {
+  state: JsonlTailState
+  file: string
+  size: number
+  tailStart: number
+  tailBytes: number
+  parseable: boolean
+  sha256: string | null
+}
+
+export interface FileModeOption {
+  mode?: number
+}
+
+export interface RepairLedgerTailOptions {
+  scope?: string
+  mode?: FileModeOption
+  reason?: string
+  archiveDir?: string
+}
+
+export interface LedgerRecordInput {
+  ts?: string
+  scope?: string
+  event?: string
+  eventId?: string
+  seq?: number
+  prevHash?: string
+  hash?: string
+  [key: string]: unknown
+}
+
+export interface ChainedLedgerRecord extends LedgerRecordInput {
+  ts: string
+  seq: number
+  eventId: string
+  prevHash: string
+  hash: string
+}
+
+export interface LedgerIntegrityIssue {
+  code: string
+  line: number | null
+  detail: string
+}
+
+export interface LedgerIntegrityWarning {
+  code: string
+  detail: string
+}
+
+export interface LedgerIntegrityReport {
+  file: string
+  ok: boolean
+  mode: 'absent' | 'empty' | 'legacy' | 'chained' | 'damaged'
+  records: number
+  chainedRecords: number
+  anchoredLegacy: number
+  headHash: string | null
+  warnings: LedgerIntegrityWarning[]
+  issues: LedgerIntegrityIssue[]
+}
+
+export interface LedgerCheckpoint {
+  format: string
+  schema: number
+  scope: string | null
+  mode: string | null
+  seq: number
+  eventId: string | null
+  headHash: string | null
+  recordCount: number
+  createdAt: string | null
+  keyId: string | null
+  signature: string | null
+  algorithm?: string
+}
+
+export interface ReconcileMismatch {
+  code: string
+  id: string
+  detail: string
+}
+
+export interface ReconcileProposalRef {
+  id?: string
+  [key: string]: unknown
+}
+
+export interface ReconcileMemoryRef {
+  id?: string
+  status?: string
+  proposal?: string
+  [key: string]: unknown
+}
+
+export interface ReconcileLedgerInput {
+  ledgerFile?: string
+  mergedProposals?: readonly (ReconcileProposalRef | null | undefined)[]
+  rolledBackProposals?: readonly (ReconcileProposalRef | null | undefined)[]
+  memoryEntries?: readonly (ReconcileMemoryRef | null | undefined)[]
+  skills?: readonly string[]
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 
 const TAIL_SCAN_CHUNK = 64 * 1024
 
-function lastNewlineOffset(fd: any, size: any) {
+function lastNewlineOffset(fd: number, size: number): number {
   let end = size
   while (end > 0) {
     const start = Math.max(0, end - TAIL_SCAN_CHUNK)
@@ -46,8 +156,8 @@ function lastNewlineOffset(fd: any, size: any) {
  * the last line has no terminating newline; the returned metadata locates the
  * bytes so recovery can preserve them before truncating.
  */
-export function inspectJsonlTail(file: any) {
-  const base = { file, size: 0, tailStart: 0, tailBytes: 0, parseable: false, sha256: null }
+export function inspectJsonlTail(file: string): JsonlTailInfo {
+  const base = { file, size: 0, tailStart: 0, tailBytes: 0, parseable: false, sha256: null as string | null }
   if (!exists(file)) return { state: JSONL_TAIL_STATES.ABSENT, ...base }
   const fd = fs.openSync(file, 'r')
   try {
@@ -87,7 +197,7 @@ export function inspectJsonlTail(file: any) {
  * the next append would turn a recoverable torn tail into a permanently corrupt
  * line in the middle of the ledger.
  */
-export function assertJsonlComplete(file: any, label: any = 'ledger.jsonl') {
+export function assertJsonlComplete(file: string, label = 'ledger.jsonl'): JsonlTailInfo {
   const info = inspectJsonlTail(file)
   if (info.state === JSONL_TAIL_STATES.TORN) {
     throw new ValidationError(
@@ -98,7 +208,7 @@ export function assertJsonlComplete(file: any, label: any = 'ledger.jsonl') {
   return info
 }
 
-function truncateFile(file: any, size: any) {
+function truncateFile(file: string, size: number): void {
   const fd = fs.openSync(file, 'r+')
   try {
     fs.ftruncateSync(fd, size)
@@ -108,7 +218,7 @@ function truncateFile(file: any, size: any) {
   }
 }
 
-function appendNewline(file: any) {
+function appendNewline(file: string): void {
   const fd = fs.openSync(file, 'a')
   try {
     fs.writeSync(fd, '\n')
@@ -127,13 +237,13 @@ function appendNewline(file: any) {
  * written to the ledger so the audit trail records what was lost and where the
  * bytes went.
  */
-export function repairLedgerTail(file: any, { scope, mode, reason = 'manual-repair', archiveDir }: any = {}) {
+export function repairLedgerTail(file: string, { scope, mode, reason = 'manual-repair', archiveDir }: RepairLedgerTailOptions = {}) {
   const info = inspectJsonlTail(file)
   if (info.state !== JSONL_TAIL_STATES.TORN) {
     return Object.assign({ repaired: false, state: info.state, file }, info)
   }
-  let action: any
-  let archivedFile = null
+  let action: 'terminated' | 'truncated'
+  let archivedFile: string | null = null
   if (info.parseable) {
     appendNewline(file)
     action = 'terminated'
@@ -143,7 +253,7 @@ export function repairLedgerTail(file: any, { scope, mode, reason = 'manual-repa
     const stamp = `${Date.now().toString(36)}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
     const archived = path.join(dir, `ledger-tail-${stamp}.jsonl`)
     const fd = fs.openSync(file, 'r')
-    let tail: any
+    let tail: Buffer
     try {
       tail = Buffer.alloc(info.tailBytes)
       fs.readSync(fd, tail, 0, info.tailBytes, info.tailStart)
@@ -155,7 +265,7 @@ export function repairLedgerTail(file: any, { scope, mode, reason = 'manual-repa
     archivedFile = path.relative(path.dirname(file), archived)
     action = 'truncated'
   }
-  const event = {
+  const event: LedgerRecordInput = {
     ts: nowIso(),
     ...(scope ? { scope } : {}),
     event: 'ledger:tail-repaired',
@@ -189,42 +299,47 @@ export const LEDGER_HASH_SCHEME = 'nebis-ledger/v1'
 export const LEDGER_GENESIS_HASH = '0'.repeat(64)
 const MAX_REPORTED_CHAIN_ISSUES = 20
 
-function stableJson(value: any): string {
+function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  return `{${Object.keys(value)
+  const obj = value as Record<string, unknown>
+  return `{${Object.keys(obj)
     .sort()
-    .filter((key: any) => value[key] !== undefined)
-    .map((key: any) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+    .filter((key) => obj[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableJson(obj[key])}`)
     .join(',')}}`
 }
 
-export function ledgerRecordHash(record: any) {
+export function ledgerRecordHash(record: LedgerRecordInput): string {
   const { hash: _hash, ...body } = record
   return sha256Bytes(Buffer.from(`${LEDGER_HASH_SCHEME}\n${stableJson(body)}`, 'utf8'))
 }
 
-function newEventId(seq: any) {
+function newEventId(seq: number): string {
   return `evt-${String(seq).padStart(6, '0')}-${crypto.randomBytes(6).toString('hex')}`
 }
 
-function chainedRecord(record: any, { seq, prevHash, now = Date.now() }: any = {}) {
-  const base = { ...record }
+function chainedRecord(
+  record: LedgerRecordInput,
+  { seq, prevHash, now = Date.now() }: { seq: number; prevHash: string; now?: number },
+): ChainedLedgerRecord {
+  const base: LedgerRecordInput = { ...record }
   delete base.hash
   delete base.seq
   delete base.prevHash
-  if (typeof base.ts !== 'string' || base.ts === '') base.ts = new Date(now).toISOString()
-  if (typeof base.eventId !== 'string' || base.eventId === '') base.eventId = newEventId(seq)
+  const ts = typeof base.ts === 'string' && base.ts !== '' ? base.ts : new Date(now).toISOString()
+  const eventId = typeof base.eventId === 'string' && base.eventId !== '' ? base.eventId : newEventId(seq)
   const recordWithChain = {
     ...base,
+    ts,
     seq,
-    eventId: base.eventId,
+    eventId,
     prevHash,
   }
   return { ...recordWithChain, hash: ledgerRecordHash(recordWithChain) }
 }
 
-function appendTextSync(file: any, text: any, { mode }: any = {}) {
+function appendTextSync(file: string, text: string, { mode }: { mode?: FileModeOption | number } = {}): void {
   ensureDir(path.dirname(file))
   const fd = fs.openSync(file, 'a')
   try {
@@ -233,7 +348,8 @@ function appendTextSync(file: any, text: any, { mode }: any = {}) {
   } finally {
     fs.closeSync(fd)
   }
-  if (mode?.mode !== undefined) fs.chmodSync(file, mode.mode)
+  const fileMode = typeof mode === 'number' ? mode : mode?.mode
+  if (fileMode !== undefined) fs.chmodSync(file, fileMode)
 }
 
 /**
@@ -244,7 +360,11 @@ function appendTextSync(file: any, text: any, { mode }: any = {}) {
  * SHA-256, so later edits to the old prefix are detectable too. Callers that
  * need idempotent event ids pass `eventId` in the record; it is preserved.
  */
-export function appendLedgerRecord(file: any, record: any, { mode, now = Date.now() }: any = {}) {
+export function appendLedgerRecord(
+  file: string,
+  record: LedgerRecordInput,
+  { mode, now = Date.now() }: { mode?: FileModeOption | number; now?: number } = {},
+): ChainedLedgerRecord {
   // Serialize chain-head read + append independently of the store `.lock`:
   // some writes (hooks, replay/run helpers, tests) append without taking the
   // store lock, and two readers of the same head would publish conflicting
@@ -254,15 +374,19 @@ export function appendLedgerRecord(file: any, record: any, { mode, now = Date.no
   return withFileLock(lockPath, () => appendLedgerRecordLocked(file, record, { mode, now }), { timeoutMs: 2000 })
 }
 
-function appendLedgerRecordLocked(file: any, record: any, { mode, now = Date.now() }: any = {}) {
+function appendLedgerRecordLocked(
+  file: string,
+  record: LedgerRecordInput,
+  { mode, now = Date.now() }: { mode?: FileModeOption | number; now?: number } = {},
+): ChainedLedgerRecord {
   assertJsonlComplete(file)
   const previousBytes = exists(file) ? fs.readFileSync(file) : Buffer.alloc(0)
-  const lines = previousBytes.toString('utf8').split('\n').filter((line: any) => line.trim() !== '')
-  const parsed = lines.map((line: any, index: any) => {
+  const lines = previousBytes.toString('utf8').split('\n').filter((line) => line.trim() !== '')
+  const parsed: LedgerRecordInput[] = lines.map((line, index) => {
     try {
-      return JSON.parse(line)
-    } catch (err: any) {
-      throw new Error(`corrupt JSONL in ${file} at line ${index + 1}: ${err.message}`)
+      return JSON.parse(line) as LedgerRecordInput
+    } catch (err: unknown) {
+      throw new Error(`corrupt JSONL in ${file} at line ${index + 1}: ${errorMessage(err)}`)
     }
   })
   const last = parsed.at(-1)
@@ -301,8 +425,8 @@ function appendLedgerRecordLocked(file: any, record: any, { mode, now = Date.now
  * Any edit after that — changed field, deleted line, reordered rows, duplicated
  * event id, broken prevHash — makes `ok` false.
  */
-export function verifyLedgerIntegrity(file: any) {
-  const base: any = {
+export function verifyLedgerIntegrity(file: string): LedgerIntegrityReport {
+  const base: LedgerIntegrityReport = {
     file,
     ok: true,
     mode: 'absent',
@@ -326,17 +450,17 @@ export function verifyLedgerIntegrity(file: any) {
   const text = bytes.toString('utf8')
   const rawLines = text.split('\n')
   if (text.endsWith('\n')) rawLines.pop()
-  const rows: any[] = []
+  const rows: Array<{ line: number; raw: string; record: LedgerRecordInput | null }> = []
   for (let index = 0; index < rawLines.length; index += 1) {
     const line = rawLines[index]
     if (line.trim() === '') continue
     try {
-      rows.push({ line: index + 1, raw: line, record: JSON.parse(line) })
-    } catch (err: any) {
+      rows.push({ line: index + 1, raw: line, record: JSON.parse(line) as LedgerRecordInput })
+    } catch (err: unknown) {
       base.issues.push({
         code: 'ledger-invalid-json',
         line: index + 1,
-        detail: err.message,
+        detail: errorMessage(err),
       })
       rows.push({ line: index + 1, raw: line, record: null })
     }
@@ -348,24 +472,24 @@ export function verifyLedgerIntegrity(file: any) {
     if (base.issues.length > MAX_REPORTED_CHAIN_ISSUES) base.issues.length = MAX_REPORTED_CHAIN_ISSUES
     return base
   }
-  const firstChained = rows.findIndex(({ record }: any) => record && typeof record.hash === 'string' && typeof record.seq === 'number' && typeof record.prevHash === 'string')
+  const firstChained = rows.findIndex(({ record }) => Boolean(record && typeof record.hash === 'string' && typeof record.seq === 'number' && typeof record.prevHash === 'string'))
   if (firstChained === -1) {
     base.mode = rows.length === 0 ? 'empty' : 'legacy'
     if (rows.length > 0) base.warnings.push({ code: 'ledger-not-chained', detail: 'ledger predates hash chaining; the next append will anchor its bytes' })
     return base
   }
   base.mode = 'chained'
-  const issues: any[] = []
-  const pushIssue = (code: any, line: any, detail: any) => {
+  const issues: LedgerIntegrityIssue[] = []
+  const pushIssue = (code: string, line: number | null, detail: string) => {
     if (issues.length < MAX_REPORTED_CHAIN_ISSUES) issues.push({ code, line, detail })
   }
-  let start = firstChained
+  const start = firstChained
   if (firstChained > 0) {
     const anchor = rows[firstChained].record
     const prefixLineCount = rows[firstChained].line - 1
     const prefixText = prefixLineCount > 0 ? `${rawLines.slice(0, prefixLineCount).join('\n')}\n` : ''
     const prefixBytes = Buffer.from(prefixText, 'utf8')
-    if (anchor.event !== 'ledger:anchor') {
+    if (!anchor || anchor.event !== 'ledger:anchor') {
       pushIssue('ledger-missing-anchor', rows[firstChained].line, 'chained records start after legacy rows without a ledger:anchor')
     } else {
       if (anchor.legacyRecords !== firstChained) {
@@ -376,12 +500,12 @@ export function verifyLedgerIntegrity(file: any) {
       }
     }
     base.anchoredLegacy = firstChained
-  } else if (rows[0].record.event === 'ledger:anchor' && rows[0].record.legacyRecords !== 0) {
+  } else if (rows[0].record?.event === 'ledger:anchor' && rows[0].record.legacyRecords !== 0) {
     pushIssue('ledger-anchor-mismatch', rows[0].line, 'anchor expects legacy records but the ledger starts with the anchor')
   }
   let expectedSeq = 1
   let expectedPrev = LEDGER_GENESIS_HASH
-  const eventIds = new Map()
+  const eventIds = new Map<string, number>()
   for (let index = start; index < rows.length; index += 1) {
     const { line, record } = rows[index]
     if (!record || typeof record !== 'object' || Array.isArray(record)) {
@@ -413,7 +537,8 @@ export function verifyLedgerIntegrity(file: any) {
     expectedPrev = record.hash
   }
   base.chainedRecords = rows.length - start
-  base.headHash = rows.at(-1).record?.hash ?? null
+  const lastRow = rows.at(-1)
+  base.headHash = typeof lastRow?.record?.hash === 'string' ? lastRow.record.hash : null
   if (issues.length > 0) {
     base.ok = false
     base.issues = issues
@@ -426,7 +551,7 @@ export function verifyLedgerIntegrity(file: any) {
 export const LEDGER_CHECKPOINT_FORMAT = 'nebis-ledger-checkpoint/v1'
 export const LEDGER_CHECKPOINT_SCHEMA = 1
 
-function checkpointSigningPayload(checkpoint: any) {
+function checkpointSigningPayload(checkpoint: Partial<LedgerCheckpoint>): string {
   const canonical = {
     format: checkpoint.format,
     schema: checkpoint.schema,
@@ -449,16 +574,19 @@ function checkpointSigningPayload(checkpoint: any) {
  * with full write access; exporting and externally anchoring a signed
  * checkpoint makes full-chain rewrites and truncations detectable.
  */
-export function createLedgerCheckpoint(file: any, { scope = 'project', createdAt = nowIso(), keyId = null }: any = {}) {
+export function createLedgerCheckpoint(
+  file: string,
+  { scope = 'project', createdAt = nowIso(), keyId = null }: { scope?: string; createdAt?: string; keyId?: string | null } = {},
+): LedgerCheckpoint {
   const verified = verifyLedgerIntegrity(file)
   if (!verified.ok) {
-    throw new Error(`cannot create checkpoint for damaged ledger: ${verified.issues.map((i: any) => i.code).join(', ')}`)
+    throw new Error(`cannot create checkpoint for damaged ledger: ${verified.issues.map((i) => i.code).join(', ')}`)
   }
   let headSeq = 0
-  let headEventId = null
+  let headEventId: string | null = null
   if (exists(file) && verified.records > 0) {
-    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line: any) => line.trim() !== '')
-    const last = lines.length > 0 ? JSON.parse(lines.at(-1)!) : null
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    const last = lines.length > 0 ? (JSON.parse(lines.at(-1)!) as LedgerRecordInput) : null
     if (typeof last?.seq === 'number') headSeq = last.seq
     if (typeof last?.eventId === 'string') headEventId = last.eventId
   }
@@ -480,11 +608,15 @@ export function createLedgerCheckpoint(file: any, { scope = 'project', createdAt
 /**
  * Sign a ledger checkpoint using an Ed25519 private key (PEM or KeyObject).
  */
-export function signLedgerCheckpoint(checkpoint: any, privateKey: any, { keyId = checkpoint?.keyId ?? null }: any = {}) {
+export function signLedgerCheckpoint(
+  checkpoint: LedgerCheckpoint,
+  privateKey: crypto.KeyLike,
+  { keyId = checkpoint?.keyId ?? null }: { keyId?: string | null } = {},
+): LedgerCheckpoint & { algorithm: 'ed25519'; signature: string } {
   if (!checkpoint || typeof checkpoint !== 'object') {
     throw new TypeError('checkpoint must be an object')
   }
-  const unsigned = { ...checkpoint, keyId: keyId ?? null, signature: null }
+  const unsigned: LedgerCheckpoint = { ...checkpoint, keyId: keyId ?? null, signature: null }
   const payload = checkpointSigningPayload(unsigned)
   const signature = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64')
   return {
@@ -502,45 +634,55 @@ export function signLedgerCheckpoint(checkpoint: any, privateKey: any, { keyId =
  * the checkpointed `(seq, headHash, eventId)` record without truncation or
  * chain rewrite.
  */
-export function verifyLedgerCheckpoint(checkpoint: any, { publicKeys = null, file = null }: any = {}) {
+export function verifyLedgerCheckpoint(
+  checkpoint: unknown,
+  {
+    publicKeys = null,
+    file = null,
+  }: {
+    publicKeys?: string | crypto.KeyObject | Record<string, string | crypto.KeyObject> | null
+    file?: string | null
+  } = {},
+) {
   if (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint)) {
     return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint must be a JSON object' }
   }
-  if (checkpoint.format !== LEDGER_CHECKPOINT_FORMAT || checkpoint.schema !== LEDGER_CHECKPOINT_SCHEMA) {
+  const cp = checkpoint as Partial<LedgerCheckpoint>
+  if (cp.format !== LEDGER_CHECKPOINT_FORMAT || cp.schema !== LEDGER_CHECKPOINT_SCHEMA) {
     return { ok: false, reason: 'checkpoint-format-unsupported', detail: `unsupported checkpoint format/schema` }
   }
-  if (typeof checkpoint.seq !== 'number' || !Number.isInteger(checkpoint.seq) || checkpoint.seq < 0) {
+  if (typeof cp.seq !== 'number' || !Number.isInteger(cp.seq) || cp.seq < 0) {
     return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint seq must be a non-negative integer' }
   }
-  if (checkpoint.seq > 0 && (typeof checkpoint.headHash !== 'string' || !/^[0-9a-f]{64}$/.test(checkpoint.headHash))) {
+  if (cp.seq > 0 && (typeof cp.headHash !== 'string' || !/^[0-9a-f]{64}$/.test(cp.headHash))) {
     return { ok: false, reason: 'checkpoint-invalid', detail: 'checkpoint headHash must be a 64-char hex sha256' }
   }
 
   let signatureVerified = false
   if (publicKeys !== null) {
-    if (typeof checkpoint.signature !== 'string' || checkpoint.signature.trim() === '') {
+    if (typeof cp.signature !== 'string' || cp.signature.trim() === '') {
       return { ok: false, reason: 'checkpoint-unsigned', detail: 'checkpoint has no signature' }
     }
-    let key = null
+    let key: string | crypto.KeyObject | null = null
     if (typeof publicKeys === 'string' || publicKeys instanceof crypto.KeyObject) {
       key = publicKeys
     } else if (publicKeys && typeof publicKeys === 'object') {
-      if (typeof checkpoint.keyId !== 'string' || !Object.hasOwn(publicKeys, checkpoint.keyId)) {
+      if (typeof cp.keyId !== 'string' || !Object.hasOwn(publicKeys, cp.keyId)) {
         return {
           ok: false,
           reason: 'checkpoint-untrusted-key',
-          detail: `keyId ${JSON.stringify(checkpoint.keyId)} is not in trusted publicKeys`,
+          detail: `keyId ${JSON.stringify(cp.keyId)} is not in trusted publicKeys`,
         }
       }
-      key = publicKeys[checkpoint.keyId]
+      key = publicKeys[cp.keyId]
     }
     if (!key) {
       return { ok: false, reason: 'checkpoint-untrusted-key', detail: 'no matching public key found' }
     }
-    const payload = checkpointSigningPayload(checkpoint)
+    const payload = checkpointSigningPayload(cp)
     let validSig = false
     try {
-      validSig = crypto.verify(null, Buffer.from(payload, 'utf8'), key, Buffer.from(checkpoint.signature, 'base64'))
+      validSig = crypto.verify(null, Buffer.from(payload, 'utf8'), key, Buffer.from(cp.signature, 'base64'))
     } catch {
       validSig = false
     }
@@ -556,32 +698,32 @@ export function verifyLedgerCheckpoint(checkpoint: any, { publicKeys = null, fil
       return {
         ok: false,
         reason: 'checkpoint-ledger-damaged',
-        detail: `ledger integrity failed: ${ledgerCheck.issues.map((i: any) => i.code).join(', ')}`,
+        detail: `ledger integrity failed: ${ledgerCheck.issues.map((i) => i.code).join(', ')}`,
         signatureVerified,
       }
     }
-    if (checkpoint.seq === 0) {
+    if (cp.seq === 0) {
       return { ok: true, reason: null, detail: null, signatureVerified, ledgerRecords: ledgerCheck.records }
     }
     if (!exists(file)) {
       return { ok: false, reason: 'checkpoint-ledger-truncated', detail: 'ledger file is absent', signatureVerified }
     }
-    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line: any) => line.trim() !== '')
-    const parsed = lines.map((line: any) => JSON.parse(line))
-    const match = parsed.find((row: any) => row && row.seq === checkpoint.seq)
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    const parsed = lines.map((line) => JSON.parse(line) as LedgerRecordInput)
+    const match = parsed.find((row) => row && row.seq === cp.seq)
     if (!match) {
       return {
         ok: false,
         reason: 'checkpoint-ledger-truncated',
-        detail: `ledger does not contain seq ${checkpoint.seq} (possible truncation or reset)`,
+        detail: `ledger does not contain seq ${cp.seq} (possible truncation or reset)`,
         signatureVerified,
       }
     }
-    if (match.hash !== checkpoint.headHash || (checkpoint.eventId && match.eventId !== checkpoint.eventId)) {
+    if (match.hash !== cp.headHash || (cp.eventId && match.eventId !== cp.eventId)) {
       return {
         ok: false,
         reason: 'checkpoint-chain-diverged',
-        detail: `ledger at seq ${checkpoint.seq} has hash ${String(match.hash ?? '').slice(0, 12)}, expected ${checkpoint.headHash.slice(0, 12)} (possible full-chain rewrite)`,
+        detail: `ledger at seq ${cp.seq} has hash ${String(match.hash ?? '').slice(0, 12)}, expected ${String(cp.headHash ?? '').slice(0, 12)} (possible full-chain rewrite)`,
         signatureVerified,
       }
     }
@@ -608,25 +750,25 @@ export function reconcileLedgerWithStore({
   rolledBackProposals = [],
   memoryEntries = [],
   skills = [],
-}: any = {}) {
-  const mismatches: any[] = []
-  const ledgerRows: any[] = []
+}: ReconcileLedgerInput = {}) {
+  const mismatches: ReconcileMismatch[] = []
+  const ledgerRows: LedgerRecordInput[] = []
   if (ledgerFile && exists(ledgerFile)) {
     const text = fs.readFileSync(ledgerFile, 'utf8')
     for (const line of text.split('\n')) {
       if (line.trim() === '') continue
       try {
-        ledgerRows.push(JSON.parse(line))
+        ledgerRows.push(JSON.parse(line) as LedgerRecordInput)
       } catch {
         /* JSON parse errors are already reported by verifyLedgerIntegrity */
       }
     }
   }
 
-  const mergedEvents = new Set()
-  const rolledBackEvents = new Set()
-  const memoryEvents = new Set()
-  const skillEvents = new Set()
+  const mergedEvents = new Set<string>()
+  const rolledBackEvents = new Set<string>()
+  const memoryEvents = new Set<string>()
+  const skillEvents = new Set<string>()
   for (const row of ledgerRows) {
     if (!row || typeof row !== 'object') continue
     if (row.event === 'proposal:merged' && typeof row.id === 'string') mergedEvents.add(row.id)
@@ -640,7 +782,7 @@ export function reconcileLedgerWithStore({
     if (row.event === 'skill:write' && typeof row.skill === 'string') skillEvents.add(row.skill)
   }
 
-  const knownProposalIds = new Set()
+  const knownProposalIds = new Set<string>()
   for (const proposal of mergedProposals) {
     if (!proposal?.id) continue
     knownProposalIds.add(proposal.id)
@@ -701,7 +843,7 @@ export function reconcileLedgerWithStore({
       mergedProposals: mergedProposals.length,
       rolledBackProposals: rolledBackProposals.length,
       memoryEntries: memoryEntries.length,
-      skills: skills.filter((s: any) => !GENERATED_SKILLS.has(s)).length,
+      skills: skills.filter((s) => !GENERATED_SKILLS.has(s)).length,
     },
     mismatches,
   }

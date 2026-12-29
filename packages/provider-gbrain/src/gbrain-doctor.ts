@@ -3,16 +3,58 @@ import os from 'node:os'
 
 import { oneLine } from './util.js'
 
+export interface WrapperPaths {
+  put: string | null
+  query: string | null
+  configured: { put: string; query: string }
+}
+
+export interface PersonalCliInfo {
+  found: boolean
+  path: string | null
+  source: string | null
+}
+
+export interface RoutingInfo {
+  file: string
+  present: boolean
+  enabled: boolean | null
+  installState: string | null
+  whoami: string | null
+  url: string | null
+  credentials: string | null
+  secretPresent?: boolean
+  error?: string
+}
+
+export interface CredentialsInfo {
+  file: string
+  present: boolean
+  broken: boolean
+  brokenHint?: string | null
+  expiresAt: number | null
+  expired: boolean | null
+  userBound: boolean
+  error: string | null
+}
+
+export interface QueryProbeResult {
+  teamSeen: boolean
+  hits: unknown[]
+  durationMs?: number
+  detail: string | null
+}
+
 interface DoctorDeps {
   PROVIDER_ID: string
   CONTRACT_BASELINE: string
   PUT_NAME: string
   QUERY_NAME: string
-  resolveWrappers: (options?: any) => any
-  resolvePersonalCli: (options?: any) => any
-  readRouting: (options?: any) => any
-  readCredentials: (options?: any) => any
-  query: (options?: any) => any
+  resolveWrappers: (options?: { home?: string; env?: NodeJS.ProcessEnv }) => WrapperPaths
+  resolvePersonalCli: (options?: { home?: string; env?: NodeJS.ProcessEnv }) => PersonalCliInfo
+  readRouting: (options?: { home?: string }) => RoutingInfo
+  readCredentials: (options?: { home?: string; routing?: RoutingInfo | null }) => CredentialsInfo
+  query: (options?: { text?: string; home?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => QueryProbeResult
 }
 
 /**
@@ -41,9 +83,9 @@ export function createDoctor({
     probe?: boolean
     timeoutMs?: number
   } = {}) {
-    const wrappers: any = resolveWrappers({ home, env })
-    const routing: any = readRouting({ home })
-    const credentials: any = readCredentials({ home, routing })
+    const wrappers = resolveWrappers({ home, env })
+    const routing = readRouting({ home })
+    const credentials = readCredentials({ home, routing })
     const checks: Array<{ id: string; status: string; detail: string; fix: string | null }> = []
     const add = (id: string, status: string, detail: string, fix: string | null = null) => checks.push({ id, status, detail, fix })
 
@@ -159,8 +201,8 @@ export function createDoctor({
         'team-query',
         result.teamSeen ? 'ok' : 'fail',
         result.teamSeen
-          ? `a read-only team query answered (${result.hits.length} hit(s), ${Math.round(result.durationMs / 1000)}s)`
-          : result.detail,
+          ? `a read-only team query answered (${result.hits.length} hit(s), ${Math.round((result.durationMs ?? 0) / 1000)}s)`
+          : (result.detail ?? 'team query failed'),
         result.teamSeen ? null : 'check the team URL and the token, then re-run; a personal-only route never shows a [team] section',
       )
     }

@@ -3,6 +3,15 @@ import path from 'node:path'
 
 import { MANIFEST, ResolutionBlockedError, bumpSkillVersion, manifestText, releaseDigest, snapshot } from './plan.js'
 import { RegistryError, SKILL_NAME, packageDigestFromFiles, readSkillText, skillHash } from './store.js'
+import type {
+  ApplyPlanResult,
+  ApplyPlanResultItem,
+  PublishItem,
+  PublishPlan,
+  SkillGovernanceEntry,
+  SkillVersionHistoryEntry,
+  TeamManifest,
+} from './types.js'
 
 /**
  * Writing the published directory.
@@ -37,7 +46,11 @@ export function writeIfChanged(file: string, text: string) {
  * `write: false` reports what would change and touches nothing, which is what
  * `nebis-registry plan` prints and what a CI check runs.
  */
-export function applyPlan(plan: any, manifest: any, { outDir, write = false }: { outDir: string; write?: boolean }) {
+export function applyPlan(
+  plan: PublishPlan,
+  manifest: TeamManifest,
+  { outDir, write = false }: { outDir: string; write?: boolean },
+): ApplyPlanResult {
   if (write && (plan.conflicts?.length ?? 0) > 0) {
     // A conflict is a decision the plan could not make. Applying the rest would
     // still delete the conflicting skill's published body (it is absent from
@@ -48,7 +61,7 @@ export function applyPlan(plan: any, manifest: any, { outDir, write = false }: {
   if (write && plan.resolutions) {
     // SPEC-11 §3.4: recompute the winner skill's on-disk digest right before writing
     // so any modification after planning fails closed instead of publishing stale bytes.
-    for (const [name, decision] of Object.entries(plan.resolutions) as Array<[string, any]>) {
+    for (const [name, decision] of Object.entries(plan.resolutions)) {
       if (decision?.action !== 'pick') continue
       const sourceFile = path.join(decision.winnerStore, 'skills', name, 'SKILL.md')
       let currentText: string
@@ -63,9 +76,9 @@ export function applyPlan(plan: any, manifest: any, { outDir, write = false }: {
       }
     }
   }
-  const results: any[] = []
+  const results: ApplyPlanResultItem[] = []
   const skillsDir = path.join(outDir, 'skills')
-  const wanted = new Map<string, any>(plan.publish.map((item: any) => [item.name, item]))
+  const wanted = new Map<string, PublishItem>(plan.publish.map((item) => [item.name, item]))
 
   // 写入和清理前先核对目录，避免沿着链接读写发布目录之外的文件。
   const checkDirectory = (dir: string): void => {
@@ -126,19 +139,19 @@ function preview(file: string, text: string) {
   return { file, action: fs.readFileSync(file).equals(Buffer.from(text)) ? 'unchanged' : 'update' }
 }
 
-function readExistingManifest(outDir: string) {
+function readExistingManifest(outDir: string): { file: string; manifest: TeamManifest } {
   const file = path.join(outDir, MANIFEST)
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat || !stat.isFile()) throw new RegistryError(`no ${MANIFEST} in ${outDir}`)
   try {
-    const parsed: any = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !parsed.skills) {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !('skills' in parsed) || !(parsed as TeamManifest).skills) {
       throw new RegistryError(`invalid ${MANIFEST} in ${outDir}`)
     }
-    return { file, manifest: parsed }
-  } catch (err: any) {
+    return { file, manifest: parsed as TeamManifest }
+  } catch (err: unknown) {
     if (err instanceof RegistryError) throw err
-    throw new RegistryError(`invalid ${MANIFEST}: ${err.message}`)
+    throw new RegistryError(`invalid ${MANIFEST}: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -157,7 +170,7 @@ export function revokeSkill({ outDir = '', skill = '', reason = '', write = fals
   if (!SKILL_NAME.test(String(skill ?? ''))) throw new RegistryError(`invalid skill name: ${skill}`)
   if (typeof reason !== 'string' || !reason.trim()) throw new RegistryError('--reason is required for revoke')
   const { file: manifestFile, manifest } = readExistingManifest(outDir)
-  const prior: any = manifest.skills?.[skill]
+  const prior = manifest.skills?.[skill]
   if (!prior) throw new RegistryError(`skill not found in manifest: ${skill}`)
 
   const skillDir = path.join(outDir, 'skills', skill)
@@ -170,18 +183,19 @@ export function revokeSkill({ outDir = '', skill = '', reason = '', write = fals
     writeIfChanged(path.join(outDir, '.history', 'skills', skill, `${hash}.md`), body)
   }
 
-  const nextSkills: Record<string, any> = {
-    ...manifest.skills,
-    [skill]: {
-      ...prior,
-      status: 'revoked',
-      reason: reason.trim(),
-      since,
-    },
+  const nextEntry: SkillGovernanceEntry = {
+    ...prior,
+    status: 'revoked',
+    reason: reason.trim(),
+    since,
   }
-  delete nextSkills[skill].sha256
-  delete nextSkills[skill].packageDigest
-  const updated: any = {
+  delete nextEntry.sha256
+  delete nextEntry.packageDigest
+  const nextSkills: Record<string, SkillGovernanceEntry> = {
+    ...manifest.skills,
+    [skill]: nextEntry,
+  }
+  const updated: TeamManifest = {
     ...manifest,
     publishedAt: now.toISOString(),
     skills: nextSkills,
@@ -221,19 +235,19 @@ export function rollbackSkill({ outDir = '', skill = '', to = null, reason = '',
   if (!SKILL_NAME.test(String(skill ?? ''))) throw new RegistryError(`invalid skill name: ${skill}`)
   if (typeof reason !== 'string' || !reason.trim()) throw new RegistryError('--reason is required for rollback')
   const { file: manifestFile, manifest } = readExistingManifest(outDir)
-  const prior: any = manifest.skills?.[skill]
+  const prior = manifest.skills?.[skill]
   if (!prior) throw new RegistryError(`skill not found in manifest: ${skill}`)
-  const history: any[] = Array.isArray(prior.history) ? prior.history : []
+  const history: SkillVersionHistoryEntry[] = Array.isArray(prior.history) ? prior.history : []
   if (history.length === 0) throw new RegistryError(`no version history recorded for skill: ${skill}`)
 
-  let target: any = null
+  let target: SkillVersionHistoryEntry | undefined
   if (to) {
     const needle = String(to).replace(/^sha256:/, '')
-    target = [...history].reverse().find((h: any) => h.version === to || h.sha256 === needle || h.sha256.startsWith(needle))
+    target = [...history].reverse().find((h) => h.version === to || h.sha256 === needle || h.sha256.startsWith(needle))
     if (!target) throw new RegistryError(`version ${JSON.stringify(to)} not found in history for ${skill}`)
   } else {
     // Default: most recent historical snapshot differing from current active sha256 (or latest if revoked).
-    target = [...history].reverse().find((h: any) => prior.status === 'revoked' || h.sha256 !== prior.sha256)
+    target = [...history].reverse().find((h) => prior.status === 'revoked' || h.sha256 !== prior.sha256)
     if (!target) throw new RegistryError(`no prior distinct version available to roll back ${skill}`)
   }
 
@@ -248,8 +262,11 @@ export function rollbackSkill({ outDir = '', skill = '', to = null, reason = '',
   }
 
   const nextVersion = bumpSkillVersion(prior.version ?? target.version, 'patch')
-  const nextHistory = [...history, { version: nextVersion, sha256: target.sha256, rolledBackFrom: prior.version ?? null, rolledBackTo: target.version }]
-  const nextEntry: any = {
+  const nextHistory: SkillVersionHistoryEntry[] = [
+    ...history,
+    { version: nextVersion, sha256: target.sha256, rolledBackFrom: prior.version ?? null, rolledBackTo: target.version },
+  ]
+  const nextEntry: SkillGovernanceEntry = {
     ...prior,
     status: 'published',
     version: nextVersion,
@@ -260,7 +277,7 @@ export function rollbackSkill({ outDir = '', skill = '', to = null, reason = '',
   }
   delete nextEntry.since
 
-  const updated: any = {
+  const updated: TeamManifest = {
     ...manifest,
     publishedAt: now.toISOString(),
     skills: {
